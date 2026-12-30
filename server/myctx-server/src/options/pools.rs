@@ -2,12 +2,12 @@
 
 use anyhow::Result;
 use myctx_config::{Config, QuotasConfig};
-use myctx_db::options::{PoolOptions, QuotaOptions};
+use myctx_db::options::{DatabaseUrl, PoolOptions, QuotaOptions};
 
 /// The options for [`DbPools::connect`](myctx_db::db::DbPools::connect).
 pub fn pool_options(config: &Config) -> Result<PoolOptions> {
     Ok(PoolOptions {
-        url: config.secrets.db_url.clone(),
+        url: DatabaseUrl::new(config.secrets.db_url.clone()),
         max_connections: config.server.db_max_connections.into_inner(),
         file_max_connections: config.server.db_file_pool_connections.into_inner(),
         statement_timeout: config.server.db_statement_timeout.into_inner(),
@@ -107,7 +107,7 @@ content_bytes = 70
             private.expose_secret(),
             ClassicalKeys::Refused,
         )?)?;
-        assert_eq!(url.expose_secret(), URL);
+        assert_eq!(url.as_ref().expose(), URL);
         assert_eq!((max_connections, file_max_connections), (9, 3));
         assert_eq!(statement_timeout, Duration::from_secs(11));
         assert_eq!(file_statement_timeout, Duration::from_secs(47));

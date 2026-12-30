@@ -947,7 +947,7 @@ recipients = [{recipients_toml}]
     // ------------------------------------------------------------------------
     let owner_pool = PgPoolOptions::new()
         .max_connections(2)
-        .connect(&env.context_url)
+        .connect(env.context_url.as_ref().expose())
         .await?;
     let enc_store_v2 = EncryptedStore::S3(Arc::new(s3_store_v2.clone()));
     let verify_ok =

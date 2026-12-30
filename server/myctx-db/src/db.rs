@@ -64,7 +64,8 @@ impl DbPools {
     pub async fn connect(options: &PoolOptions) -> Result<Self> {
         let connect_opts: PgConnectOptions = options
             .url
-            .expose_secret()
+            .as_ref()
+            .expose()
             .parse()
             .context("invalid MYCTX_DB_URL")?;
 

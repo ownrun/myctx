@@ -474,7 +474,7 @@ mod tests {
     use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
     use myctx_config::RuntimeSecrets;
     use rstest::rstest;
-    use secrecy::{ExposeSecret as _, SecretString};
+    use secrecy::ExposeSecret as _;
     use tokio::net::TcpListener;
 
     use super::*;
@@ -530,9 +530,7 @@ blob_dir = "{}"
         );
 
         let secrets = RuntimeSecrets {
-            db_url: SecretString::from(
-                "postgres://myctx_mcp:supersecret@127.0.0.1:5432/context".to_string(),
-            ),
+            db_url: "postgres://myctx_mcp:supersecret@127.0.0.1:5432/context".into(),
             oidc_client_secrets: Default::default(),
             introspection_client_secret: None,
             server_key: None,
@@ -851,9 +849,7 @@ enabled = {enabled}
                 dir.path().display()
             );
             let secrets = RuntimeSecrets {
-                db_url: SecretString::from(
-                    "postgres://myctx_mcp:pw@127.0.0.1:5432/context".to_string(),
-                ),
+                db_url: "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
                 oidc_client_secrets: Default::default(),
                 introspection_client_secret: None,
                 server_key,

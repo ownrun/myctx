@@ -262,7 +262,7 @@ recipients = ["{pub1}"]
 async fn setup_local_encrypted_e2e(env: &TestServer) -> Result<Box<LocalEncryptedE2eCtx>> {
     let context_pool = PgPoolOptions::new()
         .max_connections(4)
-        .connect(&env.context_url)
+        .connect(env.context_url.as_ref().expose())
         .await
         .context("failed connecting as context owner")?;
 
@@ -689,7 +689,7 @@ async fn phase_identity_free_gc_local_enc(
     let gc_toml = build_full_toml(env, "local_enc", &ctx.stores_toml);
     let gc_cfg = Config::from_toml_for_blobs_cli_with_env(
         &gc_toml,
-        &env.context_url,
+        env.context_url.as_ref().clone(),
         false,
         Some(&ctx.local_enc_name),
         |_| None,
@@ -782,7 +782,7 @@ async fn phase_gc_marker_name_mismatch_guard(
     let mismatch_toml = build_full_toml(env, "local_enc_renamed", &mismatch_stores_toml);
     let mismatch_cfg = Config::from_toml_for_blobs_cli_with_env(
         &mismatch_toml,
-        &env.context_url,
+        env.context_url.as_ref().clone(),
         false,
         Some(&renamed_name),
         |_| None,

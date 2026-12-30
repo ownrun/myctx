@@ -39,7 +39,7 @@ impl fmt::Debug for StoreSecrets {
 #[derive(Clone)]
 pub struct RuntimeSecrets {
     pub embedding_profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
-    pub db_url: SecretString,
+    pub db_url: SecretText,
     /// Per-provider confidential OIDC client secrets keyed by `OidcProviderId` string.
     pub oidc_client_secrets: HashMap<String, SecretString>,
     /// Optional RFC 7662 token introspection client secret.
@@ -88,10 +88,10 @@ impl fmt::Debug for RuntimeSecrets {
 }
 
 impl RuntimeSecrets {
-    /// Construct minimal empty `RuntimeSecrets` carrying only a normalized `db_url`.
-    pub fn empty_for_db_url(db_url: impl Into<String>) -> Self {
+    /// Construct minimal empty `RuntimeSecrets` carrying only the `db_url`.
+    pub fn empty_for_db_url(db_url: impl Into<SecretText>) -> Self {
         Self {
-            db_url: SecretString::from(normalize_database_url(&db_url.into())),
+            db_url: db_url.into(),
             oidc_client_secrets: HashMap::new(),
             introspection_client_secret: None,
             server_key: None,
@@ -197,11 +197,10 @@ pub fn load_runtime_secrets_with(
     lookup_var: impl Fn(&str) -> Option<String>,
 ) -> Result<RuntimeSecrets> {
     // Others may read this file: `prepare.py` makes it so, because the user in the container is not its owner.
-    let raw_db_url = load_var_or_file("MYCTX_DB_URL", &lookup_var, |path| {
+    let db_url = load_var_or_file("MYCTX_DB_URL", &lookup_var, |path| {
         Ok(fs::read_to_string(path)?.into())
     })?;
-    let raw_db_url = raw_db_url.context("missing MYCTX_DB_URL or MYCTX_DB_URL_FILE")?;
-    let normalized_db_url = normalize_database_url(raw_db_url.expose_secret());
+    let db_url = db_url.context("missing MYCTX_DB_URL or MYCTX_DB_URL_FILE")?;
 
     let mut oidc_client_secrets = HashMap::new();
     auth.providers.iter().try_for_each(|provider| {
@@ -247,86 +246,12 @@ pub fn load_runtime_secrets_with(
 
     Ok(RuntimeSecrets {
         embedding_profiles: EmbeddingBackend::profiles(&lookup_var)?,
-        db_url: SecretString::from(normalized_db_url),
+        db_url: db_url.expose_secret().into(),
         oidc_client_secrets,
         introspection_client_secret,
         server_key,
         store_secrets,
     })
-}
-
-/// Normalize a PostgreSQL DSN so the same connection string works in both `libpq`/`psql` and
-/// `sqlx`:
-/// 1. Strips `sslrootcert=system` (used by `libpq`, rejected by `sqlx` + `rustls-webpki`).
-/// 2. Rewrites Unix-socket peer URLs of the form `postgres(ql)://<user>[:<pass>]@/<db>?...host=/...`
-///    into `postgres(ql):///<db>?user=<user>&...` because `url::Url` rejects userinfo with an empty host.
-pub fn normalize_database_url(raw: &str) -> String {
-    let Some((base, query)) = raw.split_once('?') else {
-        return raw.to_string();
-    };
-
-    let mut kept: Vec<String> = query
-        .split('&')
-        .filter(|kv| *kv != "sslrootcert=system" && !kv.is_empty())
-        .map(ToOwned::to_owned)
-        .collect();
-
-    let has_unix_socket_host = kept.iter().any(|kv| {
-        kv.strip_prefix("host=")
-            .is_some_and(|v| v.starts_with('/') || v.starts_with("%2F") || v.starts_with("%2f"))
-    });
-
-    let rewritten_base = if has_unix_socket_host {
-        let scheme_split = base
-            .strip_prefix("postgresql://")
-            .map(|rest| ("postgresql://", rest))
-            .or_else(|| {
-                base.strip_prefix("postgres://")
-                    .map(|rest| ("postgres://", rest))
-            });
-        if let Some((scheme, rest)) = scheme_split
-            && let Some(slash_idx) = rest.find('/')
-        {
-            let authority = &rest[..slash_idx];
-            let path = &rest[slash_idx..];
-            if let Some(userinfo) = authority.strip_suffix('@')
-                && !userinfo.is_empty()
-            {
-                let (user, pass) = match userinfo.split_once(':') {
-                    Some((u, p)) => (u, Some(p)),
-                    None => (userinfo, None),
-                };
-                let mut prefix = Vec::new();
-                if !user.is_empty() && !kept.iter().any(|kv| kv.starts_with("user=")) {
-                    prefix.push(format!("user={user}"));
-                }
-                if let Some(p) = pass
-                    && !p.is_empty()
-                    && !kept.iter().any(|kv| kv.starts_with("password="))
-                {
-                    prefix.push(format!("password={p}"));
-                }
-                if !prefix.is_empty() {
-                    prefix.extend(kept);
-                    kept = prefix;
-                }
-                Some(format!("{scheme}{path}"))
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let final_base = rewritten_base.as_deref().unwrap_or(base);
-    if kept.is_empty() {
-        final_base.to_string()
-    } else {
-        format!("{final_base}?{}", kept.join("&"))
-    }
 }
 
 /// A key, password or token from a variable, or from the file that the variable with `_FILE` after it names.

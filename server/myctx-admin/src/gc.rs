@@ -131,7 +131,7 @@ pub async fn cmd_gc_blobs(args: &GcBlobsArgs) -> Result<()> {
 
     connect_same_version(&url).await?.close().await;
     // Identity-free least-privilege config load: zero age identities required.
-    let config = Config::load_for_blobs_cli(&url, false, store_filter.as_ref())?;
+    let config = Config::load_for_blobs_cli(url.as_ref().clone(), false, store_filter.as_ref())?;
     let opts = GcBlobsOptions {
         all_stores: store_filter.is_none(),
         store: store_filter,

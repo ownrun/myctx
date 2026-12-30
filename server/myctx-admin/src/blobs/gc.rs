@@ -8,8 +8,9 @@ use myctx_blobs::{
     validate_local_store_dirfd_overlaps,
 };
 use myctx_config::stores::s3_connection;
-use myctx_config::{Config, FilesConfig, StoreConfig, normalize_database_url};
+use myctx_config::{Config, FilesConfig, StoreConfig};
 use myctx_db::RowEntityUuid;
+use myctx_db::options::DatabaseUrl;
 use myctx_types::{BlobId, BlobListEntry, BlobRef, StoreId, StoreKind, StoreName};
 use serde::Serialize;
 use sqlx::Row as _;
@@ -161,7 +162,7 @@ pub struct GcBlobsReport {
 /// (all configured stores, the default grace period, live deletion).
 ///
 /// Delegates to [`run_gc_blobs_with_options`].
-pub async fn run_gc_blobs(config: &Config, db_url: &str) -> Result<GcStats> {
+pub async fn run_gc_blobs(config: &Config, db_url: &DatabaseUrl) -> Result<GcStats> {
     let report = run_gc_blobs_with_options(config, db_url, GcBlobsOptions::default()).await?;
     Ok(report.totals)
 }
@@ -208,7 +209,7 @@ impl PreparedGcStore {
 ///    skipping invalid or future timestamps even at zero grace.
 pub async fn run_gc_blobs_with_options(
     config: &Config,
-    db_url: &str,
+    db_url: &DatabaseUrl,
     opts: GcBlobsOptions,
 ) -> Result<GcBlobsReport> {
     if opts.store.is_some() && opts.all_stores {
@@ -319,11 +320,10 @@ pub async fn run_gc_blobs_with_options(
     let cutoff_now = SystemTime::now();
 
     // 3. Strict RLS data-loss guard + single atomic MVCC snapshot of live references.
-    let normalized = normalize_database_url(db_url);
     let pool = PgPoolOptions::new()
         .max_connections(2)
         .acquire_timeout(Duration::from_secs(10))
-        .connect(&normalized)
+        .connect(db_url.as_ref().expose())
         .await
         .context("gc-blobs failed to connect to PostgreSQL")?;
 
@@ -1228,7 +1228,7 @@ required_scopes = ["context:read"]
         // 1. Conflicting options: store = Some(...) AND all_stores = true
         let err = run_gc_blobs_with_options(
             &config,
-            "postgres://context:pw@127.0.0.1:1/context",
+            &DatabaseUrl::new("postgres://context:pw@127.0.0.1:1/context".into()),
             GcBlobsOptions {
                 store: Some(StoreName::try_new("local")?),
                 all_stores: true,
@@ -1248,7 +1248,7 @@ required_scopes = ["context:read"]
         // 1b. Short grace period without allow_short_grace MUST fail closed
         let short_err = run_gc_blobs_with_options(
             &config,
-            "postgres://context:pw@127.0.0.1:1/context",
+            &DatabaseUrl::new("postgres://context:pw@127.0.0.1:1/context".into()),
             GcBlobsOptions {
                 store: Some(StoreName::try_new("local")?),
                 all_stores: false,
@@ -1265,7 +1265,7 @@ required_scopes = ["context:read"]
         // 2. Unknown store name rejected
         let err = run_gc_blobs_with_options(
             &config,
-            "postgres://context:pw@127.0.0.1:1/context",
+            &DatabaseUrl::new("postgres://context:pw@127.0.0.1:1/context".into()),
             GcBlobsOptions {
                 store: Some(StoreName::try_new("missing_store")?),
                 all_stores: false,
@@ -1307,7 +1307,7 @@ required_scopes = ["context:read"]
 
         let err = run_gc_blobs_with_options(
             &config,
-            "postgres://context:pw@127.0.0.1:1/context",
+            &DatabaseUrl::new("postgres://context:pw@127.0.0.1:1/context".into()),
             GcBlobsOptions::default(),
         )
         .await

@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use myctx_admin::blobs::{
     GcBlobsOptions, MigrateBlobsOptions, run_gc_blobs, run_gc_blobs_with_options, run_migrate_blobs,
 };
+use myctx_admin::database::DatabaseUrl;
 use myctx_config::stores;
 use myctx_schema_tests::store_blob;
 use myctx_test_server::fixtures::{TestServer, json_arr, json_str};
@@ -80,7 +81,7 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         .set_modified(old_time)?;
 
     // A record of contents that no file uses goes too.
-    let owner = PgPool::connect(&env.context_url).await?;
+    let owner = PgPool::connect(env.context_url.as_ref().expose()).await?;
     sqlx::query(
         "INSERT INTO context.blobs(sha256,size_bytes,uri) VALUES ($1,14,'blob:sha256/'||$1)",
     )
@@ -95,7 +96,12 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
 
     // gc-blobs MUST refuse to run as myctx_mcp!
     assert!(
-        run_gc_blobs(&env.config, &env.proxy_url).await.is_err(),
+        run_gc_blobs(
+            &env.config,
+            &DatabaseUrl::new(env.proxy_url.as_str().into())
+        )
+        .await
+        .is_err(),
         "gc-blobs must refuse myctx_mcp"
     );
 

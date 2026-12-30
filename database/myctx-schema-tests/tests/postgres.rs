@@ -11,6 +11,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use myctx_admin::database::DatabaseUrl;
 use myctx_schema_tests::{
     TestDatabase, allow_temporary_objects, begin_role_tx, describe, exclusive, irreversible,
     isolated, replace_db_and_creds,
@@ -1600,7 +1601,8 @@ async fn replay(
 async fn administrator_never_runs_owner_code() -> Result<()> {
     exclusive(async |db| {
         db.admin.execute(myctx_schema::SETUP_SQL).await?;
-        let owner = myctx_admin::database::connect(&db.owner_url).await?;
+        let url = DatabaseUrl::new(db.owner_url.as_str().into());
+        let owner = myctx_admin::database::connect(&url).await?;
         myctx_admin::database::cmd_migrate(
             &owner,
             &Default::default(),

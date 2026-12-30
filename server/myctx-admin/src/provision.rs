@@ -7,10 +7,12 @@ use base64::prelude::{BASE64_STANDARD, Engine as _};
 use clap::Args;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use myctx_plugin_host::Plugins;
-use secrecy::{ExposeSecret, SecretString};
+use myctx_secret::SecretText;
+use nutype::nutype;
 use sha2::{Digest as _, Sha256};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use sqlx::{ConnectOptions as _, Connection, PgConnection};
+use zeroize::Zeroizing;
 
 use super::database::{UpgradeKeyArgs, cmd_check, cmd_migrate, owner_pool_options};
 
@@ -37,18 +39,24 @@ pub struct BootstrapArgs {
     keys: UpgradeKeyArgs,
 }
 
-fn password(name: &str) -> Result<SecretString> {
-    let value = match (env::var_os(name), env::var_os(format!("{name}_FILE"))) {
-        (Some(_), Some(_)) => anyhow::bail!("set only one of {name} and {name}_FILE"),
-        (None, None) => anyhow::bail!("missing {name} or {name}_FILE"),
-        (Some(raw), None) => raw
-            .into_string()
-            .map_err(|_secret| anyhow::anyhow!("invalid {name}"))?,
-        (None, Some(path)) => fs::read_to_string(path)
-            .with_context(|| format!("cannot read {name}_FILE"))?
-            .trim_end_matches(['\r', '\n'])
-            .to_owned(),
-    };
+/// Of one of our two roles, or of the administrator.
+#[nutype(constructor(visibility = private), derive(Debug, AsRef, PartialEq))]
+struct RolePassword(SecretText);
+
+fn password(name: &str) -> Result<RolePassword> {
+    let value = Zeroizing::new(
+        match (env::var_os(name), env::var_os(format!("{name}_FILE"))) {
+            (Some(_), Some(_)) => anyhow::bail!("set only one of {name} and {name}_FILE"),
+            (None, None) => anyhow::bail!("missing {name} or {name}_FILE"),
+            (Some(raw), None) => raw
+                .into_string()
+                .map_err(|_secret| anyhow::anyhow!("invalid {name}"))?,
+            (None, Some(path)) => fs::read_to_string(path)
+                .with_context(|| format!("cannot read {name}_FILE"))?
+                .trim_end_matches(['\r', '\n'])
+                .to_owned(),
+        },
+    );
     anyhow::ensure!(
         value.len() >= 24
             && value
@@ -56,7 +64,7 @@ fn password(name: &str) -> Result<SecretString> {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
         "{name} must contain at least 24 URL-safe letters, digits, underscores or hyphens"
     );
-    Ok(value.into())
+    Ok(RolePassword::new(value.as_str().into()))
 }
 
 async fn wait_for_postgres(options: &PgConnectOptions, timeout: Duration) -> Result<PgConnection> {
@@ -91,11 +99,14 @@ fn login_refused(error: &anyhow::Error) -> bool {
 
 /// The form in which PostgreSQL stores a password, so that the password itself never reaches it
 /// or its log. `password()` allows only ASCII, which needs no SASLprep.
-fn scram_verifier(password: &str) -> Result<String> {
+fn scram_verifier(password: &RolePassword) -> Result<String> {
     const ITERATIONS: u32 = 4096;
     let salt: [u8; 16] = rand::random();
-    let salted: [u8; 32] =
-        pbkdf2::pbkdf2_hmac_array::<Sha256, 32>(password.as_bytes(), &salt, ITERATIONS);
+    let salted: [u8; 32] = pbkdf2::pbkdf2_hmac_array::<Sha256, 32>(
+        password.as_ref().expose().as_bytes(),
+        &salt,
+        ITERATIONS,
+    );
     let key = |label: &[u8]| -> Result<_> {
         Ok(Hmac::<Sha256>::new_from_slice(&salted)?
             .chain_update(label)
@@ -112,7 +123,11 @@ fn scram_verifier(password: &str) -> Result<String> {
 
 /// Set up an empty database in one transaction. This is the only step of the administrator, which
 /// may be a superuser or have just `CREATEROLE` and `CREATEDB`, as on managed services.
-async fn set_up(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result<()> {
+async fn set_up(
+    admin: &mut PgConnection,
+    owner: &RolePassword,
+    runtime: &RolePassword,
+) -> Result<()> {
     let mut tx = admin.begin().await?;
     let empty: bool = sqlx::query_scalar(
         "SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('context', 'myctx_mcp', 'myctx_user'))
@@ -159,18 +174,17 @@ pub async fn cmd_bootstrap(args: BootstrapArgs, plugins: &Plugins) -> Result<()>
     );
     let owner = password("CONTEXT_OWNER_PASSWORD")?;
     let runtime = password("MYCTX_MCP_PASSWORD")?;
-    let (owner, runtime) = (owner.expose_secret(), runtime.expose_secret());
     anyhow::ensure!(owner != runtime, "database passwords must be distinct");
-    let options = |user: &str, pw: &str| {
+    let options = |user: &str, password: &RolePassword| {
         PgConnectOptions::new_without_pgpass()
             .host(&args.host)
             .port(args.port)
             .ssl_mode(args.ssl_mode)
             .database(&args.database)
             .username(user)
-            .password(pw)
+            .password(password.as_ref().expose())
     };
-    let owner_options = options("context", owner);
+    let owner_options = options("context", &owner);
     match wait_for_postgres(
         &owner_options,
         Duration::from_secs(args.wait_for_db_secs.into()),
@@ -182,20 +196,19 @@ pub async fn cmd_bootstrap(args: BootstrapArgs, plugins: &Plugins) -> Result<()>
             let setup = async {
                 let root = password("POSTGRES_PASSWORD")
                     .context("setting up a new database needs the administrator password")?;
-                let root = root.expose_secret();
                 anyhow::ensure!(
                     root != owner && root != runtime,
                     "database passwords must be distinct"
                 );
                 // `context` may own the database, so it must not decide which functions the
                 // administrator calls. The statements contain password verifiers, so do not log them.
-                let admin_options = options(&args.admin_user, root)
+                let admin_options = options(&args.admin_user, &root)
                     .options([("search_path", "pg_catalog")])
                     .disable_statement_logging();
                 let mut admin = PgConnection::connect_with(&admin_options)
                     .await
                     .with_context(|| format!("cannot connect as {}", args.admin_user))?;
-                set_up(&mut admin, owner, runtime).await?;
+                set_up(&mut admin, &owner, &runtime).await?;
                 admin.close().await?;
                 anyhow::Ok(())
             };
@@ -230,7 +243,7 @@ pub async fn cmd_bootstrap(args: BootstrapArgs, plugins: &Plugins) -> Result<()>
         runtime_login != Some(false),
         "the login myctx_mcp is disabled. v0.1.9 and earlier left it disabled when their setup was interrupted. If nobody disabled it on purpose, run ALTER ROLE myctx_mcp LOGIN as the administrator and start this job again"
     );
-    PgConnection::connect_with(&options("myctx_mcp", runtime))
+    PgConnection::connect_with(&options("myctx_mcp", &runtime))
         .await
         .context("runtime login failed")?
         .close()

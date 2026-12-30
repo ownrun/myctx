@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use axum::{Json, Router, http::StatusCode, routing::post};
 use myctx_caller::Caller;
 use myctx_db::db::DbPools;
-use myctx_db::options::{PoolOptions, QuotaOptions};
+use myctx_db::options::{DatabaseUrl, PoolOptions, QuotaOptions};
 use myctx_schema_tests::enroll_embeddings;
 use myctx_search::Search;
 use myctx_search::documents::{
@@ -307,7 +307,7 @@ async fn search_timing_and_fallback(#[case] text: &str, #[case] outcome: &str) -
             QuotaOptions::default()
         };
         let pools = DbPools::connect(&PoolOptions {
-            url: env.proxy_url.clone().into(),
+            url: DatabaseUrl::new(env.proxy_url.as_str().into()),
             max_connections: 10,
             file_max_connections: 2,
             statement_timeout: Duration::from_secs(10),

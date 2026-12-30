@@ -51,7 +51,7 @@ fn encrypted_stores(names: &[&StoreName]) -> BTreeMap<StoreName, ClassicalKeys> 
 
 fn minimal_secrets() -> RuntimeSecrets {
     RuntimeSecrets {
-        db_url: SecretString::from("postgres://myctx_mcp:pw@127.0.0.1:5432/context".to_string()),
+        db_url: "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
         oidc_client_secrets: HashMap::new(),
         introspection_client_secret: None,
         server_key: None,
@@ -584,51 +584,6 @@ fn config_path_resolution_uses_only_myctx_config() {
         ),
         DEFAULT_CONFIG_PATH
     );
-}
-
-#[rstest]
-#[case::no_query(
-    "postgresql://user:pass@db.example:5432/context",
-    "postgresql://user:pass@db.example:5432/context"
-)]
-#[case::only_sslrootcert_system(
-    "postgresql://user:pass@db.example:5432/context?sslrootcert=system",
-    "postgresql://user:pass@db.example:5432/context"
-)]
-#[case::strips_trailing_sslrootcert_system(
-    "postgresql://user:pass@db.example:5432/context?sslmode=verify-full&sslrootcert=system",
-    "postgresql://user:pass@db.example:5432/context?sslmode=verify-full"
-)]
-#[case::strips_leading_sslrootcert_system(
-    "postgresql://user:pass@db.example:5432/context?sslrootcert=system&connect_timeout=10",
-    "postgresql://user:pass@db.example:5432/context?connect_timeout=10"
-)]
-#[case::preserves_custom_sslrootcert_path(
-    "postgresql://user:pass@db.example:5432/context?sslmode=verify-full&sslrootcert=/etc/ssl/ca.pem",
-    "postgresql://user:pass@db.example:5432/context?sslmode=verify-full&sslrootcert=/etc/ssl/ca.pem"
-)]
-#[case::drops_empty_query_segments(
-    "postgresql://user:pass@db.example:5432/context?&&sslrootcert=system&&sslmode=require&",
-    "postgresql://user:pass@db.example:5432/context?sslmode=require"
-)]
-#[case::unix_socket_peer_dsn(
-    "postgresql://context@/context?host=/run/postgresql",
-    "postgresql:///context?user=context&host=/run/postgresql"
-)]
-#[case::unix_socket_peer_dsn_strips_sslrootcert(
-    "postgres://myctx_mcp@/context?host=/run/postgresql&sslrootcert=system",
-    "postgres:///context?user=myctx_mcp&host=/run/postgresql"
-)]
-#[case::unix_socket_peer_dsn_encoded_host(
-    "postgresql://alice@/context?host=%2Frun%2Fpostgresql",
-    "postgresql:///context?user=alice&host=%2Frun%2Fpostgresql"
-)]
-#[case::non_socket_empty_host_untouched(
-    "postgresql://context@/context",
-    "postgresql://context@/context"
-)]
-fn normalize_database_url_cases(#[case] raw: &str, #[case] expected: &str) {
-    assert_eq!(normalize_database_url(raw), expected);
 }
 
 #[test]
