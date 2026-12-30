@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::lcb2::{encrypt_lcb2_record_with_nonce, seal_lcb2_footer_with_nonce};
-use super::session::build_session_dek_aad;
+use super::session::{build_session_dek_aad, wrap_session_dek_with_nonce};
 use super::*;
 use crate::blob_store::encode_hex_lower;
 use crate::options::RecipientPolicy;
@@ -27,6 +27,28 @@ fn test_blob_id() -> BlobId {
     BlobId::parse("01950a1b-0000-7000-8000-000000000099")
         .ok()
         .unwrap_or_else(BlobId::now_v7)
+}
+
+/// A key or nonce for the fixed values. No byte is in it twice, so bytes in another order give other values.
+fn fixed<const N: usize>(first: usize, step: usize) -> [u8; N] {
+    std::array::from_fn(|i| (first + i * step) as u8)
+}
+
+fn fixed_generation_key() -> [u8; 32] {
+    fixed(3, 17)
+}
+
+fn fixed_file_key() -> [u8; 32] {
+    fixed(0xE1, 251)
+}
+
+/// The nonce of a block. The first one is also the nonce of the saved uploads.
+fn fixed_nonce(block: usize) -> [u8; 24] {
+    fixed(0x51 + block, 7)
+}
+
+fn fixed_footer_nonce() -> [u8; 24] {
+    fixed(0x0B, 11)
 }
 
 fn make_runtime(store_id: StoreId, gen_id: u32, kek: [u8; 32]) -> Result<StoreKeyRuntime> {
@@ -51,6 +73,10 @@ fn commitment_matches_domain_separated_preimage() -> Result<()> {
     let expected_hex = encode_hex_lower(&Sha256::digest(&manual_preimage));
     let commitment = compute_gen_kek_commitment(store_id, gen_id, &gen_kek)?;
     assert_eq!(commitment.as_hex(), expected_hex);
+    assert_eq!(
+        compute_gen_kek_commitment(store_id, 7, &fixed_generation_key())?.as_hex(),
+        "abeee73af2e9a29be16b897758443d5409e664424bd9eed8b46280c7da5cca93"
+    );
     assert!(verify_gen_kek_commitment(
         store_id,
         gen_id,
@@ -141,12 +167,12 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
 #[test]
 fn deterministic_lcb2_vector_record_and_footer() -> Result<()> {
     let store_id = StoreId::parse("01950a1b-0000-7000-8000-000000000001")?;
-    let blob_id = BlobId::parse("01950a1b-0000-7000-8000-000000000002")?;
+    let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000a1b2")?;
     let gen_id = 7u32;
-    let gen_kek = [0x11u8; 32];
-    let per_blob_dek = [0x22u8; 32];
-    let rec_nonce = [0x33u8; 24];
-    let footer_nonce = [0x44u8; 24];
+    let gen_kek = fixed_generation_key();
+    let per_blob_dek = fixed_file_key();
+    let rec_nonce = fixed_nonce(0);
+    let footer_nonce = fixed_footer_nonce();
     let plaintext = b"deterministic LCB2 vector payload";
     let pt_sha: [u8; 32] = Sha256::digest(plaintext).into();
 
@@ -192,12 +218,11 @@ fn deterministic_lcb2_vector_record_and_footer() -> Result<()> {
     blob.extend_from_slice(&rec);
     blob.extend_from_slice(&footer);
 
-    // Encrypting with identical inputs is bit-for-bit deterministic
-    let rec_repeat = encrypt_lcb2_record_with_nonce(&stream_key, &rec_nonce, &aad, plaintext)?;
-    let footer_repeat =
-        seal_lcb2_footer_with_nonce(&gen_kek, &footer_nonce, header, &per_blob_dek, &pt_sha)?;
-    assert_eq!(rec, rec_repeat);
-    assert_eq!(footer, footer_repeat);
+    assert_eq!(
+        hex::encode(*stream_key),
+        "c6f496e36fc5c8ee7f2956d235f82f05c2de14033e0566f921b9a93bfec6972a"
+    );
+    assert_eq!(blob, include_bytes!("../../tests/stores/saved/small.lcb2"));
 
     let runtime = make_runtime(store_id, gen_id, gen_kek)?;
     let (decrypted, auth_footer) = decrypt_lcb2_bytes(
@@ -210,6 +235,108 @@ fn deterministic_lcb2_vector_record_and_footer() -> Result<()> {
     assert_eq!(decrypted, plaintext);
     assert_eq!(auth_footer.header.gen_id, gen_id);
     assert_eq!(auth_footer.plaintext_sha256, pt_sha);
+    Ok(())
+}
+
+/// A file as the code writes it, only with the fixed keys and nonces.
+fn write_file(blob_id: BlobId, contents: &[u8]) -> Result<Vec<u8>> {
+    let (store_id, gen_id) = (test_store_id(), 7);
+    let stream_key = derive_lcb2_stream_key(&fixed_file_key(), blob_id)?;
+    let blocks = contents.len().div_ceil(1 << 20).max(1);
+    let mut file = (0..blocks).try_fold(Vec::new(), |mut file, index| {
+        let block = &contents[index << 20..contents.len().min((index + 1) << 20)];
+        let aad = build_record_aad(store_id, gen_id, blob_id, index as u32, index + 1 == blocks);
+        let nonce = fixed_nonce(index);
+        file.extend(encrypt_lcb2_record_with_nonce(
+            &stream_key,
+            &nonce,
+            &aad,
+            block,
+        )?);
+        anyhow::Ok(file)
+    })?;
+    let header = Lcb2FooterHeader {
+        store_id,
+        gen_id,
+        blob_id,
+        plaintext_len: contents.len() as u64,
+    };
+    file.extend(seal_lcb2_footer_with_nonce(
+        &fixed_generation_key(),
+        &fixed_footer_nonce(),
+        header,
+        &fixed_file_key(),
+        &Sha256::digest(contents).into(),
+    )?);
+    Ok(file)
+}
+
+/// `tests/stores/saved.rs` opens the same files.
+#[test]
+fn empty_and_large_files_keep_their_bytes() -> Result<()> {
+    let empty = BlobId::parse("01950a1b-0000-7000-8000-00000000010a")?;
+    assert_eq!(
+        write_file(empty, b"")?,
+        include_bytes!("../../tests/stores/saved/empty.lcb2")
+    );
+
+    let two_blocks = BlobId::parse("01950a1b-0000-7000-8000-00000000f7e8")?;
+    let contents: Vec<u8> = (0..(1 << 20) + 17).map(|i| (i % 251) as u8).collect();
+    assert_eq!(
+        hex::encode(Sha256::digest(write_file(two_blocks, &contents)?)),
+        "37dcbd33ba52c00fef77a33d85eb979addc58da0e09df1160f6bdf7c973ccf27"
+    );
+    Ok(())
+}
+
+/// Each of these numbers uses more bytes than the ones in the other saved values.
+#[test]
+fn large_numbers_keep_their_bytes() -> Result<()> {
+    let store_id = test_store_id();
+    let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000a1b2")?;
+    let (block, gen_id, size) = (0x0102, 0x0102_0304, 0x01_0203_0405);
+    let (gen_kek, file_key) = (fixed_generation_key(), fixed_file_key());
+
+    let stream_key = derive_lcb2_stream_key(&file_key, blob_id)?;
+    let aad = build_record_aad(store_id, gen_id, blob_id, block, false);
+    assert_eq!(
+        hex::encode(encrypt_lcb2_record_with_nonce(
+            &stream_key,
+            &fixed_nonce(0),
+            &aad,
+            b"block"
+        )?),
+        "51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2dde25bca3bc264793462def4ad47e717\
+         eededc1e9b"
+    );
+
+    let header = Lcb2FooterHeader {
+        store_id,
+        gen_id,
+        blob_id,
+        plaintext_len: size,
+    };
+    let hash = fixed(0x21, 3);
+    let footer =
+        seal_lcb2_footer_with_nonce(&gen_kek, &fixed_footer_nonce(), header, &file_key, &hash)?;
+    assert_eq!(
+        hex::encode(footer),
+        "4c4342320003140001950a1b0000700080000000000000010102030401950a1b0000700080000000\
+         0000a1b200000001020304050b16212c37424d58636e79848f9aa5b0bbc6d1dce7f2fd08735173d1\
+         736c66035b0d8572c6624a96c29213286fb52d55750055e08e6df887dbada8ea5810a0c3ab14d14b\
+         6c2c0bdece4982970daac1e174d7a0274c7143018d6b7035b52ccd040c9ed699d1d732403242434c"
+    );
+    let opened = open_lcb2_footer(&footer, &make_runtime(store_id, gen_id, gen_kek)?, blob_id)?;
+    assert_eq!(opened.header, header);
+
+    let nonce = fixed_nonce(0);
+    let wrapped =
+        wrap_session_dek_with_nonce(&gen_kek, &nonce, store_id, gen_id, blob_id, size, &file_key)?;
+    assert_eq!(
+        hex::encode(wrapped),
+        "51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2bb6cc4b65d730e5364a2f1edb6bf9953\
+         70ad86a9998b3c833f598ffce9bcd8040080449ad62a6b4dbc386bac01bf4daa"
+    );
     Ok(())
 }
 
@@ -510,6 +637,39 @@ fn session_dek_wrap_unwrap_and_tamper_aad_rejection() -> Result<()> {
     Ok(())
 }
 
+/// An upload can go on after an update of the server, so both values are read by newer versions.
+#[test]
+fn the_state_of_an_upload_keeps_its_bytes() -> Result<()> {
+    let store_id = test_store_id();
+    let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000c5d6")?;
+    let (gen_kek, file_key, size) = (fixed_generation_key(), fixed_file_key(), 5_242_980);
+    let nonce = fixed_nonce(0);
+    let wrapped =
+        wrap_session_dek_with_nonce(&gen_kek, &nonce, store_id, 7, blob_id, size, &file_key)?;
+    assert_eq!(
+        hex::encode(wrapped),
+        "51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2bb6cc4b65d730e5364a2f1edb6bf9953\
+         70ad86a9998b3c833f598ffce9bcd804757aa78bb651c559bc4b91c09698b9c3"
+    );
+    let opened = unwrap_session_dek(&gen_kek, store_id, 7, blob_id, size, &wrapped)?;
+    assert_eq!(*opened, file_key);
+
+    // 100 bytes are one block of SHA-256 and a part of the next one.
+    let contents: Vec<u8> = (0..100usize).map(|i| ((i * 31 + 7) & 0xFF) as u8).collect();
+    let checkpoint = serialize_sha256_checkpoint(&Sha256::new_with_prefix(&contents));
+    assert_eq!(
+        hex::encode(checkpoint),
+        "000186042f4981eaa7dce4605ede24b2f58369d962d395de5e4dd12654c9a34d4352010000000000\
+         000024c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e50400\
+         0000000000000000000000000000000000000000000000000000"
+    );
+    assert_eq!(
+        deserialize_sha256_checkpoint(&checkpoint)?.finalize(),
+        Sha256::digest(&contents)
+    );
+    Ok(())
+}
+
 #[rstest]
 #[case::zero(0)]
 #[case::block_55(55)]
@@ -598,14 +758,16 @@ fn sha256_checkpoint_rejects_invalid_length_version_and_corrupt_state() {
     assert!(deserialize_sha256_checkpoint(&corrupt).is_err());
 }
 
+/// Its key has each kind of character that Base64 has.
 #[test]
-fn reads_envelopes_written_with_chrono() -> Result<()> {
-    let raw = format!(
-        r#"{{"version":{GEN_KEK_ENVELOPE_VERSION},"store_id":"01950a1b-0000-7000-8000-000000000001","gen_id":1,"algorithm":"{GEN_KEK_ENVELOPE_ALGORITHM}","created_at":"2026-12-10T09:00:00.123456789Z","kek_b64":"{}="}}"#,
-        "A".repeat(43)
-    );
-    let envelope: GenKekEnvelope = serde_json::from_str(&raw)?;
-    assert_eq!(*envelope.decode_kek()?, [0u8; 32]);
-    assert_eq!(serde_json::to_string(&envelope)?, raw);
+fn the_envelope_of_a_generation_key_keeps_its_text() -> Result<()> {
+    let text = r#"{"version":3,"store_id":"01950a1b-0000-7000-8000-000000000001","gen_id":7,"algorithm":"lcb2-xchacha20poly1305-v1","created_at":"2026-12-10T09:00:00.123456789Z","kek_b64":"AxQlNkdYaXqLnK2+z+DxAhMkNUZXaHmKm6y9zt/wARI="}"#;
+    let gen_kek = fixed_generation_key();
+    let mut written = GenKekEnvelope::new(test_store_id(), 7, &gen_kek)?;
+    written.created_at = "2026-12-10T09:00:00.123456789Z".parse()?;
+    assert_eq!(serde_json::to_string(&written)?, text);
+    let read: GenKekEnvelope = serde_json::from_str(text)?;
+    assert_eq!(*read.decode_kek()?, gen_kek);
+    assert_eq!(serde_json::to_string(&read)?, text);
     Ok(())
 }
