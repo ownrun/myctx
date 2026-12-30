@@ -22,7 +22,7 @@ Run the steps of the [CI](../.github/workflows/ci.yml) jobs that match your chan
 | SQL or the server | [Database](../.github/workflows/database.yml) / Access rules and migrations | [PostgreSQL](#postgresql) |
 | | Database / SQL style and types | `uv` and [`dbtype-lint`](https://github.com/ownrun/dbtype-lint) |
 | | [Server](../.github/workflows/server.yml) / Lint and unit tests | `rustup target add wasm32-unknown-unknown` |
-| | Server / API and storage tests | [PostgreSQL](#postgresql) |
+| | Server / API tests, and Command and storage tests | [PostgreSQL](#postgresql) |
 | The web console | [Frontend](../.github/workflows/frontend.yml) / Lint and unit tests | The same target |
 | The web console or the server | Frontend / Browser tests | [Trunk](#web-console), Google Chrome and [PostgreSQL](#postgresql) |
 | `Cargo.toml` or `Cargo.lock` | Lint / Dependencies and licenses | `cargo-machete` and `cargo-deny` |
