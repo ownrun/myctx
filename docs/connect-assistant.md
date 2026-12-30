@@ -120,7 +120,7 @@ Delete the note when done.
 | Problem | Check |
 | --- | --- |
 | Server unreachable | Hostname and `/mcp` path; operator [health check](operations.md#check-the-service). |
-| Callback or registration rejected | For the console, check the [OIDC redirect](setup.md#register-the-oidc-client). For an assistant, check its own redirect URI and registration with the provider. |
+| Callback or registration rejected | For the console, check the [OIDC redirect](server-installation.md#register-the-oidc-client). For an assistant, check its own redirect URI and registration with the provider. |
 | Account missing | Invitation link (request a new one if expired) or group membership. |
 | `INSUFFICIENT_SCOPE` | Compare `required_scopes` in the error with `effective_scopes` from `orient`. Authorize only the permissions needed for the task, reconnect and recheck. |
 

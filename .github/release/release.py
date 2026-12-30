@@ -25,7 +25,7 @@ def notes(tag, repo, changelog):
         raise SystemExit(f"Missing or empty CHANGELOG.md entry for {tag}")
     root = f"https://github.com/{repo}"
     text = section[1].strip().replace("](docs/", f"]({root}/blob/{tag}/docs/")
-    return (f"{text}\n\n[Install]({root}/blob/{tag}/docs/setup.md) | "
+    return (f"{text}\n\n[Install]({root}/blob/{tag}/docs/server-installation.md) | "
             f"[Verify downloads]({root}/blob/{tag}/SECURITY.md#verify-a-linux-binary) | "
             f"[Offline demo]({root}/releases/download/{tag}/myctx-demo.html)\n")
 

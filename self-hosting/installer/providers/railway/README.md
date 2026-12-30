@@ -4,9 +4,9 @@ The native template is in development. A verified Railway share link is still pe
 
 ## 1. How the native template works
 
-Railway supplies the public domain and service discovery. The app reads its public TOML directly from a Railway variable. The only user inputs are the issuer and public console client ID from [OIDC registration](../../../../docs/setup.md#register-the-oidc-client). Once Railway assigns a domain, register its exact callback at your provider.
+Railway supplies the public domain and service discovery. The app reads its public TOML directly from a Railway variable. The only user inputs are the issuer and public console client ID from [OIDC registration](../../../../docs/server-installation.md#register-the-oidc-client). Once Railway assigns a domain, register its exact callback at your provider.
 
-The services can start in any order on first installation. The private [bootstrap job](../../../../docs/setup.md#database-bootstrap) initializes PostgreSQL and migrates the schema as the owner. The app retries database startup checks for a limited time and never receives the owner or administrator password. The app uses Railway's root UID setting for its [root-owned volume](https://docs.railway.com/volumes). Database access still runs as the restricted runtime role.
+The services can start in any order on first installation. The private [bootstrap job](../../../../docs/server-installation.md#database-bootstrap) initializes PostgreSQL and migrates the schema as the owner. The app retries database startup checks for a limited time and never receives the owner or administrator password. The app uses Railway's root UID setting for its [root-owned volume](https://docs.railway.com/volumes). Database access still runs as the restricted runtime role.
 
 The setup job should exit successfully. Check its logs if the app times out. For upgrades, [back up first and pause writes](../../../../docs/operations.md#upgrade). Update all myctx image references together and run the bootstrap job before starting the new server.
 
@@ -56,7 +56,7 @@ railway config apply --file railway.ts
 railway domain --service myctx --port 8090
 ```
 
-Set the app's OIDC inputs in the dashboard and redeploy it once the domain exists. Verify [public routing and sign-in](../../../../docs/setup.md#42-verify-the-public-endpoint), upload a fictional document and confirm it survives a redeploy. Check that the bootstrap job exited successfully and only the app has public networking.
+Set the app's OIDC inputs in the dashboard and redeploy it once the domain exists. Verify [public routing and sign-in](../../../../docs/server-installation.md#42-verify-the-public-endpoint), upload a fictional document and confirm it survives a redeploy. Check that the bootstrap job exited successfully and only the app has public networking.
 
 Generate an [unpublished draft](https://docs.railway.com/cli/templates#railway-templates-create) in the linked project.
 

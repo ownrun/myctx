@@ -31,7 +31,7 @@ git clone --branch vX.Y.Z --depth 1 https://github.com/ownrun/myctx.git
 cd myctx
 ```
 
-Continue with `docs/setup.md` from that checkout so the instructions match the image and database roles.
+Continue with this guide in the `docs/` folder of that checkout so the instructions match the image and database roles.
 
 <a name="11-nixos-host"></a>
 <a name="nixos-host"></a>
@@ -280,7 +280,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://ctx.example.com/readyz
 
 With `registration = "group"` or `"anyone"`, signing in at `https://ctx.example.com` creates your account. With `"invite_only"`, the database owner first runs `myctx users add` and `myctx users invite` (see `myctx users --help`); open the `/invite/` link.
 
-Confirm your identity in **Settings > Account**. [Connect an agent](agent-setup.md) and run `orient`. Check that the username matches and review the granted permissions. The template starts with read access. To try a read-only search, [upload a fictional file](using.md#first-document) first.
+Confirm your identity in **Settings > Account**. [Connect an agent](connect-assistant.md) and run `orient`. Check that the username matches and review the granted permissions. The template starts with read access. To try a read-only search, [upload a fictional file](using.md#first-document) first.
 
 If you configured embeddings, [enroll your account](#enroll-and-verify). Before storing real data, [check the service](operations.md#check-the-service) and [test backup and restore](operations/backup-and-restore.md#back-up-the-instance).
 

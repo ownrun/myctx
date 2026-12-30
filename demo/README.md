@@ -8,7 +8,7 @@ This local demo uses HTTP and public [test accounts](bootstrap/users.json). Use 
 
 Run this on the same computer as your coding agent. The demo runs the published image of the latest release, so use the files of the same release.
 
-The [bootstrap job](../docs/setup.md#database-bootstrap) initializes a fresh database and checks it on restart. Databases created by the previous demo scripts are not supported.
+The [bootstrap job](../docs/server-installation.md#database-bootstrap) initializes a fresh database and checks it on restart. Databases created by the previous demo scripts are not supported.
 
 In v0.1.10 and earlier, the demo is in `examples/integrations/rauthy-external-as`. Use that directory in the commands below if you check out one of them.
 

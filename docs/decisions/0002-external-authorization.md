@@ -26,4 +26,4 @@ An external OAuth 2.1/OIDC server issues tokens; `myctx` [validates the audience
 
 ## 4. Consequences
 
-Sign-in policy lives in one place. The provider must support the [required client flows](../setup.md#register-the-oidc-client); its outage blocks new sign-ins. Token and session lifetimes differ, requiring a [local revocation path](../operations.md#manage-people-and-sessions).
+Sign-in policy lives in one place. The provider must support the [required client flows](../server-installation.md#register-the-oidc-client); its outage blocks new sign-ins. Token and session lifetimes differ, requiring a [local revocation path](../operations.md#manage-people-and-sessions).

@@ -7,7 +7,7 @@
   "links": {
     "github": "https://github.com/ownrun/myctx",
     "website": "https://github.com/ownrun/myctx",
-    "docs": "https://github.com/ownrun/myctx/blob/main/docs/setup.md"
+    "docs": "https://github.com/ownrun/myctx/blob/main/docs/server-installation.md"
   },
   "tags": ["mcp", "productivity", "postgresql"]
 }

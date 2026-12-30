@@ -1,6 +1,6 @@
 # Pocket ID OIDC provider
 
-Web Console sign-in. MCP OAuth rules: [Register the OIDC client](../../docs/setup.md#register-the-oidc-client).
+Web Console sign-in. MCP OAuth rules: [Register the OIDC client](../../docs/server-installation.md#register-the-oidc-client).
 
 <a name="register-the-browser-client"></a>
 
@@ -36,4 +36,4 @@ provider = "pocket-id"
 
 ## 3. Verify access
 
-[Sign in](../../docs/setup.md#first-sign-in) as an allowed-group member. MCP: [`orient` check](../../docs/agent-setup.md#check-the-connection); local test: [Local MCP agent demo](../../demo/README.md).
+[Sign in](../../docs/server-installation.md#first-sign-in) as an allowed-group member. MCP: [`orient` check](../../docs/connect-assistant.md#check-the-connection); local test: [Local MCP agent demo](../../demo/README.md).

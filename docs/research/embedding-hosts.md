@@ -55,7 +55,7 @@ collect data. If none qualifies, requests fail and search uses keywords.
 Left out: Parasail sells BGE-M3 but its documentation does not name the model
 ID, so it is available only through OpenRouter. Fireworks runs it only on a rented GPU. OpenAI, Google, Cohere, Voyage and
 Jina sell their own models. OpenAI works through its
-[endpoint URL](../setup.md#embeddings-and-semantic-search) at the full vector size.
+[endpoint URL](../server-installation.md#embeddings-and-semantic-search) at the full vector size.
 
 ## 4. Checking a host
 

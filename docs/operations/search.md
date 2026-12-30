@@ -40,7 +40,7 @@ Agents pass `search_aliases` to `save_record` ([workflow](../using.md#find-a-sou
 
 Every file is a search result of its own and can be found by its name and description. A document is not found by the text of its files. A sensitive file or note is found only by its title, tags and prefix, also in the console. An assistant does not find files it may not read by their contents or description. Embeddings do not read PDFs. They work with the text that is already saved.
 
-The worker reads files of up to 2 MiB and saves their text in `context.record_pages`. It is plaintext there, also for files in an encrypted store. Text that was saved before you encrypt a file stays there ([trust boundary](../architecture.md#trust-boundaries)). The text stays when you archive or replace the file, but a search does not find it there. When you mark a file as sensitive, its text is deleted, also that of its earlier versions. If you make it ordinary again, the worker reads text and JSON again as in the table above, but the text of PDFs and scans does not come back. Review [provider settings](../setup.md#embeddings-and-semantic-search) before enabling file embeddings.
+The worker reads files of up to 2 MiB and saves their text in `context.record_pages`. It is plaintext there, also for files in an encrypted store. Text that was saved before you encrypt a file stays there ([trust boundary](../architecture.md#trust-boundaries)). The text stays when you archive or replace the file, but a search does not find it there. When you mark a file as sensitive, its text is deleted, also that of its earlier versions. If you make it ordinary again, the worker reads text and JSON again as in the table above, but the text of PDFs and scans does not come back. Review [provider settings](../server-installation.md#embeddings-and-semantic-search) before enabling file embeddings.
 
 **Purge.** Stop the workers and run `TRUNCATE context.record_pages;` as the database owner. This also clears page vectors. When the worker starts, it saves the text of text and JSON files again, but not of archived files, and of files in an encrypted store only with embeddings for files. **The text of PDFs and scans is lost for good,** also that of archived files and earlier versions, because the worker cannot read them.
 
@@ -48,7 +48,7 @@ The worker reads files of up to 2 MiB and saves their text in `context.record_pa
 
 ## 4. Optional semantic search
 
-For a new installation, follow [embeddings and semantic search](../setup.md#embeddings-and-semantic-search) through enrollment and verification. Review [trust boundaries](../architecture.md#trust-boundaries), [ranking](../architecture.md#semantic-search) and [ADR 0004](../decisions/0004-search-architecture.md) before changing what the encoder receives.
+For a new installation, follow [embeddings and semantic search](../server-installation.md#embeddings-and-semantic-search) through enrollment and verification. Review [trust boundaries](../architecture.md#trust-boundaries), [ranking](../architecture.md#semantic-search) and [ADR 0004](../decisions/0004-search-architecture.md) before changing what the encoder receives.
 
 **What happens to your text**
 
@@ -65,7 +65,7 @@ For a new installation, follow [embeddings and semantic search](../setup.md#embe
 
 ### 4.1 Change host
 
-All hosts of BGE-M3 share the stored vectors, so nothing is indexed again. Replace the [provider settings](../setup.md#embeddings-and-semantic-search), then check the new host with the same settings:
+All hosts of BGE-M3 share the stored vectors, so nothing is indexed again. Replace the [provider settings](../server-installation.md#embeddings-and-semantic-search), then check the new host with the same settings:
 
 ```sh
 myctx embeddings check
@@ -77,7 +77,7 @@ It sends fixed sentences, never your content, and reports the reply time and whe
 
 ### 4.2 Change model
 
-An installation with a single [provider](../setup.md#embeddings-and-semantic-search) can keep running without registration. Its profile is called `default`. Register it before switching models so existing vectors remain searchable during backfill.
+An installation with a single [provider](../server-installation.md#embeddings-and-semantic-search) can keep running without registration. Its profile is called `default`. Register it before switching models so existing vectors remain searchable during backfill.
 
 **Prepare a second encoder.** Review the destination before sending enrolled content to it. Each maintained model consumes storage and shares the embedding budget. Use a new served model identifier when weights or preprocessing change, even if the vector width stays the same. Keep the old profile intact for rollback.
 
@@ -118,11 +118,11 @@ Remove the retired provider settings from all services. You can register the sam
 
 ### 4.3 Enable pgvector (Compose or systemd)
 
-For a new database, follow the [Compose](../setup.md#compose-with-semantic-search) or [systemd](../setup.md#systemd-embeddings) installation steps.
+For a new database, follow the [Compose](../server-installation.md#compose-with-semantic-search) or [systemd](../server-installation.md#systemd-embeddings) installation steps.
 
 **Existing Compose database.** [Back up and test a restore](backup-and-restore.md#back-up-the-instance). Test the [overlay](../../self-hosting/docker/compose.embeddings.yaml) on the restored copy before changing the live database. Keep the existing volume. Initialization scripts run only for an empty database.
 
-After [configuring the overlay and provider](../setup.md#compose-with-semantic-search), run these commands from `self-hosting/docker` during maintenance.
+After [configuring the overlay and provider](../server-installation.md#compose-with-semantic-search), run these commands from `self-hosting/docker` during maintenance.
 
 ```sh
 docker compose stop myctx worker
@@ -132,7 +132,7 @@ docker compose run --rm admin db migrate
 docker compose up -d --wait --force-recreate myctx worker
 ```
 
-For an existing systemd installation, stop myctx, [enable pgvector and configure the service](../setup.md#systemd-embeddings), then [run the owner migration and check](../setup.md#prepare-postgresql). [Make the unit of the worker again](../setup.md#systemd-worker), then start `myctx` and `myctx-worker`.
+For an existing systemd installation, stop myctx, [enable pgvector and configure the service](../server-installation.md#systemd-embeddings), then [run the owner migration and check](../server-installation.md#prepare-postgresql). [Make the unit of the worker again](../server-installation.md#systemd-worker), then start `myctx` and `myctx-worker`.
 
 Run the migration even if the schema was already current when you enabled pgvector. It converts any existing embedding arrays to native vectors without contacting the encoder. Allow time and disk space for both table rewrites. Keep pgvector installed while the database contains native vectors, including when semantic search is disabled.
 
@@ -154,7 +154,7 @@ myctx embeddings enable --circle family
 
 `--all` covers current users and active circles only.
 
-**Upgrading an existing installation.** Check coverage with `myctx embeddings`. Entries marked `notes only` keep their previous coverage even if you repeat `enable`. Review [what the encoder receives](../setup.md#enroll-and-verify) before extending those enrollments. Upgrade both a participating user and the circle for shared files. The following commands leave unenrolled accounts unchanged.
+**Upgrading an existing installation.** Check coverage with `myctx embeddings`. Entries marked `notes only` keep their previous coverage even if you repeat `enable`. Review [what the encoder receives](../server-installation.md#enroll-and-verify) before extending those enrollments. Upgrade both a participating user and the circle for shared files. The following commands leave unenrolled accounts unchanged.
 
 ```sh
 myctx embeddings upgrade --user alice
