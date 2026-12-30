@@ -1,5 +1,3 @@
-use std::fs;
-
 use anyhow::{Context as _, Result};
 use myctx_test_basics::{test_encode_bech32, test_pq_age_recipient};
 use secrecy::ExposeSecret as _;
@@ -60,33 +58,6 @@ fn age_recipient_validates_pq_classical_and_rejects_secret_keys()
         AgeRecipient::try_new(&bad_len_pq),
         Err(AgeRecipientError::InvalidRecipient)
     );
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test]
-fn read_secret_file_enforces_owner_only_mode_and_size_cap() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let dir = tempfile::tempdir()?;
-    let key_path = dir.path().join("identities.key");
-    let pq_id = age::pq::Identity::generate();
-    let raw_key = pq_id.to_string().expose_secret().to_string();
-    fs::write(&key_path, &raw_key)?;
-
-    fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644))?;
-    assert!(ParsedIdentities::read_secret_file(&key_path).is_err());
-
-    fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600))?;
-    let secret = ParsedIdentities::read_secret_file(&key_path)?;
-    assert_eq!(secret.expose_secret(), raw_key);
-    let parsed = ParsedIdentities::from_file(&key_path, false)?;
-    assert_eq!(parsed.pq_count(), 1);
-
-    let oversized = dir.path().join("oversized.key");
-    fs::write(&oversized, vec![b'a'; MAX_IDENTITIES_BYTES + 1])?;
-    fs::set_permissions(&oversized, fs::Permissions::from_mode(0o600))?;
-    assert!(ParsedIdentities::read_secret_file(&oversized).is_err());
     Ok(())
 }
 

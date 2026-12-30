@@ -141,8 +141,6 @@ pub enum StoreOptions {
 pub struct MaintenanceOptions {
     pub store_name: StoreName,
     pub store: EncryptedStoreOptions,
-    /// `None` if the command gets the private `age` keys in another way, or needs none.
-    pub identities: Option<SecretString>,
 }
 
 /// Where the keys of an encrypted store are.

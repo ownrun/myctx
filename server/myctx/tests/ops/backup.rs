@@ -26,11 +26,7 @@ use myctx_types::{StoreId, StoreName};
 use secrecy::SecretString;
 use uuid::Uuid;
 
-use super::cli::cli_with;
-
-fn no_file(_: &str) -> std::io::Result<String> {
-    Err(std::io::ErrorKind::NotFound.into())
-}
+use crate::cli::cli_with;
 
 // Uses the same PostgreSQL 18 programs as the service, after a change of the generation key and before `gc`.
 #[tokio::test]
@@ -55,18 +51,14 @@ async fn a_restored_backup_opens_all_files() -> Result<()> {
         let load = |toml: &str| {
             let variable =
                 |v: &str| (v == "MYCTX_STORE_LOCAL_ENC_IDENTITIES").then(|| private.clone());
-            Config::from_toml_for_encrypted_cli_with_env(toml, &name, true, variable, no_file)
+            Config::from_toml_for_encrypted_cli_with_env(toml, &name, true, variable)
         };
         let new_store = format!(
             "{encrypted}\n[files.stores.local_enc.encryption]\nmode = \"encrypted\"\n\
              recipient_policy = \"pq-required\"\nrecipients = [\"{recipient}\"]\n"
         );
-        let new_store = Config::from_toml_for_encrypted_keys_init_with_env(
-            &new_store,
-            &name,
-            |_| None,
-            no_file,
-        )?;
+        let new_store =
+            Config::from_toml_for_encrypted_keys_init_with_env(&new_store, &name, |_| None)?;
         let first =
             run_keys_init_encrypted(&stores::key_setup(&new_store), Some(&parsed), false).await?;
         let generations = |active, all: &[(u32, &str)]| {
@@ -209,7 +201,6 @@ prefix = "prod"
                 files,
                 target: EncryptedStoreCliTarget::Local(Box::new(local)),
                 identities: None,
-                identities_path: None,
             };
             let store = stores::open_encrypted_store(&bundle, &secret).await?;
             let pool = connect(&restored_db.owner_url).await?;

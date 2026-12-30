@@ -98,16 +98,14 @@ recipients = ["{pub1}", "{pub_recovery}"]
         endpoint = mock_s3.endpoint(),
         bucket = mock_s3.bucket(),
     );
-    let bootstrap_bundle = Config::from_toml_for_encrypted_keys_init_with_env(
-        &bootstrap_toml,
-        &store_name,
-        |var| match var {
-            "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some(access_key.to_string()),
-            "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some(secret_key.to_string()),
-            _ => None,
-        },
-        |_p| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
-    )?;
+    let bootstrap_bundle =
+        Config::from_toml_for_encrypted_keys_init_with_env(&bootstrap_toml, &store_name, |var| {
+            match var {
+                "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some(access_key.to_string()),
+                "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some(secret_key.to_string()),
+                _ => None,
+            }
+        })?;
 
     let parsed_id1 = ParsedIdentities::parse(id1.to_string().expose_secret(), false)?;
     let setup = stores::key_setup(&bootstrap_bundle);
@@ -195,14 +193,10 @@ recipients = ["{pub1}", "{pub_recovery}"]
             StoreSecrets {
                 s3: Some(S3Credentials {
                     access_key_id: SecretString::from(access_key.to_string()),
-                    access_key_id_path: None,
                     secret_access_key: SecretString::from(secret_key.to_string()),
-                    secret_access_key_path: None,
                     session_token: None,
-                    session_token_path: None,
                 }),
                 identities: Some(id_secret.clone()),
-                identities_path: None,
             },
         );
         let mut secrets = default_test_runtime_secrets(env.proxy_url.clone(), HashMap::new());
@@ -892,22 +886,19 @@ recipients = [{recipients_toml}]
         id1.to_string().expose_secret(),
         id2.to_string().expose_secret()
     );
-    let rewrap_bundle = Config::from_toml_for_encrypted_cli_with_env(
-        &dual_toml_v2,
-        &store_name,
-        true,
-        |var| match var {
-            "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some(access_key.to_string()),
-            "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some(secret_key.to_string()),
-            "MYCTX_STORE_MYB2_IDENTITIES" => Some(both_ids.clone()),
-            _ => None,
-        },
-        |_p| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
-    )?;
+    let rewrap_bundle =
+        Config::from_toml_for_encrypted_cli_with_env(&dual_toml_v2, &store_name, true, |var| {
+            match var {
+                "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some(access_key.to_string()),
+                "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some(secret_key.to_string()),
+                "MYCTX_STORE_MYB2_IDENTITIES" => Some(both_ids.clone()),
+                _ => None,
+            }
+        })?;
     let rewrap_out = run_keys_rewrap_encrypted(
         &stores::maintenance(&rewrap_bundle)?,
         None,
-        None,
+        &ParsedIdentities::parse(&both_ids, false)?,
         None,
         false,
     )
@@ -1102,7 +1093,6 @@ recipients = [{recipients_toml}]
     // ------------------------------------------------------------------------
     let offline_dir = TestTempDir::new("s3-recover")?;
     let key_file = offline_dir.join("gen-1.age");
-    let id_file = offline_dir.join("recovery.key");
     let raw_ct_file = offline_dir.join("blob.lcb2");
     let recovered_file = offline_dir.join("recovered.pdf");
 
@@ -1112,12 +1102,6 @@ recipients = [{recipients_toml}]
             .get_raw_object("prod/keys/gen-1.age")
             .context("missing prod/keys/gen-1.age in mock_s3")?,
     )?;
-    std::fs::write(&id_file, &recovery_raw)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&id_file, std::fs::Permissions::from_mode(0o600))?;
-    }
     std::fs::write(
         &raw_ct_file,
         mock_s3
@@ -1125,14 +1109,16 @@ recipients = [{recipients_toml}]
             .context("missing large blob in mock_s3")?,
     )?;
 
-    let recovered_info = run_recover_blob_offline(&RecoverBlobOfflineOptions {
-        key_file,
-        identity_file: id_file,
-        store_id: init_outcome.store_id,
-        blob_id: large_blob_id,
-        input_path: raw_ct_file,
-        output_path: recovered_file.clone(),
-    })?;
+    let recovered_info = run_recover_blob_offline(
+        &RecoverBlobOfflineOptions {
+            key_file,
+            store_id: init_outcome.store_id,
+            blob_id: large_blob_id,
+            input_path: raw_ct_file,
+            output_path: recovered_file.clone(),
+        },
+        ParsedIdentities::parse(&recovery_raw, false)?,
+    )?;
     assert_eq!(recovered_info.plaintext_len, large_len as u64);
     assert_eq!(recovered_info.plaintext_sha256_hex, large_checksum);
     assert_eq!(std::fs::read(&recovered_file)?, large_pdf);

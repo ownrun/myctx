@@ -1,12 +1,9 @@
 use std::collections::HashSet;
 use std::fmt;
-use std::fs;
-use std::io::Read as _;
-use std::path::Path;
 use std::str::FromStr as _;
 
 use anyhow::{Context as _, Result};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
@@ -100,52 +97,6 @@ impl ParsedIdentities {
             .iter()
             .map(|identity| Ok(AgeRecipient::try_new_pq(identity.to_public().to_string())?))
             .collect()
-    }
-
-    /// Read an owner-only (`mode & 0o077 == 0`) age identities file bounded to 64 KiB via a
-    /// single opened file descriptor (`fstat` + bounded read, eliminating stat/read TOCTOU).
-    pub fn read_secret_file(path: &Path) -> Result<SecretString> {
-        let file = fs::File::open(path)
-            .with_context(|| format!("failed opening age identities file {}", path.display()))?;
-        let meta = file
-            .metadata()
-            .with_context(|| format!("failed to stat age identities file {}", path.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = meta.permissions().mode() & 0o777;
-            if mode & 0o077 != 0 {
-                anyhow::bail!(
-                    "age identities file {} has overly permissive mode {:04o}; expected 0600 or 0400 (no group/world permissions)",
-                    path.display(),
-                    mode
-                );
-            }
-        }
-        let max_bytes = MAX_IDENTITIES_BYTES as u64;
-        if meta.len() > max_bytes {
-            anyhow::bail!(
-                "age identities file {} exceeds maximum size of {MAX_IDENTITIES_BYTES} bytes",
-                path.display()
-            );
-        }
-        let mut raw = Zeroizing::new(String::new());
-        file.take(max_bytes + 1)
-            .read_to_string(&mut raw)
-            .with_context(|| format!("failed to read age identities file {}", path.display()))?;
-        if raw.len() > MAX_IDENTITIES_BYTES {
-            anyhow::bail!(
-                "age identities file {} exceeds maximum size of {MAX_IDENTITIES_BYTES} bytes",
-                path.display()
-            );
-        }
-        Ok(SecretString::from(raw.to_string()))
-    }
-
-    /// Load and parse an owner-only (`mode & 0o077 == 0`) identities file bounded to 64 KiB.
-    pub fn from_file(path: &Path, allow_legacy_classical: bool) -> Result<Self> {
-        let secret = Self::read_secret_file(path)?;
-        Self::parse(secret.expose_secret(), allow_legacy_classical)
     }
 
     /// Total number of deduplicated identities loaded.

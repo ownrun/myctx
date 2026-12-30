@@ -103,7 +103,6 @@ pub fn maintenance(bundle: &EncryptedStoreCliConfig) -> Result<MaintenanceOption
     Ok(MaintenanceOptions {
         store_name: bundle.store_name.clone(),
         store: encrypted_store(&bundle.target, &bundle.files)?,
-        identities: bundle.identities.clone(),
     })
 }
 
@@ -246,16 +245,12 @@ mod tests {
         let recipient = test_pq_age_recipient(81)?;
         let s3 = crate::S3Credentials {
             access_key_id: SecretString::from("AKIA_TEST"),
-            access_key_id_path: None,
             secret_access_key: SecretString::from("SECRET_TEST"),
-            secret_access_key_path: None,
             session_token: Some(SecretString::from("SESSION_TEST")),
-            session_token_path: None,
         };
         let secrets = |s3, identities: &str| StoreSecrets {
             s3,
             identities: Some(SecretString::from(identities)),
-            identities_path: None,
         };
         config(
             &format!(

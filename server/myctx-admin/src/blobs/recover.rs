@@ -4,13 +4,17 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{ArgGroup, Args};
+use myctx_age_keys::ParsedIdentities;
 use myctx_blobs::maintenance::{
     RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, run_recover_blob_from_store,
     run_recover_blob_offline,
 };
-use myctx_config::Config;
 use myctx_config::stores;
+use myctx_config::{Config, read_secret_file};
 use myctx_types::{BlobId, StoreId, StoreName};
+use secrecy::ExposeSecret as _;
+
+use crate::key_file::{allows_classical, read_identities, take_identities};
 
 #[derive(Args)]
 #[command(group(
@@ -62,21 +66,30 @@ pub async fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
     let info = if let Some(ref raw_store) = args.store {
         let store_name = StoreName::parse_strict(raw_store)
             .map_err(|e| anyhow::anyhow!("invalid --store {raw_store:?}: {e}"))?;
-        let bundle = Config::load_encrypted_store_for_cli(&store_name, args.identity.is_none())?;
-        run_recover_blob_from_store(
-            &stores::maintenance(&bundle)?,
-            &RecoverBlobFromStoreOptions {
-                blob_id,
-                output_path: args.output,
-                identity_override: args.identity,
-            },
-        )
-        .await?
+        let mut bundle =
+            Config::load_encrypted_store_for_cli(&store_name, args.identity.is_none())?;
+        let options = RecoverBlobFromStoreOptions {
+            blob_id,
+            output_path: args.output,
+        };
+        let identities = match &args.identity {
+            Some(path) => {
+                let with_file = || format!("cannot use --identity {}", path.display());
+                let text = read_secret_file(path).with_context(with_file)?;
+                // The store takes the text. This only names the file if it has no valid keys.
+                let allow_classical = allows_classical(bundle.target.encryption());
+                ParsedIdentities::parse(text.expose_secret(), allow_classical)
+                    .with_context(with_file)?;
+                text
+            }
+            None => take_identities(&mut bundle)?,
+        };
+        run_recover_blob_from_store(&stores::maintenance(&bundle)?, identities, &options).await?
     } else {
         let key_file = args
             .key_file
             .context("--key-file is required in offline recover-blob mode")?;
-        let identity_file = args
+        let identity = args
             .identity
             .context("--identity is required in offline recover-blob mode")?;
         let raw_store_id = args
@@ -88,14 +101,18 @@ pub async fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
         let store_id = StoreId::parse(&raw_store_id)
             .map_err(|e| anyhow::anyhow!("invalid --store-id {raw_store_id:?}: {e}"))?;
 
-        run_recover_blob_offline(&RecoverBlobOfflineOptions {
-            key_file,
-            identity_file,
-            store_id,
-            blob_id,
-            input_path,
-            output_path: args.output,
-        })?
+        // Also with classical keys, so that old archived stores stay recoverable.
+        let identities = read_identities("--identity", &identity, true)?;
+        run_recover_blob_offline(
+            &RecoverBlobOfflineOptions {
+                key_file,
+                store_id,
+                blob_id,
+                input_path,
+                output_path: args.output,
+            },
+            identities,
+        )?
     };
 
     println!(

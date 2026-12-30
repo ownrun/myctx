@@ -212,7 +212,7 @@ Nothing was changed in any of these cases.
 | --- | --- |
 | `Upgrade with the server key and the recovery key` | [Make the new keys](#turn-on-encryption). |
 | `needs their key once`, `needs the old one once` | [Pass the old key](#enable-secrets). |
-| `failed to read MYCTX_SECRETS_KEY_FILE` or `MYCTX_SOURCES_KEY_FILE` | Check the path. The user that runs the command must be able to read the file. |
+| `failed to read MYCTX_SECRETS_KEY_FILE` or `MYCTX_SOURCES_KEY_FILE` | Check the path. The user that runs the command must be able to read the file, and nobody else: make them its owner and set mode `0600`. |
 | `invalid MYCTX_SECRETS_KEY` or `MYCTX_SOURCES_KEY` | The key is 32 bytes as 64 hex characters or base64. |
 | `the secret value was encrypted with key ..., but MYCTX_SECRETS_KEY is key ...` | This is another key. Find the one that your server used. The two short codes identify the keys and are safe to share. |
 | `secret values that are not encrypted` | A version before v0.1.10 saved them. [Encrypt them](../../CHANGELOG.md#encrypt-existing-secrets) with v0.1.10, then upgrade. |

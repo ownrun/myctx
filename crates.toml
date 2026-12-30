@@ -40,8 +40,8 @@ uses = ["myctx-age-keys", "myctx-types"]
 
 [crates.myctx-age-keys]
 layer = "engine"
-question = "Can this key file be used?"
-never_knows = "What a key opens, which settings name the file, or who asks"
+question = "Is this an `age` key that we can use?"
+never_knows = "Files, what a key opens, which settings name it, or who asks"
 uses = []
 
 [crates.myctx-sealing]
@@ -139,7 +139,6 @@ question = "How do I find it? This includes the lists of documents and files."
 never_knows = "How it is changed"
 uses = [
   "myctx-access",
-  "myctx-age-keys",
   "myctx-caller",
   "myctx-db",
   "myctx-records",

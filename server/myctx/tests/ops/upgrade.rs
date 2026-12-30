@@ -14,8 +14,8 @@ use myctx_types::{PluginUuid, RecordUuid, SealedValue, VersionUuid};
 use secrecy::ExposeSecret as _;
 use sqlx::Executor as _;
 
-use super::cli::cli_with;
-use super::worker::config;
+use crate::cli::cli_with;
+use crate::worker::config;
 
 /// The values were encrypted by an older version for this document, with the public key of the demo.
 /// The first value of the Wi-Fi password was replaced in the save that added it.
@@ -125,6 +125,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         assert!(refusal.contains("Nothing was changed"), "{refusal}");
         let key_file = dir.join("secrets_key");
         fs::write(&key_file, "08".repeat(32))?;
+        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600))?;
         let key_path = key_file.to_str().context("path")?;
         let with_wrong_file = [("MYCTX_SECRETS_KEY_FILE", key_path)];
         let refusal = cli_with(db, &with_wrong_file, &migrate, Some("encrypted with key 9b3738f3e41c42d4"))?;

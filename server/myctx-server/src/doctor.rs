@@ -1,6 +1,5 @@
 use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::ParsedIdentities;
@@ -12,7 +11,6 @@ use myctx_config::stores;
 use myctx_config::{
     ClientAuthMethod, Config, LocalEncryptedConfig, LocalPlaintextConfig, ProviderRegistrationMode,
     RecipientPolicy, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
-    verify_s3_credentials_file_modes,
 };
 use myctx_db::db::DbPools;
 use myctx_identity::probe_oidc_provider_discovery_and_jwks;
@@ -112,7 +110,7 @@ pub async fn run_doctor_with_config(config: &Config) -> DoctorReport {
     DoctorReport { checks }
 }
 
-/// `[1]` Validate required runtime secrets and strict `0600`/`0400` permissions on secret files.
+/// `[1]` Validate required runtime secrets. The rights of their files were checked when they were read.
 pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
     let result = (|| -> Result<String> {
         let mut parts = Vec::new();
@@ -133,11 +131,8 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
                     provider.client_auth
                 );
             }
-            if let Some(path) = config.secrets.oidc_client_secret_path(pid) {
-                let perm = check_key_file_permissions(path, "OIDC client secret file")?;
-                oidc_secret_parts.push(format!("{pid}:{perm}"));
-            } else if config.secrets.oidc_client_secret(pid).is_some() {
-                oidc_secret_parts.push(format!("{pid}:env var"));
+            if config.secrets.oidc_client_secret(pid).is_some() {
+                oidc_secret_parts.push(pid);
             }
             anyhow::Ok(())
         })?;
@@ -161,23 +156,14 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
                     "auth.external_as.introspect = true requires {env_name} or {env_name}_FILE"
                 );
             }
-            if let Some(ref path) = config.secrets.introspection_client_secret_path {
-                let perm = check_key_file_permissions(path, "introspection client secret file")?;
-                parts.push(format!("introspection secret ok ({perm})"));
-            } else {
-                parts.push("introspection secret ok (env var)".to_string());
-            }
+            parts.push("introspection secret ok".to_string());
         }
 
         // 3. The key that opens the key of the database
         if let Some(key) = &config.secrets.server_key {
             ParsedIdentities::parse(key.expose_secret(), false)
                 .context("invalid MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")?;
-            let source = match &config.secrets.server_key_path {
-                Some(path) => check_key_file_permissions(path, "server key file")?,
-                None => "env var".to_string(),
-            };
-            parts.push(format!("server key ok ({source})"));
+            parts.push("server key ok".to_string());
         }
 
         // All other settings and secrets that stop the server when it starts.
@@ -201,32 +187,8 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
             index: 1,
             name: "Config & secret files",
             passed: false,
-            detail: err.to_string(),
+            detail: format!("{err:#}"),
         },
-    }
-}
-
-/// Verify that a secret key file on disk is not group- or world-accessible (`0600` or `0400`).
-pub fn check_key_file_permissions(path: &Path, label: &str) -> Result<String> {
-    let meta =
-        fs::metadata(path).with_context(|| format!("failed to stat {label} {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = meta.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            anyhow::bail!(
-                "{label} {} has mode {:04o}; expected 0600 or 0400 (no group/world permissions)",
-                path.display(),
-                mode
-            );
-        }
-        Ok(format!("file mode {mode:04o}"))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        Ok("file readable".to_string())
     }
 }
 
@@ -279,11 +241,10 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
 ///   no encrypted store artifacts (`.myctx-store`, `keys`, `blobs`).
 /// - `LocalEncrypted`: verifies `root`, `keys/`, `blobs/`, `.tmp/` exist as non-symlink `0700`
 ///   dirs, no `sha256` artifact, valid `.myctx-store` (`store_id` match; warns on
-///   `initial_store_name` mismatch), identity file
-///   mode `0400`/`0600`, lists `keys/gen-*.age`, eagerly decrypts & commitment-verifies every
+///   `initial_store_name` mismatch), lists `keys/gen-*.age`, eagerly decrypts & commitment-verifies every
 ///   allowlisted generation (immediately zeroizing KEKs), and warns on unlisted/out-of-range
 ///   `gen-*.age`.
-/// - `S3Encrypted`: verifies secret file permissions, executes `ListObjectsV2` on `<prefix>/keys/`,
+/// - `S3Encrypted`: executes `ListObjectsV2` on `<prefix>/keys/`,
 ///   eagerly decrypts & verifies every generation against its SHA-256 commitment, and warns on
 ///   unlisted/retired or out-of-range `gen-<N>.age`.
 pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
@@ -381,10 +342,6 @@ async fn verify_encrypted_store_keys(
     location_label: &str,
     warnings: &mut Vec<String>,
 ) -> Result<String> {
-    if let Some(p) = config.secrets.store_identities_path(store_name) {
-        let _ = check_key_file_permissions(p, "age identities file")?;
-    }
-
     let identities_raw = config
         .secrets
         .store_identities(store_name)
@@ -494,7 +451,6 @@ async fn check_s3_store(
         .secrets
         .s3_credentials(store_name)
         .with_context(|| format!("missing S3 credentials for store {store_name:?}"))?;
-    verify_s3_credentials_file_modes(store_name, creds)?;
 
     let connection = stores::s3_connection(store_cfg);
     let client = S3Client::new(&connection, &stores::s3_credentials(creds))
@@ -611,6 +567,9 @@ pub fn check_external_as_sanity(config: &Config) -> DoctorCheck {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+
     use axum::http::{HeaderMap, header};
     use axum::routing::get;
     use axum::{Json, Router};
@@ -678,11 +637,8 @@ blob_dir = "{}"
                 "postgres://myctx_mcp:supersecret@127.0.0.1:5432/context".to_string(),
             ),
             oidc_client_secrets: Default::default(),
-            oidc_client_secret_paths: Default::default(),
             introspection_client_secret: None,
-            introspection_client_secret_path: None,
             server_key: None,
-            server_key_path: None,
             embedding_profiles: Default::default(),
             store_secrets: Default::default(),
         };
@@ -966,20 +922,12 @@ default_scopes = ["context:read", "context:write"]
         Ok(())
     }
 
-    #[cfg(unix)]
     #[test]
-    fn check_1_validates_the_server_key_and_its_file() -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-
+    fn check_1_validates_the_server_key() -> anyhow::Result<()> {
         let dir = myctx_test_basics::TestTempDir::new("doc-server-key")?;
-        let key_file = dir.join("server_key");
         let (private, _public) = myctx_sealing::new_identity()?;
-        let private = private.expose_secret().to_owned();
-        fs::write(&key_file, &private)?;
 
-        let make_cfg = |enabled: bool,
-                        server_key: Option<String>,
-                        server_key_path: Option<std::path::PathBuf>| {
+        let make_cfg = |enabled: bool, server_key: Option<SecretString>| {
             let toml = format!(
                 r#"
 [server]
@@ -1009,11 +957,8 @@ enabled = {enabled}
                     "postgres://myctx_mcp:pw@127.0.0.1:5432/context".to_string(),
                 ),
                 oidc_client_secrets: Default::default(),
-                oidc_client_secret_paths: Default::default(),
                 introspection_client_secret: None,
-                introspection_client_secret_path: None,
-                server_key: server_key.map(SecretString::from),
-                server_key_path,
+                server_key,
                 embedding_profiles: Default::default(),
                 store_secrets: Default::default(),
             };
@@ -1021,44 +966,24 @@ enabled = {enabled}
         };
 
         // 1. plugins.enabled = true without key -> FAIL
-        let c_missing = check_config_and_secrets(&make_cfg(true, None, None)?);
+        let c_missing = check_config_and_secrets(&make_cfg(true, None)?);
         assert!(!c_missing.passed);
         assert!(c_missing.detail.contains("MYCTX_SERVER_KEY"));
 
-        // 2. plugins.enabled = true with 0644 key file -> FAIL
-        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o644))?;
-        let c_bad_perm = check_config_and_secrets(&make_cfg(
-            true,
-            Some(private.clone()),
-            Some(key_file.clone()),
-        )?);
-        assert!(!c_bad_perm.passed);
-        assert!(c_bad_perm.detail.contains("server key file"));
-
-        // 3. plugins.enabled = true with 0600 key file -> PASS
-        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600))?;
-        let c_ok = check_config_and_secrets(&make_cfg(
-            true,
-            Some(private.clone()),
-            Some(key_file.clone()),
-        )?);
+        // 2. plugins.enabled = true with a key -> PASS
+        let c_ok = check_config_and_secrets(&make_cfg(true, Some(private))?);
         assert!(c_ok.passed, "expected pass, got: {}", c_ok.detail);
         assert!(c_ok.detail.contains("server key ok"));
 
-        // 4. plugins.enabled = false with an invalid server key -> FAIL
+        // 3. plugins.enabled = false with an invalid server key -> FAIL, and says why without the key
         let c_disabled_bad =
-            check_config_and_secrets(&make_cfg(false, Some("not-a-valid-key".to_string()), None)?);
+            check_config_and_secrets(&make_cfg(false, Some("not-a-valid-key".into()))?);
         assert!(!c_disabled_bad.passed);
+        assert!(c_disabled_bad.detail.contains("line 1"));
+        assert!(!c_disabled_bad.detail.contains("not-a-valid-key"));
 
-        // 5. plugins.enabled = false with 0644 key file -> FAIL
-        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o644))?;
-        let c_disabled_perm =
-            check_config_and_secrets(&make_cfg(false, Some(private), Some(key_file))?);
-        assert!(!c_disabled_perm.passed);
-        assert!(c_disabled_perm.detail.contains("server key file"));
-
-        // 6. What only the start of the server checks -> FAIL
-        let mut no_provider = make_cfg(false, None, None)?;
+        // 4. What only the start of the server checks -> FAIL
+        let mut no_provider = make_cfg(false, None)?;
         no_provider.embeddings.mode = myctx_config::EmbeddingMode::Hybrid;
         let c_no_provider = check_config_and_secrets(&no_provider);
         assert!(!c_no_provider.passed);
@@ -1109,12 +1034,7 @@ enabled = {enabled}
         let _marker =
             init_local_encrypted_store(&enc_dir, &init_name, store_id, &env_ct, &[]).await?;
 
-        // Write owner-only identity file (0400)
-        let id_file = base.join("id.key");
-        fs::write(&id_file, id.to_string().expose_secret())?;
-        fs::set_permissions(&id_file, fs::Permissions::from_mode(0o400))?;
-
-        let build_multi_cfg = |enc_store_name: &str, id_path: Option<PathBuf>| {
+        let build_multi_cfg = |enc_store_name: &str| {
             let toml = format!(
                 r#"
 [server]
@@ -1167,7 +1087,6 @@ recipients = ["{pub_rec}"]
                     identities: Some(SecretString::from(
                         id.to_string().expose_secret().to_string(),
                     )),
-                    identities_path: id_path,
                 },
             );
             let mut secrets =
@@ -1177,7 +1096,7 @@ recipients = ["{pub_rec}"]
         };
 
         // 1. Clean check passes with ZERO writes in `.tmp/`
-        let cfg_clean = build_multi_cfg("orig_enc", Some(id_file.clone()))?;
+        let cfg_clean = build_multi_cfg("orig_enc")?;
         let c_clean = check_blob_stores(&cfg_clean).await;
         assert!(c_clean.passed, "expected pass, got: {}", c_clean.detail);
         assert!(c_clean.detail.contains("type=local"));
@@ -1189,7 +1108,7 @@ recipients = ["{pub_rec}"]
         let unlisted_key = enc_dir.join("keys").join("gen-5.age");
         fs::write(&unlisted_key, b"unlisted")?;
         fs::set_permissions(&unlisted_key, fs::Permissions::from_mode(0o600))?;
-        let cfg_renamed = build_multi_cfg("renamed_enc", Some(id_file.clone()))?;
+        let cfg_renamed = build_multi_cfg("renamed_enc")?;
         let c_renamed = check_blob_stores(&cfg_renamed).await;
         assert!(
             c_renamed.passed,
@@ -1230,11 +1149,6 @@ recipients = ["{pub_rec}"]
             "encrypted marker inside LocalPlaintext must fail closed"
         );
         fs::remove_file(cas_dir.join(".myctx-store"))?;
-
-        // 6. Permissive identity file mode (0644) fails closed
-        fs::set_permissions(&id_file, fs::Permissions::from_mode(0o644))?;
-        let c_id_perm = check_blob_stores(&cfg_clean).await;
-        assert!(!c_id_perm.passed, "0644 identity file must fail doctor");
 
         Ok(())
     }

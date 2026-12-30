@@ -1038,7 +1038,6 @@ mod tests {
             StoreSecrets {
                 s3: None,
                 identities: Some(enc_fx.identities_raw.clone()),
-                identities_path: None,
             },
         );
         let cfg = Config::from_toml_and_secrets(&toml, secrets)?;

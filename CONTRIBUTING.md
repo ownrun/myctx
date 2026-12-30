@@ -43,6 +43,7 @@ Before you write, read those that your change touches, and **the top of `lib.rs`
 - **An error has a type** that implements `std::error::Error`, or is `anyhow` where the application only adds context. It is never a `String`, `&str` or `()`. Keep the cause as its `source`, and match variants, not text. Log an error that you cannot return.
 - **A text or number with a rule is a [`nutype`](https://docs.rs/nutype),** not a struct of your own. `sanitize` brings it into one form, `validate` refuses the rest with a typed error, and `derive` has only what is used. Different cases are an enum. The type owns its text, and functions borrow it, such as `&Host`. `HostName` and `Port` in `myctx-net-guard` are short examples.
 - **Tests** return `anyhow::Result<()>` and use `?` for each step that must work.
+- **An import names the full path** from `crate::`, so that it says where something is and stays right when the file moves. `super::` is only for `use super::*` in the tests of the same file. Older code still has others: change those in the files that you touch.
 - **No Cargo features** in our crates, not even for tests. Helpers for tests go to a crate in `[tests]` of [`crates.toml`](crates.toml).
 - **A crate from others** comes from crates.io, and its license fits Apache-2.0. Copyleft-only ones do not.
 
@@ -102,6 +103,7 @@ Go through these questions in this order, with your whole diff and the code that
 - **Does the name say what you get or which rule applies,** and no more than the code does? `refuse_private` says its rule. `check_addresses` did not, and `safe`, `handle` or `process` say nothing. Prefer the positive form: `is_public_ip`.
 - **Does the type say what it is?** An ID, a unit, a closed choice, and a name or handle that routes or protects something each have a type of their own. Two meanings get two types, even if their rule is the same. An alias is not a type of its own. Text without a rule that is only shown stays a `String`.
 - **Is a number with a meaning written once?** Two types with the same limit use one constant.
+- **Is it in the right file?** If a second module needs something, move it to the module whose topic it is. A module does not import a helper from another one only because it was written there first.
 - **Is it as private as possible?** Use `pub(crate)` only if another module needs it, and `pub` only if another crate does.
 - **Are the comments and guides about this code still true?** They also say what it does not cover.
 

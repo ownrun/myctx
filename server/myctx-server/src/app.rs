@@ -877,7 +877,6 @@ recipients = ["{pub_rec}"]
                 identities: Some(secrecy::SecretString::from(
                     id.to_string().expose_secret().to_string(),
                 )),
-                identities_path: None,
             },
         );
         let mut secrets =

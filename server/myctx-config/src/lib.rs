@@ -12,6 +12,7 @@ mod limits;
 mod prereqs;
 mod quotas;
 pub mod search;
+mod secret_file;
 mod secrets;
 mod server;
 pub mod stores;
@@ -45,12 +46,12 @@ use myctx_age_keys::MAX_IDENTITIES_BYTES;
 use myctx_net_guard::Host;
 use myctx_types::StoreName;
 pub use myctx_types::{DbRole, Username};
-pub use prereqs::verify_s3_credentials_file_modes;
 pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
 use secrecy::ExposeSecret;
+pub use secret_file::read_secret_file;
 pub use secrets::{
     RuntimeSecrets, S3Credentials, StoreSecrets, load_old_secrets_key, load_old_sources_key,
-    load_server_key, normalize_database_url, parse_32_byte_key,
+    load_server_key, load_store_identities, normalize_database_url, parse_32_byte_key,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;

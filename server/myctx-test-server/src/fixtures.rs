@@ -811,11 +811,8 @@ pub fn sha256_hex(data: &[u8]) -> String {
 pub fn test_s3_credentials(access_key: &str, secret_key: &str) -> S3Credentials {
     S3Credentials {
         access_key_id: SecretString::from(access_key),
-        access_key_id_path: None,
         secret_access_key: SecretString::from(secret_key),
-        secret_access_key_path: None,
         session_token: None,
-        session_token_path: None,
     }
 }
 

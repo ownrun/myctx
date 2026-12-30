@@ -1,5 +1,5 @@
 //! The key for sensitive texts and logins, which the database holds sealed for the server key and the recovery key.
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
@@ -9,7 +9,8 @@ use myctx_sealing::{DatabaseKey, SealedKey, SealedKeyInfo, new_identity};
 use secrecy::ExposeSecret as _;
 use sqlx::{PgExecutor, PgPool};
 
-use super::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
+use crate::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
+use crate::key_file::read_identities;
 
 #[derive(Debug, Clone, Default, Args)]
 pub struct RecoveryRecipientArg {
@@ -81,13 +82,6 @@ fn find_server_identities() -> Result<Option<ParsedIdentities>> {
         .map(|key| ParsedIdentities::parse(key.expose_secret(), false))
         .transpose()
         .context("invalid MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")
-}
-
-fn read_identities(file: &Path) -> Result<ParsedIdentities> {
-    ParsedIdentities::parse(
-        ParsedIdentities::read_secret_file(file)?.expose_secret(),
-        false,
-    )
 }
 
 fn recipients(server: &ParsedIdentities, recovery: AgeRecipient) -> Result<Vec<AgeRecipient>> {
@@ -203,7 +197,7 @@ pub async fn cmd_key(args: KeyArgs) -> Result<()> {
             database,
             recovery_key_file,
         } => {
-            let recovery = read_identities(&recovery_key_file)?;
+            let recovery = read_identities("--recovery-key-file", &recovery_key_file, false)?;
             let (_pool, sealed) = open(&database).await?;
             let (key, info) = open_with_recovery_key(&sealed, &recovery)?;
             println!("This recovery key works.");
@@ -220,26 +214,24 @@ pub async fn cmd_key(args: KeyArgs) -> Result<()> {
                 .parse()?
                 .context("missing --recovery-recipient or MYCTX_RECOVERY_RECIPIENT")?;
             let (pool, sealed) = open(&database).await?;
-            let opens = match (&recovery_key_file, &old_server_key_file) {
-                (Some(file), _) => {
-                    let old_recovery = read_identities(file)?;
-                    open_with_recovery_key(&sealed, &old_recovery)?;
-                    old_recovery
-                }
-                (None, old_server) => {
-                    let old = old_server.as_deref().map(read_identities).transpose()?;
-                    let old = match old {
-                        Some(old) => old,
-                        None => server_identities()?,
-                    };
-                    // This fails if someone has replaced the key in the database.
-                    sealed.open(&old).context(
-                        "this server key does not open the key of the database. Name the old one with --old-server-key-file, or the recovery key with --recovery-key-file",
-                    )?;
-                    old
-                }
+            let old_recovery = recovery_key_file
+                .map(|file| read_identities("--recovery-key-file", &file, false))
+                .transpose()?;
+            let old_server = old_server_key_file
+                .map(|file| read_identities("--old-server-key-file", &file, false))
+                .transpose()?;
+            let opens = if let Some(old_recovery) = &old_recovery {
+                open_with_recovery_key(&sealed, old_recovery)?;
+                old_recovery
+            } else {
+                let old = old_server.as_ref().unwrap_or(&server);
+                // This fails if someone has replaced the key in the database.
+                sealed.open(old).context(
+                    "this server key does not open the key of the database. Name the old one with --old-server-key-file, or the recovery key with --recovery-key-file",
+                )?;
+                old
             };
-            let resealed = sealed.reseal(&opens, &recipients(&server, recovery)?, &server)?;
+            let resealed = sealed.reseal(opens, &recipients(&server, recovery)?, &server)?;
             let (key, info) = resealed.open(&server)?;
             let changed = sqlx::query(
                 "UPDATE mcp.database_key SET sealed = $1, proof = $2, updated_at = now() WHERE sealed = $3",

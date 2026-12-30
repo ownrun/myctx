@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use myctx_age_keys::ParsedIdentities;
 use myctx_types::{GenerationCommitment, StoreId, StoreName};
-use secrecy::ExposeSecret as _;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
@@ -213,7 +212,7 @@ pub struct KeysRecoverExistingOutcome {
 /// `config.toml` automatically (RFC 0008 Section 5.5).
 pub async fn run_keys_init_recover_existing(
     bundle: &KeySetupOptions,
-    identity_path: &Path,
+    identities: &ParsedIdentities,
 ) -> Result<KeysRecoverExistingOutcome> {
     let KeyLocation::Local { blob_dir } = &bundle.location else {
         anyhow::bail!(
@@ -223,20 +222,13 @@ pub async fn run_keys_init_recover_existing(
     };
 
     let sibling_roots = pre_create_local_roots_and_siblings(bundle, blob_dir)?;
-    let identities = ParsedIdentities::from_file(identity_path, false).with_context(|| {
-        format!(
-            "failed reading --identity file {} for --recover-existing",
-            identity_path.display()
-        )
-    })?;
     let recovered = recover_existing_local_encrypted_store(
         blob_dir,
         &bundle.store_name,
-        &identities,
+        identities,
         &sibling_roots,
     )
     .await?;
-    drop(identities);
 
     Ok(KeysRecoverExistingOutcome {
         store_name: bundle.store_name.clone(),
@@ -268,23 +260,14 @@ pub struct KeysInspectOutcome {
 pub async fn run_keys_inspect(
     bundle: &KeySetupOptions,
     gen_id: u32,
-    identity_path: &Path,
+    identities: &ParsedIdentities,
 ) -> Result<KeysInspectOutcome> {
     if gen_id == 0 {
         anyhow::bail!("--gen must be >= 1");
     }
-    let allow_legacy = bundle.recipient_policy == RecipientPolicy::LegacyReadOnly;
-    let identities =
-        ParsedIdentities::from_file(identity_path, allow_legacy).with_context(|| {
-            format!(
-                "failed reading --identity file {} for keys inspect",
-                identity_path.display()
-            )
-        })?;
-
     let outcome = match &bundle.location {
         KeyLocation::Local { blob_dir } => {
-            let res = inspect_local_encrypted_store(blob_dir, gen_id, &identities).await?;
+            let res = inspect_local_encrypted_store(blob_dir, gen_id, identities).await?;
             let location = blob_dir
                 .join("keys")
                 .join(format!("gen-{gen_id}.age"))
@@ -314,7 +297,7 @@ pub async fn run_keys_inspect(
             let backend = S3KeyEnvelopeBackend::new(client, (**connection).clone());
             let versioned = backend.read_envelope(gen_id).await?;
             let (envelope, kek, commitment) =
-                decrypt_gen_kek_envelope_bootstrap(&versioned.bytes, &identities, Some(gen_id))
+                decrypt_gen_kek_envelope_bootstrap(&versioned.bytes, identities, Some(gen_id))
                     .with_context(|| {
                         format!(
                             "failed decrypting generation {gen_id} envelope at {}",
@@ -334,7 +317,6 @@ pub async fn run_keys_inspect(
             }
         }
     };
-    drop(identities);
     Ok(outcome)
 }
 
@@ -361,18 +343,17 @@ pub struct KeysRewrapOutcome {
 /// (`LocalEncrypted` or `S3Encrypted`) to the store's current PQ `recipients`, using strict CAS
 /// (`If-Match` on S3; a temp file that only one command can create + SHA-256 CAS + atomic `renameat` on local).
 ///
-/// - `identity_override_path` selects ONLY the decryption identity override (never implicitly
-///   trusted as the new server identity when `verify_identity_path` is supplied).
-/// - `verify_identity_path` (mutually exclusive with `skip_roundtrip_check`) verifies that the
-///   newly re-encrypted envelope decrypts using ONLY `verify_identity_path` before committing!
+/// - `decrypt_identities` only open the present envelopes.
+/// - `verify_identities` (mutually exclusive with `skip_roundtrip_check`) must open each new envelope on their own
+///   before it is committed. Without them, `decrypt_identities` must open it.
 pub async fn run_keys_rewrap_encrypted(
     bundle: &MaintenanceOptions,
     target_gen: Option<u32>,
-    identity_override_path: Option<&Path>,
-    verify_identity_path: Option<&Path>,
+    decrypt_identities: &ParsedIdentities,
+    verify_identities: Option<&ParsedIdentities>,
     skip_roundtrip_check: bool,
 ) -> Result<KeysRewrapOutcome> {
-    if skip_roundtrip_check && verify_identity_path.is_some() {
+    if skip_roundtrip_check && verify_identities.is_some() {
         anyhow::bail!("--verify-identity cannot be combined with --skip-roundtrip-check");
     }
     if bundle.store.encryption().recipient_policy != RecipientPolicy::PqRequired {
@@ -382,54 +363,6 @@ pub async fn run_keys_rewrap_encrypted(
         );
     }
 
-    let decrypt_identities = if let Some(path) = identity_override_path {
-        ParsedIdentities::from_file(path, false).with_context(|| {
-            format!("failed loading override --identity file {}", path.display())
-        })?
-    } else {
-        let raw = bundle.identities.as_ref().with_context(|| {
-            format!(
-                "missing age private identities for store {:?} (set MYCTX_STORE_{}_IDENTITIES_FILE, MYCTX_BLOBS_IDENTITIES_FILE, or pass --identity <path>)",
-                bundle.store_name,
-                bundle.store_name.env_suffix()
-            )
-        })?;
-        ParsedIdentities::parse(raw.expose_secret(), false).with_context(|| {
-            format!(
-                "failed parsing age private identities for store {:?}",
-                bundle.store_name
-            )
-        })?
-    };
-
-    let verify_identities =
-        if let Some(path) = verify_identity_path {
-            Some(ParsedIdentities::from_file(path, false).with_context(|| {
-                format!("failed loading --verify-identity file {}", path.display())
-            })?)
-        } else {
-            None
-        };
-
-    let outcome = run_keys_rewrap_encrypted_with_parsed_identities(
-        bundle,
-        target_gen,
-        decrypt_identities,
-        verify_identities.as_ref(),
-        skip_roundtrip_check,
-    )
-    .await;
-    drop(verify_identities);
-    outcome
-}
-
-async fn run_keys_rewrap_encrypted_with_parsed_identities(
-    bundle: &MaintenanceOptions,
-    target_gen: Option<u32>,
-    decrypt_identities: ParsedIdentities,
-    verify_identities: Option<&ParsedIdentities>,
-    skip_roundtrip_check: bool,
-) -> Result<KeysRewrapOutcome> {
     let enc = bundle.store.encryption();
     let store_id = enc.store_id;
 
@@ -468,7 +401,7 @@ async fn run_keys_rewrap_encrypted_with_parsed_identities(
 
         let kek = decrypt_gen_kek_envelope(
             &current.bytes,
-            &decrypt_identities,
+            decrypt_identities,
             store_id,
             g.id,
             &g.commitment,
@@ -512,7 +445,7 @@ async fn run_keys_rewrap_encrypted_with_parsed_identities(
             } else {
                 let verified_kek = decrypt_gen_kek_envelope(
                     &new_ct,
-                    &decrypt_identities,
+                    decrypt_identities,
                     store_id,
                     g.id,
                     &g.commitment,
@@ -546,8 +479,6 @@ async fn run_keys_rewrap_encrypted_with_parsed_identities(
             envelope_bytes,
         });
     }
-
-    drop(decrypt_identities);
 
     Ok(KeysRewrapOutcome {
         store_name: bundle.store_name.to_string(),
