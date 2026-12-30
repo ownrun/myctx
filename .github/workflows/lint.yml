@@ -56,12 +56,9 @@ jobs:
       - name: Check the MCP registry entry
         uses: ./.github/actions/validate-mcp
 
-  rust:
-    name: Rust formatting and project rules
+  formatting:
+    name: Rust formatting
     runs-on: ubuntu-26.04
-    env:
-      # Make explicit loops an error that code cannot allow. Dylint only warns about them by default.
-      DYLINT_RUSTFLAGS: -Fprefer-functional-iteration
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,6 +69,17 @@ jobs:
         run: |
           rustup toolchain install nightly-2026-12-19 --profile minimal --component rustfmt --no-self-update
           cargo +nightly-2026-12-19 fmt --all -- --check
+
+  rules:
+    name: Rust project rules
+    runs-on: ubuntu-26.04
+    env:
+      # Make explicit loops an error that code cannot allow. Dylint only warns about them by default.
+      DYLINT_RUSTFLAGS: -Fprefer-functional-iteration
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Cache lint dependencies and compiler driver
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
