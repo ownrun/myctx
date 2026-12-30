@@ -14,8 +14,8 @@ use myctx_db::keys::sealed;
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
-    AclRole, FileStorageKind, RecordOrVersionUuid, RecordPrefix, RecordUuid, Sha256Hex, SpaceName,
-    VersionUuid,
+    AclRole, FileStorageKind, RecordOrVersionUuid, RecordPrefix, RecordText, RecordUuid, Sha256Hex,
+    SpaceName, VersionUuid,
 };
 use serde::Deserialize;
 use sqlx::Row;
@@ -60,7 +60,7 @@ pub struct FileContents {
     pub version_id: VersionUuid,
     pub version: i32,
     pub is_current: bool,
-    pub description: String,
+    pub description: RecordText,
     pub mime_type: String,
     /// A link to another system, such as `paperless:doc/142`.
     pub external_uri: Option<String>,
@@ -150,7 +150,7 @@ pub fn map_file(row: &PgRow) -> Result<FileRow, ServiceError> {
                     version_id,
                     version: row.get("version"),
                     is_current: row.get("is_current"),
-                    description: row.get("description"),
+                    description: row.validated("description")?,
                     mime_type: row.get("mime_type"),
                     external_uri: row.get("external_uri"),
                     size_bytes: row.get("size_bytes"),

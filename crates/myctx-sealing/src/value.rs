@@ -5,7 +5,7 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::{Hkdf, InvalidLength};
 use hmac::{Hmac, Mac as _, digest};
 use myctx_secret::{SecretBytes, SecretKey};
-use myctx_types::{PluginUuid, RecordUuid, SealedValue, SealedValueError, VersionUuid};
+use myctx_types::{PluginUuid, RecordText, RecordUuid, SealedValue, SealedValueError, VersionUuid};
 use nutype::nutype;
 use sha2::Sha256;
 
@@ -111,7 +111,11 @@ impl DatabaseKey {
         self.seal(&text_place(record), text.as_bytes())
     }
 
-    pub fn open_text(&self, record: RecordUuid, sealed: &SealedValue) -> Result<String, OpenError> {
+    pub fn open_text(
+        &self,
+        record: RecordUuid,
+        sealed: &SealedValue,
+    ) -> Result<RecordText, OpenError> {
         readable(&self.open(&text_place(record), sealed)?)
     }
 
@@ -129,7 +133,7 @@ impl DatabaseKey {
         &self,
         file: VersionUuid,
         sealed: &SealedValue,
-    ) -> Result<String, OpenError> {
+    ) -> Result<RecordText, OpenError> {
         readable(&self.open(&upload_place(file), sealed)?)
     }
 
@@ -203,10 +207,11 @@ impl DatabaseKey {
     }
 }
 
-fn readable(text: &SecretBytes) -> Result<String, OpenError> {
+fn readable(text: &SecretBytes) -> Result<RecordText, OpenError> {
     std::str::from_utf8(text.expose())
-        .map(str::to_owned)
-        .map_err(|_not_text| OpenError::Damaged)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .ok_or(OpenError::Damaged)
 }
 
 fn text_place(record: RecordUuid) -> Vec<u8> {
@@ -251,7 +256,7 @@ mod tests {
         let key = database_key(7)?;
         let sealed = key.seal_text(record('1')?, "The door code is DEMO-42")?;
         assert_eq!(
-            key.open_text(record('1')?, &sealed)?,
+            key.open_text(record('1')?, &sealed)?.as_ref().expose(),
             "The door code is DEMO-42"
         );
         assert_eq!(
@@ -294,9 +299,20 @@ mod tests {
         let file = VersionUuid::from_non_nil(record.into_uuid())?;
         let text = key.seal_text(record, "DEMO")?;
         let upload = key.seal_upload(file, "DEMO")?;
-        assert_eq!(key.open_upload(file, &upload)?, "DEMO");
+        assert_eq!(key.open_upload(file, &upload)?.as_ref().expose(), "DEMO");
         assert_eq!(key.open_upload(file, &text), Err(OpenError::Damaged));
         assert_eq!(key.open_text(record, &upload), Err(OpenError::Damaged));
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_no_text_of_a_record_is_damaged() -> Result<()> {
+        let key = database_key(7)?;
+        let sealed = key.seal_text(record('1')?, "a\0b")?;
+        assert_eq!(
+            key.open_text(record('1')?, &sealed),
+            Err(OpenError::Damaged)
+        );
         Ok(())
     }
 

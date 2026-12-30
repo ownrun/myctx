@@ -4,7 +4,7 @@ use myctx_records::documents::save::{
     normalize_search_aliases, update_document, upsert_document,
 };
 use myctx_types::{
-    AuditReason, AuthScope, DocumentBody, DocumentTitle, ExternalKey, RecordPrefix, RecordTitle,
+    AuditReason, AuthScope, DocumentTitle, ExternalKey, RecordPrefix, RecordText, RecordTitle,
     RecordUuid, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
@@ -26,7 +26,11 @@ pub async fn save_record(
 
     let title = input.title.take();
     let fields = DocumentFields {
-        body: input.text.take().map(DocumentBody::try_new).transpose()?,
+        body: input
+            .text
+            .take()
+            .map(|text| RecordText::try_new(text.into()))
+            .transpose()?,
         starts_on: parse_opt_timestamp(input.starts_on.as_deref(), "starts_on")?,
         ends_on: parse_opt_timestamp(input.ends_on.as_deref(), "ends_on")?,
         external_key: input

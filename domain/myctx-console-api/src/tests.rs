@@ -2,9 +2,9 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use myctx_types::{
-    AgentId, CircleAccess, CircleName, DocumentBody, DocumentTitle, ExternalKey, LinkRelation,
-    QuestionUuid, RecordPrefix, RecordTitle, RecordUuid, Sha256Hex, ShortDescription, SpaceName,
-    UserId, Username,
+    AgentId, CircleAccess, CircleName, DocumentTitle, ExternalKey, LinkRelation, QuestionUuid,
+    RecordPrefix, RecordTitle, RecordUuid, Sha256Hex, ShortDescription, SpaceName, UserId,
+    Username,
 };
 use uuid::Uuid;
 
@@ -339,7 +339,7 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
     }))?;
     assert_eq!(init.filename.as_str(), "scan.pdf");
     assert_eq!(
-        init.description.as_ref().map(DocumentBody::as_str),
+        init.description.as_ref().map(|text| text.as_ref().expose()),
         Some("One\ntwo")
     );
     assert_eq!(init.details.tags, ["home"]);

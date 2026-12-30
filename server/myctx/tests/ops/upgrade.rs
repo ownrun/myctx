@@ -190,13 +190,14 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         };
         let key = database_key().await?;
         let text = key.open_text(RecordUuid::parse(DOCUMENT)?, &SealedValue::try_new(sealed_text)?)?;
+        let text = text.as_ref().expose();
         assert!(text.contains("DEMO-maple-42") && text.contains("DEMO-private"), "{text}");
         let (readable, sealed): (String, Vec<u8>) =
             sqlx::query_as("SELECT description, sealed_description FROM mcp.blob_uploads")
                 .fetch_one(&db.admin)
                 .await?;
         let description = key.open_upload(VersionUuid::parse(UPLOAD)?, &SealedValue::try_new(sealed)?)?;
-        assert_eq!((readable.as_str(), description.as_str()), ("", "DEMO-upload"));
+        assert_eq!((readable.as_str(), description.as_ref().expose()), ("", "DEMO-upload"));
         let place = LoginPlace {
             plugin: PluginUuid::parse(SOURCE)?,
             owner: &mom.to_string(),

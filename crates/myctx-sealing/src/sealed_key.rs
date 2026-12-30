@@ -274,17 +274,30 @@ mod tests {
         ).map_err(anyhow::Error::msg)?)?;
 
         let opened = saved.open(&server.opens)?;
-        assert_eq!(opened.key.open_text(record, &text)?, "DEMO");
+        assert_eq!(
+            opened.key.open_text(record, &text)?.as_ref().expose(),
+            "DEMO"
+        );
         assert_eq!(opened.created_at, "2026-12-27T00:00:00Z".parse()?);
         assert_eq!(opened.recipients, [server.public, recovery.public.clone()]);
         let with_recovery = saved.open_with_recovery_key(&recovery.opens)?;
-        assert_eq!(with_recovery.key.open_text(record, &text)?, "DEMO");
+        assert_eq!(
+            with_recovery
+                .key
+                .open_text(record, &text)?
+                .as_ref()
+                .expose(),
+            "DEMO"
+        );
 
         let new = person()?;
         [opened, with_recovery].into_iter().try_for_each(|opened| {
             let resealed = opened.reseal(&new.opens, &recovery.public)?;
             let opened = resealed.open(&new.opens)?;
-            assert_eq!(opened.key.open_text(record, &text)?, "DEMO");
+            assert_eq!(
+                opened.key.open_text(record, &text)?.as_ref().expose(),
+                "DEMO"
+            );
             assert_eq!(opened.created_at, "2026-12-27T00:00:00Z".parse()?);
             Ok(())
         })
@@ -326,7 +339,10 @@ mod tests {
         ]
         .into_iter()
         .try_for_each(|opened| {
-            assert_eq!(opened.key.open_text(record, &text)?, "DEMO");
+            assert_eq!(
+                opened.key.open_text(record, &text)?.as_ref().expose(),
+                "DEMO"
+            );
             // The recovery key is last, which `open_with_recovery_key` needs.
             assert_eq!(
                 opened.recipients,

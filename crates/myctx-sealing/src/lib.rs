@@ -6,8 +6,7 @@
 //! holds it as a [`SealedKey`], an `age` file for the server key and for the recovery key. Only that makes and opens a
 //! [`DatabaseKey`].
 //!
-//! No error and no `Debug` shows a key, a login or a text. But a text comes back as a plain `String`, so the caller
-//! must not log it.
+//! No error and no `Debug` shows a key, a login or a text.
 //!
 //! This crate knows neither the database nor the web, so that a process of its own can hold the keys later. See
 //! section 8 of docs/decisions/0019-standalone-files.md.

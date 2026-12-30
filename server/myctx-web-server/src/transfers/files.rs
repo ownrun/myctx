@@ -13,7 +13,7 @@ use myctx_identity::{ConsoleSessionError, WebSessionUser};
 use myctx_records::files::{FileContents, FileRow, load_file, open_file_contents};
 use myctx_search::text::{NoText, read_text};
 use myctx_transfers::security::{is_inline_preview_allowed, sniff_mime};
-use myctx_types::{RecordOrVersionUuid, Sha256Hex};
+use myctx_types::{RecordOrVersionUuid, RecordText, Sha256Hex};
 
 use crate::ConsoleState;
 use crate::cookies::read_session_token;
@@ -355,7 +355,7 @@ async fn get_api_content_file(
 
 /// The text of a version of a file.
 pub struct ContentsText {
-    pub text: String,
+    pub text: RecordText,
     /// The file is too large to read all of it.
     pub only_the_start: bool,
 }
@@ -392,10 +392,13 @@ pub async fn text_of_contents(
     let start = ManagedBlob::of(&stored)
         .preview(MAX_TEXT_PREVIEW_BYTES)
         .await?;
+    // Contents with a NUL byte are no text.
     Ok(start
-        .filter(|bytes| !bytes.contains(&0))
-        .map(|bytes| ContentsText {
-            text: String::from_utf8_lossy(&bytes).into_owned(),
+        .and_then(|bytes| {
+            RecordText::try_new(String::from_utf8_lossy(&bytes).into_owned().into()).ok()
+        })
+        .map(|text| ContentsText {
+            text,
             only_the_start: true,
         }))
 }

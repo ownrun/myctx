@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use myctx_types::{
-    AclRole, AuditReason, DocumentBody, LinkRelation, RecordPrefix, RecordTitle, RecordUuid,
+    AclRole, AuditReason, LinkRelation, RecordPrefix, RecordText, RecordTitle, RecordUuid,
     Sha256Hex, ShortDescription, SpaceName, TextOf, VersionUuid,
 };
 pub use myctx_types::{DocumentLinkDirection, PreviewKind, RecordKind};
@@ -101,8 +101,8 @@ pub struct UpdateContentDocumentRequest {
     pub expected_revision: i32,
     #[serde(default)]
     pub title: Option<RecordTitle>,
-    #[serde(default)]
-    pub text: Option<DocumentBody>,
+    #[serde(default, serialize_with = "myctx_secret::expose_option_in_json")]
+    pub text: Option<RecordText>,
     #[serde(default)]
     pub tags: Option<Vec<String>>,
     /// An empty one removes it.

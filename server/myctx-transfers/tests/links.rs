@@ -11,8 +11,8 @@ use myctx_schema_tests::isolated;
 use myctx_transfers::options::FileOptions;
 use myctx_transfers::{FileLinks, MintUploadRequest};
 use myctx_types::{
-    AuditReason, AuthScope, DbRole, DocumentBody, EffectiveScopes, RecordPrefix, RecordUuid,
-    UserId, VersionUuid,
+    AuditReason, AuthScope, DbRole, EffectiveScopes, RecordPrefix, RecordText, RecordUuid, UserId,
+    VersionUuid,
 };
 use sqlx::PgPool;
 
@@ -103,7 +103,7 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
                 "claude-mcp",
             ),
             db_role: DbRole::parse("alice")?,
-            description: DocumentBody::try_new("Scan")?,
+            description: RecordText::try_new("Scan".into())?,
             reason: AuditReason::try_optional(Some("Upload"))?,
         };
         let mut console = request.clone();
@@ -148,10 +148,10 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
         for (reason, expected) in [(" \t ", "fallback"), ("  scanned  ", "scanned")] {
             let mut trimmed = request.clone();
             trimmed.reason = AuditReason::try_optional(Some(reason))?;
-            trimmed.description = DocumentBody::try_new("One\ntwo")?;
+            trimmed.description = RecordText::try_new("One\ntwo".into())?;
             let (token, _) = caps.mint_upload(trimmed).await?;
             let cap = caps.get_upload(&token).await?.context("upload metadata")?;
-            assert_eq!(cap.description.as_str(), "One\ntwo");
+            assert_eq!(cap.description.as_ref().expose(), "One\ntwo");
             assert_eq!(cap.reason_or("fallback"), expected);
         }
         pools.close().await;

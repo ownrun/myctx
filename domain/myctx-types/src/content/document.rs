@@ -1,5 +1,8 @@
 use std::collections::BTreeSet;
+use std::ops::Range;
+use std::str::FromStr;
 
+use myctx_secret::SecretText;
 use nutype::nutype;
 
 use crate::error::ValidationError;
@@ -165,29 +168,51 @@ impl RecordPrefix {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum DocumentBodyError {
+pub enum RecordTextError {
     #[error("`text` must not contain NUL bytes.")]
     NulByte,
 }
 
-/// The text of a document, of any length and kept as written.
+/// A text of a record: the text of a document, the description of a file, what a text file says or who sent a mail. It
+/// has any length and is kept as written, all of it or one page. PostgreSQL cannot keep a NUL byte, and nobody else
+/// looks for one in a text that is encrypted. It can be sensitive, so it hides itself, also if it is not: the program
+/// cannot tell them apart everywhere.
 #[nutype(
-    validate(with = DocumentBody::validate, error = DocumentBodyError),
-    default = "",
-    derive(Debug, Clone, PartialEq, Eq, Default, AsRef, TryFrom, Serialize, Deserialize)
+    validate(with = RecordText::validate, error = RecordTextError),
+    default = SecretText::from(""),
+    derive(Debug, Clone, PartialEq, Eq, Default, AsRef, TryFrom, Deserialize)
 )]
-pub struct DocumentBody(String);
+pub struct RecordText(SecretText);
 
-impl DocumentBody {
-    fn validate(s: &str) -> Result<(), DocumentBodyError> {
-        if s.contains('\0') {
-            return Err(DocumentBodyError::NulByte);
+impl RecordText {
+    fn validate(text: &SecretText) -> Result<(), RecordTextError> {
+        if text.expose().contains('\0') {
+            return Err(RecordTextError::NulByte);
         }
         Ok(())
     }
 
-    pub fn as_str(&self) -> &str {
-        self.as_ref()
+    /// The characters in this range, and how many the text has in all.
+    pub fn page(&self, range: Range<usize>) -> (Self, i32) {
+        let text = self.as_ref().expose();
+        let at = |character| {
+            text.char_indices()
+                .nth(character)
+                .map_or(text.len(), |(at, _)| at)
+        };
+        // Cut in one piece. A `String` that grows would leave unwiped parts of the text behind.
+        let page = text.get(at(range.start)..at(range.end)).unwrap_or_default();
+        let total = i32::try_from(text.chars().count()).unwrap_or(i32::MAX);
+        // Never the default: a part of a text without NUL has none either.
+        (Self::try_new(page.into()).unwrap_or_default(), total)
+    }
+}
+
+impl FromStr for RecordText {
+    type Err = RecordTextError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::try_new(text.into())
     }
 }
 

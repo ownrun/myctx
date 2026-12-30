@@ -6,7 +6,7 @@ use myctx_db::tx::UserTx;
 use myctx_records::files::contents::{NewContents, UploadedFileResult, add_contents};
 use myctx_records::files::place::PlaceRequest;
 use myctx_records::quotas::check_upload;
-use myctx_types::{AuditReason, BlobPutResult, DocumentBody, UploadFilename, VersionUuid};
+use myctx_types::{AuditReason, BlobPutResult, RecordText, UploadFilename, VersionUuid};
 use uuid::Uuid;
 
 use crate::error::{UploadError, UploadErrorCode};
@@ -23,7 +23,7 @@ pub struct DirectUploadRequest {
     pub mime_type: Option<String>,
     pub is_text: bool,
     /// Replacing a file keeps its description.
-    pub description: String,
+    pub description: RecordText,
     pub reason: String,
 }
 
@@ -179,7 +179,6 @@ pub async fn store_direct_upload(
     let filename = extract_and_validate_filename(&req.filename)?;
     let mime_type = resolve_upload_mime(req.mime_type.as_deref(), &req.bytes, req.is_text)?;
     let filename = UploadFilename::try_with_mime(filename.as_str(), &mime_type)?.into_inner();
-    let description = DocumentBody::try_new(req.description)?.into_inner();
     let reason = AuditReason::parse_or_default(Some(&req.reason), "MCP file upload")?;
 
     // Pre-flight RLS & privilege check BEFORE writing to BlobStore (zero orphan blobs)
@@ -190,7 +189,7 @@ pub async fn store_direct_upload(
         &auth.caller,
         &place,
         &filename,
-        &description,
+        req.description.as_ref().expose(),
         size_bytes,
     )
     .await?;
@@ -205,7 +204,7 @@ pub async fn store_direct_upload(
         NewContents {
             place,
             filename,
-            description,
+            description: req.description,
             mime_type,
         },
         staged,
@@ -290,7 +289,7 @@ mod tests {
                 bytes: Vec::new(),
                 mime_type: None,
                 is_text: true,
-                description: String::new(),
+                description: RecordText::default(),
                 reason: "test".to_string(),
             },
         )
@@ -309,7 +308,7 @@ mod tests {
                 bytes: vec![b'x'; 2048],
                 mime_type: None,
                 is_text: false,
-                description: String::new(),
+                description: RecordText::default(),
                 reason: "test".to_string(),
             },
         )
@@ -328,7 +327,7 @@ mod tests {
                 bytes: b"hello".to_vec(),
                 mime_type: None,
                 is_text: true,
-                description: String::new(),
+                description: RecordText::default(),
                 reason: "test".to_string(),
             },
         )
@@ -347,7 +346,7 @@ mod tests {
                 bytes: b"hello".to_vec(),
                 mime_type: Some("bad mime".to_string()),
                 is_text: true,
-                description: String::new(),
+                description: RecordText::default(),
                 reason: "test".to_string(),
             },
         )
@@ -365,7 +364,7 @@ mod tests {
                 bytes: b"hello".to_vec(),
                 mime_type: None,
                 is_text: true,
-                description: String::new(),
+                description: RecordText::default(),
                 reason: "two\nlines".into(),
             },
         )

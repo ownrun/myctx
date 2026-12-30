@@ -2,7 +2,7 @@ use myctx_caller::{AuthUser, ServiceError};
 use myctx_records::files::place::{FileToReplace, NewFileDetails, PlaceRequest, UploadPlace};
 use myctx_transfers::{DirectUploadRequest, MintUploadRequest, store_direct_upload};
 use myctx_types::{
-    AuditReason, AuthScope, DocumentBody, FileStorageKind, RecordPrefix, RecordTitle, SpaceName,
+    AuditReason, AuthScope, FileStorageKind, RecordPrefix, RecordText, RecordTitle, SpaceName,
     UploadFilename,
 };
 use rmcp::model::CallToolResult;
@@ -84,7 +84,7 @@ pub async fn create_upload_link(
             },
         },
     )?;
-    let description = DocumentBody::try_new(input.text.unwrap_or_default().trim())?;
+    let description = RecordText::try_new(input.text.unwrap_or_default().trim().into())?;
     let reason = AuditReason::try_new(&input.reason)?;
     let replace_file_id = request.replace.map(|replace| replace.file);
 
@@ -187,7 +187,7 @@ pub async fn upload_file(
             bytes,
             mime_type,
             is_text,
-            description: input.text.unwrap_or_default(),
+            description: RecordText::try_new(input.text.unwrap_or_default().into())?,
             reason,
         },
     )

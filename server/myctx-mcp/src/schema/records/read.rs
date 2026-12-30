@@ -3,7 +3,7 @@ use myctx_access::{DocumentCircleRow, DocumentMemberRow};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_records::documents::RecordChange;
 use myctx_search::text::NoText;
-use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordUuid, TextOf};
+use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordText, RecordUuid, TextOf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -66,7 +66,8 @@ pub struct RecordLinks {
 /// One page of a text. Positions count characters.
 #[derive(Debug, Serialize)]
 pub struct TextPage {
-    pub text: String,
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    pub text: RecordText,
     /// Which text of a file it is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_of: Option<TextOf>,

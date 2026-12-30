@@ -107,7 +107,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
             ])?,
         ),
         db_role: DbRole::parse("alice")?,
-        description: myctx_types::DocumentBody::try_new("Scan")?,
+        description: myctx_types::RecordText::try_new("Scan".into())?,
         reason: Some(myctx_types::AuditReason::try_new("Upload")?),
     };
     let (tok, _) = caps.mint_upload(request).await?;
@@ -260,7 +260,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
                 ])?,
             ),
             db_role: DbRole::parse("alice")?,
-            description: myctx_types::DocumentBody::try_new("Clip")?,
+            description: myctx_types::RecordText::try_new("Clip".into())?,
             reason: Some(myctx_types::AuditReason::try_new("Upload")?),
         })
         .await?;

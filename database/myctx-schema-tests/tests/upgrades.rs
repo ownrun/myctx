@@ -652,7 +652,8 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
             .map(|(record, import, sender, sealed, dated)| {
                 let sealed = sealed.map(|sealed| {
                     let id = RecordUuid::from_non_nil(record)?;
-                    anyhow::Ok(format!("sealed {}", key.open_text(id, &SealedValue::try_new(sealed)?)?))
+                    let text = key.open_text(id, &SealedValue::try_new(sealed)?)?;
+                    anyhow::Ok(format!("sealed {}", text.as_ref().expose()))
                 });
                 let sender = sender.or(sealed.transpose()?).unwrap_or_default();
                 Ok((record.as_u128(), import, sender, dated))

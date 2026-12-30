@@ -1,7 +1,7 @@
 use myctx_console_api::Timestamp;
 use myctx_console_api::records::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 use myctx_markdown::{BlockNode, plain_text};
-use myctx_types::{AuditReason, DocumentBody, RecordPrefix, RecordTitle, Tag, ValidationError};
+use myctx_types::{AuditReason, RecordPrefix, RecordText, RecordTitle, Tag, ValidationError};
 use serde::{Deserialize, Serialize};
 
 use crate::ui::{date_text, image_text, read_without_links};
@@ -339,7 +339,7 @@ impl EditorState {
         let title_change = (valid_title.as_str() != self.acked_title).then_some(valid_title);
 
         let body_change = if self.body_editable && self.draft_body != self.acked_body {
-            let body = DocumentBody::try_new(self.draft_body.clone());
+            let body = RecordText::try_new(self.draft_body.as_str().into());
             Some(body.map_err(ValidationError::from)?)
         } else {
             None
@@ -393,7 +393,7 @@ impl EditorState {
             build_auto_edit_reason(
                 title_change.as_ref().map(RecordTitle::as_str),
                 &self.acked_body,
-                body_change.as_ref().map(DocumentBody::as_str),
+                body_change.as_ref().map(|text| text.as_ref().expose()),
                 &self.acked_tags,
                 tags_change.as_deref(),
                 &others,
@@ -853,7 +853,7 @@ mod tests {
         };
         assert_eq!(req2.expected_revision, 8);
         assert_eq!(
-            req2.text.as_ref().map(DocumentBody::as_str),
+            req2.text.as_ref().map(|text| text.as_ref().expose()),
             Some("Draft 2")
         );
 

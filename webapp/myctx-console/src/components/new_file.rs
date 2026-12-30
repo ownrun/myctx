@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 use myctx_console_api::transfers::NewFileDetails;
-use myctx_types::{DocumentBody, Tag, UploadFilename, ValidationError};
+use myctx_types::{RecordText, Tag, UploadFilename, ValidationError};
 
 use crate::editor::{EditorInputError, alias_lines, date_change};
 use crate::ui::DateField;
@@ -9,7 +9,7 @@ use crate::ui::DateField;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewFile {
     pub name: UploadFilename,
-    pub description: DocumentBody,
+    pub description: RecordText,
     pub details: NewFileDetails,
 }
 
@@ -71,7 +71,7 @@ impl NewFileChoice {
                 .map_err(ValidationError::from)?,
             description: self
                 .description
-                .with(|text| DocumentBody::try_new(text.trim()))
+                .with(|text| RecordText::try_new(text.trim().into()))
                 .map_err(ValidationError::from)?,
             details: NewFileDetails {
                 title: None,
@@ -153,7 +153,7 @@ mod tests {
         choice.reset("lease.pdf".into());
         let plain = choice.chosen(false)?;
         assert_eq!(plain.name.as_str(), "lease.pdf");
-        assert!(plain.details.is_empty() && plain.description.as_str().is_empty());
+        assert!(plain.details.is_empty() && plain.description.as_ref().expose().is_empty());
 
         choice.description.set(" Two years\nwith Lee ".into());
         choice.tags.set("Home, , rent".into());
@@ -162,7 +162,7 @@ mod tests {
             .set("rent paper\n\nWashington, DC".into());
         choice.ends_on.set("2027-01-31".into());
         let file = choice.chosen(false)?;
-        assert_eq!(file.description.as_str(), "Two years\nwith Lee");
+        assert_eq!(file.description.as_ref().expose(), "Two years\nwith Lee");
         assert_eq!(file.details.tags, ["home", "rent"]);
         assert_eq!(
             file.details.search_aliases,

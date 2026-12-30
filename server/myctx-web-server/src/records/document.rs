@@ -21,7 +21,7 @@ use myctx_records::documents::save::{
 use myctx_records::documents::{DocumentLookup, GetDocumentParams, OpenedRecord};
 use myctx_records::trash::restorable_until;
 use myctx_types::{
-    AuditReason, DocumentBody, RecordKind, RecordPrefix, RecordTitle, RecordUuid, Tag, TextOf,
+    AuditReason, RecordKind, RecordPrefix, RecordText, RecordTitle, RecordUuid, Tag, TextOf,
 };
 use serde::{Deserialize, Deserializer};
 
@@ -84,7 +84,7 @@ fn render_detail(
         space: raw.space,
         prefix: raw.prefix,
         title: raw.title,
-        text: text.body,
+        text: text.body.as_ref().expose().to_owned(),
         text_of: (raw.kind == RecordKind::File).then_some(text_of),
         text_truncated: next_text_offset.is_some(),
         next_text_offset,
@@ -112,7 +112,9 @@ fn render_detail(
         contents: raw.file.and_then(file_view),
         attached_to,
         mail: mail.map(|mail| MailView {
-            from: mail.sender,
+            from: mail
+                .sender
+                .map(|sender| sender.as_ref().expose().to_owned()),
             sent_at: mail.sent_at,
         }),
     }
@@ -203,7 +205,7 @@ fn present<'de, D: Deserializer<'de>>(
 }
 
 /// Raw HTTP body for `PATCH /api/content/records/{id}` so JSON syntax/unknown-field
-/// rejections stay HTTP 400 while semantic domain validation (`RecordTitle`, `DocumentBody`,
+/// rejections stay HTTP 400 while semantic domain validation (`RecordTitle`, `RecordText`,
 /// `AuditReason`, `Tag`) returns HTTP 422 `invalid_input`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -234,7 +236,10 @@ impl TryFrom<RawUpdateContentDocumentInput> for UpdateContentDocumentRequest {
         Ok(Self {
             expected_revision: raw.expected_revision,
             title: raw.title.map(RecordTitle::try_new).transpose()?,
-            text: raw.text.map(DocumentBody::try_new).transpose()?,
+            text: raw
+                .text
+                .map(|text| RecordText::try_new(text.into()))
+                .transpose()?,
             tags: raw.tags,
             prefix: raw.prefix.map(RecordPrefix::try_new).transpose()?,
             starts_on: raw.starts_on,

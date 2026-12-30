@@ -129,7 +129,7 @@ async fn open_texts(db: &TestDatabase, server_key: &AgeIdentities) -> Result<()>
         )?;
         sqlx::query("INSERT INTO test.opened VALUES ($1, $2)")
             .bind(sealed)
-            .bind(text)
+            .bind(text.as_ref().expose())
             .execute(&db.admin)
             .await?;
     }

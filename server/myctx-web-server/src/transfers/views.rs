@@ -70,7 +70,7 @@ pub fn uploaded_file_view(row: UploadedFileResult) -> wire::UploadedFileView {
         space: row.space,
         prefix: row.prefix,
         filename: row.filename,
-        description: row.description,
+        description: row.description.as_ref().expose().to_owned(),
         mime_type: row.mime_type,
         size_bytes: row.size_bytes,
         checksum: row.checksum,

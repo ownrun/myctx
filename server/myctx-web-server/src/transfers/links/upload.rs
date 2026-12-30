@@ -15,7 +15,7 @@ use myctx_transfers::{
     FileStore, ReservedUpload, Staged, UploadToken, extract_and_validate_filename, format_bytes,
     resolve_upload_mime,
 };
-use myctx_types::{DocumentBody, MimeType, UploadFilename};
+use myctx_types::{MimeType, RecordText, UploadFilename};
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 
@@ -227,7 +227,7 @@ enum LinkBody {
         body: Body,
         filename: UploadFilename,
         mime_type: Option<String>,
-        description: Option<DocumentBody>,
+        description: Option<RecordText>,
     },
 }
 
@@ -254,7 +254,7 @@ impl LinkBody {
             let text = std::str::from_utf8(value.as_bytes()).map_err(|_not_text| {
                 ServiceError::Invalid("X-Description header must be valid UTF-8.".into())
             })?;
-            Some(DocumentBody::try_new(text.trim())?)
+            Some(RecordText::try_new(text.trim().into())?)
         } else {
             None
         };
@@ -326,7 +326,7 @@ async fn upload_from_link(
                 ParsedUpload {
                     filename,
                     mime_type,
-                    description: description.map(DocumentBody::into_inner),
+                    description,
                     reason: None,
                     place: None,
                     staged,

@@ -8,7 +8,7 @@ use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
-    DocumentBody, DocumentTitle, ExternalKey, RecordKind, RecordLevel, RecordPrefix, RecordTitle,
+    DocumentTitle, ExternalKey, RecordKind, RecordLevel, RecordPrefix, RecordText, RecordTitle,
     RecordUuid, SealedValue, SpaceName,
 };
 use serde_json::json;
@@ -22,7 +22,7 @@ use crate::Records;
 /// Fields a save under a key may leave out. An omitted field keeps its stored value.
 #[derive(Debug, Default)]
 pub struct DocumentFields {
-    pub body: Option<DocumentBody>,
+    pub body: Option<RecordText>,
     pub tags: Option<Vec<String>>,
     pub prefix: Option<RecordPrefix>,
     pub starts_on: Option<Timestamp>,
@@ -202,7 +202,7 @@ async fn save_fields(
             .map(ToSqlx::to_sqlx)
     };
     // The record is locked, so it stays sensitive or ordinary until the save.
-    let body = patch.body.as_ref().map(DocumentBody::as_str);
+    let body = patch.body.as_ref().map(|body| body.as_ref().expose());
     let (body, sealed) = body
         .map(|body| keys.stored_text(id, before.get("sensitive"), body))
         .transpose()?
@@ -468,7 +468,7 @@ pub async fn upsert_document(
                     return Err(aliases_refused());
                 }
                 let id = RecordUuid::now_v7();
-                let body = fields.body.as_ref().map_or("", DocumentBody::as_str);
+                let body = fields.body.as_ref().map_or("", |body| body.as_ref().expose());
                 let (body, sealed) = keys.stored_text(id, sensitive, body)?;
                 let id: Option<Uuid> = sqlx::query_scalar(
                     "SELECT context.add_record(
@@ -555,7 +555,7 @@ fn key_moved() -> ServiceError {
 pub struct RecordPatch {
     pub title: Option<RecordTitle>,
     /// The text of a document or the description of a file.
-    pub body: Option<DocumentBody>,
+    pub body: Option<RecordText>,
     pub tags: Option<Vec<String>>,
     pub prefix: Option<RecordPrefix>,
     pub starts_on: Option<Option<Timestamp>>,

@@ -863,7 +863,7 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
     let contents = |place| NewContents {
         place,
         filename: "late.txt".into(),
-        description: String::new(),
+        description: Default::default(),
         mime_type: "text/plain".into(),
     };
     let saved = async || -> Result<(i64, i64, i64)> {

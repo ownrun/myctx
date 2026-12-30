@@ -6,6 +6,8 @@ use myctx_caller::ServiceError;
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
 use myctx_records::files::contents::{NewContents, UploadedFileResult};
+use myctx_secret::SecretText;
+use myctx_types::RecordText;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -55,7 +57,8 @@ impl FilesState {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+/// Not `Debug`, because the description can be sensitive.
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkMultipartInput {
     filename: String,
@@ -156,7 +159,7 @@ impl FilesState {
         let description = req
             .description
             .filter(|text| !text.trim().is_empty())
-            .unwrap_or_else(|| cap.description.as_str().to_owned());
+            .map_or_else(|| cap.description.as_ref().clone(), SecretText::from);
 
         // Any failure after the claim must happen inside `run_multipart`, which releases the link.
         reservation
@@ -302,7 +305,7 @@ impl ReservedUpload<'_> {
     pub async fn publish(
         &self,
         filename: String,
-        description: Option<String>,
+        description: Option<RecordText>,
         mime_type: String,
         staged: Staged,
         default_reason: &'static str,
@@ -316,8 +319,8 @@ impl ReservedUpload<'_> {
                 place: cap.place.clone(),
                 filename,
                 description: description
-                    .filter(|text| !text.trim().is_empty())
-                    .unwrap_or_else(|| cap.description.as_str().to_owned()),
+                    .filter(|text| !text.as_ref().expose().trim().is_empty())
+                    .unwrap_or_else(|| cap.description.clone()),
                 mime_type,
             },
             staged,

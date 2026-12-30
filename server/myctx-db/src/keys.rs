@@ -6,12 +6,12 @@ use myctx_age_keys::AgeIdentities;
 use myctx_caller::ServiceError;
 use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey};
 use myctx_secret::SecretBytes;
-use myctx_types::{RecordUuid, SealedValue, VersionUuid};
+use myctx_types::{RecordText, RecordUuid, SealedValue, VersionUuid};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
-use zeroize::Zeroizing;
 
 use crate::error::from_sqlx;
+use crate::row::RowValidated as _;
 
 /// Encrypts and opens sensitive texts and logins. Without a database key the rest of the server works, and only these
 /// operations fail.
@@ -87,7 +87,7 @@ impl Keys {
         &self,
         record: RecordUuid,
         sealed: &SealedValue,
-    ) -> Result<String, ServiceError> {
+    ) -> Result<RecordText, ServiceError> {
         self.key()?.open_text(record, sealed).map_err(failed)
     }
 
@@ -103,7 +103,7 @@ impl Keys {
         &self,
         file: VersionUuid,
         sealed: &SealedValue,
-    ) -> Result<String, ServiceError> {
+    ) -> Result<RecordText, ServiceError> {
         self.key()?.open_upload(file, sealed).map_err(failed)
     }
 
@@ -124,10 +124,14 @@ impl Keys {
     }
 
     /// The text of a row with the columns `body` and `sealed`. It is missing if the caller may not read it.
-    pub fn text(&self, record: RecordUuid, row: &PgRow) -> Result<Option<String>, ServiceError> {
+    pub fn text(
+        &self,
+        record: RecordUuid,
+        row: &PgRow,
+    ) -> Result<Option<RecordText>, ServiceError> {
         match sealed(row)? {
             Some(sealed) => self.open_text(record, &sealed).map(Some),
-            None => row.try_get("body").map_err(from_sqlx),
+            None => row.opt_validated("body"),
         }
     }
 
@@ -139,23 +143,16 @@ impl Keys {
         row: &PgRow,
         offset: i32,
         max: i32,
-    ) -> Result<(String, i32), ServiceError> {
+    ) -> Result<(RecordText, i32), ServiceError> {
         let Some(sealed) = sealed(row)? else {
             return Ok((
-                row.try_get("body").map_err(from_sqlx)?,
+                row.validated("body")?,
                 row.try_get("body_total_chars").map_err(from_sqlx)?,
             ));
         };
-        let text = Zeroizing::new(self.open_text(record, &sealed)?);
-        let part = text
-            .chars()
-            .skip(usize::try_from(offset).unwrap_or(0))
-            .take(usize::try_from(max).unwrap_or(0))
-            .collect();
-        Ok((
-            part,
-            i32::try_from(text.chars().count()).unwrap_or(i32::MAX),
-        ))
+        let start = usize::try_from(offset).unwrap_or(0);
+        let end = start.saturating_add(usize::try_from(max).unwrap_or(0));
+        Ok(self.open_text(record, &sealed)?.page(start..end))
     }
 }
 
@@ -184,7 +181,7 @@ mod tests {
         let (readable, sealed) = keys.stored_text(record, true, "DEMO")?;
         let sealed = sealed.context("not encrypted")?;
         assert_eq!(
-            (readable, keys.open_text(record, &sealed)?.as_str()),
+            (readable, keys.open_text(record, &sealed)?.as_ref().expose()),
             ("", "DEMO")
         );
         assert_eq!(keys.stored_text(record, false, "DEMO")?, ("DEMO", None));

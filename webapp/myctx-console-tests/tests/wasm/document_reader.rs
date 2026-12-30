@@ -580,7 +580,7 @@ async fn one_document(
         return Ok(RouteAction::json_status(409, conflict));
     }
     if let Some(body) = change.text {
-        doc.text = body.into_inner();
+        doc.text = body.as_ref().expose().to_owned();
     }
     doc.revision += 1;
     Ok(RouteAction::json(&*doc))

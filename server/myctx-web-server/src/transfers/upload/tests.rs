@@ -229,7 +229,7 @@ fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
                     &serde_json::json!({
                         "filename": parsed.filename,
                         "mime_type": parsed.mime_type,
-                        "description": parsed.description,
+                        "description": parsed.description.as_ref().expose(),
                         "reason": parsed.reason,
                         "uri": blob_ref_uri,
                         "sha256": sha256,
