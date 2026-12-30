@@ -129,6 +129,10 @@ impl LocalPlaintextBlobStore {
     /// `blobs` exists (including dangling symlinks).
     pub fn open(root: PathBuf) -> Result<Self, LocalStoreError> {
         check_local_plaintext_no_encrypted_artifacts(&root)?;
+        if fs::symlink_metadata(&root).is_ok_and(|found| found.is_symlink()) {
+            // Refuses the link. `ensure_dir_0700` would follow it and change its target.
+            SafeDir::open_root(&root, true)?;
+        }
         ensure_dir_0700(&root)?;
         #[cfg(unix)]
         let root_dir = SafeDir::open_root(&root, true)?;
@@ -1103,7 +1107,7 @@ mod tests {
     #[test]
     fn open_fails_closed_before_mutation_when_encrypted_artifacts_or_dangling_symlinks_exist()
     -> anyhow::Result<()> {
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
 
         [".myctx-store", "keys", "blobs"]
             .into_iter()
@@ -1141,6 +1145,30 @@ mod tests {
                 assert!(!sym_root.join(".tmp").exists());
                 anyhow::Ok(())
             })?;
+
+        // The folder is a link: its target must not change
+        [0o755, 0o700].into_iter().try_for_each(|mode| {
+            let target = temp_root("link-target");
+            fs::create_dir_all(target.path())?;
+            fs::set_permissions(target.path(), fs::Permissions::from_mode(mode))?;
+            // A new file in it would change the time.
+            let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+            fs::File::open(target.path())?.set_modified(long_ago)?;
+            let link = temp_root("link");
+            symlink(target.path(), link.path())?;
+            assert!(LocalPlaintextBlobStore::open(link.path().to_path_buf()).is_err());
+            let after = fs::metadata(target.path())?;
+            assert_eq!(after.permissions().mode() & 0o777, mode);
+            assert_eq!(after.modified()?, long_ago);
+            fs::remove_file(link.path())?;
+            anyhow::Ok(())
+        })?;
+
+        // A folder that its owner cannot read is repaired
+        let unreadable = temp_root("unreadable");
+        fs::create_dir_all(unreadable.path())?;
+        fs::set_permissions(unreadable.path(), fs::Permissions::from_mode(0o300))?;
+        LocalPlaintextBlobStore::open(unreadable.path().to_path_buf())?;
 
         // Mount/inode replacement detection via verify_health()
         let mount_root = temp_root("health-mount");
