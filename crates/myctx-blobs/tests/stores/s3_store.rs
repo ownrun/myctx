@@ -1,25 +1,24 @@
 use std::io::Cursor;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use http::StatusCode;
-use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 use myctx_blobs::maintenance::run_keys_rotate_gen_init_encrypted;
 use myctx_blobs::options::{
-    EncryptedStoreOptions, KeyLocation, MaintenanceOptions, RecipientPolicy,
+    EncryptedStoreOptions, MaintenanceOptions, PinnedGeneration, RecipientPolicy,
 };
 use myctx_blobs::{
     BlobStore as _, BlobStoreGc as _, EncryptedStore, OpenStoreError, S3EncryptedBlobStore,
     S3EncryptedGcStore,
 };
-use myctx_test_stores::{
-    MockS3Server, TestS3Fixture, init_keys, test_encryption_options, test_s3_connection,
-    test_s3_credentials, test_s3_store_options,
-};
+use myctx_test_stores::{MockS3Server, TestS3Fixture, test_s3_connection, test_s3_credentials};
 use myctx_types::blob::{BlobError, lcb2_ciphertext_len};
-use myctx_types::{BlobRef, GenerationCommitment, StoreName};
-use secrecy::ExposeSecret as _;
-use tokio::io::AsyncReadExt as _;
+use myctx_types::{BlobRef, StoreName};
+use rstest::rstest;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+const MIB: u64 = 1024 * 1024;
 
 async fn setup_s3_store(
     upload_cutoff_bytes: u64,
@@ -347,37 +346,26 @@ async fn s3_blob_store_maps_footer_416_and_range_200_and_full_span_206_tamper_to
 #[tokio::test]
 async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_invalid() -> Result<()>
 {
-    let mock = MockS3Server::start("put-with-gen-bucket").await?;
-    let pq_id = age::pq::Identity::generate();
-    let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-    let identities = AgeIdentities::parse(
-        &pq_id.to_string().expose_secret().into(),
-        ClassicalKeys::Refused,
-    )?;
-    let store_name = StoreName::try_new("myb2")?;
-    let connection = test_s3_connection(&mock.endpoint(), mock.bucket(), "prod")?;
-    let creds = test_s3_credentials("AKIA_TEST", "SECRET_TEST");
-    let location = KeyLocation::S3 {
-        connection: Box::new(connection.clone()),
-        credentials: creds.clone(),
-    };
-    let first = init_keys(&store_name, location, &recipient).await?;
-    let options = |commitments: &[&GenerationCommitment]| {
-        let encryption = test_encryption_options(first.store_id, commitments, &[&recipient]);
-        test_s3_store_options(connection.clone(), encryption)
-    };
+    let fx = TestS3Fixture::open_default("put-with-gen-bucket", "myb2").await?;
     let with_first = MaintenanceOptions {
-        store_name: store_name.clone(),
+        store_name: fx.store_name.clone(),
         store: EncryptedStoreOptions::S3 {
-            store: Box::new(options(&[&first.commitment])),
-            credentials: creds.clone(),
+            store: Box::new(fx.options.clone()),
+            credentials: fx.credentials.clone(),
         },
     };
     let second = run_keys_rotate_gen_init_encrypted(&with_first, None).await?;
-    let options = options(&[&first.commitment, &second.commitment]);
-    let store =
-        S3EncryptedBlobStore::open(store_name.clone(), options.clone(), &creds, &identities)
-            .await?;
+    let mut options = fx.options;
+    options.encryption.min_next_gen = second.min_next_gen;
+    options.encryption.generations.push(PinnedGeneration {
+        id: second.gen_id,
+        commitment: second.commitment,
+    });
+    let open = async |options| {
+        let name = fx.store_name.clone();
+        S3EncryptedBlobStore::open(name, options, &fx.credentials, &fx.identities).await
+    };
+    let store = open(options.clone()).await?;
 
     // Even though active_gen == 1, put_with_gen(..., 2) encrypts under gen 2 with fresh BlobId.
     let payload = b"explicit generation 2 payload".to_vec();
@@ -412,7 +400,7 @@ async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_inva
     // LegacyReadOnly store rejects put_with_gen.
     let mut ro_cfg = options;
     ro_cfg.encryption.recipient_policy = RecipientPolicy::LegacyReadOnly;
-    let ro_store = S3EncryptedBlobStore::open(store_name, ro_cfg, &creds, &identities).await?;
+    let ro_store = open(ro_cfg).await?;
     let ro_err = ro_store
         .put_with_gen(Box::pin(Cursor::new(payload)), 1024 * 1024, 2)
         .await
@@ -494,5 +482,187 @@ async fn warnings_name_unexpected_keys_in_s3() -> Result<()> {
             "gen-2.age in S3 has id >= min_next_gen (2)",
         ]
     );
+    Ok(())
+}
+
+#[rstest]
+#[case::last_in_one_request(MIB, 1)]
+#[case::first_in_parts(MIB + 1, 3)]
+#[case::one_full_part(5 * MIB, 3)]
+#[case::one_byte_in_the_second_part(5 * MIB + 1, 4)]
+#[case::two_full_parts(10 * MIB, 4)]
+#[tokio::test]
+async fn files_at_the_borders_can_be_read(
+    #[case] size: u64,
+    #[case] requests: usize,
+) -> Result<()> {
+    let (mock, store) = setup_s3_store(MIB, 5, 5 * 1024 * 1024).await?;
+    let contents = vec![7; usize::try_from(size)?];
+
+    let refused = store
+        .put(Box::pin(Cursor::new(contents.clone())), size - 1)
+        .await;
+    assert!(matches!(refused, Err(BlobError::PayloadTooLarge(_))));
+
+    mock.reset_request_count();
+    let put = store.put(Box::pin(Cursor::new(contents)), size).await?;
+    assert_eq!(mock.request_count(), requests);
+    assert_eq!(mock.active_multipart_uploads(), 0);
+    assert_eq!(put.stored_size_bytes, lcb2_ciphertext_len(size));
+    let BlobRef::StoreV1 { blob_id, .. } = put.blob_ref else {
+        anyhow::bail!("expected StoreV1");
+    };
+    let report = store
+        .verify_blob(blob_id, Some(size), Some(&put.sha256_hex), false)
+        .await?;
+    assert!(report.full_payload_verified);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancelled_put_to_s3_leaves_no_parts() -> Result<()> {
+    let (mock, store) = setup_s3_store(MIB, 5, 5 * 1024 * 1024).await?;
+    let contents = vec![7; 2 * 1024 * 1024];
+    let (mut sender, reader) = tokio::io::duplex(64 * 1024);
+    // The store reads the second MiB only after S3 has answered with the ID of the upload.
+    tokio::select! {
+        _ = store.put(Box::pin(reader), 16 * MIB) => anyhow::bail!("ended without all contents"),
+        sent = sender.write_all(&contents) => sent?,
+    }
+    assert_eq!(mock.active_multipart_uploads(), 1);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while mock.active_multipart_uploads() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .context("the upload stays open")
+}
+
+#[tokio::test]
+async fn a_refused_part_leaves_no_parts() -> Result<()> {
+    let (mock, store) = setup_s3_store(MIB, 5, 5 * 1024 * 1024).await?;
+    let contents = vec![7; 2 * 1024 * 1024];
+    let (mut sender, reader) = tokio::io::duplex(64 * 1024);
+    let send = async {
+        // The store reads the second MiB only after it has started the upload.
+        sender.write_all(&contents).await?;
+        mock.inject_next_error(StatusCode::FORBIDDEN, "AccessDenied", "not now");
+        sender.shutdown().await
+    };
+    let (put, sent) = tokio::join!(store.put(Box::pin(reader), 16 * MIB), send);
+    sent?;
+    assert_eq!(mock.active_multipart_uploads(), 0);
+    let Err(BlobError::Internal(cause)) = put else {
+        anyhow::bail!("expected an internal error");
+    };
+    let shown = format!("{cause:#}");
+    assert!(shown.contains("UploadPart 1 failed"), "{shown}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_large_file_with_another_length_or_without_an_etag_is_not_read() -> Result<()> {
+    let (mock, store) = setup_s3_store(MIB, 5, 5 * 1024 * 1024).await?;
+    let contents = vec![7; 2 * 1024 * 1024];
+    let put = store.put(Box::pin(Cursor::new(contents)), 16 * MIB).await?;
+    let why_refused = async || {
+        let read = store
+            .open_range(
+                &put.blob_ref,
+                0,
+                None,
+                Some(put.size_bytes),
+                Some(&put.sha256_hex),
+            )
+            .await;
+        let Err(BlobError::Internal(cause)) = read else {
+            anyhow::bail!("expected an internal error");
+        };
+        Ok(format!("{cause:#}"))
+    };
+
+    mock.set_omit_etags(true);
+    let shown = why_refused().await?;
+    assert!(shown.contains("missing ETag"), "{shown}");
+    mock.set_omit_etags(false);
+
+    let BlobRef::StoreV1 { blob_id, .. } = &put.blob_ref else {
+        anyhow::bail!("expected StoreV1");
+    };
+    let key = store.options().connection.blob_object_key(*blob_id);
+    assert!(mock.mutate_object_bytes(&key, true, |bytes| bytes.push(0)));
+    let shown = why_refused().await?;
+    assert!(shown.contains("Content-Range mismatch"), "{shown}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_file_is_deleted_only_once() -> Result<()> {
+    let (_mock, store) = setup_s3_store(MIB, 5, 5 * 1024 * 1024).await?;
+    let put = store.put(Box::pin(Cursor::new(b"file")), 100).await?;
+    assert!(store.delete(&put.blob_ref).await?);
+    assert!(!store.delete(&put.blob_ref).await?);
+    assert_eq!(store.size(&put.blob_ref).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_lists_only_files_in_their_own_folder() -> Result<()> {
+    let (mock, store) = setup_s3_store(MIB, 5, 5 * 1024 * 1024).await?;
+    let put = store.put(Box::pin(Cursor::new(b"file")), 100).await?;
+    let BlobRef::StoreV1 { blob_id, .. } = &put.blob_ref else {
+        anyhow::bail!("expected StoreV1");
+    };
+    let (outer, inner) = blob_id.shard_components();
+    let others = [
+        format!("prod/blobs/xx/{inner}/{blob_id}"),
+        format!("prod/blobs/{outer}/xx/{blob_id}"),
+        format!("prod/blobs/{outer}/{blob_id}"),
+        format!("prod/blobs/{outer}/{inner}/{blob_id}/{blob_id}"),
+        format!(
+            "prod/blobs/{outer}/{inner}/{}",
+            blob_id.to_string().to_uppercase()
+        ),
+        format!("prod/blobs/{outer}/{inner}/notes.txt"),
+    ];
+    others.iter().for_each(|key| {
+        mock.put_raw_object(key, b"other".to_vec());
+    });
+
+    let cleanup = store.gc_store();
+    let mut listed = Vec::new();
+    let mut cursor = None;
+    for _one_file in 0..=others.len() {
+        let page = cleanup.list_page(cursor.as_deref(), 1).await?;
+        listed.extend(page.entries.into_iter().map(|file| file.blob_ref));
+        cursor = page.next_cursor;
+    }
+    assert_eq!(listed, [put.blob_ref]);
+    assert_eq!(cursor, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_names_the_files_that_s3_did_not_delete() -> Result<()> {
+    let (mock, store) = setup_s3_store(MIB, 5, 5 * 1024 * 1024).await?;
+    for contents in [b"one", b"two"] {
+        store.put(Box::pin(Cursor::new(contents)), 100).await?;
+    }
+    let cleanup = store.gc_store();
+    let listed = cleanup.list_page(None, 10).await?.entries;
+    let [gone, kept] = listed.as_slice() else {
+        anyhow::bail!("expected two files");
+    };
+    mock.set_delete_error_keys([kept.key.clone()]);
+
+    let done = cleanup.delete_batch(&listed).await?;
+    assert_eq!(done.deleted, vec![gone.blob_ref.clone()]);
+    let [(failed, why)] = done.failed.as_slice() else {
+        anyhow::bail!("expected one failure");
+    };
+    assert_eq!(*failed, kept.blob_ref);
+    assert!(why.contains("AccessDenied"), "{why}");
+    assert_eq!(store.size(&kept.blob_ref).await?, Some(3));
     Ok(())
 }
