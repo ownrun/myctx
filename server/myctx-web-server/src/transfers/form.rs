@@ -345,7 +345,7 @@ pub async fn parse_and_stage_multipart_upload(
                         &mut description,
                         next_field,
                         "description",
-                        |text| Ok(RecordText::try_new(text.trim().into())?),
+                        |text| Ok(RecordText::try_entered(text.trim())?),
                         max_bytes,
                     )
                     .await?;

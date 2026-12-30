@@ -54,13 +54,14 @@ COPY --parents crates/*/Cargo.toml database/*/Cargo.toml e2e/Cargo.toml server/*
 RUN for crate in crates/* database/* e2e server/* webapp/myctx-*-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
     mkdir -p server/myctx-api-tests/benches/search && touch server/myctx-api-tests/benches/search/main.rs
 COPY domain ./domain
+COPY crates/myctx-hidden-text ./crates/myctx-hidden-text
 COPY crates/myctx-markdown ./crates/myctx-markdown
 COPY crates/myctx-secret ./crates/myctx-secret
 COPY --exclude=dist webapp/myctx-console ./webapp/myctx-console
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=myctx-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=myctx-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
-    find crates/myctx-markdown crates/myctx-secret domain webapp -type f -exec touch {} + && \
+    find crates/myctx-hidden-text crates/myctx-markdown crates/myctx-secret domain webapp -type f -exec touch {} + && \
     cargo fetch --locked --target wasm32-unknown-unknown && \
     cd webapp/myctx-console && \
     CARGO_INCREMENTAL=0 \

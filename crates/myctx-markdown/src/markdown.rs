@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::iter::{self, Peekable};
 use std::ops::Range;
 
+use myctx_hidden_text::mark_hidden;
 use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, LinkType, OffsetIter, Options, Parser, Tag,
 };
 
-use crate::hidden::{is_variation_selector, mark_hidden};
 use crate::links::{ConsoleLinks, LinkTarget, address_beside, allowed_target, label_misleads};
 use crate::parts::{BlockNode, InlineNode, plain_text};
 use crate::web_addresses::bracket_web_addresses;
@@ -245,6 +245,10 @@ impl Reader<'_> {
     fn inline(&mut self, depth: usize, out: &mut Vec<InlineNode>) -> Option<()> {
         let (event, range) = self.events.next_if(|(event, _)| is_inline(event))?;
         match event {
+            // Only the parser decodes `&#x202E;`, each as a text of its own.
+            Event::Text(text) if self.text.get(range.clone()) != Some(&*text) => {
+                push_text(out, &mark_hidden(&text));
+            }
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
                 push_text(out, &text);
             }
@@ -422,7 +426,7 @@ fn inner_addresses(nodes: &[InlineNode]) -> impl Iterator<Item = InlineNode> {
 /// The line that defines a named link shows its title already.
 fn push_title(out: &mut Vec<InlineNode>, link_type: LinkType, title: &str) {
     if link_type == LinkType::Inline && !title.trim().is_empty() {
-        push_text(out, &format!(" ({title})"));
+        push_text(out, &format!(" ({})", mark_hidden(title)));
     }
 }
 
@@ -442,15 +446,10 @@ fn push_text(out: &mut Vec<InlineNode>, text: &str) {
     if text.is_empty() {
         return;
     }
-    // Again, because the parser decodes `&#x202E;`, each as a text of its own.
-    let text = mark_hidden(text);
     if let Some(InlineNode::Text(existing)) = out.last_mut() {
-        if existing.ends_with(is_variation_selector) && text.starts_with(is_variation_selector) {
-            existing.push('\u{FFFD}');
-        }
-        existing.push_str(&text);
+        existing.push_str(text);
     } else {
-        out.push(InlineNode::Text(text));
+        out.push(InlineNode::Text(text.to_owned()));
     }
 }
 

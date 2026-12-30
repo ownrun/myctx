@@ -7,6 +7,7 @@ use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
 use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_hidden_text::{first_hidden, without_noise};
 use myctx_types::{
     DocumentTitle, ExternalKey, RecordKind, RecordLevel, RecordPrefix, RecordText, RecordTitle,
     RecordUuid, SealedValue, SpaceName,
@@ -516,9 +517,10 @@ pub fn normalize_search_aliases(terms: &[String]) -> Result<Vec<String>, Service
         ));
     }
     let mut result = terms.iter().map(|term| {
-        let term = term.trim().to_lowercase();
+        let term = without_noise(term.to_lowercase()).trim().to_owned();
         if !term.chars().any(char::is_alphanumeric)
             || term.chars().any(char::is_control)
+            || first_hidden(&term).is_some()
             || term.chars().count() > 63
             || term
                 .split(|c: char| !c.is_alphanumeric())
@@ -526,7 +528,7 @@ pub fn normalize_search_aliases(terms: &[String]) -> Result<Vec<String>, Service
         {
             return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
-                "Use short search aliases with letters or digits (max 63 characters, 40 per word).",
+                "Use short search aliases with letters or digits and without hidden characters (max 63 characters, 40 per word).",
             ));
         }
         Ok(term)

@@ -1,8 +1,12 @@
 use rstest::rstest;
 
 use super::*;
+use crate::access::AgentName;
+use crate::auth::{DisplayName, OidcSubject, StoredOidcIssuer};
 use crate::error::ValidationError;
 use crate::macros::assert_enum_roundtrip;
+use crate::plugins::{ImapFolder, PluginName};
+use crate::storage::UploadFilename;
 
 #[test]
 fn content_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> {
@@ -220,6 +224,8 @@ fn a_text_is_kept_as_written() -> Result<(), ValidationError> {
         String::new(),
         "  ## Plan\n\n- Passports\t(2)\n".to_string(),
         "\u{e9}".repeat(1_000_000),
+        // An old text or a mail can hide something, and must still open.
+        "in\u{AD}voice\u{202E}".to_string(),
     ]
     .into_iter()
     .try_for_each(|text| {
@@ -233,6 +239,131 @@ fn a_text_is_kept_as_written() -> Result<(), ValidationError> {
         RecordText::try_new("a\0b".into()),
         Err(RecordTextError::NulByte)
     );
+    assert_eq!(
+        RecordText::try_entered("a\0b"),
+        Err(RecordTextError::NulByte)
+    );
+    let hidden = RecordText::try_entered("caf\u{e9} \u{E0041}").err();
+    assert_eq!(
+        hidden.map(|err| err.to_string()).as_deref(),
+        Some(
+            "`text` must not contain characters that hide text or turn it around. The first is character 6, U+E0041."
+        )
+    );
+    Ok(())
+}
+
+#[rstest]
+#[case::turned_around("a\u{202E}b")]
+#[case::tag_letters("a\u{E0041}")]
+#[case::selector_after_a_letter("a\u{FE0F}")]
+#[case::many_selectors("\u{2764}\u{FE0F}\u{FE0F}")]
+#[case::joiner_in_a_word("a\u{200D}b")]
+#[case::empty_korean_letter("a\u{3164}")]
+#[case::never_closed("\u{5D0} \u{2067}a")]
+fn no_name_or_text_hides_something(#[case] text: &str) {
+    assert!(DocumentTitle::try_new(text).is_err());
+    assert!(RecordTitle::try_new(text).is_err());
+    assert!(RecordPrefix::try_new(format!("Travel/{text}")).is_err());
+    assert!(Tag::try_new(text).is_err());
+    assert!(ExternalKey::try_new(text).is_err());
+    assert!(ShortDescription::try_new(text).is_err());
+    assert!(AuditReason::try_new(text).is_err());
+    assert!(DisplayName::try_new(text).is_err());
+    assert!(AgentName::try_new(text).is_err());
+    assert!(PluginName::try_new(text).is_err());
+    assert!(UploadFilename::try_new(text).is_err());
+    assert!(RecordText::try_entered(text).is_err());
+}
+
+#[rstest]
+#[case::noise("\u{FEFF}in\u{AD}voice\u{200B} ", "invoice")]
+#[case::emoji(
+    "\u{2764}\u{FE0F}\u{200D}\u{1F525}",
+    "\u{2764}\u{FE0F}\u{200D}\u{1F525}"
+)]
+#[case::persian("\u{645}\u{6CC}\u{200C}\u{62E}", "\u{645}\u{6CC}\u{200C}\u{62E}")]
+#[case::japanese("\u{845B}\u{E0100}", "\u{845B}\u{E0100}")]
+fn a_name_loses_only_its_noise(#[case] text: &str, #[case] saved: &str) -> anyhow::Result<()> {
+    assert_eq!(DocumentTitle::try_new(text)?.as_str(), saved);
+    assert_eq!(RecordTitle::try_new(text)?.as_str(), saved);
+    assert_eq!(RecordPrefix::try_new(text)?.as_str(), saved);
+    assert_eq!(Tag::try_new(text)?.as_str(), saved);
+    assert_eq!(ShortDescription::try_new(text)?.as_str(), saved);
+    assert_eq!(AuditReason::try_new(text)?.as_str(), saved);
+    assert_eq!(DisplayName::try_new(text)?.as_str(), saved);
+    assert_eq!(AgentName::try_new(text)?.as_str(), saved);
+    assert_eq!(PluginName::try_new(text)?.as_str(), saved);
+    assert_eq!(UploadFilename::try_new(text)?.as_str(), saved);
+    assert_eq!(
+        RecordText::try_entered(text)?.as_ref().expose().trim(),
+        saved
+    );
+    Ok(())
+}
+
+#[test]
+fn a_cut_through_a_flag_leaves_no_hidden_letters() -> anyhow::Result<()> {
+    let flag = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+    let start = "a".repeat(DocumentTitle::MAX_CHARS - 3);
+    let title = DocumentTitle::try_truncated(format!("{start}{flag}"))?;
+    assert_eq!(title.as_str(), format!("{start}\u{1F3F4}\u{FFFD}\u{FFFD}"));
+    assert_eq!(
+        DocumentTitle::try_truncated("a\u{202E}b")?.as_str(),
+        "a\u{FFFD}b"
+    );
+    // A mail can have such a subject.
+    assert_eq!(
+        DocumentTitle::try_truncated("\u{200D}")?.as_str(),
+        "\u{FFFD}"
+    );
+    let start = "a".repeat(UploadFilename::MAX_CHARS - 7);
+    assert_eq!(
+        UploadFilename::sanitize_truncated(&format!("{start}{flag}.pdf")),
+        Some(format!("{start}\u{1F3F4}.pdf"))
+    );
+    assert_eq!(
+        UploadFilename::sanitize_truncated("in\u{AD}voice\u{202E}fdp.exe").as_deref(),
+        Some("invoicefdp.exe")
+    );
+    // The folder or a character that goes too gave the sign of direction its use.
+    [
+        ("\u{5D0}/a\u{200F}.pdf", "a.pdf"),
+        ("\u{5D0} a\u{200F}\u{202E}b.pdf", "\u{5D0} ab.pdf"),
+    ]
+    .into_iter()
+    .try_for_each(|(raw, saved)| {
+        let name = UploadFilename::sanitize_truncated(raw).unwrap_or_default();
+        assert_eq!(UploadFilename::try_new(name)?.as_str(), saved);
+        anyhow::Ok(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn a_sender_is_shortened_and_shows_what_it_hid() -> anyhow::Result<()> {
+    let shortened = |raw: &str| ShortDescription::try_shortened(raw);
+    assert_eq!(
+        shortened("L\u{AD}ee\n <lee\u{202E}@example.com>")?.as_str(),
+        "Lee <lee\u{FFFD}@example.com>"
+    );
+    let long = "\u{754C}".repeat(ShortDescription::MAX_CHARS + 1);
+    assert_eq!(
+        shortened(&long)?.as_str().chars().count(),
+        ShortDescription::MAX_CHARS
+    );
+    assert_eq!(shortened("")?.as_str(), "");
+    Ok(())
+}
+
+/// The server compares them with what another system sends, so it neither changes nor refuses them.
+#[test]
+fn an_id_keeps_its_hidden_characters() -> anyhow::Result<()> {
+    let id = "a\u{AD}b\u{202E}c";
+    assert_eq!(ImapFolder::try_new(id)?.as_str(), id);
+    assert_eq!(ImapFolder::try_new(id)?.as_part()?.as_str(), id);
+    assert_eq!(OidcSubject::try_new(id)?.as_str(), id);
+    assert_eq!(StoredOidcIssuer::try_new(id)?.as_str(), id);
     Ok(())
 }
 

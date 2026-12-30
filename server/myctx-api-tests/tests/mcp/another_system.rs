@@ -98,7 +98,7 @@ fn draft(plugin: PluginUuid, note: &Note) -> Result<Draft<'static>, PluginError>
         saved_keys: vec![key.as_str().to_owned()],
         external_uri: None,
         title: format!("Note {}", note.number),
-        body: format!("Written in {}.", note.notebook),
+        body: format!("Written in {}.\u{202E}", note.notebook),
         tags: vec!["notes".to_owned()],
         starts_on: None,
         files: vec![DraftFile {
@@ -409,7 +409,7 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     let (notes, statuses) = listed(&engine, auth).await?;
     assert_eq!(statuses, [New, New, New]);
     let preview = engine.preview_item(auth, &notes[1], 100).await?;
-    assert_eq!(preview.preview.text, "Written in Kitchen.");
+    assert_eq!(preview.preview.text, "Written in Kitchen.\u{202E}");
     assert!(!preview.truncated);
 
     let import = async || {
@@ -491,6 +491,12 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     .bind(plugin.id.as_uuid().simple().to_string())
     .fetch_all(&env.ephemeral_admin_pool)
     .await?;
+    let hidden: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM context.record_texts WHERE body LIKE 'Written in %' AND right(body, 1) <> U&'\\FFFD'",
+    )
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(hidden, 0);
     let each_once: Vec<_> = (1..=7).map(|number| format!("Note {number}")).collect();
     assert_eq!(titles, each_once);
 

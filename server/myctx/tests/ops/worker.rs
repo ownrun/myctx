@@ -232,7 +232,7 @@ async fn the_worker_saves_the_text_of_files_in_the_storage_folder() -> Result<()
         let url = db.prepare().await?;
         let alice = db.create_user("alice").await?;
         let dir = TestTempDir::new("cli-worker")?;
-        let contents = "Spare poles";
+        let contents = "Spare\u{202E} poles";
         let stored = LocalPlaintextBlobStore::open(dir.join("blobs"))?
             .put(Box::pin(contents.as_bytes()), 1024)
             .await?;
@@ -248,7 +248,7 @@ async fn the_worker_saves_the_text_of_files_in_the_storage_folder() -> Result<()
                     let saved = sqlx::query_scalar(
                         "SELECT EXISTS (SELECT FROM context.record_pages WHERE body = $1)",
                     );
-                    Ok(saved.bind(contents).fetch_one(&db.admin).await?)
+                    Ok(saved.bind("Spare\u{FFFD} poles").fetch_one(&db.admin).await?)
                 })
                 .await
             },

@@ -1,14 +1,15 @@
+use myctx_hidden_text::without_noise;
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::{OidcSubject, StoredOidcIssuer};
 use crate::storage::{Sha256Hex, Sha256HexError};
 
-single_line_validator!(AgentName, AgentNameError, "agent name");
+name_validator!(AgentName, AgentNameError, "agent name");
 
 /// User-visible MCP agent display name (`1..=80` single-line Unicode chars, trimmed, no control chars).
 #[nutype(
-    sanitize(trim),
+    sanitize(with = without_noise, trim),
     validate(with = AgentName::validate, error = AgentNameError),
     derive(
         Debug,

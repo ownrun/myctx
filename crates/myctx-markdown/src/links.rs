@@ -1,6 +1,6 @@
+use myctx_hidden_text::mark_hidden;
 use url::{Origin, Position, Url};
 
-use crate::hidden::mark_hidden;
 use crate::web_addresses::addresses_in_label;
 
 /// What only the console knows about links to itself.

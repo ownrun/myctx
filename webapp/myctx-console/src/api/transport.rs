@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use gloo_net::http::Request;
 use myctx_console_api::endpoint::Method;
-use myctx_markdown::mark_hidden;
+use myctx_hidden_text::{is_invisible, mark_hidden};
+use serde_json::Value;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{AbortController, AbortSignal, FormData, RequestCredentials, RequestMode};
@@ -378,8 +379,8 @@ pub(crate) async fn execute<T>(
     guard.finish();
 
     // Here for all texts at once: titles, names, previews and the editor.
-    // shortcut: a tag or folder with such a character cannot be sent back as it is, until one needs it.
-    let text = mark_hidden(&text);
+    // The server refuses new ones, but older texts and mails can still have them.
+    let text = mark_texts(text);
 
     if !ok {
         return Err(parse_api_error_for_effect(
@@ -391,6 +392,29 @@ pub(crate) async fn execute<T>(
     }
 
     decoder.decode(effect, status, &text, retry_after)
+}
+
+/// Marks each text of the answer on its own, because the rule looks at whole lines.
+fn mark_texts(json: String) -> String {
+    if !json.contains(is_invisible) {
+        return json;
+    }
+    match serde_json::from_str(&json) {
+        Ok(mut value) => {
+            mark_value(&mut value);
+            value.to_string()
+        }
+        Err(_) => mark_hidden(&json),
+    }
+}
+
+fn mark_value(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = mark_hidden(text),
+        Value::Array(values) => values.iter_mut().for_each(mark_value),
+        Value::Object(fields) => fields.values_mut().for_each(mark_value),
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -412,6 +436,25 @@ mod tests {
             overflow,
             Err(err) if err.status == 0 && !err.aborted && !err.timed_out && !err.ambiguous
         ));
+    }
+
+    #[test]
+    fn each_text_of_an_answer_is_marked_on_its_own() {
+        let marked = |json: &str| mark_texts(json.to_owned());
+        // The Hebrew title gives the sign of direction in the name no use.
+        assert_eq!(
+            marked(
+                "{\"name\":\"a\u{200F}b\",\"tags\":[\"s\u{FE0F}\",1.5,null],\"title\":\"\u{5D0}\u{200F}!\"}"
+            ),
+            "{\"name\":\"a\u{FFFD}b\",\"tags\":[\"s\u{FFFD}\",1.5,null],\"title\":\"\u{5D0}\u{200F}!\"}"
+        );
+        // The next line of the same text gives it no use either.
+        assert_eq!(
+            marked("[\"\u{5D0}\\n\u{200F}a\"]"),
+            "[\"\u{5D0}\\n\u{FFFD}a\"]"
+        );
+        assert_eq!(marked("{ \"a\": 1 }"), "{ \"a\": 1 }");
+        assert_eq!(marked("Bad gateway\u{202E}"), "Bad gateway\u{FFFD}");
     }
 
     #[test]

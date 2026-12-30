@@ -3,6 +3,7 @@ use myctx_access::approved_files::read_approved_pages;
 use myctx_caller::ServiceError;
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
+use myctx_hidden_text::mark_hidden;
 use myctx_types::{FILE_EXTRACTOR_VERSION, RecordUuid, VersionUuid};
 
 /// Whether a job may read the version `f` of the file `r`, and save its text. The text is saved unencrypted, so the
@@ -53,7 +54,7 @@ pub async fn save_text(
     .bind(read.file.as_uuid())
     .bind(&read.mime_type)
     .bind(FILE_EXTRACTOR_VERSION)
-    .bind(&read.text)
+    .bind(mark_hidden(&read.text))
     .execute(&mut **tx)
     .await
     .map_err(from_sqlx)?;

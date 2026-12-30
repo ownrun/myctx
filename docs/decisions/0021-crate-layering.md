@@ -62,6 +62,7 @@ flowchart TB
     end
     subgraph P0["0 Shared with the browser"]
         API["myctx-console-api"] --> TYPES["myctx-types"] --> SECRET["myctx-secret"]
+        TYPES --> HID["myctx-hidden-text"]
     end
 
     CLI --> SRV & ADM
@@ -76,6 +77,7 @@ flowchart TB
     P1 --> TYPES
     WEB -. "HTTP" .-> ROU
     WEB --> API
+    MD --> HID
     ROU --> API
 
     classDef program fill:#f3f4f6,stroke:#4b5563,color:#111827
@@ -93,7 +95,7 @@ flowchart TB
     class PLG,TRA,REC,ACC,SEA,IDN service
     class DB,SCH database
     class PIM,PPA,PBW,PAPI,EML,BLOBS,AGE,SEAL,GUARD,CALLER engine
-    class API,TYPES,SECRET shared
+    class API,TYPES,SECRET,HID shared
 ```
 
 A crate may only use layers below its own. In the same layer it may only follow the arrows, also over
@@ -144,6 +146,7 @@ Each promise needs only the crates in the last column, not the whole code.
 | A web address or a tool cannot use a key | Only services get the opened keys | `myctx-sealing`, `myctx-db` |
 | A plugin sees neither our records nor the login of another plugin | It has no way to the database. It gets one login for one call | The crate of that plugin |
 | Text from others cannot run code in the console | One crate turns it into plain parts and drops unsafe links. The console never inserts HTML | `myctx-markdown` |
+| A text that somebody saves shows a person the same as an assistant reads | The shared types refuse the rest, and an import marks it | `myctx-hidden-text`, `myctx-types` |
 | Reading a strange email cannot load anything from the network | The parser has neither network nor database | `myctx-email` |
 | No crate sees the secrets of another one | Each gets only its own options | `myctx-config`, `myctx-server` |
 

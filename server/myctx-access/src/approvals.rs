@@ -737,16 +737,14 @@ pub async fn remember_client_name(
     caller: &Caller,
     name: &str,
 ) -> Result<(), ServiceError> {
-    let name = name.trim();
-    if name.is_empty()
-        || name.len() > 80
-        || !name
-            .chars()
-            .all(|c| c.is_alphanumeric() || " ._-()/@".contains(c))
-    {
+    let is_plain = |c: char| c.is_alphanumeric() || " ._-()/@".contains(c);
+    let Some(name) = AgentName::try_new(name)
+        .ok()
+        .filter(|name| name.as_str().chars().all(is_plain))
+        .map(AgentName::into_inner)
+    else {
         return Ok(());
-    }
-    let name = name.to_owned();
+    };
     let query = if caller.secret_client().is_some() {
         "SELECT context.remember_agent_name($1)"
     } else {

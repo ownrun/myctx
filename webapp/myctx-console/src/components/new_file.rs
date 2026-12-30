@@ -71,7 +71,7 @@ impl NewFileChoice {
                 .map_err(ValidationError::from)?,
             description: self
                 .description
-                .with(|text| RecordText::try_new(text.trim().into()))
+                .with(|text| RecordText::try_entered(text.trim()))
                 .map_err(ValidationError::from)?,
             details: NewFileDetails {
                 title: None,

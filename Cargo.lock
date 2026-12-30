@@ -3112,6 +3112,7 @@ dependencies = [
  "js-sys",
  "leptos",
  "myctx-console-api",
+ "myctx-hidden-text",
  "myctx-markdown",
  "myctx-secret",
  "myctx-types",
@@ -3215,6 +3216,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "myctx-hidden-text"
+version = "0.2.0"
+dependencies = [
+ "icu_properties",
+ "rstest",
+ "unicode-bidi",
+]
+
+[[package]]
 name = "myctx-identity"
 version = "0.2.0"
 dependencies = [
@@ -3251,6 +3261,7 @@ name = "myctx-markdown"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "myctx-hidden-text",
  "pulldown-cmark",
  "url",
 ]
@@ -3365,6 +3376,7 @@ dependencies = [
  "myctx-blobs",
  "myctx-caller",
  "myctx-db",
+ "myctx-hidden-text",
  "myctx-net-guard",
  "myctx-plugin-api",
  "myctx-records",
@@ -3415,6 +3427,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "jiff",
+ "myctx-hidden-text",
  "myctx-net-guard",
  "myctx-plugin-api",
  "myctx-types",
@@ -3440,6 +3453,7 @@ dependencies = [
  "myctx-access",
  "myctx-caller",
  "myctx-db",
+ "myctx-hidden-text",
  "myctx-types",
  "serde",
  "serde_json",
@@ -3459,6 +3473,7 @@ dependencies = [
  "hex",
  "jiff",
  "jiff-sqlx",
+ "myctx-hidden-text",
  "myctx-sealing",
  "myctx-types",
  "rand 0.10.5",
@@ -3476,6 +3491,7 @@ dependencies = [
  "futures-util",
  "myctx-admin",
  "myctx-age-keys",
+ "myctx-hidden-text",
  "myctx-plugin-host",
  "myctx-schema",
  "myctx-sealing",
@@ -3721,6 +3737,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "hex",
+ "myctx-hidden-text",
  "myctx-secret",
  "nutype",
  "rstest",

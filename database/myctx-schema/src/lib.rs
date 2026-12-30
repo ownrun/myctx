@@ -17,6 +17,7 @@ use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection, PgExecut
 use zeroize::Zeroizing;
 
 mod imports;
+mod names;
 
 /// Roles, extensions and owner of the database.
 pub const SETUP_SQL: &str = include_str!("../../sql/setup.sql");
@@ -97,9 +98,11 @@ pub fn up_migrations() -> impl Iterator<Item = &'static Migration> {
 
 /// Identifies the rules of this binary.
 pub fn rules_version() -> String {
-    let hash = RULES.iter().fold(Sha256::new(), |hash, file| {
-        hash.chain_update(file.sql.as_ref())
-    });
+    let hash = RULES
+        .iter()
+        .fold(Sha256::new_with_prefix(names::RULE), |hash, file| {
+            hash.chain_update(file.sql.as_ref())
+        });
     format!("access rules {}", hex::encode(hash.finalize()))
 }
 
@@ -256,6 +259,7 @@ pub async fn migrate(mut conn: PgConnection, secrets: &Secrets<'_>) -> Result<()
         .await
         .context("failed to apply sqlx migrations")?;
     if outdated {
+        names::mark_names(&mut tx).await?;
         for file in RULES.iter() {
             tx.execute(AssertSqlSafe(file.sql.as_ref()))
                 .await

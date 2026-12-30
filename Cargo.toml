@@ -3,6 +3,7 @@ members = [
   "crates/myctx-age-keys",
   "crates/myctx-blobs",
   "crates/myctx-email",
+  "crates/myctx-hidden-text",
   "crates/myctx-markdown",
   "crates/myctx-net-guard",
   "crates/myctx-plugin-paperless",
@@ -79,6 +80,7 @@ http = "1"
 http-body-util = "0.1"
 http-range-header = "1"
 httpdate = "1"
+icu_properties = "2.1"
 ipnet = "2"
 jiff = { version = "1", default-features = false, features = ["serde", "std"] }
 jiff-sqlx = { version = "1", features = ["postgres"] }
@@ -97,6 +99,7 @@ myctx-console-api = { path = "domain/myctx-console-api" }
 myctx-console-tests = { path = "webapp/myctx-console-tests" }
 myctx-db = { path = "server/myctx-db" }
 myctx-email = { path = "crates/myctx-email" }
+myctx-hidden-text = { path = "crates/myctx-hidden-text" }
 myctx-identity = { path = "server/myctx-identity" }
 myctx-markdown = { path = "crates/myctx-markdown" }
 myctx-mcp = { path = "server/myctx-mcp" }
@@ -160,6 +163,7 @@ tower-http = { version = "0.7", features = ["cors", "set-header", "timeout", "tr
 # Without `trace`: at that level rmcp logs the answers of the tools, and one of them is a password.
 tracing = { version = "0.1", features = ["max_level_debug"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+unicode-bidi = "0.3.18"
 url = "2"
 uuid = { version = "1", features = ["v7", "serde"] }
 wasm-bindgen = "0.2"

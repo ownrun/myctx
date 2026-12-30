@@ -339,7 +339,7 @@ impl EditorState {
         let title_change = (valid_title.as_str() != self.acked_title).then_some(valid_title);
 
         let body_change = if self.body_editable && self.draft_body != self.acked_body {
-            let body = RecordText::try_new(self.draft_body.as_str().into());
+            let body = RecordText::try_entered(self.draft_body.as_str());
             Some(body.map_err(ValidationError::from)?)
         } else {
             None

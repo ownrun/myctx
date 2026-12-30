@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::str::FromStr;
 
+use myctx_hidden_text::{first_hidden, mark_hidden, without_noise};
 use myctx_secret::SecretText;
 use nutype::nutype;
 
@@ -11,11 +12,11 @@ use crate::macros::{to_ascii_lowercase_string, truncate_single_line};
 /// Most documents that one request can archive.
 pub const MAX_BULK_ARCHIVE_IDS: usize = 100;
 
-single_line_validator!(DocumentTitle, DocumentTitleError, "Document title");
+name_validator!(DocumentTitle, DocumentTitleError, "Document title");
 
 /// A user-supplied title for a document or import override.
 #[nutype(
-    sanitize(trim),
+    sanitize(with = without_noise, trim),
     validate(with = DocumentTitle::validate, error = DocumentTitleError),
     derive(
         Debug,
@@ -46,8 +47,8 @@ impl DocumentTitle {
             .transpose()
     }
 
-    /// Trim and shorten to the character limit, then apply normal validation.
-    /// Invalid characters in the discarded suffix still cause an error.
+    /// Trim and shorten the text of another system, and mark what hides text in it. A control character still causes an
+    /// error, also behind the cut.
     pub fn try_truncated(raw: impl AsRef<str>) -> Result<Self, DocumentTitleError> {
         match truncate_single_line(raw.as_ref(), Self::MAX_CHARS) {
             Some(slice) => Self::try_new(slice),
@@ -60,11 +61,11 @@ impl DocumentTitle {
     }
 }
 
-single_line_validator!(RecordTitle, RecordTitleError, "Title");
+name_validator!(RecordTitle, RecordTitleError, "Title");
 
 /// The title of a document or the name of a file. For a document, use [`DocumentTitle`], which is shorter.
 #[nutype(
-    sanitize(trim),
+    sanitize(with = without_noise, trim),
     validate(with = RecordTitle::validate, error = RecordTitleError),
     derive(
         Debug,
@@ -99,6 +100,8 @@ pub enum RecordPrefixError {
     TooLong { max: usize, actual: usize },
     #[error("prefix must not contain control characters")]
     ControlCharacters,
+    #[error("prefix must not contain characters that hide text")]
+    HidesText,
     #[error("prefix must not have an empty part or a space beside a slash")]
     EmptyPart,
 }
@@ -129,7 +132,8 @@ pub enum RecordPrefixError {
 pub struct RecordPrefix(String);
 
 fn without_empty_parts(raw: String) -> String {
-    raw.split('/')
+    without_noise(raw)
+        .split('/')
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
@@ -149,6 +153,9 @@ impl RecordPrefix {
         }
         if s.chars().any(char::is_control) {
             return Err(RecordPrefixError::ControlCharacters);
+        }
+        if first_hidden(s).is_some() {
+            return Err(RecordPrefixError::HidesText);
         }
         // Never true after the clean-up. It tells dbtype-lint what the clean-up leaves.
         if s.starts_with('/')
@@ -171,6 +178,11 @@ impl RecordPrefix {
 pub enum RecordTextError {
     #[error("`text` must not contain NUL bytes.")]
     NulByte,
+    #[error(
+        "`text` must not contain characters that hide text or turn it around. The first is character {place}, U+{:04X}.",
+        u32::from(*.character)
+    )]
+    HidesText { place: usize, character: char },
 }
 
 /// A text of a record: the text of a document, the description of a file, what a text file says or who sent a mail. It
@@ -190,6 +202,16 @@ impl RecordText {
             return Err(RecordTextError::NulByte);
         }
         Ok(())
+    }
+
+    /// What somebody enters. It loses its noise, and is refused if it hides something. A saved text can be older than
+    /// this rule or come from another system, so `try_new` reads it as it is.
+    pub fn try_entered(text: impl Into<String>) -> Result<Self, RecordTextError> {
+        let text = Self::try_new(without_noise(text.into()).into())?;
+        match first_hidden(text.as_ref().expose()) {
+            Some((place, character)) => Err(RecordTextError::HidesText { place, character }),
+            None => Ok(text),
+        }
     }
 
     /// The characters in this range, and how many the text has in all.
@@ -216,11 +238,11 @@ impl FromStr for RecordText {
     }
 }
 
-single_line_validator!(Tag, TagError, "tag");
+name_validator!(Tag, TagError, "tag");
 
 /// Normalized lowercase tag (`1..=64` Unicode scalar chars, trimmed, Unicode-lowercased, no control chars).
 #[nutype(
-    sanitize(trim, lowercase),
+    sanitize(with = without_noise, trim, lowercase),
     validate(with = Tag::validate, error = TagError),
     derive(
         Debug,
@@ -284,7 +306,7 @@ impl Tag {
     }
 }
 
-single_line_validator!(ExternalKey, ExternalKeyError, "external_key");
+name_validator!(ExternalKey, ExternalKeyError, "external_key");
 
 /// Stable idempotent document key (`1..=200` chars, trimmed, no control chars).
 #[nutype(
@@ -401,11 +423,13 @@ pub enum ShortDescriptionError {
     TooLong { max: usize, actual: usize },
     #[error("description must not contain control characters")]
     ControlCharacters,
+    #[error("description must not contain characters that hide text")]
+    HidesText,
 }
 
 /// Validated short text annotation such as a circle description or link note.
 #[nutype(
-    sanitize(trim),
+    sanitize(with = without_noise, trim),
     validate(with = ShortDescription::validate, error = ShortDescriptionError),
     default = "",
     derive(
@@ -442,7 +466,17 @@ impl ShortDescription {
         if s.chars().any(char::is_control) {
             return Err(ShortDescriptionError::ControlCharacters);
         }
+        if first_hidden(s).is_some() {
+            return Err(ShortDescriptionError::HidesText);
+        }
         Ok(())
+    }
+
+    /// Shorten the text of another system, which can have any characters and any length.
+    pub fn try_shortened(raw: &str) -> Result<Self, ShortDescriptionError> {
+        let printable = raw.chars().filter(|c| !c.is_control());
+        let short: String = printable.take(Self::MAX_CHARS).collect();
+        Self::try_new(mark_hidden(&short))
     }
 
     pub fn as_str(&self) -> &str {
@@ -510,11 +544,11 @@ impl AuditAction {
     }
 }
 
-single_line_validator!(AuditReason, AuditReasonError, "audit reason");
+name_validator!(AuditReason, AuditReasonError, "audit reason");
 
 /// Reason for a change, kept in the audit log (`1..=500` chars, trimmed, no control chars).
 #[nutype(
-    sanitize(trim),
+    sanitize(with = without_noise, trim),
     validate(with = AuditReason::validate, error = AuditReasonError),
     derive(
         Debug,

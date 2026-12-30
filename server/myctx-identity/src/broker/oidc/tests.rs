@@ -222,6 +222,7 @@ fn oidc_display_names_are_cleaned_before_shortening() -> Result<()> {
         .map(|(_, display)| display)
     };
     assert_eq!(derive("  Alice\n\tSmith\x07 ")?, "Alice Smith");
+    assert_eq!(derive("Al\u{AD}ice\u{202E}")?, "Alice\u{FFFD}");
     assert_eq!(derive("   ")?, "alice");
     let long = "É".repeat(150);
     assert_eq!(

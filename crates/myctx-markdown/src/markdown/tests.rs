@@ -763,7 +763,7 @@ fn no_character_hides_text_or_turns_it_around() -> anyhow::Result<()> {
         "```\n\u{202E}\n```",
         "[a]: \u{202E}",
         "a &#xE0041; b",
-        "a&#xFE00;&#xFE01;",
+        "a&#xFE00;",
         "| a |\n|---|\n| b | \u{202E} |",
     ]
     .into_iter()
@@ -779,10 +779,17 @@ fn no_character_hides_text_or_turns_it_around() -> anyhow::Result<()> {
         read(&long).as_slice(),
         [BlockNode::Code { code, .. }] if code.starts_with("[a](b)\u{FFFD}")
     ));
-    // Texts that are written from right to left need the others.
+    // Hebrew and emoji need some of them, also beside other formats.
+    let mixed = "\u{5D0}\u{200F} \u{2067}b\u{2069}";
+    assert_eq!(parse_inlines(mixed), [text(mixed)]);
     assert_eq!(
-        parse_inlines("\u{200F}a\u{2067}b\u{2069}"),
-        [text("\u{200F}a\u{2067}b\u{2069}")]
+        parse_inlines("\u{5D0} **b\u{200F}** \u{2764}\u{FE0F}"),
+        [
+            text("\u{5D0} "),
+            InlineNode::Strong(vec![text("b\u{200F}")]),
+            text(" \u{2764}\u{FE0F}")
+        ]
     );
+    assert_eq!(parse_inlines("in&shy;voice&#x200B;"), [text("invoice")]);
     Ok(())
 }

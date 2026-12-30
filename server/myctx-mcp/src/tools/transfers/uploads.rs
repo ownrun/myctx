@@ -84,7 +84,7 @@ pub async fn create_upload_link(
             },
         },
     )?;
-    let description = RecordText::try_new(input.text.unwrap_or_default().trim().into())?;
+    let description = RecordText::try_entered(input.text.unwrap_or_default().trim())?;
     let reason = AuditReason::try_new(&input.reason)?;
     let replace_file_id = request.replace.map(|replace| replace.file);
 
@@ -187,7 +187,7 @@ pub async fn upload_file(
             bytes,
             mime_type,
             is_text,
-            description: RecordText::try_new(input.text.unwrap_or_default().into())?,
+            description: RecordText::try_entered(input.text.unwrap_or_default())?,
             reason,
         },
     )
