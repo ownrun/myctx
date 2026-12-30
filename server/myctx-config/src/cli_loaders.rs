@@ -1,8 +1,4 @@
-use std::fs;
-use std::io;
-
 use anyhow::{Context, Result};
-use myctx_age_keys::check_owner_only_file_mode;
 use myctx_types::StoreName;
 use serde::Deserialize;
 
@@ -12,7 +8,6 @@ use crate::files::{
     FilesValidationMode, LocalStoreQualifyConfig, RawFilesConfig, RecipientPolicy,
     S3StoreBootstrapConfig, S3StoreCliConfig, StoreConfig, resolve_raw_files,
 };
-use crate::prereqs::verify_s3_credentials_file_modes;
 use crate::secrets::{
     RuntimeSecrets, missing_s3_creds_message, resolve_all_store_secrets_filtered,
 };
@@ -50,7 +45,6 @@ fn into_s3_cli(bundle: EncryptedStoreCliConfig) -> Result<S3StoreCliConfig> {
         store,
         credentials,
         identities: bundle.identities,
-        identities_path: bundle.identities_path,
     })
 }
 
@@ -68,37 +62,17 @@ impl Config {
         opts: EncryptedStoreLoadOpts,
     ) -> Result<EncryptedStoreCliConfig> {
         let toml_str = Self::read_config_toml()?.contents;
-        let bundle = Self::from_toml_for_encrypted_store_with_env(
-            &toml_str,
-            store_name,
-            opts,
-            |k| std::env::var(k).ok(),
-            |p| fs::read_to_string(p),
-        )?;
-        if let EncryptedStoreCliTarget::S3 {
-            ref credentials, ..
-        } = bundle.target
-        {
-            verify_s3_credentials_file_modes(store_name, credentials)?;
-        }
-        if let Some(ref path) = bundle.identities_path {
-            let label = format!("age identities file for store {store_name:?}");
-            check_owner_only_file_mode(path, &label)?;
-        }
-        Ok(bundle)
+        Self::from_toml_for_encrypted_store_with_env(&toml_str, store_name, opts, |k| {
+            std::env::var(k).ok()
+        })
     }
 
-    fn from_toml_for_encrypted_store_with_env<F, R>(
+    fn from_toml_for_encrypted_store_with_env(
         toml_str: &str,
         store_name: &StoreName,
         opts: EncryptedStoreLoadOpts,
-        lookup_var: F,
-        read_file: R,
-    ) -> Result<EncryptedStoreCliConfig>
-    where
-        F: Fn(&str) -> Option<String>,
-        R: Fn(&str) -> io::Result<String>,
-    {
+        lookup_var: impl Fn(&str) -> Option<String>,
+    ) -> Result<EncryptedStoreCliConfig> {
         let raw: RawFilesOnlyConfig =
             crate::parse_toml(toml_str).context("failed to parse [files] in config.toml")?;
         let files = resolve_raw_files(raw.files, opts.files_mode)?;
@@ -126,14 +100,12 @@ impl Config {
                 Some(store_name),
                 opts.load_identities,
                 lookup_var,
-                read_file,
             )?
         } else {
             Default::default()
         };
         let entry = all_secrets.get(store_name);
         let identities = entry.and_then(|s| s.identities.clone());
-        let identities_path = entry.and_then(|s| s.identities_path.clone());
         let target = match store_cfg {
             StoreConfig::LocalEncrypted(local) => EncryptedStoreCliTarget::Local(local),
             StoreConfig::S3Encrypted(s3) => {
@@ -161,7 +133,6 @@ impl Config {
             files,
             target,
             identities,
-            identities_path,
         })
     }
 
@@ -228,25 +199,18 @@ impl Config {
     }
 
     /// Pure/testable bootstrap loader for `keys --store <name> init` on either `LocalEncrypted` or `S3Encrypted`.
-    pub fn from_toml_for_encrypted_keys_init_with_env<F, R>(
+    pub fn from_toml_for_encrypted_keys_init_with_env(
         toml_str: &str,
         store_name: &StoreName,
-        lookup_var: F,
-        read_file: R,
-    ) -> Result<EncryptedStoreBootstrapConfig>
-    where
-        F: Fn(&str) -> Option<String>,
-        R: Fn(&str) -> io::Result<String>,
-    {
+        lookup_var: impl Fn(&str) -> Option<String>,
+    ) -> Result<EncryptedStoreBootstrapConfig> {
         let opts = EncryptedStoreLoadOpts {
             files_mode: FilesValidationMode::Bootstrap,
             require_pq_writable: true,
             load_identities: false,
         };
-        Self::from_toml_for_encrypted_store_with_env(
-            toml_str, store_name, opts, lookup_var, read_file,
-        )
-        .map(into_encrypted_bootstrap)
+        Self::from_toml_for_encrypted_store_with_env(toml_str, store_name, opts, lookup_var)
+            .map(into_encrypted_bootstrap)
     }
 
     /// Load an encrypted store (`LocalEncrypted` or `S3Encrypted`, including `legacy-read-only`) in
@@ -263,25 +227,18 @@ impl Config {
     }
 
     /// Pure/testable bootstrap loader for `keys --store <name> inspect` on either `LocalEncrypted` or `S3Encrypted`.
-    pub fn from_toml_for_encrypted_inspect_with_env<F, R>(
+    pub fn from_toml_for_encrypted_inspect_with_env(
         toml_str: &str,
         store_name: &StoreName,
-        lookup_var: F,
-        read_file: R,
-    ) -> Result<EncryptedStoreBootstrapConfig>
-    where
-        F: Fn(&str) -> Option<String>,
-        R: Fn(&str) -> io::Result<String>,
-    {
+        lookup_var: impl Fn(&str) -> Option<String>,
+    ) -> Result<EncryptedStoreBootstrapConfig> {
         let opts = EncryptedStoreLoadOpts {
             files_mode: FilesValidationMode::Bootstrap,
             require_pq_writable: false,
             load_identities: false,
         };
-        Self::from_toml_for_encrypted_store_with_env(
-            toml_str, store_name, opts, lookup_var, read_file,
-        )
-        .map(into_encrypted_bootstrap)
+        Self::from_toml_for_encrypted_store_with_env(toml_str, store_name, opts, lookup_var)
+            .map(into_encrypted_bootstrap)
     }
 
     /// Load a strictly validated encrypted store (`LocalEncrypted` or `S3Encrypted`) plus optional
@@ -301,45 +258,33 @@ impl Config {
     }
 
     /// Pure/testable strict CLI loader for either `LocalEncrypted` or `S3Encrypted` stores.
-    pub fn from_toml_for_encrypted_cli_with_env<F, R>(
+    pub fn from_toml_for_encrypted_cli_with_env(
         toml_str: &str,
         store_name: &StoreName,
         load_identities: bool,
-        lookup_var: F,
-        read_file: R,
-    ) -> Result<EncryptedStoreCliConfig>
-    where
-        F: Fn(&str) -> Option<String>,
-        R: Fn(&str) -> io::Result<String>,
-    {
+        lookup_var: impl Fn(&str) -> Option<String>,
+    ) -> Result<EncryptedStoreCliConfig> {
         let opts = EncryptedStoreLoadOpts {
             files_mode: FilesValidationMode::Strict,
             require_pq_writable: false,
             load_identities,
         };
-        Self::from_toml_for_encrypted_store_with_env(
-            toml_str, store_name, opts, lookup_var, read_file,
-        )
+        Self::from_toml_for_encrypted_store_with_env(toml_str, store_name, opts, lookup_var)
     }
 
     /// Pure/testable bootstrap loader for `keys --store <name> init` (S3 stores).
-    pub fn from_toml_for_keys_init_with_env<F, R>(
+    pub fn from_toml_for_keys_init_with_env(
         toml_str: &str,
         store_name: &StoreName,
-        lookup_var: F,
-        read_file: R,
-    ) -> Result<S3StoreBootstrapConfig>
-    where
-        F: Fn(&str) -> Option<String>,
-        R: Fn(&str) -> io::Result<String>,
-    {
+        lookup_var: impl Fn(&str) -> Option<String>,
+    ) -> Result<S3StoreBootstrapConfig> {
         let opts = EncryptedStoreLoadOpts {
             files_mode: FilesValidationMode::Bootstrap,
             require_pq_writable: true,
             load_identities: false,
         };
         into_s3_bootstrap(Self::from_toml_for_encrypted_store_with_env(
-            toml_str, store_name, opts, lookup_var, read_file,
+            toml_str, store_name, opts, lookup_var,
         )?)
     }
 
@@ -375,61 +320,23 @@ impl Config {
         target_store: Option<&StoreName>,
     ) -> Result<Self> {
         let toml_str = Self::read_config_toml()?.contents;
-        let cfg = Self::from_toml_for_blobs_cli_with_env(
+        Self::from_toml_for_blobs_cli_with_env(
             &toml_str,
             db_url,
             require_identities,
             target_store,
             |k| std::env::var(k).ok(),
-            |p| fs::read_to_string(p),
-        )?;
-        cfg.files
-            .s3_store_names()
-            .into_iter()
-            .try_for_each(|name| {
-                if let Some(filter) = target_store
-                    && &name != filter
-                {
-                    return anyhow::Ok(());
-                }
-                if let Some(creds) = cfg.secrets.s3_credentials(&name) {
-                    verify_s3_credentials_file_modes(&name, creds)?;
-                }
-                anyhow::Ok(())
-            })?;
-        if require_identities {
-            cfg.files
-                .encrypted_store_names()
-                .into_iter()
-                .try_for_each(|name| {
-                    if let Some(filter) = target_store
-                        && &name != filter
-                    {
-                        return anyhow::Ok(());
-                    }
-                    if let Some(path) = cfg.secrets.store_identities_path(&name) {
-                        let label = format!("age identities file for store {name:?}");
-                        check_owner_only_file_mode(path, &label)?;
-                    }
-                    anyhow::Ok(())
-                })?;
-        }
-        Ok(cfg)
+        )
     }
 
     /// Pure/testable loader for offline blob administration CLIs (no OAuth signing key required).
-    pub fn from_toml_for_blobs_cli_with_env<F, R>(
+    pub fn from_toml_for_blobs_cli_with_env(
         toml_str: &str,
         db_url: &str,
         require_identities: bool,
         target_store: Option<&StoreName>,
-        lookup_var: F,
-        read_file: R,
-    ) -> Result<Self>
-    where
-        F: Fn(&str) -> Option<String>,
-        R: Fn(&str) -> io::Result<String>,
-    {
+        lookup_var: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self> {
         let raw: RawConfig = crate::parse_toml(toml_str).context("failed to parse config.toml")?;
         let server = resolve_raw_server(raw.server)?;
         let auth = resolve_raw_auth(raw.auth)?;
@@ -442,7 +349,6 @@ impl Config {
             target_store,
             require_identities,
             lookup_var,
-            read_file,
         )?;
         let mut secrets = RuntimeSecrets::empty_for_db_url(db_url);
         secrets.store_secrets = store_secrets;
@@ -464,18 +370,13 @@ impl Config {
     }
 
     /// Pure/testable strict S3 CLI loader (no DB or OAuth secrets required).
-    pub fn from_toml_for_cli_with_env<F, R>(
+    pub fn from_toml_for_cli_with_env(
         toml_str: &str,
         store_name: &StoreName,
-        lookup_var: F,
-        read_file: R,
-    ) -> Result<S3StoreCliConfig>
-    where
-        F: Fn(&str) -> Option<String>,
-        R: Fn(&str) -> io::Result<String>,
-    {
+        lookup_var: impl Fn(&str) -> Option<String>,
+    ) -> Result<S3StoreCliConfig> {
         into_s3_cli(Self::from_toml_for_encrypted_cli_with_env(
-            toml_str, store_name, true, lookup_var, read_file,
+            toml_str, store_name, true, lookup_var,
         )?)
     }
 }

@@ -1,11 +1,9 @@
 use anyhow::Result;
-use myctx_age_keys::check_owner_only_file_mode;
-use myctx_types::StoreName;
 use secrecy::ExposeSecret;
 
 use crate::Config;
 use crate::auth::ClientAuthMethod;
-use crate::secrets::S3Credentials;
+use crate::search::read_token_file;
 
 impl Config {
     pub fn verify_runtime_prereqs(&self) -> Result<()> {
@@ -18,7 +16,7 @@ impl Config {
                 .values()
                 .try_for_each(|backend| {
                     if let Some(file) = backend.token_file() {
-                        check_owner_only_file_mode(file, "embedding token")?;
+                        read_token_file(file)?;
                     }
                     anyhow::Ok(())
                 })?;
@@ -52,65 +50,12 @@ impl Config {
             }
         }
 
-        #[cfg(unix)]
-        self.secrets.oidc_client_secret_paths.iter().try_for_each(
-            |(provider_id, secret_path)| {
-                let label = format!("OIDC client secret file for provider {provider_id:?}");
-                check_owner_only_file_mode(secret_path, &label)?;
-                anyhow::Ok(())
-            },
-        )?;
-
-        #[cfg(unix)]
-        if let Some(ref introspect_path) = self.secrets.introspection_client_secret_path {
-            check_owner_only_file_mode(introspect_path, "introspection client secret file")?;
-        }
-
         if self.plugins.enabled == Some(true) && self.secrets.server_key.is_none() {
             anyhow::bail!(
                 "plugins.enabled = true requires MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY"
             );
         }
 
-        #[cfg(unix)]
-        if let Some(ref key_path) = self.secrets.server_key_path {
-            check_owner_only_file_mode(key_path, "server key file")?;
-        }
-
-        self.secrets
-            .store_secrets
-            .iter()
-            .try_for_each(|(store_name, store_sec)| {
-                if let Some(ref creds) = store_sec.s3 {
-                    verify_s3_credentials_file_modes(store_name, creds)?;
-                }
-                if let Some(ref id_path) = store_sec.identities_path {
-                    let label = format!("age identities file for store {store_name:?}");
-                    check_owner_only_file_mode(id_path, &label)?;
-                }
-                anyhow::Ok(())
-            })?;
-
         Ok(())
     }
-}
-
-/// Verify that all file-backed S3 credential paths have owner-only permissions (`mode & 0o077 == 0`).
-pub fn verify_s3_credentials_file_modes(
-    store_name: &StoreName,
-    creds: &S3Credentials,
-) -> Result<()> {
-    if let Some(ref p) = creds.access_key_id_path {
-        let label = format!("S3 access_key_id file for store {store_name:?}");
-        check_owner_only_file_mode(p, &label)?;
-    }
-    if let Some(ref p) = creds.secret_access_key_path {
-        let label = format!("S3 secret_access_key file for store {store_name:?}");
-        check_owner_only_file_mode(p, &label)?;
-    }
-    if let Some(ref p) = creds.session_token_path {
-        let label = format!("S3 session_token file for store {store_name:?}");
-        check_owner_only_file_mode(p, &label)?;
-    }
-    Ok(())
 }

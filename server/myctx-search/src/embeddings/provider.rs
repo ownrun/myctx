@@ -2,7 +2,6 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use myctx_age_keys::check_owner_only_file_mode;
 use myctx_types::{EmbeddingModelKey, EmbeddingModelKeyError};
 use reqwest::Client;
 use secrecy::ExposeSecret as _;
@@ -10,7 +9,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
-use super::vector::Embedding;
+use crate::embeddings::vector::Embedding;
 use crate::options::{BgeM3Host, EmbeddingBackend};
 
 const DIMENSIONS: usize = 1024;
@@ -261,20 +260,9 @@ async fn send(
             .post(endpoint.clone())
             .json(&compatible_body(model, texts)),
     };
-    if let Some(path) = backend.token_file() {
-        let path = path.to_owned();
-        let token = tokio::task::spawn_blocking(move || -> Result<String> {
-            check_owner_only_file_mode(&path, "embedding token")?;
-            let metadata = std::fs::metadata(&path)?;
-            anyhow::ensure!(
-                metadata.is_file() && metadata.len() <= 16384,
-                "invalid token file"
-            );
-            Ok(std::fs::read_to_string(path)?)
-        })
-        .await??;
-        anyhow::ensure!(!token.trim().is_empty(), "empty embedding token");
-        request = request.bearer_auth(token.trim());
+    if let Some(file) = backend.token_file().cloned() {
+        let token = tokio::task::spawn_blocking(move || (file.read)(&file.path)).await??;
+        request = request.bearer_auth(token.expose_secret());
     }
     // The URL can hold an account ID, and this error is logged.
     let mut response = request
@@ -303,7 +291,44 @@ async fn send(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+    use crate::options::{EncoderPlace, TokenFile};
+
+    static READS: AtomicUsize = AtomicUsize::new(0);
+
+    fn token_file() -> TokenFile {
+        fn read(path: &Path) -> Result<secrecy::SecretString> {
+            assert_eq!(path, Path::new("/token"));
+            READS.fetch_add(1, Ordering::Relaxed);
+            Ok("DEMO-token".into())
+        }
+        TokenFile {
+            path: "/token".into(),
+            read,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_token_is_read_again_for_each_request() -> Result<()> {
+        // Nothing listens there any more, so each request fails after it has read the token.
+        let free = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let backend = EmbeddingBackend::OpenAiCompatible {
+            endpoint: format!("http://{free}/v1").parse()?,
+            place: EncoderPlace::Local,
+            model: "green".into(),
+            dimensions: 384,
+            token_file: Some(token_file()),
+        };
+        for reads in 1..=2 {
+            let sent = send(&backend, &["a"], Duration::from_secs(5)).await;
+            assert!(sent.is_err());
+            assert_eq!(READS.load(Ordering::Relaxed), reads);
+        }
+        Ok(())
+    }
 
     const HOSTS: [BgeM3Host; 5] = [
         BgeM3Host::DeepInfra,
@@ -329,12 +354,12 @@ mod tests {
     fn hosts_of_one_model_share_its_stored_vectors() {
         let cloudflare = EmbeddingBackend::Cloudflare {
             account_id: "0".repeat(32).into(),
-            token_file: "/token".into(),
+            token_file: token_file(),
         };
         HOSTS.into_iter().for_each(|host| {
             let backend = EmbeddingBackend::BgeM3 {
                 host,
-                token_file: "/token".into(),
+                token_file: token_file(),
             };
             assert_eq!(model_identity(&backend), model_identity(&cloudflare));
         });

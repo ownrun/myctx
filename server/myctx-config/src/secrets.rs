@@ -1,42 +1,35 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
-use std::io;
-use std::path::PathBuf;
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use base64::Engine as _;
-use myctx_age_keys::MAX_IDENTITIES_BYTES;
 use myctx_types::{EmbeddingProfile, StoreName};
 use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroizing;
 
 use crate::auth::{AuthConfig, ClientAuthMethod};
 use crate::embeddings::EmbeddingBackend;
+use crate::secret_file::{SecretFileError, read_secret_file};
 
 /// S3 credentials loaded strictly from environment variables or `*_FILE` paths for a single store.
 #[derive(Clone)]
 pub struct S3Credentials {
     pub access_key_id: SecretString,
-    pub access_key_id_path: Option<PathBuf>,
     pub secret_access_key: SecretString,
-    pub secret_access_key_path: Option<PathBuf>,
     pub session_token: Option<SecretString>,
-    pub session_token_path: Option<PathBuf>,
 }
 
 impl fmt::Debug for S3Credentials {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("S3Credentials")
             .field("access_key_id", &"[REDACTED]")
-            .field("access_key_id_path", &self.access_key_id_path)
             .field("secret_access_key", &"[REDACTED]")
-            .field("secret_access_key_path", &self.secret_access_key_path)
             .field(
                 "session_token",
                 &self.session_token.as_ref().map(|_| "[REDACTED]"),
             )
-            .field("session_token_path", &self.session_token_path)
             .finish()
     }
 }
@@ -46,7 +39,6 @@ impl fmt::Debug for S3Credentials {
 pub struct StoreSecrets {
     pub s3: Option<S3Credentials>,
     pub identities: Option<SecretString>,
-    pub identities_path: Option<PathBuf>,
 }
 
 impl fmt::Debug for StoreSecrets {
@@ -57,7 +49,6 @@ impl fmt::Debug for StoreSecrets {
                 "identities",
                 &self.identities.as_ref().map(|_| "[REDACTED]"),
             )
-            .field("identities_path", &self.identities_path)
             .finish()
     }
 }
@@ -69,14 +60,10 @@ pub struct RuntimeSecrets {
     pub db_url: SecretString,
     /// Per-provider confidential OIDC client secrets keyed by `OidcProviderId` string.
     pub oidc_client_secrets: HashMap<String, SecretString>,
-    /// File paths for per-provider OIDC client secrets loaded from `*_FILE` (checked for `0600` mode).
-    pub oidc_client_secret_paths: HashMap<String, PathBuf>,
     /// Optional RFC 7662 token introspection client secret.
     pub introspection_client_secret: Option<SecretString>,
-    pub introspection_client_secret_path: Option<PathBuf>,
     /// The private `age` key that opens the key for sensitive texts and logins in the database.
     pub server_key: Option<SecretString>,
-    pub server_key_path: Option<PathBuf>,
     /// Per-store S3 credentials and `age` private identities keyed by `StoreName`.
     pub store_secrets: HashMap<StoreName, StoreSecrets>,
 }
@@ -102,7 +89,6 @@ impl fmt::Debug for RuntimeSecrets {
         f.debug_struct("RuntimeSecrets")
             .field("db_url", &"[REDACTED]")
             .field("oidc_client_secrets", &redacted_map)
-            .field("oidc_client_secret_paths", &self.oidc_client_secret_paths)
             .field(
                 "introspection_client_secret",
                 &self
@@ -111,14 +97,9 @@ impl fmt::Debug for RuntimeSecrets {
                     .map(|_| "[REDACTED]"),
             )
             .field(
-                "introspection_client_secret_path",
-                &self.introspection_client_secret_path,
-            )
-            .field(
                 "server_key",
                 &self.server_key.as_ref().map(|_| "[REDACTED]"),
             )
-            .field("server_key_path", &self.server_key_path)
             .field("store_secrets", &store_entries)
             .finish()
     }
@@ -130,11 +111,8 @@ impl RuntimeSecrets {
         Self {
             db_url: SecretString::from(normalize_database_url(&db_url.into())),
             oidc_client_secrets: HashMap::new(),
-            oidc_client_secret_paths: HashMap::new(),
             introspection_client_secret: None,
-            introspection_client_secret_path: None,
             server_key: None,
-            server_key_path: None,
             embedding_profiles: Default::default(),
             store_secrets: HashMap::new(),
         }
@@ -151,13 +129,7 @@ impl RuntimeSecrets {
         s3_stores: &[StoreName],
         encrypted_stores: &[StoreName],
     ) -> Result<Self> {
-        load_runtime_secrets_with(
-            auth,
-            s3_stores,
-            encrypted_stores,
-            |k| std::env::var(k).ok(),
-            |p| fs::read_to_string(p),
-        )
+        load_runtime_secrets_with(auth, s3_stores, encrypted_stores, |k| std::env::var(k).ok())
     }
 
     pub fn s3_credentials(&self, store: &StoreName) -> Option<&S3Credentials> {
@@ -169,12 +141,6 @@ impl RuntimeSecrets {
         self.store_secrets
             .get(store)
             .and_then(|s| s.identities.as_ref())
-    }
-
-    pub fn store_identities_path(&self, store: &StoreName) -> Option<&PathBuf> {
-        self.store_secrets
-            .get(store)
-            .and_then(|s| s.identities_path.as_ref())
     }
 
     /// Forget the private keys that opened the other keys at the start.
@@ -189,10 +155,6 @@ impl RuntimeSecrets {
         self.oidc_client_secrets.get(provider_id)
     }
 
-    pub fn oidc_client_secret_path(&self, provider_id: &str) -> Option<&PathBuf> {
-        self.oidc_client_secret_paths.get(provider_id)
-    }
-
     pub fn introspection_client_secret(&self) -> Option<&SecretString> {
         self.introspection_client_secret.as_ref()
     }
@@ -200,70 +162,77 @@ impl RuntimeSecrets {
 
 /// The key that `myctx db migrate` and the other commands of the database owner use.
 pub fn load_server_key() -> Result<Option<SecretString>> {
-    let (key, _path) = load_optional_var_or_file_with(
-        "MYCTX_SERVER_KEY",
-        "MYCTX_SERVER_KEY_FILE",
-        &|name: &str| std::env::var(name).ok(),
-        &|path: &str| fs::read_to_string(path),
-    )?;
-    Ok(key)
+    load_secret("MYCTX_SERVER_KEY", &|name: &str| std::env::var(name).ok())
+}
+
+/// The private `age` keys of an encrypted store, for a command that can do without them.
+pub fn load_store_identities(store_name: &StoreName) -> Result<Option<SecretString>> {
+    find_store_identities(store_name, &|name: &str| std::env::var(name).ok())
+}
+
+/// Where [`load_store_identities`] found the keys: the variable, and the file if it names one. For errors about them.
+pub fn store_identities_source(store_name: &StoreName) -> String {
+    store_identities_vars(store_name)
+        .into_iter()
+        .find_map(|var| {
+            let set = |name: &str| {
+                let value = Zeroizing::new(std::env::var(name).ok()?);
+                (!value.trim().is_empty()).then_some(value)
+            };
+            let file_var = format!("{var}_FILE");
+            set(&file_var)
+                .map(|path| format!("{file_var} at {}", path.trim()))
+                .or_else(|| set(&var).map(|_secret| var))
+        })
+        .unwrap_or_else(|| "the environment".to_owned())
 }
 
 /// The key of former logins of connected services. Only `myctx db migrate` needs it, to encrypt them with the database
 /// key.
 pub fn load_old_sources_key(file: Option<&str>) -> Result<Option<Zeroizing<[u8; 32]>>> {
-    load_old_key("MYCTX_SOURCES_KEY", "MYCTX_SOURCES_KEY_FILE", file)
+    load_old_key("MYCTX_SOURCES_KEY", "--sources-key-file", file)
 }
 
 /// The key of former secret fields. Only `myctx db migrate` needs it, to add the fields to their documents.
 /// A file named on the command line counts before the environment.
 pub fn load_old_secrets_key(file: Option<&str>) -> Result<Option<Zeroizing<[u8; 32]>>> {
-    load_old_key("MYCTX_SECRETS_KEY", "MYCTX_SECRETS_KEY_FILE", file)
+    load_old_key("MYCTX_SECRETS_KEY", "--secrets-key-file", file)
 }
 
 fn load_old_key(
     var: &str,
-    file_var: &str,
+    option: &str,
     file: Option<&str>,
 ) -> Result<Option<Zeroizing<[u8; 32]>>> {
-    let (key, _path) = load_optional_var_or_file_with(
-        var,
-        file_var,
-        &|name: &str| match file {
-            Some(file) if name == file_var => Some(file.to_owned()),
-            _ => std::env::var(name).ok(),
-        },
-        &|path: &str| fs::read_to_string(path),
-    )?;
-    key.map(|key| parse_32_byte_key(key.expose_secret()))
+    if let Some(file) = file {
+        return read_secret_file(Path::new(file))
+            .map_err(anyhow::Error::from)
+            .and_then(|key| parse_32_byte_key(key.expose_secret()))
+            .with_context(|| format!("cannot use {option} {file}"))
+            .map(Some);
+    }
+    load_secret(var, &|name: &str| std::env::var(name).ok())?
+        .map(|key| parse_32_byte_key(key.expose_secret()))
         .transpose()
         .with_context(|| {
-            format!("invalid {var} / {file_var} (expected 64 hex chars or base64-encoded 32 bytes)")
+            format!("invalid {var} / {var}_FILE (expected 64 hex chars or base64-encoded 32 bytes)")
         })
 }
 
-pub fn load_runtime_secrets_with<F, R>(
+pub fn load_runtime_secrets_with(
     auth: &AuthConfig,
     s3_stores: &[StoreName],
     encrypted_stores: &[StoreName],
-    lookup_var: F,
-    read_file: R,
-) -> Result<RuntimeSecrets>
-where
-    F: Fn(&str) -> Option<String>,
-    R: Fn(&str) -> io::Result<String>,
-{
-    let (raw_db_url, _) = load_optional_var_or_file_with(
-        "MYCTX_DB_URL",
-        "MYCTX_DB_URL_FILE",
-        &lookup_var,
-        &read_file,
-    )?;
+    lookup_var: impl Fn(&str) -> Option<String>,
+) -> Result<RuntimeSecrets> {
+    // Others may read this file: `prepare.py` makes it so, because the user in the container is not its owner.
+    let raw_db_url = load_var_or_file("MYCTX_DB_URL", &lookup_var, |path| {
+        Ok(fs::read_to_string(path)?.into())
+    })?;
     let raw_db_url = raw_db_url.context("missing MYCTX_DB_URL or MYCTX_DB_URL_FILE")?;
     let normalized_db_url = normalize_database_url(raw_db_url.expose_secret());
 
     let mut oidc_client_secrets = HashMap::new();
-    let mut oidc_client_secret_paths = HashMap::new();
     auth.providers.iter().try_for_each(|provider| {
         if provider.client_auth == ClientAuthMethod::None {
             return anyhow::Ok(());
@@ -274,10 +243,7 @@ where
                 provider.id
             );
         };
-        let file_env_name = format!("{env_name}_FILE");
-        let (secret, path) =
-            load_optional_var_or_file_with(env_name, &file_env_name, &lookup_var, &read_file)?;
-        let Some(secret) = secret else {
+        let Some(secret) = load_secret(env_name, &lookup_var)? else {
             anyhow::bail!(
                 "provider {:?} uses client_auth = {:?} but the variable that client_secret_env names is not set, nor the one with _FILE after it",
                 provider.id,
@@ -285,53 +251,35 @@ where
             );
         };
         oidc_client_secrets.insert(provider.id.to_string(), secret);
-        if let Some(p) = path {
-            oidc_client_secret_paths.insert(provider.id.to_string(), p);
-        }
         anyhow::Ok(())
     })?;
 
-    let (introspection_client_secret, introspection_client_secret_path) = if auth
-        .external_as
-        .introspect
-    {
+    let introspection_client_secret = if auth.external_as.introspect {
         let Some(ref env_name) = auth.external_as.introspection_client_secret_env else {
             anyhow::bail!(
                 "auth.external_as.introspection_client_secret_env is required when introspect = true"
             );
         };
-        let file_env_name = format!("{env_name}_FILE");
-        let (secret, path) =
-            load_optional_var_or_file_with(env_name, &file_env_name, &lookup_var, &read_file)?;
-        let Some(secret) = secret else {
+        let Some(secret) = load_secret(env_name, &lookup_var)? else {
             anyhow::bail!(
                 "auth.external_as.introspect = true requires the variable that introspection_client_secret_env names, or the one with _FILE after it"
             );
         };
-        (Some(secret), path)
+        Some(secret)
     } else {
-        (None, None)
+        None
     };
 
-    let (server_key, server_key_path) = load_optional_var_or_file_with(
-        "MYCTX_SERVER_KEY",
-        "MYCTX_SERVER_KEY_FILE",
-        &lookup_var,
-        &read_file,
-    )?;
+    let server_key = load_secret("MYCTX_SERVER_KEY", &lookup_var)?;
 
-    let store_secrets =
-        resolve_all_store_secrets(s3_stores, encrypted_stores, &lookup_var, &read_file)?;
+    let store_secrets = resolve_all_store_secrets(s3_stores, encrypted_stores, &lookup_var)?;
 
     Ok(RuntimeSecrets {
         embedding_profiles: EmbeddingBackend::profiles(&lookup_var)?,
         db_url: SecretString::from(normalized_db_url),
         oidc_client_secrets,
-        oidc_client_secret_paths,
         introspection_client_secret,
-        introspection_client_secret_path,
         server_key,
-        server_key_path,
         store_secrets,
     })
 }
@@ -410,34 +358,36 @@ pub fn normalize_database_url(raw: &str) -> String {
     }
 }
 
-fn load_optional_var_or_file_with<F, R>(
+/// A key, password or token from a variable, or from the file that the variable with `_FILE` after it names.
+fn load_secret(
     var_name: &str,
-    file_var_name: &str,
-    lookup_var: &F,
-    read_file: &R,
-) -> Result<(Option<SecretString>, Option<PathBuf>)>
-where
-    F: Fn(&str) -> Option<String>,
-    R: Fn(&str) -> io::Result<String>,
-{
-    if let Some(path) = lookup_var(file_var_name)
+    lookup_var: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<SecretString>> {
+    load_var_or_file(var_name, lookup_var, read_secret_file)
+}
+
+fn load_var_or_file(
+    var_name: &str,
+    lookup_var: &impl Fn(&str) -> Option<String>,
+    read_file: impl Fn(&Path) -> Result<SecretString, SecretFileError>,
+) -> Result<Option<SecretString>> {
+    let file_var_name = format!("{var_name}_FILE");
+    if let Some(path) = lookup_var(&file_var_name)
         && !path.trim().is_empty()
     {
         let path = path.trim();
-        let contents =
-            read_file(path).with_context(|| format!("failed to read {file_var_name} at {path}"))?;
-        let trimmed = contents.trim().to_string();
+        let contents = read_file(Path::new(path))
+            .with_context(|| format!("failed to read {file_var_name} at {path}"))?;
+        let trimmed = contents.expose_secret().trim();
         if trimmed.is_empty() {
             anyhow::bail!("{file_var_name} at {path} is empty");
         }
-        return Ok((Some(SecretString::from(trimmed)), Some(PathBuf::from(path))));
+        return Ok(Some(trimmed.into()));
     }
-    if let Some(val) = lookup_var(var_name)
-        && !val.trim().is_empty()
-    {
-        return Ok((Some(SecretString::from(val.trim().to_string())), None));
-    }
-    Ok((None, None))
+    Ok(lookup_var(var_name)
+        .map(Zeroizing::new)
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| value.trim().into()))
 }
 
 /// Parse a 32-byte key from either 64 ASCII hex chars or standard/URL-safe base64.
@@ -479,33 +429,41 @@ pub fn missing_s3_creds_message(store_name: &StoreName, single_s3_store: bool) -
     }
 }
 
-fn resolve_store_secrets_with<F, R>(
+/// The keys of the store itself count, otherwise the ones for all stores.
+fn store_identities_vars(store_name: &StoreName) -> [String; 2] {
+    [
+        format!("MYCTX_STORE_{}_IDENTITIES", store_name.env_suffix()),
+        "MYCTX_BLOBS_IDENTITIES".to_owned(),
+    ]
+}
+
+/// The keys from the first variable that is set. Those of two variables are never put together.
+fn find_store_identities(
+    store_name: &StoreName,
+    lookup_var: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<SecretString>> {
+    store_identities_vars(store_name)
+        .iter()
+        .find_map(|var| load_secret(var, lookup_var).transpose())
+        .transpose()
+}
+
+fn resolve_store_secrets_with(
     store_name: &StoreName,
     is_s3_store: bool,
     single_s3_store: bool,
     load_identities: bool,
-    lookup_var: &F,
-    read_file: &R,
-) -> Result<StoreSecrets>
-where
-    F: Fn(&str) -> Option<String>,
-    R: Fn(&str) -> io::Result<String>,
-{
+    lookup_var: &impl Fn(&str) -> Option<String>,
+) -> Result<StoreSecrets> {
     let upper = store_name.env_suffix();
     let s3 = if is_s3_store {
         let per_ak_var = format!("MYCTX_STORE_{upper}_ACCESS_KEY_ID");
-        let per_ak_file = format!("{per_ak_var}_FILE");
         let per_sk_var = format!("MYCTX_STORE_{upper}_SECRET_ACCESS_KEY");
-        let per_sk_file = format!("{per_sk_var}_FILE");
         let per_st_var = format!("MYCTX_STORE_{upper}_SESSION_TOKEN");
-        let per_st_file = format!("{per_st_var}_FILE");
 
-        let (per_ak, per_ak_path) =
-            load_optional_var_or_file_with(&per_ak_var, &per_ak_file, lookup_var, read_file)?;
-        let (per_sk, per_sk_path) =
-            load_optional_var_or_file_with(&per_sk_var, &per_sk_file, lookup_var, read_file)?;
-        let (per_st, per_st_path) =
-            load_optional_var_or_file_with(&per_st_var, &per_st_file, lookup_var, read_file)?;
+        let per_ak = load_secret(&per_ak_var, lookup_var)?;
+        let per_sk = load_secret(&per_sk_var, lookup_var)?;
+        let per_st = load_secret(&per_st_var, lookup_var)?;
 
         if per_ak.is_some() || per_sk.is_some() || per_st.is_some() {
             let Some(access_key_id) = per_ak else {
@@ -520,31 +478,13 @@ where
             };
             Some(S3Credentials {
                 access_key_id,
-                access_key_id_path: per_ak_path,
                 secret_access_key,
-                secret_access_key_path: per_sk_path,
                 session_token: per_st,
-                session_token_path: per_st_path,
             })
         } else if single_s3_store {
-            let (fb_ak, fb_ak_path) = load_optional_var_or_file_with(
-                "MYCTX_S3_ACCESS_KEY_ID",
-                "MYCTX_S3_ACCESS_KEY_ID_FILE",
-                lookup_var,
-                read_file,
-            )?;
-            let (fb_sk, fb_sk_path) = load_optional_var_or_file_with(
-                "MYCTX_S3_SECRET_ACCESS_KEY",
-                "MYCTX_S3_SECRET_ACCESS_KEY_FILE",
-                lookup_var,
-                read_file,
-            )?;
-            let (fb_st, fb_st_path) = load_optional_var_or_file_with(
-                "MYCTX_S3_SESSION_TOKEN",
-                "MYCTX_S3_SESSION_TOKEN_FILE",
-                lookup_var,
-                read_file,
-            )?;
+            let fb_ak = load_secret("MYCTX_S3_ACCESS_KEY_ID", lookup_var)?;
+            let fb_sk = load_secret("MYCTX_S3_SECRET_ACCESS_KEY", lookup_var)?;
+            let fb_st = load_secret("MYCTX_S3_SESSION_TOKEN", lookup_var)?;
             if fb_ak.is_some() || fb_sk.is_some() || fb_st.is_some() {
                 let Some(access_key_id) = fb_ak else {
                     anyhow::bail!(
@@ -558,11 +498,8 @@ where
                 };
                 Some(S3Credentials {
                     access_key_id,
-                    access_key_id_path: fb_ak_path,
                     secret_access_key,
-                    secret_access_key_path: fb_sk_path,
                     session_token: fb_st,
-                    session_token_path: fb_st_path,
                 })
             } else {
                 None
@@ -574,75 +511,32 @@ where
         None
     };
 
-    // Per-store identities strictly override shared MYCTX_BLOBS_IDENTITIES(_FILE) (no implicit union).
     // When `load_identities == false` (e.g. `gc-blobs`, `s3-qualify`, `drain-uploads`), skip reading
     // identity env/files completely so least-privilege maintenance users never need read access to private keys.
-    let (identities, identities_path) = if load_identities {
-        let per_id_var = format!("MYCTX_STORE_{upper}_IDENTITIES");
-        let per_id_file = format!("{per_id_var}_FILE");
-        let (per_id, per_id_path) =
-            load_optional_var_or_file_with(&per_id_var, &per_id_file, lookup_var, read_file)?;
-        if per_id.is_some() {
-            (per_id, per_id_path)
-        } else {
-            load_optional_var_or_file_with(
-                "MYCTX_BLOBS_IDENTITIES",
-                "MYCTX_BLOBS_IDENTITIES_FILE",
-                lookup_var,
-                read_file,
-            )?
-        }
+    let identities = if load_identities {
+        find_store_identities(store_name, lookup_var)?
     } else {
-        (None, None)
+        None
     };
 
-    if let Some(ref id_secret) = identities
-        && id_secret.expose_secret().len() > MAX_IDENTITIES_BYTES
-    {
-        anyhow::bail!(
-            "age identities for store {store_name:?} exceed maximum size of {MAX_IDENTITIES_BYTES} bytes"
-        );
-    }
-
-    Ok(StoreSecrets {
-        s3,
-        identities,
-        identities_path,
-    })
+    Ok(StoreSecrets { s3, identities })
 }
 
-pub fn resolve_all_store_secrets<F, R>(
+pub fn resolve_all_store_secrets(
     s3_stores: &[StoreName],
     encrypted_stores: &[StoreName],
-    lookup_var: F,
-    read_file: R,
-) -> Result<HashMap<StoreName, StoreSecrets>>
-where
-    F: Fn(&str) -> Option<String>,
-    R: Fn(&str) -> io::Result<String>,
-{
-    resolve_all_store_secrets_filtered(
-        s3_stores,
-        encrypted_stores,
-        None,
-        true,
-        lookup_var,
-        read_file,
-    )
+    lookup_var: impl Fn(&str) -> Option<String>,
+) -> Result<HashMap<StoreName, StoreSecrets>> {
+    resolve_all_store_secrets_filtered(s3_stores, encrypted_stores, None, true, lookup_var)
 }
 
-pub fn resolve_all_store_secrets_filtered<F, R>(
+pub fn resolve_all_store_secrets_filtered(
     s3_stores: &[StoreName],
     encrypted_stores: &[StoreName],
     target_store: Option<&StoreName>,
     load_identities: bool,
-    lookup_var: F,
-    read_file: R,
-) -> Result<HashMap<StoreName, StoreSecrets>>
-where
-    F: Fn(&str) -> Option<String>,
-    R: Fn(&str) -> io::Result<String>,
-{
+    lookup_var: impl Fn(&str) -> Option<String>,
+) -> Result<HashMap<StoreName, StoreSecrets>> {
     let s3_set: HashSet<&StoreName> = s3_stores.iter().collect();
     let encrypted_set: HashSet<&StoreName> = encrypted_stores.iter().collect();
     let mut all_names: Vec<&StoreName> =
@@ -692,7 +586,6 @@ where
             single_s3_store,
             wants_identities,
             &lookup_var,
-            &read_file,
         )?;
         map.insert(name.clone(), entry);
         anyhow::Ok(())

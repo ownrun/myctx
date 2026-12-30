@@ -33,7 +33,7 @@ use sqlx::postgres::PgPoolOptions;
 use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
-use super::local_files::file_size;
+use crate::local_files::file_size;
 
 struct LocalEncryptedE2eCtx {
     context_pool: PgPool,
@@ -189,12 +189,10 @@ recipients = ["{pub1}"]
 "#,
         enc_root.display(),
     );
-    let enc_boot = Config::from_toml_for_encrypted_keys_init_with_env(
-        &enc_boot_toml,
-        local_enc_name,
-        |_| None,
-        |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
-    )?;
+    let enc_boot =
+        Config::from_toml_for_encrypted_keys_init_with_env(&enc_boot_toml, local_enc_name, |_| {
+            None
+        })?;
     let enc_g1 = Box::pin(run_keys_init_encrypted(
         &stores::key_setup(&enc_boot),
         Some(parsed_id1),
@@ -224,16 +222,12 @@ recipients = ["{pub1}"]
         ep = mock_s3.endpoint(),
         bkt = mock_s3.bucket(),
     );
-    let s3_boot = Config::from_toml_for_encrypted_keys_init_with_env(
-        &s3_boot_toml,
-        s3_name,
-        |v| match v {
+    let s3_boot =
+        Config::from_toml_for_encrypted_keys_init_with_env(&s3_boot_toml, s3_name, |v| match v {
             "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some("AKIAE2E".to_string()),
             "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some("secrete2e".to_string()),
             _ => None,
-        },
-        |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
-    )?;
+        })?;
     let s3_g1 = Box::pin(run_keys_init_encrypted(
         &stores::key_setup(&s3_boot),
         Some(parsed_id1),
@@ -256,7 +250,6 @@ recipients = ["{pub1}"]
         local_enc_name,
         false,
         |_| None,
-        |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
     let enc_g2 = Box::pin(run_keys_rotate_gen_init_encrypted(
         &stores::maintenance(&enc_g1_cli)?,
@@ -327,7 +320,6 @@ async fn setup_local_encrypted_e2e(env: &TestServer) -> Result<Box<LocalEncrypte
         StoreSecrets {
             s3: None,
             identities: Some(id1_secret.clone()),
-            identities_path: None,
         },
     );
     store_secrets.insert(
@@ -335,7 +327,6 @@ async fn setup_local_encrypted_e2e(env: &TestServer) -> Result<Box<LocalEncrypte
         StoreSecrets {
             s3: Some(test_s3_credentials("AKIAE2E", "secrete2e")),
             identities: Some(id1_secret),
-            identities_path: None,
         },
     );
     let full_cfg = build_full_config(env, "local_enc", &stores_toml, store_secrets)?;
@@ -586,14 +577,13 @@ async fn phase_migrate_local_to_enc_and_recover(
             "MYCTX_STORE_LOCAL_ENC_IDENTITIES" => Some(ctx.id1_str.clone()),
             _ => None,
         },
-        |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
     let rec_info = Box::pin(run_recover_blob_from_store(
         &stores::maintenance(&enc_g2_cli)?,
+        SecretString::from(ctx.id1_str.as_str()),
         &RecoverBlobFromStoreOptions {
             blob_id: migrated_blob_id,
             output_path: rec_out.clone(),
-            identity_override: None,
         },
     ))
     .await?;
@@ -706,7 +696,6 @@ async fn phase_identity_free_gc_local_enc(
         false,
         Some(&ctx.local_enc_name),
         |_| None,
-        |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
     let gc_report = Box::pin(run_gc_blobs_with_options(
         &gc_cfg,
@@ -800,7 +789,6 @@ async fn phase_gc_marker_name_mismatch_guard(
         false,
         Some(&renamed_name),
         |_| None,
-        |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
     let Err(mismatch_err) = Box::pin(run_gc_blobs_with_options(
         &mismatch_cfg,
@@ -884,7 +872,7 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
     let p4 = ret_size_2(phase_identity_free_gc_local_enc);
     let p5 = ret_size_2(phase_gc_marker_name_mismatch_guard);
     let verify = ret_size_3(run_verify_blobs_encrypted);
-    let recover = ret_size_2(run_recover_blob_from_store);
+    let recover = ret_size_3(run_recover_blob_from_store);
 
     assert!(
         top < MAX_PHASE_FUTURE_BYTES,
@@ -933,7 +921,6 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                     &boot_toml,
                     &store_name,
                     |_| None,
-                    |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
                 )?;
                 let g1 = Box::pin(run_keys_init_encrypted(
                     &stores::key_setup(&boot),
@@ -958,7 +945,6 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                         "MYCTX_STORE_LOCAL_ENC_IDENTITIES" => Some(id1_str.clone()),
                         _ => None,
                     },
-                    |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
                 )?;
                 let g2 = Box::pin(run_keys_rotate_gen_init_encrypted(
                     &stores::maintenance(&g1_cli)?,
@@ -982,7 +968,6 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                         "MYCTX_STORE_LOCAL_ENC_IDENTITIES" => Some(id1_str.clone()),
                         _ => None,
                     },
-                    |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
                 )?;
                 let store = stores::open_encrypted_store(&g2_cli, &id1_secret).await?;
                 let put = store

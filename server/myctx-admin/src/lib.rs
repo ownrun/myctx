@@ -14,6 +14,7 @@ mod database_key;
 pub mod embedding_models;
 pub mod embeddings;
 pub mod gc;
+mod key_file;
 mod old_login;
 mod owner;
 mod provision;

@@ -106,14 +106,10 @@ async fn start_s3_server(
         StoreSecrets {
             s3: Some(S3Credentials {
                 access_key_id: SecretString::from(opts.access_key.to_string()),
-                access_key_id_path: None,
                 secret_access_key: SecretString::from(opts.secret_key.to_string()),
-                secret_access_key_path: None,
                 session_token: None,
-                session_token_path: None,
             }),
             identities: Some(opts.id1_raw.clone()),
-            identities_path: None,
         },
     );
     let mut secrets = default_test_runtime_secrets(env.proxy_url.clone(), HashMap::new());
@@ -341,16 +337,14 @@ recipients = ["{pub1}", "{pub_recovery}"]
         endpoint = mock_s3.endpoint(),
         bucket = mock_s3.bucket(),
     );
-    let bootstrap_bundle = Config::from_toml_for_encrypted_keys_init_with_env(
-        &bootstrap_toml,
-        &store_name,
-        |var| match var {
-            "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some(access_key.to_string()),
-            "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some(secret_key.to_string()),
-            _ => None,
-        },
-        |_p| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
-    )?;
+    let bootstrap_bundle =
+        Config::from_toml_for_encrypted_keys_init_with_env(&bootstrap_toml, &store_name, |var| {
+            match var {
+                "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some(access_key.to_string()),
+                "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some(secret_key.to_string()),
+                _ => None,
+            }
+        })?;
     let parsed_id1 = ParsedIdentities::parse(id1.to_string().expose_secret(), false)?;
     let init_outcome = run_keys_init_encrypted(
         &stores::key_setup(&bootstrap_bundle),
@@ -2833,7 +2827,6 @@ async fn cleanup_keeps_published_contents(env: &TestServer, fixture: UploadFixtu
             .clone(),
         store_name: name,
         identities: None,
-        identities_path: None,
     };
     let owner = PgPoolOptions::new()
         .max_connections(2)

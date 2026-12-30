@@ -531,7 +531,6 @@ pub struct S3StoreCliConfig {
     pub store: S3StoreConfig,
     pub credentials: S3Credentials,
     pub identities: Option<SecretString>,
-    pub identities_path: Option<PathBuf>,
 }
 
 /// Backend-specific target for an encrypted-store CLI operation (`LocalEncrypted` or `S3Encrypted`).
@@ -584,7 +583,6 @@ pub struct EncryptedStoreCliConfig {
     pub files: FilesConfig,
     pub target: EncryptedStoreCliTarget,
     pub identities: Option<SecretString>,
-    pub identities_path: Option<PathBuf>,
 }
 
 /// Bootstrap bundle for `myctx local-qualify --store <name>` on any local store
