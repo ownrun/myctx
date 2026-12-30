@@ -1,6 +1,23 @@
 //! What can an assistant do?
 //!
 //! Never knows: SQL, keys and stored secrets.
+//!
+//! Rules for the tools:
+//! - A name is `verb_noun` in lowercase: `search` for collections, `get` for one record, `save` or `set` for writes,
+//!   `upload` or `import` to bring something in, `manage` with an action enum for related steps, and `create_*_link` for
+//!   what happens outside of MCP. Only `orient` differs. It has the summary of the session.
+//! - A schema is flat, with primitive fields and inline enums. It describes results and safe defaults. If a limit is a
+//!   setting, no text has its value. A tool that needs a setting is only there when it is set.
+//! - Documents and files are equal, and an attachment is only a link. An action takes one flat list of `ids`, and all of
+//!   them change or none.
+//! - `expected_revision` is required to save a record by ID, to replace a file and to go back to a version. No other
+//!   action takes it.
+//! - A missing scope that can be granted is `INSUFFICIENT_SCOPE` with `required_scopes`. A token with only `vault:read`
+//!   finds and opens only files. If a record can be found but not read, the answer is `APPROVAL_REQUIRED`, and the
+//!   assistant asks with `create_approval_link`.
+//! - No input takes the login of a plugin. The person enters it in the console, through a setup link that works once.
+//! - A sensitive record opens only with an approval of the person, and each read is logged. For what only the person can
+//!   do, PostgreSQL refuses with `PERSON_REQUIRED`, and the tool passes it on with a link (decision 0020).
 
 mod old_names;
 pub mod options;

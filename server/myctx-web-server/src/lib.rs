@@ -1,6 +1,9 @@
 //! What does the server do for each web address?
 //!
 //! Never knows: SQL, keys and stored secrets.
+//!
+//! Only this crate answers over HTTP: handlers, browser pages, headers and status codes. It turns the rows of the services
+//! into the types of `myctx-console-api`, which the console reads.
 
 mod access;
 mod app;
