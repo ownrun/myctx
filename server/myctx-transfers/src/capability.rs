@@ -154,7 +154,7 @@ impl LinkDescription {
         let bytes = URL_SAFE_NO_PAD
             .decode(self.value)
             .map_err(|err| ServiceError::Internal(err.into()))?;
-        keys.open_upload(self.id, StoredText::sealed(bytes)?)
+        StoredText::sealed(bytes)?.open(|sealed| keys.open_upload(self.id, sealed))
     }
 }
 

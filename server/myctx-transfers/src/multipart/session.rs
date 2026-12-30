@@ -1121,10 +1121,9 @@ impl FileTransfers {
             .with_actor(session.actor.clone())
             .with_reason(reason);
 
-        let description = self
-            .pools
-            .keys()
-            .open_upload(session.file_id, session.description.clone())?;
+        let description = session
+            .description
+            .open(|sealed| self.pools.keys().open_upload(session.file_id, sealed))?;
         let commit_res = commit_multipart_upload(
             &self.pools,
             &publisher,

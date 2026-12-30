@@ -13,8 +13,8 @@ use sqlx::{PgPool, Row as _};
 use crate::error::from_sqlx;
 use crate::row::{RowValidated as _, sealed_value};
 
-/// A text as the database has it: encrypted if its record is sensitive. [`Keys`] opens it.
-#[derive(Debug, Clone)]
+/// A text as the database has it: encrypted if its record is sensitive.
+#[derive(Debug)]
 pub enum StoredText {
     Readable(RecordText),
     Sealed(SealedValue),
@@ -32,6 +32,17 @@ impl StoredText {
             Some(sealed) => Self::Sealed(sealed),
             None => Self::Readable(row.opt_validated(readable)?.unwrap_or_default()),
         })
+    }
+
+    /// `open_sealed` opens it if it is encrypted, with a function of [`Keys`].
+    pub fn open(
+        &self,
+        open_sealed: impl FnOnce(&SealedValue) -> Result<RecordText, ServiceError>,
+    ) -> Result<RecordText, ServiceError> {
+        match self {
+            Self::Readable(text) => Ok(text.clone()),
+            Self::Sealed(sealed) => open_sealed(sealed),
+        }
     }
 
     /// Empty if the text is encrypted.
@@ -115,24 +126,21 @@ impl Keys {
         &self,
         record: RecordUuid,
         sensitive: bool,
-        text: &RecordText,
+        text: RecordText,
     ) -> Result<StoredText, ServiceError> {
         Ok(if sensitive {
-            StoredText::Sealed(self.seal_text(record, text)?)
+            StoredText::Sealed(self.seal_text(record, &text)?)
         } else {
-            StoredText::Readable(text.clone())
+            StoredText::Readable(text)
         })
     }
 
     pub fn open_text(
         &self,
         record: RecordUuid,
-        text: StoredText,
+        sealed: &SealedValue,
     ) -> Result<RecordText, ServiceError> {
-        match text {
-            StoredText::Readable(text) => Ok(text),
-            StoredText::Sealed(sealed) => self.key()?.open_text(record, &sealed).map_err(failed),
-        }
+        self.key()?.open_text(record, sealed).map_err(failed)
     }
 
     pub fn seal_upload(
@@ -146,12 +154,9 @@ impl Keys {
     pub fn open_upload(
         &self,
         file: VersionUuid,
-        description: StoredText,
+        sealed: &SealedValue,
     ) -> Result<RecordText, ServiceError> {
-        match description {
-            StoredText::Readable(text) => Ok(text),
-            StoredText::Sealed(sealed) => self.key()?.open_upload(file, &sealed).map_err(failed),
-        }
+        self.key()?.open_upload(file, sealed).map_err(failed)
     }
 
     pub fn seal_login(
@@ -177,7 +182,7 @@ impl Keys {
         row: &PgRow,
     ) -> Result<Option<RecordText>, ServiceError> {
         match row.opt_sealed("sealed")? {
-            Some(sealed) => self.open_text(record, StoredText::Sealed(sealed)).map(Some),
+            Some(sealed) => self.open_text(record, &sealed).map(Some),
             None => row.opt_validated("body"),
         }
     }
@@ -199,8 +204,7 @@ impl Keys {
         };
         let start = usize::try_from(offset).unwrap_or(0);
         let end = start.saturating_add(usize::try_from(max).unwrap_or(0));
-        let text = self.open_text(record, StoredText::Sealed(sealed))?;
-        Ok(text.page(start..end))
+        Ok(self.open_text(record, &sealed)?.page(start..end))
     }
 }
 
@@ -219,19 +223,22 @@ mod tests {
         let keys = Keys::from(new_database_key()?.1);
         let record = RecordUuid::now_v7();
         let text: RecordText = "DEMO".parse()?;
-        let sealed = keys.stored_text(record, true, &text)?;
+        let sealed = keys.stored_text(record, true, text.clone())?;
         assert_eq!(sealed.readable(), "");
         assert!(sealed.sealed_bytes().is_some());
-        assert_eq!(keys.open_text(record, sealed)?.as_ref().expose(), "DEMO");
-        let readable = keys.stored_text(record, false, &text)?;
+        let open = |stored: &StoredText| stored.open(|sealed| keys.open_text(record, sealed));
+        assert_eq!(open(&sealed)?, text);
+        let readable = keys.stored_text(record, false, text.clone())?;
+        assert_eq!(open(&readable)?, text);
         assert_eq!(
             (readable.readable(), readable.sealed_bytes()),
             ("DEMO", None)
         );
 
         // Without a key, only ordinary texts can be saved.
-        assert!(Keys::default().stored_text(record, true, &text).is_err());
-        assert!(Keys::default().stored_text(record, false, &text).is_ok());
+        let without_key = |sensitive| Keys::default().stored_text(record, sensitive, text.clone());
+        assert!(without_key(true).is_err());
+        assert!(without_key(false).is_ok());
         Ok(())
     }
 }

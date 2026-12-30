@@ -151,9 +151,9 @@ impl SealedApprovedRecord {
     /// `open_text` opens the text of the record with this ID.
     pub fn open(
         mut self,
-        open_text: impl FnOnce(RecordUuid, StoredText) -> Result<RecordText, ServiceError>,
+        open_text: impl FnOnce(RecordUuid, &StoredText) -> Result<RecordText, ServiceError>,
     ) -> Result<ApprovedRecord, ServiceError> {
-        self.record.body = open_text(self.record.record_id, self.text)?;
+        self.record.body = open_text(self.record.record_id, &self.text)?;
         Ok(self.record)
     }
 }

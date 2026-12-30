@@ -156,7 +156,7 @@ pub async fn remember_import(
                 return Ok((None, None));
             };
             let sender = RecordText::try_new(sender.into_inner().into())?;
-            Ok(match keys.stored_text(document, sensitive, &sender)? {
+            Ok(match keys.stored_text(document, sensitive, sender)? {
                 StoredText::Readable(sender) => (Some(sender.as_ref().expose().to_owned()), None),
                 StoredText::Sealed(sealed) => (None, Some(sealed.into_inner())),
             })
@@ -274,7 +274,7 @@ pub async fn update_import(
     let Some(sensitive) = sensitive else {
         return Ok(None);
     };
-    let body = keys.stored_text(new.id, sensitive, new.body)?;
+    let body = keys.stored_text(new.id, sensitive, new.body.clone())?;
     sqlx::query(
         "SELECT r.space, context.save_record(r.id, $6, $5, r.ends_on, $2, $3, $4, p_sealed => $7)
          FROM context.records r WHERE r.id = $1 AND r.archived_at IS NULL",
@@ -326,7 +326,7 @@ pub async fn attach_import(
     let version = VersionUuid::now_v7();
     let checksum = file.checksum.map(Sha256Hex::as_str);
     let description: RecordText = file.description.parse()?;
-    let description = keys.stored_text(id, sensitive, &description)?;
+    let description = keys.stored_text(id, sensitive, description)?;
     let added = sqlx::query(
         "SELECT context.add_record('file', d.space, $2, $5, p_prefix => d.prefix, p_sensitive => $8, p_mime => $3,
                   p_checksum => $4, p_uri => $9, p_version => $10, p_attach_to => d.id, p_id => $6, p_sealed => $7)
