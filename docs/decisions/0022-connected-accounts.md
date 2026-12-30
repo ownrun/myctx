@@ -80,7 +80,7 @@ the one from work. This is a setting. No assistant asks for it.
 - **A copy in myctx is a record like any other.** The user can mark it as sensitive. Then reading the original asks too, as today.
 - **Uploading a sensitive document asks,** because an assistant needs an [approval](../permissions.md#approvals) to read it, as today.
 - **The user sees every change** in the list of [what assistants did](0020-console-and-assistant-actions.md#actions-list), and can move archived mail back there.
-- **Of a password manager** an assistant sees [everything but the secrets](../permissions.md#use-passwords), as today. The user loads this list once with their phone.
+- **Of a password manager** an assistant sees [everything but the secrets](../permissions.md#use-passwords), as today. The user loads and updates this list with their phone.
 - **Delete means the trash of the other system.** If it has none, the user gets a link and deletes the item there.
 - **Assistants cannot** empty the trash, or change filters or forwarding.
 - **The automatic sync** is not part of this. It is off for a new account, as today, and goes on where a user turned it on.
