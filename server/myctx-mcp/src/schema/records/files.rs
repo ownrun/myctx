@@ -1,3 +1,5 @@
+use std::fmt;
+
 use jiff::Timestamp;
 use myctx_records::files::{FileContents, FileRow};
 use myctx_types::{AclRole, FileStorageKind, RecordPrefix, RecordUuid, Sha256Hex};
@@ -126,7 +128,7 @@ pub struct FileLinkInfo {
 }
 
 /// Links to the contents, for `file_as: download`.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct DownloadInfo {
     /// For a person. Holds no token, so it needs a sign-in and access to the file.
     pub download_url: String,
@@ -134,4 +136,37 @@ pub struct DownloadInfo {
     pub raw_download_url: String,
     pub raw_download_header: String,
     pub download_expires_at: Timestamp,
+}
+
+/// Leaves out the header, because its token opens the file.
+impl fmt::Debug for DownloadInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DownloadInfo")
+            .field("download_url", &self.download_url)
+            .field("download_expires_at", &self.download_expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for DownloadInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_text_shows_the_token_of_a_download() {
+        let info = DownloadInfo {
+            download_url: "https://example.com/files/1".to_owned(),
+            raw_download_url: "https://example.com/f/raw".to_owned(),
+            raw_download_header: "Authorization: Bearer secret".to_owned(),
+            download_expires_at: Timestamp::UNIX_EPOCH,
+        };
+        let text = format!("{info:?} {info}");
+        assert!(!text.contains("secret"), "{text}");
+    }
 }

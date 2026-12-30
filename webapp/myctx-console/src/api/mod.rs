@@ -10,6 +10,7 @@ mod tests;
 pub(crate) mod transfers;
 mod transport;
 
+use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -77,10 +78,25 @@ impl<T: 'static> IntoFuture for ApiCall<T> {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ConsoleApi {
     csrf_token: Arc<str>,
     timeouts: TimeoutPolicy,
+}
+
+/// Leaves out the token against forged requests.
+impl fmt::Debug for ConsoleApi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConsoleApi")
+            .field("timeouts", &self.timeouts)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for ConsoleApi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
 }
 
 impl Default for ConsoleApi {
