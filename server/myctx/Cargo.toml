@@ -32,7 +32,6 @@ myctx-sealing = { workspace = true }
 myctx-test-basics = { workspace = true }
 myctx-test-server = { workspace = true }
 myctx-test-stores = { workspace = true }
-secrecy = { workspace = true }
 sqlx = { workspace = true, features = ["uuid"] }
 tokio = { workspace = true, features = ["process", "time"] }
 uuid = { workspace = true }

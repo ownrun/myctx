@@ -1,13 +1,12 @@
 use std::io::{self, Read as _};
 
-use age::secrecy::{ExposeSecret as _, SecretString};
 use age::{DecryptError, Decryptor, EncryptError, Encryptor};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hkdf::{Hkdf, InvalidLength};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use jiff::Timestamp;
-use myctx_age_keys::{AgeIdentities, AgeRecipient, AgeRecipientError};
+use myctx_age_keys::{AgeIdentities, AgePrivateKey, AgeRecipient, AgeRecipientError};
 use myctx_secret::{SecretKey, SecretText, expose_in_json};
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
@@ -225,8 +224,8 @@ impl Contents {
     }
 }
 
-fn proof(server_key: &SecretString, sealed: &[u8]) -> Result<Hmac<Sha256>, InvalidLength> {
-    let server_key = Hkdf::<Sha256>::new(None, server_key.expose_secret().as_bytes());
+fn proof(server_key: &AgePrivateKey, sealed: &[u8]) -> Result<Hmac<Sha256>, InvalidLength> {
+    let server_key = Hkdf::<Sha256>::new(None, server_key.as_ref().expose().as_bytes());
     let key = derive_key(&server_key, b"myctx:database-key:proof")?;
     Ok(Hmac::<Sha256>::new_from_slice(key.expose())
         .map_err(|_any_length_works| InvalidLength)?
@@ -254,7 +253,7 @@ mod tests {
     fn person() -> Result<Person> {
         let (secret, public) = new_identity()?;
         Ok(Person {
-            opens: AgeIdentities::parse(secret.expose_secret(), ClassicalKeys::Refused)?,
+            opens: AgeIdentities::parse(secret.as_ref().expose(), ClassicalKeys::Refused)?,
             public,
         })
     }
@@ -439,7 +438,7 @@ mod tests {
             Err(SealedKeyError::SameKey)
         ));
         let (one, two) = (new_identity()?.0, new_identity()?.0);
-        let both = format!("{}\n{}", one.expose_secret(), two.expose_secret());
+        let both = format!("{}\n{}", one.as_ref().expose(), two.as_ref().expose());
         let both = AgeIdentities::parse(&both, ClassicalKeys::Refused)?;
         assert!(matches!(
             SealedKey::generate(&both, &recovery.public),

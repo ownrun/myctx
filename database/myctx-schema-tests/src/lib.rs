@@ -12,7 +12,6 @@ use anyhow::{Context, Result};
 use futures_util::FutureExt as _;
 use myctx_age_keys::{AgeIdentities, ClassicalKeys, new_identity};
 use myctx_sealing::{DatabaseKey, SealedKey};
-use secrecy::ExposeSecret as _;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, Executor, PgConnection, PgPool, Postgres, Transaction};
 use tokio::sync::{Mutex, Semaphore, SemaphorePermit, oneshot};
@@ -23,7 +22,7 @@ use uuid::Uuid;
 pub fn new_database_key() -> Result<(SealedKey, DatabaseKey, AgeIdentities)> {
     let (secret, _) = new_identity()?;
     let (_, recovery) = new_identity()?;
-    let server = AgeIdentities::parse(secret.expose_secret(), ClassicalKeys::Refused)?;
+    let server = AgeIdentities::parse(secret.as_ref().expose(), ClassicalKeys::Refused)?;
     let (sealed, key) = SealedKey::generate(&server, &recovery)?;
     Ok((sealed, key, server))
 }

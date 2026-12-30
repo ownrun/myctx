@@ -11,7 +11,6 @@ use myctx_schema_tests::{describe, isolated};
 use myctx_sealing::{LoginPlace, SealedKey};
 use myctx_test_basics::TestTempDir;
 use myctx_types::{PluginUuid, RecordUuid, SealedValue, UserId, VersionUuid};
-use secrecy::ExposeSecret as _;
 use sqlx::Executor as _;
 
 use crate::cli::cli_with;
@@ -230,7 +229,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
             .await?;
         let (thief, _) = new_identity()?;
         let (forged, _) = SealedKey::generate(
-            &AgeIdentities::parse(thief.expose_secret(), ClassicalKeys::Refused)?,
+            &AgeIdentities::parse(thief.as_ref().expose(), ClassicalKeys::Refused)?,
             &AgeRecipient::try_new(&server_public)?,
         )?;
         let put = async |(sealed, proof): (Vec<u8>, Vec<u8>)| {
