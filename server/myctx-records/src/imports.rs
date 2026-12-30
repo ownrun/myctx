@@ -3,7 +3,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, SealedValue, from_sqlx};
+use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     ExternalKey, IMPORTED_OCR_VERSION, LinkRelation, RecordPrefix, RecordText, RecordUuid,
     Sha256Hex, ShortDescription, SpaceName, VersionUuid,
@@ -158,7 +158,7 @@ pub async fn remember_import(
             let sender = RecordText::try_new(sender.into_inner().into())?;
             let (text, sealed) = keys.stored_text(document, sensitive, &sender)?;
             Ok(match sealed {
-                Some(sealed) => (None, Some(sealed.as_bytes().to_vec())),
+                Some(sealed) => (None, Some(sealed)),
                 None => (Some(text.to_owned()), None),
             })
         })
@@ -286,7 +286,7 @@ pub async fn update_import(
     .bind(new.tags)
     .bind(new.starts_on.map(ToSqlx::to_sqlx))
     .bind(new.revision)
-    .bind(sealed.as_ref().map(SealedValue::as_bytes))
+    .bind(sealed)
     .fetch_optional(&mut **tx)
     .await
     .map_err(from_sqlx)?
@@ -339,7 +339,7 @@ pub async fn attach_import(
     .bind(checksum)
     .bind(description)
     .bind(id.as_uuid())
-    .bind(sealed.as_ref().map(SealedValue::as_bytes))
+    .bind(sealed)
     .bind(sensitive)
     .bind(file.external_uri)
     .bind(version.as_uuid())

@@ -7,7 +7,7 @@ use myctx_caller::{Caller, SecretClient, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowEntityUuid, RowValidated, SealedValue};
+use myctx_db::{Keys, RowEntityUuid, RowValidated, StoredText};
 use myctx_records::files::place::UploadPlace;
 use myctx_secret::SecretText;
 use myctx_types::{
@@ -145,18 +145,16 @@ impl Identity {
 struct LinkDescription {
     /// Stands for the file, which has no ID yet.
     id: VersionUuid,
-    /// A [`SealedValue`] in Base64.
+    /// The encrypted text in Base64.
     value: String,
 }
 
 impl LinkDescription {
-    fn open(&self, keys: &Keys) -> Result<RecordText, ServiceError> {
+    fn open(self, keys: &Keys) -> Result<RecordText, ServiceError> {
         let bytes = URL_SAFE_NO_PAD
-            .decode(&self.value)
+            .decode(self.value)
             .map_err(|err| ServiceError::Internal(err.into()))?;
-        let sealed =
-            SealedValue::try_new(bytes).map_err(|err| ServiceError::Internal(err.into()))?;
-        keys.open_upload(self.id, &sealed)
+        keys.open_upload(self.id, StoredText::sealed(bytes)?)
     }
 }
 
@@ -265,17 +263,21 @@ impl<'a> FileLinks<'a> {
         };
         let target = link_target(&req.place);
         let id = VersionUuid::now_v7();
-        let (description, sealed) =
-            req.place
-                .store_description(req.description, id, self.pools.keys())?;
+        let stored = req
+            .place
+            .store_description(req.description, id, self.pools.keys())?;
+        let (description, sealed) = match stored {
+            StoredText::Readable(description) => (description, None),
+            StoredText::Sealed(sealed) => {
+                let value = URL_SAFE_NO_PAD.encode(sealed.as_bytes());
+                (RecordText::default(), Some(LinkDescription { id, value }))
+            }
+        };
         let payload = Upload {
             identity: Identity::new(req.db_role, &req.caller, allowed),
             place: req.place,
             description,
-            sealed: sealed.map(|sealed| LinkDescription {
-                id,
-                value: URL_SAFE_NO_PAD.encode(sealed.as_bytes()),
-            }),
+            sealed,
             reason: req.reason,
         };
         let (token, expires_at) = self

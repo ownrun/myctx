@@ -11,7 +11,44 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
 
 use crate::error::from_sqlx;
-use crate::row::RowValidated as _;
+use crate::row::{RowValidated as _, sealed_value};
+
+/// A text as the database has it: encrypted if its record is sensitive. [`Keys`] opens it.
+#[derive(Debug, Clone)]
+pub enum StoredText {
+    Readable(RecordText),
+    Sealed(SealedValue),
+}
+
+impl StoredText {
+    /// An encrypted text that was not in a column of its own.
+    pub fn sealed(bytes: Vec<u8>) -> Result<Self, ServiceError> {
+        sealed_value(bytes).map(Self::Sealed)
+    }
+
+    /// The text of a row with the column `sealed`, and this one for a readable text.
+    pub fn from_row(row: &PgRow, readable: &str) -> Result<Self, ServiceError> {
+        Ok(match row.opt_sealed("sealed")? {
+            Some(sealed) => Self::Sealed(sealed),
+            None => Self::Readable(row.opt_validated(readable)?.unwrap_or_default()),
+        })
+    }
+
+    /// Empty if the text is encrypted.
+    pub fn readable(&self) -> &str {
+        match self {
+            Self::Readable(text) => text.as_ref().expose(),
+            Self::Sealed(_) => "",
+        }
+    }
+
+    pub fn sealed_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Readable(_) => None,
+            Self::Sealed(sealed) => Some(sealed.as_bytes()),
+        }
+    }
+}
 
 /// Encrypts and opens sensitive texts and logins. Without a database key the rest of the server works, and only these
 /// operations fail.
@@ -79,9 +116,9 @@ impl Keys {
         record: RecordUuid,
         sensitive: bool,
         text: &'a RecordText,
-    ) -> Result<(&'a str, Option<SealedValue>), ServiceError> {
+    ) -> Result<(&'a str, Option<Vec<u8>>), ServiceError> {
         if sensitive {
-            Ok(("", Some(self.seal_text(record, text)?)))
+            Ok(("", Some(self.seal_text(record, text)?.into_inner())))
         } else {
             Ok((text.as_ref().expose(), None))
         }
@@ -90,9 +127,12 @@ impl Keys {
     pub fn open_text(
         &self,
         record: RecordUuid,
-        sealed: &SealedValue,
+        text: StoredText,
     ) -> Result<RecordText, ServiceError> {
-        self.key()?.open_text(record, sealed).map_err(failed)
+        match text {
+            StoredText::Readable(text) => Ok(text),
+            StoredText::Sealed(sealed) => self.key()?.open_text(record, &sealed).map_err(failed),
+        }
     }
 
     pub fn seal_upload(
@@ -106,9 +146,12 @@ impl Keys {
     pub fn open_upload(
         &self,
         file: VersionUuid,
-        sealed: &SealedValue,
+        description: StoredText,
     ) -> Result<RecordText, ServiceError> {
-        self.key()?.open_upload(file, sealed).map_err(failed)
+        match description {
+            StoredText::Readable(text) => Ok(text),
+            StoredText::Sealed(sealed) => self.key()?.open_upload(file, &sealed).map_err(failed),
+        }
     }
 
     pub fn seal_login(
@@ -134,7 +177,7 @@ impl Keys {
         row: &PgRow,
     ) -> Result<Option<RecordText>, ServiceError> {
         match row.opt_sealed("sealed")? {
-            Some(sealed) => self.open_text(record, &sealed).map(Some),
+            Some(sealed) => self.open_text(record, StoredText::Sealed(sealed)).map(Some),
             None => row.opt_validated("body"),
         }
     }
@@ -156,7 +199,8 @@ impl Keys {
         };
         let start = usize::try_from(offset).unwrap_or(0);
         let end = start.saturating_add(usize::try_from(max).unwrap_or(0));
-        Ok(self.open_text(record, &sealed)?.page(start..end))
+        let text = self.open_text(record, StoredText::Sealed(sealed))?;
+        Ok(text.page(start..end))
     }
 }
 
@@ -176,9 +220,11 @@ mod tests {
         let record = RecordUuid::now_v7();
         let text: RecordText = "DEMO".parse()?;
         let (readable, sealed) = keys.stored_text(record, true, &text)?;
-        let sealed = sealed.context("not encrypted")?;
+        let sealed = StoredText::sealed(sealed.context("not encrypted")?)?;
+        assert_eq!(sealed.readable(), "");
+        assert!(sealed.sealed_bytes().is_some());
         assert_eq!(
-            (readable, keys.open_text(record, &sealed)?.as_ref().expose()),
+            (readable, keys.open_text(record, sealed)?.as_ref().expose()),
             ("", "DEMO")
         );
         assert_eq!(keys.stored_text(record, false, &text)?, ("DEMO", None));

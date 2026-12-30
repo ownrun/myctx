@@ -13,7 +13,7 @@ use myctx_blobs::maintenance::run_keys_init_encrypted;
 use myctx_caller::{Caller, ServiceError};
 use myctx_config::stores;
 use myctx_config::{Config, S3StoreCliConfig, StoreSecrets};
-use myctx_db::SealedValue;
+use myctx_db::StoredText;
 use myctx_db::db::DbPools;
 use myctx_identity::OAuthState;
 use myctx_records::files::contents::NewContents;
@@ -535,7 +535,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         .keys()
         .open_upload(
             VersionUuid::from_non_nil(file)?,
-            &SealedValue::try_new(sealed)?,
+            StoredText::sealed(sealed)?,
         )
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     assert_eq!(stored_description.as_ref().expose(), full_description);

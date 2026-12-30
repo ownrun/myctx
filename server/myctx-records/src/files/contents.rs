@@ -4,7 +4,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_access::sharing::{CannotSee, cannot_see};
 use myctx_caller::ServiceError;
 use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowTimestamp, RowValidated, SealedValue, from_sqlx};
+use myctx_db::{Keys, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     RecordPrefix, RecordText, RecordUuid, Sha256Hex, SpaceName, UploadFilename, VersionUuid,
 };
@@ -92,7 +92,7 @@ pub async fn add_contents(
             .bind(version.as_uuid())
             .bind(attach_to.map(RecordUuid::into_uuid))
             .bind(id.as_uuid())
-            .bind(sealed.as_ref().map(SealedValue::as_bytes))
+            .bind(sealed)
             .bind(&details.tags)
             .bind(details.starts_on.map(ToSqlx::to_sqlx))
             .bind(details.ends_on.map(ToSqlx::to_sqlx))

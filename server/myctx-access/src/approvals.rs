@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{
-    RowEntityUuid, RowTimestamp, RowValidated, SealedValue, collect_entity_uuids, from_sqlx,
+    RowEntityUuid, RowTimestamp, RowValidated, StoredText, collect_entity_uuids, from_sqlx,
     to_raw_uuids,
 };
 use myctx_types::{
@@ -144,18 +144,16 @@ pub struct ApprovedRecord {
 /// for an empty one.
 pub struct SealedApprovedRecord {
     record: ApprovedRecord,
-    sealed: Option<SealedValue>,
+    text: StoredText,
 }
 
 impl SealedApprovedRecord {
-    /// `decrypt` opens the text of the record with this ID.
+    /// `open_text` opens the text of the record with this ID.
     pub fn open(
         mut self,
-        decrypt: impl FnOnce(RecordUuid, &SealedValue) -> Result<RecordText, ServiceError>,
+        open_text: impl FnOnce(RecordUuid, StoredText) -> Result<RecordText, ServiceError>,
     ) -> Result<ApprovedRecord, ServiceError> {
-        if let Some(sealed) = self.sealed {
-            self.record.body = decrypt(self.record.record_id, &sealed)?;
-        }
+        self.record.body = open_text(self.record.record_id, self.text)?;
         Ok(self.record)
     }
 }
@@ -180,7 +178,7 @@ pub async fn read_approved(
                     version_id: row.entity_uuid("version_id")?,
                     version: row.get("version"),
                     title: row.get("title"),
-                    body: row.opt_validated("body")?.unwrap_or_default(),
+                    body: RecordText::default(),
                     tags: row.get("tags"),
                     starts_on: row.opt_timestamp("starts_on"),
                     ends_on: row.opt_timestamp("ends_on"),
@@ -196,7 +194,7 @@ pub async fn read_approved(
                 };
                 Ok::<_, ServiceError>(SealedApprovedRecord {
                     record,
-                    sealed: row.opt_sealed("sealed")?,
+                    text: StoredText::from_row(&row, "body")?,
                 })
             })
             .transpose()?;

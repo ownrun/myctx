@@ -4,7 +4,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
 use myctx_admin::database::{RevertArgs, cmd_migrate, cmd_revert, connect};
-use myctx_db::SealedValue;
+use myctx_db::RowValidated as _;
 use myctx_plugin_host::{LoginBinding, Plugins};
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,
@@ -284,7 +284,7 @@ pub async fn an_upgrade_from_sources(env: &TestServer) -> Result<()> {
             .await?)
     };
     let opens = async |plugin: &str| -> Result<()> {
-        let login: Vec<u8> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT login FROM ingest.{plugin}s"
         )))
         .fetch_one(&env.ephemeral_admin_pool)
@@ -294,7 +294,7 @@ pub async fn an_upgrade_from_sources(env: &TestServer) -> Result<()> {
             env.alice_id,
             "imap:imap.gmail.com:993:implicit",
         );
-        let login = place.open(env.pools.keys(), &SealedValue::try_new(login)?)?;
+        let login = place.open(env.pools.keys(), &row.sealed("login")?)?;
         assert!(
             login
                 .as_json()

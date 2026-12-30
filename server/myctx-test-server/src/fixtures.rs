@@ -16,10 +16,10 @@ use myctx_blobs::BlobStore;
 use myctx_caller::Caller;
 use myctx_config::stores::open_registry;
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
+use myctx_db::Keys;
 use myctx_db::db::DbPools;
 use myctx_db::options::DatabaseUrl;
 use myctx_db::tx::UserTx;
-use myctx_db::{Keys, SealedValue};
 use myctx_identity::db::{NewWebSession, create_web_session};
 use myctx_identity::{CsrfSecret, OAuthState, SessionToken};
 use myctx_plugin_host::PluginSyncEngine;
@@ -902,7 +902,7 @@ pub fn protect<'a>(
     let sealed = keys
         .seal_text(record, &text.parse()?)
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    Ok(("", Some(SealedValue::into_inner(sealed))))
+    Ok(("", Some(sealed.into_inner())))
 }
 
 /// Add a file through the functions of the database. `version` is the ID of its first version.

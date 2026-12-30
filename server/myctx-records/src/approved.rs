@@ -16,7 +16,7 @@ pub async fn open_approved(
     let mut tx = pools.begin_write_tx(caller).await?;
     let approved = read_approved(&mut tx, id, version)
         .await?
-        .map(|approved| approved.open(|id, sealed| pools.keys().open_text(id, sealed)))
+        .map(|approved| approved.open(|id, text| pools.keys().open_text(id, text)))
         .transpose()?;
     tx.commit().await.map_err(from_sqlx)?;
     Ok(approved)

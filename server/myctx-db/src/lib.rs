@@ -15,9 +15,7 @@ pub mod uuids;
 
 pub use db::tx;
 pub use error::from_sqlx;
-pub use keys::Keys;
-/// What [`Keys`] makes and opens. A crate that saves one needs no access to `myctx-sealing`, which has the keys.
-pub use myctx_sealing::SealedValue;
+pub use keys::{Keys, StoredText};
 pub use row::{RowValidated, collect_validated};
 pub use time::{RowTimestamp, format_ts};
 pub use uuids::{RowEntityUuid, collect_entity_uuids, to_raw_uuids};
