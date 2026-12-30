@@ -466,6 +466,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
+    use age::secrecy::ExposeSecret as _;
     use axum::http::{HeaderMap, header};
     use axum::routing::get;
     use axum::{Json, Router};
@@ -474,7 +475,6 @@ mod tests {
     use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
     use myctx_config::RuntimeSecrets;
     use rstest::rstest;
-    use secrecy::ExposeSecret as _;
     use tokio::net::TcpListener;
 
     use super::*;
@@ -823,7 +823,7 @@ default_scopes = ["context:read", "context:write"]
     fn check_1_needs_a_server_key_for_plugins() -> anyhow::Result<()> {
         let dir = myctx_test_basics::TestTempDir::new("doc-server-key")?;
         let (private, _public) = new_identity()?;
-        let server_key = AgeIdentities::parse(private.expose_secret(), ClassicalKeys::Refused)?;
+        let server_key = AgeIdentities::parse(private.as_ref().expose(), ClassicalKeys::Refused)?;
 
         let make_cfg = |enabled: bool, server_key: Option<AgeIdentities>| {
             let toml = format!(

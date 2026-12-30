@@ -2,7 +2,9 @@ use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr as _;
 
-use secrecy::SecretString;
+use age::secrecy::ExposeSecret as _;
+use myctx_secret::SecretText;
+use nutype::nutype;
 
 use crate::{AgeRecipient, AgeRecipientError};
 
@@ -27,11 +29,21 @@ pub enum ClassicalKeys {
     Allowed,
 }
 
+/// A private post-quantum key as text (`AGE-SECRET-KEY-PQ-1...`).
+#[nutype(constructor(visibility = private), derive(Debug, AsRef))]
+pub struct AgePrivateKey(SecretText);
+
+impl AgePrivateKey {
+    fn from_age(identity: &age::pq::Identity) -> Self {
+        Self::new(identity.to_string().expose_secret().into())
+    }
+}
+
 /// Make a post-quantum key. Returns the private key and the public one that belongs to it.
-pub fn new_identity() -> Result<(SecretString, AgeRecipient), AgeRecipientError> {
+pub fn new_identity() -> Result<(AgePrivateKey, AgeRecipient), AgeRecipientError> {
     let identity = age::pq::Identity::generate();
     let recipient = AgeRecipient::try_new_pq(identity.to_public().to_string())?;
-    Ok((identity.to_string(), recipient))
+    Ok((AgePrivateKey::from_age(&identity), recipient))
 }
 
 /// Private keys. `age` wipes them when they are dropped.
@@ -62,8 +74,10 @@ impl AgeIdentities {
         contents: &str,
         classical_keys: ClassicalKeys,
     ) -> Result<Self, AgeIdentitiesError> {
-        let mut pq = Vec::new();
-        let mut classical = Vec::new();
+        // They have room for all keys. If they had to grow, they could leave an unwiped copy behind.
+        let room = contents.lines().count();
+        let mut pq = Vec::with_capacity(room);
+        let mut classical = Vec::with_capacity(room);
         let mut seen = HashSet::new();
 
         (1..).zip(contents.lines()).try_for_each(|(line, text)| {
@@ -106,8 +120,8 @@ impl AgeIdentities {
     }
 
     /// The private keys as text, without classical ones.
-    pub fn private_keys(&self) -> Vec<SecretString> {
-        self.pq.iter().map(age::pq::Identity::to_string).collect()
+    pub fn private_keys(&self) -> Vec<AgePrivateKey> {
+        self.pq.iter().map(AgePrivateKey::from_age).collect()
     }
 
     /// All keys, to open something with `age`.
@@ -123,7 +137,6 @@ impl AgeIdentities {
 mod tests {
     use anyhow::{Context as _, Result};
     use myctx_test_basics::test_encode_bech32;
-    use secrecy::ExposeSecret as _;
 
     use super::*;
 
@@ -131,7 +144,7 @@ mod tests {
     fn private_keys_are_checked() -> Result<()> {
         let (first, first_public) = new_identity()?;
         let (second, second_public) = new_identity()?;
-        let (first, second) = (first.expose_secret(), second.expose_secret());
+        let (first, second) = (first.as_ref().expose(), second.as_ref().expose());
         let classical = test_encode_bech32("age-secret-key-", &[0x42; 32])?.to_ascii_uppercase();
 
         let text = format!("# offline copy\n\n{first}\n  {second}\n{first}\n");
@@ -162,9 +175,30 @@ mod tests {
     }
 
     #[test]
+    fn the_lists_of_keys_do_not_grow() -> Result<()> {
+        let text = (1..=5)
+            .map(|number| {
+                let key = |hrp| test_encode_bech32(hrp, &[number; 32]);
+                Ok(format!(
+                    "{}\n{}\n",
+                    key("age-secret-key-pq-")?,
+                    key("age-secret-key-")?
+                ))
+            })
+            .collect::<Result<String>>()?
+            .to_ascii_uppercase();
+        let keys = AgeIdentities::parse(&text, ClassicalKeys::Allowed)?;
+        assert_eq!((keys.pq.len(), keys.classical.len()), (5, 5));
+        // They have room for all ten lines. Lists that grew would have room for eight.
+        assert!(keys.pq.capacity() >= 10 && keys.classical.capacity() >= 10);
+        Ok(())
+    }
+
+    #[test]
     fn no_text_shows_a_private_key() -> Result<()> {
         let (secret, _public) = new_identity()?;
-        let secret = secret.expose_secret();
+        let shown = format!("{secret:?}");
+        let secret = secret.as_ref().expose();
         let broken = secret.get(..secret.len() - 1).context("a short key")?;
 
         let keys = AgeIdentities::parse(secret, ClassicalKeys::Refused)?;
@@ -173,7 +207,7 @@ mod tests {
             .context("a broken key was accepted")?;
         assert!(matches!(error, AgeIdentitiesError::Invalid { line: 1, .. }));
         assert!(
-            !format!("{error} {error:?} {keys:?} {keys}").contains(broken),
+            !format!("{shown} {error} {error:?} {keys:?} {keys}").contains(broken),
             "a private key is shown"
         );
         Ok(())

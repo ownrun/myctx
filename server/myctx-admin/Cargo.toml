@@ -29,7 +29,6 @@ myctx-types = { workspace = true }
 nutype = { workspace = true }
 pbkdf2 = { workspace = true }
 rand = { workspace = true }
-secrecy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

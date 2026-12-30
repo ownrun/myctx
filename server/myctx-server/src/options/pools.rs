@@ -36,7 +36,6 @@ mod tests {
     use myctx_age_keys::{AgeIdentities, ClassicalKeys, new_identity};
     use myctx_config::RuntimeSecrets;
     use rstest::rstest;
-    use secrecy::ExposeSecret as _;
     use serde_json::json;
 
     use super::*;
@@ -104,7 +103,7 @@ content_bytes = 70
                     limits_files,
                 },
         } = options(&AgeIdentities::parse(
-            private.expose_secret(),
+            private.as_ref().expose(),
             ClassicalKeys::Refused,
         )?)?;
         assert_eq!(url.as_ref().expose(), URL);
@@ -141,10 +140,10 @@ content_bytes = 70
     #[test]
     fn debug_output_has_no_secret() -> Result<()> {
         let (private, _public) = new_identity()?;
-        let server_key = AgeIdentities::parse(private.expose_secret(), ClassicalKeys::Refused)?;
+        let server_key = AgeIdentities::parse(private.as_ref().expose(), ClassicalKeys::Refused)?;
         let shown = format!("{:?}", options(&server_key)?);
         assert!(shown.contains("file_max_connections: 3"), "{shown}");
-        ["db-password", private.expose_secret()]
+        ["db-password", private.as_ref().expose()]
             .into_iter()
             .for_each(|secret| assert!(!shown.contains(secret), "{shown}"));
         Ok(())

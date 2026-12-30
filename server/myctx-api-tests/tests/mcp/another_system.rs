@@ -183,10 +183,6 @@ impl Items for Notebooks {
         &["email"]
     }
 
-    fn imported_twice(&self) -> &'static str {
-        "This note was just imported."
-    }
-
     fn list<'a>(
         &'a self,
         connection: &'a Connection<'a>,

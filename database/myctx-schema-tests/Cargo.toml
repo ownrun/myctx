@@ -12,7 +12,6 @@ futures-util = { workspace = true }
 myctx-age-keys = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-sealing = { workspace = true }
-secrecy = { workspace = true }
 sqlx = { workspace = true, features = ["migrate", "uuid"] }
 tokio = { workspace = true, features = ["sync", "time"] }
 url = { workspace = true }

@@ -98,7 +98,7 @@ fn login_place(old: &OldLogin) -> Result<LoginPlace<'static>> {
     Ok(LoginPlace {
         plugin: PluginUuid::from_non_nil(old.id)?,
         owner: UserId::parse("01a2d000-0000-7000-8000-000000000001")?,
-        endpoint: "imap.example.com:993",
+        endpoint: "imap:imap.example.com:993:implicit",
         part: None,
     })
 }

@@ -6,7 +6,6 @@ use clap::{Args, Subcommand};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_config::load_server_key;
 use myctx_sealing::{DatabaseKey, OpenedKey, SealedKey, SealedKeyError};
-use secrecy::ExposeSecret as _;
 use sqlx::{PgExecutor, PgPool};
 
 use crate::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
@@ -163,7 +162,7 @@ pub async fn cmd_key(args: KeyArgs) -> Result<()> {
     match args.action {
         KeyAction::New => {
             let (private, public) = new_identity()?;
-            println!("# public key: {public}\n{}", private.expose_secret());
+            println!("# public key: {public}\n{}", private.as_ref().expose());
         }
         KeyAction::Show(database) => {
             let server = server_identities()?;

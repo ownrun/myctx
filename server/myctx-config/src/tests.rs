@@ -9,7 +9,6 @@ use myctx_blobs::options::{S3AccessKeyId, S3Credentials, S3SecretAccessKey};
 use myctx_secret::SecretText;
 use myctx_types::{AuthScope, StoreId, StoreName};
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
 
 use super::*;
 use crate::files::local_paths_overlap_with_case;
@@ -31,7 +30,7 @@ fn secret_file(dir: &tempfile::TempDir, name: &str, text: &str) -> Result<String
 pub(crate) fn test_identities() -> Result<AgeIdentities> {
     let (private, _public) = new_identity()?;
     Ok(AgeIdentities::parse(
-        private.expose_secret(),
+        private.as_ref().expose(),
         ClassicalKeys::Refused,
     )?)
 }
@@ -1284,8 +1283,8 @@ fn store_secret_precedence_scoping_and_debug_redaction() -> anyhow::Result<()> {
     let b2_ak = secret_file(&dir, "b2_ak", "b2-ak-from-file\n")?;
     let (b2_private, b2_public) = new_identity()?;
     let (shared_private, shared_public) = new_identity()?;
-    let b2_id = secret_file(&dir, "b2_id", b2_private.expose_secret())?;
-    let shared_id = secret_file(&dir, "shared_id", shared_private.expose_secret())?;
+    let b2_id = secret_file(&dir, "b2_id", b2_private.as_ref().expose())?;
+    let shared_id = secret_file(&dir, "shared_id", shared_private.as_ref().expose())?;
     let env_map: HashMap<&str, &str> = HashMap::from([
         // Per-store FILE beats per-store inline
         ("MYCTX_STORE_MYB2_ACCESS_KEY_ID_FILE", b2_ak.as_str()),
@@ -1346,8 +1345,8 @@ fn store_secret_precedence_scoping_and_debug_redaction() -> anyhow::Result<()> {
         "b2-ak-from-file",
         "b2-sk-inline",
         "b2-sts-token",
-        b2_private.expose_secret(),
-        shared_private.expose_secret(),
+        b2_private.as_ref().expose(),
+        shared_private.as_ref().expose(),
     ]
     .into_iter()
     .for_each(|secret| {
@@ -1971,8 +1970,8 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
     let dir = tempfile::tempdir()?;
     let (local_private, local_public) = new_identity()?;
     let (shared_private, shared_public) = new_identity()?;
-    let local_id = secret_file(&dir, "local_id", local_private.expose_secret())?;
-    let shared_id = secret_file(&dir, "shared_id", shared_private.expose_secret())?;
+    let local_id = secret_file(&dir, "local_id", local_private.as_ref().expose())?;
+    let shared_id = secret_file(&dir, "shared_id", shared_private.as_ref().expose())?;
     let missing_id = dir.path().join("missing_id");
     let missing_id = missing_id.to_str().context("path")?;
     let env_map: HashMap<&str, &str> = HashMap::from([
@@ -2732,7 +2731,7 @@ fn a_secret_that_others_can_read_is_refused_at_the_start(
     let dir = tempfile::tempdir()?;
     let (private, _public) = new_identity()?;
     // Any text can be a password, but the keys are checked.
-    let secret = private.expose_secret();
+    let secret = private.as_ref().expose();
     let path = secret_file(&dir, "secret", secret)?;
     let encrypted = encrypted_stores(&[&stores[0]]);
     let load = || {

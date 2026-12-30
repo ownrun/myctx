@@ -93,7 +93,6 @@ fn is_classical(s: &str) -> bool {
 mod tests {
     use anyhow::{Context as _, Result};
     use myctx_test_basics::{test_encode_bech32, test_pq_age_recipient};
-    use secrecy::ExposeSecret as _;
     use serde::Deserialize as _;
     use serde_json::Value;
 
@@ -171,7 +170,7 @@ mod tests {
         let (secret, public) = new_identity()?;
         assert_eq!(from_json(public.as_str())?, public);
 
-        let secret = secret.expose_secret();
+        let secret = secret.as_ref().expose();
         assert_eq!(
             AgeRecipient::try_new(secret),
             Err(AgeRecipientError::PrivateKey)

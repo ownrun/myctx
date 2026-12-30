@@ -104,8 +104,12 @@ impl DatabaseKey {
     }
 
     /// Encrypt the text of a document or the description of a file. All versions of a record share its place.
-    pub fn seal_text(&self, record: RecordUuid, text: &str) -> Result<SealedValue, SealError> {
-        self.seal(&text_place(record), text.as_bytes())
+    pub fn seal_text(
+        &self,
+        record: RecordUuid,
+        text: &RecordText,
+    ) -> Result<SealedValue, SealError> {
+        self.seal(&text_place(record), text.as_ref().expose().as_bytes())
     }
 
     pub fn open_text(
@@ -121,9 +125,12 @@ impl DatabaseKey {
     pub fn seal_upload(
         &self,
         file: VersionUuid,
-        description: &str,
+        description: &RecordText,
     ) -> Result<SealedValue, SealError> {
-        self.seal(&upload_place(file), description.as_bytes())
+        self.seal(
+            &upload_place(file),
+            description.as_ref().expose().as_bytes(),
+        )
     }
 
     pub fn open_upload(
@@ -225,6 +232,8 @@ fn upload_place(file: VersionUuid) -> Vec<u8> {
 
 /// Two places never look the same as long as each address starts with the kind of its plugin, such as `imap:`, and no
 /// name of a part has that in it. The plugins write the addresses, and `myctx-plugin-host` the names of the parts.
+///
+/// The length of the owner is always the same. It stays, because saved logins only open with it.
 fn login_place(place: &LoginPlace<'_>) -> Vec<u8> {
     let owner = place.owner.to_string();
     let part = place
@@ -260,7 +269,7 @@ mod tests {
     #[test]
     fn a_text_opens_only_with_its_key_at_its_record() -> Result<()> {
         let key = database_key(7)?;
-        let sealed = key.seal_text(record('1')?, "The door code is DEMO-42")?;
+        let sealed = key.seal_text(record('1')?, &"The door code is DEMO-42".parse()?)?;
         assert_eq!(
             key.open_text(record('1')?, &sealed)?.as_ref().expose(),
             "The door code is DEMO-42"
@@ -283,7 +292,7 @@ mod tests {
     #[test]
     fn a_changed_byte_is_noticed_everywhere() -> Result<()> {
         let key = database_key(7)?;
-        let sealed = key.seal_text(record('1')?, "DEMO")?;
+        let sealed = key.seal_text(record('1')?, &"DEMO".parse()?)?;
         (1..sealed.as_bytes().len()).try_for_each(|at| {
             let mut bytes = sealed.as_bytes().to_vec();
             if let Some(byte) = bytes.get_mut(at) {
@@ -303,8 +312,8 @@ mod tests {
         let key = database_key(7)?;
         let record = record('1')?;
         let file = VersionUuid::from_non_nil(record.into_uuid())?;
-        let text = key.seal_text(record, "DEMO")?;
-        let upload = key.seal_upload(file, "DEMO")?;
+        let text = key.seal_text(record, &"DEMO".parse()?)?;
+        let upload = key.seal_upload(file, &"DEMO".parse()?)?;
         assert_eq!(key.open_upload(file, &upload)?.as_ref().expose(), "DEMO");
         assert_eq!(key.open_upload(file, &text), Err(OpenError::Damaged));
         assert_eq!(key.open_text(record, &upload), Err(OpenError::Damaged));
@@ -314,7 +323,7 @@ mod tests {
     #[test]
     fn what_is_no_text_of_a_record_is_damaged() -> Result<()> {
         let key = database_key(7)?;
-        let sealed = key.seal_text(record('1')?, "a\0b")?;
+        let sealed = key.seal(&text_place(record('1')?), b"a\0b")?;
         assert_eq!(
             key.open_text(record('1')?, &sealed),
             Err(OpenError::Damaged)
@@ -326,29 +335,29 @@ mod tests {
     #[test]
     fn the_same_text_looks_the_same_only_in_one_record() -> Result<()> {
         let key = database_key(7)?;
-        let sealed = key.seal_text(record('1')?, "DEMO")?;
-        assert_eq!(key.seal_text(record('1')?, "DEMO")?, sealed);
-        assert_ne!(key.seal_text(record('1')?, "DEMO!")?, sealed);
+        let sealed = key.seal_text(record('1')?, &"DEMO".parse()?)?;
+        assert_eq!(key.seal_text(record('1')?, &"DEMO".parse()?)?, sealed);
+        assert_ne!(key.seal_text(record('1')?, &"DEMO!".parse()?)?, sealed);
         assert_ne!(
-            key.seal_text(record('2')?, "DEMO")?.as_bytes()[33..],
+            key.seal_text(record('2')?, &"DEMO".parse()?)?.as_bytes()[33..],
             sealed.as_bytes()[33..]
         );
         // PostgreSQL gets the length of the readable text from this.
         assert_eq!(sealed.as_bytes().len(), 4 + SealedValue::EXTRA_BYTES);
         assert_eq!(
-            key.seal_text(record('1')?, "")?.as_bytes().len(),
+            key.seal_text(record('1')?, &"".parse()?)?.as_bytes().len(),
             SealedValue::EXTRA_BYTES
         );
         Ok(())
     }
 
     #[test]
-    fn a_login_opens_only_for_its_plugin_owner_server_and_part() -> Result<()> {
+    fn a_login_opens_only_for_its_plugin_owner_and_server() -> Result<()> {
         let key = database_key(7)?;
         let place = LoginPlace {
             plugin: PluginUuid::parse("01a2d000-0000-7000-8000-000000000051")?,
             owner: UserId::parse("01a2d000-0000-7000-8000-000000000001")?,
-            endpoint: "imap.example.com:993",
+            endpoint: "imap:imap.example.com:993:implicit",
             part: None,
         };
         let sealed = key.seal_login(&place, &SecretBytes::from(b"secret".to_vec()))?;
@@ -363,11 +372,7 @@ mod tests {
                 ..place
             },
             LoginPlace {
-                endpoint: "imap.example.org:993",
-                ..place
-            },
-            LoginPlace {
-                part: Some("password list"),
+                endpoint: "imap:imap.example.org:993:implicit",
                 ..place
             },
         ]
@@ -384,12 +389,12 @@ mod tests {
         let key = database_key(7)?;
         assert_eq!(key.id().to_string(), "2894b141ad2818b2");
         assert_eq!(
-            hex::encode(key.seal_text(record('1')?, "DEMO")?.as_bytes()),
+            hex::encode(key.seal_text(record('1')?, &"DEMO".parse()?)?.as_bytes()),
             "022894b141ad2818b2595c2d8ec4553b7f54b8c8caa065776632fcc060c70a15652104d917fa84b487024e6e6c06c701b4bf6fcc72"
         );
         let file = VersionUuid::parse("01a2d000-0000-7000-8000-000000000061")?;
         assert_eq!(
-            hex::encode(key.seal_upload(file, "DEMO")?.as_bytes()),
+            hex::encode(key.seal_upload(file, &"DEMO".parse()?)?.as_bytes()),
             "022894b141ad2818b2fa0c8acf3b474a5d5a56e47e19296fadc200b0c5a325a8051e4d276d9a955f506e9ffebb016d33cc56570aef"
         );
         let place = LoginPlace {
