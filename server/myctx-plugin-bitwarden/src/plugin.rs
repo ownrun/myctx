@@ -203,7 +203,7 @@ impl From<Error> for PluginError {
         let text = format!("Bitwarden: {error}.");
         let reason = match &error {
             Error::InvalidAddress
-            | Error::NotHttps
+            | Error::Address(ConnectError::NotHttps)
             | Error::InvalidEmail
             | Error::InvalidApiKey => return Self::Invalid(text),
             Error::NewEncryption | Error::NoKeyPair => return Self::Refused(text),
@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn what_a_person_can_change_is_not_called_temporary() {
         let explain = |error: Error| BitwardenPlugin.explain(&error.into());
-        assert!(explain(Error::NotHttps).contains("must start with https"));
+        assert!(explain(ConnectError::NotHttps.into()).contains("must start with https"));
         assert!(explain(Error::NoKeyPair).contains("Sign in to the account once"));
         assert!(explain(Error::NewEncryption).contains("not supported yet"));
         assert!(explain(Error::Stopped).contains("Temporarily"));

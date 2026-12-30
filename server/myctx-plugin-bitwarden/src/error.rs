@@ -10,8 +10,6 @@ pub enum Error {
         "the address of the server must be a plain https address, without a user name or query"
     )]
     InvalidAddress,
-    #[error("the address must start with https, unless its host is an allowed private host")]
-    NotHttps,
     #[error("the email address is not valid")]
     InvalidEmail,
     #[error("this is not the personal API key of an account")]

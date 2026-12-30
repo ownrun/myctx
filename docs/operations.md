@@ -123,7 +123,7 @@ More: `myctx users --help`, `myctx ownership --help`, [`config.toml`](../self-ho
 Mailboxes, Paperless servers and [password managers](using.md#password-manager) are plugins. They are on as soon as the database has a key. To turn them off, set `enabled = false` under `[plugins]` in `config.toml`.
 
 1. [Make the keys](operations/secrets.md#turn-on-encryption) that encrypt the passwords of the plugins, unless your server has them already.
-2. If one of these servers has a private address, for example on your local network or Tailscale, add its host to `allowed_private_hosts` under `[plugins]`, as users enter it. An IPv6 address matches in every spelling, but an IP address does not allow a name that leads to it. Every user can then connect to any port on that host.
+2. If one of these servers has a private address, for example on your local network or Tailscale, add its host to `allowed_private_hosts` under `[plugins]`, as users enter it. An IPv6 address matches in every spelling, but an IP address does not allow a name that leads to it. Every user can then connect to any port on that host. Paperless and password managers need `https`, except on these hosts.
 3. Restart, run `doctor`, and [verify one import](using.md#import) before automatic sync.
 
 <a name="if-the-server-does-not-start"></a>

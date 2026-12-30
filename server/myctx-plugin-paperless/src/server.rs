@@ -95,6 +95,7 @@ fn not_connected(error: ConnectError) -> PluginError {
         ConnectError::InvalidUrl => {
             return PluginError::Invalid("Paperless server URL has no valid host and port.".into());
         }
+        ConnectError::NotHttps => return PluginError::Invalid(format!("Paperless: {error}.")),
         ConnectError::TimedOut(_) => Reason::TimedOut,
         _ => Reason::Other,
     };
@@ -174,14 +175,32 @@ fn filename(disposition: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::explain::explain;
     use crate::fake_server::{TOKEN, address_of, connect, login};
 
     #[tokio::test]
     async fn a_private_host_needs_permission() -> anyhow::Result<()> {
         let login = login(TOKEN);
-        let refused = Server::connect("http://localhost:8000", &login, &[]).await;
+        let refused = Server::connect("https://localhost:8000", &login, &[]).await;
         assert!(refused.is_err_and(|error| error.to_string().contains("private/reserved address")));
         Server::connect("http://[::1]:8000", &login, &["[::1]".parse()?]).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_public_server_without_https_is_a_wrong_setting() -> anyhow::Result<()> {
+        let refused = Server::connect("http://paperless.example.com", &login(TOKEN), &[]).await;
+        let Err(refused @ PluginError::Invalid(_)) = refused else {
+            anyhow::bail!("a public server was accepted without https");
+        };
+        assert_eq!(
+            refused.to_string(),
+            "Paperless: the address must start with https, unless its host is an allowed private host."
+        );
+        assert_eq!(
+            explain(&refused),
+            "Check the URL and the API token of Paperless-ngx in Settings. The URL must start with https, unless the server allows its private host. If you change the URL, enter the API token again."
+        );
         Ok(())
     }
 

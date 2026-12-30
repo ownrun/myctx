@@ -2,7 +2,8 @@
 //!
 //! Never knows: Who asks, or why.
 //!
-//! Only to public addresses, and to private hosts that the administrator allowed.
+//! Only to public addresses, and to private hosts that the administrator allowed. Over HTTP only to these hosts, and to
+//! all others over HTTPS.
 //!
 //! It uses the network, but no files, and it does not log. No error shows the address that a name led to.
 

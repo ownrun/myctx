@@ -21,6 +21,8 @@ const NEXT_ADDRESS_AFTER: Duration = Duration::from_millis(300);
 pub enum ConnectError {
     #[error("the URL has no valid host and port")]
     InvalidUrl,
+    #[error("the address must start with https, unless its host is an allowed private host")]
+    NotHttps,
     #[error("could not look up {host}: check its name")]
     Lookup { host: HostName, source: io::Error },
     #[error(
@@ -83,7 +85,8 @@ where
     }
 }
 
-/// For a client of the server of `url`, which a person entered. It connects only to the checked addresses, follows no
+/// For a client of the server of `url`, which a person entered. Without `https`, anybody on the way could read a password
+/// or token, so only an allowed private host may do without. It connects only to the checked addresses, follows no
 /// redirects and ignores the proxy of the environment. The caller can change the timeouts of the client. Use it only for URLs on that server: it
 /// does not check others.
 pub async fn http_client_builder(
@@ -98,6 +101,9 @@ pub async fn http_client_builder(
         .port_or_known_default()
         .and_then(|port| Port::try_new(port).ok())
         .ok_or(ConnectError::InvalidUrl)?;
+    if url.scheme() != "https" && !allowed_private_hosts.contains(&host) {
+        return Err(ConnectError::NotHttps);
+    }
     let lookup = resolve_allowed(&host, port, allowed_private_hosts);
     let addrs = timeout(LOOKUP_TIMEOUT, lookup)
         .await
@@ -174,9 +180,9 @@ mod tests {
     }
 
     #[rstest]
-    #[case("http://localhost:8000")]
+    #[case("https://localhost:8000")]
     #[case("https://[::1]")]
-    #[case("http://127.0.0.1:8000")]
+    #[case("https://127.0.0.1:8000")]
     #[tokio::test]
     async fn http_needs_permission_for_a_private_host(#[case] url: &str) -> anyhow::Result<()> {
         let url = Url::parse(url)?;
@@ -184,6 +190,33 @@ mod tests {
         assert!(matches!(refused, Err(ConnectError::NonPublic(_))));
         let allowed = [url.host_str().unwrap_or_default().parse()?];
         http_client_builder(&url, &allowed).await?.build()?;
+        Ok(())
+    }
+
+    /// None of these needs a lookup of a public name.
+    #[rstest]
+    #[case::public_https("https://1.1.1.1", &[], true)]
+    #[case::public("http://1.1.1.1", &[], false)]
+    #[case::other_host("http://1.1.1.1", &["127.0.0.1", "localhost"], false)]
+    #[case::name_that_nobody_looks_up("http://server.invalid", &[], false)]
+    #[case::allowed_ip("http://127.0.0.1:8000", &["127.0.0.1"], true)]
+    #[case::allowed_ipv6("http://[::1]:8000", &["0:0:0:0:0:0:0:1"], true)]
+    #[case::allowed_name("http://localhost:8000", &["LocalHost"], true)]
+    #[tokio::test]
+    async fn only_an_allowed_private_host_needs_no_https(
+        #[case] url: &str,
+        #[case] allowed: &[&str],
+        #[case] works: bool,
+    ) -> anyhow::Result<()> {
+        let allowed: Vec<_> = allowed
+            .iter()
+            .map(|host| host.parse())
+            .collect::<Result<_, _>>()?;
+        match http_client_builder(&Url::parse(url)?, &allowed).await {
+            Ok(_client) => assert!(works),
+            Err(ConnectError::NotHttps) => assert!(!works),
+            Err(other) => return Err(other.into()),
+        }
         Ok(())
     }
 

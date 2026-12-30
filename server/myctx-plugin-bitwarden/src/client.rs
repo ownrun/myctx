@@ -115,11 +115,6 @@ impl Connection {
         // Again, because it can come from saved data.
         let server = normalize(server)?;
         let url = Url::parse(&server).map_err(|_not_an_address| Error::InvalidAddress)?;
-        let host = url.host_str().ok_or(Error::InvalidAddress)?;
-        let host = host.parse().map_err(|_not_a_host| Error::InvalidAddress)?;
-        if url.scheme() != "https" && !allowed_private_hosts.contains(&host) {
-            return Err(Error::NotHttps);
-        }
         let client = http_client_builder(&url, allowed_private_hosts)
             .await?
             .default_headers(headers())
@@ -352,16 +347,6 @@ mod tests {
     async fn checks_the_address_again_when_it_connects(#[case] saved: &str) -> anyhow::Result<()> {
         let refused = Connection::open(saved, &["127.0.0.1".parse()?]).await;
         assert!(matches!(refused, Err(Error::InvalidAddress)));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn needs_https_except_for_allowed_private_hosts() -> anyhow::Result<()> {
-        let refused = Connection::open("http://vault.example.com", &[]).await;
-        assert!(matches!(refused, Err(Error::NotHttps)));
-        Connection::open("http://127.0.0.1:1", &["127.0.0.1".parse()?]).await?;
-        Connection::open("http://[::1]:1", &["[::1]".parse()?]).await?;
-        Connection::open("http://[::1]:1", &["0:0:0:0:0:0:0:1".parse()?]).await?;
         Ok(())
     }
 }
