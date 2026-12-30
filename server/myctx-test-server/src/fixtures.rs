@@ -11,7 +11,7 @@ use axum::{Router, body};
 use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{AgeIdentities, ClassicalKeys, new_identity};
 use myctx_blobs::{BlobStore, encode_hex_lower};
 use myctx_caller::Caller;
 use myctx_config::stores::open_registry;
@@ -23,7 +23,7 @@ use myctx_identity::db::{NewWebSession, create_web_session};
 use myctx_identity::{OAuthState, generate_random_token};
 use myctx_plugin_host::PluginSyncEngine;
 use myctx_schema_tests::{TestDatabase, begin_role_tx, enroll_embeddings, isolated, store_blob};
-use myctx_sealing::{SealedKey, new_identity};
+use myctx_sealing::SealedKey;
 use myctx_server::options::{file_options, oauth_options, pool_options, sync_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_basics::TestTempDir;
@@ -883,19 +883,17 @@ pub struct NewFile<'a> {
 }
 
 /// Give the database a key, and return the server key that opens it.
-pub async fn add_database_key(admin: &PgPool) -> Result<SecretString> {
+pub async fn add_database_key(admin: &PgPool) -> Result<AgeIdentities> {
     let (private, server) = new_identity()?;
     let (_, recovery) = new_identity()?;
-    let (key, _) = SealedKey::generate(
-        &[server, recovery],
-        &ParsedIdentities::parse(private.expose_secret(), false)?,
-    )?;
+    let server_key = AgeIdentities::parse(private.expose_secret(), ClassicalKeys::Refused)?;
+    let (key, _) = SealedKey::generate(&[server, recovery], &server_key)?;
     sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
         .bind(key.sealed)
         .bind(key.proof)
         .execute(admin)
         .await?;
-    Ok(private)
+    Ok(server_key)
 }
 
 /// What the database gets as the text and the encrypted text of a record.

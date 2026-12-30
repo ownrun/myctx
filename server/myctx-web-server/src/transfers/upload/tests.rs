@@ -569,12 +569,8 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         TestLocalEncFixture::open_new("console-enc", "local_enc", RecipientPolicy::PqRequired)
             .await?;
     let store = Arc::new(
-        LocalEncryptedBlobStore::open(
-            fix.store_name.clone(),
-            fix.options.clone(),
-            &fix.identities_raw,
-        )
-        .await?,
+        LocalEncryptedBlobStore::open(fix.store_name.clone(), fix.options.clone(), &fix.identities)
+            .await?,
     );
     let mut local_enc_map = BTreeMap::new();
     local_enc_map.insert(fix.store_name.clone(), store);

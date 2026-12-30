@@ -5,15 +5,14 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{ArgGroup, Args, Subcommand};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::ClassicalKeys;
 use myctx_blobs::maintenance::{
     run_keys_init_encrypted, run_keys_init_recover_existing, run_keys_inspect,
     run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted,
 };
 use myctx_config::stores;
-use myctx_config::{Config, load_store_identities, store_identities_source};
+use myctx_config::{Config, load_store_identities};
 use myctx_types::StoreName;
-use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::blobs::drain::run_keys_drain_uploads;
 use crate::blobs::keys_text::{
@@ -25,7 +24,7 @@ use crate::blobs::rotate::{
     run_keys_rotate_gen_reencrypt_encrypted,
 };
 use crate::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
-use crate::key_file::{allows_classical, read_identities, take_identities};
+use crate::key_file::{read_identities, take_identities};
 
 #[derive(Args)]
 pub struct KeysArgs {
@@ -145,15 +144,6 @@ struct KeysRewrapTarget {
     all: bool,
 }
 
-fn parse_configured(store_name: &StoreName, identities: &SecretString) -> Result<ParsedIdentities> {
-    ParsedIdentities::parse(identities.expose_secret(), false).with_context(|| {
-        format!(
-            "invalid age private identities for store {store_name:?} in {}",
-            store_identities_source(store_name)
-        )
-    })
-}
-
 pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
     // Only text for config.toml goes to stdout.
     let mut notes = std::io::stderr();
@@ -170,7 +160,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                     .as_deref()
                     .context("--identity <path> is required with --recover-existing")?;
                 let bundle = Config::load_encrypted_store_for_inspect(&store_name)?;
-                let identities = read_identities("--identity", id_path, false)?;
+                let identities = read_identities("--identity", id_path, ClassicalKeys::Refused)?;
                 let outcome =
                     run_keys_init_recover_existing(&stores::key_setup(&bundle), &identities)
                         .await?;
@@ -204,10 +194,8 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
 
             let bundle = Config::load_encrypted_store_for_keys_init(&store_name)?;
             let verify_identities = match &identity {
-                Some(path) => Some(read_identities("--identity", path, false)?),
-                None => load_store_identities(&store_name)?
-                    .map(|raw| parse_configured(&store_name, &raw))
-                    .transpose()?,
+                Some(path) => Some(read_identities("--identity", path, ClassicalKeys::Refused)?),
+                None => load_store_identities(&store_name)?,
             };
             let outcome = run_keys_init_encrypted(
                 &stores::key_setup(&bundle),
@@ -239,8 +227,8 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
         }
         KeysAction::Inspect { gen_id, identity } => {
             let bundle = Config::load_encrypted_store_for_inspect(&store_name)?;
-            let allow_classical = allows_classical(bundle.target.encryption());
-            let identities = read_identities("--identity", &identity, allow_classical)?;
+            let classical_keys = bundle.target.encryption().recipient_policy.classical_keys();
+            let identities = read_identities("--identity", &identity, classical_keys)?;
             let outcome =
                 run_keys_inspect(&stores::key_setup(&bundle), gen_id, &identities).await?;
             drop(identities);
@@ -275,13 +263,13 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 rewrap_args.target.gen_id
             };
             let decrypt_identities = match &rewrap_args.identity {
-                Some(path) => read_identities("--identity", path, false)?,
-                None => parse_configured(&store_name, &take_identities(&mut bundle)?)?,
+                Some(path) => read_identities("--identity", path, ClassicalKeys::Refused)?,
+                None => take_identities(&mut bundle)?,
             };
             let verify_identities = rewrap_args
                 .verify_identity
                 .as_deref()
-                .map(|path| read_identities("--verify-identity", path, false))
+                .map(|path| read_identities("--verify-identity", path, ClassicalKeys::Refused))
                 .transpose()?;
             let outcome = run_keys_rewrap_encrypted(
                 &stores::maintenance(&bundle)?,
@@ -300,12 +288,10 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 Config::load_encrypted_store_for_cli(&store_name, rotate_args.identity.is_none())?;
             if rotate_args.init_only {
                 let verify_identities = match &rotate_args.identity {
-                    Some(path) => Some(read_identities("--identity", path, false)?),
-                    None => bundle
-                        .identities
-                        .take()
-                        .map(|raw| parse_configured(&store_name, &raw))
-                        .transpose()?,
+                    Some(path) => {
+                        Some(read_identities("--identity", path, ClassicalKeys::Refused)?)
+                    }
+                    None => bundle.identities.take(),
                 };
                 let outcome = run_keys_rotate_gen_init_encrypted(
                     &stores::maintenance(&bundle)?,
@@ -350,7 +336,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 )
             })?;
             let opened = stores::open_encrypted_store(&bundle, &identities).await?;
-            // Drop and zeroize raw age private identities immediately after opening store.
+            // Drop and zeroize the private age keys immediately after opening store.
             drop(identities);
 
             let db_url = resolve_owner_database_url(rotate_args.database_url.as_deref())?;

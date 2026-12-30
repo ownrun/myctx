@@ -1,10 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine as _;
+use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_types::{AuthScope, StoreId, StoreName};
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
@@ -24,6 +25,27 @@ fn secret_file(dir: &tempfile::TempDir, name: &str, text: &str) -> Result<String
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     }
     Ok(path.to_str().context("path")?.to_owned())
+}
+
+pub(crate) fn test_identities() -> Result<AgeIdentities> {
+    let (private, _public) = new_identity()?;
+    Ok(AgeIdentities::parse(
+        private.expose_secret(),
+        ClassicalKeys::Refused,
+    )?)
+}
+
+/// The public keys tell which private ones were loaded.
+fn public_keys(identities: Option<&AgeIdentities>) -> Result<Vec<AgeRecipient>> {
+    Ok(identities.context("no private keys")?.recipients()?)
+}
+
+/// Stores that only take post-quantum keys.
+fn encrypted_stores(names: &[&StoreName]) -> BTreeMap<StoreName, ClassicalKeys> {
+    names
+        .iter()
+        .map(|name| ((*name).clone(), ClassicalKeys::Refused))
+        .collect()
 }
 
 fn minimal_secrets() -> RuntimeSecrets {
@@ -266,7 +288,7 @@ client_secret_env = "MYCTX_RAUTHY_SECRET"
     let cfg = Config::from_toml_and_secrets(basic_ok, minimal_secrets())?;
     // Missing secret must fail in load_for_auth_with AND verify_runtime_prereqs.
     let without_secret = |auth: &AuthConfig| {
-        let loaded = load_runtime_secrets_with(auth, &[], &[], |k| {
+        let loaded = load_runtime_secrets_with(auth, &[], &BTreeMap::new(), |k| {
             (k == "MYCTX_DB_URL").then(|| "postgres://myctx_mcp:pw@127.0.0.1/context".to_string())
         });
         loaded.err().map(|err| format!("{err:#}"))
@@ -282,7 +304,7 @@ client_secret_env = "MYCTX_RAUTHY_SECRET"
     ));
     assert!(cfg.verify_runtime_prereqs().is_err());
 
-    let loaded = load_runtime_secrets_with(&cfg.auth, &[], &[], |k| match k {
+    let loaded = load_runtime_secrets_with(&cfg.auth, &[], &BTreeMap::new(), |k| match k {
         "MYCTX_DB_URL" => Some("postgres://myctx_mcp:pw@127.0.0.1/context".to_string()),
         "MYCTX_RAUTHY_SECRET" => Some("super-secret".to_string()),
         _ => None,
@@ -799,7 +821,7 @@ fn s3_test_secrets(stores: &[&str]) -> anyhow::Result<RuntimeSecrets> {
                     secret_access_key: SecretString::from("SECRETEXAMPLE".to_string()),
                     session_token: None,
                 }),
-                identities: Some(SecretString::from("AGE-SECRET-KEY-PQ-1TEST".to_string())),
+                identities: Some(test_identities()?),
             },
         );
         anyhow::Ok(())
@@ -1317,8 +1339,10 @@ fn store_secret_precedence_scoping_and_debug_redaction() -> anyhow::Result<()> {
 
     let dir = tempfile::tempdir()?;
     let b2_ak = secret_file(&dir, "b2_ak", "b2-ak-from-file\n")?;
-    let b2_id = secret_file(&dir, "b2_id", "AGE-SECRET-KEY-PQ-1B2ONLY\n")?;
-    let shared_id = secret_file(&dir, "shared_id", "AGE-SECRET-KEY-PQ-1SHARED\n")?;
+    let (b2_private, b2_public) = new_identity()?;
+    let (shared_private, shared_public) = new_identity()?;
+    let b2_id = secret_file(&dir, "b2_id", b2_private.expose_secret())?;
+    let shared_id = secret_file(&dir, "shared_id", shared_private.expose_secret())?;
     let env_map: HashMap<&str, &str> = HashMap::from([
         // Per-store FILE beats per-store inline
         ("MYCTX_STORE_MYB2_ACCESS_KEY_ID_FILE", b2_ak.as_str()),
@@ -1337,7 +1361,7 @@ fn store_secret_precedence_scoping_and_debug_redaction() -> anyhow::Result<()> {
 
     // Multi-store mode
     let s3_both = [myb2.clone(), my_r2.clone()];
-    let multi = resolve_all_store_secrets(&s3_both, &s3_both, lookup)?;
+    let multi = resolve_all_store_secrets(&s3_both, &encrypted_stores(&[&myb2, &my_r2]), lookup)?;
     let b2_sec = multi.get(&myb2).context("myb2 secrets")?;
     let b2_s3 = b2_sec.s3.as_ref().context("myb2 s3 creds")?;
     assert_eq!(b2_s3.access_key_id.expose_secret(), "b2-ak-from-file");
@@ -1349,25 +1373,19 @@ fn store_secret_precedence_scoping_and_debug_redaction() -> anyhow::Result<()> {
             .map(ExposeSecret::expose_secret),
         Some("b2-sts-token")
     );
-    assert_eq!(
-        b2_sec.identities.as_ref().map(ExposeSecret::expose_secret),
-        Some("AGE-SECRET-KEY-PQ-1B2ONLY")
-    );
+    assert_eq!(public_keys(b2_sec.identities.as_ref())?, [b2_public]);
 
     let r2_sec = multi.get(&my_r2).context("my_r2 secrets")?;
     assert!(
         r2_sec.s3.is_none(),
         "unscoped MYCTX_S3_* must not leak in multi-S3 mode"
     );
-    assert_eq!(
-        r2_sec.identities.as_ref().map(ExposeSecret::expose_secret),
-        Some("AGE-SECRET-KEY-PQ-1SHARED")
-    );
+    assert_eq!(public_keys(r2_sec.identities.as_ref())?, [shared_public]);
 
     // Single-store mode falls back to MYCTX_S3_* for my_r2
     let single = resolve_all_store_secrets(
         std::slice::from_ref(&my_r2),
-        std::slice::from_ref(&my_r2),
+        &encrypted_stores(&[&my_r2]),
         lookup,
     )?;
     let r2_single = single
@@ -1385,8 +1403,8 @@ fn store_secret_precedence_scoping_and_debug_redaction() -> anyhow::Result<()> {
         "b2-ak-from-file",
         "b2-sk-inline",
         "b2-sts-token",
-        "AGE-SECRET-KEY-PQ-1B2ONLY",
-        "AGE-SECRET-KEY-PQ-1SHARED",
+        b2_private.expose_secret(),
+        shared_private.expose_secret(),
     ]
     .into_iter()
     .for_each(|secret| {
@@ -1427,7 +1445,7 @@ default_store = "myb2"
                 secret_access_key: SecretString::from("SK-TEST".to_string()),
                 session_token: None,
             }),
-            identities: Some(SecretString::from("AGE-SECRET-KEY-PQ-1TEST".to_string())),
+            identities: Some(test_identities()?),
         },
     );
 
@@ -1569,7 +1587,7 @@ fn local_enc_test_secrets(stores: &[&str]) -> anyhow::Result<RuntimeSecrets> {
             store_name,
             StoreSecrets {
                 s3: None,
-                identities: Some(SecretString::from("AGE-SECRET-KEY-PQ-1LOCAL".to_string())),
+                identities: Some(test_identities()?),
             },
         );
         anyhow::Ok(())
@@ -1622,13 +1640,16 @@ client_id = "lc"
         Some(Path::new("/var/lib/myctx/blobs-enc"))
     );
     assert!(!default_store_cfg.uses_legacy_cas());
-    assert!(default_store_cfg.is_encrypted());
+    assert!(default_store_cfg.encryption().is_some());
     assert!(default_store_cfg.is_writable());
     assert!(!default_store_cfg.supports_resumable_uploads());
     assert!(fresh_cfg.files.local_encrypted_store(&local_name).is_some());
     assert!(fresh_cfg.files.s3_store(&local_name).is_none());
     assert!(fresh_cfg.files.s3_store_names().is_empty());
-    assert_eq!(fresh_cfg.files.encrypted_store_names(), vec![local_name]);
+    assert_eq!(
+        fresh_cfg.files.encrypted_stores(),
+        encrypted_stores(&[&local_name])
+    );
 
     // 2. Mixed deployment: 1 LocalPlaintext + 2 LocalEncrypted (1 writable + 1 legacy-read-only) + 1 S3Encrypted
     let mixed_toml = format!(
@@ -1666,7 +1687,7 @@ blob_dir = "/tmp/lc-mixed-cas"
             StoreName::try_new(name)?,
             StoreSecrets {
                 s3: None,
-                identities: Some(SecretString::from("AGE-SECRET-KEY-PQ-1TEST".to_string())),
+                identities: Some(test_identities()?),
             },
         );
         anyhow::Ok(())
@@ -1679,7 +1700,7 @@ blob_dir = "/tmp/lc-mixed-cas"
         .store(&StoreName::try_new("local")?)
         .context("local")?;
     assert!(local_plaintext.uses_legacy_cas());
-    assert!(!local_plaintext.is_encrypted());
+    assert!(!local_plaintext.encryption().is_some());
     assert!(local_plaintext.is_writable());
     assert!(!local_plaintext.supports_resumable_uploads());
     assert_eq!(
@@ -1693,7 +1714,7 @@ blob_dir = "/tmp/lc-mixed-cas"
         .store(&StoreName::try_new("enc_ro")?)
         .context("enc_ro")?;
     assert!(!enc_ro.uses_legacy_cas());
-    assert!(enc_ro.is_encrypted());
+    assert!(enc_ro.encryption().is_some());
     assert!(!enc_ro.is_writable());
     assert!(!enc_ro.supports_resumable_uploads());
 
@@ -1702,7 +1723,7 @@ blob_dir = "/tmp/lc-mixed-cas"
         .store(&StoreName::try_new("myb2")?)
         .context("myb2")?;
     assert!(!s3.uses_legacy_cas());
-    assert!(s3.is_encrypted());
+    assert!(s3.encryption().is_some());
     assert!(s3.is_writable());
     assert!(s3.supports_resumable_uploads());
     assert!(s3.local_root().is_none());
@@ -1720,9 +1741,19 @@ blob_dir = "/tmp/lc-mixed-cas"
             ("local", Path::new("/tmp/lc-mixed-cas"), false),
         ]
     );
-    let enc_store_names = cfg.files.encrypted_store_names();
-    let enc_names: Vec<&str> = enc_store_names.iter().map(StoreName::as_str).collect();
-    assert_eq!(enc_names, vec!["enc_a", "enc_ro", "myb2"]);
+    let encrypted = cfg.files.encrypted_stores();
+    let encrypted: Vec<_> = encrypted
+        .iter()
+        .map(|(name, keys)| (name.as_str(), *keys))
+        .collect();
+    assert_eq!(
+        encrypted,
+        [
+            ("enc_a", ClassicalKeys::Refused),
+            ("enc_ro", ClassicalKeys::Allowed),
+            ("myb2", ClassicalKeys::Refused),
+        ]
+    );
     assert_eq!(cfg.files.s3_store_names().len(), 1);
     assert_eq!(cfg.files.local_encrypted_store_names().len(), 2);
 
@@ -1884,7 +1915,7 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
         StoreName::try_new("local_enc")?,
         StoreSecrets {
             s3: None,
-            identities: Some(SecretString::from("AGE-SECRET-KEY-PQ-1TEST".to_string())),
+            identities: Some(test_identities()?),
         },
     );
     assert!(
@@ -1995,8 +2026,10 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
     let id_s3 = StoreId::now_v7().to_string();
 
     let dir = tempfile::tempdir()?;
-    let local_id = secret_file(&dir, "local_id", "AGE-SECRET-KEY-PQ-1LOCALONLY\n")?;
-    let shared_id = secret_file(&dir, "shared_id", "AGE-SECRET-KEY-PQ-1SHARED\n")?;
+    let (local_private, local_public) = new_identity()?;
+    let (shared_private, shared_public) = new_identity()?;
+    let local_id = secret_file(&dir, "local_id", local_private.expose_secret())?;
+    let shared_id = secret_file(&dir, "shared_id", shared_private.expose_secret())?;
     let missing_id = dir.path().join("missing_id");
     let missing_id = missing_id.to_str().context("path")?;
     let env_map: HashMap<&str, &str> = HashMap::from([
@@ -2011,7 +2044,7 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
 
     let resolved = resolve_all_store_secrets(
         std::slice::from_ref(&myb2),
-        &[local_enc.clone(), myb2.clone()],
+        &encrypted_stores(&[&local_enc, &myb2]),
         lookup,
     )?;
     let local_sec = resolved.get(&local_enc).context("local_enc secrets")?;
@@ -2020,11 +2053,8 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
         "LocalEncrypted must never receive S3 credentials"
     );
     assert_eq!(
-        local_sec
-            .identities
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("AGE-SECRET-KEY-PQ-1LOCALONLY")
+        public_keys(local_sec.identities.as_ref())?,
+        std::slice::from_ref(&local_public)
     );
 
     let s3_sec = resolved.get(&myb2).context("myb2 secrets")?;
@@ -2034,8 +2064,8 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
         .context("single-S3 fallback must still work with LocalEncrypted present")?;
     assert_eq!(s3_creds.access_key_id.expose_secret(), "AKIA-SINGLE-S3");
     assert_eq!(
-        s3_sec.identities.as_ref().map(ExposeSecret::expose_secret),
-        Some("AGE-SECRET-KEY-PQ-1SHARED")
+        public_keys(s3_sec.identities.as_ref())?,
+        std::slice::from_ref(&shared_public)
     );
 
     // Full TOML with 1 LocalEncrypted + 1 S3Encrypted
@@ -2080,18 +2110,12 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
         lookup,
     )?;
     assert_eq!(
-        verify_cfg
-            .secrets
-            .store_identities(&local_enc)
-            .map(ExposeSecret::expose_secret),
-        Some("AGE-SECRET-KEY-PQ-1LOCALONLY")
+        public_keys(verify_cfg.secrets.store_identities(&local_enc))?,
+        std::slice::from_ref(&local_public)
     );
     assert_eq!(
-        verify_cfg
-            .secrets
-            .store_identities(&myb2)
-            .map(ExposeSecret::expose_secret),
-        Some("AGE-SECRET-KEY-PQ-1SHARED")
+        public_keys(verify_cfg.secrets.store_identities(&myb2))?,
+        std::slice::from_ref(&shared_public)
     );
 
     // Unified strict CLI loader for LocalEncrypted (no S3 creds needed)
@@ -2102,11 +2126,8 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
         EncryptedStoreCliTarget::Local(_)
     ));
     assert_eq!(
-        local_cli
-            .identities
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("AGE-SECRET-KEY-PQ-1LOCALONLY")
+        public_keys(local_cli.identities.as_ref())?,
+        std::slice::from_ref(&local_public)
     );
 
     // Unified strict CLI loader with load_identities=false never touches identity files
@@ -2182,7 +2203,7 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
 
     // files-only strict loader works without any secrets
     let files_only = Config::from_toml_files_only(&strict_toml)?;
-    assert_eq!(files_only.encrypted_store_names().len(), 2);
+    assert_eq!(files_only.encrypted_stores().len(), 2);
 
     Ok(())
 }
@@ -2758,9 +2779,13 @@ fn a_secret_that_others_can_read_is_refused_at_the_start(
     auth.external_as.introspection_client_secret_env = Some("MYCTX_INTROSPECT".to_owned());
     let stores = [StoreName::try_new("myb2")?];
     let dir = tempfile::tempdir()?;
-    let path = secret_file(&dir, "secret", "DEMO-secret")?;
+    let (private, _public) = new_identity()?;
+    // Any text can be a password, but the keys are checked.
+    let secret = private.expose_secret();
+    let path = secret_file(&dir, "secret", secret)?;
+    let encrypted = encrypted_stores(&[&stores[0]]);
     let load = || {
-        load_runtime_secrets_with(&auth, &stores, &stores, |name| match name {
+        load_runtime_secrets_with(&auth, &stores, &encrypted, |name| match name {
             name if name == variable => Some(path.clone()),
             "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".to_owned()),
             "MYCTX_CLIENT" | "MYCTX_INTROSPECT" => Some("DEMO-client".to_owned()),
@@ -2787,8 +2812,61 @@ fn a_secret_that_others_can_read_is_refused_at_the_start(
     let shown = format!("{error:#}");
     assert!(shown.contains(variable) && shown.contains(&path), "{shown}");
     assert!(shown.contains("0444") && shown.contains("0600"), "{shown}");
-    assert!(!shown.contains("DEMO"), "{shown}");
+    assert!(!shown.contains(secret), "{shown}");
     Ok(())
+}
+
+/// `takes_old` is whether a classical key is enough. No key takes a text that is not a key.
+#[rstest]
+#[case::server_key("MYCTX_SERVER_KEY", "legacy-read-only", false)]
+#[case::new_store("MYCTX_STORE_LOCAL_ENC_IDENTITIES", "pq-required", false)]
+#[case::all_stores("MYCTX_BLOBS_IDENTITIES", "pq-required", false)]
+#[case::old_store("MYCTX_STORE_LOCAL_ENC_IDENTITIES", "legacy-read-only", true)]
+fn a_wrong_private_key_is_refused_at_the_start(
+    #[case] variable: &str,
+    #[case] policy: &str,
+    #[case] takes_old: bool,
+) -> Result<()> {
+    let public = myctx_test_basics::test_pq_age_recipient(81)?;
+    let id = StoreId::now_v7().to_string();
+    // An old store cannot be the default one.
+    let toml = wrap_files_toml(&format!(
+        "[files]\ndefault_store = \"local\"\n[files.stores.local]\ntype = \"local\"\nblob_dir = \"/tmp/lc-plain\"\n{}",
+        local_enc_store_block("local_enc", "/tmp/lc-keys", &id, &public, policy),
+    ));
+    let config = Config::from_toml_and_secrets(&toml, local_enc_test_secrets(&["local_enc"])?)?;
+    let load = |name: &str, value: &str| {
+        load_runtime_secrets_with(
+            &config.auth,
+            &[],
+            &config.files.encrypted_stores(),
+            |asked| match asked {
+                "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".to_owned()),
+                asked => (asked == name).then(|| value.to_owned()),
+            },
+        )
+    };
+    let dir = tempfile::tempdir()?;
+    let file_variable = format!("{variable}_FILE");
+    let refused = |key: &str| {
+        let file = secret_file(&dir, "key", key)?;
+        [(variable, key), (file_variable.as_str(), file.as_str())]
+            .into_iter()
+            .try_for_each(|(name, value)| {
+                let error = load(name, value).err().context("a wrong key was used")?;
+                let shown = format!("{error:#}");
+                assert!(shown.contains(name) && !shown.contains(key), "{shown}");
+                assert_eq!(shown.contains(&file), value == file, "{shown}");
+                anyhow::Ok(())
+            })
+    };
+    refused("DEMO-not-a-key")?;
+    let old = myctx_test_basics::test_encode_bech32("age-secret-key-", &[7; 32])?.to_uppercase();
+    if takes_old {
+        load(variable, &old)?;
+        return Ok(());
+    }
+    refused(&old)
 }
 
 #[cfg(unix)]

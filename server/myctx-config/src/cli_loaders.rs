@@ -93,7 +93,7 @@ impl Config {
         let needs_secrets = (opts.load_identities && store_cfg.encryption().is_some())
             || matches!(store_cfg, StoreConfig::S3Encrypted(_));
         let all_secrets = if needs_secrets {
-            let encrypted_stores = files.encrypted_store_names();
+            let encrypted_stores = files.encrypted_stores();
             resolve_all_store_secrets_filtered(
                 &s3_stores,
                 &encrypted_stores,
@@ -342,7 +342,7 @@ impl Config {
         let auth = resolve_raw_auth(raw.auth)?;
         let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
         let s3_stores = files.s3_store_names();
-        let encrypted_stores = files.encrypted_store_names();
+        let encrypted_stores = files.encrypted_stores();
         let store_secrets = resolve_all_store_secrets_filtered(
             &s3_stores,
             &encrypted_stores,

@@ -2948,9 +2948,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "thiserror 2.0.24",
- "zeroize",
 ]
 
 [[package]]
@@ -3549,7 +3547,6 @@ dependencies = [
  "myctx-plugin-paperless",
  "myctx-records",
  "myctx-schema",
- "myctx-sealing",
  "myctx-search",
  "myctx-test-basics",
  "myctx-transfers",
@@ -3736,7 +3733,6 @@ dependencies = [
  "myctx-types",
  "percent-encoding",
  "rstest",
- "secrecy",
  "serde",
  "serde_json",
  "sha2 0.11.3",

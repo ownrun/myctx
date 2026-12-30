@@ -3,9 +3,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
-use myctx_age_keys::{AgeRecipient, ParsedIdentities};
+use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_config::load_server_key;
-use myctx_sealing::{DatabaseKey, SealedKey, SealedKeyInfo, new_identity};
+use myctx_sealing::{DatabaseKey, SealedKey, SealedKeyInfo};
 use secrecy::ExposeSecret as _;
 use sqlx::{PgExecutor, PgPool};
 
@@ -73,18 +73,11 @@ enum KeyAction {
     },
 }
 
-fn server_identities() -> Result<ParsedIdentities> {
-    find_server_identities()?.context("missing MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")
+fn server_identities() -> Result<AgeIdentities> {
+    load_server_key()?.context("missing MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")
 }
 
-fn find_server_identities() -> Result<Option<ParsedIdentities>> {
-    load_server_key()?
-        .map(|key| ParsedIdentities::parse(key.expose_secret(), false))
-        .transpose()
-        .context("invalid MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")
-}
-
-fn recipients(server: &ParsedIdentities, recovery: AgeRecipient) -> Result<Vec<AgeRecipient>> {
+fn recipients(server: &AgeIdentities, recovery: AgeRecipient) -> Result<Vec<AgeRecipient>> {
     let mut all = server.recipients()?;
     anyhow::ensure!(
         !all.contains(&recovery),
@@ -112,7 +105,7 @@ pub(super) async fn keys_for_upgrade(
         sqlx::query_scalar("SELECT to_regclass('mcp.database_key') IS NOT NULL")
             .fetch_one(pool)
             .await?;
-    let server = find_server_identities()?;
+    let server = load_server_key()?;
     if may_have_one && let Some(present) = sealed_key(pool).await? {
         // `reseal` needs a database of this version, so this must not stop the migration.
         let opened = server.map(|server| present.open(&server));
@@ -158,7 +151,7 @@ fn describe(key: &DatabaseKey, info: &SealedKeyInfo) {
 
 fn open_with_recovery_key(
     sealed: &SealedKey,
-    recovery: &ParsedIdentities,
+    recovery: &AgeIdentities,
 ) -> Result<(DatabaseKey, SealedKeyInfo)> {
     let (key, info) = sealed
         .open_with_recovery_key(recovery)
@@ -197,7 +190,11 @@ pub async fn cmd_key(args: KeyArgs) -> Result<()> {
             database,
             recovery_key_file,
         } => {
-            let recovery = read_identities("--recovery-key-file", &recovery_key_file, false)?;
+            let recovery = read_identities(
+                "--recovery-key-file",
+                &recovery_key_file,
+                ClassicalKeys::Refused,
+            )?;
             let (_pool, sealed) = open(&database).await?;
             let (key, info) = open_with_recovery_key(&sealed, &recovery)?;
             println!("This recovery key works.");
@@ -215,10 +212,10 @@ pub async fn cmd_key(args: KeyArgs) -> Result<()> {
                 .context("missing --recovery-recipient or MYCTX_RECOVERY_RECIPIENT")?;
             let (pool, sealed) = open(&database).await?;
             let old_recovery = recovery_key_file
-                .map(|file| read_identities("--recovery-key-file", &file, false))
+                .map(|file| read_identities("--recovery-key-file", &file, ClassicalKeys::Refused))
                 .transpose()?;
             let old_server = old_server_key_file
-                .map(|file| read_identities("--old-server-key-file", &file, false))
+                .map(|file| read_identities("--old-server-key-file", &file, ClassicalKeys::Refused))
                 .transpose()?;
             let opens = if let Some(old_recovery) = &old_recovery {
                 open_with_recovery_key(&sealed, old_recovery)?;

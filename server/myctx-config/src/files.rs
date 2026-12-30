@@ -5,12 +5,11 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_age_keys::AgeRecipient;
+use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 use myctx_types::blob::{
     LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, MAX_STORE_RECIPIENTS, lcb2_ciphertext_len,
 };
 use myctx_types::{GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
-use secrecy::SecretString;
 use serde::Deserialize;
 use url::Url;
 
@@ -105,6 +104,16 @@ pub enum RecipientPolicy {
     #[default]
     PqRequired,
     LegacyReadOnly,
+}
+
+impl RecipientPolicy {
+    /// Only an old store that is read and no longer written may still have classical keys.
+    pub fn classical_keys(self) -> ClassicalKeys {
+        match self {
+            Self::LegacyReadOnly => ClassicalKeys::Allowed,
+            Self::PqRequired => ClassicalKeys::Refused,
+        }
+    }
 }
 
 /// Single pinned generation entry in `[files.stores.<name>.encryption].generations`.
@@ -235,11 +244,6 @@ impl StoreConfig {
     /// Return `true` iff this store uses the legacy plaintext content-addressed `blob:sha256/*` format.
     pub fn uses_legacy_cas(&self) -> bool {
         matches!(self, Self::LocalPlaintext(_))
-    }
-
-    /// Return `true` iff this store is application-encrypted (`LocalEncrypted` or `S3Encrypted`).
-    pub fn is_encrypted(&self) -> bool {
-        self.encryption().is_some()
     }
 
     /// Return `true` iff this store accepts new writes (`false` when `recipient_policy == LegacyReadOnly`).
@@ -446,12 +450,14 @@ impl FilesConfig {
         self.stores.get(name).and_then(StoreConfig::encryption)
     }
 
-    /// Return all configured encrypted store names (`LocalEncrypted` + `S3Encrypted`) in deterministic order.
-    pub fn encrypted_store_names(&self) -> Vec<StoreName> {
+    /// All encrypted stores, sorted by name, and whether each may have classical keys.
+    pub fn encrypted_stores(&self) -> BTreeMap<StoreName, ClassicalKeys> {
         self.stores
             .iter()
-            .filter(|(_, cfg)| cfg.is_encrypted())
-            .map(|(name, _)| name.clone())
+            .filter_map(|(name, store)| {
+                let policy = store.encryption()?.recipient_policy;
+                Some((name.clone(), policy.classical_keys()))
+            })
             .collect()
     }
 
@@ -530,7 +536,7 @@ pub struct S3StoreCliConfig {
     pub files: FilesConfig,
     pub store: S3StoreConfig,
     pub credentials: S3Credentials,
-    pub identities: Option<SecretString>,
+    pub identities: Option<AgeIdentities>,
 }
 
 /// Backend-specific target for an encrypted-store CLI operation (`LocalEncrypted` or `S3Encrypted`).
@@ -582,7 +588,7 @@ pub struct EncryptedStoreCliConfig {
     pub store_name: StoreName,
     pub files: FilesConfig,
     pub target: EncryptedStoreCliTarget,
-    pub identities: Option<SecretString>,
+    pub identities: Option<AgeIdentities>,
 }
 
 /// Bootstrap bundle for `myctx local-qualify --store <name>` on any local store
@@ -839,20 +845,24 @@ fn validate_store_encryption(
     let mut seen_recipients = HashSet::with_capacity(raw.recipients.len());
     let mut has_pq = false;
     let mut has_classical = false;
-    raw.recipients.into_iter().try_for_each(|raw_recipient| {
-        let parsed = AgeRecipient::try_new(&raw_recipient)
-            .with_context(|| format!("invalid {label}.encryption.recipients entry"))?;
-        if !seen_recipients.insert(parsed.as_str().to_string()) {
-            anyhow::bail!("duplicate recipient in {label}.encryption.recipients");
-        }
-        if parsed.is_post_quantum() {
-            has_pq = true;
-        } else {
-            has_classical = true;
-        }
-        recipients.push(parsed);
-        anyhow::Ok(())
-    })?;
+    (1..)
+        .zip(raw.recipients)
+        .try_for_each(|(entry, raw_recipient)| {
+            let parsed = AgeRecipient::try_new(&raw_recipient)
+                .with_context(|| format!("invalid {label}.encryption.recipients, entry {entry}"))?;
+            if !seen_recipients.insert(parsed.as_str().to_string()) {
+                anyhow::bail!(
+                    "{label}.encryption.recipients, entry {entry}, repeats an earlier one"
+                );
+            }
+            if parsed.is_post_quantum() {
+                has_pq = true;
+            } else {
+                has_classical = true;
+            }
+            recipients.push(parsed);
+            anyhow::Ok(())
+        })?;
 
     if has_pq && has_classical {
         anyhow::bail!(
@@ -1227,4 +1237,40 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
         max_open_uploads_per_user: raw.max_open_uploads_per_user,
         multipart_strict_mime_allowlist: raw.multipart_strict_mime_allowlist,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use myctx_test_basics::test_pq_age_recipient;
+
+    use super::*;
+
+    #[test]
+    fn a_wrong_public_key_is_named_by_its_place_and_not_shown() -> Result<()> {
+        let public = test_pq_age_recipient(7)?;
+        [
+            ("AGE-SECRET-KEY-PQ-1DEMO", "private age key"),
+            ("age1pq1demo", "not a valid public age key"),
+            (public.as_str(), "repeats an earlier one"),
+        ]
+        .into_iter()
+        .try_for_each(|(second, expected)| {
+            let raw = toml::from_str(&format!(
+                "mode = \"encrypted\"\nrecipients = [\"{public}\", \"{second}\"]"
+            ))?;
+            let error = validate_store_encryption(raw, "demo", FilesValidationMode::Strict)
+                .err()
+                .context("a wrong public key was accepted")?;
+            let error = format!("{error:#}");
+            assert!(
+                error.contains("demo.encryption.recipients, entry 2"),
+                "{error}"
+            );
+            assert!(
+                error.contains(expected) && !error.contains(second),
+                "{error}"
+            );
+            anyhow::Ok(())
+        })
+    }
 }

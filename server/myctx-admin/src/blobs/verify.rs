@@ -268,7 +268,7 @@ pub async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
             )
         })?;
         let store = stores::open_encrypted_store(&bundle, &identities).await?;
-        // Drop and zeroize raw age private identities immediately after opening store.
+        // Drop and zeroize the private age keys immediately after opening store.
         drop(identities);
 
         let pool = connect_same_version(&db_url).await?;

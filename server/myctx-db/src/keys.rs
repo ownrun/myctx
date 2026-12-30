@@ -2,11 +2,10 @@
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::AgeIdentities;
 use myctx_caller::ServiceError;
 use myctx_sealing::{DatabaseKey, KeyError, LoginPlace, SealedKey};
 use myctx_types::{RecordUuid, SealedValue, VersionUuid};
-use secrecy::{ExposeSecret as _, SecretString};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
 use zeroize::Zeroizing;
@@ -26,7 +25,7 @@ impl From<DatabaseKey> for Keys {
 
 impl Keys {
     /// Open the key that the database holds. A database without one, or from before the keys, gives an empty set.
-    pub async fn load(pool: &PgPool, server_key: Option<&SecretString>) -> anyhow::Result<Self> {
+    pub async fn load(pool: &PgPool, server_key: Option<&AgeIdentities>) -> anyhow::Result<Self> {
         let known: bool =
             sqlx::query_scalar("SELECT to_regprocedure('mcp.sealed_database_key()') IS NOT NULL")
                 .fetch_one(pool)
@@ -44,9 +43,7 @@ impl Keys {
         let server_key = server_key.context(
             "the database has encrypted texts or logins, but MYCTX_SERVER_KEY_FILE and MYCTX_SERVER_KEY are missing",
         )?;
-        let identities = ParsedIdentities::parse(server_key.expose_secret(), false)
-            .context("invalid MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")?;
-        let (key, _info) = SealedKey { sealed, proof }.open(&identities)?;
+        let (key, _info) = SealedKey { sealed, proof }.open(server_key)?;
         Ok(key.into())
     }
 

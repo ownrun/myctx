@@ -32,9 +32,11 @@ fn quota_options(quotas: &QuotasConfig) -> Result<QuotaOptions> {
 mod tests {
     use std::time::Duration;
 
+    use anyhow::Context as _;
+    use myctx_age_keys::{AgeIdentities, ClassicalKeys, new_identity};
     use myctx_config::RuntimeSecrets;
     use rstest::rstest;
-    use secrecy::{ExposeSecret, SecretString};
+    use secrecy::ExposeSecret as _;
     use serde_json::json;
 
     use super::*;
@@ -61,9 +63,9 @@ client_id = "first-client"
     }
 
     /// No value here is the default, so a setting that gets lost on its way changes the result.
-    fn options() -> Result<PoolOptions> {
+    fn options(server_key: &AgeIdentities) -> Result<PoolOptions> {
         let mut secrets = RuntimeSecrets::empty_for_db_url(URL);
-        secrets.server_key = Some(SecretString::from("server-key"));
+        secrets.server_key = Some(server_key.clone());
         pool_options(&test_config(
             r#"
 db_max_connections = 9
@@ -87,6 +89,7 @@ content_bytes = 70
 
     #[test]
     fn every_setting_of_the_pools_arrives() -> Result<()> {
+        let (private, public) = new_identity()?;
         let PoolOptions {
             url,
             max_connections,
@@ -100,15 +103,16 @@ content_bytes = 70
                     limits_embeddings,
                     limits_files,
                 },
-        } = options()?;
+        } = options(&AgeIdentities::parse(
+            private.expose_secret(),
+            ClassicalKeys::Refused,
+        )?)?;
         assert_eq!(url.expose_secret(), URL);
         assert_eq!((max_connections, file_max_connections), (9, 3));
         assert_eq!(statement_timeout, Duration::from_secs(11));
         assert_eq!(file_statement_timeout, Duration::from_secs(47));
-        assert_eq!(
-            server_key.as_ref().map(ExposeSecret::expose_secret),
-            Some("server-key")
-        );
+        let server_key = server_key.context("no server key")?;
+        assert_eq!(server_key.recipients()?, [public]);
         let policy: serde_json::Value = serde_json::from_str(&policy)?;
         assert_eq!(policy["period"], "day");
         assert_eq!(policy["server"]["file_bytes"], json!(1000));
@@ -136,9 +140,11 @@ content_bytes = 70
 
     #[test]
     fn debug_output_has_no_secret() -> Result<()> {
-        let shown = format!("{:?}", options()?);
+        let (private, _public) = new_identity()?;
+        let server_key = AgeIdentities::parse(private.expose_secret(), ClassicalKeys::Refused)?;
+        let shown = format!("{:?}", options(&server_key)?);
         assert!(shown.contains("file_max_connections: 3"), "{shown}");
-        ["db-password", "server-key"]
+        ["db-password", private.expose_secret()]
             .into_iter()
             .for_each(|secret| assert!(!shown.contains(secret), "{shown}"));
         Ok(())

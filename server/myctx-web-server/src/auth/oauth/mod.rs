@@ -448,7 +448,8 @@ async fn invite_get(
     resp
 }
 
-#[derive(Debug, Deserialize)]
+/// It has no `Debug`, because it has tokens.
+#[derive(Deserialize)]
 struct InviteAcceptForm {
     token: Option<String>,
     csrf: Option<String>,

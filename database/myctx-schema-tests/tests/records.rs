@@ -7,10 +7,10 @@ use std::process::Command;
 
 use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{AgeIdentities, ClassicalKeys, new_identity};
 use myctx_schema::{OldLogin, OpenField, SecretField, Secrets};
 use myctx_schema_tests::{TestDatabase, describe, exclusive};
-use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey, new_identity};
+use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey};
 use myctx_types::{PluginUuid, RecordUuid, SealedValue};
 use rstest::rstest;
 use sqlx::types::Uuid;
@@ -96,10 +96,10 @@ async fn differences(db: &TestDatabase, old: &str, new: &str) -> Result<Vec<Stri
 }
 
 /// A key for the database, and the server key that opens it.
-fn new_key() -> Result<((SealedKey, DatabaseKey), ParsedIdentities)> {
+fn new_key() -> Result<((SealedKey, DatabaseKey), AgeIdentities)> {
     let (secret, server) = new_identity()?;
     let (_, recovery) = new_identity()?;
-    let opens = ParsedIdentities::parse(secret.expose_secret(), false)?;
+    let opens = AgeIdentities::parse(secret.expose_secret(), ClassicalKeys::Refused)?;
     Ok((SealedKey::generate(&[server, recovery], &opens)?, opens))
 }
 
@@ -117,7 +117,7 @@ fn seal_login(key: &DatabaseKey, old: &OldLogin) -> Result<SealedValue> {
 }
 
 /// What the server reads from the database after the upgrade.
-async fn open_texts(db: &TestDatabase, server_key: &ParsedIdentities) -> Result<()> {
+async fn open_texts(db: &TestDatabase, server_key: &AgeIdentities) -> Result<()> {
     let (sealed, proof) = sqlx::query_as("SELECT sealed, proof FROM mcp.sealed_database_key()")
         .fetch_one(&db.admin)
         .await?;
@@ -146,7 +146,7 @@ async fn open_texts(db: &TestDatabase, server_key: &ParsedIdentities) -> Result<
 }
 
 /// Returns the server key.
-async fn upgrade(db: &TestDatabase) -> Result<ParsedIdentities> {
+async fn upgrade(db: &TestDatabase) -> Result<AgeIdentities> {
     let values: HashMap<(String, String, String), String> =
         sqlx::query_as::<_, (String, String, String, String)>(
             "SELECT e.document_id::text, e.name::text, x.stored, x.value FROM test.field_values x

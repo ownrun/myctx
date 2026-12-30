@@ -1,14 +1,13 @@
 use std::io::{Read as _, Write as _};
-use std::str::FromStr as _;
 
-use age::secrecy::{ExposeSecret as _, SecretString};
+use age::secrecy::ExposeSecret as _;
 use age::{Decryptor, Encryptor};
 use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use jiff::Timestamp;
-use myctx_age_keys::{AgeRecipient, ParsedIdentities};
+use myctx_age_keys::{AgeIdentities, AgeRecipient};
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -18,13 +17,6 @@ use crate::DatabaseKey;
 
 const FORMAT: u32 = 1;
 const MAX_BYTES: u64 = 64 * 1024;
-
-/// Make a server key or a recovery key. Returns the private key and the recipient that belongs to it.
-pub fn new_identity() -> Result<(SecretString, AgeRecipient)> {
-    let identity = age::pq::Identity::generate();
-    let recipient = identity.to_public().to_string().parse()?;
-    Ok((identity.to_string(), recipient))
-}
 
 /// The database key as the database holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,7 +54,7 @@ impl SealedKey {
     /// Make a new random database key.
     pub fn generate(
         recipients: &[AgeRecipient],
-        server: &ParsedIdentities,
+        server: &AgeIdentities,
     ) -> Result<(Self, DatabaseKey)> {
         let mut key = Zeroizing::new([0; 32]);
         rand::rng().fill_bytes(key.as_mut_slice());
@@ -71,8 +63,8 @@ impl SealedKey {
     }
 
     /// Open it with the server key, and only if a server with this key made it.
-    pub fn open(&self, server: &ParsedIdentities) -> Result<(DatabaseKey, SealedKeyInfo)> {
-        let made_here = server.secrets().iter().any(|secret| {
+    pub fn open(&self, server: &AgeIdentities) -> Result<(DatabaseKey, SealedKeyInfo)> {
+        let made_here = server.private_keys().iter().any(|secret| {
             proof(secret.expose_secret(), &self.sealed)
                 .is_ok_and(|mac| mac.verify_slice(&self.proof).is_ok())
         });
@@ -87,7 +79,7 @@ impl SealedKey {
     /// tests or uses the recovery key.
     pub fn open_with_recovery_key(
         &self,
-        identities: &ParsedIdentities,
+        identities: &AgeIdentities,
     ) -> Result<(DatabaseKey, SealedKeyInfo)> {
         let (key, info) = self.unseal(identities)?;
         Ok((DatabaseKey::new(&key)?, info))
@@ -97,22 +89,19 @@ impl SealedKey {
     /// call [`open`](Self::open) before, unless `opens` is the recovery key.
     pub fn reseal(
         &self,
-        opens: &ParsedIdentities,
+        opens: &AgeIdentities,
         recipients: &[AgeRecipient],
-        server: &ParsedIdentities,
+        server: &AgeIdentities,
     ) -> Result<Self> {
         let (key, info) = self.unseal(opens)?;
         Self::seal(&key, info.created_at, recipients, server)
     }
 
-    fn unseal(
-        &self,
-        identities: &ParsedIdentities,
-    ) -> Result<(Zeroizing<[u8; 32]>, SealedKeyInfo)> {
+    fn unseal(&self, identities: &AgeIdentities) -> Result<(Zeroizing<[u8; 32]>, SealedKeyInfo)> {
         let mut json = Zeroizing::new(Vec::new());
         Decryptor::new(self.sealed.as_slice())
             .context("the sealed database key is damaged")?
-            .decrypt(identities.as_dyn_identities().into_iter())
+            .decrypt(identities.iter())
             .context("this key cannot open the database key")?
             .take(MAX_BYTES)
             .read_to_end(&mut json)
@@ -148,7 +137,7 @@ impl SealedKey {
         key: &[u8; 32],
         created_at: Timestamp,
         recipients: &[AgeRecipient],
-        server: &ParsedIdentities,
+        server: &AgeIdentities,
     ) -> Result<Self> {
         // Two copies of one key are not a server key and a recovery key.
         let distinct = recipients
@@ -161,12 +150,8 @@ impl SealedKey {
         );
         let parsed = recipients
             .iter()
-            .map(|recipient| {
-                age::pq::Recipient::from_str(recipient.as_str()).map_err(|e| {
-                    anyhow::anyhow!("{recipient:?} is not a post-quantum age key: {e}")
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+            .map(AgeRecipient::to_age)
+            .collect::<Result<Vec<_>, _>>()?;
         let json = Zeroizing::new(serde_json::to_vec(&Contents {
             version: FORMAT,
             created_at,
@@ -181,7 +166,7 @@ impl SealedKey {
         writer.write_all(&json)?;
         writer.finish()?;
 
-        let secrets = server.secrets();
+        let secrets = server.private_keys();
         let [secret] = secrets.as_slice() else {
             anyhow::bail!(
                 "the server key must be one key, but there are {}",
@@ -210,19 +195,20 @@ fn proof(server_key: &str, sealed: &[u8]) -> Result<Hmac<Sha256>> {
 
 #[cfg(test)]
 mod tests {
+    use myctx_age_keys::{ClassicalKeys, new_identity};
     use myctx_types::RecordUuid;
 
     use super::*;
 
     struct Person {
-        opens: ParsedIdentities,
+        opens: AgeIdentities,
         public: AgeRecipient,
     }
 
     fn person() -> Result<Person> {
         let (secret, public) = new_identity()?;
         Ok(Person {
-            opens: ParsedIdentities::parse(secret.expose_secret(), false)?,
+            opens: AgeIdentities::parse(secret.expose_secret(), ClassicalKeys::Refused)?,
             public,
         })
     }

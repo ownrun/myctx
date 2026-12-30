@@ -4,17 +4,15 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{ArgGroup, Args};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::ClassicalKeys;
 use myctx_blobs::maintenance::{
     RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, run_recover_blob_from_store,
     run_recover_blob_offline,
 };
-use myctx_config::stores;
-use myctx_config::{Config, read_secret_file};
+use myctx_config::{Config, stores};
 use myctx_types::{BlobId, StoreId, StoreName};
-use secrecy::ExposeSecret as _;
 
-use crate::key_file::{allows_classical, read_identities, take_identities};
+use crate::key_file::{read_identities, take_identities};
 
 #[derive(Args)]
 #[command(group(
@@ -74,13 +72,8 @@ pub async fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
         };
         let identities = match &args.identity {
             Some(path) => {
-                let with_file = || format!("cannot use --identity {}", path.display());
-                let text = read_secret_file(path).with_context(with_file)?;
-                // The store takes the text. This only names the file if it has no valid keys.
-                let allow_classical = allows_classical(bundle.target.encryption());
-                ParsedIdentities::parse(text.expose_secret(), allow_classical)
-                    .with_context(with_file)?;
-                text
+                let classical_keys = bundle.target.encryption().recipient_policy.classical_keys();
+                read_identities("--identity", path, classical_keys)?
             }
             None => take_identities(&mut bundle)?,
         };
@@ -102,7 +95,7 @@ pub async fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
             .map_err(|e| anyhow::anyhow!("invalid --store-id {raw_store_id:?}: {e}"))?;
 
         // Also with classical keys, so that old archived stores stay recoverable.
-        let identities = read_identities("--identity", &identity, true)?;
+        let identities = read_identities("--identity", &identity, ClassicalKeys::Allowed)?;
         run_recover_blob_offline(
             &RecoverBlobOfflineOptions {
                 key_file,

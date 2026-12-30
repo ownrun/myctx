@@ -754,7 +754,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use age::secrecy::ExposeSecret as _;
-    use myctx_age_keys::AgeRecipient;
+    use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
     use myctx_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
     use myctx_blobs::s3_store::S3EncryptedBlobStore;
     use myctx_blobs::{BlobStore, RecipientPolicy};
@@ -766,7 +766,6 @@ mod tests {
     use myctx_types::{
         BlobDeleteBatchResult, BlobError, BlobListPage, BoxFuture, StoreId, StoreName,
     };
-    use secrecy::SecretString;
 
     use super::*;
     use crate::blobs::tests::test_s3_store_cfg;
@@ -837,7 +836,7 @@ mod tests {
             StoreName::try_new("myb2")?,
             options,
             &test_s3_credentials("AKIA_GC", "SECRET_GC"),
-            &SecretString::from(pq_id.to_string().expose_secret().to_string()),
+            &AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?,
         )
         .await?;
 
@@ -892,7 +891,7 @@ mod tests {
             store_name.clone(),
             options.clone(),
             &test_s3_credentials("AKIA_GC", "SECRET_GC"),
-            &SecretString::from(pq_id.to_string().expose_secret().to_string()),
+            &AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?,
         )
         .await?;
         let referenced_blob = writer
@@ -1039,7 +1038,7 @@ mod tests {
             store_name.clone(),
             options.clone(),
             &test_s3_credentials("AKIA_GC", "SECRET_GC"),
-            &SecretString::from(pq_id.to_string().expose_secret().to_string()),
+            &AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?,
         )
         .await?;
         let ok_orphan = writer

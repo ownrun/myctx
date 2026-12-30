@@ -800,7 +800,7 @@ blob_dir = "{}"
         use std::os::unix::fs::PermissionsExt as _;
 
         use age::secrecy::ExposeSecret as _;
-        use myctx_age_keys::AgeRecipient;
+        use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
         use myctx_blobs::{
             GenKekEnvelope, RecipientPolicy, encrypt_gen_kek_envelope, init_local_encrypted_store,
         };
@@ -874,9 +874,10 @@ recipients = ["{pub_rec}"]
             enc_name.clone(),
             StoreSecrets {
                 s3: None,
-                identities: Some(secrecy::SecretString::from(
-                    id.to_string().expose_secret().to_string(),
-                )),
+                identities: Some(AgeIdentities::parse(
+                    id.to_string().expose_secret(),
+                    ClassicalKeys::Refused,
+                )?),
             },
         );
         let mut secrets =

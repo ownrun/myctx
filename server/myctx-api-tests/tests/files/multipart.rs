@@ -7,7 +7,7 @@ use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_admin::blobs::{VerifyBlobsOptions, run_keys_drain_uploads, run_verify_blobs_encrypted};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::StoreRegistry;
 use myctx_blobs::maintenance::run_keys_init_encrypted;
 use myctx_caller::{Caller, ServiceError};
@@ -86,7 +86,7 @@ struct S3ServerOpts {
     commitment: String,
     pub1: String,
     pub_recovery: String,
-    id1_raw: SecretString,
+    server_keys: AgeIdentities,
     access_key: &'static str,
     secret_key: &'static str,
 }
@@ -109,7 +109,7 @@ async fn start_s3_server(
                 secret_access_key: SecretString::from(opts.secret_key.to_string()),
                 session_token: None,
             }),
-            identities: Some(opts.id1_raw.clone()),
+            identities: Some(opts.server_keys.clone()),
         },
     );
     let mut secrets = default_test_runtime_secrets(env.proxy_url.clone(), HashMap::new());
@@ -311,7 +311,8 @@ async fn setup(env: &TestServer) -> Result<UploadFixture> {
     let recovery_id = age::pq::Identity::generate();
     let pub1 = id1.to_public().to_string();
     let pub_recovery = recovery_id.to_public().to_string();
-    let id1_raw = SecretString::from(id1.to_string().expose_secret().to_string());
+    let server_keys =
+        AgeIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
     let access_key = "AKIAE2EPHASE2KEY";
     let secret_key = "e2e-phase2-super-secret-s3-key";
 
@@ -345,7 +346,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
                 _ => None,
             }
         })?;
-    let parsed_id1 = ParsedIdentities::parse(id1.to_string().expose_secret(), false)?;
+    let parsed_id1 = AgeIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
     let init_outcome = run_keys_init_encrypted(
         &stores::key_setup(&bootstrap_bundle),
         Some(&parsed_id1),
@@ -359,7 +360,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         commitment: init_outcome.commitment.as_str().to_owned(),
         pub1,
         pub_recovery,
-        id1_raw,
+        server_keys,
         access_key,
         secret_key,
     };

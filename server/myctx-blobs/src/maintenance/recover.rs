@@ -3,9 +3,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::AgeIdentities;
 use myctx_types::{BlobId, BlobRef, StoreId};
-use secrecy::SecretString;
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
@@ -138,7 +137,7 @@ pub struct RecoverBlobOfflineOptions {
 /// - Tries to remove the temp file on every error path, and logs a warning if that fails.
 pub fn run_recover_blob_offline(
     opts: &RecoverBlobOfflineOptions,
-    identities: ParsedIdentities,
+    identities: AgeIdentities,
 ) -> Result<RecoveredBlobInfo> {
     if opts.output_path.exists() {
         anyhow::bail!(
@@ -219,7 +218,7 @@ pub struct RecoverBlobFromStoreOptions {
 /// - Tries to remove the temp file on every error path, and logs a warning if that fails.
 pub async fn run_recover_blob_from_store(
     bundle: &MaintenanceOptions,
-    identities: SecretString,
+    identities: AgeIdentities,
     opts: &RecoverBlobFromStoreOptions,
 ) -> Result<RecoveredBlobInfo> {
     if opts.output_path.exists() {

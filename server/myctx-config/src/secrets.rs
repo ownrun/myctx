@@ -5,6 +5,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use base64::Engine as _;
+use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_types::{EmbeddingProfile, StoreName};
 use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroizing;
@@ -38,7 +39,7 @@ impl fmt::Debug for S3Credentials {
 #[derive(Clone, Default)]
 pub struct StoreSecrets {
     pub s3: Option<S3Credentials>,
-    pub identities: Option<SecretString>,
+    pub identities: Option<AgeIdentities>,
 }
 
 impl fmt::Debug for StoreSecrets {
@@ -63,7 +64,7 @@ pub struct RuntimeSecrets {
     /// Optional RFC 7662 token introspection client secret.
     pub introspection_client_secret: Option<SecretString>,
     /// The private `age` key that opens the key for sensitive texts and logins in the database.
-    pub server_key: Option<SecretString>,
+    pub server_key: Option<AgeIdentities>,
     /// Per-store S3 credentials and `age` private identities keyed by `StoreName`.
     pub store_secrets: HashMap<StoreName, StoreSecrets>,
 }
@@ -120,14 +121,14 @@ impl RuntimeSecrets {
 
     /// Load secrets from environment variables / `*_FILE` paths according to `auth`.
     pub fn load_from_env_for_auth(auth: &AuthConfig) -> Result<Self> {
-        Self::load_from_env_for_auth_and_stores(auth, &[], &[])
+        Self::load_from_env_for_auth_and_stores(auth, &[], &BTreeMap::new())
     }
 
     /// Load secrets from environment variables / `*_FILE` paths according to `auth`, S3 stores, and encrypted stores.
     pub fn load_from_env_for_auth_and_stores(
         auth: &AuthConfig,
         s3_stores: &[StoreName],
-        encrypted_stores: &[StoreName],
+        encrypted_stores: &BTreeMap<StoreName, ClassicalKeys>,
     ) -> Result<Self> {
         load_runtime_secrets_with(auth, s3_stores, encrypted_stores, |k| std::env::var(k).ok())
     }
@@ -136,8 +137,8 @@ impl RuntimeSecrets {
         self.store_secrets.get(store).and_then(|s| s.s3.as_ref())
     }
 
-    /// Look up the `age` private identities payload for an encrypted store (`S3Encrypted` or `LocalEncrypted`).
-    pub fn store_identities(&self, store: &StoreName) -> Option<&SecretString> {
+    /// The private `age` keys of an encrypted store.
+    pub fn store_identities(&self, store: &StoreName) -> Option<&AgeIdentities> {
         self.store_secrets
             .get(store)
             .and_then(|s| s.identities.as_ref())
@@ -161,30 +162,19 @@ impl RuntimeSecrets {
 }
 
 /// The key that `myctx db migrate` and the other commands of the database owner use.
-pub fn load_server_key() -> Result<Option<SecretString>> {
-    load_secret("MYCTX_SERVER_KEY", &|name: &str| std::env::var(name).ok())
+pub fn load_server_key() -> Result<Option<AgeIdentities>> {
+    find_server_key(&|name: &str| std::env::var(name).ok())
 }
 
-/// The private `age` keys of an encrypted store, for a command that can do without them.
-pub fn load_store_identities(store_name: &StoreName) -> Result<Option<SecretString>> {
-    find_store_identities(store_name, &|name: &str| std::env::var(name).ok())
+fn find_server_key(lookup_var: &impl Fn(&str) -> Option<String>) -> Result<Option<AgeIdentities>> {
+    load_identities("MYCTX_SERVER_KEY", ClassicalKeys::Refused, lookup_var)
 }
 
-/// Where [`load_store_identities`] found the keys: the variable, and the file if it names one. For errors about them.
-pub fn store_identities_source(store_name: &StoreName) -> String {
-    store_identities_vars(store_name)
-        .into_iter()
-        .find_map(|var| {
-            let set = |name: &str| {
-                let value = Zeroizing::new(std::env::var(name).ok()?);
-                (!value.trim().is_empty()).then_some(value)
-            };
-            let file_var = format!("{var}_FILE");
-            set(&file_var)
-                .map(|path| format!("{file_var} at {}", path.trim()))
-                .or_else(|| set(&var).map(|_secret| var))
-        })
-        .unwrap_or_else(|| "the environment".to_owned())
+/// The private `age` keys for a new encrypted store, for a command that can do without them.
+pub fn load_store_identities(store_name: &StoreName) -> Result<Option<AgeIdentities>> {
+    find_store_identities(store_name, ClassicalKeys::Refused, &|name: &str| {
+        std::env::var(name).ok()
+    })
 }
 
 /// The key of former logins of connected services. Only `myctx db migrate` needs it, to encrypt them with the database
@@ -222,7 +212,7 @@ fn load_old_key(
 pub fn load_runtime_secrets_with(
     auth: &AuthConfig,
     s3_stores: &[StoreName],
-    encrypted_stores: &[StoreName],
+    encrypted_stores: &BTreeMap<StoreName, ClassicalKeys>,
     lookup_var: impl Fn(&str) -> Option<String>,
 ) -> Result<RuntimeSecrets> {
     // Others may read this file: `prepare.py` makes it so, because the user in the container is not its owner.
@@ -270,7 +260,7 @@ pub fn load_runtime_secrets_with(
         None
     };
 
-    let server_key = load_secret("MYCTX_SERVER_KEY", &lookup_var)?;
+    let server_key = find_server_key(&lookup_var)?;
 
     let store_secrets = resolve_all_store_secrets(s3_stores, encrypted_stores, &lookup_var)?;
 
@@ -429,22 +419,36 @@ pub fn missing_s3_creds_message(store_name: &StoreName, single_s3_store: bool) -
     }
 }
 
-/// The keys of the store itself count, otherwise the ones for all stores.
-fn store_identities_vars(store_name: &StoreName) -> [String; 2] {
-    [
-        format!("MYCTX_STORE_{}_IDENTITIES", store_name.env_suffix()),
-        "MYCTX_BLOBS_IDENTITIES".to_owned(),
-    ]
+/// The error names the variable, and the file if it names one.
+fn load_identities(
+    var: &str,
+    classical_keys: ClassicalKeys,
+    lookup_var: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<AgeIdentities>> {
+    load_secret(var, lookup_var)?
+        .map(|text| AgeIdentities::parse(text.expose_secret(), classical_keys))
+        .transpose()
+        .with_context(|| {
+            let file_var = format!("{var}_FILE");
+            lookup_var(&file_var)
+                .filter(|path| !path.trim().is_empty())
+                .map_or_else(
+                    || format!("invalid {var}"),
+                    |path| format!("invalid {file_var} at {}", path.trim()),
+                )
+        })
 }
 
-/// The keys from the first variable that is set. Those of two variables are never put together.
+/// The keys of the store itself count, otherwise the ones for all stores. They are never put together.
 fn find_store_identities(
     store_name: &StoreName,
+    classical_keys: ClassicalKeys,
     lookup_var: &impl Fn(&str) -> Option<String>,
-) -> Result<Option<SecretString>> {
-    store_identities_vars(store_name)
-        .iter()
-        .find_map(|var| load_secret(var, lookup_var).transpose())
+) -> Result<Option<AgeIdentities>> {
+    let own = format!("MYCTX_STORE_{}_IDENTITIES", store_name.env_suffix());
+    [own.as_str(), "MYCTX_BLOBS_IDENTITIES"]
+        .into_iter()
+        .find_map(|var| load_identities(var, classical_keys, lookup_var).transpose())
         .transpose()
 }
 
@@ -452,7 +456,8 @@ fn resolve_store_secrets_with(
     store_name: &StoreName,
     is_s3_store: bool,
     single_s3_store: bool,
-    load_identities: bool,
+    // Empty if the command does not need the private keys.
+    identities: Option<ClassicalKeys>,
     lookup_var: &impl Fn(&str) -> Option<String>,
 ) -> Result<StoreSecrets> {
     let upper = store_name.env_suffix();
@@ -511,20 +516,19 @@ fn resolve_store_secrets_with(
         None
     };
 
-    // When `load_identities == false` (e.g. `gc-blobs`, `s3-qualify`, `drain-uploads`), skip reading
+    // Without `identities` (e.g. `gc-blobs`, `s3-qualify`, `drain-uploads`), skip reading
     // identity env/files completely so least-privilege maintenance users never need read access to private keys.
-    let identities = if load_identities {
-        find_store_identities(store_name, lookup_var)?
-    } else {
-        None
-    };
+    let identities = identities
+        .map(|classical_keys| find_store_identities(store_name, classical_keys, lookup_var))
+        .transpose()?
+        .flatten();
 
     Ok(StoreSecrets { s3, identities })
 }
 
 pub fn resolve_all_store_secrets(
     s3_stores: &[StoreName],
-    encrypted_stores: &[StoreName],
+    encrypted_stores: &BTreeMap<StoreName, ClassicalKeys>,
     lookup_var: impl Fn(&str) -> Option<String>,
 ) -> Result<HashMap<StoreName, StoreSecrets>> {
     resolve_all_store_secrets_filtered(s3_stores, encrypted_stores, None, true, lookup_var)
@@ -532,18 +536,17 @@ pub fn resolve_all_store_secrets(
 
 pub fn resolve_all_store_secrets_filtered(
     s3_stores: &[StoreName],
-    encrypted_stores: &[StoreName],
+    encrypted_stores: &BTreeMap<StoreName, ClassicalKeys>,
     target_store: Option<&StoreName>,
     load_identities: bool,
     lookup_var: impl Fn(&str) -> Option<String>,
 ) -> Result<HashMap<StoreName, StoreSecrets>> {
     let s3_set: HashSet<&StoreName> = s3_stores.iter().collect();
-    let encrypted_set: HashSet<&StoreName> = encrypted_stores.iter().collect();
     let mut all_names: Vec<&StoreName> =
         Vec::with_capacity(encrypted_stores.len().max(s3_stores.len()));
     let mut seen: HashSet<&StoreName> = HashSet::new();
     encrypted_stores
-        .iter()
+        .keys()
         .chain(s3_stores.iter())
         .for_each(|name| {
             if seen.insert(name) {
@@ -579,14 +582,12 @@ pub fn resolve_all_store_secrets_filtered(
             return anyhow::Ok(());
         }
         let is_s3 = s3_set.contains(name);
-        let wants_identities = load_identities && encrypted_set.contains(name);
-        let entry = resolve_store_secrets_with(
-            name,
-            is_s3,
-            single_s3_store,
-            wants_identities,
-            &lookup_var,
-        )?;
+        let identities = encrypted_stores
+            .get(name)
+            .copied()
+            .filter(|_| load_identities);
+        let entry =
+            resolve_store_secrets_with(name, is_s3, single_s3_store, identities, &lookup_var)?;
         map.insert(name.clone(), entry);
         anyhow::Ok(())
     })?;
