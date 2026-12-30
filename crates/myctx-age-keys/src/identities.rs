@@ -55,6 +55,12 @@ impl fmt::Debug for ParsedIdentities {
     }
 }
 
+impl fmt::Display for ParsedIdentities {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
+}
+
 impl ParsedIdentities {
     /// One key on each line. Blank lines, lines with `#` and repeated keys do not count.
     pub fn parse(
@@ -181,7 +187,7 @@ mod tests {
             .context("a broken key was accepted")?;
         assert!(matches!(error, AgeIdentitiesError::Invalid { line: 1, .. }));
         assert!(
-            !format!("{error} {error:?} {keys:?}").contains(broken),
+            !format!("{error} {error:?} {keys:?} {keys}").contains(broken),
             "a private key is shown"
         );
         Ok(())
