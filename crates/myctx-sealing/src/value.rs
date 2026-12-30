@@ -399,6 +399,23 @@ mod tests {
             ),
             "022894b141ad2818b2b4ce9424f9e5191d3b8121d53475f383af17464b7b7b4e303d0fe3e00abcfb7f8a3df5c8eff9d4f87d53b818"
         );
-        Ok(())
+        [
+            (
+                " password list bitwarden:https://vault.example.com",
+                "022894b141ad2818b2feef62b3f2dbeb499d0644328046a6b2da1150d8f352a49120046ebf0bce3ccc39d35fdfb7e602afd1313c4b",
+            ),
+            (" password sign-in bitwarden:https://vault.example.com", "022894b141ad2818b216acfe921762b8b97b67e37180039f882f83963e001a65be24e753a4409242fcd8fdcd82bf5c556e24345c7b"),
+            (
+                " password sign-in 01a2d000-0000-7000-8000-000000000071 bitwarden:https://vault.example.com",
+                "022894b141ad2818b252c92942c7ee0ee9c2bce5c52f477fa3c28b493d04d4bc62e5962a7df6b2c1328f42136e357e06d2a9101039",
+            ),
+        ]
+        .into_iter()
+        .try_for_each(|(endpoint, expected)| {
+            let part = LoginPlace { endpoint, ..place };
+            let sealed = key.seal_login(&part, &SecretBytes::from(b"DEMO".to_vec()))?;
+            assert_eq!(hex::encode(sealed.as_bytes()), expected, "{endpoint}");
+            Ok(())
+        })
     }
 }
