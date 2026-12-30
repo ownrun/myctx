@@ -78,10 +78,15 @@ cargo install trunk --locked
 
 If the latest Trunk does not work, install the version [CI uses](../.github/workflows/frontend.yml). Trunk downloads the other tools it needs.
 
-Build the console, then the server. Rebuild both after changing the console. Run the first command in the folder of `myctx-console`:
+Build the console, then the server. Rebuild both after changing the console. In the folder of `myctx-console`:
 
 ```sh
 trunk build --locked --release
+```
+
+Then in the root of the repository:
+
+```sh
 cargo build --locked -p myctx
 ```
 

@@ -31,11 +31,59 @@ All our crates belong in `crates/`, each in a folder with its name. Some still h
 
 Everything else is in the folder that its name says, such as `docs/`, `demo/` and `self-hosting/`. Only SQL needs a second look: change access rules in `database/sql/rules/`, and tables and data with a new file in `database/sql/migrations/`. `database/sql/tables/` shows the tables as they are now, so change it together with a migration.
 
+<a name="rules"></a>
+
+## 3. Rules for one area
+
+Before you write, read those that your change touches, and **the top of `lib.rs` in each crate that you change**. It has the rules for only that crate. CI checks some of the rules, and its message says what to do.
+
+### Rules for Rust
+
+- **Our tools refuse** `unsafe`, `unwrap` and `expect` outside tests, `#[allow(...)]`, a `for` or `while` loop that does not `.await`, and the macros in [`dylint.toml`](dylint.toml) without their full path. Use iterators or streams, and fix the cause of a warning.
+- **An error has a type** that implements `std::error::Error`, or is `anyhow` where the application only adds context. It is never a `String`, `&str` or `()`. Keep the cause as its `source`, and match variants, not text. Log an error that you cannot return.
+- **A text or number with a rule is a [`nutype`](https://docs.rs/nutype),** not a struct of your own. `sanitize` brings it into one form, `validate` refuses the rest with a typed error, and `derive` has only what is used. Different cases are an enum. The type owns its text, and functions borrow it, such as `&Host`. `HostName` and `Port` in `myctx-net-guard` are short examples.
+- **Tests** return `anyhow::Result<()>` and use `?` for each step that must work.
+- **No Cargo features** in our crates, not even for tests. Helpers for tests go to a crate in `[tests]` of [`crates.toml`](crates.toml).
+- **A crate from others** comes from crates.io, and its license fits Apache-2.0. Copyleft-only ones do not.
+
+### Rules for access
+
+- **PostgreSQL decides who may see or do what.** The application only passes on the answer. A check in the application alone is not enough. Test allowed and denied access.
+- **Whose rights apply?** A service function takes a `Caller` and opens the transaction with the rights of that person or assistant. `crates.toml` lists the few places that create a `Caller`, and why.
+- **Finding a record is not reading it.** Look at each answer: does it show a text to somebody who may only find the record?
+- **Sensitive texts and logins reach PostgreSQL only encrypted.**
+- **Only the rules for the trash delete a record or a version for good.**
+
+Read what [permissions](docs/permissions.md) and the [decisions](docs/decisions/) say about your topic first.
+
+### Rules for SQL
+
+- **Access rules are not in migrations,** because a migration cannot use them ([decision 0013](docs/decisions/0013-sql-layout.md)). These are functions, policies, triggers, views and grants. Change their tests with them.
+- **A migration can be undone.** A test runs it up, down and up again. If data cannot be restored, the test expects that the way down fails with `ERRCODE = '0A000'`. Never change a merged migration. A pull request adds one at most, unless it says why it needs more. While it is open, edit that one.
+- **A text column with a rule has a type with a name,** not a `CHECK` of its own. The Rust type with the same name accepts the same values, so change both together. A list stays `text[]`. Add no column to [`unnamed-columns.txt`](database/unnamed-columns.txt), which has the old ones without such a type.
+- **Locks have [one order](docs/decisions/0018-locking.md#order-of-locks).** Nobody waits for a network while holding one.
+
+### Rules for routes and tools
+
+- **They only translate:** the input into a call of one function of a service, and its result into an answer. They open no transaction, contain no SQL and do not decide who may do what.
+- **Look at the ones next to yours first.** Use the same names, fields, limits and errors. See whether one of them can do it already.
+- **Think of both the console and assistants.** Decide for each new action how both do it and who confirms it.
+- **Nothing that others call disappears silently.** The old name is refused, and the answer says what to use now.
+
+### Rules for docs
+
+- **Explain each fact in one place.** Search the [guides](docs/README.md) for it first, and link to it. Do not repeat what changes often, such as counts, defaults, and lists of crates, commands or SQL objects.
+- **Two guides follow the code.** Update [permissions](docs/permissions.md) with each change of a policy, grant, scope or MCP tool. Add a row to [actions](docs/actions.md) for each new console route or MCP action.
+- **Steps for one release** go to the [changelog](CHANGELOG.md), not to a guide.
+- **Describe what stays.** Name a crate, not the folder where it is today, and do not describe what we are about to remove.
+- **Write short and simple sentences** that are exactly true. No em-dashes, smart quotes, arrows or emoji, also not in code.
+- **Keep the anchor** when you change a heading.
+
 <a name="review-the-change"></a>
 
-## 3. Write and review
+## 4. Review the change
 
-Keep these questions in mind while you write. Before each pull request, go through them in this order with your whole diff and the code that calls it. Use them to review the changes of others, too.
+Go through these questions in this order, with your whole diff and the code that calls it. Use them to review the changes of others, too.
 
 **Look first for what can go.** Add code only for a case that can happen today, and name who runs into it.
 
@@ -79,60 +127,14 @@ Keep these questions in mind while you write. Before each pull request, go throu
 - **Where else is the same mistake?** Search for it, and fix it everywhere or say where it stays.
 - **What does the fix itself change?** Review it like new code.
 
-<a name="rules"></a>
-
-## 4. Rules for one area
-
-Before you write, read those that your change touches, and **the top of `lib.rs` in each crate that you change**. It has the rules for only that crate. CI checks some of the rules, and its message says what to do.
-
-### Rules for Rust
-
-- **Our tools refuse** `unsafe`, `unwrap` and `expect` outside tests, `#[allow(...)]`, a `for` or `while` loop that does not `.await`, and the macros in [`dylint.toml`](dylint.toml) without their full path. Use iterators or streams, and fix the cause of a warning.
-- **An error has a type** that implements `std::error::Error`, or is `anyhow` where the application only adds context. It is never a `String`, `&str` or `()`. Keep the cause as its `source`, and match variants, not text. Log an error that you cannot return.
-- **A text or number with a rule is a [`nutype`](https://docs.rs/nutype),** not a struct of your own. `sanitize` brings it into one form, `validate` refuses the rest with a typed error, and `derive` has only what is used. Different cases are an enum. The type owns its text, and functions borrow it, such as `&Host`. `HostName` and `Port` in `myctx-net-guard` are short examples.
-- **Tests** return `anyhow::Result<()>` and use `?` for each step that must work.
-- **No Cargo features** in our crates, not even for tests. Helpers for tests go to a crate in `[tests]` of [`crates.toml`](crates.toml).
-- **A crate from others** comes from crates.io, and its license fits Apache-2.0. Copyleft-only ones do not.
-
-### Rules for access
-
-- **PostgreSQL decides who may see or do what.** The application only passes on the answer. A check in the application alone is not enough. Test allowed and denied access.
-- **Whose rights apply?** A service function takes a `Caller` and opens the transaction with the rights of that person or assistant. `crates.toml` lists the few places that create a `Caller`, and why.
-- **Finding a record is not reading it.** Look at each answer: does it show a text to somebody who may only find the record?
-- **Sensitive texts and logins reach PostgreSQL only encrypted.**
-- **Only the rules for the trash delete for good.**
-
-Read what [permissions](docs/permissions.md) and the [decisions](docs/decisions/) say about your topic first.
-
-### Rules for SQL
-
-- **Access rules are not in migrations,** because a migration cannot use them ([decision 0013](docs/decisions/0013-sql-layout.md)). These are functions, policies, triggers, views and grants. Change their tests with them.
-- **A migration can be undone.** A test runs it up, down and up again. If data cannot be restored, the test expects that the way down fails with `ERRCODE = '0A000'`. Never change a merged migration. A pull request adds one at most, unless it says why it needs more.
-- **A text column with a rule has a type with a name,** not a `CHECK` of its own. The Rust type with the same name accepts the same values, so change both together.
-- **Locks have [one order](docs/decisions/0018-locking.md#order-of-locks).** Nobody waits for a network while holding one.
-
-### Rules for routes and tools
-
-- **They only translate:** the input into a call of one function of a service, and its result into an answer. They open no transaction, contain no SQL and do not decide who may do what.
-- **Look at the ones next to yours first.** Use the same names, fields, limits and errors. See whether one of them can do it already.
-- **Think of both the console and assistants.** Decide for each new action how both do it and who confirms it.
-- **Nothing that others call disappears silently.** The old name is refused, and the answer says what to use now.
-
-### Rules for docs
-
-- **Each fact has [one owner](docs/README.md#who-owns-which-fact).** Link to it, and do not repeat what changes often, such as counts, defaults, and lists of crates, commands or SQL objects.
-- **Describe what stays.** Name a crate, not the folder where it is today, and do not describe what we are about to remove.
-- **Write short and simple sentences** that are exactly true. No em-dashes, smart quotes, arrows or emoji, also not in code.
-- **Keep the anchor** when you change a heading.
-
 <a name="build-and-test"></a>
 <a name="send-the-change"></a>
 
 ## 5. Open a pull request
 
 1. **Bring your branch up to date** with the newest `main`. If another open pull request changes the same files, try a merge with it.
-2. **Run the [checks](docs/build-and-test.md#checks)** that match your change on that commit.
-3. **Answer the [questions](#review-the-change)** and fix what you find. Then run the checks again.
+2. **Answer the [questions](#review-the-change)** and fix what you find.
+3. **Run the [checks](docs/build-and-test.md#checks)** that match your change on the final commit.
 4. **Keep it to one topic.** If the behavior changes, include tests and updated guides.
 5. **Say in the text** what changed and why, what did not change, what you found and left, how you checked it, and which checks you did not run.
 
