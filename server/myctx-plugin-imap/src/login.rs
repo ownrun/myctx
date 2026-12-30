@@ -1,5 +1,6 @@
 use myctx_plugin_api::PluginError;
 use myctx_types::MailLogin;
+use secrecy::ExposeSecret as _;
 
 pub fn validate(login: &MailLogin) -> Result<(), PluginError> {
     if login.username.trim().is_empty() {
@@ -10,15 +11,11 @@ pub fn validate(login: &MailLogin) -> Result<(), PluginError> {
             "username is invalid or too long".into(),
         ));
     }
-    if login.password.is_empty() {
+    let password = login.password.as_ref().expose_secret();
+    if password.is_empty() {
         return Err(PluginError::Invalid("password must not be empty".into()));
     }
-    if login.password.len() > 1024
-        || login
-            .password
-            .chars()
-            .any(|c| matches!(c, '\r' | '\n' | '\0'))
-    {
+    if password.len() > 1024 || password.chars().any(|c| matches!(c, '\r' | '\n' | '\0')) {
         return Err(PluginError::Invalid(
             "password contains invalid control characters or is too long".into(),
         ));

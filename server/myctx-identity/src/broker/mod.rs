@@ -22,7 +22,7 @@ use self::oidc::{DiscoveryCache, JwksCache, OidcProviderRuntime};
 pub use self::oidc::{OidcDiscoveryDoc, OidcProbeSummary, probe_oidc_provider_discovery_and_jwks};
 pub use self::session::sanitize_web_return_to;
 pub use self::session::{
-    AUTH_TX_TTL, AuthPruneCounts, ConsoleSessionError, SignInStart, WebSessionUser,
+    AUTH_TX_TTL, AuthPruneCounts, ConsoleSessionError, SessionToken, SignInStart, WebSessionUser,
     compute_pkce_s256, decode_identity_id, encode_identity_id, generate_random_token,
 };
 use crate::audit::{AuthAuditAction, NewAuthAuditEvent, insert_auth_audit_event};

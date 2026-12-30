@@ -18,7 +18,7 @@ use myctx_types::{RecordOrVersionUuid, Sha256Hex};
 use super::download::ManagedBlob;
 use super::links::html_error_page;
 use crate::ConsoleState;
-use crate::cookies::AuthCookie;
+use crate::cookies::read_session_token;
 use crate::headers::build_content_disposition;
 use crate::http::{
     ApiErr, ApiResult, ConsoleRouter, EndpointRouter as _, api_error, bad_request, parse_query,
@@ -170,8 +170,8 @@ pub(super) async fn open_file(
         Some(version) => format!("/f/{file_id}?version={version}"),
         None => format!("/f/{file_id}"),
     };
-    let session = match AuthCookie::WebSession.read(&state.options, &headers) {
-        Some(raw) => state.oauth.verify_web_session(raw).await,
+    let session = match read_session_token(&state.options, &headers) {
+        Some(token) => state.oauth.verify_web_session(&token).await,
         None => Err(ConsoleSessionError::Unauthorized),
     };
     let session = match session {

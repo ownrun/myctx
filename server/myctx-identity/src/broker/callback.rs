@@ -18,9 +18,7 @@ use super::oidc::{
     discover_oidc_provider, extract_groups_from_claims, read_bounded_json, verified_email,
     verify_oidc_id_token,
 };
-use super::session::{
-    AUTH_TX_TOKEN_PREFIX, WEB_SESSION_TOKEN_PREFIX, generate_random_bytes_32, generate_random_token,
-};
+use super::session::{AUTH_TX_TOKEN_PREFIX, SessionToken, generate_random_bytes_32};
 use crate::audit::AuthAuditAction;
 use crate::db::{
     self, AuthTransactionRecord, IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams,
@@ -31,7 +29,7 @@ const MAX_USER_AGENT_CHARS: usize = 256;
 pub struct SignIn {
     pub return_to: String,
     /// The token of the new session. Missing when an identity was linked to an existing one.
-    pub session_token: Option<String>,
+    pub session_token: Option<SessionToken>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -596,7 +594,7 @@ async fn mint_callback_web_session(
     via_label: &'static str,
     verified: &VerifiedCallbackId,
 ) -> Result<SignIn, CallbackError> {
-    let raw_session_token = format!("{WEB_SESSION_TOKEN_PREFIX}{}", generate_random_token());
+    let session_token = SessionToken::generate();
     let session_id = SessionUuid::now_v7();
     let sessions = state.sessions;
     let absolute_ttl =
@@ -632,7 +630,7 @@ async fn mint_callback_web_session(
 
     let new_session = NewWebSession {
         id: session_id,
-        token_hash: TokenHash::of(&raw_session_token),
+        token_hash: session_token.hash(),
         user_id,
         identity_issuer,
         identity_subject,
@@ -673,7 +671,7 @@ async fn mint_callback_web_session(
 
     Ok(SignIn {
         return_to: ctx.tx.return_to.clone(),
-        session_token: Some(raw_session_token),
+        session_token: Some(session_token),
     })
 }
 

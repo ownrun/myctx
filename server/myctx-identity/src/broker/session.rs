@@ -12,10 +12,13 @@ use myctx_types::{
     OidcSubject, ProviderRegistrationMode, SessionUuid, StoredOidcIssuer, TokenHash, UserId,
     Username,
 };
+use nutype::nutype;
 use rand::Rng as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 use url::Url;
+use zeroize::Zeroizing;
 
 use super::OAuthState;
 use super::oidc::{OidcProviderRuntime, discover_oidc_provider};
@@ -39,10 +42,39 @@ pub fn sanitize_web_return_to(raw: &str) -> String {
     trimmed.to_string()
 }
 
-pub const WEB_SESSION_TOKEN_PREFIX: &str = "lc_ws_";
+const WEB_SESSION_TOKEN_PREFIX: &str = "lc_ws_";
 pub const AUTH_TX_TOKEN_PREFIX: &str = "lc_tx_";
+/// 32 bytes as base64 without padding.
+const RANDOM_TOKEN_CHARS: usize = 43;
 pub const AUTH_TX_TTL: Duration = Duration::from_secs(300);
 const SESSION_SLIDING_DEBOUNCE: SignedDuration = SignedDuration::from_secs(300);
+
+/// Whoever has it is signed in. Only the browser keeps it, in a cookie. The database has its hash.
+#[nutype(derive(Debug, AsRef))]
+pub struct SessionToken(SecretString);
+
+impl SessionToken {
+    pub fn generate() -> Self {
+        let random = Zeroizing::new(generate_random_bytes_32());
+        // With the right size from the start, no unwiped copy is left when it becomes a `SecretString`.
+        let mut text = String::with_capacity(WEB_SESSION_TOKEN_PREFIX.len() + RANDOM_TOKEN_CHARS);
+        text.push_str(WEB_SESSION_TOKEN_PREFIX);
+        URL_SAFE_NO_PAD.encode_string(random.as_slice(), &mut text);
+        Self::new(text.into())
+    }
+
+    /// `None` if the cookie cannot be one of ours.
+    pub fn from_cookie(value: &str) -> Option<Self> {
+        let value = value.trim();
+        value
+            .starts_with(WEB_SESSION_TOKEN_PREFIX)
+            .then(|| Self::new(value.into()))
+    }
+
+    pub fn hash(&self) -> TokenHash {
+        TokenHash::of(self.as_ref().expose_secret())
+    }
+}
 
 /// Where to send the browser to sign in, and the token that ties the answer to that browser.
 pub struct SignInStart {
@@ -325,13 +357,9 @@ impl OAuthState {
     /// group eligibility recheck TTL, and debounced 5-minute sliding extension.
     pub async fn verify_web_session(
         &self,
-        raw_token: &str,
+        token: &SessionToken,
     ) -> std::result::Result<WebSessionUser, ConsoleSessionError> {
-        let trimmed = raw_token.trim();
-        if !trimmed.starts_with(WEB_SESSION_TOKEN_PREFIX) {
-            return Err(ConsoleSessionError::Unauthorized);
-        }
-        let token_hash = TokenHash::of(trimmed);
+        let token_hash = token.hash();
         let lookup_failed = |err: anyhow::Error| {
             tracing::error!(error = %format!("{err:#}"), "web session lookup failed");
             ConsoleSessionError::Unauthorized
@@ -429,12 +457,8 @@ impl OAuthState {
 
     /// Revoke the current browser session, record `SessionLogout` audit, and optionally return an
     /// RP-Initiated Logout redirect URL if the session's provider enables `rp_initiated_logout`.
-    pub async fn logout_web_session(&self, raw_token: &str) -> Result<Option<String>> {
-        let trimmed = raw_token.trim();
-        if !trimmed.starts_with(WEB_SESSION_TOKEN_PREFIX) {
-            return Ok(None);
-        }
-        let token_hash = TokenHash::of(trimmed);
+    pub async fn logout_web_session(&self, token: &SessionToken) -> Result<Option<String>> {
+        let token_hash = token.hash();
         let Some(session) = db::lookup_web_session_by_hash(&self.pools, &token_hash)
             .await
             .context("failed looking up mcp.web_sessions row")?
@@ -598,6 +622,22 @@ impl OAuthState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_token_shows_nothing_and_comes_back_from_the_cookie() -> Result<()> {
+        let token = SessionToken::generate();
+        let text = token.as_ref().expose_secret();
+        assert_eq!(
+            text.len(),
+            WEB_SESSION_TOKEN_PREFIX.len() + RANDOM_TOKEN_CHARS
+        );
+        assert!(!format!("{token:?}").contains(text));
+        let cookie = SessionToken::from_cookie(&format!(" {text} ")).context("our own cookie")?;
+        assert_eq!(cookie.hash(), token.hash());
+        assert_ne!(SessionToken::generate().hash(), token.hash());
+        assert!(SessionToken::from_cookie("lc_tx_other").is_none());
+        Ok(())
+    }
 
     #[test]
     fn no_text_shows_the_token_against_forged_requests() -> Result<()> {

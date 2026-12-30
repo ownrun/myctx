@@ -23,7 +23,7 @@ use myctx_identity::{ConsoleSessionError, WebSessionUser, encode_identity_id};
 use myctx_types::{AgentId, RecordUuid, SessionUuid, SpaceName};
 
 use crate::ConsoleState;
-use crate::cookies::AuthCookie;
+use crate::cookies::{AuthCookie, read_session_token};
 use crate::headers::verify_same_origin;
 use crate::http::ApiResult;
 use crate::http::ConsoleRouter;
@@ -341,7 +341,7 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
     let plugins_enabled = state.plugins.is_some();
     let oidc_display_name = state.options.default_provider().display_name.clone();
 
-    let session = match AuthCookie::WebSession.read(&state.options, &headers) {
+    let session = match read_session_token(&state.options, &headers) {
         None => {
             return api_json(
                 StatusCode::OK,
@@ -352,7 +352,7 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
                 },
             );
         }
-        Some(raw) => match state.oauth.verify_web_session(raw).await {
+        Some(token) => match state.oauth.verify_web_session(&token).await {
             Ok(session) => session,
             Err(ConsoleSessionError::Unauthorized) => {
                 return api_json(
@@ -429,8 +429,8 @@ async fn post_api_logout(State(state): State<Arc<ConsoleState>>, headers: Header
     }
 
     let mut logout_url: Option<String> = None;
-    if let Some(raw_token) = AuthCookie::WebSession.read(&state.options, &headers)
-        && let Ok(session) = state.oauth.verify_web_session(raw_token).await
+    if let Some(token) = read_session_token(&state.options, &headers)
+        && let Ok(session) = state.oauth.verify_web_session(&token).await
     {
         if !verify_csrf(&session, submitted_csrf_header(&headers)) {
             return api_error(
@@ -438,7 +438,7 @@ async fn post_api_logout(State(state): State<Arc<ConsoleState>>, headers: Header
                 "Session security token expired or invalid. Please reload and retry.",
             );
         }
-        match state.oauth.logout_web_session(raw_token).await {
+        match state.oauth.logout_web_session(&token).await {
             Ok(url) => logout_url = url,
             Err(err) => {
                 tracing::warn!(error = %err, session_id = %session.session_id, "error revoking web session on logout");

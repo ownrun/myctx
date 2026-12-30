@@ -1,7 +1,8 @@
-use std::fmt;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use nutype::nutype;
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::{Deserialize, Serialize, Serializer};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use super::{ImapFolder, ImapTlsMode, SyncMode};
@@ -50,21 +51,25 @@ pub struct SenderRule {
     pub tags: Vec<String>,
 }
 
-/// The login of one mailbox. It is wiped, and the password is never shown. The fields keep their order, because a login
-/// that did not change must seal to the same value.
-#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[nutype(derive(Debug, Clone, AsRef, Deserialize))]
+pub struct MailPassword(SecretString);
+
+/// The login of one mailbox. It is wiped. The fields keep their order, because a login that did not change must seal to
+/// the same value.
+#[derive(Debug, Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct MailLogin {
     pub username: String,
-    pub password: String,
+    #[serde(serialize_with = "expose_password")]
+    #[zeroize(skip)] // It wipes itself.
+    pub password: MailPassword,
 }
 
-impl fmt::Debug for MailLogin {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MailLogin")
-            .field("username", &self.username)
-            .field("password", &"[REDACTED]")
-            .finish()
-    }
+/// The console sends the login to the server, and the server seals it as JSON.
+fn expose_password<S: Serializer>(
+    password: &MailPassword,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(password.as_ref().expose_secret())
 }
 
 fn default_port() -> u16 {

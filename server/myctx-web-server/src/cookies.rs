@@ -3,7 +3,7 @@ use std::time::Duration;
 use axum::http::HeaderMap;
 use cookie::time::Duration as CookieDuration;
 use cookie::{Cookie, SameSite};
-use myctx_identity::AUTH_TX_TTL;
+use myctx_identity::{AUTH_TX_TTL, SessionToken};
 
 use crate::http_util::extract_cookie;
 use crate::options::HttpOptions;
@@ -62,6 +62,13 @@ impl AuthCookie {
     pub fn clear(self, options: &HttpOptions) -> String {
         self.build(is_https(options), "", Duration::ZERO)
     }
+}
+
+/// The session of this browser. `None` also if the cookie cannot be one of ours.
+pub fn read_session_token(options: &HttpOptions, headers: &HeaderMap) -> Option<SessionToken> {
+    AuthCookie::WebSession
+        .read(options, headers)
+        .and_then(SessionToken::from_cookie)
 }
 
 fn is_https(options: &HttpOptions) -> bool {

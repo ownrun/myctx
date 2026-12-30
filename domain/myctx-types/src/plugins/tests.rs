@@ -356,7 +356,7 @@ fn older_settings_keep_what_they_meant() -> anyhow::Result<()> {
 fn a_login_shows_no_secret() {
     let mail = MailLogin {
         username: "alice@example.com".to_owned(),
-        password: "secret-password".to_owned(),
+        password: MailPassword::new("secret-password".into()),
     };
     let shown = format!("{mail:?}");
     assert!(shown.contains("alice@example.com") && !shown.contains("secret-password"));

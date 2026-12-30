@@ -18,8 +18,8 @@ use myctx_plugin_imap::{
 };
 use myctx_transfers::FileStore;
 use myctx_types::{
-    EffectiveScopes, ImapTlsMode, MailLogin, MailSettings, PluginKind, PluginName, PluginUuid,
-    SyncMode, UserId, Username,
+    EffectiveScopes, ImapTlsMode, MailLogin, MailPassword, MailSettings, PluginKind, PluginName,
+    PluginUuid, SyncMode, UserId, Username,
 };
 use zeroize::Zeroizing;
 
@@ -142,7 +142,7 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
 
     let creds = MailLogin {
         username: args.username.trim().to_string(),
-        password: raw_password.to_string(),
+        password: MailPassword::new(raw_password.into()),
     };
     check_login(&creds)?;
 

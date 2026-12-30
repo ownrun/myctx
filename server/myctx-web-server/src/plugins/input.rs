@@ -6,6 +6,7 @@ use myctx_plugin_host::sync::{EmailFeedRequest, ImportOptions, ImportRequest};
 use myctx_plugin_host::{Connections, Login, service_error};
 use myctx_records::imports::ImportLink;
 use myctx_types::{AuditReason, ImapFolder, PaperlessLogin, PluginKind, Tag};
+use secrecy::ExposeSecret as _;
 
 use crate::options::PluginDefaults;
 
@@ -122,7 +123,7 @@ pub fn parse_plugin_payload(
                 PluginKind::Imap,
                 serde_json::to_value(settings),
                 Login::of(&login),
-                !login.password.is_empty(),
+                !login.password.as_ref().expose_secret().is_empty(),
                 Some(login.username.clone()),
             )
         }

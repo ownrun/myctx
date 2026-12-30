@@ -61,6 +61,7 @@ web-sys = { workspace = true, features = [
 
 [dev-dependencies]
 anyhow = { workspace = true }
+secrecy = { workspace = true }
 uuid = { workspace = true }
 
 [lints]

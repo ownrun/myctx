@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use myctx_console_api::plugins::{ImapTlsModeWire, PluginDraftView, PluginForm, SyncModeWire};
 use myctx_types::{ImapFolder, MailSettings, PaperlessSettings, SenderRule};
+use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
 use super::*;
@@ -247,7 +248,10 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     assert_eq!(settings.poll_interval, Duration::from_secs(300));
     assert_eq!(settings.sync_mode, SyncModeWire::Manual);
     assert_eq!(login.username, "alice@gmail.com");
-    assert_eq!(login.password, "super-secret-app-password");
+    assert_eq!(
+        login.password.as_ref().expose_secret(),
+        "super-secret-app-password"
+    );
 
     // Tag-only rule without matcher is rejected.
     let mut tag_only = valid_imap.clone();

@@ -16,6 +16,7 @@ myctx-email = { workspace = true }
 myctx-net-guard = { workspace = true }
 myctx-plugin-api = { workspace = true }
 myctx-types = { workspace = true }
+secrecy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

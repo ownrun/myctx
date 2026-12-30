@@ -8,8 +8,8 @@ use myctx_console_api::plugins::{
     SyncModeWire,
 };
 use myctx_types::{
-    ImapFolder, ImapFolderError, MailLogin, MailSettings, PaperlessLogin, PaperlessSettings,
-    PluginName, PluginNameError, PluginUuid, SenderRule, Tag, TagError,
+    ImapFolder, ImapFolderError, MailLogin, MailPassword, MailSettings, PaperlessLogin,
+    PaperlessSettings, PluginName, PluginNameError, PluginUuid, SenderRule, Tag, TagError,
 };
 use strum::VariantArray;
 use url::Url;
@@ -480,7 +480,7 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<PluginPayload, Plugin
             },
             login: MailLogin {
                 username: username.to_string(),
-                password: input.password.clone(),
+                password: MailPassword::new(input.password.as_str().into()),
             },
         },
     })

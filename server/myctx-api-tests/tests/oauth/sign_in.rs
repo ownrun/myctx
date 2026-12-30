@@ -7,7 +7,9 @@ use jiff::Timestamp;
 use jsonwebtoken::EncodingKey;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_identity::audit::AuthAuditAction;
-use myctx_identity::{ConsoleSessionError, SignInStart, WebSessionUser, encode_identity_id};
+use myctx_identity::{
+    ConsoleSessionError, SessionToken, SignInStart, WebSessionUser, encode_identity_id,
+};
 use myctx_test_server::fixtures::{
     TestServer, extract_html_input_value, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str,
@@ -77,9 +79,11 @@ impl Started {
 }
 
 /// The token of the session that the answer starts.
-fn session_token(resp: &Response) -> Option<String> {
+fn session_token(resp: &Response) -> Option<SessionToken> {
     let cookie = extract_set_cookie_pair(resp, "lc_session").ok()?;
-    cookie.strip_prefix("lc_session=").map(str::to_owned)
+    cookie
+        .strip_prefix("lc_session=")
+        .and_then(SessionToken::from_cookie)
 }
 
 /// Whether the answer changes the cookie of the session at all, also if it only clears it.
@@ -88,12 +92,12 @@ fn touches_session(resp: &Response) -> bool {
     cookies.any(|cookie| cookie.as_bytes().starts_with(b"lc_session="))
 }
 
-async fn session(srv: &MultiIdpServer, token: &str) -> Result<WebSessionUser> {
+async fn session(srv: &MultiIdpServer, token: &SessionToken) -> Result<WebSessionUser> {
     Ok(srv.oauth.verify_web_session(token).await?)
 }
 
 /// `sub-demo` signs in for the first time.
-async fn first_sign_in(srv: &MultiIdpServer) -> Result<(Started, String)> {
+async fn first_sign_in(srv: &MultiIdpServer) -> Result<(Started, SessionToken)> {
     let start = Started::login(srv).await?;
     let resp = start
         .finish(
@@ -122,7 +126,6 @@ async fn count_rows(env: &TestServer) -> Result<[i64; 3]> {
 async fn callback_works_once(env: &TestServer) -> Result<()> {
     let srv = MultiIdpServer::start(env).await?;
     let (start, token) = first_sign_in(&srv).await?;
-    assert!(token.starts_with("lc_ws_"));
 
     // Replaying same callback fails (single-use transaction).
     let replay = start.finish(&srv, json!({})).await?;
