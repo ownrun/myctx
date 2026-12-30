@@ -37,12 +37,12 @@ For example, a user writes in the chat:
 | Upload from the context | - | New | - | No |
 | Delete | New | New | - | Every time |
 | Send | New | - | - | Every time |
-| See a password | - | - | Yes | Every time, and on the phone |
+| See a password or another secret | - | - | Yes | Every time, and on the phone |
 
 "Yes" works today, for "New" see [the steps](#building). Another connector can offer other actions, and says for each one if it asks.
 
-**Only the action decides.** There are no sensitive folders, senders or tags to set up. An action asks if something can get lost, if
-it reaches somebody else, or if it shows a password.
+**Only the action decides.** There are no sensitive folders, senders or tags to set up. Deleting, sending and showing
+a secret ask, and nothing else does. Only for something that the user marked as sensitive in myctx, the [rules for records](#rules) come on top.
 
 ### 1.2 What does asking mean?
 
@@ -75,16 +75,17 @@ the one from work. This is a setting. No assistant asks for it.
 
 - **A connector** knows one kind of system, such as mailboxes. **An account** is one mailbox or server that a user connected. These words replace
   "plugin", which sounds like something to install.
-- **The [level](../permissions.md#levels) of the assistant counts here too.** Below Edit it imports and changes nothing, but it can read, as today. An assistant that is
+- **The [level](../permissions.md#levels) of the assistant counts here too.** Below Edit it can read, as today, but it imports and changes nothing. An assistant that is
   limited to a selection, or cannot be identified, uses no accounts, as today.
 - **A copy in myctx is a record like any other.** The user can mark it as sensitive. Then reading the original asks too, as today.
 - **Uploading a sensitive document asks,** because an assistant needs an [approval](../permissions.md#approvals) to read it, as today.
 - **The user sees every change** in the list of [what assistants did](0020-console-and-assistant-actions.md#actions-list), and can move archived mail back there.
-- **Of a password manager** an assistant sees name, website and username, as today. Only the password asks.
+- **Of a password manager** an assistant sees [everything but the secrets](../permissions.md#use-passwords), as today. The user loads this list once with their phone.
 - **Delete means the trash of the other system.** If it has none, the user gets a link and deletes the item there.
 - **Assistants cannot** empty the trash, or change filters or forwarding.
 - **The automatic sync** is not part of this. It is off for a new account, as today, and goes on where a user turned it on.
-- **Each change ends as done, failed or unknown.** Unknown is never repeated by itself, because a mail could be sent twice. myctx waits for the other
+- **Each change ends as done, failed or unknown.** If a server stops in between, the next one marks the change as unknown. That is
+  never repeated by itself, because a mail could be sent twice. myctx waits for the other
   system without holding a lock, as for all [slow work](0018-locking.md#22-slow-work).
 
 <a name="strangers"></a>
@@ -92,7 +93,8 @@ the one from work. This is a setting. No assistant asks for it.
 ## 3. Risks
 
 **An assistant that can use a mailbox can read all of it,** also login codes and private mails. That includes each assistant that the user
-connects later. Who does not want that removes the assistant from this account.
+connects later. Who does not want that removes the assistant from this account. It can
+still read ordinary copies in myctx, also new ones from an automatic sync.
 
 Anybody can send a mail, and it can tell an assistant what to do. No filter finds every such text, so we assume that some assistant follows it.
 
@@ -117,12 +119,15 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 | Decision | Rule until now | New rule |
 | --- | --- | --- |
 | [0020, 1 and 4](0020-console-and-assistant-actions.md#plugins) | "Use plugins" and "Use passwords" each open all accounts of their kind to an assistant, and are off at first | Each account has a list of assistants, and all are on it at first |
+| [0020, 1](0020-console-and-assistant-actions.md#decision) | Nothing else asks than what the five rules name | Sending a mail asks too |
+| [0020, 2.2](0020-console-and-assistant-actions.md#limited) | An assistant can always ask for more rights | Not for an account. The user adds it on the page |
+| [0020, 2.5](0020-console-and-assistant-actions.md#actions-list) | Each entry in the list leads to where it can be undone | A mail that was sent cannot be taken back |
 | [0020, 3](0020-console-and-assistant-actions.md#one-click) | For most changes, the page shows what the server tried, and all of it happens or nothing | A change in another system cannot be tried, and each item has its own result |
 | [0021, 2.3](0021-crate-layering.md#23-what-a-person-can-check) | A plugin never sees our records | It gets the one text or file that goes to the other system |
-| [0021, 2.3 and 2.4](0021-crate-layering.md#24-the-type-says-whose-rights-apply) | A click on a change of records makes it in one transaction | For another system, the click is one transaction and each result another |
-| [0021, 2.9](0021-crate-layering.md#29-plugins) | Giving something to another system needs a permission of its own. The word is "plugin" | The table in [1.1](#11-what-a-connector-offers) says when to ask. The words are "connector" and "account" |
+| [0021, 2.3, 2.4 and 3](0021-crate-layering.md#24-the-type-says-whose-rights-apply) | `myctx-records` makes every change that an assistant asks for, in the transaction of the click | What changes another system is made by the crate that runs the connectors. The click is one transaction and each result another |
+| [0021, 2.9](0021-crate-layering.md#29-plugins) | Giving something to another system needs a permission of its own. The word is "plugin" | Who can use the account can also send, with a click for each mail. The words are "connector" and "account" |
 
-**After an upgrade,** assistants that had a switch on go on as before with the accounts that are connected already. An assistant that had it off cannot use these
+**After an upgrade,** assistants that had a switch on go on as before with the accounts of this kind that are connected already. Open requests to turn on a switch end. An assistant that had it off cannot use these
 accounts until the user adds it. One that connects later can use them, as everywhere. The new actions start there when the user has seen the page that explains them.
 
 <a name="alternatives"></a>
