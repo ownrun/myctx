@@ -31,19 +31,19 @@ impl SealedValue {
 
     /// `encrypted` ends with its tag.
     pub(crate) fn from_parts(
-        key: &[u8; ID_BYTES],
+        key_id: &[u8; ID_BYTES],
         nonce: &[u8; NONCE_BYTES],
         encrypted: &[u8],
     ) -> Result<Self, SealedValueError> {
-        Self::try_new([&[Self::FORMAT][..], key, nonce, encrypted].concat())
+        Self::try_new([&[Self::FORMAT][..], key_id, nonce, encrypted].concat())
     }
 
     /// The same parts again. They are never missing, because the check wants all of them.
     pub(crate) fn parts(&self) -> Option<(&[u8; ID_BYTES], &[u8; NONCE_BYTES], &[u8])> {
         let (_format, rest) = self.as_bytes().split_first()?;
-        let (key, rest) = rest.split_first_chunk()?;
+        let (key_id, rest) = rest.split_first_chunk()?;
         let (nonce, encrypted) = rest.split_first_chunk()?;
-        Some((key, nonce, encrypted))
+        Some((key_id, nonce, encrypted))
     }
 
     pub fn as_bytes(&self) -> &[u8] {

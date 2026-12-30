@@ -331,9 +331,10 @@ mod tests {
         let sealed = key.seal_text(record('1')?, &"DEMO".parse()?)?;
         assert_eq!(key.seal_text(record('1')?, &"DEMO".parse()?)?, sealed);
         assert_ne!(key.seal_text(record('1')?, &"DEMO!".parse()?)?, sealed);
+        let elsewhere = key.seal_text(record('2')?, &"DEMO".parse()?)?;
         assert_ne!(
-            key.seal_text(record('2')?, &"DEMO".parse()?)?.as_bytes()[33..],
-            sealed.as_bytes()[33..]
+            elsewhere.parts().map(|(.., encrypted)| encrypted),
+            sealed.parts().map(|(.., encrypted)| encrypted)
         );
         // PostgreSQL gets the length of the readable text from this.
         assert_eq!(sealed.as_bytes().len(), 4 + SealedValue::EXTRA_BYTES);
