@@ -16,8 +16,8 @@ pub struct Limits {
     /// How many characters of a `data:` address show. A picture inside a text can have millions. The
     /// number of the others shows too.
     pub data_chars: usize,
-    /// How many lines without an empty line between them can have links. The parser needs quadratic
-    /// time for the lines of a link title.
+    /// How many lines without an empty line between them can have links. A text with a longer block
+    /// is not read as Markdown.
     pub lines_with_links: usize,
 }
 
@@ -90,7 +90,7 @@ pub enum BlockNode {
 /// text, and a link that is not allowed leaves only its label and address. A link whose label shows
 /// the address of another website stays as it was written.
 pub fn parse_markdown_with(text: &str, console: &ConsoleLinks, limits: Limits) -> Vec<BlockNode> {
-    // shortcut: also stops a table or list that long with links, remove it when the parser is fixed.
+    // shortcut: also stops a real table or list of that size, see `Limits::lines_with_links`.
     if has_endless_links(text, limits.lines_with_links) {
         return vec![BlockNode::Code {
             lang: String::new(),
@@ -1084,14 +1084,14 @@ print(1)
     }
 
     #[test]
-    fn a_link_title_with_very_many_lines_is_shown_as_written() {
+    fn a_text_over_the_limit_for_lines_is_shown_as_written() {
         let lines = "x\n".repeat(Limits::default().lines_with_links);
-        let hostile = format!("[a](https://example.com \"{lines}\")");
+        let long = format!("[a](https://example.com/)\n{lines}");
         assert_eq!(
-            parse_markdown(&hostile),
+            parse_markdown(&long),
             [BlockNode::Code {
                 lang: String::new(),
-                code: hostile.clone(),
+                code: long.clone(),
             }]
         );
         [
@@ -1104,7 +1104,7 @@ print(1)
         ]
         .into_iter()
         .for_each(|(end, over)| {
-            let source = ["[a](b \"x", "x", "x\")"].join(end);
+            let source = ["[a](b)", "x", "x"].join(end);
             assert_eq!(has_endless_links(&source, 2), over, "{source:?}");
         });
         let apart = format!("[a](https://example.com/)\n\n{lines}");
