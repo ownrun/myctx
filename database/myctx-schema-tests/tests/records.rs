@@ -155,7 +155,7 @@ async fn upgrade(db: &TestDatabase) -> Result<AgeIdentities> {
             .get(&(
                 field.document.to_string(),
                 field.name.clone(),
-                field.value.as_str().to_owned(),
+                field.value.clone(),
             ))
             .cloned()
             .context("the value, name and document do not belong together")

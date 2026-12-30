@@ -157,7 +157,6 @@ impl DatabaseKey {
         self.open(&login_place(place), sealed)
     }
 
-    /// One byte for the format, the ID of the key, the nonce and the encrypted bytes.
     fn seal(&self, place: &[u8], data: &[u8]) -> Result<SealedValue, SealError> {
         let nonce = self.nonce(place, data)?;
         let encrypted = self
