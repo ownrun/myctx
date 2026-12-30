@@ -505,7 +505,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     let response = init_request("Archive", "bad\0description").send().await?;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let refused: Value = response.json().await?;
-    assert_eq!(refused["code"], "INVALID_INPUT");
+    assert_eq!(refused["error"]["code"], "INVALID_INPUT");
     let created: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mcp.blob_uploads WHERE document_id=$1)")
             .bind(document_a)
