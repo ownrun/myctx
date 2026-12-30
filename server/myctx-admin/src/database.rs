@@ -11,9 +11,9 @@ use myctx_schema::{
     MIGRATOR, OldLogin, SETUP_SQL, SecretField, Secrets, applied_migrations, check_access,
     check_version, up_migrations,
 };
-use myctx_sealing::DatabaseKey;
+use myctx_sealing::{DatabaseKey, SealedValue};
 use myctx_secret::SecretText;
-use myctx_types::{PluginUuid, SealedValue, UserId};
+use myctx_types::{PluginUuid, UserId};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 use zeroize::Zeroizing;

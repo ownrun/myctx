@@ -7,12 +7,12 @@ use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::keys::sealed;
 use myctx_db::tx::{SystemTx, UserTx};
-use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, SealedValue, from_sqlx};
 use myctx_records::files::place::UploadPlace;
 use myctx_secret::SecretText;
 use myctx_types::{
-    MultipartUploadStatus, RecordText, RecordUuid, SealedValue, Sha256Hex, StoreName, TokenHash,
-    UploadUuid, UserId, Username, VersionUuid,
+    MultipartUploadStatus, RecordText, RecordUuid, Sha256Hex, StoreName, TokenHash, UploadUuid,
+    UserId, Username, VersionUuid,
 };
 use sqlx::types::Json;
 use sqlx::{PgConnection, Row as _};

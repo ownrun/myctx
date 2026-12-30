@@ -889,7 +889,8 @@ mod tests {
     use anyhow::Result;
     use jiff::Timestamp;
     use myctx_plugin_api::Settings;
-    use myctx_types::{PluginKind, PluginName, SealedValue, SyncMode};
+    use myctx_sealing::SealedValue;
+    use myctx_types::{PluginKind, PluginName, SyncMode};
     use serde_json::json;
     use uuid::Uuid;
 

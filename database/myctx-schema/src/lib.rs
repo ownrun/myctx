@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
 use anyhow::{Context as _, Result};
-use myctx_sealing::{DatabaseKey, SealedKey};
-use myctx_types::{EncryptedValue, RecordUuid, SealedValue, VersionUuid};
+use myctx_sealing::{DatabaseKey, SealedKey, SealedValue};
+use myctx_types::{RecordUuid, VersionUuid};
 use sha2::{Digest as _, Sha256};
 use sqlx::migrate::{Migration, Migrator};
 use sqlx::types::Uuid;
@@ -53,7 +53,8 @@ const FILL_RECORDS: &str = "
 pub struct SecretField {
     pub document: RecordUuid,
     pub name: String,
-    pub value: EncryptedValue,
+    /// `v1:<key ID>:<nonce and ciphertext>`
+    pub value: String,
 }
 
 /// Decrypts a field and returns the text that people see.
@@ -334,7 +335,7 @@ async fn read_fields(conn: &mut PgConnection, open_field: &OpenField<'_>) -> Res
             let field = SecretField {
                 document: RecordUuid::from_non_nil(document)?,
                 name,
-                value: value.parse()?,
+                value,
             };
             let text = Zeroizing::new(open_field(&field).with_context(|| {
                 format!(

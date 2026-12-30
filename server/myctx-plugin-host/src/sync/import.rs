@@ -225,7 +225,7 @@ impl PluginSyncEngine {
     ) -> Result<StagedDraft, ServiceError> {
         // Nobody can correct a mail or a scan, so it is not refused.
         let title = mark_hidden(&draft.title);
-        let body: RecordText = mark_hidden(&draft.body).parse()?;
+        let body = RecordText::try_new(mark_hidden(&draft.body).into())?;
         let (files, not_allowed) = if can_add_files {
             (draft.files, Vec::new())
         } else {

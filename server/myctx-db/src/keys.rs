@@ -4,9 +4,9 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
 use myctx_caller::ServiceError;
-use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey};
+use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey, SealedValue};
 use myctx_secret::SecretBytes;
-use myctx_types::{RecordText, RecordUuid, SealedValue, VersionUuid};
+use myctx_types::{RecordText, RecordUuid, VersionUuid};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
 

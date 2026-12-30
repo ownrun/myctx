@@ -9,8 +9,8 @@ use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
 use myctx_schema::{OldLogin, OpenField, SecretField, Secrets};
 use myctx_schema_tests::{TestDatabase, describe, exclusive, new_database_key};
-use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey};
-use myctx_types::{PluginUuid, RecordUuid, SealedValue, UserId};
+use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey, SealedValue};
+use myctx_types::{PluginUuid, RecordUuid, UserId};
 use rstest::rstest;
 use sqlx::types::Uuid;
 use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection};
@@ -155,7 +155,7 @@ async fn upgrade(db: &TestDatabase) -> Result<AgeIdentities> {
             .get(&(
                 field.document.to_string(),
                 field.name.clone(),
-                field.value.as_str().to_owned(),
+                field.value.clone(),
             ))
             .cloned()
             .context("the value, name and document do not belong together")

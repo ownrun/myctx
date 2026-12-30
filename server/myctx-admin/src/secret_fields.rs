@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use myctx_config::OldSecretsKey;
-use myctx_types::{EncryptedValue, RecordUuid};
+use myctx_types::RecordUuid;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
@@ -31,14 +31,8 @@ impl SecretCipher {
     }
 
     /// Decrypt a stored field value.
-    pub fn open(
-        &self,
-        document: RecordUuid,
-        field: &str,
-        stored: &EncryptedValue,
-    ) -> Result<Value> {
+    pub fn open(&self, document: RecordUuid, field: &str, stored: &str) -> Result<Value> {
         let (key_id, payload) = stored
-            .as_str()
             .strip_prefix("v1:")
             .and_then(|text| text.split_once(':'))
             .context("the stored secret value is damaged")?;
@@ -87,42 +81,31 @@ mod tests {
         let wifi = "v1:9b3738f3e41c42d4:TipvQSNOwr09WNrdWuqgKxzk4bBWzhlknG4MveESNhotl1OvAbWIMiukdw";
         let pin = "v1:9b3738f3e41c42d4:XQBI7VvfrpWMfRZpKq1JWpgjSchixZxHNvCcGjSE4KrWl9uIziAQlSx4";
         assert_eq!(
-            cipher.open(document, "wifi_password", &wifi.parse()?)?,
+            cipher.open(document, "wifi_password", wifi)?,
             "DEMO-maple-42"
         );
-        assert_eq!(
-            cipher.open(document, "router_pin", &pin.parse()?)?,
-            "DEMO-private"
-        );
+        assert_eq!(cipher.open(document, "router_pin", pin)?, "DEMO-private");
 
-        assert!(cipher.open(other, "router_pin", &pin.parse()?).is_err());
-        assert!(cipher.open(document, "code", &pin.parse()?).is_err());
+        assert!(cipher.open(other, "router_pin", pin).is_err());
+        assert!(cipher.open(document, "code", pin).is_err());
         let wrong_key = SecretCipher::new(&OldSecretsKey::new(vec![8; 32].try_into()?));
-        assert!(
-            wrong_key
-                .open(document, "router_pin", &pin.parse()?)
-                .is_err()
-        );
+        assert!(wrong_key.open(document, "router_pin", pin).is_err());
         // Also with a forged key ID.
         let forged = pin.replace(&cipher.key_id, &wrong_key.key_id);
-        assert!(
-            wrong_key
-                .open(document, "router_pin", &forged.parse()?)
-                .is_err()
-        );
+        assert!(wrong_key.open(document, "router_pin", &forged).is_err());
         [
+            "a password that is long enough",
             "v1:9b3738f3e41c42d4:AA",
             "v1:9b3738f3e41c42d4:A",
             "v1:no-second-colon-here",
         ]
         .iter()
-        .try_for_each(|damaged| {
+        .for_each(|damaged| {
             assert!(
-                cipher
-                    .open(document, "router_pin", &damaged.parse()?)
-                    .is_err()
+                cipher.open(document, "router_pin", damaged).is_err(),
+                "{damaged}"
             );
-            Ok(())
-        })
+        });
+        Ok(())
     }
 }

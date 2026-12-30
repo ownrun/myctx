@@ -2,7 +2,8 @@ use jiff::Timestamp;
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_db::Keys;
 use myctx_plugin_api::{Login, Settings};
-use myctx_types::{PluginKind, PluginName, PluginUuid, SealedValue, UserId, Username};
+use myctx_sealing::SealedValue;
+use myctx_types::{PluginKind, PluginName, PluginUuid, UserId, Username};
 
 use crate::crypto::LoginBinding;
 

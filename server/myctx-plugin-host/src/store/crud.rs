@@ -7,7 +7,8 @@ use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_plugin_api::{Login, Plugin};
-use myctx_types::{PluginKind, PluginName, PluginUuid, SealedValue, UserId};
+use myctx_sealing::SealedValue;
+use myctx_types::{PluginKind, PluginName, PluginUuid, UserId};
 use serde_json::{Map, Value};
 use sqlx::Row;
 

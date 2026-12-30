@@ -5,8 +5,8 @@ use anyhow::{Context as _, Result};
 use futures_util::TryStreamExt as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx as _;
-use myctx_sealing::DatabaseKey;
-use myctx_types::{RecordText, RecordUuid, SealedValue, ShortDescription};
+use myctx_sealing::{DatabaseKey, SealedValue};
+use myctx_types::{RecordText, RecordUuid, ShortDescription};
 use sqlx::types::Uuid;
 use sqlx::{Executor as _, PgConnection};
 
@@ -58,10 +58,10 @@ pub async fn read_mails(conn: &mut PgConnection, key: Option<&DatabaseKey>) -> R
                 let sender = header(body, "- **From:** ").map(ShortDescription::try_shortened);
                 let sender = sender.transpose()?.filter(|s| !s.as_str().is_empty());
                 let (sender, sealed) = match (sender, key.filter(|_| sealed.is_some())) {
-                    (Some(sender), Some(key)) => (
-                        None,
-                        Some(key.seal_text(id, &sender.as_str().parse()?)?.into_inner()),
-                    ),
+                    (Some(sender), Some(key)) => {
+                        let sender = RecordText::try_new(sender.into_inner().into())?;
+                        (None, Some(key.seal_text(id, &sender)?.into_inner()))
+                    }
                     (sender, _) => (sender.map(ShortDescription::into_inner), None),
                 };
                 mails.push(Mail {

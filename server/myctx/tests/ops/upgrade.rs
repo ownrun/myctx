@@ -8,9 +8,9 @@ use anyhow::{Context, Result};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_schema_tests::{describe, isolated};
-use myctx_sealing::{LoginPlace, SealedKey};
+use myctx_sealing::{LoginPlace, SealedKey, SealedValue};
 use myctx_test_basics::TestTempDir;
-use myctx_types::{PluginUuid, RecordUuid, SealedValue, UserId, VersionUuid};
+use myctx_types::{PluginUuid, RecordUuid, UserId, VersionUuid};
 use sqlx::Executor as _;
 
 use crate::cli::cli_with;
