@@ -41,7 +41,7 @@ fn formats_version_conflict_and_archived_conflict_messages() {
 }
 
 #[test]
-fn the_table_of_contents_has_three_levels_and_no_headings_from_quotes() {
+fn the_table_of_contents_has_three_levels_and_no_headings_from_quotes() -> anyhow::Result<()> {
     let heading = |id: Option<&str>, level| BlockNode::Heading {
         id: id.map(str::to_string),
         level,
@@ -62,6 +62,7 @@ fn the_table_of_contents_has_three_levels_and_no_headings_from_quotes() {
             text: "Part".to_string(),
         }]
     );
+    Ok(())
 }
 
 #[test]

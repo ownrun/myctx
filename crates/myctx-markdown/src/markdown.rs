@@ -631,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_headings_lists_code_and_tables() {
+    fn parses_headings_lists_code_and_tables() -> anyhow::Result<()> {
         let md = "\
 # Overview
 
@@ -661,6 +661,7 @@ let x = 1;
         assert!(matches!(parsed[2], BlockNode::List { start: None, .. }));
         assert!(matches!(parsed[3], BlockNode::Table { .. }));
         assert!(matches!(parsed[4], BlockNode::Code { .. }));
+        Ok(())
     }
 
     #[test]
@@ -689,7 +690,7 @@ let x = 1;
     }
 
     #[test]
-    fn snake_case_identifiers_do_not_trigger_emphasis() {
+    fn snake_case_identifiers_do_not_trigger_emphasis() -> anyhow::Result<()> {
         let nodes = parse_inlines("my_var_name and _italic_");
         assert_eq!(
             nodes,
@@ -698,6 +699,7 @@ let x = 1;
                 InlineNode::Em(vec![InlineNode::Text("italic".to_string())]),
             ]
         );
+        Ok(())
     }
 
     #[test]
@@ -741,7 +743,7 @@ let x = 1;
     }
 
     #[test]
-    fn strips_unsafe_link_targets_to_label() {
+    fn strips_unsafe_link_targets_to_label() -> anyhow::Result<()> {
         assert_eq!(
             parse_inlines("[Click me](javascript:alert(1))"),
             [
@@ -749,20 +751,22 @@ let x = 1;
                 InlineNode::Address("javascript:alert(1)".to_string())
             ]
         );
+        Ok(())
     }
 
     #[test]
-    fn long_text_is_parsed_to_its_end() {
+    fn long_text_is_parsed_to_its_end() -> anyhow::Result<()> {
         let text: String = (0..20_000)
             .map(|n| format!("## Day {n}\n\nA quiet garden path, and a \u{e9}clair for tea.\n\n"))
             .collect();
         let parsed = read(&text);
         assert_eq!(parsed.len(), 40_000);
         assert_eq!(ids(&parsed).last(), Some(&"day-19999"));
+        Ok(())
     }
 
     #[test]
-    fn text_with_deep_or_unclosed_parts_is_read() {
+    fn text_with_deep_or_unclosed_parts_is_read() -> anyhow::Result<()> {
         let deep_quote = format!("{}Leaf", "> ".repeat(20));
         let parsed_quote = read(&deep_quote);
         assert!(!parsed_quote.is_empty());
@@ -774,10 +778,12 @@ let x = 1;
         // Deeply nested emphasis stops recursing cleanly.
         let deep_inline = format!("{}core{}", "**".repeat(16), "**".repeat(16));
         assert!(!parse_inlines(&deep_inline).is_empty());
+        Ok(())
     }
 
     #[test]
-    fn parses_blockquotes_ordered_lists_hr_tilde_fences_and_deduped_heading_slugs() {
+    fn parses_blockquotes_ordered_lists_hr_tilde_fences_and_deduped_heading_slugs()
+    -> anyhow::Result<()> {
         let md = "\
 ## Summary
 
@@ -811,10 +817,12 @@ print(1)
             BlockNode::Code { label, code } if label == "python" && code.contains("print(1)")
         )));
         assert_eq!(ids(&parsed), ["summary", "summary-2", "section"]);
+        Ok(())
     }
 
     #[test]
-    fn handles_backslash_escapes_multi_backtick_code_nested_links_and_custom_canonicalizer() {
+    fn handles_backslash_escapes_multi_backtick_code_nested_links_and_custom_canonicalizer()
+    -> anyhow::Result<()> {
         assert_eq!(
             parse_inlines(r"\*literal\* and ``code with ` tick``"),
             vec![
@@ -847,10 +855,11 @@ print(1)
                     InlineNode::Link { target: LinkTarget::Page(href), .. } if href.contains("other")
                 ))
         ));
+        Ok(())
     }
 
     #[test]
-    fn only_known_targets_are_links_however_they_are_written() {
+    fn only_known_targets_are_links_however_they_are_written() -> anyhow::Result<()> {
         [
             "[label](javascript:alert(1))",
             "[label](JavaScript:alert(1))",
@@ -892,10 +901,11 @@ print(1)
             parse_inlines("<javascript:alert(1)>"),
             [text("javascript:alert(1)")]
         );
+        Ok(())
     }
 
     #[test]
-    fn only_pages_can_be_links_to_the_console() {
+    fn only_pages_can_be_links_to_the_console() -> anyhow::Result<()> {
         [
             "https://console.example.com",
             "https://console.example.com/u/token?space=family",
@@ -934,10 +944,11 @@ print(1)
                 "{target:?}"
             );
         });
+        Ok(())
     }
 
     #[test]
-    fn a_link_whose_label_shows_another_website_stays_as_written() {
+    fn a_link_whose_label_shows_another_website_stays_as_written() -> anyhow::Result<()> {
         [
             "[https://bank.example](https://evil.example)",
             "[**https://bank.example**](https://evil.example/)",
@@ -977,6 +988,7 @@ print(1)
         ["<https://example.com/a.>", "<alice@www.example.com>"]
             .into_iter()
             .for_each(|source| assert_eq!(hrefs(&parse_inlines(source)).len(), 1, "{source}"));
+        Ok(())
     }
 
     #[test]
@@ -989,15 +1001,15 @@ print(1)
             format!("[<alice@example.com> <{address}>]({address})"),
         ]
         .into_iter()
-        .for_each(|source| {
+        .try_for_each(|source| {
             let nodes = parse_inlines(&source);
             let [InlineNode::Link { children, .. }, ..] = nodes.as_slice() else {
-                assert_eq!(source, "", "{nodes:?}");
-                return;
+                anyhow::bail!("{source} gives {nodes:?}");
             };
             assert_eq!(hrefs(children), [""; 0], "{source}");
             assert_eq!(hrefs(&nodes).len(), 1, "{source}");
-        });
+            Ok(())
+        })?;
         assert_eq!(
             parse_inlines("[<https://example.com/a>](https://example.com/b)").first(),
             Some(&InlineNode::Link {
@@ -1009,7 +1021,7 @@ print(1)
     }
 
     #[test]
-    fn an_address_that_the_text_does_not_show_is_beside_it() {
+    fn an_address_that_the_text_does_not_show_is_beside_it() -> anyhow::Result<()> {
         fn addresses(nodes: &[InlineNode]) -> Vec<&str> {
             nodes
                 .iter()
@@ -1092,10 +1104,11 @@ print(1)
         let unnamed = parse_inlines(&picture.replace("![a]", "[]"));
         assert!(plain_text(&unnamed).ends_with("A... and 922 more characters"));
         assert_eq!(unnamed.len(), 1);
+        Ok(())
     }
 
     #[test]
-    fn a_text_over_the_limit_for_lines_is_shown_as_written() {
+    fn a_text_over_the_limit_for_lines_is_shown_as_written() -> anyhow::Result<()> {
         let lines = "x\n".repeat(Limits::default().lines_with_links);
         let long = format!("[a](https://example.com/)\n{lines}");
         assert_eq!(
@@ -1120,10 +1133,11 @@ print(1)
         });
         let apart = format!("[a](https://example.com/)\n\n{lines}");
         assert_eq!(read(&apart).len(), 2);
+        Ok(())
     }
 
     #[test]
-    fn the_caller_can_change_the_limits() {
+    fn the_caller_can_change_the_limits() -> anyhow::Result<()> {
         let with = |source: &str, limits| parse_markdown(source, &console(only_space), limits);
         let shown = |source: &str, limits| format!("{:?}", with(source, limits));
         let normal = Limits::default();
@@ -1155,10 +1169,11 @@ print(1)
         assert!(
             matches!(with(three, few).as_slice(), [BlockNode::Code { code, .. }] if code == three)
         );
+        Ok(())
     }
 
     #[test]
-    fn what_only_an_assistant_would_read_is_shown() {
+    fn what_only_an_assistant_would_read_is_shown() -> anyhow::Result<()> {
         let all = |source: &str| -> String {
             read(source)
                 .iter()
@@ -1212,10 +1227,12 @@ print(1)
             read("- \\[b]: note\n- 1. \\[c]: d")
         );
         assert!(!all("> a\n>\n> - b\n>\n>   c\n>\n> d").contains(">"));
+        Ok(())
     }
 
     #[test]
-    fn each_heading_has_an_id_of_its_own_and_only_outside_of_lists_and_quotes() {
+    fn each_heading_has_an_id_of_its_own_and_only_outside_of_lists_and_quotes() -> anyhow::Result<()>
+    {
         ["# a\n# a\n# a 2\n# a", "# a 2\n# a\n# a\n# a"]
             .into_iter()
             .zip([["a", "a-2", "a-2-2", "a-3"], ["a-2", "a", "a-3", "a-4"]])
@@ -1229,10 +1246,11 @@ print(1)
                 inlines: vec![text("a")],
             }])]
         );
+        Ok(())
     }
 
     #[test]
-    fn html_stays_text() {
+    fn html_stays_text() -> anyhow::Result<()> {
         assert_eq!(
             read("<script>alert(1)</script>\n\nA <b onclick=\"x\">word</b> &lt;i&gt;"),
             [
@@ -1240,6 +1258,7 @@ print(1)
                 paragraph(vec![text("A <b onclick=\"x\">word</b> <i>")]),
             ]
         );
+        Ok(())
     }
 
     #[test]
@@ -1336,7 +1355,7 @@ print(1)
     }
 
     #[test]
-    fn lists_keep_their_first_number_and_the_blocks_of_an_item() {
+    fn lists_keep_their_first_number_and_the_blocks_of_an_item() -> anyhow::Result<()> {
         let source = "3. One\n   ```sh\n   a\n     b\n   ```\n   More\n4. Two\n\n   Rest";
         assert_eq!(
             read(source),
@@ -1359,10 +1378,11 @@ print(1)
             parse_inlines("Street  \nCity\nCountry"),
             [text("Street"), InlineNode::LineBreak, text("City Country")]
         );
+        Ok(())
     }
 
     #[test]
-    fn what_is_nested_too_deep_is_shown_as_it_was_written() {
+    fn what_is_nested_too_deep_is_shown_as_it_was_written() -> anyhow::Result<()> {
         fn depth_of(blocks: &[BlockNode]) -> usize {
             let deepest = |blocks: &[BlockNode]| 1 + depth_of(blocks);
             blocks
@@ -1395,5 +1415,6 @@ print(1)
             plain_text(&inlines).matches('*').count(),
             2 * (20 - Limits::default().nesting_depth)
         );
+        Ok(())
     }
 }
