@@ -6,6 +6,7 @@ use myctx_config::Config;
 use myctx_config::search::search_options;
 use myctx_config::stores;
 use myctx_db::db::DbPools;
+use myctx_db::options::PoolOptions;
 use myctx_identity::OAuthState;
 use myctx_plugin_host::{PluginSyncEngine, PluginsHandle};
 use myctx_search::options::EmbeddingMode;
@@ -55,9 +56,9 @@ where
 }
 
 pub(crate) async fn connect_database(
-    config: &Config,
+    options: &PoolOptions,
 ) -> Result<(DbPools, Vec<myctx_db::db::DbUser>)> {
-    let pools = DbPools::connect(&pool_options(config)?).await?;
+    let pools = DbPools::connect(options).await?;
     myctx_schema::check_version(pools.system()).await?;
     let enabled_users = boot_self_check(&pools).await?;
     Ok((pools, enabled_users))
@@ -77,8 +78,12 @@ impl Runtime {
     async fn start(wait_for_db: Duration) -> Result<Self> {
         let mut config = Config::load_from_env()?;
         config.verify_runtime_prereqs()?;
-        let (pools, enabled_users) =
-            wait_for_database(wait_for_db, || connect_database(&config)).await?;
+        let (pools, enabled_users) = {
+            // Before the wait, because a wrong setting does not become right. They have the server key in them, so they
+            // end here.
+            let options = pool_options(&config)?;
+            wait_for_database(wait_for_db, || connect_database(&options)).await?
+        };
 
         let store_registry = Arc::new(stores::open_registry(&config).await?);
         // Drop and zeroize all private age keys immediately after eager boot validation.

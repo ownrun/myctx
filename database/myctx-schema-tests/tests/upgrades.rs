@@ -15,7 +15,7 @@ use sqlx::types::Uuid;
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 
 async fn connect_owner(db: &TestDatabase) -> Result<PgPool> {
-    connect(&DatabaseUrl::new(db.owner_url.as_str().into())).await
+    connect(&DatabaseUrl::try_new(db.owner_url.as_str().into())?).await
 }
 
 /// No login of these tests has to be encrypted again, so they need no system that it opens.

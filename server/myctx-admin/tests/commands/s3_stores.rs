@@ -1753,7 +1753,7 @@ default_store = "my_gc"
         // 3c. Verify running GC as proxy role `myctx_mcp` fails closed!
         let proxy_err = run_gc_blobs_with_options(
             &gc_identity_free_cfg,
-            &DatabaseUrl::new(env.proxy_url.as_str().into()),
+            &DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
             GcBlobsOptions {
                 store: Some(gc_name.clone()),
                 all_stores: false,

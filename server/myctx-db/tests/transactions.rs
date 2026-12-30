@@ -162,7 +162,7 @@ async fn a_transaction_knows_who_asks_and_a_read_changes_nothing() -> Result<()>
 async fn the_pools_use_both_time_limits_of_their_options() -> Result<()> {
     isolated(async |db| {
         let pools = DbPools::connect(&PoolOptions {
-            url: DatabaseUrl::new(db.prepare().await?.into()),
+            url: DatabaseUrl::try_new(db.prepare().await?.into())?,
             max_connections: 1,
             file_max_connections: 1,
             statement_timeout: Duration::from_secs(11),

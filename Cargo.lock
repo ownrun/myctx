@@ -3179,6 +3179,7 @@ dependencies = [
  "percent-encoding",
  "rstest",
  "sqlx",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "uuid",

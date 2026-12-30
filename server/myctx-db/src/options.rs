@@ -10,11 +10,22 @@ use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use zeroize::Zeroizing;
 
 /// The address of a PostgreSQL database, usually with a password.
+///
+/// It is clear where the password ends. Otherwise `sqlx` could take a part of it for something else, such as a setting,
+/// and show it in the log.
 #[nutype(
     sanitize(with = |url: SecretText| normalize(url.expose())),
+    validate(with = check_login, error = UnclearDatabaseUrl),
     derive(Debug, Clone, AsRef)
 )]
 pub struct DatabaseUrl(SecretText);
+
+/// Does not show the address, because it has the password in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the address of the database must look like postgresql://user:password@host/database, without tabs and line breaks. Write %40 for every other @. In the password, also write %2F for /, %3F for ?, %23 for # and %25 for %"
+)]
+pub struct UnclearDatabaseUrl;
 
 #[derive(Debug, Clone)]
 pub struct PoolOptions {
@@ -46,16 +57,11 @@ pub struct QuotaOptions {
 /// 2. Rewrites Unix-socket peer URLs of the form `postgres(ql)://<user>[:<pass>]@/<db>?...host=/...`
 ///    into `postgres(ql):///<db>?user=<user>&...` because `url::Url` rejects userinfo with an empty host.
 ///    `sqlx` reads the query like a web form, so what has a meaning there is escaped.
-/// 3. Escapes `?` and `#` in the password, see [`escape_password`].
 fn normalize(raw: &str) -> SecretText {
     // Without `%`: the login may be escaped already.
-    const IN_QUERY: &AsciiSet = &CONTROLS.add(b'&').add(b'+').add(b'#');
+    const IN_QUERY: &AsciiSet = &CONTROLS.add(b'&').add(b'+').add(b'@');
 
-    let raw = escape_password(raw);
-    let raw = raw.as_str();
-    // The login comes first, because a password can have a `?`.
-    let (scheme, login, rest) = login_without_host(raw).unwrap_or(("", "", raw));
-    let Some((path, query)) = rest.split_once('?') else {
+    let Some((address, query)) = raw.split_once('?') else {
         return raw.into();
     };
     let kept: Vec<&str> = query
@@ -66,11 +72,10 @@ fn normalize(raw: &str) -> SecretText {
         kv.strip_prefix("host=")
             .is_some_and(|v| v.starts_with('/') || v.starts_with("%2F") || v.starts_with("%2f"))
     });
-    let (scheme, login, path) = if is_socket {
-        (scheme, login, path)
-    } else {
-        ("", "", &raw[..raw.len() - query.len() - 1])
-    };
+    let (scheme, login, path) = is_socket
+        .then(|| login_without_host(address))
+        .flatten()
+        .unwrap_or(("", "", address));
     let (user, password) = login.split_once(':').unwrap_or((login, ""));
     let moved = [("user=", user), ("password=", password)]
         .into_iter()
@@ -97,38 +102,16 @@ fn normalize(raw: &str) -> SecretText {
     url.as_str().into()
 }
 
-/// For `psql`, a login goes up to the first `@` before a `/`. For `sqlx`, a `?` or `#` ends it, and `sqlx` can then
-/// log the rest of the password as a setting that it does not know.
-fn escape_password(raw: &str) -> Zeroizing<String> {
-    const IN_PASSWORD: &AsciiSet = &AsciiSet::EMPTY.add(b'?').add(b'#');
-
-    let (before, password, after) = split_password(raw).unwrap_or((raw, "", ""));
-    // It has room for all of it, as in `normalize`.
-    let mut escaped = Zeroizing::new(String::with_capacity(3 * raw.len()));
-    escaped.push_str(before);
-    escaped.extend(utf8_percent_encode(password, IN_PASSWORD));
-    escaped.push_str(after);
-    escaped
-}
-
-/// The password, with what is before and after it.
-///
-/// `db.example:5432?user=alice@example.com` also looks like a login, but `sqlx` can use it, so it has none here. A
-/// password like `12?a=b` looks the same, so its `?` must be written as `%3F`.
-fn split_password(raw: &str) -> Option<(&str, &str, &str)> {
-    let (_, address) = split_scheme(raw)?;
-    let (login, _) = address.split_once('@')?;
-    let (name, password) = login.split_once(':')?;
-    let is_host = name.starts_with('[') || name.contains(['?', '#']);
-    let is_port_with_query = password.split_once('?').is_some_and(|(port, query)| {
-        (port.is_empty() || port.parse::<u16>().is_ok()) && query.contains('=')
-    });
-    if login.contains('/') || is_host || is_port_with_query {
-        return None;
+/// For `sqlx`, a `/`, `?` or `#` ends the login. If one of them is in the password, the `@` before the host comes after
+/// it. Without `//` there is no login, and `sqlx` takes all of it for the name of the database. It also drops tabs and
+/// line breaks without a word, which would change the password.
+fn check_login(url: &SecretText) -> Result<(), UnclearDatabaseUrl> {
+    let (_, address) = split_scheme(url.expose()).ok_or(UnclearDatabaseUrl)?;
+    let (_, after_login) = address.split_once(['/', '?', '#']).unwrap_or_default();
+    if after_login.contains('@') || address.contains(['\t', '\n', '\r']) {
+        return Err(UnclearDatabaseUrl);
     }
-    let (before, rest) = raw.split_at(raw.len() - address.len() + name.len() + 1);
-    let (password, after) = rest.split_at(password.len());
-    Some((before, password, after))
+    Ok(())
 }
 
 fn split_scheme(raw: &str) -> Option<(&str, &str)> {
@@ -141,7 +124,7 @@ fn split_scheme(raw: &str) -> Option<(&str, &str)> {
 /// The scheme, the login and what follows, if the address has a login but no host.
 fn login_without_host(raw: &str) -> Option<(&str, &str, &str)> {
     let (scheme, rest) = split_scheme(raw)?;
-    let (authority, rest) = rest.split_at(rest.find('/')?);
+    let (authority, rest) = rest.split_at(rest.find(['/', '#'])?);
     let login = authority.strip_suffix('@')?;
     (!login.is_empty()).then_some((scheme, login, rest))
 }
@@ -200,49 +183,70 @@ mod tests {
         "postgresql://alice:old@/context?user=context&password=pass&host=/run/postgresql",
         "postgresql:///context?user=context&password=pass&host=/run/postgresql"
     )]
-    #[case::a_query_after_the_host_is_no_login(
-        "postgresql://db.example:5432?user=alice@example.com&dbname=context",
-        "postgresql://db.example:5432?user=alice@example.com&dbname=context"
+    #[case::a_name_with_an_at_sign_after_the_host(
+        "postgresql://db.example:5432?user=alice%40example.com&dbname=context",
+        "postgresql://db.example:5432?user=alice%40example.com&dbname=context"
     )]
-    #[case::nor_is_one_after_an_ipv6_host(
-        "postgresql://[::1]?user=alice@example.com",
-        "postgresql://[::1]?user=alice@example.com"
-    )]
-    #[case::nor_is_a_host_without_a_port(
-        "postgresql://db.example?tag@example.com",
-        "postgresql://db.example?tag@example.com"
+    #[case::at_signs_in_the_login(
+        "postgresql://alice@example.com:p@ss@db.example/context",
+        "postgresql://alice@example.com:p@ss@db.example/context"
     )]
     #[case::non_socket_empty_host_untouched(
         "postgresql://context@/context",
         "postgresql://context@/context"
     )]
-    fn an_address_for_psql_also_works_here(#[case] raw: &str, #[case] expected: &str) {
-        assert_eq!(DatabaseUrl::new(raw.into()).as_ref().expose(), expected);
+    fn an_address_for_psql_also_works_here(
+        #[case] raw: &str,
+        #[case] expected: &str,
+    ) -> anyhow::Result<()> {
+        assert_eq!(
+            DatabaseUrl::try_new(raw.into())?.as_ref().expose(),
+            expected
+        );
+        Ok(())
     }
 
     #[rstest]
-    #[case::question_mark_after_a_number("12?abc")]
-    #[case::number_sign("12#abc")]
-    #[case::several("p?a=b#c&d+e?")]
-    #[case::colon_before_a_number("abc:12?a=b")]
-    #[case::number_that_is_no_port("123456?a=b")]
-    fn sqlx_reads_the_whole_password_before_a_host(#[case] password: &str) -> anyhow::Result<()> {
-        let raw = format!("postgresql://alice:{password}@db.example:5433/context?sslmode=require");
-        let url = DatabaseUrl::new(raw.into());
+    #[case::a_password_like_a_port_and_a_setting("postgresql://alice:12?a=b@db.example/context")]
+    #[case::a_password_with_a_question_mark("postgresql://alice:12?abc@db.example/context")]
+    #[case::a_password_with_a_number_sign("postgresql://alice:12#abc@db.example/context")]
+    #[case::a_password_with_a_slash("postgresql://alice:12/horse@db.example/context")]
+    #[case::a_password_with_an_at_sign_and_more("postgresql://alice:p@ss?horse@db.example")]
+    #[case::a_slash_for_a_socket("postgresql://alice:12/horse@/context?host=/run/postgresql")]
+    #[case::a_question_mark_for_a_socket("postgresql://alice:12?abc@/context?host=/run/postgresql")]
+    #[case::a_number_sign_for_a_socket("postgresql://alice:12#abc@/context?host=/run/postgresql")]
+    #[case::two_possible_hosts("postgresql://alice:pass@db.example/report@archive.example/2025")]
+    #[case::a_setting("postgresql://db.example:5432?user=alice@example.com")]
+    #[case::a_setting_after_an_ipv6_host("postgresql://[::1]?user=alice@example.com")]
+    #[case::a_number_sign("postgresql://db.example#note@example.com")]
+    #[case::no_slashes("postgresql:alice:horse@db.example/context")]
+    #[case::no_scheme("alice:horse@db.example/context")]
+    #[case::a_line_break("postgresql://alice:12\nhorse@db.example/context")]
+    #[case::a_carriage_return("postgresql://alice:12\rhorse@db.example/context")]
+    #[case::a_tab("postgresql://alice:12\thorse@db.example/context")]
+    fn an_unclear_address_is_refused(#[case] raw: &str) {
+        assert_eq!(
+            DatabaseUrl::try_new(raw.into()).err(),
+            Some(UnclearDatabaseUrl)
+        );
+    }
+
+    #[test]
+    fn sqlx_reads_the_whole_escaped_password_before_a_host() -> anyhow::Result<()> {
+        let raw = "postgresql://alice:p%3Fa=b%23c%2Fd%40e%25&f+@db.example:5433/context";
+        let url = DatabaseUrl::try_new(raw.into())?;
         let read = url.as_ref().expose().parse::<PgConnectOptions>()?;
         assert_eq!((read.get_host(), read.get_port()), ("db.example", 5433));
-        assert_eq!(read.get_username(), "alice");
-        assert_eq!(read.get_database(), Some("context"));
         let read = read.to_url_lossy();
         let found = percent_decode_str(read.password().unwrap_or_default()).decode_utf8()?;
-        assert_eq!(found, password);
+        assert_eq!(found, "p?a=b#c/d@e%&f+");
         Ok(())
     }
 
     #[test]
     fn sqlx_reads_the_whole_login_of_an_address_for_a_socket() -> anyhow::Result<()> {
-        let raw = "postgresql://a+b:c&d+e#f=g?h%26i%2Bé@/context?host=/run/postgresql";
-        let url = DatabaseUrl::new(raw.into());
+        let raw = "postgresql://a+b:c&d@e%23f=g%3Fh%26i%2Bé@/context?host=/run/postgresql";
+        let url = DatabaseUrl::try_new(raw.into())?;
         let read = url
             .as_ref()
             .expose()
@@ -250,9 +254,9 @@ mod tests {
             .to_url_lossy();
         let login = [Some(read.username()), read.password()]
             .map(|text| percent_decode_str(text.unwrap_or_default()).decode_utf8_lossy());
-        assert_eq!(login, ["a+b", "c&d+e#f=g?h&i+é"]);
+        assert_eq!(login, ["a+b", "c&d@e#f=g?h&i+é"]);
 
-        let again = DatabaseUrl::new(url.as_ref().clone());
+        let again = DatabaseUrl::try_new(url.as_ref().clone())?;
         assert_eq!(again.as_ref().expose(), url.as_ref().expose());
         Ok(())
     }
