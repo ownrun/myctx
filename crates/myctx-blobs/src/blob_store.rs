@@ -64,7 +64,7 @@ pub trait BlobStore: Send + Sync {
         expected_sha256: Option<&str>,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>>;
 
-    /// The size of the file in bytes, without reading it. `None` if the store does not have it.
+    /// The size of the file in bytes, without reading its contents. `None` if the store does not have it.
     fn size(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<u64>, BlobError>>;
 
     /// Delete a blob that no file uses. The server does so when an upload fails. Garbage collection uses

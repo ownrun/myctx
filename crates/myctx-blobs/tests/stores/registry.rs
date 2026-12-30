@@ -3,13 +3,12 @@ use std::fs;
 use std::io::Cursor;
 
 use anyhow::Result;
-use myctx_blobs::options::StoreOptions;
+use myctx_blobs::options::{RecipientPolicy, StoreOptions};
 use myctx_blobs::{
-    BlobStore as _, EncryptedStore, LocalStoreError, OpenRegistryError, OpenStoreError,
-    StoreRegistry,
+    BlobStore, EncryptedStore, LocalStoreError, OpenRegistryError, OpenStoreError, StoreRegistry,
 };
 use myctx_test_basics::TestTempDir;
-use myctx_test_stores::TestS3Fixture;
+use myctx_test_stores::{TestLocalEncFixture, TestS3Fixture};
 use myctx_types::{BlobRef, StoreName};
 use tokio::io::AsyncReadExt as _;
 
@@ -86,9 +85,6 @@ async fn registry_routes_writes_to_default_s3_and_reads_coexisting_local_and_s3(
 
 #[tokio::test]
 async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
-    use myctx_blobs::options::RecipientPolicy;
-    use myctx_test_stores::TestLocalEncFixture;
-
     let s3_fx = TestS3Fixture::open_default("reg-3store", "my_s3").await?;
     let enc_fx =
         TestLocalEncFixture::open_new("reg3-enc", "local_enc", RecipientPolicy::PqRequired).await?;
@@ -158,9 +154,6 @@ async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
 
 #[tokio::test]
 async fn stores_that_do_not_fit_together_are_not_opened() -> Result<()> {
-    use myctx_blobs::options::RecipientPolicy;
-    use myctx_test_stores::TestLocalEncFixture;
-
     let base = TestTempDir::new("registry-refused")?;
     let [first, second] = ["first", "second"].map(StoreName::try_new);
     let (first, second) = (first?, second?);
@@ -251,5 +244,32 @@ async fn a_damaged_file_of_an_unencrypted_store_is_never_read_in_full() -> Resul
     // A part has no checksum of its own.
     assert_eq!(read(0, Some(3)).await?, b"0rig");
     assert_eq!(read(9, None).await?, b"contents");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_part_of_a_file_with_another_checksum_is_refused() -> Result<()> {
+    let folder =
+        TestLocalEncFixture::open_new("other-hash", "folder", RecipientPolicy::PqRequired).await?;
+    let s3 = TestS3Fixture::open_default("other-hash", "s3").await?;
+    let stores: [&dyn BlobStore; 2] = [&folder.store, &s3.store];
+    for store in stores {
+        let put = store
+            .put(Box::pin(Cursor::new(b"original contents")), 1024)
+            .await?;
+        let other = "0".repeat(64);
+        for (sha256, opens) in [(put.sha256_hex.as_str(), true), (&other, false)] {
+            let part = store
+                .open_range(
+                    &put.blob_ref,
+                    0,
+                    Some(3),
+                    Some(put.size_bytes),
+                    Some(sha256),
+                )
+                .await;
+            assert_eq!(part.is_ok(), opens, "{}", put.blob_ref);
+        }
+    }
     Ok(())
 }

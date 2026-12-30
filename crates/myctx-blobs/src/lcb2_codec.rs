@@ -354,8 +354,8 @@ struct Lcb2StreamDecryptState {
 /// - For non-empty blobs, decrypts records `plan.c_first..=plan.c_last`, verifies exact upstream
 ///   byte count (rejecting both truncation and trailing junk), holds back the final plaintext
 ///   record on full-span reads until whole-object SHA-256 matches `footer.plaintext_sha256`, and
-///   yields exact sliced plaintext bytes. Opening the footer has compared that with the checksum of
-///   the caller.
+///   yields exact sliced plaintext bytes. Opening the footer has compared that with the checksum
+///   of the caller, if there is one.
 pub async fn build_lcb2_decrypt_stream(
     mut upstream: Pin<Box<dyn AsyncRead + Send>>,
     blob_id: BlobId,
