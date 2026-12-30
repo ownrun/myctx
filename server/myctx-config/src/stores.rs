@@ -53,7 +53,9 @@ pub async fn open_encrypted_store(
     identities: &AgeIdentities,
 ) -> Result<EncryptedStore> {
     let options = encrypted_store(&bundle.target, &bundle.files)?;
-    Ok(EncryptedStore::open(bundle.store_name.clone(), options, identities).await?)
+    EncryptedStore::open(bundle.store_name.clone(), options, identities)
+        .await
+        .with_context(|| format!("failed opening store {:?}", bundle.store_name))
 }
 
 fn all_stores(config: &Config) -> Result<BTreeMap<StoreName, StoreOptions>> {

@@ -71,13 +71,14 @@ pub async fn open_runtime_from_envelope_backend(
             &gen_cfg.commitment,
         )
         .map_err(|source| OpenStoreError::KeyFile {
-            gen_id: gen_cfg.id,
-            source,
+            location: backend.envelope_location(gen_cfg.id),
+            source: Box::new(source),
         })?;
         gen_keks.insert(gen_cfg.id, Arc::new(kek));
     }
 
-    let runtime = StoreKeyRuntime::new(store_id, encryption.active_gen, gen_keks)?;
+    let runtime = StoreKeyRuntime::new(store_id, encryption.active_gen, gen_keks)
+        .map_err(OpenStoreError::Generations)?;
     Ok(Arc::new(runtime))
 }
 

@@ -91,8 +91,12 @@ pub enum KeyStoreError {
     },
     #[error(transparent)]
     Dir(#[from] DirError),
-    #[error("the task that reads or writes the key failed")]
-    Task(#[from] JoinError),
+    #[error("the task that reads or writes {location} failed")]
+    Task {
+        location: String,
+        #[source]
+        source: JoinError,
+    },
 }
 
 /// Why a store cannot be opened.
@@ -104,14 +108,15 @@ pub enum OpenStoreError {
     S3(#[from] S3Error),
     #[error(transparent)]
     ReadKey(#[from] KeyStoreError),
-    #[error("the key file of generation {gen_id} cannot be opened")]
+    #[error("key {location} cannot be opened")]
     KeyFile {
-        gen_id: u32,
+        location: String,
         #[source]
-        source: KeyFileError,
+        source: Box<KeyFileError>,
     },
+    /// All key files were opened, but the active one is not among them.
     #[error(transparent)]
-    Generations(#[from] KeyFileError),
+    Generations(KeyFileError),
 }
 
 /// Narrow backend abstraction for Tier 1 `keys/gen-<N>.age` envelope storage (RFC 0008 Section 4.2).

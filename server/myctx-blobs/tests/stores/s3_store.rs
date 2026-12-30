@@ -249,10 +249,15 @@ async fn s3_blob_store_aborts_multipart_on_oversized_stream_and_rejects_bad_comm
     ));
     let mut other_prefix = fx.options.clone();
     other_prefix.connection.prefix = "other".parse()?;
-    assert!(matches!(
-        open(other_prefix).await,
-        Err(OpenStoreError::ReadKey(_))
-    ));
+    let missing = open(other_prefix)
+        .await
+        .err()
+        .context("opened without a key")?;
+    assert!(matches!(missing, OpenStoreError::ReadKey(_)));
+    assert_eq!(
+        missing.to_string(),
+        "key s3://myctx-blobs/other/keys/gen-1.age not found"
+    );
     let gen_key = store.options().connection.gen_key_object_key(1);
     assert!(mock.mutate_object_bytes(&gen_key, true, |bytes| {
         if let Some(last) = bytes.last_mut() {
@@ -261,7 +266,8 @@ async fn s3_blob_store_aborts_multipart_on_oversized_stream_and_rejects_bad_comm
     }));
     assert!(matches!(
         reopen().await,
-        Err(OpenStoreError::KeyFile { gen_id: 1, .. })
+        Err(OpenStoreError::KeyFile { location, .. })
+            if location == format!("s3://myctx-blobs/{gen_key}")
     ));
     Ok(())
 }

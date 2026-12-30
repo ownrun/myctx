@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fs;
 use std::io::Cursor;
 
 use anyhow::{Context as _, Result};
@@ -208,9 +209,11 @@ async fn stores_that_do_not_fit_together_are_not_opened() -> Result<()> {
         OpenStoreError::Local(LocalStoreError::EncryptedEntry { .. })
     ));
 
+    let inside = encrypted.root.join("inside");
+    fs::create_dir(&inside)?;
     let nested = || {
         BTreeMap::from([
-            (first.clone(), plaintext(encrypted.root.join("inside"))),
+            (first.clone(), plaintext(inside.clone())),
             (encrypted.store_name.clone(), encrypted.store_options()),
         ])
     };

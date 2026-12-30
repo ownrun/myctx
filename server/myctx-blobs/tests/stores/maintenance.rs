@@ -667,6 +667,24 @@ async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<(
         .await
         .is_err()
     );
+
+    // A store that cannot be opened is named
+    fs::remove_file(enc_dir.join(".myctx-store"))?;
+    let error = run_recover_blob_from_store(
+        &cli_bundle,
+        AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?,
+        &RecoverBlobFromStoreOptions {
+            blob_id,
+            output_path: base.join("not-recovered.bin"),
+        },
+    )
+    .await
+    .err()
+    .context("opened a store without a marker")?;
+    assert_eq!(
+        error.to_string(),
+        format!("failed opening store {:?}", cli_bundle.store_name)
+    );
     Ok(())
 }
 

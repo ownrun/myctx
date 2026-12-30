@@ -43,11 +43,21 @@ impl LocalKeyEnvelopeBackend {
     }
 }
 
+async fn blocking<T: Send + 'static>(
+    location: String,
+    work: impl FnOnce() -> Result<T, KeyStoreError> + Send + 'static,
+) -> Result<T, KeyStoreError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|source| KeyStoreError::Task { location, source })?
+}
+
 impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
     fn list_generations(&self) -> BoxFuture<'_, Result<ListedGenerations, KeyStoreError>> {
         let keys_dir = self.keys_dir.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || -> Result<ListedGenerations, KeyStoreError> {
+            let location = keys_dir.path().display().to_string();
+            blocking(location, move || {
                 let names = keys_dir
                     .read_dir_names()
                     .map_err(|err| DirError::io("listing the keys in", keys_dir.path(), err))?;
@@ -80,7 +90,7 @@ impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
                     non_canonical,
                 })
             })
-            .await?
+            .await
         })
     }
 
@@ -90,7 +100,8 @@ impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
     ) -> BoxFuture<'_, Result<VersionedEnvelope, KeyStoreError>> {
         let this = self.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || this.read_envelope_sync(gen_id)).await?
+            let location = this.envelope_location(gen_id);
+            blocking(location, move || this.read_envelope_sync(gen_id)).await
         })
     }
 
@@ -102,7 +113,7 @@ impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
         let this = self.clone();
         let payload = bytes.to_vec();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || -> Result<EnvelopeVersion, KeyStoreError> {
+            blocking(this.envelope_location(gen_id), move || {
                 let final_name = format!("gen-{gen_id}.age");
                 let tmp_name = format!(".gen-{gen_id}.age.init-{}", Uuid::now_v7());
                 match this.keys_dir.write_and_publish_no_replace_0600(
@@ -118,7 +129,7 @@ impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
                 let sha_hex = encode_hex_lower(&Sha256::digest(&payload));
                 Ok(EnvelopeVersion::LocalSha256(sha_hex))
             })
-            .await?
+            .await
         })
     }
 
@@ -137,7 +148,7 @@ impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
                     this.envelope_location(gen_id),
                 ));
             };
-            tokio::task::spawn_blocking(move || -> Result<EnvelopeVersion, KeyStoreError> {
+            blocking(this.envelope_location(gen_id), move || {
                 let final_name = format!("gen-{gen_id}.age");
                 // Only one command can create this file, so the check and the rename belong together.
                 let tmp_name = format!(".gen-{gen_id}.age.rewrap");
@@ -168,7 +179,7 @@ impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
                 let new_sha = encode_hex_lower(&Sha256::digest(&payload));
                 Ok(EnvelopeVersion::LocalSha256(new_sha))
             })
-            .await?
+            .await
         })
     }
 
