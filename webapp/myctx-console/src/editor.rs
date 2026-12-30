@@ -610,10 +610,11 @@ fn summarize_body_change(old_body: &str, new_body: &str) -> String {
             .filter(|heading| !heading.trim().is_empty())
             .collect()
     };
-    let old_headings = headings(&old_norm);
+    let old_headings: std::collections::BTreeSet<String> =
+        headings(&old_norm).into_iter().collect();
     let new_heading = headings(&new_norm)
         .into_iter()
-        .find(|heading| !old_headings.contains(heading))
+        .find(|heading| added_count > 0 && !old_headings.contains(heading))
         .map(|heading| {
             if heading.chars().count() > 48 {
                 let clipped: String = heading.chars().take(45).collect();
@@ -1250,6 +1251,12 @@ mod tests {
         assert_eq!(
             summarize_body_change("a", "a\n#nospace\n####### seven\n###   "),
             "Updated body (+3 lines)"
+        );
+
+        // Without the empty line, `Notes` is a heading, but nobody added it.
+        assert_eq!(
+            summarize_body_change("Notes\n\n---", "Notes\n---"),
+            "Updated body (-1 line)"
         );
 
         // A comment in code is no heading, and the reason has no formatting.

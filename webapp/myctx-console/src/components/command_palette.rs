@@ -875,11 +875,9 @@ pub fn CommandPalette(
                                                                 }).collect_view()}
                                                             </span>
                                                         }.into_any())
-                                                    } else if !doc.snippet.trim().is_empty() {
-                                                        let cleaned = preview_line(&doc.snippet);
-                                                        Some(view! { <span class="palette-item-snippet">{cleaned}</span> }.into_any())
                                                     } else {
-                                                        None
+                                                        let line = preview_line(&doc.snippet);
+                                                        (!line.is_empty()).then(|| view! { <span class="palette-item-snippet">{line}</span> }.into_any())
                                                     }
                                                 } else {
                                                     None

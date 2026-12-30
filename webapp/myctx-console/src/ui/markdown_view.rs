@@ -560,6 +560,7 @@ mod tests {
             ("- a\n- b\n\n3. c\n4. d", "a b 3. c 4. d"),
             ("> a_b * c | d #1\n\n```sh\n# x\n```", "a_b * c | d #1 # x"),
             ("![Map](a.png)", "[Image: Map]"),
+            ("---\n\n", ""),
         ]
         .into_iter()
         .for_each(|(source, line)| assert_eq!(preview_line(source), line, "{source}"));

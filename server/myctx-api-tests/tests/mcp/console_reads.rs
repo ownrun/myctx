@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+const NOTES: &str = "Bring the dossier and the **important** checklist.\n\n| Item | Place |\n|---|---|\n| Keys | Drawer |";
+
 struct PreviewFixtures {
     fam_document_id: RecordUuid,
     archived_document_id: Uuid,
@@ -161,7 +163,7 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
         json!({
             "space": "family",
             "title": "Dossier notes",
-            "text": "Bring the dossier and the **important** checklist.\n\n- Keys",
+            "text": NOTES,
             "reason": "Seed ordinary search hit"
         }),
     )
@@ -420,10 +422,17 @@ async fn verify_preview_overview_documents_and_detail(
         .iter()
         .find(|i| i["title"] == "Dossier notes")
         .context("expected the ordinary document in the list")?;
-    assert_eq!(
-        notes["snippet"],
-        "Bring the dossier and the **important** checklist.\n\n- Keys"
-    );
+    assert_eq!(notes["snippet"], NOTES);
+    assert!(notes["snippet_segments"].is_null());
+    // Only the title has this word, so nothing in the text is marked.
+    let by_title = alice
+        .get_json("/api/content/records?kind=document&query=notes&space=family")
+        .await?;
+    let notes = json_arr(&by_title, "records")?
+        .iter()
+        .find(|i| i["title"] == "Dossier notes")
+        .context("expected the ordinary document by its title")?;
+    assert_eq!(notes["snippet"], NOTES);
     assert!(notes["snippet_segments"].is_null());
 
     // Oversized search query (>500 chars) -> 400

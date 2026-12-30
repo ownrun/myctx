@@ -239,11 +239,9 @@ fn RecordRow(
             }
             .into_any(),
         )
-    } else if !doc.snippet.trim().is_empty() {
-        let cleaned = preview_line(&doc.snippet);
-        Some(view! { <span class="doc-row-snippet">{cleaned}</span> }.into_any())
     } else {
-        None
+        let line = preview_line(&doc.snippet);
+        (!line.is_empty()).then(|| view! { <span class="doc-row-snippet">{line}</span> }.into_any())
     };
 
     let expiry_info: Option<(String, &'static str)> = match days_left {
