@@ -65,7 +65,11 @@ impl Keys {
         self.0.as_ref().map(|key| key.id().to_string())
     }
 
-    pub fn seal_text(&self, record: RecordUuid, text: &str) -> Result<SealedValue, ServiceError> {
+    pub fn seal_text(
+        &self,
+        record: RecordUuid,
+        text: &RecordText,
+    ) -> Result<SealedValue, ServiceError> {
         self.key()?.seal_text(record, text).map_err(failed)
     }
 
@@ -74,12 +78,12 @@ impl Keys {
         &self,
         record: RecordUuid,
         sensitive: bool,
-        text: &'a str,
+        text: &'a RecordText,
     ) -> Result<(&'a str, Option<SealedValue>), ServiceError> {
         if sensitive {
             Ok(("", Some(self.seal_text(record, text)?)))
         } else {
-            Ok((text, None))
+            Ok((text.as_ref().expose(), None))
         }
     }
 
@@ -94,7 +98,7 @@ impl Keys {
     pub fn seal_upload(
         &self,
         file: VersionUuid,
-        description: &str,
+        description: &RecordText,
     ) -> Result<SealedValue, ServiceError> {
         self.key()?.seal_upload(file, description).map_err(failed)
     }
@@ -178,17 +182,18 @@ mod tests {
     fn a_sensitive_text_is_never_stored_readable() -> anyhow::Result<()> {
         let keys = Keys::from(new_database_key()?.1);
         let record = RecordUuid::now_v7();
-        let (readable, sealed) = keys.stored_text(record, true, "DEMO")?;
+        let text: RecordText = "DEMO".parse()?;
+        let (readable, sealed) = keys.stored_text(record, true, &text)?;
         let sealed = sealed.context("not encrypted")?;
         assert_eq!(
             (readable, keys.open_text(record, &sealed)?.as_ref().expose()),
             ("", "DEMO")
         );
-        assert_eq!(keys.stored_text(record, false, "DEMO")?, ("DEMO", None));
+        assert_eq!(keys.stored_text(record, false, &text)?, ("DEMO", None));
 
         // Without a key, only ordinary texts can be saved.
-        assert!(Keys::default().stored_text(record, true, "DEMO").is_err());
-        assert!(Keys::default().stored_text(record, false, "DEMO").is_ok());
+        assert!(Keys::default().stored_text(record, true, &text).is_err());
+        assert!(Keys::default().stored_text(record, false, &text).is_ok());
         Ok(())
     }
 }

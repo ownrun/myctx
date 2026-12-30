@@ -396,7 +396,7 @@ async fn seal_texts(conn: &mut PgConnection, key: &DatabaseKey, fields: &Fields)
                 },
             );
             Ok(key
-                .seal_text(RecordUuid::from_non_nil(*record)?, &text)?
+                .seal_text(RecordUuid::from_non_nil(*record)?, &text.parse()?)?
                 .into_inner())
         })
         .collect::<Result<Vec<_>>>()?;
@@ -427,7 +427,8 @@ async fn seal_uploads(conn: &mut PgConnection, key: &DatabaseKey) -> Result<()> 
     let (files, sealed): (Vec<Uuid>, Vec<Vec<u8>>) = rows
         .iter()
         .map(|(file, description)| {
-            let sealed = key.seal_upload(VersionUuid::from_non_nil(*file)?, description)?;
+            let sealed =
+                key.seal_upload(VersionUuid::from_non_nil(*file)?, &description.parse()?)?;
             Ok((*file, sealed.into_inner()))
         })
         .collect::<Result<Vec<_>>>()?

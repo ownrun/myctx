@@ -2,9 +2,12 @@
 //!
 //! Never knows: Where it is saved.
 //!
-//! One random database key encrypts sensitive texts, and the logins of services with what else belongs to their
-//! plugins, such as a list of passwords. The database holds it as a [`SealedKey`], an `age` file for the server key and
-//! for the recovery key. Only that makes and opens a [`DatabaseKey`].
+//! One random key, the database key, encrypts the texts of sensitive records and the logins of plugins. It also encrypts
+//! other secrets of a plugin, such as a list of passwords.
+//!
+//! The database holds this key only as a [`SealedKey`], an `age` file that two keys can open: the server key, which the
+//! server has, and the recovery key, which a person keeps elsewhere in case the server key is lost. Only a
+//! [`SealedKey`] makes and opens a [`DatabaseKey`].
 //!
 //! No error and no `Debug` shows a key, a login or a text.
 //!

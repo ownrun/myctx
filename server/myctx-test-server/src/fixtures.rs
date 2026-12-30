@@ -900,7 +900,7 @@ pub fn protect<'a>(
         return Ok((text, None));
     }
     let sealed = keys
-        .seal_text(record, text)
+        .seal_text(record, &text.parse()?)
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     Ok(("", Some(SealedValue::into_inner(sealed))))
 }

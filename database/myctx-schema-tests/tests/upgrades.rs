@@ -593,7 +593,7 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
             .await?;
             for (version, text) in (1i32..).zip(texts) {
                 let sealed = sensitive
-                    .then(|| key.seal_text(name(*n)?, text).map_err(anyhow::Error::from))
+                    .then(|| key.seal_text(name(*n)?, &text.parse()?).map_err(anyhow::Error::from))
                     .transpose()?;
                 sqlx::query(
                     "INSERT INTO context.record_versions (record_id, kind, version, title, body, sealed, tags, created_at, replaced_at)
