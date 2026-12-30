@@ -15,7 +15,7 @@ use myctx_search::documents::{DocumentListRow, catalog, relations};
 use myctx_search::lists::list_with_tags;
 use myctx_types::{AclRole, SpaceName};
 
-use self::parsing::{clean_browse_snippet, list_query, parse_tags_filter, strip_bold};
+use self::parsing::{list_query, parse_tags_filter, strip_bold};
 use self::views::{overview_view, relations_view, tag_summary};
 use crate::ConsoleState;
 use crate::http::{
@@ -64,13 +64,12 @@ fn plain_text(segments: &[SnippetSegment]) -> String {
 
 fn record_summary(mut row: DocumentListRow) -> ContentDocumentSummary {
     let segments = row.snippet.unwrap_or_default();
-    // Only a search marks words.
-    let (snippet, snippet_segments) = if row.match_type.is_some() {
+    // The marked words can be in the middle of the formatting, so the console cannot read that text as Markdown.
+    let (snippet, snippet_segments) = if segments.iter().any(|segment| segment.highlight) {
         let segments = strip_bold(segments);
-        let plain = plain_text(&segments);
-        (plain, (!segments.is_empty()).then_some(segments))
+        (plain_text(&segments), Some(segments))
     } else {
-        (clean_browse_snippet(&plain_text(&segments)), None)
+        (plain_text(&segments), None)
     };
     let attached_to = row
         .file

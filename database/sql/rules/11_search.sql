@@ -32,7 +32,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
                     (SELECT languages FROM context.search_settings),b.passages,
                     context.later_match(i.id,w.terms::tsquery))
                 WHEN w.match_type='page' THEN context.page_match(i.id,w.extractor,w.page,p_query)
-                ELSE left(regexp_replace(left(t.body,1000),'\s+',' ','g'),240)
+                ELSE left(t.body,240)
            END,i.tags,i.external_key,i.starts_on,i.ends_on,i.revision,i.updated_at,
            context.person_name(i.updated_by),w.score,w.match_type
     FROM context.search_records(p_query,nullif(lower(btrim(p_space)),''),p_prefix,p_kind,
@@ -129,7 +129,8 @@ GRANT EXECUTE ON FUNCTION context.search_vector(text, text[], text) TO myctx_use
 
 -- A document body is supplied by the caller under document RLS. Stop at
 -- the first language with a highlight and evaluate ts_headline only once
--- per language. Keep the original fallback and whitespace handling.
+-- per language. Without a highlight it returns the start of the body with its
+-- lines, because the console reads it as Markdown.
 -- The characters 2 and 3 enclose each match (split_matches in myctx-search reads them).
 -- Text does not contain them, but it does contain ** for bold.
 CREATE FUNCTION context.search_headline(body text, terms tsquery, languages regconfig[]) RETURNS text
@@ -146,7 +147,7 @@ BEGIN
       RETURN left(regexp_replace(fragment, '\s+', ' ', 'g'), 260);
     END IF;
   END LOOP;
-  RETURN regexp_replace(left(body, 240), '\s+', ' ', 'g');
+  RETURN left(body, 240);
 END;
 $$;
 GRANT EXECUTE ON FUNCTION context.search_headline(text, tsquery, regconfig[]) TO myctx_user;
@@ -265,7 +266,7 @@ BEGIN
     IF later IS NOT NULL THEN RETURN context.search_headline(substr(body, later, 25000), terms, configs); END IF;
     fragment := context.preview_window(body, terms, configs, m);
     IF fragment = '' THEN
-        RETURN regexp_replace(left(body, 240), '\s+', ' ', 'g');
+        RETURN left(body, 240);
     END IF;
     IF fragment IS NOT NULL THEN
         fragment := context.search_headline(fragment, terms, configs);

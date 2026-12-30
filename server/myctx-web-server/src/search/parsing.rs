@@ -71,19 +71,5 @@ pub fn strip_bold(segments: Vec<SnippetSegment>) -> Vec<SnippetSegment> {
         .collect()
 }
 
-/// Strip Markdown table pipe/divider noise and heading `#` markers from browse/expiring
-/// plain-text snippets so list previews read like clean prose.
-pub fn clean_browse_snippet(raw: &str) -> String {
-    raw.split_whitespace()
-        .map(|token| token.trim_matches(|c| matches!(c, '|' | '#' | '*')))
-        .filter(|token| {
-            !token
-                .chars()
-                .all(|c| matches!(c, '-' | ':' | '=' | '_' | '|'))
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 #[cfg(test)]
 mod tests;

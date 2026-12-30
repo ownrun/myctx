@@ -32,8 +32,7 @@ pub(crate) enum SearchPreview {
     Headline {
         terms: String,
     },
-    Title,
-    Browse,
+    Start,
     Passage {
         start_char: i32,
         end_char: i32,
@@ -411,8 +410,7 @@ async fn lexical_with_timing(
                 _ if !row.can_read || row.sensitive => None,
                 (_, Some((page, extractor)), _) => Some(SearchPreview::Page { extractor, page }),
                 (Some(terms), ..) => Some(SearchPreview::Headline { terms }),
-                (None, _, Some("title+fts")) => Some(SearchPreview::Title),
-                (None, _, Some("filter")) => Some(SearchPreview::Browse),
+                (None, _, Some("title+fts" | "filter")) => Some(SearchPreview::Start),
                 _ => None,
             };
             Ok(row)
