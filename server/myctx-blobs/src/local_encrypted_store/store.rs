@@ -4,7 +4,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use anyhow::Result;
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{
     BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture, LCB2_FOOTER_BYTES,
@@ -17,7 +16,7 @@ use super::gc::delete_local_encrypted_blob_sync;
 use super::marker::{LocalStoreMarker, read_and_validate_marker};
 use crate::blob_store::{BlobRangeStream, BlobStore};
 use crate::crypto::{AuthenticatedLcb2Footer, GenerationKey, StoreKeyRuntime, plan_lcb2_range};
-use crate::encrypted_store::{extract_encrypted_blob_id, resolve_write_gen_kek};
+use crate::encrypted_store::{OpenStoreError, extract_encrypted_blob_id, resolve_write_gen_kek};
 use crate::layout::{LocalStoreError, check_local_encrypted_no_cas_artifacts};
 use crate::lcb2_codec::{
     VerifiedBlobReport, build_lcb2_decrypt_stream, decrypt_small_lcb2_to_range_stream,
@@ -127,7 +126,7 @@ impl LocalEncryptedBlobStore {
         store_name: StoreName,
         options: LocalEncryptedOptions,
         identities: &AgeIdentities,
-    ) -> Result<Self> {
+    ) -> Result<Self, OpenStoreError> {
         let LocalEncryptedDirs {
             root: root_dir,
             marker,
@@ -137,13 +136,9 @@ impl LocalEncryptedBlobStore {
         } = LocalEncryptedDirs::open(&store_name, &options.blob_dir, options.encryption.store_id)?;
 
         let env_backend = LocalKeyEnvelopeBackend::new(keys_dir.clone());
-        let runtime = open_runtime_from_envelope_backend(
-            &store_name,
-            &options.encryption,
-            &env_backend,
-            identities,
-        )
-        .await?;
+        let runtime =
+            open_runtime_from_envelope_backend(&options.encryption, &env_backend, identities)
+                .await?;
 
         Ok(Self {
             store_name,

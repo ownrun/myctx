@@ -232,8 +232,9 @@ pub async fn run_recover_blob_from_store(
         );
     }
 
-    let store =
-        EncryptedStore::open(bundle.store_name.clone(), bundle.store.clone(), &identities).await?;
+    let store = EncryptedStore::open(bundle.store_name.clone(), bundle.store.clone(), &identities)
+        .await
+        .with_context(|| format!("failed opening store {:?}", bundle.store_name))?;
     drop(identities);
 
     let footer = store

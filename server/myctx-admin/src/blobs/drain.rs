@@ -49,7 +49,8 @@ pub async fn run_keys_drain_uploads(
         bundle.store_name.clone(),
         stores::s3_connection(&bundle.store),
         &bundle.credentials,
-    )?;
+    )
+    .with_context(|| format!("failed opening store {:?}", bundle.store_name))?;
 
     let rows = if let Some(gen_id) = gen_filter {
         sqlx::query(

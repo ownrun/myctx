@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
-use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{
@@ -22,7 +21,7 @@ use crate::crypto::{
     plan_lcb2_range,
 };
 use crate::encrypted_store::{
-    S3KeyEnvelopeBackend, extract_encrypted_blob_id, resolve_write_gen_kek,
+    OpenStoreError, S3KeyEnvelopeBackend, extract_encrypted_blob_id, resolve_write_gen_kek,
 };
 pub use crate::lcb2_codec::VerifiedBlobReport;
 use crate::lcb2_codec::{
@@ -120,17 +119,12 @@ impl S3EncryptedBlobStore {
         options: S3StoreOptions,
         credentials: &S3Credentials,
         identities: &AgeIdentities,
-    ) -> Result<Self> {
-        let client = S3Client::new(&options.connection, credentials)
-            .with_context(|| format!("failed initializing S3 client for store {store_name:?}"))?;
+    ) -> Result<Self, OpenStoreError> {
+        let client = S3Client::new(&options.connection, credentials)?;
         let env_backend = S3KeyEnvelopeBackend::new(client.clone(), options.connection.clone());
-        let runtime = open_runtime_from_envelope_backend(
-            &store_name,
-            &options.encryption,
-            &env_backend,
-            identities,
-        )
-        .await?;
+        let runtime =
+            open_runtime_from_envelope_backend(&options.encryption, &env_backend, identities)
+                .await?;
 
         Ok(Self {
             store_name,
@@ -829,10 +823,8 @@ impl S3EncryptedGcStore {
         store_name: StoreName,
         connection: S3Connection,
         credentials: &S3Credentials,
-    ) -> Result<Self> {
-        let client = S3Client::new(&connection, credentials).with_context(|| {
-            format!("failed initializing S3 GC client for store {store_name:?}")
-        })?;
+    ) -> Result<Self, S3Error> {
+        let client = S3Client::new(&connection, credentials)?;
         Ok(Self {
             store_name,
             connection,

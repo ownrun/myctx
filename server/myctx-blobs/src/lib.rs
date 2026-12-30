@@ -35,7 +35,7 @@ mod safe_fs;
 pub mod uploads;
 
 pub use blob_store::{BlobRangeStream, BlobStore, BlobStoreGc, LocalPlaintextBlobStore};
-pub use encrypted_store::EncryptedStore;
+pub use encrypted_store::{EncryptedStore, OpenStoreError};
 pub use layout::LocalStoreError;
 #[cfg(unix)]
 pub use layout::local_store_backup_paths;
@@ -45,7 +45,7 @@ pub use local_encrypted_store::{
     LocalEncryptedBlobStore, LocalEncryptedGcStore, LocalQualifyCheck, LocalQualifyReport,
     TmpSweepStats, run_local_filesystem_qualification,
 };
-pub use registry::StoreRegistry;
+pub use registry::{OpenRegistryError, StoreRegistry};
 pub use s3::{S3QualificationReport, run_s3_provider_qualification};
 pub use s3_store::{S3EncryptedBlobStore, S3EncryptedGcStore};
 #[cfg(unix)]

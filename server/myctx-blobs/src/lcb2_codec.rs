@@ -4,7 +4,6 @@ use std::io::{Cursor, ErrorKind};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use futures_util::stream;
 use myctx_age_keys::AgeIdentities;
@@ -25,7 +24,7 @@ use crate::crypto::{
     derive_lcb2_stream_key, encrypt_lcb2_record, open_lcb2_footer, plan_lcb2_range,
     seal_lcb2_footer,
 };
-use crate::encrypted_store::KeyEnvelopeBackend;
+use crate::encrypted_store::{KeyEnvelopeBackend, OpenStoreError};
 use crate::options::EncryptionOptions;
 
 /// Read buffer size for streaming `LCB2` encryption (`64 KiB` keeps RAM O(1)).
@@ -56,25 +55,14 @@ pub struct Lcb2EncryptedStreamSummary {
 /// `encryption.generations` through a [`KeyEnvelopeBackend`], and construct the immutable
 /// [`StoreKeyRuntime`]. It does not keep the private `age` keys. The caller drops them.
 pub async fn open_runtime_from_envelope_backend(
-    store_name: &StoreName,
     encryption: &EncryptionOptions,
     backend: &dyn KeyEnvelopeBackend,
     identities: &AgeIdentities,
-) -> Result<Arc<StoreKeyRuntime>> {
+) -> Result<Arc<StoreKeyRuntime>, OpenStoreError> {
     let store_id = encryption.store_id;
-    if encryption.generations.is_empty() {
-        anyhow::bail!("encrypted store {store_name:?} must configure at least one generation");
-    }
-
     let mut gen_keks = HashMap::with_capacity(encryption.generations.len());
     for gen_cfg in &encryption.generations {
-        let loc = backend.envelope_location(gen_cfg.id);
-        let envelope = backend.read_envelope(gen_cfg.id).await.with_context(|| {
-            format!(
-                "failed reading generation {} KEK envelope at {loc} for store {store_name:?}",
-                gen_cfg.id
-            )
-        })?;
+        let envelope = backend.read_envelope(gen_cfg.id).await?;
         let kek = decrypt_gen_kek_envelope(
             &envelope.bytes,
             identities,
@@ -82,16 +70,15 @@ pub async fn open_runtime_from_envelope_backend(
             gen_cfg.id,
             &gen_cfg.commitment,
         )
-        .with_context(|| {
-            format!(
-                "failed decrypting/verifying generation {} KEK envelope for store {store_name:?}",
-                gen_cfg.id
-            )
+        .map_err(|source| OpenStoreError::KeyFile {
+            location: backend.envelope_location(gen_cfg.id),
+            source: Box::new(source),
         })?;
         gen_keks.insert(gen_cfg.id, Arc::new(kek));
     }
 
-    let runtime = StoreKeyRuntime::new(store_id, encryption.active_gen, gen_keks)?;
+    let runtime = StoreKeyRuntime::new(store_id, encryption.active_gen, gen_keks)
+        .map_err(OpenStoreError::Generations)?;
     Ok(Arc::new(runtime))
 }
 
@@ -749,6 +736,7 @@ where
 mod tests {
     use std::io::Cursor;
 
+    use anyhow::Result;
     use myctx_types::blob::LCB2_CHUNK_BYTES;
 
     use super::*;

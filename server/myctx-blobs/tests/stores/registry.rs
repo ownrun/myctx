@@ -1,9 +1,13 @@
 use std::collections::BTreeMap;
+use std::fs;
 use std::io::Cursor;
 
 use anyhow::{Context as _, Result};
 use myctx_blobs::options::StoreOptions;
-use myctx_blobs::{BlobStore as _, EncryptedStore, StoreRegistry};
+use myctx_blobs::{
+    BlobStore as _, EncryptedStore, LocalStoreError, OpenRegistryError, OpenStoreError,
+    StoreRegistry,
+};
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::TestS3Fixture;
 use myctx_types::{BlobRef, StoreName};
@@ -162,5 +166,64 @@ async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
     // Mount-aware readiness check passes for all local stores
     registry.verify_local_stores_health()?;
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn stores_that_do_not_fit_together_are_not_opened() -> Result<()> {
+    use myctx_blobs::options::RecipientPolicy;
+    use myctx_test_stores::TestLocalEncFixture;
+
+    let base = TestTempDir::new("registry-refused")?;
+    let [first, second] = ["first", "second"].map(StoreName::try_new);
+    let (first, second) = (first?, second?);
+    let plaintext = |folder| StoreOptions::LocalPlaintext { blob_dir: folder };
+
+    let two = BTreeMap::from([
+        (first.clone(), plaintext(base.join("first"))),
+        (second.clone(), plaintext(base.join("second"))),
+    ]);
+    assert!(matches!(
+        StoreRegistry::open(first.clone(), two).await,
+        Err(OpenRegistryError::TwoPlaintextStores)
+    ));
+
+    let one = BTreeMap::from([(first.clone(), plaintext(base.join("first")))]);
+    assert!(matches!(
+        StoreRegistry::open(second.clone(), one).await,
+        Err(OpenRegistryError::NoDefaultStore(name)) if name == second
+    ));
+
+    let encrypted =
+        TestLocalEncFixture::open_new("registry-refused-enc", "enc", RecipientPolicy::PqRequired)
+            .await?;
+    let same_folder = BTreeMap::from([(first.clone(), plaintext(encrypted.root.clone()))]);
+    let Err(OpenRegistryError::Store { name, source }) =
+        StoreRegistry::open(first.clone(), same_folder).await
+    else {
+        anyhow::bail!("opened an encrypted store as one without encryption");
+    };
+    assert_eq!(name, first);
+    assert!(matches!(
+        *source,
+        OpenStoreError::Local(LocalStoreError::EncryptedEntry { .. })
+    ));
+
+    let inside = encrypted.root.join("inside");
+    fs::create_dir(&inside)?;
+    let nested = || {
+        BTreeMap::from([
+            (first.clone(), plaintext(inside.clone())),
+            (encrypted.store_name.clone(), encrypted.store_options()),
+        ])
+    };
+    assert!(matches!(
+        StoreRegistry::open(first.clone(), nested()).await,
+        Err(OpenRegistryError::Overlap(_))
+    ));
+    assert!(matches!(
+        StoreRegistry::open_encrypted_stores(nested()).await,
+        Err(OpenRegistryError::Overlap(_))
+    ));
     Ok(())
 }
