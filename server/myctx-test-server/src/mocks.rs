@@ -568,16 +568,17 @@ impl ImapTransport for MockImapTransport {
             if matches_query && matches_from {
                 messages.push(ImapSearchHit {
                     uid: ImapUid::try_new(202).map_err(ValidationError::from)?,
-                    from: from.to_string(),
-                    to: "Alice <alice@gmail.com>".to_string(),
-                    subject: subject.to_string(),
-                    date: "2026-12-12T10:15:00Z".parse().ok(),
-                    message_id: Some("<uscis-receipt-202@uscis.dhs.gov>".to_string()),
-                    in_reply_to: None,
-                    references: Vec::new(),
+                    raw_headers: format!(
+                        "From: {from}\r\n\
+                         To: Alice <alice@gmail.com>\r\n\
+                         Subject: {subject}\r\n\
+                         Date: Sat, 12 Dec 2026 10:15:00 +0000\r\n\
+                         Message-ID: <uscis-receipt-202@uscis.dhs.gov>\r\n\
+                         Content-Type: multipart/mixed; boundary=B\r\n\r\n"
+                    )
+                    .into_bytes(),
                     size_bytes: 640,
                     unseen: true,
-                    has_attachments: true,
                 });
             }
             // A newsletter, for a search with more than one page. The dates do not follow the UIDs.
@@ -589,16 +590,16 @@ impl ImapTransport for MockImapTransport {
                         let uid = ImapUid::new(uid)?;
                         Some(ImapSearchHit {
                             uid,
-                            from: "News <news@letters.example>".to_string(),
-                            to: "Alice <alice@gmail.com>".to_string(),
-                            subject: format!("Weekly {uid}"),
-                            date: format!("2026-12-{day}T09:00:00Z").parse().ok(),
-                            message_id: Some(format!("<weekly-{uid}@letters.example>")),
-                            in_reply_to: None,
-                            references: Vec::new(),
+                            raw_headers: format!(
+                                "From: News <news@letters.example>\r\n\
+                                 To: Alice <alice@gmail.com>\r\n\
+                                 Subject: Weekly {uid}\r\n\
+                                 Date: {day} Dec 2026 09:00:00 +0000\r\n\
+                                 Message-ID: <weekly-{uid}@letters.example>\r\n\r\n"
+                            )
+                            .into_bytes(),
                             size_bytes: 640,
                             unseen: true,
-                            has_attachments: false,
                         })
                     }),
             );

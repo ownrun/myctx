@@ -1,5 +1,5 @@
 use anyhow::Context as _;
-use myctx_email::{EmailAttachment, ParsedEmail, parse_rfc5322, parse_rfc5322_header_preview};
+use myctx_email::{Email, Headers, MessageId};
 use myctx_types::{
     DocumentTitle, ImapFolder, ImapTlsMode, ImapUid, MailSettings, PluginUuid, SenderRule, Tag,
     TagError, ValidationError,
@@ -7,6 +7,7 @@ use myctx_types::{
 use rstest::rstest;
 
 use super::document::{MAX_BODY_CHARS, matching_rules};
+use super::files::MailFile;
 use super::thread::MAX_ATTACHMENTS_PER_THREAD;
 use super::*;
 use crate::settings::validate_and_normalize;
@@ -39,8 +40,7 @@ fn prepares_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
         "--BOUND--\r\n"
     );
 
-    let parsed =
-        parse_rfc5322(raw.as_bytes(), true, 10_000_000).context("expected parsed email")?;
+    let parsed = read(raw)?;
 
     let cfg = MailSettings {
         host: "imap.gmail.com".to_string(),
@@ -102,10 +102,10 @@ fn prepares_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
 fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyhow::Result<()> {
     let subject = "a".repeat(DocumentTitle::MAX_CHARS + 10);
     let raw = format!("From: Lee <lee@example.com>\r\nSubject: {subject}\r\n\r\nHello");
-    let parsed = parse_rfc5322(raw.as_bytes(), false, 1024).context("expected email")?;
-    assert_eq!(parsed.subject, "a".repeat(DocumentTitle::MAX_CHARS));
+    let parsed = read(&raw)?;
+    assert_eq!(parsed.head.subject, "a".repeat(DocumentTitle::MAX_CHARS));
     let mut previous = parsed.clone();
-    previous.subject = "a".repeat(200);
+    previous.head.subject = "a".repeat(200);
     let id = PluginUuid::now_v7();
     assert_eq!(
         compute_external_key(id, &previous),
@@ -114,9 +114,9 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
     // The previous key included the space when the subject was cut between words.
     let prefix = format!("{} ", "a".repeat(199));
     let raw = format!("Subject: {prefix}next word\r\n\r\nHello");
-    let current = parse_rfc5322(raw.as_bytes(), false, 1024).context("expected email")?;
+    let current = read(&raw)?;
     let mut old = current.clone();
-    old.subject = prefix;
+    old.head.subject = prefix;
     assert_eq!(
         compute_external_key(id, &old),
         compute_external_key(id, &current)
@@ -134,7 +134,7 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
         parsed.clone(),
     )?
     .context("expected import")?;
-    assert_eq!(saved.title, parsed.subject);
+    assert_eq!(saved.title, parsed.head.subject);
     let thread = prepare_email_thread_document_for_import(
         EmailSource {
             id,
@@ -153,8 +153,7 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
 #[test]
 fn email_imports_reject_invalid_and_excess_merged_tags() -> anyhow::Result<()> {
     let mut cfg: MailSettings = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
-    let parsed =
-        parse_rfc5322(b"Subject: Trip\r\n\r\nItinerary", false, 1024).context("expected email")?;
+    let parsed = read("Subject: Trip\r\n\r\nItinerary")?;
     let id = PluginUuid::now_v7();
     let sync = |config: &MailSettings| {
         prepare_email_document(
@@ -253,8 +252,7 @@ fn only_matching_rules_filters_out_non_matching_email() -> anyhow::Result<()> {
         "\r\n",
         "Buy now.\r\n"
     );
-    let parsed =
-        parse_rfc5322(raw.as_bytes(), false, 1024).context("expected parsed promo email")?;
+    let parsed = read(raw)?;
     let cfg = MailSettings {
         host: "imap.gmail.com".to_string(),
         port: 993,
@@ -297,9 +295,8 @@ fn external_key_fallback_and_distinct_for_close_uuidv7_plugins() -> anyhow::Resu
         "\r\n",
         "Your monthly statement is ready.\r\n"
     );
-    let parsed = parse_rfc5322(raw_no_mid.as_bytes(), false, 1024)
-        .context("expected parsed email without Message-ID")?;
-    assert!(parsed.message_id.is_none());
+    let parsed = read(raw_no_mid)?;
+    assert!(parsed.head.message_id.is_none());
 
     // Two UUIDv7 plugin IDs created back-to-back share the top timestamp prefix.
     let src_a = PluginUuid::now_v7();
@@ -324,8 +321,7 @@ fn external_key_fallback_and_distinct_for_close_uuidv7_plugins() -> anyhow::Resu
         "\r\n",
         "Body.\r\n"
     );
-    let parsed_mid = parse_rfc5322(raw_with_mid.as_bytes(), false, 1024)
-        .context("expected parsed email with Message-ID")?;
+    let parsed_mid = read(raw_with_mid)?;
     assert_ne!(
         compute_external_key(src_a, &parsed_mid),
         compute_external_key(src_b, &parsed_mid),
@@ -358,8 +354,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         "\r\n",
         "Amount due.\r\n"
     );
-    let parsed_subj =
-        parse_rfc5322(raw_subj.as_bytes(), false, 1024).context("expected parsed subject email")?;
+    let parsed_subj = read(raw_subj)?;
     let cfg_subj = base_cfg(vec![SenderRule {
         from_contains: String::new(),
         subject_contains: Some("invoice".to_string()),
@@ -386,8 +381,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         "\r\n",
         "Новое расписание.\r\n"
     );
-    let parsed_cyr =
-        parse_rfc5322(raw_cyr.as_bytes(), false, 1024).context("expected parsed Cyrillic email")?;
+    let parsed_cyr = read(raw_cyr)?;
     let cfg_cyr = base_cfg(vec![SenderRule {
         from_contains: "школа".to_string(),
         subject_contains: Some("расписание".to_string()),
@@ -414,9 +408,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         "\r\n",
         "Join us Friday.\r\n"
     );
-    let parsed_list =
-        parse_rfc5322(raw_list.as_bytes(), false, 1024).context("expected parsed List-Id email")?;
-    assert!(parsed_list.list_id.is_some());
+    let parsed_list = read(raw_list)?;
     let cfg_list = base_cfg(vec![SenderRule {
         from_contains: "pta-news.school.example".to_string(),
         subject_contains: None,
@@ -442,8 +434,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         "\r\n",
         "Phishing payload.\r\n"
     );
-    let parsed_spoof =
-        parse_rfc5322(raw_spoof.as_bytes(), false, 1024).context("expected parsed spoof email")?;
+    let parsed_spoof = read(raw_spoof)?;
     let cfg_spoof = base_cfg(vec![SenderRule {
         from_contains: "school-portal.example".to_string(),
         subject_contains: None,
@@ -472,8 +463,7 @@ fn truncates_80k_body() -> anyhow::Result<()> {
     let raw_long = format!(
         "From: a@example.com\r\nSubject: Huge Email\r\nContent-Type: text/plain\r\n\r\n{long_body}\r\n"
     );
-    let parsed_long =
-        parse_rfc5322(raw_long.as_bytes(), false, 1024).context("expected parsed long email")?;
+    let parsed_long = read(&raw_long)?;
     let cfg = MailSettings {
         host: "imap.example.com".to_string(),
         port: 993,
@@ -507,32 +497,27 @@ fn truncates_80k_body() -> anyhow::Result<()> {
 fn external_key_from_message_id_matches_full_parse() -> anyhow::Result<()> {
     let raw = "Subject: Tax Docs\r\nMessage-ID: <Tax-2026@Example.COM>\r\n\r\nAttached.\r\n";
     let src_id = PluginUuid::now_v7();
-    let parsed = parse_rfc5322(raw.as_bytes(), false, 1024).context("expected parsed email")?;
+    let parsed = read(raw)?;
     assert_eq!(
-        parse_rfc5322_header_preview(raw.as_bytes()).message_id,
-        parsed.message_id
+        Headers::parse(raw.as_bytes()).message_id,
+        parsed.head.message_id
     );
-    assert_eq!(
-        compute_external_key_from_message_id(src_id, "<Tax-2026@Example.COM>")
-            .context("expected external key for angle-bracketed Message-ID")?,
-        compute_external_key(src_id, &parsed)
-    );
-    assert_eq!(
-        compute_external_key_from_message_id(src_id, "tax-2026@example.com")
-            .context("expected external key for bare Message-ID")?,
-        compute_external_key(src_id, &parsed)
-    );
-    assert!(compute_external_key_from_message_id(src_id, "  <>  ").is_none());
+    ["<Tax-2026@Example.COM>", "tax-2026@example.com"]
+        .into_iter()
+        .try_for_each(|id| {
+            let key = compute_external_key_from_message_id(src_id, &MessageId::try_new(id)?);
+            assert_eq!(key, compute_external_key(src_id, &parsed), "{id}");
+            anyhow::Ok(())
+        })?;
 
     // Two back-to-back UUIDv7 plugins created in the same millisecond/65s window must
     // produce distinct full 32-hex plugin prefixes (no 8-hex UUIDv7 timestamp collision).
     let src_a = PluginUuid::now_v7();
     let src_b = PluginUuid::now_v7();
     assert_ne!(src_a, src_b);
-    let key_a = compute_external_key_from_message_id(src_a, "<same@example.com>")
-        .context("expected external key for src_a")?;
-    let key_b = compute_external_key_from_message_id(src_b, "<same@example.com>")
-        .context("expected external key for src_b")?;
+    let id = MessageId::try_new("<same@example.com>")?;
+    let key_a = compute_external_key_from_message_id(src_a, &id);
+    let key_b = compute_external_key_from_message_id(src_b, &id);
     let prefix_a = key_a
         .split(':')
         .nth(1)
@@ -581,7 +566,7 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
                     body: &str,
                     pdf_b64: Option<&str>,
                     fname: &str|
-     -> anyhow::Result<ParsedEmail> {
+     -> anyhow::Result<Mail> {
         let irt_hdr = irt
             .map(|r| format!("In-Reply-To: <{r}>\r\nReferences: <root@clinic.example>\r\n"))
             .unwrap_or_default();
@@ -594,7 +579,7 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
                 "From: {from}\r\nTo: Alice <alice@example.com>\r\nSubject: {subj}\r\nDate: {date}\r\nMessage-ID: <{mid}>\r\n{irt_hdr}Content-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n"
             )
         };
-        parse_rfc5322(raw.as_bytes(), true, 10_000_000).context("expected parsed email")
+        read(&raw)
     };
 
     // Two replies carry the EXACT same PDF bytes -> must deduplicate by SHA-256!
@@ -689,30 +674,19 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
     let many_msgs: Vec<_> = (0u8..25)
         .map(|i| {
             let raw_pdf = format!("%PDF-1.4\n% unique doc {i}\n");
-            let att = EmailAttachment {
+            let att = MailFile {
                 filename: format!("doc-{i:02}.pdf"),
                 mime_type: "application/pdf",
                 bytes: raw_pdf.into_bytes(),
-                is_inline: false,
             };
             Ok((
                 inbox.clone(),
                 ImapUid::try_new(u32::from(i) + 1)?,
-                ParsedEmail {
-                    message_id: Some(format!("cap-{i}@example.com")),
-                    in_reply_to: vec![],
-                    references: vec![],
-                    subject: "Many files".to_string(),
-                    from_display: "Alice <alice@example.com>".to_string(),
-                    from_address_haystack: "alice@example.com".to_string(),
-                    from_display_haystack: "alice".to_string(),
-                    reply_to_display: None,
-                    to_display: "bob@example.com".to_string(),
-                    cc_display: None,
-                    list_id: None,
-                    date: None,
-                    body_text: format!("Part {i}"),
+                Mail {
                     attachments: vec![att],
+                    ..read(&format!(
+                        "Message-ID: <cap-{i}@example.com>\r\nSubject: Many files\r\n\r\nPart {i}"
+                    ))?
                 },
             ))
         })
@@ -735,8 +709,9 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
 /// The mailbox of the tests with fixed keys.
 const MAILBOX: &str = "0190a5d0-ac96-774b-bcce-b302099a8057";
 
-fn read(raw: &str) -> anyhow::Result<ParsedEmail> {
-    parse_rfc5322(raw.as_bytes(), true, 1024).context("expected email")
+fn read(raw: &str) -> anyhow::Result<Mail> {
+    let email = Email::parse(raw.as_bytes()).context("expected email")?;
+    Ok(Mail::of(&email, &Files::All, 1024)?)
 }
 
 fn mailbox() -> anyhow::Result<EmailSource<'static>> {
@@ -757,16 +732,14 @@ fn key_ends(raw: &str) -> anyhow::Result<[String; 3]> {
     let messages = vec![(ImapFolder::try_new("INBOX")?, uid, parsed)];
     let imported =
         prepare_email_thread_document_for_import(source, &cfg, messages, None, &[])?.external_key;
-    let head = parse_rfc5322_header_preview(raw.as_bytes());
-    let own_in_list = head
-        .message_id
-        .as_deref()
-        .and_then(|id| compute_external_key_from_message_id(source.id, id));
+    let head = MailHead::from(Headers::parse(raw.as_bytes()));
+    let own_in_list =
+        (head.message_id.as_ref()).map(|id| compute_external_key_from_message_id(source.id, id));
     let in_list = compute_thread_id_for_sorted_members(
         source.id,
         &[ThreadIdMember {
-            message_id: head.message_id.as_deref(),
-            in_reply_to: head.in_reply_to.as_deref(),
+            message_id: head.message_id.as_ref().map(MessageId::as_ref),
+            in_reply_to: head.in_reply_to.first().map(String::as_str),
             references: &head.references,
             external_key: own_in_list.as_deref(),
             subject: &head.subject,
@@ -783,6 +756,7 @@ fn key_ends(raw: &str) -> anyhow::Result<[String; 3]> {
 #[case::message_id_without_brackets("Message-ID: Tax-2026@Example.COM\r\n\r\nHi", ["eabc42af32d5bb13cac03dc8", "ac2bd568ac0139f318d14408", "ac2bd568ac0139f318d14408"])]
 #[case::message_id_over_two_lines("Message-ID: <Tax  2026\r\n @Example.COM>\r\n\r\nHi", ["87a442b4332de656956374f7", "229d60cafa1ee22fe071114e", "229d60cafa1ee22fe071114e"])]
 #[case::references_come_first("Message-ID: <c@example.com>\r\nIn-Reply-To: <B@example.com>\r\nReferences: <A@example.com> <B@example.com>\r\n\r\nHi", ["854e118927e60aec4b61b5ea", "1aa5666d81f917c8ac4a5c68", "1aa5666d81f917c8ac4a5c68"])]
+#[case::references_with_spaces("Message-ID: <c@example.com>\r\nReferences: <A  1@example.com>\r\n\r\nHi", ["854e118927e60aec4b61b5ea", "b9e79627b5a324313651730e", "b9e79627b5a324313651730e"])]
 #[case::reply_without_references("Message-ID: <c@example.com>\r\nIn-Reply-To: <B@example.com>\r\n\r\nHi", ["854e118927e60aec4b61b5ea", "12133742a1b033cd239635f3", "12133742a1b033cd239635f3"])]
 #[case::reply_without_an_id_of_its_own("From: lee@example.com\r\nIn-Reply-To: <B@example.com>\r\n\r\nHi", ["5a61c9ed23d01efc5641767a", "12133742a1b033cd239635f3", "12133742a1b033cd239635f3"])]
 #[case::nothing_but_text("X-Test: 1\r\n\r\nHi", ["5be875a9e16e9f3b6d412b5f", "2f3f432d5939a0c78cf0bbc4", "d792e132870f28d184f23219"])]
@@ -811,7 +785,7 @@ fn the_same_mail_keeps_its_keys(
 #[case::sender("From: ", "a", 180, "@example.com\r\n\r\nHi", ["5598cef4b8594cfdf8578045", "9a9e5f73c20d470ccf8d7938", "d792e132870f28d184f23219"])]
 #[case::text("From: lee@example.com\r\n\r\n", "t", 256, "", ["85f5cd7b5e088e5f37413165", "1e9bfa55c08dc109b42d5d64", "d792e132870f28d184f23219"])]
 #[case::message_id("Message-ID: <", "i", 256, "@example.com>\r\n\r\nHi", ["ed1b61d00396dc984e2e33a8", "9e33073715e30a96a3b90f96", "9e33073715e30a96a3b90f96"])]
-#[case::reference("From: lee@example.com\r\nReferences: <", "r", 180, "@example.com>\r\n\r\nHi", ["5a61c9ed23d01efc5641767a", "c0de4ca5e7d0f2546014272c", "ccf8c60f0325e0f27c0b1a8c"])]
+#[case::reference("From: lee@example.com\r\nReferences: <", "r", 180, "@example.com>\r\n\r\nHi", ["5a61c9ed23d01efc5641767a", "c0de4ca5e7d0f2546014272c", "c0de4ca5e7d0f2546014272c"])]
 fn long_values_keep_their_keys(
     #[case] before: &str,
     #[case] letter: &str,

@@ -16,13 +16,13 @@ fn parse(
     raw: &[u8],
     files: Option<bool>,
     only_files: Option<&[usize]>,
-) -> Result<ParsedEmail, PluginError> {
-    Files::wished(&Wish {
+) -> Result<Mail, PluginError> {
+    let files = Files::wished(&Wish {
         files,
         only_files: only_files.map(<[usize]>::to_vec),
         ..Wish::default()
-    })?
-    .parse(raw, 1024)
+    })?;
+    Mail::of(&read(raw)?, &files, 1024)
 }
 
 #[test]
@@ -72,7 +72,6 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
     let parsed_pdf_only = parse(raw_multi.as_bytes(), None, Some(&[2]))?;
     assert_eq!(parsed_pdf_only.attachments.len(), 1);
     assert_eq!(parsed_pdf_only.attachments[0].filename, "receipt.pdf");
-    assert!(!parsed_pdf_only.attachments[0].is_inline);
 
     // Duplicate & unordered indices deduplicate into deterministic MIME order
     let parsed_dedup = parse(raw_multi.as_bytes(), None, Some(&[2, 1, 2]))?;
@@ -147,8 +146,7 @@ fn a_file_has_the_same_number_in_the_preview_and_the_import() -> Result<()> {
         let files = parse(raw, None, only)?.attachments;
         Ok(files.into_iter().map(|file| file.filename).collect())
     };
-    let (_, shown) = parse_rfc5322_with_summary(raw, false, 1024).context("expected email")?;
-    let shown: Vec<_> = shown
+    let shown: Vec<_> = list_files(&read(raw)?, 1024)
         .into_iter()
         .map(|file| (file.filename, file.importable, file.size_bytes))
         .collect();
@@ -288,16 +286,9 @@ impl ImapTransport for Folder {
                     .take(req.limit)
                     .map(|uid| ImapSearchHit {
                         uid,
-                        from: "Lee <lee@example.com>".to_owned(),
-                        to: "alice@example.com".to_owned(),
-                        subject: format!("Mail {uid}"),
-                        date: None,
-                        message_id: None,
-                        in_reply_to: None,
-                        references: Vec::new(),
+                        raw_headers: format!("Subject: Mail {uid}\r\n\r\n").into_bytes(),
                         size_bytes: 100,
                         unseen: false,
-                        has_attachments: false,
                     })
                     .collect(),
             })

@@ -17,22 +17,27 @@ fn listed(
     subject: &str,
     headers: ThreadHeaders<'_>,
 ) -> Result<Listed> {
+    let date: jiff::Timestamp = date.parse()?;
+    let id = |name: &str, id: Option<&str>| {
+        id.map(|id| format!("{name}: <{id}>\r\n"))
+            .unwrap_or_default()
+    };
+    let references: String = (headers.references.iter())
+        .map(|reference| format!("<{reference}> "))
+        .collect();
+    let raw_headers = [
+        format!("From: {from}\r\nTo: Alice <alice@example.com>\r\nSubject: {subject}\r\n"),
+        date.strftime("Date: %a, %d %b %Y %H:%M:%S +0000\r\n")
+            .to_string(),
+        id("Message-ID", headers.message_id),
+        id("In-Reply-To", headers.in_reply_to),
+        format!("References: {references}\r\n\r\n"),
+    ];
     let hit = ImapSearchHit {
         uid: ImapUid::try_new(uid)?,
-        from: from.to_string(),
-        to: "Alice <alice@example.com>".to_string(),
-        subject: subject.to_string(),
-        date: Some(date.parse()?),
-        message_id: headers.message_id.map(str::to_string),
-        in_reply_to: headers.in_reply_to.map(str::to_string),
-        references: headers
-            .references
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect(),
+        raw_headers: raw_headers.concat().into_bytes(),
         size_bytes: 1024,
         unseen: false,
-        has_attachments: false,
     };
     let folder = ImapFolder::try_new("INBOX")?;
     Ok(Listed::new(
@@ -235,6 +240,39 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks() -> Result<()> {
         });
     let newest_first: Vec<_> = grouped.iter().map(|item| item.date).collect();
     assert!(newest_first.is_sorted_by(|a, b| a >= b));
+    Ok(())
+}
+
+/// Some programs write `References` without brackets.
+#[test]
+fn ids_without_brackets_connect_messages() -> Result<()> {
+    let mailbox = PluginUuid::now_v7();
+    let message = |uid: u32, headers: &str| -> Result<Listed> {
+        let hit = ImapSearchHit {
+            uid: ImapUid::try_new(uid)?,
+            raw_headers: format!("{headers}\r\n\r\n").into_bytes(),
+            size_bytes: 1024,
+            unseen: false,
+        };
+        let folder = ImapFolder::try_new("INBOX")?;
+        Ok(Listed::new(
+            mailbox,
+            &folder,
+            ImapUidValidity::try_new(9001)?,
+            hit,
+        )?)
+    };
+    let messages = vec![
+        message(1, "Message-ID: <b@example.com>")?,
+        message(2, "References: a@example.com B@example.com")?,
+        message(3, "Message-ID: <c@example.com>")?,
+    ];
+    let rows = group_into_conversations(mailbox, messages, false);
+    let sizes: Vec<_> = rows
+        .iter()
+        .map(|row| row.conversation.as_ref().map_or(1, |all| all.members.len()))
+        .collect();
+    assert_eq!(sizes, [1, 2]);
     Ok(())
 }
 
