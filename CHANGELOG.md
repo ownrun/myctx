@@ -104,7 +104,7 @@
 - **The console shows more of what an assistant reads in a Markdown text,** so that it is harder to hide instructions in it: lines such as `[name]: address`, the titles of links and images, table cells without a header, and all that follows the language of a code block. The address of an image, and of a link that is not allowed, shows after it.
 - **A link whose text shows another address is not a link any more.** `[https://bank.example](https://evil.example)` shows as text, with the real address after it. A link that differs only after the `?`, for example to count clicks, counts as another address too.
 - **After each link to another website, the console shows where it leads,** if the text of the link does not start with that: `[bank.example](https://evil.example)` shows `(evil.example)` after it. Mail links show their address.
-- **A link in a text to the console itself with an encoded `draft` in it is refused**, as it was before without the encoding.
+- **Only a page of the console can be a link to the console itself.** Any other address of it, such as one to upload a file, stays text with the address after it.
 
 ### Upgrade from v0.2.0
 

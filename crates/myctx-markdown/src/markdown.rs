@@ -14,6 +14,9 @@ const MAX_NESTING_DEPTH: usize = 8;
 /// How much of a `data:` address shows.
 const MAX_DATA_CHARS: usize = 100;
 
+/// The parser needs quadratic time for the lines of a link title.
+const MAX_LINES_WITH_LINKS: usize = 5_000;
+
 pub(crate) const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +76,13 @@ pub enum BlockNode {
 /// text, and a link that is not allowed leaves only its label. A label that shows another address
 /// than the link opens is no link either, and the real address comes after it.
 pub fn parse_markdown_with(text: &str, console: &ConsoleLinks) -> Vec<BlockNode> {
+    // shortcut: also stops a table or list that long with links, remove it when the parser is fixed.
+    if has_endless_links(text) {
+        return vec![BlockNode::Code {
+            lang: String::new(),
+            code: text.to_string(),
+        }];
+    }
     let text = mark_web_addresses(text);
     let mut reader = Reader {
         text: &text,
@@ -147,7 +157,8 @@ impl Reader<'_> {
         self.shown = next;
         skipped.contains("]:").then(|| {
             let mut lines = Vec::new();
-            skipped
+            // Without the marks of the lists around it.
+            skipped[skipped.find('[').unwrap_or_default()..]
                 .lines()
                 // The marks of a quote around it.
                 .map(|line| line.trim_start_matches(['>', ' ', '\t']).trim_end())
@@ -293,38 +304,42 @@ impl Reader<'_> {
             Event::Start(_) if depth == MAX_NESTING_DEPTH => {
                 push_text(out, self.skip_to_end(range.clone()));
             }
-            Event::Start(tag) => {
-                let children = self.inlines_to_end(depth + 1);
-                match tag {
-                    Tag::Strong => out.push(InlineNode::Strong(children)),
-                    Tag::Emphasis => out.push(InlineNode::Em(children)),
-                    Tag::Strikethrough => out.push(InlineNode::Strike(children)),
-                    Tag::Image {
-                        dest_url, title, ..
-                    } => {
-                        match plain_text(&children).trim() {
-                            "" => push_text(out, "[Image]"),
-                            name => push_text(out, &format!("[Image: {name}]")),
-                        }
-                        push_address(out, &dest_url);
-                        push_title(out, &title);
-                    }
-                    Tag::Link {
-                        link_type,
-                        dest_url,
-                        title,
-                        ..
-                    } => {
-                        let address = if link_type == LinkType::Email {
-                            format!("mailto:{dest_url}")
-                        } else {
-                            dest_url.into_string()
-                        };
-                        self.link(address, children, out);
-                        push_title(out, &title);
-                    }
-                    _ => out.extend(children),
+            Event::Start(Tag::Strong) => {
+                out.push(InlineNode::Strong(self.inlines_to_end(depth + 1)));
+            }
+            Event::Start(Tag::Emphasis) => {
+                out.push(InlineNode::Em(self.inlines_to_end(depth + 1)));
+            }
+            Event::Start(Tag::Strikethrough) => {
+                out.push(InlineNode::Strike(self.inlines_to_end(depth + 1)));
+            }
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url,
+                title,
+                ..
+            }) => {
+                match plain_text(&self.inlines_to_end(depth + 1)).trim() {
+                    "" => push_text(out, "[Image]"),
+                    name => push_text(out, &format!("[Image: {name}]")),
                 }
+                push_address(out, &dest_url);
+                push_title(out, link_type, &title);
+            }
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                title,
+                ..
+            }) => {
+                let address = if link_type == LinkType::Email {
+                    format!("mailto:{dest_url}")
+                } else {
+                    dest_url.into_string()
+                };
+                let label = self.inlines_to_end(depth + 1);
+                self.link(address, label, out);
+                push_title(out, link_type, &title);
             }
             _ => {}
         }
@@ -333,22 +348,19 @@ impl Reader<'_> {
     }
 
     fn link(&self, address: String, label: Vec<InlineNode>, out: &mut Vec<InlineNode>) {
-        let target = safe_link(&address, self.console);
-        let label = if label.is_empty() {
-            vec![InlineNode::Text(address.clone())]
-        } else {
-            label
-        };
-        match target {
-            Some(target)
-                if plain_text(&label) != address
-                    && label_misleads(&plain_text(&label), &target, self.console) =>
-            {
+        let mut label = label;
+        let mut shown = plain_text(&label);
+        if shown.trim().is_empty() {
+            label = vec![InlineNode::Text(address.clone())];
+            shown.clone_from(&address);
+        }
+        match safe_link(&address, self.console) {
+            Some(target) if shown != address && label_misleads(&shown, &target, self.console) => {
                 out.extend(label);
                 push_text(out, &format!(" (link to {address})"));
             }
             Some(target) => {
-                let place = address_beside(&plain_text(&label), &target);
+                let place = address_beside(&shown, &target);
                 out.push(InlineNode::Link {
                     target,
                     children: without_links(label),
@@ -356,9 +368,8 @@ impl Reader<'_> {
                 out.extend(place.map(InlineNode::Address));
             }
             None => {
-                let shown = plain_text(&label) == address;
                 out.extend(label);
-                if !shown {
+                if shown != address {
                     push_address(out, &address);
                 }
             }
@@ -415,10 +426,19 @@ fn without_links(nodes: Vec<InlineNode>) -> Vec<InlineNode> {
 }
 
 /// A person must see the title of a link or image, because an assistant reads it too.
-fn push_title(out: &mut Vec<InlineNode>, title: &str) {
-    if !title.trim().is_empty() {
+/// The line that defines a named link shows its title already.
+fn push_title(out: &mut Vec<InlineNode>, link_type: LinkType, title: &str) {
+    if link_type == LinkType::Inline && !title.trim().is_empty() {
         push_text(out, &format!(" ({title})"));
     }
+}
+
+/// Does the text have links in very many lines without an empty line between them?
+fn has_endless_links(text: &str) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    lines.split(|line| line.trim().is_empty()).any(|block| {
+        block.len() > MAX_LINES_WITH_LINKS && block.iter().any(|line| line.contains("]("))
+    })
 }
 
 fn push_address(out: &mut Vec<InlineNode>, address: &str) {
@@ -598,6 +618,8 @@ let x = 1;
         assert!(sanitize_link("javascript:alert(1)").is_none());
         assert!(sanitize_link("data:text/html,<script>").is_none());
         assert!(sanitize_link("//evil.example/path").is_none());
+        assert!(sanitize_link("blob:https://console.example.com/?space=family").is_none());
+        assert!(sanitize_link("blob:https://example.com/a").is_none());
         assert!(sanitize_link("/?draft=secret-token").is_none());
 
         let ext = sanitize_link("https://example.com/docs");
@@ -1012,6 +1034,21 @@ print(1)
     }
 
     #[test]
+    fn a_link_title_with_very_many_lines_is_shown_as_written() {
+        let lines = "x\n".repeat(MAX_LINES_WITH_LINKS);
+        let hostile = format!("[a](https://example.com \"{lines}\")");
+        assert_eq!(
+            parse_markdown(&hostile),
+            [BlockNode::Code {
+                lang: String::new(),
+                code: hostile.clone(),
+            }]
+        );
+        let apart = format!("[a](https://example.com/)\n\n{lines}");
+        assert_eq!(parse_markdown(&apart).len(), 2);
+    }
+
+    #[test]
     fn what_only_an_assistant_would_read_is_shown() {
         let all = |source: &str| -> String {
             parse_markdown(source)
@@ -1034,12 +1071,15 @@ print(1)
                 "https://console.example.com/\n",
             ),
             ("[](javascript:x)", "javascript:x\n"),
+            ("[ ](chapter.md)", "chapter.md\n"),
+            ("[&nbsp;](https://example.com/a)", "https://example.com/a\n"),
         ]
         .into_iter()
         .for_each(|(source, expected)| assert_eq!(all(source), expected, "{source}"));
         [
             "- a\n\n  [b]: note\n- c",
             "- [b]: note",
+            "[one][r] [two][r] ![three][r]\n\n[r]: https://example.com \"note\"",
             "- a\n-\n[b]: note\nc",
             "[b]: note\n> a",
             "[b]: note\n- a\n  - c",
@@ -1058,6 +1098,10 @@ print(1)
             let shown = all(source);
             assert_eq!(shown.matches("note").count(), 1, "{source}: {shown}");
         });
+        assert_eq!(
+            parse_markdown("- [b]: note\n- 1. [c]: d"),
+            parse_markdown("- \\[b]: note\n- 1. \\[c]: d")
+        );
         assert!(!all("> a\n>\n> - b\n>\n>   c\n>\n> d").contains(">"));
     }
 

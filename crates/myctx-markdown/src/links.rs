@@ -33,10 +33,14 @@ pub(crate) fn safe_link(raw: &str, console: &ConsoleLinks) -> Option<LinkTarget>
     }
     // Refuses what has no scheme, such as `//host` and `/api`.
     let url = Url::parse(raw).ok()?;
+    // Before the origin, because `blob:https://...` has the origin of the address in it.
+    if !matches!(url.scheme(), "https" | "http" | "mailto") {
+        return None;
+    }
     if url.origin() == console.origin {
         return (console.own_link)(&url);
     }
-    matches!(url.scheme(), "https" | "http" | "mailto").then_some(LinkTarget::External(url))
+    Some(LinkTarget::External(url))
 }
 
 /// Does the label show an address that the link does not open? Then a person expects another website

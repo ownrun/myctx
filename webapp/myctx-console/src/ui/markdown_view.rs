@@ -5,8 +5,7 @@ use leptos::prelude::*;
 use myctx_markdown::{
     BlockNode, ConsoleLinks, HeadingLevel, InlineNode, LinkTarget, parse_markdown_with,
 };
-use percent_encoding::percent_decode_str;
-use url::{Origin, Position, Url};
+use url::{Origin, Url};
 
 use crate::routes::ConsoleRoute;
 use crate::ui::copy_button::{CopyButton, CopyFeedback};
@@ -22,22 +21,11 @@ pub(crate) fn read_markdown(text: &str) -> Vec<BlockNode> {
     parse_markdown_with(text, &ConsoleLinks { origin, own_link })
 }
 
-/// What a link to this console may open. A page keeps only what the console knows, and no link may
-/// carry the secret of a plugin draft.
+/// Only its pages can be links to this console, and only with what the console knows. All else, such
+/// as a link to upload a file or the secret of a plugin draft, stays text.
 fn own_link(url: &Url) -> Option<LinkTarget> {
-    if url.path() == "/" {
-        let query = url.query().unwrap_or_default();
-        return ConsoleRoute::canonicalize_search(query).map(LinkTarget::Page);
-    }
-    // A proxy can decode the path and remove double slashes before our server sees it.
-    let address = percent_decode_str(&url[Position::BeforePath..Position::AfterQuery])
-        .decode_utf8_lossy()
-        .to_ascii_lowercase();
-    let parts: Vec<&str> = address.split('/').filter(|part| !part.is_empty()).collect();
-    if address.contains("draft=") || parts.join("/").contains("api/plugins/draft") {
-        return None;
-    }
-    Some(LinkTarget::External(url.clone()))
+    let query = url.query().filter(|_| url.path() == "/")?;
+    ConsoleRoute::canonicalize_search(query).map(LinkTarget::Page)
 }
 
 /// Safe Markdown renderer converting `myctx_markdown` AST directly to Leptos DOM nodes
@@ -441,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn no_link_to_the_console_carries_the_secret_of_a_draft() -> anyhow::Result<()> {
+    fn only_pages_of_the_console_are_links_to_it() -> anyhow::Result<()> {
         let console = console()?;
         let is_text = |text: &str| {
             matches!(
@@ -462,6 +450,13 @@ mod tests {
             "/&#97;pi/plugins/draft/tok",
             "//api//plugins/draft/tok",
             "//?draft=secret",
+            "//?space=family",
+            "/%2f.%2f?space=family",
+            "/dr%2561ft",
+            "/u/token",
+            "/f/token",
+            "/a/token",
+            "/index.html?space=family",
             "/docs/1?foo=1&draft=secret",
             "/docs/1?foo=1&DRAFT%3Dsecret",
             "/docs/1?dr%61ft=secret",
@@ -474,9 +469,6 @@ mod tests {
             assert!(is_text(&text), "{rest}");
         });
         assert!(is_text("[label](/?draft=secret)"));
-
-        let file = Url::parse("https://console.example.com/download/file.pdf")?;
-        assert_eq!(own_link(&file), Some(LinkTarget::External(file)));
         Ok(())
     }
 

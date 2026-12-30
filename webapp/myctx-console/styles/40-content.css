@@ -110,7 +110,7 @@
   background: var(--surface-subtle);
 }
 
-.md-code-lang { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--subtle); text-transform: lowercase; }
+.md-code-lang { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--subtle); }
 
 .md-code-copy {
   display: inline-flex;

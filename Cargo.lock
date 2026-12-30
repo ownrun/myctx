@@ -3110,7 +3110,6 @@ dependencies = [
  "myctx-console-api",
  "myctx-markdown",
  "myctx-types",
- "percent-encoding",
  "serde",
  "serde_json",
  "strum",
