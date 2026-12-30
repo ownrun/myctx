@@ -173,25 +173,32 @@ pub fn load_store_identities(store_name: &StoreName) -> Result<Option<SecretStri
 /// The key of former logins of connected services. Only `myctx db migrate` needs it, to encrypt them with the database
 /// key.
 pub fn load_old_sources_key(file: Option<&str>) -> Result<Option<Zeroizing<[u8; 32]>>> {
-    load_old_key("MYCTX_SOURCES_KEY", file)
+    load_old_key("MYCTX_SOURCES_KEY", "--sources-key-file", file)
 }
 
 /// The key of former secret fields. Only `myctx db migrate` needs it, to add the fields to their documents.
 /// A file named on the command line counts before the environment.
 pub fn load_old_secrets_key(file: Option<&str>) -> Result<Option<Zeroizing<[u8; 32]>>> {
-    load_old_key("MYCTX_SECRETS_KEY", file)
+    load_old_key("MYCTX_SECRETS_KEY", "--secrets-key-file", file)
 }
 
-fn load_old_key(var: &str, file: Option<&str>) -> Result<Option<Zeroizing<[u8; 32]>>> {
-    let file_var = format!("{var}_FILE");
-    let key = load_secret(var, &|name: &str| match file {
-        Some(file) if name == file_var => Some(file.to_owned()),
-        _ => std::env::var(name).ok(),
-    })?;
-    key.map(|key| parse_32_byte_key(key.expose_secret()))
+fn load_old_key(
+    var: &str,
+    option: &str,
+    file: Option<&str>,
+) -> Result<Option<Zeroizing<[u8; 32]>>> {
+    if let Some(file) = file {
+        return read_secret_file(Path::new(file))
+            .map_err(anyhow::Error::from)
+            .and_then(|key| parse_32_byte_key(key.expose_secret()))
+            .with_context(|| format!("cannot use {option} {file}"))
+            .map(Some);
+    }
+    load_secret(var, &|name: &str| std::env::var(name).ok())?
+        .map(|key| parse_32_byte_key(key.expose_secret()))
         .transpose()
         .with_context(|| {
-            format!("invalid {var} / {file_var} (expected 64 hex chars or base64-encoded 32 bytes)")
+            format!("invalid {var} / {var}_FILE (expected 64 hex chars or base64-encoded 32 bytes)")
         })
 }
 

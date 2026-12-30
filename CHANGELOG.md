@@ -67,7 +67,7 @@
 - **All commands now refuse a file with a key, password or token that other users can read or write,** as the server did before. The error names the variable or option and the file. If you see it, make the user that runs myctx the owner of the file and run `chmod 600` on it. Files with the address or a password of the database may still be readable for others, because the setup with Docker needs it.
   - New is this for `MYCTX_SERVER_KEY_FILE` in the commands of the database owner: `myctx db bootstrap`, `myctx db migrate`, `myctx db key` and `myctx users merge`. The first two now also check `MYCTX_SECRETS_KEY_FILE`, `MYCTX_SOURCES_KEY_FILE`, `--secrets-key-file` and `--sources-key-file`.
   - The commands that load all settings, such as `myctx doctor`, now stop at such a file. `doctor` then shows only this error, and no longer the mode of each file.
-  - The server and the worker no longer start if they cannot read the file with the token for embeddings, or if it is empty. Before, only the embeddings failed.
+  - The server, the worker, `myctx sync-plugins` and `myctx upsert-plugin` no longer start if they cannot read the file with the token for embeddings, or if it is empty. Before, only the embeddings failed.
   - Each of these files can have at most 64 KiB.
 - **The web API needs `expected_revision` with `replace_file_id`,** as assistants already did. The console always sends it.
 - **`myctx sync-plugins` refuses to run when `enabled = false` turns plugins off.** Before, it still imported.

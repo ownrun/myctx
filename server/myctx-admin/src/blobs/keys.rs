@@ -291,6 +291,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 rewrap_args.skip_roundtrip_check,
             )
             .await?;
+            drop((decrypt_identities, verify_identities));
             println!("{}", serde_json::to_string_pretty(&outcome)?);
             Ok(())
         }
