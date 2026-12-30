@@ -83,7 +83,7 @@ async fn check() -> Result<()> {
 }
 
 pub async fn run_embeddings_cmd(args: EmbeddingsArgs) -> Result<()> {
-    with_owner_pool(args.database.database_url.as_deref(), async |pool| {
+    with_owner_pool(args.database.database_url.as_ref(), async |pool| {
         check_version(pool).await?;
         cmd_embeddings(pool, &args).await
     })

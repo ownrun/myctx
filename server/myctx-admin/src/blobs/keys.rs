@@ -13,6 +13,7 @@ use myctx_blobs::maintenance::{
 use myctx_config::stores;
 use myctx_config::{Config, load_store_identities};
 use myctx_types::StoreName;
+use secrecy::SecretString;
 
 use crate::blobs::drain::run_keys_drain_uploads;
 use crate::blobs::keys_text::{
@@ -96,7 +97,7 @@ struct KeysRotateGenArgs {
     dry_run: bool,
     /// PostgreSQL owner (`context`) connection URL for `--from`/`--to` mode (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, conflicts_with = "init_only")]
-    database_url: Option<String>,
+    database_url: Option<SecretString>,
 }
 
 #[derive(Args)]
@@ -336,7 +337,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             // Drop and zeroize the private age keys immediately after opening store.
             drop(identities);
 
-            let db_url = resolve_owner_database_url(rotate_args.database_url.as_deref())?;
+            let db_url = resolve_owner_database_url(rotate_args.database_url.as_ref())?;
             let pool = connect_same_version(&db_url).await?;
             let report = run_keys_rotate_gen_reencrypt_encrypted(
                 &opened,
@@ -377,7 +378,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             } else {
                 drain_args.target.gen_id
             };
-            let db_url = resolve_owner_database_url(drain_args.db.database_url.as_deref())?;
+            let db_url = resolve_owner_database_url(drain_args.db.database_url.as_ref())?;
             let pool = connect_same_version(&db_url).await?;
             let report = run_keys_drain_uploads(&bundle, &pool, gen_filter).await;
             pool.close().await;
