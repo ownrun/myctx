@@ -1,3 +1,5 @@
+use rstest::rstest;
+
 use super::*;
 use crate::error::ValidationError;
 use crate::macros::assert_enum_roundtrip;
@@ -213,7 +215,7 @@ fn tag_external_key_link_relation_description_and_reasons_cover_all_variants()
 }
 
 #[test]
-fn document_body_is_kept_as_written() -> Result<(), ValidationError> {
+fn a_new_text_is_kept_as_written() -> Result<(), ValidationError> {
     [
         String::new(),
         "  ## Plan\n\n- Passports\t(2)\n".to_string(),
@@ -222,29 +224,36 @@ fn document_body_is_kept_as_written() -> Result<(), ValidationError> {
     .into_iter()
     .try_for_each(|text| {
         assert_eq!(
-            DocumentBody::try_new(text.as_str().into())?
-                .as_ref()
-                .expose(),
+            NewText::try_new(text.as_str().into())?.as_ref().expose(),
             text
         );
         Ok::<_, ValidationError>(())
     })?;
-    assert_eq!(
-        DocumentBody::try_new("a\0b".into()),
-        Err(DocumentBodyError::NulByte)
-    );
+    assert_eq!(NewText::try_new("a\0b".into()), Err(NewTextError::NulByte));
     Ok(())
+}
+
+#[rstest]
+#[case::all(0..10, "Grüße 👋!")]
+#[case::whole_letters(2..4, "üß")]
+#[case::to_the_end(6..100, "👋!")]
+#[case::after_the_end(8..10, "")]
+#[case::far_after_the_end(100..200, "")]
+#[case::empty(3..3, "")]
+fn a_page_is_cut_between_characters(#[case] range: std::ops::Range<usize>, #[case] page: &str) {
+    let text = OpenedText::new("Grüße 👋!".into());
+    assert_eq!(text.page(range), (OpenedText::new(page.into()), 8));
 }
 
 #[test]
 fn a_text_hides_itself() -> Result<(), ValidationError> {
     let texts = (
-        DocumentBody::try_new("DEMO-42".into())?,
+        NewText::try_new("DEMO-42".into())?,
         OpenedText::new("DEMO-42".into()),
     );
     assert_eq!(
         format!("{texts:?}"),
-        "(DocumentBody([REDACTED]), OpenedText([REDACTED]))"
+        "(NewText([REDACTED]), OpenedText([REDACTED]))"
     );
     Ok(())
 }

@@ -1,4 +1,4 @@
-use myctx_types::{RecordUuid, UserId};
+use myctx_types::{NewText, RecordUuid, UserId};
 
 use crate::api::transfers::upload::{
     PendingInitAction, SessionIdentity, StoredMultipartSession, UploadPhase, UploadTarget,
@@ -40,7 +40,7 @@ pub(crate) struct ActiveFileMeta {
     pub(crate) mime_type: String,
     pub(crate) target: UploadTarget,
     pub(crate) replace_filename: Option<String>,
-    pub(crate) description: String,
+    pub(crate) description: NewText,
 }
 
 impl ActiveFileMeta {

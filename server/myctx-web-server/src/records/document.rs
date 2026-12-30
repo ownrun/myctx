@@ -21,7 +21,7 @@ use myctx_records::documents::save::{
 use myctx_records::documents::{DocumentLookup, GetDocumentParams, OpenedRecord};
 use myctx_records::trash::restorable_until;
 use myctx_types::{
-    AuditReason, DocumentBody, RecordKind, RecordPrefix, RecordTitle, RecordUuid, Tag, TextOf,
+    AuditReason, NewText, RecordKind, RecordPrefix, RecordTitle, RecordUuid, Tag, TextOf,
 };
 use serde::{Deserialize, Deserializer};
 
@@ -205,7 +205,7 @@ fn present<'de, D: Deserializer<'de>>(
 }
 
 /// Raw HTTP body for `PATCH /api/content/records/{id}` so JSON syntax/unknown-field
-/// rejections stay HTTP 400 while semantic domain validation (`RecordTitle`, `DocumentBody`,
+/// rejections stay HTTP 400 while semantic domain validation (`RecordTitle`, `NewText`,
 /// `AuditReason`, `Tag`) returns HTTP 422 `invalid_input`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -238,7 +238,7 @@ impl TryFrom<RawUpdateContentDocumentInput> for UpdateContentDocumentRequest {
             title: raw.title.map(RecordTitle::try_new).transpose()?,
             text: raw
                 .text
-                .map(|text| DocumentBody::try_new(text.into()))
+                .map(|text| NewText::try_new(text.into()))
                 .transpose()?,
             tags: raw.tags,
             prefix: raw.prefix.map(RecordPrefix::try_new).transpose()?,

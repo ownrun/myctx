@@ -80,10 +80,8 @@ pub struct RecordText {
 
 impl RecordText {
     /// Show this page of `text`.
-    pub fn show(&mut self, text: &str, page: Range<usize>) {
-        self.body_total_chars = text.chars().count() as i32;
-        let shown: String = text.chars().skip(page.start).take(page.len()).collect();
-        self.body = OpenedText::new(shown.into());
+    pub fn show(&mut self, text: &OpenedText, page: Range<usize>) {
+        (self.body, self.body_total_chars) = text.page(page);
     }
 
     /// Where the next page starts, after this one that starts at `offset`.
@@ -177,7 +175,7 @@ impl DocumentDetailRecord {
                 changed_fields: None,
             }),
         };
-        text.show(approved.body.as_ref().expose(), page);
+        text.show(&approved.body, page);
         self.text = Some(text);
     }
 }

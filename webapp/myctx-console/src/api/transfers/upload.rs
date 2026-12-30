@@ -3,7 +3,7 @@ use std::time::Duration;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::transfers::{MultipartInitRequest, NewFileDetails};
 use myctx_types::{
-    DocumentBody, RecordPrefix, RecordUuid, SpaceName, UploadFilename, UploadUuid, UserId,
+    NewText, RecordPrefix, RecordUuid, SpaceName, UploadFilename, UploadUuid, UserId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -130,7 +130,7 @@ impl UploadTarget {
         &self,
         filename: UploadFilename,
         total_size_bytes: u64,
-        description: Option<DocumentBody>,
+        description: Option<NewText>,
         mime_type: Option<String>,
     ) -> MultipartInitRequest {
         let (space, prefix, replace_file_id, expected_revision) = match self {
@@ -168,8 +168,8 @@ pub struct StoredMultipartSession {
         rename = "replaceFilename"
     )]
     pub replace_filename: Option<String>,
-    #[serde(default)]
-    pub description: String,
+    #[serde(default, serialize_with = "myctx_secret::expose_in_json")]
+    pub description: NewText,
     pub upload_id: UploadUuid,
     /// The document or file whose page started the upload. Missing for the list of files.
     pub record_id: Option<RecordUuid>,
@@ -189,7 +189,7 @@ pub struct SessionIdentity<'a> {
     pub size: u64,
     pub last_modified: i64,
     pub target: &'a UploadTarget,
-    pub description: &'a str,
+    pub description: &'a NewText,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -338,7 +338,7 @@ pub fn session_matches_identity(
     session.user_id == Some(identity.user_id)
         && session.record_id == identity.record_id
         && session.target == *identity.target
-        && session.description.trim() == identity.description.trim()
+        && session.description == *identity.description
         && session.filename == identity.filename
         && session.size == identity.size
         && session.last_modified == identity.last_modified
@@ -395,14 +395,14 @@ pub fn upsert_session(
 ) -> Vec<StoredMultipartSession> {
     // The browser stores no text of a sensitive file. The server has it since the upload began.
     if session.target.sensitive() {
-        session.description.clear();
+        session.description = NewText::default();
     }
     sessions.retain(|s| {
         s.upload_id != session.upload_id
             && !(s.user_id == session.user_id
                 && s.record_id == session.record_id
                 && s.target == session.target
-                && s.description.trim() == session.description.trim()
+                && s.description == session.description
                 && s.filename == session.filename
                 && s.size == session.size
                 && s.last_modified == session.last_modified)
@@ -531,7 +531,7 @@ mod tests {
             user_id,
             target: attached(doc_id, false)?,
             replace_filename: None,
-            description: String::new(),
+            description: NewText::default(),
             upload_id,
             record_id: Some(doc_id),
             filename: filename.to_string(),
@@ -597,7 +597,7 @@ mod tests {
             size: 10_000_000,
             last_modified: 2000,
             target: &attached,
-            description: "",
+            description: &NewText::default(),
         };
         assert_eq!(
             resolve_resumable_session(
@@ -615,7 +615,7 @@ mod tests {
             size: 10_000_000,
             last_modified: 1000,
             target: &attached,
-            description: "updated description",
+            description: &NewText::try_new("updated description".into())?,
         };
         assert_eq!(
             resolve_resumable_session(
@@ -633,7 +633,7 @@ mod tests {
             size: 10_000_000,
             last_modified: 1000,
             target: &attached,
-            description: "",
+            description: &NewText::default(),
         };
         assert_eq!(
             resolve_resumable_session(Some(session_a.clone()), &[], &identity_a_exact),
@@ -641,7 +641,7 @@ mod tests {
         );
 
         // A session that was saved with a description that is too long now still resumes with its upload_id.
-        let long_desc = "x".repeat(501);
+        let long_desc = NewText::try_new("x".repeat(501).into())?;
         let long_upload_id = UploadUuid::from_non_nil(uuid::Uuid::from_u128(99))?;
         let mut long_session = sample_session(
             Some(user_1),
@@ -815,8 +815,9 @@ mod tests {
         let described = |sensitive| -> anyhow::Result<String> {
             let mut session = sessions[0].clone();
             session.target = attached(doc_id, sensitive)?;
-            session.description = "PIN 4711".to_string();
-            Ok(upsert_session(Vec::new(), session)[0].description.clone())
+            session.description = NewText::try_new("PIN 4711".into())?;
+            let saved = &upsert_session(Vec::new(), session)[0].description;
+            Ok(saved.as_ref().expose().to_owned())
         };
         assert_eq!(described(false)?, "PIN 4711");
         assert_eq!(described(true)?, "");
@@ -828,7 +829,7 @@ mod tests {
             size: 1024,
             last_modified: 99,
             target: &on_document,
-            description: "",
+            description: &NewText::default(),
         };
         assert!(find_matching_session(&sessions, &match_id).is_some());
 

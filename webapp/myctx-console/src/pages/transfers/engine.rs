@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::transfers::UploadedFileView;
-use myctx_types::{DocumentBody, RecordUuid, SpaceName, UploadFilename, UploadUuid, UserId};
+use myctx_types::{NewText, RecordUuid, SpaceName, UploadFilename, UploadUuid, UserId};
 
 use super::model::{
     ActiveFileMeta, ActiveUploadKind, PendingChoiceMeta, ReplaceTarget, UploadAbortReason,
@@ -330,7 +330,7 @@ impl UploadController {
                     file_id: file.id,
                     revision: file.revision,
                 },
-                String::new(),
+                NewText::default(),
             ),
             (None, None) => {
                 let attach_to = self.document.get_untracked().map(|(id, _)| id);
@@ -365,7 +365,7 @@ impl UploadController {
         self,
         attach_to: Option<RecordUuid>,
         sensitive: bool,
-    ) -> Option<(UploadTarget, String)> {
+    ) -> Option<(UploadTarget, NewText)> {
         let (place, file) = untrack(|| {
             Some((
                 self.place.chosen().ok()?,
@@ -380,7 +380,7 @@ impl UploadController {
             sensitive,
             details: file.details,
         };
-        Some((target, file.description.as_ref().expose().to_owned()))
+        Some((target, file.description))
     }
 
     /// Whether the person can send what they typed about a new file.
@@ -401,7 +401,7 @@ impl UploadController {
         file: web_sys::File,
         target: UploadTarget,
         replace_filename: Option<String>,
-        description: String,
+        description: NewText,
         resumes: Option<StoredMultipartSession>,
         reopen: Option<Callback<()>>,
     ) {
@@ -606,10 +606,9 @@ impl UploadController {
         let on_auth_err = self.on_auth_err;
 
         spawn_local(async move {
-            let desc = meta.description.trim();
             let res = client
                 .upload_file(meta.target.clone(), &file)
-                .description((!desc.is_empty()).then_some(desc))
+                .description(Some(meta.description.as_ref().expose()))
                 .signal(&run.signal)
                 .await;
             let current = run.is_current();
@@ -922,23 +921,8 @@ impl UploadController {
                             return;
                         }
                     };
-                    let desc = meta.description.trim();
-                    let description = if desc.is_empty() {
-                        None
-                    } else {
-                        match DocumentBody::try_new(desc.into()) {
-                            Ok(d) => Some(d),
-                            Err(err) => {
-                                set_upload_state.update(|s| {
-                                    s.phase = UploadPhase::Error;
-                                    s.error_text = Some(format!("Invalid description: {err}"));
-                                    s.status_note = None;
-                                });
-                                run.finish();
-                                return;
-                            }
-                        }
-                    };
+                    let description = (!meta.description.as_ref().expose().is_empty())
+                        .then(|| meta.description.clone());
                     let init_req = meta.target.init_request(
                         filename,
                         meta.size_bytes,
@@ -990,7 +974,7 @@ impl UploadController {
                                 user_id: Some(current_uid),
                                 target: meta.target.clone(),
                                 replace_filename: meta.replace_filename.clone(),
-                                description: meta.description.trim().to_string(),
+                                description: meta.description.clone(),
                                 upload_id: init_resp.upload_id,
                                 record_id: page,
                                 filename: meta.filename.clone(),

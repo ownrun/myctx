@@ -7,7 +7,7 @@ use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowValidated, from_sqlx};
 use myctx_types::{
-    DocumentBody, RecordKind, RecordLevel, RecordPrefix, RecordTitle, RecordUuid, SealedValue,
+    NewText, RecordKind, RecordLevel, RecordPrefix, RecordTitle, RecordUuid, SealedValue,
     SpaceName, Tag, UploadFilename, Username, VersionUuid,
 };
 use serde::{Deserialize, Serialize};
@@ -234,19 +234,19 @@ impl UploadPlace {
     /// version has none, because it keeps the one of the file. `file` stands for the file.
     pub fn store_description(
         &self,
-        description: DocumentBody,
+        description: NewText,
         file: VersionUuid,
         keys: &Keys,
-    ) -> Result<(DocumentBody, Option<SealedValue>), ServiceError> {
+    ) -> Result<(NewText, Option<SealedValue>), ServiceError> {
         match self {
             Self::New {
                 sensitive: true, ..
             } => Ok((
-                DocumentBody::default(),
+                NewText::default(),
                 Some(keys.seal_upload(file, description.as_ref().expose())?),
             )),
             Self::New { .. } => Ok((description, None)),
-            Self::Replace { .. } => Ok((DocumentBody::default(), None)),
+            Self::Replace { .. } => Ok((NewText::default(), None)),
         }
     }
 

@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use myctx_secret::SecretText;
 use nutype::nutype;
@@ -166,7 +167,7 @@ impl RecordPrefix {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum DocumentBodyError {
+pub enum NewTextError {
     #[error("`text` must not contain NUL bytes.")]
     NulByte,
 }
@@ -174,16 +175,16 @@ pub enum DocumentBodyError {
 /// The text of a document or the description of a file as somebody wants to save it, of any length and kept as written.
 /// It can be sensitive, so it hides itself.
 #[nutype(
-    validate(with = DocumentBody::validate, error = DocumentBodyError),
+    validate(with = NewText::validate, error = NewTextError),
     default = SecretText::from(""),
     derive(Debug, Clone, PartialEq, Eq, Default, AsRef, TryFrom, Deserialize)
 )]
-pub struct DocumentBody(SecretText);
+pub struct NewText(SecretText);
 
-impl DocumentBody {
-    fn validate(text: &SecretText) -> Result<(), DocumentBodyError> {
+impl NewText {
+    fn validate(text: &SecretText) -> Result<(), NewTextError> {
         if text.expose().contains('\0') {
-            return Err(DocumentBodyError::NulByte);
+            return Err(NewTextError::NulByte);
         }
         Ok(())
     }
@@ -196,6 +197,22 @@ impl DocumentBody {
     derive(Debug, Clone, PartialEq, Eq, Default, AsRef)
 )]
 pub struct OpenedText(SecretText);
+
+impl OpenedText {
+    /// The characters in this range, and how many the text has in all.
+    pub fn page(&self, range: Range<usize>) -> (Self, i32) {
+        let text = self.as_ref().expose();
+        let at = |character| {
+            text.char_indices()
+                .nth(character)
+                .map_or(text.len(), |(at, _)| at)
+        };
+        // Cut in one piece. A `String` that grows would leave unwiped parts of the text behind.
+        let page = text.get(at(range.start)..at(range.end)).unwrap_or_default();
+        let total = i32::try_from(text.chars().count()).unwrap_or(i32::MAX);
+        (Self::new(page.into()), total)
+    }
+}
 
 single_line_validator!(Tag, TagError, "tag");
 

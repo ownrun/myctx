@@ -6,7 +6,7 @@ use myctx_db::tx::UserTx;
 use myctx_records::files::contents::{NewContents, UploadedFileResult, add_contents};
 use myctx_records::files::place::PlaceRequest;
 use myctx_records::quotas::check_upload;
-use myctx_types::{AuditReason, BlobPutResult, DocumentBody, UploadFilename, VersionUuid};
+use myctx_types::{AuditReason, BlobPutResult, NewText, UploadFilename, VersionUuid};
 use uuid::Uuid;
 
 use crate::error::{UploadError, UploadErrorCode};
@@ -23,7 +23,7 @@ pub struct DirectUploadRequest {
     pub mime_type: Option<String>,
     pub is_text: bool,
     /// Replacing a file keeps its description.
-    pub description: DocumentBody,
+    pub description: NewText,
     pub reason: String,
 }
 
@@ -289,7 +289,7 @@ mod tests {
                 bytes: Vec::new(),
                 mime_type: None,
                 is_text: true,
-                description: DocumentBody::default(),
+                description: NewText::default(),
                 reason: "test".to_string(),
             },
         )
@@ -308,7 +308,7 @@ mod tests {
                 bytes: vec![b'x'; 2048],
                 mime_type: None,
                 is_text: false,
-                description: DocumentBody::default(),
+                description: NewText::default(),
                 reason: "test".to_string(),
             },
         )
@@ -327,7 +327,7 @@ mod tests {
                 bytes: b"hello".to_vec(),
                 mime_type: None,
                 is_text: true,
-                description: DocumentBody::default(),
+                description: NewText::default(),
                 reason: "test".to_string(),
             },
         )
@@ -346,7 +346,7 @@ mod tests {
                 bytes: b"hello".to_vec(),
                 mime_type: Some("bad mime".to_string()),
                 is_text: true,
-                description: DocumentBody::default(),
+                description: NewText::default(),
                 reason: "test".to_string(),
             },
         )
@@ -364,7 +364,7 @@ mod tests {
                 bytes: b"hello".to_vec(),
                 mime_type: None,
                 is_text: true,
-                description: DocumentBody::default(),
+                description: NewText::default(),
                 reason: "two\nlines".into(),
             },
         )

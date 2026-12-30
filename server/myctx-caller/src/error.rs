@@ -3,10 +3,10 @@ use std::borrow::Cow;
 use myctx_types::blob::BlobError;
 use myctx_types::{
     AgentNameError, AllowedEmailError, AuditReasonError, AuthScope, AuthTxUuidError, BlobIdError,
-    CircleNameError, DisplayNameError, DocumentBodyError, DocumentTitleError, EmailDomainError,
-    EmbeddingProfileError, ExternalKeyError, GenerationCommitmentError, ImapFolderError,
-    ImapUidError, ImapUidValidityError, InvalidScopeCombination, InviteTtlHoursError,
-    LinkRelationError, MimeTypeError, OidcIssuerError, OidcProviderIdError, OidcSubjectError,
+    CircleNameError, DisplayNameError, DocumentTitleError, EmailDomainError, EmbeddingProfileError,
+    ExternalKeyError, GenerationCommitmentError, ImapFolderError, ImapUidError,
+    ImapUidValidityError, InvalidScopeCombination, InviteTtlHoursError, LinkRelationError,
+    MimeTypeError, NewTextError, OidcIssuerError, OidcProviderIdError, OidcSubjectError,
     PaperlessDocIdError, PluginItemError, PluginNameError, PluginPrefixError, PluginUuidError,
     QuestionUuidError, QuotaResource, RecordLevel, RecordOrVersionUuidError, RecordPrefixError,
     RecordTitleError, RecordUuid, RecordUuidError, S3BucketError, S3PrefixError, S3RegionError,
@@ -304,7 +304,7 @@ impl_from_validation_error!(
     SpaceNameError,
     TagError,
     DocumentTitleError,
-    DocumentBodyError,
+    NewTextError,
     AgentNameError,
     RecordPrefixError,
     RecordTitleError,

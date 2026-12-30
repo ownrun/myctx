@@ -3113,6 +3113,7 @@ dependencies = [
  "leptos",
  "myctx-console-api",
  "myctx-markdown",
+ "myctx-secret",
  "myctx-types",
  "serde",
  "serde_json",

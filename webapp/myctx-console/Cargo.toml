@@ -13,6 +13,7 @@ js-sys = { workspace = true }
 leptos = { workspace = true }
 myctx-console-api = { workspace = true }
 myctx-markdown = { workspace = true }
+myctx-secret = { workspace = true }
 myctx-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -9,9 +9,10 @@ use myctx_db::keys::sealed;
 use myctx_db::tx::{SystemTx, UserTx};
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_records::files::place::UploadPlace;
+use myctx_secret::SecretText;
 use myctx_types::{
-    DocumentBody, MultipartUploadStatus, OpenedText, RecordUuid, SealedValue, Sha256Hex, StoreName,
-    TokenHash, UploadUuid, UserId, Username, VersionUuid,
+    MultipartUploadStatus, OpenedText, RecordUuid, SealedValue, Sha256Hex, StoreName, TokenHash,
+    UploadUuid, UserId, Username, VersionUuid,
 };
 use sqlx::types::Json;
 use sqlx::{PgConnection, Row as _};
@@ -148,7 +149,8 @@ impl MultipartCaller {
 pub struct MultipartInitInput {
     pub place: UploadPlace,
     pub filename: String,
-    pub description: DocumentBody,
+    /// Checked by [`init_upload`](crate::FileTransfers::init_upload).
+    pub description: SecretText,
     pub declared_mime_type: Option<String>,
     pub total_size_bytes: u64,
     pub expected_sha256: Option<Sha256Hex>,

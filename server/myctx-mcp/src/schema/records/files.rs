@@ -76,21 +76,19 @@ pub struct FileDetails {
     pub archived_at: Option<Timestamp>,
 }
 
-const SHOWN_DESCRIPTION: usize = 300;
+const SHOWN_DESCRIPTION: i32 = 300;
 
 impl From<FileContents> for FileContentsInfo {
     fn from(contents: FileContents) -> Self {
         // It can hold the whole text of a scan.
-        let description = contents.description.as_ref().expose();
-        let end = description.char_indices().nth(SHOWN_DESCRIPTION);
-        let shown = end.map_or(description, |(end, _)| &description[..end]);
+        let (description, total) = contents.description.page(0..SHOWN_DESCRIPTION as usize);
         Self {
             version: contents.version,
             is_current: contents.is_current,
             storage: contents.storage(),
             size_bytes: contents.size_bytes(),
-            description: Some(OpenedText::new(shown.into())),
-            description_truncated: end.is_some(),
+            description: Some(description),
+            description_truncated: total > SHOWN_DESCRIPTION,
             mime_type: contents.mime_type,
             checksum: contents.checksum,
             external_uri: contents.external_uri,

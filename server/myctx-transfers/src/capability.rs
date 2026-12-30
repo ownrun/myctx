@@ -11,8 +11,8 @@ use myctx_db::{Keys, RowEntityUuid, RowValidated};
 use myctx_records::files::place::UploadPlace;
 use myctx_secret::SecretText;
 use myctx_types::{
-    AgentId, AuditReason, AuthScope, DbRole, DocumentBody, EffectiveScopes, FileLinkKind,
-    RecordUuid, SealedValue, TokenHash, UploadOutcome, UserId, VersionUuid,
+    AgentId, AuditReason, AuthScope, DbRole, EffectiveScopes, FileLinkKind, NewText, RecordUuid,
+    SealedValue, TokenHash, UploadOutcome, UserId, VersionUuid,
 };
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
@@ -63,7 +63,7 @@ pub struct MintUploadRequest {
     pub place: UploadPlace,
     pub caller: Caller,
     pub db_role: DbRole,
-    pub description: DocumentBody,
+    pub description: NewText,
     pub reason: Option<AuditReason>,
 }
 
@@ -74,7 +74,7 @@ pub struct UploadCap {
     pub caller: Caller,
     pub db_role: DbRole,
     pub issued_at: Timestamp,
-    pub description: DocumentBody,
+    pub description: NewText,
     pub reason: Option<AuditReason>,
     pub state: UploadState,
     pub expires_at: Timestamp,
@@ -148,13 +148,13 @@ struct SealedDescription {
 }
 
 impl SealedDescription {
-    fn open(&self, keys: &Keys) -> Result<DocumentBody, ServiceError> {
+    fn open(&self, keys: &Keys) -> Result<NewText, ServiceError> {
         let bytes = URL_SAFE_NO_PAD
             .decode(&self.value)
             .map_err(|err| ServiceError::Internal(err.into()))?;
         let sealed =
             SealedValue::try_new(bytes).map_err(|err| ServiceError::Internal(err.into()))?;
-        Ok(DocumentBody::try_new(
+        Ok(NewText::try_new(
             keys.open_upload(self.id, &sealed)?.into_inner(),
         )?)
     }
@@ -165,7 +165,7 @@ struct Upload {
     identity: Identity,
     place: UploadPlace,
     #[serde(default, serialize_with = "myctx_secret::expose_in_json")]
-    description: DocumentBody,
+    description: NewText,
     /// The description for a sensitive file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed: Option<SealedDescription>,

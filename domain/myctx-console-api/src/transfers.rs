@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AuditReason, DocumentBody, RecordPrefix, RecordTitle, RecordUuid, Sha256Hex, SpaceName,
-    StoreName, UploadFilename, UploadUuid, VersionUuid,
+    AuditReason, NewText, RecordPrefix, RecordTitle, RecordUuid, Sha256Hex, SpaceName, StoreName,
+    UploadFilename, UploadUuid, VersionUuid,
 };
 pub use myctx_types::{FileStorageKind, MultipartUploadStatus};
 use serde::{Deserialize, Serialize};
@@ -81,7 +81,7 @@ pub struct MultipartInitRequest {
         skip_serializing_if = "Option::is_none",
         serialize_with = "myctx_secret::expose_option_in_json"
     )]
-    pub description: Option<DocumentBody>,
+    pub description: Option<NewText>,
     #[serde(default, skip_serializing_if = "NewFileDetails::is_empty")]
     pub details: NewFileDetails,
     #[serde(default, skip_serializing_if = "Option::is_none")]

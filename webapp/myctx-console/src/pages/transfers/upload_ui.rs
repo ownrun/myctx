@@ -239,9 +239,9 @@ pub(crate) fn UploadStagingAndProgress(
                                             {place.map(|place| view! {
                                                 <span class="badge u-ml-6">{format!("To {place}")}</span>
                                             })}
-                                            {(!saved.description.trim().is_empty()).then(|| view! {
+                                            {(!saved.description.as_ref().expose().is_empty()).then(|| view! {
                                                 <div class="muted u-mt-2">
-                                                    {format!("Description: {}", saved.description)}
+                                                    {format!("Description: {}", saved.description.as_ref().expose())}
                                                 </div>
                                             })}
                                         </div>

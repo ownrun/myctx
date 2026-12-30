@@ -12,7 +12,9 @@ use myctx_records::files::FileContents;
 use myctx_records::files::text::{FileText, save_text, saved_text};
 use myctx_transfers::download::{find_contents, log_unreadable};
 use myctx_transfers::{FileStore, FileTransfers};
-use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, RecordUuid, UserId, VersionUuid};
+use myctx_types::{
+    EffectiveScopes, FILE_EXTRACTOR_VERSION, OpenedText, RecordUuid, UserId, VersionUuid,
+};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -60,7 +62,7 @@ pub async fn read_text(
     transfers: &FileTransfers,
     caller: &Caller,
     file: &FileContents,
-) -> Result<Result<String, NoText>, ServiceError> {
+) -> Result<Result<OpenedText, NoText>, ServiceError> {
     let is_text = file.mime_type.starts_with("text/")
         || file
             .mime_type
@@ -77,7 +79,8 @@ pub async fn read_text(
         };
         return Ok(bytes
             .ok_or(NoText::TooLarge)
-            .and_then(|bytes| readable_text(&bytes).ok_or(NoText::NoText)));
+            .and_then(|bytes| readable_text(&bytes).ok_or(NoText::NoText))
+            .map(|text| OpenedText::new(text.into())));
     }
     let version = file.version_id;
     // A read with an approval is logged.
@@ -86,7 +89,10 @@ pub async fn read_text(
             Box::pin(async move { saved_text(tx, version).await })
         })
         .await?;
-    Ok(text.filter(|text| !text.is_empty()).ok_or(NoText::NoText))
+    Ok(text
+        .filter(|text| !text.is_empty())
+        .map(|text| OpenedText::new(text.into()))
+        .ok_or(NoText::NoText))
 }
 
 /// The next file after `after` that has no text yet.

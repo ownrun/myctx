@@ -10,7 +10,7 @@ use myctx_transfers::security::{
     extract_and_validate_filename, format_bytes, resolve_and_enforce_upload_policy, sniff_mime,
 };
 use myctx_transfers::{FileStore, Staged};
-use myctx_types::{AuditReason, DocumentBody, UploadFilename};
+use myctx_types::{AuditReason, NewText, UploadFilename};
 use tokio_util::io::StreamReader;
 
 use super::upload::file_details;
@@ -234,7 +234,7 @@ pub struct MultipartUploadOpts<'a> {
 pub struct ParsedUpload {
     pub filename: String,
     pub mime_type: String,
-    pub description: Option<DocumentBody>,
+    pub description: Option<NewText>,
     pub reason: Option<String>,
     /// Where the file goes, if the form had details for it.
     pub place: Option<UploadPlace>,
@@ -310,7 +310,7 @@ pub async fn parse_and_stage_multipart_upload(
 ) -> Result<ParsedUpload, ServiceError> {
     let max_bytes = opts.budget.file_limit(opts.max_bytes);
     let mut field_count: usize = 0;
-    let mut description: Option<DocumentBody> = None;
+    let mut description: Option<NewText> = None;
     let mut reason: Option<String> = None;
     let mut place: Option<UploadPlace> = None;
     let mut file: Option<ParsedUpload> = None;
@@ -345,7 +345,7 @@ pub async fn parse_and_stage_multipart_upload(
                         &mut description,
                         next_field,
                         "description",
-                        |text| Ok(DocumentBody::try_new(text.trim().into())?),
+                        |text| Ok(NewText::try_new(text.trim().into())?),
                         max_bytes,
                     )
                     .await?;

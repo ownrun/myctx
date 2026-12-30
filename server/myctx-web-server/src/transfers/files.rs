@@ -13,7 +13,7 @@ use myctx_identity::{ConsoleSessionError, WebSessionUser};
 use myctx_records::files::{FileContents, FileRow, load_file, open_file_contents};
 use myctx_search::text::{NoText, read_text};
 use myctx_transfers::security::{is_inline_preview_allowed, sniff_mime};
-use myctx_types::{RecordOrVersionUuid, Sha256Hex};
+use myctx_types::{OpenedText, RecordOrVersionUuid, Sha256Hex};
 
 use crate::ConsoleState;
 use crate::cookies::read_session_token;
@@ -355,7 +355,7 @@ async fn get_api_content_file(
 
 /// The text of a version of a file.
 pub struct ContentsText {
-    pub text: String,
+    pub text: OpenedText,
     /// The file is too large to read all of it.
     pub only_the_start: bool,
 }
@@ -395,7 +395,7 @@ pub async fn text_of_contents(
     Ok(start
         .filter(|bytes| !bytes.contains(&0))
         .map(|bytes| ContentsText {
-            text: String::from_utf8_lossy(&bytes).into_owned(),
+            text: OpenedText::new(String::from_utf8_lossy(&bytes).into_owned().into()),
             only_the_start: true,
         }))
 }

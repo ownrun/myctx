@@ -153,17 +153,9 @@ impl Keys {
                 row.try_get("body_total_chars").map_err(from_sqlx)?,
             ));
         };
-        let text = self.open_text(record, &sealed)?;
-        let text = text.as_ref().expose();
-        let part: String = text
-            .chars()
-            .skip(usize::try_from(offset).unwrap_or(0))
-            .take(usize::try_from(max).unwrap_or(0))
-            .collect();
-        Ok((
-            OpenedText::new(part.into()),
-            i32::try_from(text.chars().count()).unwrap_or(i32::MAX),
-        ))
+        let start = usize::try_from(offset).unwrap_or(0);
+        let end = start.saturating_add(usize::try_from(max).unwrap_or(0));
+        Ok(self.open_text(record, &sealed)?.page(start..end))
     }
 }
 
