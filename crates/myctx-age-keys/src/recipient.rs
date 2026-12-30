@@ -117,9 +117,12 @@ mod tests {
         assert_eq!(public.len(), 1959);
         assert!(AgeRecipient::try_new_pq(&public)?.is_post_quantum());
 
-        let mut wrong_checksum = public.clone();
-        wrong_checksum.pop();
-        wrong_checksum.push(if public.ends_with('q') { 'p' } else { 'q' });
+        let wrong_checksum = |key: &str| {
+            let mut wrong = key.to_owned();
+            let last = wrong.pop();
+            wrong.push(if last == Some('q') { 'p' } else { 'q' });
+            wrong
+        };
         [
             ("   ", AgeRecipientError::Empty),
             (
@@ -138,9 +141,11 @@ mod tests {
         [
             "Паспорт1234567890",
             &CLASSICAL_PUBLIC.to_ascii_uppercase(),
+            &public.to_ascii_uppercase(),
+            &wrong_checksum(CLASSICAL_PUBLIC),
+            &wrong_checksum(&public),
             &test_encode_bech32("age", &[0x42; 31])?,
             &test_encode_bech32("other", &[0x42; 32])?,
-            &wrong_checksum,
             &test_encode_bech32("age1pq", &[0; 32])?,
             // The length is right, but no key looks like this.
             &test_encode_bech32("age1pq", &[0xff; 1216])?,
@@ -163,6 +168,10 @@ mod tests {
         assert_eq!(from_json(public.as_str())?, public);
 
         let secret = secret.expose_secret();
+        assert_eq!(
+            AgeRecipient::try_new(secret),
+            Err(AgeRecipientError::PrivateKey)
+        );
         let error = from_json(secret)
             .err()
             .context("a private key was accepted as a public one")?;

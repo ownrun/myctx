@@ -25,7 +25,7 @@ use crate::blobs::rotate::{
     run_keys_rotate_gen_reencrypt_encrypted,
 };
 use crate::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
-use crate::key_file::{classical_keys, read_identities, take_identities};
+use crate::key_file::{read_identities, take_identities};
 
 #[derive(Args)]
 pub struct KeysArgs {
@@ -239,7 +239,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
         }
         KeysAction::Inspect { gen_id, identity } => {
             let bundle = Config::load_encrypted_store_for_inspect(&store_name)?;
-            let classical_keys = classical_keys(bundle.target.encryption());
+            let classical_keys = bundle.target.encryption().recipient_policy.classical_keys();
             let identities = read_identities("--identity", &identity, classical_keys)?;
             let outcome =
                 run_keys_inspect(&stores::key_setup(&bundle), gen_id, &identities).await?;

@@ -10,7 +10,7 @@ use myctx_blobs::{
 use myctx_config::stores;
 use myctx_config::{
     ClientAuthMethod, Config, LocalEncryptedConfig, LocalPlaintextConfig, ProviderRegistrationMode,
-    RecipientPolicy, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
+    S3StoreConfig, StoreConfig, StoreEncryptionConfig,
 };
 use myctx_db::db::DbPools;
 use myctx_identity::probe_oidc_provider_discovery_and_jwks;
@@ -346,10 +346,7 @@ async fn verify_encrypted_store_keys(
         .secrets
         .store_identities(store_name)
         .with_context(|| format!("missing age identities for encrypted store {store_name:?}"))?;
-    let classical_keys = match enc.recipient_policy {
-        RecipientPolicy::LegacyReadOnly => ClassicalKeys::Allowed,
-        RecipientPolicy::PqRequired => ClassicalKeys::Refused,
-    };
+    let classical_keys = enc.recipient_policy.classical_keys();
     let identities = ParsedIdentities::parse(identities_raw.expose_secret(), classical_keys)
         .with_context(|| format!("failed parsing age identities for store {store_name:?}"))?;
     let loaded_identity_count = identities.count();

@@ -4,9 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
-use myctx_config::{
-    EncryptedStoreCliConfig, RecipientPolicy, StoreEncryptionConfig, read_secret_file,
-};
+use myctx_config::{EncryptedStoreCliConfig, read_secret_file};
 use secrecy::{ExposeSecret as _, SecretString};
 
 pub(crate) fn read_identities(
@@ -23,14 +21,6 @@ pub(crate) fn read_identities(
             )?)
         })
         .with_context(|| format!("cannot use {option} {}", file.display()))
-}
-
-/// Only an old store that is read and no longer written may still have classical keys.
-pub(crate) fn classical_keys(encryption: &StoreEncryptionConfig) -> ClassicalKeys {
-    match encryption.recipient_policy {
-        RecipientPolicy::LegacyReadOnly => ClassicalKeys::Allowed,
-        RecipientPolicy::PqRequired => ClassicalKeys::Refused,
-    }
 }
 
 /// Takes the private keys of a store that came from the environment, for a command that also has `--identity`.
