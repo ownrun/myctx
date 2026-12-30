@@ -934,7 +934,7 @@ flowchart LR
 - Someone with an encrypted file store can use the same two keys.
 - **The server proves that it sealed the data key.** Beside the sealed key is a proof that only the server key can
   make, and the server refuses a sealed key without it. So nobody who can write to the database can put in a key of
-  their own. The proof does not say that a sealed key is the newest one. **So whenever the recovery key or the database
+  their own. The proof does not say that a sealed key is the newest one. **So whenever the recovery key or the data
   key is replaced, the server key is replaced too, and the server keeps only the new one.** Otherwise someone could put
   back the old row, and the server would accept it: with a leaked data key in it, or sealed for the old recovery
   key, so that the new one does not open the next backup. Everything stays in one row, and no setting has to match it.
@@ -956,7 +956,7 @@ flowchart LR
 | What happened | What to do | Data afterwards |
 | --- | --- | --- |
 | Server key lost | Make a new one and seal the data key and the files keys again with the recovery key: `myctx db key reseal --recovery-key-file` for the database, and [another command for each encrypted file store](../operations/storage.md#recover-a-lost-server-identity) | Readable |
-| Recovery key lost | Make a new one and a new server key, seal the data key and the files key of every encrypted file store again, and make a new backup | Readable. Older backups can be opened only with the server key of their time |
+| Recovery key lost | Make a new one and a new server key, seal the data key and all files keys of every encrypted file store again, and make a new backup | Readable. Older backups can be opened only with the server key of their time |
 | Both lost | Nothing helps | Sensitive texts, logins and encrypted files are lost |
 | One of them leaked | Replace it, and the server key in any case. Make a new data key and new files keys, and encrypt the data again, [also in every file store](../operations/storage.md#respond-to-a-key-compromise). Change the passwords. Make a new backup and test it, and only then delete the old ones | Readable. Copies that were already taken stay open. In the first version, later ones too |
 
@@ -965,8 +965,8 @@ flowchart LR
   a new backup, and delete the old ones. **That does not lock a thief out.** The data key stays
   the same, so whoever opened it once, with a stolen key and a copy of the database, can open every copy, also a later
   one with the changed passwords in it. The guide must say so.
-- A backup from before a leak brings the leaked keys back, and only the old server key or the recovery key of
-  that time opens them. After restoring one, they are replaced again.
+- A backup from before a leak brings the leaked data key and files keys back, and only the old server key or the recovery
+  key of that time opens them. After restoring one, they are replaced again.
 
 <a name="server-key-by-default"></a>
 
@@ -1016,6 +1016,8 @@ become sensitive. A recovery key that is added later opens the same data key. A 
 while the database has a key.
 
 <a name="new-data-key"></a>
+<a name="new-database-key"></a>
+<a name="a-new-database-key"></a>
 
 #### A new data key
 

@@ -43,7 +43,7 @@ pub struct KeyArgs {
 enum KeyAction {
     /// Print a new private key with its public part. Make one for the server and one for the recovery
     New,
-    /// Show the data key and which keys open it. Needs the server key
+    /// Show which keys open the data key. Needs the server key
     Show(DatabaseUrlArg),
     /// Check that a recovery key opens the data key. Do this once a year
     Test {
