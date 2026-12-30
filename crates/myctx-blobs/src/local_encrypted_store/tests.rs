@@ -7,6 +7,7 @@ use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 use myctx_test_basics::TestTempDir;
 use myctx_types::{StoreId, StoreName};
 use secrecy::ExposeSecret as _;
+use sha2::{Digest as _, Sha256};
 
 use super::*;
 use crate::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
@@ -178,7 +179,7 @@ async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()
 
     // 3. Disjoint newly created and existing targets succeed with sibling roots passed.
     let disjoint_new = base.join("disjoint_new");
-    let (location, _) = init_local_encrypted_store(
+    let (location, version) = init_local_encrypted_store(
         &disjoint_new,
         &enc_name,
         store_id,
@@ -187,6 +188,10 @@ async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()
     )
     .await?;
     assert_eq!(fs::read(&location)?, env_ct);
+    assert_eq!(
+        version,
+        EnvelopeVersion::LocalSha256(hex::encode(Sha256::digest(&env_ct)))
+    );
     assert!(Path::new(&location).starts_with(&disjoint_new));
 
     let disjoint_existing = base.join("disjoint_existing");

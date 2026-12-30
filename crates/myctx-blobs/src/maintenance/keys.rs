@@ -316,7 +316,7 @@ pub struct KeysRewrapOutcome {
 
 /// Which private keys must open a new key file before it replaces the old one.
 pub enum NewKeyCheck<'a> {
-    /// Those that opened the old one.
+    /// Those given for opening the old one.
     SameIdentities,
     Only(&'a AgeIdentities),
     Skip,
