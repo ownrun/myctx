@@ -19,7 +19,10 @@ use myctx_identity::broker::{
 use myctx_identity::{CsrfSecret, CsrfToken, OAuthState};
 use serde::{Deserialize, Serialize};
 
-use crate::cookies::{AuthCookie, read_auth_tx_token};
+use crate::cookies::{
+    AuthCookie, read_auth_tx_token, read_invite_csrf_token, set_auth_tx_token,
+    set_invite_csrf_token, set_session_token,
+};
 use crate::error::HttpError as _;
 use crate::http_util::{add_no_store_headers, escape_html};
 use crate::options::HttpOptions;
@@ -269,7 +272,7 @@ async fn oauth_callback(
         Ok(sign_in) => {
             let mut resp = redirect_see_other(&sign_in.return_to);
             if let Some(token) = sign_in.session_token {
-                AuthCookie::WebSession.set(&options, resp.headers_mut(), token.as_ref());
+                set_session_token(&options, resp.headers_mut(), &token);
             }
             resp
         }
@@ -435,7 +438,7 @@ async fn invite_get(
             "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
         ),
     );
-    AuthCookie::InviteCsrf.set(&options, resp.headers_mut(), csrf_token.as_ref());
+    set_invite_csrf_token(&options, resp.headers_mut(), &csrf_token);
     add_no_store_headers(&mut resp);
     resp
 }
@@ -484,26 +487,21 @@ async fn invite_accept(
             "Missing invite token.",
         ));
     };
-    let Some(submitted_csrf) = form
-        .csrf
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-    else {
+    let Some(submitted_csrf) = form.csrf.as_deref().and_then(CsrfToken::from_request) else {
         return attach_clear(error_html_response(
             StatusCode::BAD_REQUEST,
             "Invalid invite request",
             "Missing CSRF token.",
         ));
     };
-    let Some(cookie_csrf) = AuthCookie::InviteCsrf.read(&options, &headers) else {
+    let Some(cookie_csrf) = read_invite_csrf_token(&options, &headers) else {
         return attach_clear(error_html_response(
             StatusCode::BAD_REQUEST,
             "Invalid invite request",
             "Missing CSRF cookie. Reload the invite link and try again.",
         ));
     };
-    if CsrfToken::new(cookie_csrf.into()) != CsrfToken::new(submitted_csrf.into()) {
+    if cookie_csrf != submitted_csrf {
         return attach_clear(error_html_response(
             StatusCode::FORBIDDEN,
             "CSRF validation failed",
@@ -544,7 +542,7 @@ async fn invite_accept(
         )),
         Ok(start) => {
             let mut resp = redirect_found(&start.authorize_url);
-            AuthCookie::AuthTx.set(&options, resp.headers_mut(), start.tx_token.as_ref());
+            set_auth_tx_token(&options, resp.headers_mut(), &start.tx_token);
             attach_clear(resp)
         }
         Err(InviteError::Provider(err)) => {

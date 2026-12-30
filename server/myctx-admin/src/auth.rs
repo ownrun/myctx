@@ -105,7 +105,6 @@ pub struct CreatedInvite {
     pub invite_id: Uuid,
     pub user_id: UserId,
     pub username: String,
-    pub token: String,
     pub invite_url: String,
     pub allowed_issuer: Option<String>,
     pub expected_email: Option<String>,
@@ -113,7 +112,7 @@ pub struct CreatedInvite {
     pub expires_at: Timestamp,
 }
 
-/// Leaves out the token and the address, because they let somebody in.
+/// Leaves out the address, because it lets somebody in.
 impl fmt::Debug for CreatedInvite {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CreatedInvite")
@@ -348,7 +347,6 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
         invite_id,
         user_id: target.id,
         username: target.username,
-        token: token.expose().to_owned(),
         invite_url,
         allowed_issuer,
         expected_email,
@@ -566,7 +564,6 @@ mod tests {
             invite_id: Uuid::now_v7(),
             user_id: UserId::from_non_nil(Uuid::now_v7())?,
             username: "alice".to_owned(),
-            token: "secret".to_owned(),
             invite_url: "https://example.com/invite/secret".to_owned(),
             allowed_issuer: None,
             expected_email: None,

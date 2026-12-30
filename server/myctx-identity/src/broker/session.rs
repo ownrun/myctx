@@ -67,7 +67,7 @@ impl SessionToken {
 pub struct AuthTxToken(SecretText);
 
 impl AuthTxToken {
-    pub fn generate() -> Self {
+    pub(crate) fn generate() -> Self {
         Self::new(SecretText::generate_with_prefix(AUTH_TX_TOKEN_PREFIX))
     }
 
@@ -76,7 +76,7 @@ impl AuthTxToken {
         with_prefix(AUTH_TX_TOKEN_PREFIX, value).map(Self::new)
     }
 
-    pub fn hash(&self) -> TokenHash {
+    pub(crate) fn hash(&self) -> TokenHash {
         TokenHash::of(self.as_ref().expose())
     }
 }
@@ -101,8 +101,16 @@ impl CsrfSecret {
 }
 
 /// Shows that a request comes from our own page and not from another site.
-#[nutype(derive(Debug, Clone, AsRef, PartialEq))]
+#[nutype(constructor(visibility = private), derive(Debug, Clone, AsRef, PartialEq))]
 pub struct CsrfToken(SecretText);
+
+impl CsrfToken {
+    /// What a request sends in a header, a form or a cookie. `None` if it is empty.
+    pub fn from_request(value: &str) -> Option<Self> {
+        let value = value.trim();
+        (!value.is_empty()).then(|| Self::new(value.into()))
+    }
+}
 
 /// The provider repeats it in its answer, which shows that the answer belongs to this sign-in.
 #[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef, PartialEq))]
@@ -114,7 +122,7 @@ pub struct PkceVerifier(SecretText);
 
 impl PkceVerifier {
     /// The hash that the provider gets first, for the method `S256`.
-    pub fn challenge(&self) -> String {
+    pub(crate) fn challenge(&self) -> String {
         URL_SAFE_NO_PAD.encode(Sha256::digest(self.as_ref().expose()))
     }
 }
@@ -204,7 +212,7 @@ impl WebSessionUser {
 
     /// Constant-time CSRF token verification against the session's persisted secret.
     pub fn verify_csrf(&self, submitted: &str) -> bool {
-        self.csrf_token == CsrfToken::new(submitted.trim().into())
+        CsrfToken::from_request(submitted).is_some_and(|token| token == self.csrf_token)
     }
 }
 
@@ -647,6 +655,19 @@ mod tests {
         assert_eq!(cookie.hash(), token.hash());
         assert!(SessionToken::from_cookie(text).is_none());
         assert!(AuthTxToken::from_cookie(SessionToken::generate().as_ref().expose()).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_text_is_no_token_against_forged_requests() -> Result<()> {
+        assert!(CsrfToken::from_request("").is_none());
+        assert!(CsrfToken::from_request("  ").is_none());
+        let token = CsrfSecret::generate().token();
+        let sent = format!(" {} ", token.as_ref().expose());
+        assert_eq!(
+            CsrfToken::from_request(&sent).context("our own token")?,
+            token
+        );
         Ok(())
     }
 

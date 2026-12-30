@@ -23,7 +23,7 @@ use myctx_identity::{ConsoleSessionError, WebSessionUser, encode_identity_id};
 use myctx_types::{AgentId, RecordUuid, SessionUuid, SpaceName};
 
 use crate::ConsoleState;
-use crate::cookies::{AuthCookie, read_session_token};
+use crate::cookies::{AuthCookie, read_session_token, set_auth_tx_token};
 use crate::headers::verify_same_origin;
 use crate::http::ApiResult;
 use crate::http::ConsoleRouter;
@@ -243,7 +243,7 @@ async fn get_console_login(
     match login_res {
         Ok(start) => {
             let mut resp = redirect_found(&start.authorize_url);
-            AuthCookie::AuthTx.set(&state.options, resp.headers_mut(), start.tx_token.as_ref());
+            set_auth_tx_token(&state.options, resp.headers_mut(), &start.tx_token);
             resp
         }
         Err(err) => {

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use anyhow::Context as _;
 use axum::http::StatusCode;
 use axum::http::header;
 use jiff::Timestamp;
@@ -70,7 +71,7 @@ fn verify_csrf_cases(#[case] candidate: &str, #[case] expected: bool) -> anyhow:
         provider_id: Some(myctx_types::OidcProviderId::try_new("rauthy")?),
         oidc_issuer: myctx_types::StoredOidcIssuer::try_new("https://id.ts.example.com/auth/v1")?,
         subject: myctx_types::OidcSubject::try_new("sub-alice")?,
-        csrf_token: CsrfToken::new("token-abc-123".into()),
+        csrf_token: CsrfToken::from_request("token-abc-123").context("a token")?,
         authenticated_at: now,
         eligibility_checked_at: now,
         last_seen_at: now,
@@ -95,7 +96,7 @@ async fn require_fresh_auth_returns_403_reauth_json_when_stale() -> anyhow::Resu
         provider_id: Some(myctx_types::OidcProviderId::try_new("rauthy")?),
         oidc_issuer: myctx_types::StoredOidcIssuer::try_new("https://id.ts.example.com/auth/v1")?,
         subject: myctx_types::OidcSubject::try_new("sub-alice")?,
-        csrf_token: CsrfToken::new("tok".into()),
+        csrf_token: CsrfToken::from_request("tok").context("a token")?,
         authenticated_at: now,
         eligibility_checked_at: now,
         last_seen_at: now,
