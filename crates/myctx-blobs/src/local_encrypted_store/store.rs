@@ -24,7 +24,7 @@ use crate::local_encrypted_store::marker::{
     LocalStoreMarker, open_store_folder, open_verified_local_root, read_and_validate_marker,
 };
 use crate::options::LocalEncryptedOptions;
-use crate::safe_fs::{DirError, PublishMethod, SafeDir, sync_fd};
+use crate::pinned_dir::{DirError, PublishMethod, SafeDir, sync_fd};
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) local filesystem blob store.
 #[derive(Clone)]

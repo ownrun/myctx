@@ -947,3 +947,6 @@ pub fn safe_dir_ancestor_identities(dir: &SafeDir) -> Result<Vec<DirIdentity>, D
     dir.ancestor_identities()
         .map_err(|err| DirError::io("walking the ancestors of", dir.path(), err))
 }
+
+#[cfg(test)]
+mod tests;

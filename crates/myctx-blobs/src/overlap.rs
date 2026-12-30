@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use myctx_types::StoreName;
 
-use super::dir::{DirError, DirIdentity, SafeDir, safe_dir_ancestor_identities};
+use crate::pinned_dir::{DirError, DirIdentity, SafeDir, safe_dir_ancestor_identities};
 
 /// The name of a local store and its folder.
 #[derive(Debug)]

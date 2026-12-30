@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::layout::{
     check_local_encrypted_no_cas_artifacts, check_local_plaintext_no_encrypted_artifacts,
 };
-use crate::safe_fs::{
+use crate::pinned_dir::{
     DirError, PublishMethod, SafeDir, SafeEntryGuard, create_root_dir_0700_and_sync_parent, sync_fd,
 };
 

@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{self, ErrorKind};
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -10,9 +10,9 @@ use myctx_types::StoreName;
 use rustix::io::Errno;
 
 use super::*;
-use crate::safe_fs::dir::{
-    DirIdentity, checked_unix_timestamp, open_or_create_root_dir_and_sync_parent_with,
-    should_fallback_fullfsync_to_fsync, validate_single_component,
+use crate::overlap::{
+    OverlapError, validate_local_store_dirfd_overlaps, validate_opened_local_store_dirfd_overlaps,
+    validate_pre_create_local_store_dirfd_overlaps,
 };
 
 fn temp_dir(label: &str) -> TestTempDir {

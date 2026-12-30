@@ -15,7 +15,7 @@ use crate::crypto::{
 };
 use crate::encrypted_store::EncryptedStore;
 use crate::options::MaintenanceOptions;
-use crate::safe_fs::{SafeDir, SafeEntryGuard, sync_fd};
+use crate::pinned_dir::{SafeDir, SafeEntryGuard, sync_fd};
 
 fn refuse_existing(output_path: &Path) -> Result<()> {
     if output_path.exists() {

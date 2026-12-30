@@ -9,7 +9,7 @@ use crate::key_files::{
     EnvelopeVersion, KeyEnvelopeBackend, KeyStoreError, ListedGenerations, VersionedEnvelope,
     classify_gen_envelope_filename, parse_gen_envelope_filename,
 };
-use crate::safe_fs::{DirError, SafeDir};
+use crate::pinned_dir::{DirError, SafeDir};
 
 /// [`KeyEnvelopeBackend`] implementation backed by `<blob_dir>/keys/` via [`SafeDir`].
 ///

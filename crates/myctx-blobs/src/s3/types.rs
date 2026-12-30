@@ -10,18 +10,6 @@ use http::StatusCode;
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio_util::io::StreamReader;
 
-/// Maximum retry attempts for idempotent/buffered S3 operations on transient failures.
-pub const MAX_RETRY_ATTEMPTS: usize = 4;
-
-/// Base backoff duration for transient S3 retries (`100 ms`).
-pub const BASE_BACKOFF: Duration = Duration::from_millis(100);
-
-/// Cap on Retry-After / backoff delay (`10 s`).
-pub const MAX_BACKOFF: Duration = Duration::from_secs(10);
-
-/// Maximum XML error/metadata response body size (`2 MiB`) to prevent OOM from rogue endpoints.
-pub const MAX_XML_BODY_BYTES: usize = 2 * 1024 * 1024;
-
 /// Maximum keys allowed per S3 `DeleteObjects` batch.
 pub const MAX_DELETE_OBJECTS_BATCH: usize = 1000;
 
@@ -49,6 +37,33 @@ pub fn compute_stream_download_timeout(
         .map(|len| Duration::from_secs(len / STREAM_DOWNLOAD_MIN_BYTES_PER_SEC))
         .unwrap_or(Duration::ZERO);
     base.saturating_add(extra).min(MAX_STREAM_DOWNLOAD_TIMEOUT)
+}
+
+/// Normalize an opaque S3 ETag string: trim whitespace, reject empty, weak (`W/`), or ASCII
+/// control chars, and wrap consistently in outer double quotes (`"..."`).
+pub fn normalize_etag(raw: &str) -> Result<String, S3Error> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(S3Error::Protocol("S3 ETag is empty".to_string()));
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(S3Error::Protocol(
+            "S3 ETag contains ASCII control characters".to_string(),
+        ));
+    }
+    if trimmed.starts_with("W/") || trimmed.starts_with("w/") {
+        return Err(S3Error::Protocol(
+            "weak S3 ETags (W/...) are not supported".to_string(),
+        ));
+    }
+    let inner = trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(trimmed);
+    if inner.is_empty() {
+        return Err(S3Error::Protocol("S3 ETag is empty".to_string()));
+    }
+    Ok(format!("\"{inner}\""))
 }
 
 /// Conditional write predicate for `PutObject` (strict CAS; zero non-atomic fallback).

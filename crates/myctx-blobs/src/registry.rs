@@ -13,8 +13,8 @@ use crate::encrypted_store::EncryptedStore;
 use crate::key_files::OpenStoreError;
 use crate::local_plaintext_store::LocalPlaintextBlobStore;
 use crate::options::{EncryptedStoreOptions, RecipientPolicy, StoreOptions};
+use crate::overlap::{OverlapError, validate_local_store_dirfd_overlaps};
 use crate::s3_encrypted_store::S3EncryptedBlobStore;
-use crate::safe_fs::{OverlapError, validate_local_store_dirfd_overlaps};
 
 /// Concrete backend entry managed by [`StoreRegistry`].
 #[derive(Clone, Debug)]

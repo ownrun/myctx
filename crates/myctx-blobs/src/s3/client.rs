@@ -17,18 +17,18 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rand::RngExt as _;
 use url::Url;
 
-use super::types::{
-    BASE_BACKOFF, CompleteMultipartOutput, CompletedPart, ContentRangeHeader, DeleteObjectsOutput,
-    GetObjectOutput, HeadObjectOutput, ListObjectsV2Output, MAX_BACKOFF, MAX_DELETE_OBJECTS_BATCH,
-    MAX_RETRY_ATTEMPTS, MAX_UPLOAD_PARTS, MAX_XML_BODY_BYTES, PutCondition, PutObjectOutput,
-    S3Error, new_get_object_output,
+use crate::options::{S3Connection, S3Credentials, S3SseMode};
+use crate::s3::types::{
+    CompleteMultipartOutput, CompletedPart, ContentRangeHeader, DeleteObjectsOutput,
+    GetObjectOutput, HeadObjectOutput, ListObjectsV2Output, MAX_DELETE_OBJECTS_BATCH,
+    MAX_UPLOAD_PARTS, PutCondition, PutObjectOutput, S3Error, new_get_object_output,
+    normalize_etag,
 };
-use super::xml::{
+use crate::s3::xml::{
     build_complete_multipart_xml, build_delete_objects_xml, parse_complete_multipart_xml,
     parse_delete_objects_xml, parse_initiate_multipart_upload_xml, parse_list_objects_v2_xml,
     try_parse_s3_xml_error,
 };
-use crate::options::{S3Connection, S3Credentials, S3SseMode};
 
 /// RFC 3986 unreserved character complement: encode everything except ALPHA / DIGIT / `-` / `.` / `_` / `~`.
 const RFC3986_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
@@ -39,6 +39,18 @@ const RFC3986_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
 
 /// Minimum per-part total timeout applied to streaming uploads (`360 s`).
 const MIN_STREAMING_UPLOAD_TIMEOUT: Duration = Duration::from_secs(360);
+
+/// Maximum retry attempts for idempotent/buffered S3 operations on transient failures.
+const MAX_RETRY_ATTEMPTS: usize = 4;
+
+/// Base backoff duration for transient S3 retries (`100 ms`).
+const BASE_BACKOFF: Duration = Duration::from_millis(100);
+
+/// Cap on Retry-After / backoff delay (`10 s`).
+const MAX_BACKOFF: Duration = Duration::from_secs(10);
+
+/// Maximum XML error/metadata response body size (`2 MiB`) to prevent OOM from rogue endpoints.
+const MAX_XML_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 /// AWS SigV4 S3 HTTP client over `reqwest` with streaming support.
 #[derive(Clone)]
@@ -814,33 +826,6 @@ impl S3Client {
             }
         }
     }
-}
-
-/// Normalize an opaque S3 ETag string: trim whitespace, reject empty, weak (`W/`), or ASCII
-/// control chars, and wrap consistently in outer double quotes (`"..."`).
-pub fn normalize_etag(raw: &str) -> Result<String, S3Error> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(S3Error::Protocol("S3 ETag is empty".to_string()));
-    }
-    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
-        return Err(S3Error::Protocol(
-            "S3 ETag contains ASCII control characters".to_string(),
-        ));
-    }
-    if trimmed.starts_with("W/") || trimmed.starts_with("w/") {
-        return Err(S3Error::Protocol(
-            "weak S3 ETags (W/...) are not supported".to_string(),
-        ));
-    }
-    let inner = trimmed
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or(trimmed);
-    if inner.is_empty() {
-        return Err(S3Error::Protocol("S3 ETag is empty".to_string()));
-    }
-    Ok(format!("\"{inner}\""))
 }
 
 fn rfc3986_encode(input: &str) -> String {

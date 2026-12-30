@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use myctx_types::{StoreId, StoreName};
 
 use crate::crypto::MAX_GEN_ENVELOPE_BYTES;
-use crate::safe_fs::DirError;
+use crate::pinned_dir::DirError;
 
 /// Written last when an encrypted local store is initialized.
 pub(crate) const LOCAL_STORE_MARKER_FILE: &str = ".myctx-store";
