@@ -409,10 +409,8 @@ impl FileTransfers {
         let stored = match part.store(prefix, rest, extend_lease).await {
             Ok(stored) => stored,
             Err(err) => {
-                self.release_fenced_lease(upload_id, attempt_id, lease_epoch)
-                    .await;
-                lease_guard.disarm();
-                return Err(match err {
+                // The caller can go away while the lease is released, so the log comes first.
+                let err = match err {
                     StorePartError::Caller(err) => err,
                     StorePartError::TooLong { .. } | StorePartError::TooShort { .. } => {
                         UploadError::coded(UploadErrorCode::InvalidPartLength, err.to_string())
@@ -438,7 +436,11 @@ impl FileTransfers {
                         );
                         storage_part_error(upload_is_gone)
                     }
-                });
+                };
+                self.release_fenced_lease(upload_id, attempt_id, lease_epoch)
+                    .await;
+                lease_guard.disarm();
+                return Err(err);
             }
         };
 

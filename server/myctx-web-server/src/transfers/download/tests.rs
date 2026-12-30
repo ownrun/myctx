@@ -85,6 +85,45 @@ async fn dropped_download_body_releases_permit() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn a_download_that_breaks_off_is_logged_once_with_its_cause() -> anyhow::Result<()> {
+    use std::io::{Error, ErrorKind, Read as _};
+
+    // With a single subscriber, a parallel test that logs first can disable the log line.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+    let fixture = local_files()?;
+    for (kind, level) in [
+        (ErrorKind::InvalidData, "ERROR"),
+        (ErrorKind::ConnectionReset, "WARN"),
+    ] {
+        let (mut logs, writer) = std::io::pipe()?;
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(Arc::new(writer))
+            .finish();
+        let logging = tracing::subscriber::set_default(subscriber);
+        let cause = anyhow::anyhow!("disk 7 offline").context("block 2");
+        let reader = tokio_util::io::StreamReader::new(futures_util::stream::iter([
+            Ok(Bytes::from_static(b"block 1")),
+            Err(Error::new(kind, cause)),
+        ]));
+        let permit = fixture.transfers.acquire().await?;
+        let resp = streaming_blob_response(StatusCode::OK, reader, permit, None);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await;
+        assert!(body.is_err());
+        drop(logging);
+        let mut logged = String::new();
+        logs.read_to_string(&mut logged)?;
+        assert_eq!(
+            logged.matches("block 2: disk 7 offline").count(),
+            1,
+            "{logged}"
+        );
+        assert!(logged.contains(level), "{logged}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn read_sniff_prefix_preserves_exact_stream_bytes_for_all_lengths() -> anyhow::Result<()> {
     for payload in [
         Vec::new(),

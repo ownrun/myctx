@@ -1271,7 +1271,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     )
     .await?;
     assert!(
-        matches!(&rep.failures[..], [failure] if failure.error.contains("authentication failed")),
+        matches!(&rep.failures[..], [failure] if failure.error.contains("invalid LCB2 footer magic")),
         "{:?}",
         rep.failures
     );

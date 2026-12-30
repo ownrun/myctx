@@ -426,12 +426,10 @@ async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_inva
 
 #[tokio::test]
 async fn an_error_says_why_s3_cannot_be_reached() -> Result<()> {
-    let unused = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let endpoint = format!("http://{}", unused.local_addr()?);
-    drop(unused);
+    // No other test can get this port, only root may use it.
     let store = S3EncryptedGcStore::open(
         StoreName::try_new("myb2")?,
-        test_s3_connection(&endpoint, "bucket", "prod")?,
+        test_s3_connection("http://127.0.0.1:1", "bucket", "prod")?,
         &test_s3_credentials("key", "secret"),
     )?;
     let refused = store.list_page(None, 10).await;

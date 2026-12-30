@@ -564,7 +564,7 @@ pub(crate) fn open_and_validate_lcb2_footer(
     expected_sha256: Option<&str>,
 ) -> Result<AuthenticatedLcb2Footer, BlobError> {
     open_lcb2_footer(footer_bytes, runtime, blob_id)
-        .context("LCB2 EOF footer authentication failed")
+        .map_err(anyhow::Error::from)
         .and_then(|footer| {
             validate_authenticated_footer(
                 &footer,

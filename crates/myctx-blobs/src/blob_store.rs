@@ -891,30 +891,6 @@ mod tests {
 
     /// The program can end at any moment, and a copy in `.tmp` would then be lost. So a new one is never moved.
     #[tokio::test]
-    async fn a_failed_delete_says_why() -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let root = temp_root("failed-delete");
-        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
-        let blob_ref = store
-            .put(Box::pin(Cursor::new(b"scan".to_vec())), 1024)
-            .await?
-            .blob_ref;
-        let listed = store.list_page(None, 10).await?.entries;
-        let file = store.blob_path(LocalPlaintextBlobStore::extract_local_sha256(&blob_ref)?)?;
-        let folder = file.parent().context("shard folder")?;
-        fs::set_permissions(folder, fs::Permissions::from_mode(0o500))?;
-        let done = store.delete_batch(&listed).await?;
-        fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
-        let denied = std::io::Error::from(rustix::io::Errno::ACCESS).to_string();
-        assert!(
-            matches!(&done.failed[..], [(_, reason)] if reason.contains(&denied)),
-            "{done:?}"
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn a_new_copy_stays_in_its_place() -> anyhow::Result<()> {
         let root = temp_root("new-copy");
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
@@ -938,6 +914,25 @@ mod tests {
             "{done:?}"
         );
         assert!(file.exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_delete_says_why() -> anyhow::Result<()> {
+        let root = temp_root("failed-delete");
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
+        store
+            .put(Box::pin(Cursor::new(b"scan".to_vec())), 1024)
+            .await?;
+        let listed = store.list_page(None, 10).await?.entries;
+        // Without this folder every move fails.
+        fs::remove_dir_all(root.join(".tmp"))?;
+        let done = store.delete_batch(&listed).await?;
+        let missing = std::io::Error::from(rustix::io::Errno::NOENT).to_string();
+        assert!(
+            matches!(&done.failed[..], [(_, reason)] if reason.contains(&missing)),
+            "{done:?}"
+        );
         Ok(())
     }
 
