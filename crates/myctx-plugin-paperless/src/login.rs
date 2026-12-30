@@ -10,13 +10,17 @@ pub fn authorization(login: &PaperlessLogin) -> Result<HeaderValue, PluginError>
     if token.is_empty() {
         return Err(PluginError::Invalid("API token must not be empty".into()));
     }
-    let mut header = (token.len() <= MAX_TOKEN_BYTES && !token.contains(char::is_control))
+    if token.len() > MAX_TOKEN_BYTES {
+        return Err(PluginError::Invalid(format!(
+            "API token must have at most {MAX_TOKEN_BYTES} bytes, not {}",
+            token.len()
+        )));
+    }
+    let mut header = (!token.contains(char::is_control))
         .then(|| HeaderValue::from_str(&format!("Token {token}")).ok())
         .flatten()
         .ok_or_else(|| {
-            PluginError::Invalid(
-                "API token has characters that are not allowed, or is too long".into(),
-            )
+            PluginError::Invalid("API token has characters that are not allowed".into())
         })?;
     header.set_sensitive(true);
     Ok(header)
@@ -40,7 +44,11 @@ mod tests {
         assert!(header("tok\r\nX-Injected: 1").is_err());
         assert!(header("café").is_err());
         assert!(header(&"t".repeat(MAX_TOKEN_BYTES)).is_ok());
-        assert!(header(&"t".repeat(MAX_TOKEN_BYTES + 1)).is_err());
+        let refused = header(&"t".repeat(MAX_TOKEN_BYTES + 1)).map_err(|error| error.to_string());
+        assert_eq!(
+            refused,
+            Err("API token must have at most 1024 bytes, not 1025".to_owned())
+        );
     }
 
     #[test]

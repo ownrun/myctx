@@ -11,7 +11,6 @@ use crate::login::authorization;
 
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
-const MAX_PDF_BYTES: usize = 25 * 1024 * 1024;
 
 /// One Paperless-ngx server with the token that a person entered for it. No request goes to another server.
 pub struct Server {
@@ -35,7 +34,7 @@ impl Server {
             .timeout(TIMEOUT)
             .build()
             .map_err(|error| {
-                anyhow::Error::new(error).context("Failed initializing Paperless HTTP client.")
+                anyhow::Error::new(error).context("Failed initializing Paperless-ngx HTTP client.")
             })?;
         Ok(Self {
             address,
@@ -65,18 +64,33 @@ impl Server {
             url.query_pairs_mut().extend_pairs(query);
         }
         let response = self.get(url, "application/json").await?;
-        read_body(response, MAX_JSON_BYTES, "Paperless JSON response").await
+        read_body(response, MAX_JSON_BYTES).await?.ok_or_else(|| {
+            PluginError::TooLarge(format!(
+                "The answer of Paperless-ngx is larger than {}.",
+                size(MAX_JSON_BYTES)
+            ))
+        })
     }
 
     /// The PDF of a document. It has the name of the original file, and not the one in the header, which old versions of
     /// Paperless-ngx damage.
-    pub async fn pdf(&self, doc_id: PaperlessDocId) -> Result<Vec<u8>, PluginError> {
+    pub async fn pdf(
+        &self,
+        doc_id: PaperlessDocId,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, PluginError> {
+        let max_bytes = usize::try_from(max_bytes).unwrap_or(usize::MAX);
         let url = self.address.api(&format!("documents/{doc_id}/download/"));
         let response = self.get(url, "application/pdf, */*").await?;
-        let bytes = read_body(response, MAX_PDF_BYTES, "Paperless PDF download").await?;
+        let bytes = read_body(response, max_bytes).await?.ok_or_else(|| {
+            PluginError::TooLarge(format!(
+                "The PDF is larger than {}. Import the document without it.",
+                size(max_bytes)
+            ))
+        })?;
         if !bytes.starts_with(b"%PDF-") {
             return Err(PluginError::WrongFile(
-                "Downloaded Paperless file is not a valid PDF document (missing %PDF- header)."
+                "Downloaded Paperless-ngx file is not a valid PDF document (missing %PDF- header)."
                     .to_owned(),
             ));
         }
@@ -99,14 +113,11 @@ impl Server {
 
 fn not_connected(error: ConnectError) -> PluginError {
     let reason = match error {
-        ConnectError::InvalidUrl => {
-            return PluginError::Invalid("Paperless server URL has no valid host and port.".into());
-        }
-        ConnectError::NotHttps => return PluginError::Invalid(format!("Paperless: {error}.")),
+        ConnectError::NotHttps => return PluginError::Invalid(format!("Paperless-ngx: {error}.")),
         ConnectError::TimedOut(_) => Reason::TimedOut,
         _ => Reason::Other,
     };
-    let text = format!("Paperless connection failed: {error}.");
+    let text = format!("Paperless-ngx connection failed: {error}.");
     PluginError::Unavailable(Failure {
         reason,
         error: anyhow::Error::new(error).context(text),
@@ -132,7 +143,11 @@ fn check_status(status: StatusCode) -> Result<(), PluginError> {
             Reason::Redirected,
             "Paperless-ngx server returned an HTTP redirect; configure the final canonical server URL directly.",
         )),
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(PluginError::unavailable(
+        // The token is valid, but its user lacks a right, for example to see tags.
+        StatusCode::FORBIDDEN => Err(PluginError::Refused(format!(
+            "Paperless-ngx does not show this to the user of the API token (HTTP {code}). Change the rights of that user there, or enter the token of another user in Settings."
+        ))),
+        StatusCode::UNAUTHORIZED => Err(PluginError::unavailable(
             Reason::LoginRefused,
             format!("Paperless-ngx rejected the API token (HTTP {code})."),
         )),
@@ -144,34 +159,43 @@ fn check_status(status: StatusCode) -> Result<(), PluginError> {
     }
 }
 
+/// `None` if the answer is larger.
 async fn read_body(
     mut response: Response,
     max_bytes: usize,
-    what: &str,
-) -> Result<Vec<u8>, PluginError> {
-    if let Some(declared) = response.content_length()
-        && declared > max_bytes as u64
+) -> Result<Option<Vec<u8>>, PluginError> {
+    if response
+        .content_length()
+        .is_some_and(|declared| declared > max_bytes as u64)
     {
-        return Err(PluginError::TooLarge(format!(
-            "{what} ({declared} bytes) exceeds maximum allowed size ({max_bytes} bytes)."
-        )));
+        return Ok(None);
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(no_answer)? {
         if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(PluginError::TooLarge(format!(
-                "{what} exceeds maximum allowed size ({max_bytes} bytes)."
-            )));
+            return Ok(None);
         }
         body.extend_from_slice(&chunk);
     }
-    Ok(body)
+    Ok(Some(body))
+}
+
+/// A limit as a person writes it.
+pub fn size(bytes: usize) -> String {
+    const MIB: usize = 1024 * 1024;
+    if bytes.is_multiple_of(MIB) {
+        format!("{} MiB", bytes / MIB)
+    } else {
+        format!("{bytes} bytes")
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use myctx_plugin_api::Plugin as _;
+
     use super::*;
-    use crate::explain::explain;
+    use crate::PaperlessPlugin;
     use crate::fake_server::{TOKEN, address_of, connect, login};
 
     #[tokio::test]
@@ -191,10 +215,10 @@ mod tests {
         };
         assert_eq!(
             refused.to_string(),
-            "Paperless: the address must start with https, unless its host is an allowed private host."
+            "Paperless-ngx: the address must start with https, unless its host is an allowed private host."
         );
         assert_eq!(
-            explain(&refused),
+            PaperlessPlugin.explain(&refused),
             "Check the URL and the API token of Paperless-ngx in Settings. The URL must start with https, unless the server allows its private host. If you change the URL, enter the API token again."
         );
         Ok(())
@@ -228,6 +252,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_missing_right_is_not_a_wrong_token() -> anyhow::Result<()> {
+        let server = connect(|_| (403, Vec::new())).await?;
+        let Err(refused @ PluginError::Refused(_)) = server.json("tags/", &[]).await else {
+            anyhow::bail!("expected a missing right");
+        };
+        assert!(
+            PaperlessPlugin
+                .explain(&refused)
+                .contains("rights of that user")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn an_answer_has_a_size_limit() -> anyhow::Result<()> {
         let server = connect(|path| {
             let size = MAX_JSON_BYTES + usize::from(path.ends_with("tags/"));
@@ -236,7 +274,10 @@ mod tests {
         .await?;
         assert_eq!(server.json("documents/", &[]).await?.len(), MAX_JSON_BYTES);
         let refused = server.json("tags/", &[]).await;
-        assert!(matches!(refused, Err(PluginError::TooLarge(_))));
+        assert_eq!(
+            refused.map_err(|error| error.to_string()),
+            Err("The answer of Paperless-ngx is larger than 4 MiB.".to_owned())
+        );
         Ok(())
     }
 
@@ -252,11 +293,16 @@ mod tests {
         })
         .await?;
         assert_eq!(
-            server.pdf(PaperlessDocId::try_new(418)?).await?,
+            server.pdf(PaperlessDocId::try_new(418)?, 8).await?,
             b"%PDF-1.7"
         );
-        let refused = server.pdf(PaperlessDocId::try_new(419)?).await;
+        let refused = server.pdf(PaperlessDocId::try_new(419)?, 8).await;
         assert!(matches!(refused, Err(PluginError::WrongFile(_))));
+        let refused = server.pdf(PaperlessDocId::try_new(418)?, 7).await;
+        assert_eq!(
+            refused.map_err(|error| error.to_string()),
+            Err("The PDF is larger than 7 bytes. Import the document without it.".to_owned())
+        );
         Ok(())
     }
 }

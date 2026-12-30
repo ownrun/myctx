@@ -1,5 +1,6 @@
 use std::str::FromStr;
 
+use myctx_net_guard::Host;
 use myctx_plugin_api::PluginError;
 use nutype::nutype;
 use url::Url;
@@ -12,18 +13,20 @@ pub struct Address(Url);
 #[derive(Debug, thiserror::Error)]
 pub enum AddressError {
     #[error(
-        "Paperless server URL must be a valid http:// or https:// URL without whitespace or control characters."
+        "Paperless-ngx server URL must be a valid http:// or https:// URL without whitespace or control characters."
     )]
     Characters,
-    #[error("Paperless server URL must be a valid http:// or https:// URL.")]
+    #[error("Paperless-ngx server URL must be a valid http:// or https:// URL.")]
     NoUrl,
-    #[error("Paperless server URL must use http:// or https://.")]
+    #[error("Paperless-ngx server URL must use http:// or https://.")]
     Scheme,
-    #[error("Paperless server URL must not contain embedded credentials.")]
+    #[error("Paperless-ngx server URL has no valid host.")]
+    Host,
+    #[error("Paperless-ngx server URL must not contain embedded credentials.")]
     Credentials,
-    #[error("Paperless server URL must not contain query parameters or fragments.")]
+    #[error("Paperless-ngx server URL must not contain query parameters or fragments.")]
     QueryOrFragment,
-    #[error("Paperless server URL must not have port 0.")]
+    #[error("Paperless-ngx server URL must not have port 0.")]
     PortZero,
 }
 
@@ -46,10 +49,16 @@ impl FromStr for Address {
     }
 }
 
-/// An `http` or `https` URL always has a host, or the parser refuses it.
+/// The parser accepts hosts that nobody can look up, so the host is checked as for the connection.
 fn check(url: &Url) -> Result<(), AddressError> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err(AddressError::Scheme);
+    }
+    if url
+        .host_str()
+        .is_none_or(|host| host.parse::<Host>().is_err())
+    {
+        return Err(AddressError::Host);
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err(AddressError::Credentials);
@@ -123,6 +132,7 @@ mod tests {
             "https://paperless.example.com?foo=bar",
             "https://paperless.example.com#section",
             "https://paperless.example.com:0",
+            "https://paperless..example.com",
             "https://paperless.example.com/\r\nX-Injected: 1",
             "https://paperless.example.com/with space",
             "paperless.example.com",

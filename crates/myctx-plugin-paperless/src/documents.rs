@@ -11,7 +11,7 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
-use crate::server::{MAX_JSON_BYTES, Server, TIMEOUT};
+use crate::server::{MAX_JSON_BYTES, Server, TIMEOUT, size};
 
 const MAX_LIST_SIZE: usize = 50;
 const NAMES_PER_PAGE: usize = 100;
@@ -188,7 +188,7 @@ impl Server {
         let mut found = Names::new();
         let reading = self.read_names(resource, Some(wanted), EXTRA_NAMES_TIMEOUT, &mut found);
         if let Err(error) = reading.await {
-            tracing::warn!(resource, %error, "Some Paperless names unavailable; continuing without them");
+            tracing::warn!(resource, %error, "Some Paperless-ngx names unavailable; continuing without them");
         }
         found
     }
@@ -241,7 +241,8 @@ impl Server {
                 };
                 remaining = remaining.checked_sub(answer.len()).ok_or_else(|| {
                     PluginError::TooLarge(format!(
-                        "Paperless-ngx {resource} lookup exceeded the JSON size limit."
+                        "The list of {resource} of Paperless-ngx is larger than {}.",
+                        size(MAX_JSON_BYTES)
                     ))
                 })?;
                 let page: Page<RawName> = read(&answer, resource)?;
@@ -355,10 +356,10 @@ struct RawDocument {
 
 impl RawDocument {
     fn named(self, names: &DocumentNames) -> Result<Document, PluginError> {
-        let doc_id = PaperlessDocId::try_new(self.id).map_err(|_out_of_range| {
+        let doc_id = PaperlessDocId::try_new(self.id).map_err(|error| {
             PluginError::unavailable(
                 Reason::Other,
-                "Paperless-ngx returned an invalid document ID outside 1..=999999999999.",
+                format!("Paperless-ngx returned an invalid document: {error}."),
             )
         })?;
         let title = self.title.chars().filter(|c| !c.is_control()).collect();

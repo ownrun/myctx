@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use anyhow::Context as _;
 use myctx_plugin_api::{
     Asked, Connection, Content, Draft, ItemRef, Items, ListedItem, Login, Page, Plugin,
-    PluginError, Preview, Query, Settings, Tested, Wish, Wording,
+    PluginError, Preview, Query, Reason, Settings, Tested, Wish, Wording,
 };
 use myctx_types::{
     BoxFuture, ExternalKey, PaperlessDocumentRef, PaperlessLogin, PaperlessSettings, PluginKind,
@@ -19,10 +19,10 @@ use crate::server::Server;
 use crate::settings::{settings_of, validate_and_normalize};
 
 static WORDING: Wording = Wording {
-    paused: "Paperless plugin is paused; enable it in Settings before accessing documents.",
-    login_locked: "Unable to unlock saved Paperless credentials.",
-    login_lost: "Unable to decrypt existing Paperless credentials; please enter a new API token.",
-    login_for_other_server: "API token must be re-entered when changing Paperless server URL.",
+    paused: "Paperless-ngx plugin is paused; enable it in Settings before accessing documents.",
+    login_locked: "Unable to unlock saved Paperless-ngx credentials.",
+    login_lost: "Unable to decrypt existing Paperless-ngx credentials; please enter a new API token.",
+    login_for_other_server: "API token must be re-entered when changing Paperless-ngx server URL.",
     login_changed_field: "token_rotated",
 };
 
@@ -50,8 +50,9 @@ impl Plugin for PaperlessPlugin {
     }
 
     fn check_settings(&self, entered: Value) -> Result<Settings, PluginError> {
-        let mut settings: PaperlessSettings = serde_json::from_value(entered)
-            .map_err(|err| PluginError::Invalid(format!("Invalid Paperless settings: {err}.")))?;
+        let mut settings: PaperlessSettings = serde_json::from_value(entered).map_err(|err| {
+            PluginError::Invalid(format!("Invalid Paperless-ngx settings: {err}."))
+        })?;
         validate_and_normalize(&mut settings)?;
         settings_of(&settings)
     }
@@ -91,7 +92,30 @@ impl Plugin for PaperlessPlugin {
     }
 
     fn explain(&self, err: &PluginError) -> &'static str {
-        crate::explain::explain(err)
+        match err {
+            PluginError::Unavailable(failure) => match failure.reason {
+                Reason::TimedOut => "Paperless-ngx connection timed out.",
+                Reason::LoginRefused => {
+                    "Paperless-ngx rejected the API token. Check credentials in Settings."
+                }
+                Reason::Redirected => {
+                    "Paperless-ngx returned a redirect. Use the canonical server URL in Settings."
+                }
+                Reason::Tls | Reason::Other => "Unable to connect to Paperless-ngx server.",
+            },
+            PluginError::TooLarge(_) => "Paperless-ngx response exceeded size limit.",
+            PluginError::Invalid(_) => {
+                "Check the URL and the API token of Paperless-ngx in Settings. The URL must start with https, unless the server allows its private host. If you change the URL, enter the API token again."
+            }
+            PluginError::Refused(_) => {
+                "Paperless-ngx does not show this to the user of the API token. Change the rights of that user there, or enter the token of another user in Settings."
+            }
+            PluginError::Validation(_)
+            | PluginError::NotFound
+            | PluginError::Changed(_)
+            | PluginError::WrongFile(_)
+            | PluginError::Other(_) => "Temporarily unable to read this Paperless-ngx server.",
+        }
     }
 
     fn items(&self) -> Option<&dyn Items> {
@@ -105,7 +129,7 @@ impl Items for PaperlessPlugin {
     }
 
     fn imported_twice(&self) -> &'static str {
-        "Paperless document was concurrently imported in this space; retry to inspect the existing document."
+        "Paperless-ngx document was concurrently imported in this space; retry to inspect the existing document."
     }
 
     fn list<'a>(
@@ -198,10 +222,11 @@ impl Items for PaperlessPlugin {
             let (settings, server) = open(connection).await?;
             let document = server.document(doc_id).await?;
             let pdf = if wish.files.unwrap_or(settings.save_pdf) {
+                let max_bytes = connection.limits.max_file_bytes;
                 let name = pdf_name(document.details.original_file_name.as_deref(), doc_id);
-                Content::Download(Box::pin(
-                    async move { Ok((name, server.pdf(doc_id).await?)) },
-                ))
+                Content::Download(Box::pin(async move {
+                    Ok((name, server.pdf(doc_id, max_bytes).await?))
+                }))
             } else {
                 Content::Elsewhere
             };
