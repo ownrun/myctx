@@ -5,7 +5,6 @@ use std::pin::Pin;
 use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, Result};
 use myctx_types::Sha256Hex;
 use myctx_types::blob::{
     BlobDeleteBatchResult, BlobEntry, BlobError, BlobListEntry, BlobListPage, BlobMeta,
@@ -16,8 +15,10 @@ use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, ReadBuf};
 use uuid::Uuid;
 
-use crate::layout::check_local_plaintext_no_encrypted_artifacts;
-use crate::safe_fs::{SafeDir, checked_metadata_effective_timestamp, invalid_timestamp_sentinel};
+use crate::layout::{LocalStoreError, check_local_plaintext_no_encrypted_artifacts};
+use crate::safe_fs::{
+    DirError, SafeDir, checked_metadata_effective_timestamp, invalid_timestamp_sentinel,
+};
 
 /// Chunk size for streaming uploads to `.tmp/` (`64 KiB` keeps RAM O(1)).
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
@@ -126,13 +127,11 @@ impl LocalPlaintextBlobStore {
     /// Executes pre-mutation `lstat` downgrade checks BEFORE creating any directory, changing
     /// permissions, or sweeping `.tmp/`, failing closed if `.myctx-store`, `keys`, or
     /// `blobs` exists (including dangling symlinks).
-    pub fn open(root: PathBuf) -> Result<Self> {
+    pub fn open(root: PathBuf) -> Result<Self, LocalStoreError> {
         check_local_plaintext_no_encrypted_artifacts(&root)?;
         ensure_dir_0700(&root)?;
         #[cfg(unix)]
-        let root_dir = SafeDir::open_root(&root, true).with_context(|| {
-            format!("failed pinning local CAS root directory {}", root.display())
-        })?;
+        let root_dir = SafeDir::open_root(&root, true)?;
         ensure_dir_0700(&root.join("sha256"))?;
         let tmp_dir = root.join(".tmp");
         ensure_dir_0700(&tmp_dir)?;
@@ -150,40 +149,20 @@ impl LocalPlaintextBlobStore {
     ///
     /// Enforces [`check_local_plaintext_no_encrypted_artifacts`] before opening and rejects all write
     /// or delete calls (`put`, `delete`, `delete_batch`).
-    pub fn open_readonly(root: PathBuf) -> Result<Self> {
+    pub fn open_readonly(root: PathBuf) -> Result<Self, LocalStoreError> {
         Self::open_existing_inner(root, true)
     }
 
     /// Open an existing local CAS root for offline GC without creating directories,
     /// changing permissions, or sweeping `.tmp/*.part` prior to PostgreSQL validation.
-    pub fn open_existing_for_gc(root: PathBuf) -> Result<Self> {
+    pub fn open_existing_for_gc(root: PathBuf) -> Result<Self, LocalStoreError> {
         Self::open_existing_inner(root, false)
     }
 
-    fn open_existing_inner(root: PathBuf, read_only: bool) -> Result<Self> {
+    fn open_existing_inner(root: PathBuf, read_only: bool) -> Result<Self, LocalStoreError> {
         check_local_plaintext_no_encrypted_artifacts(&root)?;
         #[cfg(unix)]
-        let root_dir = SafeDir::open_root(&root, false).with_context(|| {
-            format!(
-                "failed opening existing local CAS root directory {}",
-                root.display()
-            )
-        })?;
-        #[cfg(not(unix))]
-        {
-            let meta = fs::symlink_metadata(&root).with_context(|| {
-                format!(
-                    "failed inspecting existing local CAS root directory {}",
-                    root.display()
-                )
-            })?;
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                anyhow::bail!(
-                    "local CAS root {} is not a regular directory",
-                    root.display()
-                );
-            }
-        }
+        let root_dir = SafeDir::open_root(&root, false)?;
         Ok(Self {
             root,
             #[cfg(unix)]
@@ -194,7 +173,7 @@ impl LocalPlaintextBlobStore {
 
     /// Check the folders of an existing store without changing them.
     #[cfg(unix)]
-    pub fn check_dirs(root: &Path) -> Result<()> {
+    pub fn check_dirs(root: &Path) -> Result<(), LocalStoreError> {
         check_local_plaintext_no_encrypted_artifacts(root)?;
         let root = SafeDir::open_root(root, true)?;
         root.open_child_dir("sha256", true)?;
@@ -212,7 +191,7 @@ impl LocalPlaintextBlobStore {
 
     /// Mount-aware readiness check for `/readyz` (RFC 0008 Section 6.3): verifies `<root>` still maps
     /// to the pinned `(st_dev, st_ino)` opened at boot and contains no encrypted-store artifacts.
-    pub(crate) fn verify_health(&self) -> Result<()> {
+    pub(crate) fn verify_health(&self) -> Result<(), LocalStoreError> {
         #[cfg(unix)]
         self.root_dir.verify_mount_identity()?;
         check_local_plaintext_no_encrypted_artifacts(&self.root)?;
@@ -667,22 +646,21 @@ impl BlobStoreGc for LocalPlaintextBlobStore {
     }
 }
 
-fn ensure_dir_0700(path: &Path) -> Result<()> {
-    fs::create_dir_all(path)
-        .with_context(|| format!("failed to create blob directory {}", path.display()))?;
+fn ensure_dir_0700(path: &Path) -> Result<(), DirError> {
+    fs::create_dir_all(path).map_err(|err| DirError::io("creating directory", path, err))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let meta = fs::metadata(path)
-            .with_context(|| format!("failed to stat directory {}", path.display()))?;
+            .map_err(|err| DirError::io("reading the mode of directory", path, err))?;
         if meta.permissions().mode() & 0o777 != 0o700 {
             fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-                .with_context(|| format!("failed to set mode 0700 on {}", path.display()))?;
+                .map_err(|err| DirError::io("setting mode 0700 on directory", path, err))?;
         }
     }
     let probe = path.join(format!(".probe-{}", Uuid::now_v7()));
     fs::write(&probe, b"")
-        .with_context(|| format!("directory {} is not writable", path.display()))?;
+        .map_err(|err| DirError::io("writing a test file in directory", path, err))?;
     if let Err(error) = fs::remove_file(&probe) {
         tracing::warn!(path = %probe.display(), %error, "failed to remove write probe");
     }
@@ -729,10 +707,10 @@ async fn sync_dir_async(dir: PathBuf) -> Result<(), BlobError> {
     .map_err(BlobError::Io)
 }
 
-fn sweep_stale_tmp_parts(tmp_dir: &Path, max_age: Duration) -> Result<()> {
+fn sweep_stale_tmp_parts(tmp_dir: &Path, max_age: Duration) -> Result<(), DirError> {
     let now = SystemTime::now();
-    let entries = fs::read_dir(tmp_dir)
-        .with_context(|| format!("failed to read tmp dir {}", tmp_dir.display()))?;
+    let entries =
+        fs::read_dir(tmp_dir).map_err(|err| DirError::io("reading directory", tmp_dir, err))?;
     entries.into_iter().for_each(|entry| {
         let Ok(entry) = entry else {
             return;
@@ -899,6 +877,7 @@ pub fn encode_hex_lower(bytes: &[u8]) -> String {
 mod tests {
     use std::io::Cursor;
 
+    use anyhow::Context as _;
     use myctx_test_basics::TestTempDir;
 
     use super::*;
@@ -1137,10 +1116,10 @@ mod tests {
                 } else {
                     fs::create_dir_all(root.join(artifact))?;
                 }
-                assert!(
-                    LocalPlaintextBlobStore::open(root.path().to_path_buf()).is_err(),
-                    "LocalPlaintextBlobStore::open must fail closed when {artifact} exists"
-                );
+                assert!(matches!(
+                    LocalPlaintextBlobStore::open(root.path().to_path_buf()),
+                    Err(LocalStoreError::EncryptedEntry { entry, .. }) if entry == artifact
+                ));
                 assert!(
                     !root.join("sha256").exists(),
                     "must NOT create sha256/ before failing closed on {artifact}"
@@ -1154,10 +1133,10 @@ mod tests {
                 let sym_root = temp_root(&format!("downgrade-dangling-{artifact}"));
                 fs::create_dir_all(sym_root.path())?;
                 symlink("/nonexistent/dangling-target", sym_root.join(artifact))?;
-                assert!(
-                    LocalPlaintextBlobStore::open(sym_root.path().to_path_buf()).is_err(),
-                    "LocalPlaintextBlobStore::open must fail closed on dangling symlink {artifact}"
-                );
+                assert!(matches!(
+                    LocalPlaintextBlobStore::open(sym_root.path().to_path_buf()),
+                    Err(LocalStoreError::EncryptedEntry { entry, .. }) if entry == artifact
+                ));
                 assert!(!sym_root.join("sha256").exists());
                 assert!(!sym_root.join(".tmp").exists());
                 anyhow::Ok(())
@@ -1170,10 +1149,10 @@ mod tests {
         store.verify_health()?;
         fs::rename(mount_root.path(), moved_root.path())?;
         fs::create_dir_all(mount_root.path())?;
-        assert!(
-            store.verify_health().is_err(),
-            "verify_health must detect replaced directory inode"
-        );
+        assert!(matches!(
+            store.verify_health(),
+            Err(LocalStoreError::Dir(DirError::Replaced { .. }))
+        ));
         Ok(())
     }
 

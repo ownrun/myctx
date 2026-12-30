@@ -36,6 +36,7 @@ pub mod uploads;
 
 pub use blob_store::{BlobRangeStream, BlobStore, BlobStoreGc, LocalPlaintextBlobStore};
 pub use encrypted_store::EncryptedStore;
+pub use layout::LocalStoreError;
 #[cfg(unix)]
 pub use layout::local_store_backup_paths;
 pub use lcb2_codec::VerifiedBlobReport;

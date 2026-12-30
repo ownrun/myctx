@@ -4,7 +4,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{
     BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture, LCB2_FOOTER_BYTES,
@@ -18,7 +18,7 @@ use super::marker::{LocalStoreMarker, read_and_validate_marker};
 use crate::blob_store::{BlobRangeStream, BlobStore};
 use crate::crypto::{AuthenticatedLcb2Footer, GenerationKey, StoreKeyRuntime, plan_lcb2_range};
 use crate::encrypted_store::{extract_encrypted_blob_id, resolve_write_gen_kek};
-use crate::layout::check_local_encrypted_no_cas_artifacts;
+use crate::layout::{LocalStoreError, check_local_encrypted_no_cas_artifacts};
 use crate::lcb2_codec::{
     VerifiedBlobReport, build_lcb2_decrypt_stream, decrypt_small_lcb2_to_range_stream,
     encrypt_lcb2_stream_to_writer, open_and_validate_lcb2_footer,
@@ -61,13 +61,30 @@ pub fn open_verified_local_root(
     store_name: &StoreName,
     expected_store_id: StoreId,
     strict_store_name: bool,
-    open_context: &str,
-) -> Result<(SafeDir, LocalStoreMarker)> {
+) -> Result<(SafeDir, LocalStoreMarker), LocalStoreError> {
     check_local_encrypted_no_cas_artifacts(root)?;
-    let root_dir = SafeDir::open_root(root, true).with_context(|| open_context.to_string())?;
+    let root_dir = SafeDir::open_root(root, true).map_err(|source| LocalStoreError::Root {
+        name: store_name.clone(),
+        root: root.to_path_buf(),
+        source,
+    })?;
     let marker =
         read_and_validate_marker(&root_dir, expected_store_id, store_name, strict_store_name)?;
     Ok((root_dir, marker))
+}
+
+/// Open a folder of a store that [`open_verified_local_root`] has opened.
+pub fn open_store_folder(
+    root: &SafeDir,
+    store_name: &StoreName,
+    folder: &str,
+) -> Result<SafeDir, LocalStoreError> {
+    root.open_child_dir(folder, true)
+        .map_err(|source| LocalStoreError::Folder {
+            name: store_name.clone(),
+            path: root.path().join(folder),
+            source,
+        })
 }
 
 /// The checked folders of an initialized encrypted local store. Opening them changes nothing.
@@ -80,31 +97,15 @@ pub struct LocalEncryptedDirs {
 }
 
 impl LocalEncryptedDirs {
-    pub fn open(store_name: &StoreName, blob_dir: &Path, store_id: StoreId) -> Result<Self> {
-        let (root, marker) = open_verified_local_root(
-            blob_dir,
-            store_name,
-            store_id,
-            false,
-            &format!(
-                "encrypted local store {store_name:?} root {} is missing, symlinked, or not mode 0700 \
-                 (serve never auto-initializes encrypted stores; run `myctx keys --store {store_name} init`)",
-                blob_dir.display(),
-            ),
-        )?;
-        let keys = root.open_child_dir("keys", true).with_context(|| {
-            format!("encrypted local store {store_name:?} missing 0700 keys/ directory")
-        })?;
-        let blobs = root.open_child_dir("blobs", true).with_context(|| {
-            format!("encrypted local store {store_name:?} missing 0700 blobs/ directory")
-        })?;
-        // A backup does not contain this one.
-        let tmp = root.open_child_dir(".tmp", true).with_context(|| {
-            format!(
-                "encrypted local store {store_name:?} missing 0700 .tmp/ directory (after a restore, \
-                 recreate it empty while stopped, owned by the service account)"
-            )
-        })?;
+    pub fn open(
+        store_name: &StoreName,
+        blob_dir: &Path,
+        store_id: StoreId,
+    ) -> Result<Self, LocalStoreError> {
+        let (root, marker) = open_verified_local_root(blob_dir, store_name, store_id, false)?;
+        let keys = open_store_folder(&root, store_name, "keys")?;
+        let blobs = open_store_folder(&root, store_name, "blobs")?;
+        let tmp = open_store_folder(&root, store_name, ".tmp")?;
         Ok(Self {
             root,
             marker,
@@ -179,7 +180,7 @@ impl LocalEncryptedBlobStore {
     /// Mount-aware readiness check for `/readyz` (RFC 0008 Section 6.3): re-stats `<blob_dir>` to assert
     /// `(st_dev, st_ino)` matches the pinned boot descriptor and confirms `.myctx-store` is
     /// still readable with matching `store_id`.
-    pub(crate) fn verify_health(&self) -> Result<()> {
+    pub(crate) fn verify_health(&self) -> Result<(), LocalStoreError> {
         self.root_dir.verify_mount_identity()?;
         let _ = read_and_validate_marker(
             &self.root_dir,
