@@ -38,5 +38,5 @@ pub use error::Error;
 pub use items::list_items;
 pub use plugin::BitwardenPlugin;
 pub use reveal::{Target, reveal};
-pub use sign_in::{Answer, SignIn, Started, check_login, start};
+pub use sign_in::{SignIn, Started, check_login, start};
 pub use totp::TotpError;

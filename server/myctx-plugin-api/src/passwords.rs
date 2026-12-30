@@ -93,7 +93,7 @@ pub enum Answer {
 }
 
 /// Opens the vault together with its [`SignIn`]. There is no reason to save it.
-#[nutype(derive(Debug, AsRef, Deserialize))]
+#[nutype(derive(Debug, AsRef))]
 pub struct Approval(SecretText);
 
 /// The items that the person can read. They hold no secrets, but names and user names are private too. So it has no

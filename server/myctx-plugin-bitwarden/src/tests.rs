@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use myctx_plugin_api::{Approval, PasswordItem, PasswordItemKind, PasswordList, Revealed};
+use myctx_plugin_api::{Answer, Approval, PasswordItem, PasswordItemKind, PasswordList, Revealed};
 use myctx_types::{BitwardenClientId, BitwardenClientSecret};
 use rsa::PublicKey;
 use rsa::pkcs8::DecodePublicKey as _;
@@ -21,8 +21,7 @@ use uuid::Uuid;
 
 use crate::phrase::fingerprint;
 use crate::{
-    Answer, ApiKey, CryptoError, Error, Login, SignIn, Target, check_login, list_items, reveal,
-    start,
+    ApiKey, CryptoError, Error, Login, SignIn, Target, check_login, list_items, reveal, start,
 };
 
 const REVISION: &str = "2026-12-20T10:00:00.1234567Z";
@@ -708,7 +707,7 @@ async fn debug_shows_no_secret() -> anyhow::Result<()> {
         Some(&client_id),
         Some(&sealed),
         Some("API+KEY&"),
-        Some("SECRET"),
+        Some(revealed.secret.as_ref().expose()),
     ]
     .into_iter()
     .for_each(|secret| {

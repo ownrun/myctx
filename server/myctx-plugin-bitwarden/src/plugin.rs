@@ -169,12 +169,7 @@ impl Passwords for BitwardenPlugin {
     ) -> BoxFuture<'a, Result<api::Answer, PluginError>> {
         Box::pin(async move {
             let sign_in = SignIn::from_bytes(sign_in.as_bytes())?;
-            Ok(match sign_in.poll(hosts(connection)).await? {
-                crate::Answer::Waiting => api::Answer::Waiting,
-                crate::Answer::Approved(approval) => api::Answer::Approved(approval),
-                crate::Answer::Denied => api::Answer::Denied,
-                crate::Answer::Gone => api::Answer::Gone,
-            })
+            Ok(sign_in.poll(hosts(connection)).await?)
         })
     }
 
@@ -240,7 +235,6 @@ impl From<Error> for PluginError {
 
 #[cfg(test)]
 mod tests {
-    use myctx_types::{BitwardenClientId, BitwardenClientSecret, BitwardenLogin};
     use serde_json::json;
 
     use super::*;
@@ -284,25 +278,28 @@ mod tests {
         Ok(())
     }
 
+    /// The JSON of the console, or of an older version that did not trim it.
     #[test]
     fn a_saved_key_keeps_its_device_and_its_account() -> anyhow::Result<()> {
+        const ID: &str = "user.00000000-0000-4000-8000-000000000001";
         let entered = |email: &str| {
-            SavedLogin::of(&BitwardenLogin {
-                email: email.to_owned(),
-                client_id: BitwardenClientId::new(
-                    "user.00000000-0000-4000-8000-000000000001".into(),
-                ),
-                client_secret: BitwardenClientSecret::new(" SECRET ".into()),
-            })
+            let json = format!(
+                r#"{{"email":"{email}","client_id":" {ID} ","client_secret":" SECRET\n"}}"#
+            );
+            SavedLogin::from_json(json.into_bytes().into())
         };
-        let saved = BitwardenPlugin.check_login(&entered(" Alice@Example.com ")?)?;
+        let saved = BitwardenPlugin.check_login(&entered(" Alice@Example.com "))?;
+        let key: ApiKey = saved.read()?;
+        let expected = format!(
+            r#"{{"email":"alice@example.com","client_id":"{ID}","client_secret":"SECRET","device":"{}"}}"#,
+            key.device
+        );
+        assert_eq!(str::from_utf8(saved.as_json())?, expected);
         let again = BitwardenPlugin.check_login(&saved)?;
         assert_eq!(again.as_json(), saved.as_json());
         assert_eq!(BitwardenPlugin.name(&saved)?, "alice@example.com");
-        let key: ApiKey = saved.read()?;
-        assert_eq!(key.client_secret.as_ref().expose(), "SECRET");
         let other: ApiKey = BitwardenPlugin
-            .check_login(&entered("alice@example.com")?)?
+            .check_login(&entered("alice@example.com"))?
             .read()?;
         assert_ne!(key.device, other.device);
 

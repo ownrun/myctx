@@ -4,7 +4,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use jiff::{SignedDuration, Timestamp};
 use myctx_net_guard::Host;
-use myctx_plugin_api::Approval;
+use myctx_plugin_api::{Answer, Approval};
 use myctx_secret::{SecretBytes, SecretText};
 use nutype::nutype;
 use rand::distr::{Alphanumeric, SampleString as _};
@@ -88,7 +88,7 @@ pub async fn start(
         device_identifier: Uuid,
         public_key: String,
         #[serde(serialize_with = "myctx_secret::expose_in_json")]
-        access_code: &'a AccessCode,
+        access_code: AccessCode,
     }
 
     // Signing in also makes this a known device of the account. The server refuses requests from others.
@@ -100,17 +100,14 @@ pub async fn start(
 
     let keys = run_blocking(|| Ok(NewKeyPair::generate()?)).await?;
     let phrase = fingerprint(&login.key.email, &keys.public_key)?;
-    let access_code = AccessCode::generate();
-    let request = session
-        .connection
-        .post("/api/auth-requests")
-        .json(&Request {
-            r#type: REQUEST_TYPE,
-            email: &login.key.email,
-            device_identifier: login.key.device,
-            public_key: BASE64.encode(&keys.public_key),
-            access_code: &access_code,
-        });
+    let asked = Request {
+        r#type: REQUEST_TYPE,
+        email: &login.key.email,
+        device_identifier: login.key.device,
+        public_key: BASE64.encode(&keys.public_key),
+        access_code: AccessCode::generate(),
+    };
+    let request = session.connection.post("/api/auth-requests").json(&asked);
     let expires_at = Timestamp::now()
         .checked_add(LIFETIME)
         .unwrap_or(Timestamp::MAX);
@@ -120,7 +117,7 @@ pub async fn start(
             server: login.server.clone(),
             email: login.key.email.clone(),
             request: created.id,
-            access_code,
+            access_code: asked.access_code,
             private_key: keys.private_key,
             expires_at,
             target,
@@ -166,20 +163,6 @@ struct Saved {
     target: Option<Target>,
 }
 
-/// What the person answered.
-#[derive(Debug)]
-pub enum Answer {
-    Waiting,
-    /// With the key of the vault, still sealed for the [`SignIn`].
-    Approved(Approval),
-    /// The person said no.
-    Denied,
-    /// There will be no answer, and we cannot know why. Ask the person to start again. The request expired
-    /// or the server does not know it any more. Vaultwarden also says this if the person said no, and if our public
-    /// IP address changed.
-    Gone,
-}
-
 impl SignIn {
     /// Save these bytes encrypted.
     pub fn to_bytes(&self) -> Result<SecretBytes, Error> {
@@ -202,7 +185,7 @@ impl SignIn {
             id: Uuid,
             request_approved: Option<bool>,
             response_date: Option<IgnoredAny>,
-            key: Option<Approval>,
+            key: Option<SecretText>,
         }
 
         if self.is_expired() {
@@ -216,15 +199,16 @@ impl SignIn {
         ));
         let request: Request = match fetch(connection.get(&path), MAX_ANSWER_BYTES).await {
             Err(Error::Status(429)) => return Ok(Answer::Waiting),
+            // Vaultwarden also says this if the person said no, and if our public IP address changed.
             Err(Error::Status(400 | 404)) => return Ok(Answer::Gone),
             answer => answer?,
         };
         if request.id != self.0.request {
             return Err(Error::UnexpectedAnswer);
         }
-        let key = request.key.filter(|key| !key.as_ref().expose().is_empty());
+        let key = request.key.filter(|key| !key.expose().is_empty());
         match (request.request_approved, key) {
-            (Some(true), Some(key)) => Ok(Answer::Approved(key)),
+            (Some(true), Some(key)) => Ok(Answer::Approved(Approval::new(key))),
             // Both servers also say `false` while they wait. Only an answer has a date.
             (Some(false) | None, _) if request.response_date.is_none() => Ok(Answer::Waiting),
             (Some(false), _) => Ok(Answer::Denied),
