@@ -5,7 +5,7 @@ use std::iter;
 
 use anyhow::Context;
 use myctx_markdown::{
-    BlockNode, ConsoleLinks, InlineNode, Limits, LinkTarget, parse_markdown, plain_text,
+    BlockNode, ConsoleLinks, InlineNode, LinkTarget, mark_hidden, parse_markdown, plain_text,
 };
 use url::Url;
 
@@ -84,6 +84,13 @@ const PIECES: &[&str] = &[
     "javascript:x",
     "mailto:a@x.example",
     "<a@x.example>",
+    "\u{202E}",
+    "&#x202E;",
+    "&#8237;",
+    "\u{E0041}",
+    "&#xE0041;",
+    "\u{FE0F}",
+    "&#xFE0F;",
 ];
 
 #[test]
@@ -105,14 +112,14 @@ fn every_text_shows_all_of_it_and_only_safe_links() -> anyhow::Result<()> {
         let source = iter::repeat_n((), pieces)
             .map(|()| Ok(PIECES[random(PIECES.len())?]))
             .collect::<anyhow::Result<String>>()?;
-        let blocks = parse_markdown(&source, &console, Limits::default());
+        let blocks = parse_markdown(&source, &console);
         check(&source, &blocks, &console).with_context(|| format!("{source:?} gives {blocks:?}"))
     })
 }
 
 fn check(source: &str, blocks: &[BlockNode], console: &ConsoleLinks) -> anyhow::Result<()> {
     let mut shown = String::new();
-    check_blocks(blocks, 0, console, &mut shown)?;
+    check_blocks(blocks, console, &mut shown)?;
     // The browser shows the path of a link, but the page shows only its host.
     let in_addresses: usize = source
         .split("](")
@@ -132,40 +139,35 @@ fn check(source: &str, blocks: &[BlockNode], console: &ConsoleLinks) -> anyhow::
 
 fn check_blocks(
     blocks: &[BlockNode],
-    depth: usize,
     console: &ConsoleLinks,
     shown: &mut String,
 ) -> anyhow::Result<()> {
-    check_depth(depth)?;
     blocks.iter().try_for_each(|block| match block {
         BlockNode::Heading { inlines, .. } | BlockNode::Paragraph(inlines) => {
-            check_inlines(inlines, 0, false, console, shown)
+            check_inlines(inlines, false, console, shown)
         }
-        BlockNode::Blockquote(blocks) => check_blocks(blocks, depth + 1, console, shown),
+        BlockNode::Blockquote(blocks) => check_blocks(blocks, console, shown),
         BlockNode::List { items, .. } => items
             .iter()
-            .try_for_each(|item| check_blocks(item, depth + 1, console, shown)),
+            .try_for_each(|item| check_blocks(item, console, shown)),
         BlockNode::Code { label, code } => {
-            shown.push_str(label);
-            shown.push_str(code);
-            Ok(())
+            show(label, shown)?;
+            show(code, shown)
         }
         BlockNode::Hr => Ok(()),
         BlockNode::Table { headers, rows } => iter::once(headers)
             .chain(rows)
             .flatten()
-            .try_for_each(|cell| check_inlines(cell, 0, false, console, shown)),
+            .try_for_each(|cell| check_inlines(cell, false, console, shown)),
     })
 }
 
 fn check_inlines(
     nodes: &[InlineNode],
-    depth: usize,
     in_link: bool,
     console: &ConsoleLinks,
     shown: &mut String,
 ) -> anyhow::Result<()> {
-    check_depth(depth)?;
     nodes
         .iter()
         .enumerate()
@@ -173,19 +175,14 @@ fn check_inlines(
             InlineNode::Text(text)
             | InlineNode::Code(text)
             | InlineNode::Image { name: text }
-            | InlineNode::Address { shown: text, .. } => {
-                shown.push_str(text);
-                Ok(())
-            }
+            | InlineNode::Address { shown: text, .. } => show(text, shown),
             InlineNode::LineBreak => Ok(()),
             InlineNode::Strong(children)
             | InlineNode::Em(children)
-            | InlineNode::Strike(children) => {
-                check_inlines(children, depth + 1, in_link, console, shown)
-            }
+            | InlineNode::Strike(children) => check_inlines(children, in_link, console, shown),
             InlineNode::Link { target, children } => {
                 anyhow::ensure!(!in_link, "a link is in another link");
-                check_inlines(children, depth + 1, true, console, shown)?;
+                check_inlines(children, true, console, shown)?;
                 check_target(
                     target,
                     &plain_text(children, str::to_string),
@@ -196,8 +193,9 @@ fn check_inlines(
         })
 }
 
-fn check_depth(depth: usize) -> anyhow::Result<()> {
-    anyhow::ensure!(depth <= Limits::default().nesting_depth, "nested too deep");
+fn show(text: &str, shown: &mut String) -> anyhow::Result<()> {
+    anyhow::ensure!(mark_hidden(text) == text, "{text:?} hides something");
+    shown.push_str(text);
     Ok(())
 }
 

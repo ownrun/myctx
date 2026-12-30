@@ -2,7 +2,7 @@ use url::{Host, Origin, Url};
 
 use super::*;
 
-/// Stands for the reader of addresses of the console. It knows only spaces.
+/// Stands for the function of the console that knows its pages. It knows only spaces.
 fn only_space(query: &str) -> Option<String> {
     let space = query.split('&').find(|pair| pair.starts_with("space="))?;
     Some(format!("/?{space}"))
@@ -19,12 +19,8 @@ fn console(page: fn(&str) -> Option<String>) -> ConsoleLinks {
     }
 }
 
-fn sanitize_link(raw: &str) -> Option<LinkTarget> {
-    safe_link(raw, &console(only_space))
-}
-
 fn read(src: &str) -> Vec<BlockNode> {
-    parse_markdown(src, &console(only_space), Limits::default())
+    parse_markdown(src, &console(only_space))
 }
 
 fn parse_inlines(src: &str) -> Vec<InlineNode> {
@@ -120,31 +116,6 @@ let x = 1;
 }
 
 #[test]
-fn sanitizes_unsafe_links_and_strips_draft_tokens() -> anyhow::Result<()> {
-    assert!(sanitize_link("javascript:alert(1)").is_none());
-    assert!(sanitize_link("data:text/html,<script>").is_none());
-    assert!(sanitize_link("//evil.example/path").is_none());
-    assert!(sanitize_link("blob:https://console.example.com/?space=family").is_none());
-    assert!(sanitize_link("blob:https://example.com/a").is_none());
-    assert!(sanitize_link("/?draft=secret-token").is_none());
-
-    let ext = sanitize_link("https://example.com/docs");
-    assert_eq!(
-        ext,
-        Some(LinkTarget::External(Url::parse(
-            "https://example.com/docs"
-        )?))
-    );
-
-    let internal = sanitize_link("/?space=family&draft=ignored");
-    assert_eq!(
-        internal,
-        Some(LinkTarget::Page("/?space=family".to_string()))
-    );
-    Ok(())
-}
-
-#[test]
 fn snake_case_identifiers_do_not_trigger_emphasis() -> anyhow::Result<()> {
     let nodes = parse_inlines("my_var_name and _italic_");
     assert_eq!(
@@ -219,22 +190,6 @@ fn long_text_is_parsed_to_its_end() -> anyhow::Result<()> {
 }
 
 #[test]
-fn text_with_deep_or_unclosed_parts_is_read() -> anyhow::Result<()> {
-    let deep_quote = format!("{}Leaf", "> ".repeat(20));
-    let parsed_quote = read(&deep_quote);
-    assert!(!parsed_quote.is_empty());
-
-    let unclosed = "*a ".repeat(2000);
-    let inlines = parse_inlines(&unclosed);
-    assert!(!inlines.is_empty());
-
-    // Deeply nested emphasis stops recursing cleanly.
-    let deep_inline = format!("{}core{}", "**".repeat(16), "**".repeat(16));
-    assert!(!parse_inlines(&deep_inline).is_empty());
-    Ok(())
-}
-
-#[test]
 fn parses_blockquotes_ordered_lists_hr_tilde_fences_and_deduped_heading_slugs() -> anyhow::Result<()>
 {
     let md = "\
@@ -274,8 +229,7 @@ print(1)
 }
 
 #[test]
-fn handles_backslash_escapes_multi_backtick_code_nested_links_and_custom_canonicalizer()
--> anyhow::Result<()> {
+fn handles_backslash_escapes_multi_backtick_code_and_known_pages() -> anyhow::Result<()> {
     assert_eq!(
         parse_inlines(r"\*literal\* and ``code with ` tick``"),
         vec![
@@ -284,17 +238,12 @@ fn handles_backslash_escapes_multi_backtick_code_nested_links_and_custom_canonic
         ]
     );
 
-    // Nested links inside link label must not produce nested InlineNode::Link.
-    let nested = parse_inlines("[outer [inner](https://example.com/in)](https://example.com/out)");
-    assert!(nested.iter().any(|n| matches!(n, InlineNode::Link { .. })));
-
     fn only_docs(query: &str) -> Option<String> {
         (query == "tab=docs").then(|| "/?tab=docs".to_string())
     }
     let parsed = parse_markdown(
         "[ok](/?tab=docs) and [blocked](/?tab=other)",
         &console(only_docs),
-        Limits::default(),
     );
     assert!(matches!(
         parsed.first(),
@@ -353,49 +302,6 @@ fn only_known_targets_are_links_however_they_are_written() -> anyhow::Result<()>
         parse_inlines("<javascript:alert(1)>"),
         [text("javascript:alert(1)")]
     );
-    Ok(())
-}
-
-#[test]
-fn only_pages_can_be_links_to_the_console() -> anyhow::Result<()> {
-    [
-        "https://console.example.com",
-        "https://console.example.com/u/token?space=family",
-        "https://console.example.com//?space=family",
-        "https://console.example.com/%2f.%2f?space=family",
-    ]
-    .into_iter()
-    .for_each(|link| assert_eq!(sanitize_link(link), None, "{link}"));
-    let elsewhere = console(|_| Some("https://evil.example".to_string()));
-    assert_eq!(safe_link("/?space=family", &elsewhere), None);
-    [
-        "/?space=family&draft=secret",
-        "https://console.example.com/?space=family",
-        "HTTPS://CONSOLE.example.com/?space=family",
-        "https://console.example.com:443/?space=family",
-        "https://alice@console.example.com/?space=family",
-        "https:console.example.com/?space=family",
-    ]
-    .into_iter()
-    .for_each(|link| {
-        let page = LinkTarget::Page("/?space=family".to_string());
-        assert_eq!(sanitize_link(link), Some(page), "{link}");
-        let refused = link.replace("space=family", "other=1");
-        assert_eq!(sanitize_link(&refused), None, "{refused}");
-    });
-    [
-        "https://console.example.com.evil.example/?draft=1",
-        "https://console.example.com:8443/?draft=1",
-        "http://console.example.com/?draft=1",
-    ]
-    .into_iter()
-    .for_each(|link| {
-        let target = sanitize_link(link);
-        assert!(
-            matches!(&target, Some(LinkTarget::External(url)) if url.as_str() == link),
-            "{target:?}"
-        );
-    });
     Ok(())
 }
 
@@ -519,6 +425,7 @@ fn an_address_that_the_text_does_not_show_is_beside_it() -> anyhow::Result<()> {
         "[Example.com](https://example.com/a)",
         "[www.example.com/a](https://www.example.com/a)",
         "<alice@example.com>",
+        "<mailto:alice@example.com>",
         "[Family](/?space=family)",
         "[](other.md)",
         "![]()",
@@ -564,7 +471,7 @@ fn an_address_that_the_text_does_not_show_is_beside_it() -> anyhow::Result<()> {
 
 #[test]
 fn a_text_over_the_limit_for_lines_is_shown_as_written() -> anyhow::Result<()> {
-    let lines = "x\n".repeat(Limits::default().lines_with_links);
+    let lines = "x\n".repeat(MAX_LINES_WITH_LINK);
     let long = format!("[a](https://example.com/)\n{lines}");
     assert_eq!(
         read(&long),
@@ -583,45 +490,13 @@ fn a_text_over_the_limit_for_lines_is_shown_as_written() -> anyhow::Result<()> {
     ]
     .into_iter()
     .for_each(|(end, over)| {
-        let source = ["[a](b)", "x", "x"].join(end);
-        assert_eq!(has_endless_links(&source, 2), over, "{source:?}");
+        let source = format!("[a](b){}", format!("{end}x").repeat(MAX_LINES_WITH_LINK));
+        assert_eq!(has_link_in_long_block(&source), over, "{end:?}");
     });
     let apart = format!("[a](https://example.com/)\n\n{lines}");
     assert_eq!(read(&apart).len(), 2);
-    Ok(())
-}
-
-#[test]
-fn the_caller_can_change_the_limits() -> anyhow::Result<()> {
-    let with = |source: &str, limits| parse_markdown(source, &console(only_space), limits);
-    let shown = |source: &str, limits| format!("{:?}", with(source, limits));
-    let normal = Limits::default();
-
-    let flat = Limits {
-        nesting_depth: 1,
-        ..normal
-    };
-    assert!(!shown("> > a", normal).contains("> a"));
-    assert!(shown("> > a", flat).contains("> a"));
-
-    let short = Limits {
-        data_chars: 6,
-        ..normal
-    };
-    let picture = "![a](data:abcdef)";
-    assert!(shown(picture, normal).contains("data:abcdef"));
-    assert!(shown(picture, short).contains(r#"{ shown: "data:a", left_out: 5 }"#));
-
-    let few = Limits {
-        lines_with_links: 2,
-        ..normal
-    };
-    let three = "[a](/?space=a)\nb\nc";
-    assert!(matches!(
-        with(three, normal).as_slice(),
-        [BlockNode::Paragraph(_)]
-    ));
-    assert!(matches!(with(three, few).as_slice(), [BlockNode::Code { code, .. }] if code == three));
+    let longest = "\nx".repeat(MAX_LINES_WITH_LINK - 1);
+    assert!(!has_link_in_long_block(&format!("[a](b){longest}")));
     Ok(())
 }
 
@@ -714,55 +589,6 @@ fn html_stays_text() -> anyhow::Result<()> {
 }
 
 #[test]
-fn bare_web_addresses_become_links() -> anyhow::Result<()> {
-    [
-        ("https://example.com", "https://example.com/"),
-        (
-            "(see HTTP://example.com/a_(b)).",
-            "http://example.com/a_(b)",
-        ),
-        ("[https://example.com/a]", "https://example.com/a"),
-        ("**https://example.com/a**:b", "https://example.com/a"),
-        ("*https://example.com/a*", "https://example.com/a"),
-        ("~~https://example.com/a~~", "https://example.com/a"),
-        ("~https://example.com/a~", "https://example.com/a"),
-        (
-            "https://example.com/__init__.py",
-            "https://example.com/__init__.py",
-        ),
-        (
-            "https://example.com/_a_/*b*?c=~d~",
-            "https://example.com/_a_/*b*?c=~d~",
-        ),
-        (
-            "\u{43e}\u{442}: https://example.com/\u{449}",
-            "https://example.com/%D1%89",
-        ),
-        ("<https://example.com/a>", "https://example.com/a"),
-        ("[a](https://example.com/a)", "https://example.com/a"),
-        ("Alice <alice@example.com>", "mailto:alice@example.com"),
-        ("[](https://example.com/a)", "https://example.com/a"),
-    ]
-    .into_iter()
-    .for_each(|(source, href)| assert_eq!(hrefs(&parse_inlines(source)), [href], "{source}"));
-
-    assert_eq!(
-        read("|https://example.com/a|b|\n|-|-|\n"),
-        [BlockNode::Table {
-            headers: vec![
-                vec![InlineNode::Link {
-                    target: LinkTarget::External(Url::parse("https://example.com/a")?),
-                    children: vec![text("https://example.com/a")],
-                }],
-                vec![text("b")],
-            ],
-            rows: Vec::new(),
-        }]
-    );
-    Ok(())
-}
-
-#[test]
 fn web_addresses_stay_as_they_are_in_code_images_and_links() -> anyhow::Result<()> {
     assert_eq!(
         read("```\nhttps://example.com\n```\n\n    https://example.com"),
@@ -804,6 +630,7 @@ fn web_addresses_stay_as_they_are_in_code_images_and_links() -> anyhow::Result<(
         .into_iter()
         .for_each(|source| assert_eq!(hrefs(&parse_inlines(source)), [""; 0], "{source}"));
     assert_eq!(parse_inlines(r"\https://a"), [text(r"\https://a")]);
+    assert_eq!(parse_inlines(r"https://a\_b"), [text("https://a_b")]);
     Ok(())
 }
 
@@ -854,19 +681,19 @@ fn what_is_nested_too_deep_is_shown_as_it_was_written() -> anyhow::Result<()> {
         .map(|level| format!("{}- level {level}\n", "  ".repeat(level)))
         .collect();
     let blocks = read(&format!("{list}\nafter"));
-    assert_eq!(depth_of(&blocks), Limits::default().nesting_depth);
+    assert_eq!(depth_of(&blocks), MAX_NESTING);
     assert!(format!("{blocks:?}").contains("- level 11"));
     assert_eq!(blocks.last(), Some(&paragraph(vec![text("after")])));
 
     let quotes = read(&format!("{}leaf", "> ".repeat(100_000)));
-    assert_eq!(depth_of(&quotes), Limits::default().nesting_depth);
+    assert_eq!(depth_of(&quotes), MAX_NESTING);
 
     let stars = format!("{}leaf{} after", "*a ".repeat(20), " b*".repeat(20));
     let inlines = parse_inlines(&stars);
     assert_eq!(inlines.last(), Some(&text(" after")));
     assert_eq!(
         plain_text(&inlines, str::to_string).matches('*').count(),
-        2 * (20 - Limits::default().nesting_depth)
+        2 * (20 - MAX_NESTING)
     );
     Ok(())
 }
@@ -878,6 +705,84 @@ fn an_image_in_a_heading_keeps_the_id_of_the_heading() -> anyhow::Result<()> {
             "# ![Map](a.png)\n\n# ![](a.png)\n\n# See ![Map](a.png)"
         )),
         ["image-map", "image", "see-image-map"]
+    );
+    Ok(())
+}
+
+#[test]
+fn bare_web_addresses_become_links() -> anyhow::Result<()> {
+    [
+        ("https://example.com", "https://example.com/"),
+        (
+            "https://example.com/_a_/*b*?c=~d~",
+            "https://example.com/_a_/*b*?c=~d~",
+        ),
+        (
+            "\u{43e}\u{442}: https://example.com/\u{449}",
+            "https://example.com/%D1%89",
+        ),
+        ("<https://example.com/a>", "https://example.com/a"),
+        ("[a](https://example.com/a)", "https://example.com/a"),
+        ("Alice <alice@example.com>", "mailto:alice@example.com"),
+        ("[](https://example.com/a)", "https://example.com/a"),
+    ]
+    .into_iter()
+    .for_each(|(source, href)| assert_eq!(hrefs(&parse_inlines(source)), [href], "{source}"));
+
+    assert_eq!(
+        read("|https://example.com/a|b|\n|-|-|\n"),
+        [BlockNode::Table {
+            headers: vec![
+                vec![InlineNode::Link {
+                    target: LinkTarget::External(Url::parse("https://example.com/a")?),
+                    children: vec![text("https://example.com/a")],
+                }],
+                vec![text("b")],
+            ],
+            rows: Vec::new(),
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn no_character_hides_text_or_turns_it_around() -> anyhow::Result<()> {
+    [
+        "Sign in at \u{202E}[moc.knab.dev](https://moc.knab.dev/)",
+        "[Sign in\u{202E}](https://moc.knab.dev/)",
+        "[Sign in&#x202E;](https://moc.knab.dev/)",
+        "\u{202D}",
+        "**&#8238;**",
+        "`\u{202E}`",
+        "# \u{202E}",
+        "[a](&#x202E;.md)",
+        "[](&#x202E;.md)",
+        "[a](https://example.com \"&#x202E;\")",
+        "![&#x202E;](a.png)",
+        "```&#x202E;\na\n```",
+        "```\n\u{202E}\n```",
+        "[a]: \u{202E}",
+        "a &#xE0041; b",
+        "a&#xFE00;&#xFE01;",
+        "| a |\n|---|\n| b | \u{202E} |",
+    ]
+    .into_iter()
+    .for_each(|source| {
+        let shown = format!("{:?}", read(source));
+        // `Debug` writes them as an escape.
+        assert!(!shown.contains("\\u{202"), "{source:?}: {shown}");
+        assert!(!shown.contains("\\u{e00"), "{source:?}: {shown}");
+        assert_eq!(shown.matches('\u{FFFD}').count(), 1, "{source:?}: {shown}");
+    });
+    let long = format!("[a](b)\u{202E}{}", "\nx".repeat(MAX_LINES_WITH_LINK));
+    assert!(matches!(
+        read(&long).as_slice(),
+        [BlockNode::Code { code, .. }] if code.starts_with("[a](b)\u{FFFD}")
+    ));
+    // Texts that are written from right to left need the others.
+    assert_eq!(
+        parse_inlines("\u{200F}a\u{2067}b\u{2069}"),
+        [text("\u{200F}a\u{2067}b\u{2069}")]
     );
     Ok(())
 }

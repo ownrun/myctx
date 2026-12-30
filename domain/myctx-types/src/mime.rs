@@ -287,6 +287,7 @@ mod tests {
         "scanSet-Cookie: bad.pdf"
     )]
     #[case::leading_dots_and_nul("..hidden\0name.jpg", "image/jpeg", "hiddenname.jpg")]
+    #[case::turned_around("invoice\u{202E}fdp.\u{202D}exe", "application/pdf", "invoicefdp.exe")]
     #[case::dot_only_fallback_png("   ...  ", "image/png", "upload.png")]
     #[case::empty_fallback_pdf("", "application/pdf", "upload.pdf")]
     #[case::preserves_unicode(

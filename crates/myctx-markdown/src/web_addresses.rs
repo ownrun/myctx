@@ -6,11 +6,11 @@ use crate::markdown::OPTIONS;
 
 /// Puts bare web addresses into angle brackets, because the parser makes links only of those. This
 /// happens before the text is read, so that `https://example.com/_a_/b` stays in one piece.
-pub(crate) fn mark_web_addresses(text: &str) -> Cow<'_, str> {
+pub(crate) fn bracket_web_addresses(text: &str) -> Cow<'_, str> {
     if !text.contains("://") {
         return Cow::Borrowed(text);
     }
-    let mut marked = String::with_capacity(text.len());
+    let mut bracketed = String::with_capacity(text.len());
     let mut copied = 0;
     let mut seen = 0;
     // Where an address must end in each open part. It is 0 where none may become a link.
@@ -54,18 +54,18 @@ pub(crate) fn mark_web_addresses(text: &str) -> Cow<'_, str> {
                         seen = start + address.len();
                         // Angle brackets would show the backslash of `\_`.
                         if !address.contains('\\') {
-                            marked.push_str(&text[copied..start]);
-                            marked.push('<');
-                            marked.push_str(address);
-                            marked.push('>');
+                            bracketed.push_str(&text[copied..start]);
+                            bracketed.push('<');
+                            bracketed.push_str(address);
+                            bracketed.push('>');
                             copied = seen;
                         }
                     });
             }
             _ => {}
         });
-    marked.push_str(&text[copied..]);
-    Cow::Owned(marked)
+    bracketed.push_str(&text[copied..]);
+    Cow::Owned(bracketed)
 }
 
 /// The first web address in each word of a label, also inside a word: a person sees it there too.
@@ -113,4 +113,62 @@ fn address_at_start(text: &str) -> &str {
         *extra = extra.saturating_sub(1);
         trim
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_web_addresses_get_angle_brackets() -> anyhow::Result<()> {
+        [
+            ("https://example.com", "<https://example.com>"),
+            (
+                "(see HTTP://example.com/a_(b)).",
+                "(see <HTTP://example.com/a_(b)>).",
+            ),
+            ("[https://example.com/a]", "[<https://example.com/a>]"),
+            (
+                "**https://example.com/a**:b",
+                "**<https://example.com/a>**:b",
+            ),
+            ("*https://example.com/a*", "*<https://example.com/a>*"),
+            ("~~https://example.com/a~~", "~~<https://example.com/a>~~"),
+            ("~https://example.com/a~", "~<https://example.com/a>~"),
+            (
+                "https://example.com/__init__.py",
+                "<https://example.com/__init__.py>",
+            ),
+        ]
+        .into_iter()
+        .for_each(|(source, bracketed)| assert_eq!(bracket_web_addresses(source), bracketed));
+        [
+            "example.com",
+            "<https://example.com/a>",
+            "[a](https://example.com/a)",
+            "`https://example.com`",
+            "xhttps://a",
+            r"\https://a",
+            r"https://a\_b",
+        ]
+        .into_iter()
+        .for_each(|source| assert_eq!(bracket_web_addresses(source), source));
+        Ok(())
+    }
+
+    #[test]
+    fn a_label_shows_the_first_address_of_each_word() -> anyhow::Result<()> {
+        let found: Vec<&str> = addresses_in_label(
+            "Go to xhttps://a.example, or <http://b.example/?to=https://c.example>.",
+        )
+        .collect();
+        assert_eq!(
+            found,
+            [
+                "https://a.example",
+                "http://b.example/?to=https://c.example"
+            ]
+        );
+        Ok(())
+    }
 }
