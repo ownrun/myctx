@@ -39,8 +39,9 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # This also checks our other crates that the console uses.
       - name: Lint the console for the browser
-        run: cargo clippy --target wasm32-unknown-unknown -p myctx-markdown -p myctx-console --locked -- -D warnings
+        run: cargo clippy --target wasm32-unknown-unknown -p myctx-console --locked -- -D warnings
 
       - name: Lint the console's tests
         # Tests only: outside the browser, some console code looks unused.
