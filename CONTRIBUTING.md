@@ -25,7 +25,7 @@ Follow the [Code of Conduct](CODE_OF_CONDUCT.md), and [report vulnerabilities pr
 All our crates belong in `crates/`, each in a folder with its name. Some still have to move there ([#390](https://github.com/ownrun/myctx/issues/390)).
 
 - **[`crates.toml`](crates.toml) is the plan.** It says for each crate which question it answers, what it never knows, and what it may use and change. [Decision 0021](docs/decisions/0021-crate-layering.md) explains the layers and has [examples](docs/decisions/0021-crate-layering.md#3-where-does-it-go).
-- **To change a crate,** find the one whose question fits, and read the top of its `lib.rs` before you start. Rules for only this crate are there.
+- **To change a crate,** find the one whose question fits.
 - **To add a crate,** you need a new question, or another system for a plugin. Otherwise it is a module. `cargo test -p myctx-types --test crates` compares the plan with the code and says what is missing. If the crate promises to use neither network nor files, also add a symbolic link `clippy.toml` in its folder to [`no-network-or-files.clippy.toml`](no-network-or-files.clippy.toml).
 - **A topic has [the same name](docs/decisions/0021-crate-layering.md#25-one-name-for-a-topic-everywhere) in every crate.** A page with several topics has the name that a person sees.
 
@@ -83,7 +83,7 @@ Keep these questions in mind while you write. Before each pull request, go throu
 
 ## 4. Rules for one area
 
-Read only those that your change touches. CI checks some of them, and its message says what to do.
+Before you write, read those that your change touches, and **the top of `lib.rs` in each crate that you change**. It has the rules for only that crate. CI checks some of the rules, and its message says what to do.
 
 ### Rules for Rust
 
