@@ -18,6 +18,8 @@ use crate::DatabaseKey;
 use crate::value::{KeyBytes, derive_key};
 
 const FORMAT: u32 = 1;
+/// Far more than a sealed key needs.
+const MAX_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SealedKeyError {
@@ -25,7 +27,7 @@ pub enum SealedKeyError {
     OtherServer,
     #[error("this key cannot open the database key")]
     CannotOpen(#[source] DecryptError),
-    /// Has no cause if the contents are wrong, because that error can repeat a part of the key.
+    /// Has no cause if it is too long, or if the contents are wrong: that error can repeat a part of the key.
     #[error("the sealed database key is damaged")]
     Damaged(#[source] Option<DecryptError>),
     #[error("the sealed database key has format {0}, which this version does not know")]
@@ -86,7 +88,9 @@ impl SealedKey {
     ) -> Result<(Self, DatabaseKey), SealedKeyError> {
         let bytes = KeyBytes::new(SecretKey::generate());
         let sealed = Self::seal(&bytes, Timestamp::now(), server, recovery)?;
-        Ok((sealed, DatabaseKey::new(&bytes)?))
+        // Read back what is saved, because nobody could open what a key encrypts that was sealed wrongly.
+        let key = sealed.open(server)?.key;
+        Ok((sealed, key))
     }
 
     /// Open it with the server key, and only if a server with this key made it.
@@ -118,6 +122,9 @@ impl SealedKey {
     }
 
     fn unseal(&self, identities: &AgeIdentities) -> Result<OpenedKey, SealedKeyError> {
+        if self.sealed.len() > MAX_BYTES {
+            return Err(SealedKeyError::Damaged(None));
+        }
         let damaged = |err| SealedKeyError::Damaged(Some(err));
         // It has room for all of it. If it had to grow, it could leave an unwiped copy behind.
         let mut json = Zeroizing::new(Vec::with_capacity(self.sealed.len()));
@@ -181,7 +188,7 @@ impl SealedKey {
 impl OpenedKey {
     /// Seal the same key again, after the server key or the recovery key was replaced.
     pub fn reseal(
-        &self,
+        self,
         server: &AgeIdentities,
         recovery: &AgeRecipient,
     ) -> Result<SealedKey, SealedKeyError> {
@@ -274,7 +281,7 @@ mod tests {
         assert_eq!(with_recovery.key.open_text(record, &text)?, "DEMO");
 
         let new = person()?;
-        [opened, with_recovery].iter().try_for_each(|opened| {
+        [opened, with_recovery].into_iter().try_for_each(|opened| {
             let resealed = opened.reseal(&new.opens, &recovery.public)?;
             let opened = resealed.open(&new.opens)?;
             assert_eq!(opened.key.open_text(record, &text)?, "DEMO");
@@ -311,9 +318,22 @@ mod tests {
     fn the_server_and_the_recovery_key_open_the_same_key() -> Result<()> {
         let (server, recovery, other) = (person()?, person()?, person()?);
         let (sealed, key) = SealedKey::generate(&server.opens, &recovery.public)?;
-        assert_eq!(sealed.open(&server.opens)?.key.id(), key.id());
-        let opened = sealed.open_with_recovery_key(&recovery.opens)?;
-        assert_eq!(opened.key.id(), key.id());
+        let record = RecordUuid::parse("01a2d000-0000-7000-8000-000000000041")?;
+        let text = key.seal_text(record, "DEMO")?;
+        [
+            sealed.open(&server.opens)?,
+            sealed.open_with_recovery_key(&recovery.opens)?,
+        ]
+        .into_iter()
+        .try_for_each(|opened| {
+            assert_eq!(opened.key.open_text(record, &text)?, "DEMO");
+            // The recovery key is last, which `open_with_recovery_key` needs.
+            assert_eq!(
+                opened.recipients,
+                [server.public.clone(), recovery.public.clone()]
+            );
+            anyhow::Ok(())
+        })?;
         assert!(matches!(
             sealed.open_with_recovery_key(&other.opens),
             Err(SealedKeyError::CannotOpen(_))
@@ -375,6 +395,27 @@ mod tests {
         assert!(matches!(
             SealedKey::generate(&both, &recovery.public),
             Err(SealedKeyError::ServerKeys(2))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_sealed_key_that_is_too_long_is_not_read() -> Result<()> {
+        let server = person()?;
+        let unseal = |len| {
+            let sealed = SealedKey {
+                sealed: vec![0; len],
+                proof: Vec::new(),
+            };
+            sealed.unseal(&server.opens)
+        };
+        assert!(matches!(
+            unseal(MAX_BYTES),
+            Err(SealedKeyError::Damaged(Some(_)))
+        ));
+        assert!(matches!(
+            unseal(MAX_BYTES + 1),
+            Err(SealedKeyError::Damaged(None))
         ));
         Ok(())
     }
