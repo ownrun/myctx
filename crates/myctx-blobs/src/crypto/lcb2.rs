@@ -376,16 +376,14 @@ pub fn seal_lcb2_footer_with_nonce(
     footer[44..52].copy_from_slice(&plaintext_len.to_be_bytes());
     footer[52..76].copy_from_slice(footer_nonce);
 
-    let mut secret_payload = Zeroizing::new([0u8; 64]);
-    secret_payload[0..32].copy_from_slice(per_blob_dek.as_ref().expose());
-    secret_payload[32..64].copy_from_slice(plaintext_sha256);
-
-    let xnonce = XNonce::from(*footer_nonce);
     let wrapped = gen_kek
         .as_ref()
         .expose_to(|key| {
+            let mut secret_payload = Zeroizing::new([0u8; 64]);
+            secret_payload[0..32].copy_from_slice(per_blob_dek.as_ref().expose());
+            secret_payload[32..64].copy_from_slice(plaintext_sha256);
             XChaCha20Poly1305::new(key.into()).encrypt(
-                &xnonce,
+                &XNonce::from(*footer_nonce),
                 Payload {
                     msg: &secret_payload[..],
                     aad: &footer[0..LCB2_FOOTER_AAD_BYTES],
@@ -455,28 +453,23 @@ where
     let gen_kek = lookup_kek(header.gen_id)?;
     let mut footer_nonce = [0u8; LCB2_NONCE_BYTES];
     footer_nonce.copy_from_slice(&footer_bytes[52..76]);
-    let decrypted = Zeroizing::new(
-        (*gen_kek)
-            .as_ref()
-            .expose_to(|key| {
-                XChaCha20Poly1305::new(key.into()).decrypt(
+    let (per_blob_dek, plaintext_sha256) = (*gen_kek).as_ref().expose_to(|key| {
+        let decrypted = Zeroizing::new(
+            XChaCha20Poly1305::new(key.into())
+                .decrypt(
                     &XNonce::from(footer_nonce),
                     Payload {
                         msg: &footer_bytes[76..156],
                         aad: &footer_bytes[0..LCB2_FOOTER_AAD_BYTES],
                     },
                 )
-            })
-            .map_err(Lcb2Error::DamagedFooter)?,
-    );
-    let per_blob_dek = FileKey::new(
-        decrypted[0..32]
-            .to_vec()
-            .try_into()
-            .map_err(Lcb2Error::KeyLength)?,
-    );
-    let mut plaintext_sha256 = [0u8; 32];
-    plaintext_sha256.copy_from_slice(&decrypted[32..64]);
+                .map_err(Lcb2Error::DamagedFooter)?,
+        );
+        let mut plaintext_sha256 = [0u8; 32];
+        plaintext_sha256.copy_from_slice(&decrypted[32..64]);
+        let per_blob_dek = FileKey::new(decrypted[0..32].to_vec().try_into()?);
+        Ok::<_, Lcb2Error>((per_blob_dek, plaintext_sha256))
+    })?;
 
     Ok(AuthenticatedLcb2Footer {
         header,

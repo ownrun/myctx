@@ -65,7 +65,7 @@ impl<T: Zeroize + ?Sized> Secret<T> {
     /// a copy on the stack, so this wipes the part of it that `work` used.
     ///
     /// Everything with the secret in it must be made and dropped in `work`. If the result has it too, it must wipe
-    /// itself and hold it on the heap, such as a [`SecretKey`] or a cipher in a `Box`.
+    /// itself and hold it on the heap, such as a [`SecretKey`].
     ///
     /// It is no guarantee. The compiler decides where copies are, 16 KiB is only more than we have measured, and a panic
     /// skips the wipe.

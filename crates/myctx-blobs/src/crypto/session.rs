@@ -154,19 +154,18 @@ pub fn unwrap_session_dek(
         .ok_or(SessionKeyError::Length(encrypted_dek.len()))?;
 
     let aad = build_session_dek_aad(store_id, gen_id, blob_id, total_size_bytes);
-    let dek = gen_kek
-        .as_ref()
-        .expose_to(|key| {
-            XChaCha20Poly1305::new(key.into()).decrypt(
+    gen_kek.as_ref().expose_to(|key| {
+        let dek = XChaCha20Poly1305::new(key.into())
+            .decrypt(
                 &XNonce::from(*nonce),
                 Payload {
                     msg: wrapped_dek,
                     aad: aad.as_slice(),
                 },
             )
-        })
-        .map_err(SessionKeyError::CannotOpen)?;
-    Ok(FileKey::new(dek.try_into()?))
+            .map_err(SessionKeyError::CannotOpen)?;
+        Ok(FileKey::new(dek.try_into()?))
+    })
 }
 
 /// Serialize a running `sha2::Sha256` into the versioned 106-byte checkpoint format:

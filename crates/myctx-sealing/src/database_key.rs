@@ -29,6 +29,9 @@ pub enum OpenError {
 pub(crate) struct KeyBytes(SecretKey<32>);
 
 #[nutype(constructor(visibility = private), derive(Debug, AsRef))]
+struct EncryptionKey(SecretKey<32>);
+
+#[nutype(constructor(visibility = private), derive(Debug, AsRef))]
 struct NonceKey(SecretKey<32>);
 
 pub(crate) fn derive_key(
@@ -74,8 +77,7 @@ pub struct LoginPlace<'a> {
 /// a key of its own. So PostgreSQL sees that a save changed nothing, and no random number can be used twice.
 pub struct DatabaseKey {
     id: KeyId,
-    /// It has a key in it, and moving a `Box` does not copy that.
-    cipher: Box<XChaCha20Poly1305>,
+    encryption_key: EncryptionKey,
     nonce_key: NonceKey,
 }
 
@@ -92,10 +94,12 @@ impl DatabaseKey {
             let derived = Hkdf::<Sha256>::new(None, key);
             let mut id = [0; ID_BYTES];
             derived.expand(b"myctx:database-key:id", &mut id)?;
-            let encrypt = derive_key(&derived, b"myctx:database-key:encrypt")?;
             Ok(Self {
                 id: KeyId(id),
-                cipher: Box::new(XChaCha20Poly1305::new(encrypt.expose().into())),
+                encryption_key: EncryptionKey::new(derive_key(
+                    &derived,
+                    b"myctx:database-key:encrypt",
+                )?),
                 nonce_key: NonceKey::new(derive_key(&derived, b"myctx:database-key:nonce")?),
             })
         })
@@ -163,14 +167,17 @@ impl DatabaseKey {
     fn seal(&self, place: &[u8], data: &[u8]) -> Result<SealedValue, SealError> {
         let nonce = self.nonce(place, data)?;
         let encrypted = self
-            .cipher
-            .encrypt(
-                &XNonce::from(nonce),
-                Payload {
-                    msg: data,
-                    aad: place,
-                },
-            )
+            .encryption_key
+            .as_ref()
+            .expose_to(|key| {
+                XChaCha20Poly1305::new(key.into()).encrypt(
+                    &XNonce::from(nonce),
+                    Payload {
+                        msg: data,
+                        aad: place,
+                    },
+                )
+            })
             .map_err(|_says_nothing| SealError)?;
         SealedValue::try_new([&[SealedValue::FORMAT], &self.id.0[..], &nonce, &encrypted].concat())
             .map_err(|_has_this_format| SealError)
@@ -189,14 +196,17 @@ impl DatabaseKey {
                 server: self.id,
             });
         }
-        self.cipher
-            .decrypt(
-                &XNonce::from(*nonce),
-                Payload {
-                    msg: encrypted,
-                    aad: place,
-                },
-            )
+        self.encryption_key
+            .as_ref()
+            .expose_to(|key| {
+                XChaCha20Poly1305::new(key.into()).decrypt(
+                    &XNonce::from(*nonce),
+                    Payload {
+                        msg: encrypted,
+                        aad: place,
+                    },
+                )
+            })
             .map(SecretBytes::from)
             .map_err(|_wrong| OpenError::Damaged)
     }

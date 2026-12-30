@@ -148,10 +148,9 @@ impl SealedKey {
             recipients,
             key,
         } = serde_json::from_slice(&json).map_err(wrong)?;
-        let bytes = STANDARD
-            .decode(key.as_ref().expose())
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
+        let bytes = key
+            .as_ref()
+            .expose_to(|key| STANDARD.decode(key).ok()?.try_into().ok())
             .map(KeyBytes::new)
             .ok_or(SealedKeyError::Damaged(None))?;
         Ok(OpenedKey {
@@ -182,7 +181,7 @@ impl SealedKey {
             version: FORMAT,
             created_at,
             recipients,
-            key: KeyText::new(STANDARD.encode(key.as_ref().expose()).into()),
+            key: KeyText::new(key.as_ref().expose_to(|key| STANDARD.encode(key).into())),
         }
         .encrypt()?;
         let proof = proof(secret, &sealed)?.expose().to_vec();
@@ -224,7 +223,7 @@ impl Contents {
     }
 }
 
-/// A secret, so that comparing it takes the same time for every wrong one.
+/// A secret, so that comparing it takes the same time for every wrong one of its length.
 fn proof(server_key: &AgePrivateKey, sealed: &[u8]) -> Result<SecretBytes, InvalidLength> {
     server_key.as_ref().expose_to(|server_key| {
         let server_key = Hkdf::<Sha256>::new(None, server_key.as_bytes());

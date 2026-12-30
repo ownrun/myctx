@@ -129,7 +129,9 @@ impl GenKekEnvelope {
             algorithm: GEN_KEK_ENVELOPE_ALGORITHM.to_string(),
             created_at: Timestamp::now(),
             kek_b64: GenerationKeyText::new(
-                BASE64_STANDARD.encode(gen_kek.as_ref().expose()).into(),
+                gen_kek
+                    .as_ref()
+                    .expose_to(|key| BASE64_STANDARD.encode(key).into()),
             ),
         })
     }
@@ -156,11 +158,13 @@ impl GenKekEnvelope {
         if self.algorithm != GEN_KEK_ENVELOPE_ALGORITHM {
             return Err(KeyFileError::Algorithm);
         }
-        let kek = BASE64_STANDARD
-            .decode(self.kek_b64.as_ref().expose().trim())
-            .map_err(|_may_repeat_the_key| KeyFileError::Key)?
-            .try_into()?;
-        Ok(GenerationKey::new(kek))
+        self.kek_b64.as_ref().expose_to(|text| {
+            let kek = BASE64_STANDARD
+                .decode(text.trim())
+                .map_err(|_may_repeat_the_key| KeyFileError::Key)?
+                .try_into()?;
+            Ok(GenerationKey::new(kek))
+        })
     }
 }
 
