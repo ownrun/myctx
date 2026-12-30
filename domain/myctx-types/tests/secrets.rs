@@ -7,20 +7,21 @@ use anyhow::{Context as _, Result};
 use rstest::rstest;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
-use syn::{
-    Attribute, Fields, GenericArgument, Ident, ItemEnum, ItemStruct, PathArguments, Token, Type,
-};
+use syn::{Fields, GenericArgument, Ident, ItemEnum, ItemStruct, Meta, PathArguments, Token, Type};
 
-/// The last word of a name that says that the value is a secret.
+/// The last word of a name that says that the value is a secret, without an `s` at the end.
 const SECRETS: &[&str] = &[
+    "accesskey",
     "apikey",
-    "credentials",
+    "credential",
     "csrf",
+    "databaseurl",
     "nonce",
     "passphrase",
     "password",
     "privatekey",
     "secret",
+    "secretkey",
     "token",
     "verifier",
 ];
@@ -35,50 +36,78 @@ const NO_SECRETS: &[&str] = &[
 struct Shown(Vec<String>);
 
 impl Shown {
-    fn add(&mut self, owner: &Ident, fields: &Fields) {
+    /// A field without a name has one of `names`.
+    fn add(&mut self, owner: &Ident, names: &[&Ident], fields: &Fields) {
         self.0.extend(fields.iter().filter_map(|field| {
-            let name = field.ident.as_ref().unwrap_or(owner).to_string();
-            let words = name.replace('_', "").to_lowercase();
-            let is_secret = SECRETS.iter().any(|secret| words.ends_with(secret));
-            (is_secret && shows_itself(&field.ty)).then(|| format!("{owner}.{name}"))
+            let own_name = field.ident.as_ref().map(|name| vec![name]);
+            let name = own_name
+                .unwrap_or_else(|| names.to_vec())
+                .into_iter()
+                .find(|name| is_secret(name))?;
+            shows_itself(&field.ty).then(|| format!("{owner}.{name}"))
         }));
     }
 }
 
 impl<'ast> Visit<'ast> for Shown {
     fn visit_item_struct(&mut self, item: &'ast ItemStruct) {
-        if derives_debug(&item.attrs) {
-            self.add(&item.ident, &item.fields);
+        if item
+            .attrs
+            .iter()
+            .any(|attribute| derives_debug(&attribute.meta))
+        {
+            self.add(&item.ident, &[&item.ident], &item.fields);
         }
         visit::visit_item_struct(self, item);
     }
 
     fn visit_item_enum(&mut self, item: &'ast ItemEnum) {
-        if derives_debug(&item.attrs) {
-            item.variants
-                .iter()
-                .for_each(|variant| self.add(&variant.ident, &variant.fields));
+        if item
+            .attrs
+            .iter()
+            .any(|attribute| derives_debug(&attribute.meta))
+        {
+            item.variants.iter().for_each(|variant| {
+                self.add(
+                    &variant.ident,
+                    &[&variant.ident, &item.ident],
+                    &variant.fields,
+                );
+            });
         }
         visit::visit_item_enum(self, item);
     }
 }
 
-fn derives_debug(attributes: &[Attribute]) -> bool {
-    attributes
+fn is_secret(name: &Ident) -> bool {
+    let words = name.to_string().replace('_', "").to_lowercase();
+    let words = words.strip_suffix('s').unwrap_or(&words);
+    SECRETS.iter().any(|secret| words.ends_with(secret))
+}
+
+/// Also finds a `derive` inside of `nutype` and `cfg_attr`.
+fn derives_debug(attribute: &Meta) -> bool {
+    let Meta::List(list) = attribute else {
+        return false;
+    };
+    if list.path.is_ident("derive") {
+        list.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)
+            .is_ok_and(|derived| {
+                derived.iter().any(|path| {
+                    path.segments
+                        .last()
+                        .is_some_and(|last| last.ident == "Debug")
+                })
+            })
+    } else if ["nutype", "cfg_attr"]
         .iter()
-        .filter(|attribute| attribute.path().is_ident("derive"))
-        .filter_map(|attribute| {
-            attribute
-                .parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)
-                .ok()
-        })
-        .flatten()
-        .any(|derived| {
-            derived
-                .segments
-                .last()
-                .is_some_and(|last| last.ident == "Debug")
-        })
+        .any(|name| list.path.is_ident(name))
+    {
+        list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .is_ok_and(|inner| inner.iter().any(derives_debug))
+    } else {
+        false
+    }
 }
 
 /// Whether `Debug` of this type shows the text or the bytes, also inside of an `Option` or a list.
@@ -117,10 +146,14 @@ fn rust_files(folder: &Path) -> Result<Vec<PathBuf>> {
         .map(|entry| {
             let path = entry?.path();
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            if name.starts_with('.') || name.starts_with("target") || path.is_symlink() {
+            if path.is_symlink() {
                 Ok(Vec::new())
             } else if path.is_dir() {
-                rust_files(&path)
+                if name.starts_with('.') || name == "target" || name.starts_with("target-") {
+                    Ok(Vec::new())
+                } else {
+                    rust_files(&path)
+                }
             } else if name.ends_with(".rs") {
                 Ok(vec![path])
             } else {
@@ -164,6 +197,12 @@ fn no_derived_debug_shows_a_secret() -> Result<()> {
 #[case::only_field("#[derive(Debug)] struct AccessToken(String);", &["AccessToken.AccessToken"])]
 #[case::variant("#[derive(Debug)] enum A { B { token: Vec<u8> } }", &["B.token"])]
 #[case::in_a_function("fn a() { #[derive(Debug)] struct A { token: String } }", &["A.token"])]
+#[case::nutype("#[nutype(sanitize(trim), derive(Debug))] struct AccessToken(String);", &["AccessToken.AccessToken"])]
+#[case::cfg_attr("#[cfg_attr(test, derive(Debug))] struct A { token: String }", &["A.token"])]
+#[case::several("#[derive(Debug)] struct A { api_keys: Vec<String> }", &["A.api_keys"])]
+#[case::of_s3("#[derive(Debug)] struct A { secret_access_key: String }", &["A.secret_access_key"])]
+#[case::database("#[derive(Debug)] struct A { database_url: Option<String> }", &["A.database_url"])]
+#[case::name_of_the_enum("#[derive(Debug)] enum AccessToken { Bearer(String) }", &["Bearer.AccessToken"])]
 #[case::hidden("#[derive(Debug)] struct A { password: Option<SecretString> }", &[])]
 #[case::written_out("#[derive(Clone)] struct A { password: String }", &[])]
 #[case::other_name("#[derive(Debug)] struct A { token_endpoint: String, password_file: String }", &[])]
