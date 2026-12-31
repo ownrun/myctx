@@ -16,12 +16,23 @@ pub struct ProviderCheck {
 /// BGE-M3 weights. The last one changes a lot if a provider shortens long input.
 const BGE_M3_DISTANCES: [f64; 3] = [0.1448, 0.6210, 0.2381];
 
+/// Cosine distance, the measure search ranks by.
+fn distance(a: &[f32], b: &[f32]) -> f64 {
+    let dot = |a: &[f32], b: &[f32]| -> f64 {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| f64::from(*x) * f64::from(*y))
+            .sum()
+    };
+    1.0 - dot(a, b) / (dot(a, a) * dot(b, b)).sqrt()
+}
+
 fn matches_bge_m3(query: &Embedding, passages: &[Embedding]) -> bool {
     passages.len() == BGE_M3_DISTANCES.len()
         && passages
             .iter()
             .zip(BGE_M3_DISTANCES)
-            .all(|(p, expected)| (query.distance(p) - expected).abs() < 0.01)
+            .all(|(p, expected)| (distance(query.as_slice(), p.as_slice()) - expected).abs() < 0.01)
 }
 
 impl EmbeddingProvider {
@@ -60,7 +71,11 @@ mod tests {
     fn check_rejects_other_models_and_shortened_input() -> Result<()> {
         let at = |distance: f64| {
             let cos = 1.0 - distance;
-            Embedding::try_from(vec![cos as f32, (1.0 - cos * cos).sqrt() as f32])
+            // Twice as long, because the length must not matter.
+            Embedding::try_from(vec![
+                2.0 * cos as f32,
+                2.0 * (1.0 - cos * cos).sqrt() as f32,
+            ])
         };
         let query = at(0.0)?;
         [
