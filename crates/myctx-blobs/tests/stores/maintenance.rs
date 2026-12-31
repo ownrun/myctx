@@ -22,6 +22,8 @@ use myctx_test_stores::{
 use myctx_types::{BlobId, BlobRef, GenerationCommitment, GenerationId, StoreId, StoreName};
 use secrecy::ExposeSecret as _;
 
+use crate::assert_refused;
+
 fn parsed(id: &age::pq::Identity) -> Result<AgeIdentities> {
     Ok(AgeIdentities::parse(
         &id.to_string().expose_secret().into(),
@@ -128,15 +130,6 @@ async fn put_file(fx: &TestLocalEncFixture, contents: &'static [u8]) -> Result<(
     let (hh, jj) = blob_id.shard_components();
     let folder = fx.root.join("blobs").join(hh).join(jj);
     Ok((blob_id, folder.join(blob_id.to_string())))
-}
-
-#[track_caller]
-fn assert_refused<T>(result: Result<T>, reason: &str) {
-    let shown = result.err().map(|error| format!("{error:#}"));
-    assert!(
-        shown.as_ref().is_some_and(|shown| shown.contains(reason)),
-        "expected an error with {reason:?}, got {shown:?}"
-    );
 }
 
 #[tokio::test]
@@ -557,7 +550,6 @@ async fn an_interrupted_init_can_be_finished() -> Result<()> {
     let first = init(false).await?;
     assert_eq!((first.gen_id.get(), first.min_next_gen), (1, 2));
     assert!(first.roundtrip_verified);
-    // `inspect` also compares the ID in the marker with the one in the key.
     let check_marker = async |name: Option<&StoreName>| -> Result<()> {
         let inspected = inspect_key(&setup, GenerationId::FIRST, &identities).await?;
         assert_eq!(inspected.store_id, first.store_id);
@@ -587,6 +579,19 @@ async fn an_interrupted_init_can_be_finished() -> Result<()> {
     assert!(!again.marker_created);
     assert_eq!(again.store_id, first.store_id);
     assert_eq!(again.commitment, first.commitment);
+
+    // The key file of another store, which the same person can open.
+    let other_root = base.join("other");
+    let other = new_local_store(&other_root, &recipient(&id)?)?;
+    init_keys(&other, Some(&identities), false).await?;
+    fs::copy(
+        other_root.join("keys/gen-1.age"),
+        root.join("keys/gen-1.age"),
+    )?;
+    let reason = "does not match keys/gen-1.age";
+    assert_refused(finish_init(&setup, &identities).await, reason);
+    let inspected = inspect_key(&setup, GenerationId::FIRST, &identities).await;
+    assert_refused(inspected, reason);
     Ok(())
 }
 
