@@ -46,7 +46,7 @@ pub struct SearchInput {
     pub account_id: Option<String>,
     /// `next_cursor` of one group, with the same inputs. Continues only that group.
     pub cursor: Option<String>,
-    /// For each place, 1..=30 (default 10).
+    /// For `myctx` and for each account, 1..=30 (default 10).
     pub limit: Option<u32>,
     pub from: Option<String>,
     /// `YYYY-MM-DD`, inclusive.

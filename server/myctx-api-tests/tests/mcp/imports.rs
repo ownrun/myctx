@@ -1,4 +1,8 @@
 //! Mail and Paperless documents become records, and their attachments become files in the same place.
+
+use std::sync::Arc;
+use std::time::Duration;
+
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -9,6 +13,7 @@ use myctx_records::texts::RowSealed as _;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,
 };
+use myctx_test_server::mocks::SLOW_MAIL_SERVER;
 use myctx_types::{
     ApprovalTime, ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, RecordUuid,
 };
@@ -714,15 +719,6 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     let found = env.tool_ok(&jwt, find, json!({})).await?;
     assert_eq!(found["not_searched"], slow, "{found}");
     assert!(found.get("not_connected").is_none(), "{found}");
-    // An app that may only read files does not hear of the mailbox, if the server takes such a sign-in.
-    let files_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "vault:read")?;
-    let mut config = (*env.config).clone();
-    config.auth.external_as.required_scopes = vec!["vault:read".into()];
-    let found = env
-        .tool_on_replica(config.into(), &files_only, find, json!({}))
-        .await?;
-    assert_eq!(found["groups"][0]["state"], "ok", "{found}");
-    assert!(found.get("not_searched").is_none(), "{found}");
     let scans = json!({ "in": ["connected_files"] });
     let scans = env.tool_ok(&jwt, find, scans).await?;
     assert_eq!(scans["groups"], json!([]));
@@ -888,6 +884,76 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
         .tool_on_replica(env.config.clone(), &jwt, manage, ask)
         .await?;
     assert_eq!(refused["error"]["code"], "INVALID_INPUT");
+    Ok(())
+}
+
+/// The server has a short time limit here, and takes a sign-in that may only read files.
+pub async fn a_search_in_many_accounts(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let mut config = (*env.config).clone();
+    config.server.mcp_request_timeout = Duration::from_secs(3);
+    config.auth.external_as.required_scopes = vec!["vault:read".into()];
+    let config = Arc::new(config);
+    let search = async |jwt: &str, inputs: Value| {
+        env.tool_with_accounts(config.clone(), jwt, "search", inputs)
+            .await
+    };
+    let connect = async |name: &str, host: &str| -> Result<String> {
+        let mut mailbox = mail_payload(name, "super-secret-app-pw", "manual");
+        mailbox["system"]["imap"]["settings"]["host"] = json!(host);
+        let created = alice
+            .post_json("/api/connected-accounts", mailbox, StatusCode::CREATED)
+            .await?;
+        Ok(json_str(&created["connected_account"], "id")?.to_owned())
+    };
+    let slow = connect("A slow one", SLOW_MAIL_SERVER).await?;
+    for number in 1..=14 {
+        connect(&format!("Mail {number:02}"), "imap.gmail.com").await?;
+    }
+
+    // The slow one costs only its own part. 30 hits are for myctx, so each of the 15 mailboxes gives two.
+    let both = json!({ "in": ["myctx", "mail"], "query": "weekly", "limit": 30 });
+    let found = search(&jwt, both).await?;
+    let groups = json_arr(&found, "groups")?;
+    let seen: Vec<_> = groups
+        .iter()
+        .map(|group| {
+            let hits = group["hits"].as_array().map(Vec::len);
+            (
+                group["state"].as_str(),
+                hits,
+                group["next_cursor"].is_string(),
+            )
+        })
+        .collect();
+    let mut expected = vec![(Some("ok"), Some(2), true); 16];
+    expected[0] = (Some("ok"), Some(0), false);
+    expected[1] = (Some("timed_out"), Some(0), false);
+    assert_eq!(seen, expected, "{found}");
+    assert_eq!(groups[1]["account_id"], json!(slow));
+    assert!(json_str(&groups[1], "error")?.contains("Try it alone"));
+
+    // The next page goes on after these two, although one mailbox alone could give more.
+    let next = json!({
+        "in": ["mail"], "query": "weekly", "limit": 30, "cursor": groups[2]["next_cursor"]
+    });
+    let next = search(&jwt, next).await?;
+    assert_eq!(json_arr(&next, "groups")?.len(), 1, "{next}");
+    assert_eq!(json_arr(&next["groups"][0], "hits")?.len(), 1, "{next}");
+    assert_eq!(next["groups"][0]["hits"][0]["subject"], "Weekly 301");
+    let alone = json!({ "account_id": slow, "query": "weekly" });
+    let alone = search(&jwt, alone).await?;
+    assert_eq!(alone["groups"][0]["state"], "timed_out", "{alone}");
+    assert!(json_str(&alone["groups"][0], "error")?.contains("Try again later"));
+
+    // An app that may only read files does not hear of the mailboxes.
+    let files_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "vault:read")?;
+    let found = search(&files_only, json!({})).await?;
+    assert_eq!(found["groups"][0]["state"], "ok", "{found}");
+    assert!(found.get("not_searched").is_none(), "{found}");
+    let named = json!({ "in": ["mail"] });
+    let refused = search(&files_only, named).await?;
+    assert_eq!(refused["error"]["code"], "INSUFFICIENT_SCOPE", "{refused}");
     Ok(())
 }
 

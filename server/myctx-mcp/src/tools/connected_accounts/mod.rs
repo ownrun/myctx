@@ -8,7 +8,7 @@ use myctx_connector_host::store::{
     get_user_connected_account, insert_audit_event,
 };
 use myctx_connector_host::sync::{
-    ImportOptions, ImportOutcome, ImportRequest, TestFailure, account_of_item,
+    ImportOptions, ImportOutcome, ImportRequest, NoPage, TestFailure, account_of_item,
 };
 use myctx_connector_host::{
     ConnectedAccountDraft, ConnectedAccountRecord, ConnectedAccountsHandle, EmailFeedHit,
@@ -207,20 +207,37 @@ pub(super) fn place_of(kind: ConnectorKind) -> Option<SearchPlace> {
     }
 }
 
-/// `found` is `None` if the account did not answer in time.
+/// `alone`: the search asked no other account, so to ask it alone would not help.
 pub(super) fn account_group(
     account: MyAccount,
     place: SearchPlace,
-    found: Option<EmailFeedOutcome>,
+    found: Result<EmailFeedOutcome, NoPage>,
+    alone: bool,
 ) -> SearchGroup {
     let searched = SearchedAccount {
         account_id: account.id,
         account_name: account.name,
         folder: None,
     };
-    let Some(found) = found else {
-        let late = "It did not answer in time. Try it alone with `account_id`.";
-        return SearchGroup::without_hits(place, searched, SearchState::TimedOut, late.to_owned());
+    let found = match found {
+        Ok(found) => found,
+        Err(why) => {
+            let (state, error) = match (why, alone) {
+                (NoPage::Late, false) => (
+                    SearchState::TimedOut,
+                    "It did not answer in time. Try it alone with `account_id`.",
+                ),
+                (NoPage::Late, true) => (
+                    SearchState::TimedOut,
+                    "It did not answer in time. Try again later.",
+                ),
+                (NoPage::Gone, _) => (
+                    SearchState::Failed,
+                    "It was removed or closed for you during the search. See `orient`.",
+                ),
+            };
+            return SearchGroup::without_hits(place, searched, state, error.to_owned());
+        }
     };
     let status = found.connected_accounts.into_iter().next();
     let (folder, error) = status.map(|status| (status.folder, status.error)).unzip();
@@ -741,6 +758,8 @@ async fn manage_connected_account_triage(
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
     fn mailbox() -> anyhow::Result<MyAccount> {
@@ -762,16 +781,29 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn a_late_account_says_so_and_has_no_hits() -> anyhow::Result<()> {
+    #[rstest]
+    #[case::one_of_several(NoPage::Late, false, "timed_out", "Try it alone")]
+    #[case::the_only_one(NoPage::Late, true, "timed_out", "Try again later")]
+    #[case::removed(NoPage::Gone, true, "failed", "was removed")]
+    fn an_account_without_a_page_says_why(
+        #[case] why: NoPage,
+        #[case] alone: bool,
+        #[case] state: &str,
+        #[case] says: &str,
+    ) -> anyhow::Result<()> {
         let account = mailbox()?;
-        let late = serde_json::to_value(account_group(account.clone(), SearchPlace::Mail, None))?;
-        let error = "It did not answer in time. Try it alone with `account_id`.";
+        let group = account_group(account.clone(), SearchPlace::Mail, Err(why), alone);
+        let mut group = serde_json::to_value(group)?;
+        let error = group["error"].take();
+        assert!(
+            error.as_str().is_some_and(|error| error.contains(says)),
+            "{error}"
+        );
         assert_eq!(
-            late,
+            group,
             json!({
                 "in": "mail", "account_id": account.id, "account_name": "Gmail",
-                "state": "timed_out", "error": error, "hits": []
+                "state": state, "error": null, "hits": []
             })
         );
         Ok(())

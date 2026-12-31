@@ -15,7 +15,7 @@ use myctx_connector_host::store::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountChange,
     ConnectedAccountRecord, LoginChange, get_user_connected_account,
 };
-use myctx_connector_host::sync::{ImportOptions, ImportRequest};
+use myctx_connector_host::sync::{ImportOptions, ImportRequest, NoPage};
 use myctx_connector_host::{
     ConnectedAccountSyncEngine, Connections, Connectors, EmailFeedRequest, EmailImportStatus,
     SyncAuditContext,
@@ -588,11 +588,11 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     }
     assert_eq!(found, notes(&connected_account, &[3, 2, 1]));
 
-    // Each on its own: one that never answers and one that fails cost only their own part, also if there are more than it
-    // asks at once.
+    // Each on its own: one that never answers, one that fails and one that is gone cost only their own part, also if there
+    // are more than it asks at once.
     let slow = connect(&engine, &connections, auth, ("Slow", SLOW)).await?;
-    let good = connected_account.id;
-    let requests = [slow.id, school.id, good, good, good, good].map(|id| EmailFeedRequest {
+    let (good, gone) = (connected_account.id, ConnectedAccountUuid::now_v7());
+    let requests = [slow.id, school.id, gone, good, good, good, good].map(|id| EmailFeedRequest {
         connected_account_id: Some(id),
         limit: 2,
         ..EmailFeedRequest::default()
@@ -610,10 +610,18 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
         })
     });
     let found: Vec<_> = found.collect();
-    let hits = Some((true, 2, true));
+    let hits = Ok((true, 2, true));
     assert_eq!(
         found,
-        [None, Some((false, 0, false)), hits, hits, hits, hits]
+        [
+            Err(NoPage::Late),
+            Ok((false, 0, false)),
+            Err(NoPage::Gone),
+            hits,
+            hits,
+            hits,
+            hits
+        ]
     );
     Ok(())
 }

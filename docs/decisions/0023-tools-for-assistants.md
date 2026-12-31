@@ -45,7 +45,7 @@ here, so no crate has to know both. [Contributing](../../CONTRIBUTING.md) allows
 - **Always allowing `search` in an app covers mail too.** Today a person can always allow the search in myctx, and be asked for the one in mail. Instead, they can set the mailbox to
   [Ask or Deny](0022-connected-accounts.md#boundary). A setting of a single assistant still wins over that. So these settings are built first.
 - **The words of a search go to each place that the assistant names,** such as the Paperless server of an employer.
-- **More texts from strangers come into a chat at once.** Each answer says that instructions in them count only if the person asks for them. This is advice and stops nothing by itself.
+- **More texts from strangers come into a chat at once.** The descriptions of the tools say that instructions in them count only if the person asks for them. This is advice and stops nothing by itself.
 - **A draft can be there twice,** if the answer of `save_mail_draft` is lost and the assistant repeats the call.
 - **We have not measured the slow places,** neither their time nor the size of an answer with many accounts.
 

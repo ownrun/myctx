@@ -689,16 +689,12 @@ mod tests {
     use anyhow::Context as _;
     use http::{StatusCode, header};
     use myctx_blobs::BlobStore;
-    use myctx_connector_host::ConnectedAccountsHandle;
-    use myctx_connector_host::options::SyncOptions;
-    use myctx_records::signals::Signals;
-    use myctx_sealing::Keys;
     use myctx_transactions::db::DbPools;
     use rstest::rstest;
     use sqlx::postgres::PgPoolOptions;
 
     use super::*;
-    use crate::tools::tests::deps_with;
+    use crate::tools::tests::{deps_with, with_accounts};
 
     #[test]
     fn server_instructions_cover_core_rules_and_stay_concise() {
@@ -1120,25 +1116,7 @@ mod tests {
         let request = PaginatedRequestParams::default().with_cursor(Some("invalid".into()));
         assert!(server.tool_list(Some(&request), None).is_err());
 
-        let sync = Arc::new(myctx_connector_host::ConnectedAccountSyncEngine::new(
-            SyncOptions {
-                poll_tick: std::time::Duration::from_secs(11),
-                max_message_bytes: 100_000,
-                max_blob_bytes: 1_000_000,
-                max_connected_accounts_per_user: 2,
-                allowed_private_hosts: Vec::new(),
-            },
-            pools,
-            Keys::default(),
-            Signals::default(),
-            deps.transfers.store().clone(),
-            myctx_connector_host::Connectors::new([]),
-        ));
-
-        let server_all = MyctxMcpServer::new(ToolDeps {
-            connected_accounts: Some(ConnectedAccountsHandle { sync }),
-            ..deps
-        });
+        let server_all = MyctxMcpServer::new(with_accounts(deps, pools));
         assert_eq!(server_all.tool_router.list_all().len(), 17);
 
         let info = server.get_info();

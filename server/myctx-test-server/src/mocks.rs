@@ -313,6 +313,9 @@ fn connects() {
 
 pub struct MockImapTransport;
 
+/// A search in a mailbox on this server never ends.
+pub const SLOW_MAIL_SERVER: &str = "slow.example.com";
+
 fn check_mock_imap_creds(creds: &MailLogin) -> Result<(), ConnectorError> {
     connects();
     if creds.username != "alice@gmail.com"
@@ -541,13 +544,16 @@ impl ImapTransport for MockImapTransport {
 
     fn search_messages<'a>(
         &'a self,
-        _cfg: &'a MailSettings,
+        cfg: &'a MailSettings,
         creds: &'a MailLogin,
         req: &'a ImapSearchRequest,
         _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<ImapSearchResult, ConnectorError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
+            if cfg.host == SLOW_MAIL_SERVER {
+                std::future::pending::<()>().await;
+            }
             let folder = match &req.folder {
                 Some(folder) => folder.clone(),
                 None => ImapFolder::parse_or_inbox("").map_err(ValidationError::from)?,

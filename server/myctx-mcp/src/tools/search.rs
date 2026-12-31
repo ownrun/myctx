@@ -12,8 +12,8 @@ use myctx_search::documents::DocumentListRow;
 use myctx_search::lists::{ListQuery, RecordFilter, SharedWith, list_records};
 use myctx_search::orientation::orientation;
 use myctx_types::{
-    AccountAccess, AuthScope, ConnectedAccountUuid, RecordKind, RecordPrefix, SnippetSegment,
-    SpaceName, Tag,
+    AccountAccess, ArchivedFilter, AuthScope, ConnectedAccountStatusFilter, ConnectedAccountUuid,
+    RecordKind, RecordPrefix, SnippetSegment, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
@@ -289,19 +289,33 @@ const WRONG_CURSOR: &str = "`cursor` works only with the same inputs as the page
 /// In one answer. A person can have many accounts, and each gives at least one.
 const MAX_HITS: usize = 60;
 
-/// The filters of a search that somebody uses, and the places that have them.
+/// The filters of a search that somebody uses, and the places that have them. Some assistants send each input, so a blank
+/// one or the default does not count. A blank `shared_with` does: it is refused, because it must not give all records.
 fn used_filters(input: &SearchInput) -> Vec<(&'static str, &'static [SearchPlace])> {
+    let has_text =
+        |text: &Option<String>| text.as_ref().is_some_and(|text| !text.trim().is_empty());
+    let status = input
+        .status
+        .and_then(ConnectedAccountStatusFilter::into_status);
     [
-        ("from", input.from.is_some(), MAIL),
-        ("since", input.since.is_some(), MAIL),
-        ("before", input.before.is_some(), MAIL),
-        ("folder", input.folder.is_some(), MAIL),
-        ("status", input.status.is_some(), ACCOUNTS),
+        ("from", has_text(&input.from), MAIL),
+        ("since", has_text(&input.since), MAIL),
+        ("before", has_text(&input.before), MAIL),
+        ("folder", has_text(&input.folder), MAIL),
+        ("status", status.is_some(), ACCOUNTS),
         ("kind", input.kind.is_some(), MYCTX),
-        ("space", input.space.is_some(), MYCTX),
+        ("space", has_text(&input.space), MYCTX),
         ("prefix", input.prefix.is_some(), MYCTX),
-        ("tags", input.tags.is_some(), MYCTX),
-        ("archived", input.archived.is_some(), MYCTX),
+        (
+            "tags",
+            input.tags.as_ref().is_some_and(|tags| !tags.is_empty()),
+            MYCTX,
+        ),
+        (
+            "archived",
+            input.archived.unwrap_or_default() != ArchivedFilter::default(),
+            MYCTX,
+        ),
         (
             "expiring_within_days",
             input.expiring_within_days.is_some(),
@@ -371,6 +385,7 @@ pub async fn search(
     let accounts = if account_id.is_some() || named.as_ref().is_some_and(slow) {
         visible_accounts(deps, auth, &[AuthScope::ContextRead]).await?
     } else {
+        require_search(auth, &input)?;
         accounts_to_mention(deps, auth).await?
     };
     let places = match account_id {
@@ -452,10 +467,11 @@ pub async fn search(
             }
         },
     )?;
+    let alone = open.len() == 1;
     let open = open.into_iter().zip(found);
     let mut groups: Vec<SearchGroup> = in_myctx
         .into_iter()
-        .chain(open.map(|((account, place), found)| account_group(account, place, found)))
+        .chain(open.map(|((account, place), found)| account_group(account, place, found, alone)))
         .chain(
             closed
                 .into_iter()
@@ -492,7 +508,6 @@ async fn search_myctx(
     input: SearchInput,
     limit: usize,
 ) -> Result<SearchGroup, ServiceError> {
-    require_search(auth, &input)?;
     let tags = input
         .tags
         .as_deref()
@@ -580,6 +595,7 @@ fn search_hit(r: DocumentListRow) -> SearchHit {
 mod tests {
     use myctx_types::Username;
     use rstest::rstest;
+    use serde_json::json;
 
     use super::*;
 
@@ -596,6 +612,21 @@ mod tests {
         #[case] expected: usize,
     ) {
         assert_eq!(hits_for_each(limit, in_myctx, accounts), expected);
+    }
+
+    #[rstest]
+    #[case::blank(json!({ "from": "", "since": " ", "before": "", "folder": "", "space": " ", "tags": [] }), &[])]
+    #[case::defaults(json!({ "status": "all", "archived": "exclude" }), &[])]
+    #[case::used(json!({ "from": "shop", "status": "new", "tags": ["tax"], "archived": "only" }), &["from", "status", "tags", "archived"])]
+    #[case::refused_later(json!({ "shared_with": "" }), &["shared_with"])]
+    fn a_blank_filter_does_not_count(
+        #[case] input: serde_json::Value,
+        #[case] expected: &[&str],
+    ) -> anyhow::Result<()> {
+        let used = used_filters(&serde_json::from_value(input)?);
+        let used: Vec<_> = used.into_iter().map(|(name, _)| name).collect();
+        assert_eq!(used, expected);
+        Ok(())
     }
 
     #[test]

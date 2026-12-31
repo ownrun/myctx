@@ -341,13 +341,13 @@ impl ConnectedAccountSyncEngine {
     }
 
     /// One page of each connected account, in the order of the requests. Each has its own cursor, and a slow one costs only
-    /// its own answer. `None` did not answer in `time`, which counts for all of them together.
+    /// its own answer. `time` counts for all of them together.
     pub async fn search_each(
         &self,
         auth: &AuthUser,
         requests: Vec<EmailFeedRequest>,
         time: Duration,
-    ) -> Result<Vec<Option<EmailFeedOutcome>>, ServiceError> {
+    ) -> Result<Vec<Result<EmailFeedOutcome, NoPage>>, ServiceError> {
         use futures_util::{StreamExt as _, TryStreamExt as _};
 
         let deadline = tokio::time::Instant::now() + time;
@@ -355,7 +355,11 @@ impl ConnectedAccountSyncEngine {
             .map(|(index, request)| async move {
                 let found = self.fetch_connected_accounts_feed(auth, &request);
                 match tokio::time::timeout_at(deadline, found).await {
-                    Ok(found) => found.map(|found| (index, Some(found))),
+                    Ok(Ok(found)) => Ok((index, Ok(found))),
+                    Ok(Err(error)) if error.code() == ErrorCode::NotFound => {
+                        Ok((index, Err(NoPage::Gone)))
+                    }
+                    Ok(Err(error)) => Err(error),
                     Err(_too_late) => {
                         let connected_account_id =
                             request.connected_account_id.map(tracing::field::display);
@@ -363,7 +367,7 @@ impl ConnectedAccountSyncEngine {
                             connected_account_id,
                             "a connected account did not answer a search in time"
                         );
-                        Ok((index, None))
+                        Ok((index, Err(NoPage::Late)))
                     }
                 }
             })
@@ -672,6 +676,15 @@ impl ConnectedAccountSyncEngine {
             existing_space,
         })
     }
+}
+
+/// Why a search has nothing of a connected account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPage {
+    /// It did not answer in time.
+    Late,
+    /// Somebody removed it, or closed it for the assistant, since the caller listed the accounts.
+    Gone,
 }
 
 /// The first connected account that a cursor goes on with. Anybody can write one, so this proves nothing.

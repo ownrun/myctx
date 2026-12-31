@@ -637,7 +637,7 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | The setting of an account counts for all assistants, also for those that connect later. If a single assistant has a setting of its own, that one counts, also when the person changes the one of the account later. | Function |
 | An assistant sees the name, kind and setting of every account, also of those that it cannot use. It gets nothing else about these: no server, login or state. | Function and row rule |
 | An assistant with a selection and an app that cannot be identified see and use no account. The tools for accounts answer `WRITE_ACCESS_DENIED`. | Function and row rule |
-| For an account that it cannot use, a tool answers `ACCOUNT_NOT_ALLOWED`. A search without an account leaves it out and names it in `not_searched`. | Server and row rules |
+| For an account that it cannot use, a tool answers `ACCOUNT_NOT_ALLOWED`. Only the searches go on: `search` has a group for it with the state `not_allowed`, and `search_passwords` names it in `not_searched`. | Server and row rules |
 | A change counts from the next call on. It ends an open question that no longer fits. If the assistant may not use a password manager any more, it also gets no secret that the person allowed before. | Function |
 | It does not change what the sync does for the person. Every assistant that can read documents can read what was imported. | - |
 

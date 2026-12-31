@@ -4,6 +4,8 @@ use std::time::Duration;
 use anyhow::Context as _;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
+use myctx_connector_host::ConnectedAccountSyncEngine;
+use myctx_connector_host::options::SyncOptions;
 use myctx_records::signals::Signals;
 use myctx_sealing::Keys;
 use myctx_transactions::db::DbPools;
@@ -66,6 +68,27 @@ pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
     }
 }
 
+pub fn with_accounts(deps: ToolDeps, pools: DbPools) -> ToolDeps {
+    let sync = Arc::new(ConnectedAccountSyncEngine::new(
+        SyncOptions {
+            poll_tick: Duration::from_secs(11),
+            max_message_bytes: 100_000,
+            max_blob_bytes: 1_000_000,
+            max_connected_accounts_per_user: 2,
+            allowed_private_hosts: Vec::new(),
+        },
+        pools,
+        Keys::default(),
+        Signals::default(),
+        deps.transfers.store().clone(),
+        myctx_connector_host::Connectors::new([]),
+    ));
+    ToolDeps {
+        connected_accounts: Some(ConnectedAccountsHandle { sync }),
+        ..deps
+    }
+}
+
 fn test_deps() -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
     let blob_dir = tempfile::Builder::new()
         .prefix("lc-mcp-tools-test-")
@@ -83,7 +106,7 @@ fn test_deps() -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
     let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
         blob_dir.path().to_path_buf(),
     )?);
-    Ok((deps_with(&pools, blobs), blob_dir))
+    Ok((with_accounts(deps_with(&pools, blobs), pools), blob_dir))
 }
 
 #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
@@ -184,6 +207,12 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         .await
         .err()
         .context("orient must reject a token without a scope for reading")?;
+    assert_insufficient_scope(err, &["context:read"])?;
+
+    let err = search(&deps, &nothing, SearchInput::default())
+        .await
+        .err()
+        .context("search must reject a token without a scope for reading")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
     // Without the right to find documents, an empty list would look like a document without files.

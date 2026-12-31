@@ -18,7 +18,7 @@ mod sharing;
 mod trash;
 
 use anyhow::Result;
-use myctx_api_tests::with_server;
+use myctx_api_tests::{with_configured_server, with_server};
 use myctx_caller::Caller;
 use myctx_test_server::fixtures::{TestServer, json_str};
 use myctx_types::EffectiveScopes;
@@ -602,6 +602,15 @@ async fn assistants_change_several_records() -> Result<()> {
 #[tokio::test]
 async fn an_account_has_a_setting_for_assistants() -> Result<()> {
     with_server(async |env| imports::an_account_has_a_setting_for_assistants(env).await).await
+}
+
+#[tokio::test]
+async fn a_search_in_many_accounts() -> Result<()> {
+    let more_accounts = "max_connected_accounts_per_user = 20";
+    with_configured_server(more_accounts, Default::default(), async |env| {
+        imports::a_search_in_many_accounts(env).await
+    })
+    .await
 }
 
 #[tokio::test]
