@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
+use myctx_access::users::{find_enabled_user, find_enabled_user_by_name, list_enabled_users};
 use myctx_api_tests::with_server;
 use myctx_server::boot_self_check;
 use myctx_test_server::fixtures::header_str;
@@ -28,6 +29,40 @@ async fn disabling_user_revokes_existing_token() -> Result<()> {
             "valid JWT must be rejected with 403 immediately after disabling user in context.users"
         );
 
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn only_enabled_accounts_are_found() -> Result<()> {
+    with_server(async |env| {
+        let pools = &env.pools;
+        let bob = find_enabled_user(pools, env.bob_id)
+            .await?
+            .context("an enabled account is found")?;
+        assert_eq!(bob.username.as_str(), env.bob_role);
+        assert_eq!(bob.tokens_valid_after, None, "never signed out everywhere");
+        assert_eq!(
+            find_enabled_user_by_name(pools, &bob.username).await?,
+            Some(bob.clone())
+        );
+        assert!(list_enabled_users(pools).await?.contains(&bob));
+
+        sqlx::query(
+            "UPDATE context.users SET enabled = FALSE, tokens_valid_after = now() WHERE id = $1",
+        )
+        .bind(env.bob_id.as_uuid())
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+        assert_eq!(find_enabled_user(pools, env.bob_id).await?, None);
+        assert_eq!(find_enabled_user_by_name(pools, &bob.username).await?, None);
+        assert!(
+            list_enabled_users(pools)
+                .await?
+                .iter()
+                .all(|user| user.user_id != env.bob_id)
+        );
         Ok(())
     })
     .await

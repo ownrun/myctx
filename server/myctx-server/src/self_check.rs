@@ -1,12 +1,13 @@
 //! Fail-closed startup checks of the database security boundary.
 
 use anyhow::{Context, Result};
-use myctx_db::db::{DbPools, DbUser};
+use myctx_access::users::{EnabledUser, list_enabled_users};
+use myctx_db::db::DbPools;
 use sqlx::Connection as _;
 
 /// Check the login, its rights and that a request without a person gets nothing. Then return the
 /// enabled users.
-pub async fn boot_self_check(pools: &DbPools) -> Result<Vec<DbUser>> {
+pub async fn boot_self_check(pools: &DbPools) -> Result<Vec<EnabledUser>> {
     let login: String = sqlx::query_scalar("SELECT current_user::text")
         .fetch_one(pools.system())
         .await
@@ -17,8 +18,7 @@ pub async fn boot_self_check(pools: &DbPools) -> Result<Vec<DbUser>> {
     );
     myctx_schema::check_access(pools.system()).await?;
     refuse_unknown_caller(pools).await?;
-    pools
-        .list_enabled_users()
+    list_enabled_users(pools)
         .await
         .context("failed to read the enabled users")
 }

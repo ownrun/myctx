@@ -1,8 +1,9 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
+use myctx_access::users::EnabledUser;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_db::db::{DbPools, DbUser, parse_db_user_row};
+use myctx_db::db::DbPools;
 use myctx_db::{RowEntityUuid, RowTimestamp, from_sqlx};
 use myctx_secret::KeyLengthError;
 use myctx_types::{
@@ -24,7 +25,7 @@ pub struct UserIdentity {
     pub email: String,
     pub email_verified: bool,
     pub tokens_valid_after: Option<Timestamp>,
-    pub user: DbUser,
+    pub user: EnabledUser,
 }
 
 impl UserIdentity {
@@ -207,8 +208,7 @@ pub(crate) async fn lookup_identity_status(
            u.username,
            u.display_name,
            u.enabled,
-           NULLIF(u.tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after,
-           u.merged_into_user_id
+           NULLIF(u.tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after
          FROM mcp.user_identities ui
          JOIN mcp.users_ro u ON u.user_id = ui.user_id
          WHERE ui.issuer = $1
@@ -249,9 +249,7 @@ pub(crate) async fn lookup_user_identity(
            u.user_id,
            u.username,
            u.display_name,
-           u.enabled,
-           NULLIF(u.tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after,
-           u.merged_into_user_id
+           NULLIF(u.tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after
          FROM mcp.user_identities ui
          JOIN mcp.users_ro u ON u.user_id = ui.user_id
          WHERE u.user_id = $1
@@ -324,7 +322,7 @@ pub(crate) async fn provision_oidc_user(
         .collect();
 
     let row = sqlx::query(
-        "SELECT user_id, username, display_name, enabled, created
+        "SELECT user_id, username, display_name, created
          FROM mcp.provision_oidc_user($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(params.issuer)
@@ -397,13 +395,11 @@ pub(crate) async fn provision_oidc_user(
             ))
         })?;
 
-    let user = DbUser {
+    let user = EnabledUser {
         user_id,
         username,
         display_name,
-        enabled: row.get("enabled"),
         tokens_valid_after: None,
-        merged_into_user_id: None,
     };
     Ok(ProvisionedUser {
         identity: UserIdentity {
@@ -891,7 +887,7 @@ fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, ServiceError> {
     let email = row.get::<Option<String>, _>("email").unwrap_or_default();
     let email_verified: bool = row.get("email_verified");
     let tokens_valid_after: Option<Timestamp> = row.opt_timestamp("identity_tokens_valid_after");
-    let user = parse_db_user_row(row)?;
+    let user = EnabledUser::from_row(&row)?;
     Ok(UserIdentity {
         issuer,
         subject,

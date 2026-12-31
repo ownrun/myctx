@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff_sqlx::ToSqlx;
+use myctx_access::users::find_enabled_user;
 use myctx_caller::{Caller, ServiceError};
 use myctx_connector_api::{Draft, FIND_NEW_TIMEOUT, FindsNew, Found};
 use myctx_db::from_sqlx;
@@ -358,9 +359,7 @@ impl ConnectedAccountSyncEngine {
                 connected_account.kind.as_str()
             ));
         };
-        let owner_user = self
-            .pools
-            .lookup_user_by_id(connected_account.owner_user_id)
+        let owner_user = find_enabled_user(&self.pools, connected_account.owner_user_id)
             .await
             .map_err(|e| {
                 anyhow::anyhow!(
