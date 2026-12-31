@@ -82,7 +82,7 @@ INSERT INTO open VALUES
   ('context.end_mail_changes(uuid[],text[],bytea[])'), ('context.explain_mail_changes(uuid)'),
   ('context.name_agent(text)'),
   ('context.observe_agent(jsonb,bigint)'), ('context.remember_agent_name(text)'),
-  ('context.reserve_embedding_bytes(bigint,uuid)'), ('context.revoke_my_sessions()'),
+  ('context.reserve_embedding_bytes(bigint,uuid)'), ('context.revoke_my_sessions(uuid,text)'),
   ('context.spend_file_link(uuid,uuid)');
 
 -- What it must not do. A call must give nothing, false or no permission.

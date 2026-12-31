@@ -815,7 +815,7 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 - Entries about moved mails have no record and stay. Those about a record stay until it is removed for good. Then one is left, which says that it was removed, and it names no assistant.
 - Opening a sensitive record in the console is recorded, once per version in 10 minutes. So is every read with an approval, also of an ordinary record. Opening an ordinary record in another way is not recorded in the database.
 - The owners of a sensitive record see the latest reads in the console: who, which version, when, and whether it was the console or an assistant, by its default name. The name that a person gave the assistant stays private. An assistant that the person has forgotten appears without a name.
-- If writing a sign-in entry fails, the sign-in still goes ahead.
+- A sign-in, a sign-out and the end of a session only happen together with their entry in `mcp.auth_audit_log`. If it cannot be written, they fail. A new account and a linked or unlinked identity have an entry in `context.audit_log` in the same way, and may lack the second one in `mcp.auth_audit_log`.
 - Each person who becomes a joint owner has an entry. The creator's own share and the link to the home circle do not.
 
 <a name="who-can-read-contextaudit_log"></a>

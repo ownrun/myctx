@@ -17,7 +17,7 @@ use myctx_database::auth::identities::{
 use myctx_database::auth::invites::find_pending_invite;
 use myctx_database::auth::sessions::{
     CsrfSecret, NewWebSession, create_web_session, find_active_web_session, list_my_web_sessions,
-    prune_expired_web_sessions, revoke_my_web_session, touch_web_session,
+    prune_expired_web_sessions, revoke_my_sessions, revoke_my_web_session, touch_web_session,
 };
 use myctx_database::auth::sign_ins::{
     NewSignIn, PkceVerifier, ReturnTo, SignInNonce, consume_sign_in, create_sign_in,
@@ -34,6 +34,7 @@ use myctx_types::{
     OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId,
 };
 use sqlx::Executor as _;
+use uuid::Uuid;
 
 use crate::{caller, connect, in_console};
 
@@ -67,12 +68,21 @@ async fn start_session(
         absolute_expires_at: in_minutes(60),
         user_agent: String::new(),
     };
-    create_web_session(pools, &session).await?;
+    let event = event(user_id, AuthAuditAction::SessionLogin, subject);
+    create_web_session(pools, &session, &event).await?;
     Ok(session.id)
 }
 
-/// Somebody with two identities at the provider, `name` and `name-2`, one session with the token `name`, and one entry
-/// in the log.
+async fn end_session(
+    pools: &DbPools,
+    caller: &Caller,
+    session_id: SessionUuid,
+) -> Result<bool, ServiceError> {
+    let event = event(caller.user_id(), AuthAuditAction::SessionRevoked, "test");
+    revoke_my_web_session(pools, caller, session_id, &event).await
+}
+
+/// Somebody with two identities at the provider, `name` and `name-2`, and one session with the token `name`.
 async fn signed_in(
     db: &TestDatabase,
     pools: &DbPools,
@@ -82,20 +92,18 @@ async fn signed_in(
     link_oidc_identity(pools, user_id, ISSUER, name, None).await?;
     link_oidc_identity(pools, user_id, ISSUER, &format!("{name}-2"), None).await?;
     let session = start_session(pools, user_id, name, name, in_minutes(60)).await?;
-    log(pools, user_id, AuthAuditAction::SessionLogin, name).await;
     Ok((in_console(user_id), session))
 }
 
-async fn log(pools: &DbPools, user_id: UserId, action: AuthAuditAction, actor: &str) {
-    let event = NewAuthAuditEvent {
+fn event(user_id: UserId, action: AuthAuditAction, actor: &str) -> NewAuthAuditEvent<'_> {
+    NewAuthAuditEvent {
         user_id: Some(user_id),
         action,
         actor,
         provider_id: None,
         session_id: None,
         details: serde_json::json!({}),
-    };
-    insert_auth_audit_event(pools, &event).await;
+    }
 }
 
 async fn sessions(pools: &DbPools, caller: &Caller) -> Result<Vec<SessionUuid>> {
@@ -122,7 +130,7 @@ async fn a_person_sees_and_ends_only_their_own_sign_ins() -> Result<()> {
         assert_eq!(sessions(&pools, &alice).await?, [alices_session]);
         assert_eq!(subjects(&pools, &alice).await?, ["alice", "alice-2"]);
 
-        assert!(!revoke_my_web_session(&pools, &alice, bobs_session).await?);
+        assert!(!end_session(&pools, &alice, bobs_session).await?);
         assert_eq!(sessions(&pools, &bob).await?, [bobs_session]);
         let refused = unlink_my_oidc_identity(&pools, &alice, ISSUER, "bob-2")
             .await
@@ -131,8 +139,8 @@ async fn a_person_sees_and_ends_only_their_own_sign_ins() -> Result<()> {
         assert_eq!(refused.code(), ErrorCode::NotFound);
         assert_eq!(subjects(&pools, &bob).await?, ["bob", "bob-2"]);
 
-        assert!(revoke_my_web_session(&pools, &bob, bobs_session).await?);
-        assert!(!revoke_my_web_session(&pools, &bob, bobs_session).await?);
+        assert!(end_session(&pools, &bob, bobs_session).await?);
+        assert!(!end_session(&pools, &bob, bobs_session).await?);
         assert!(sessions(&pools, &bob).await?.is_empty());
         unlink_my_oidc_identity(&pools, &bob, ISSUER, "bob-2").await?;
         assert_eq!(subjects(&pools, &bob).await?, ["bob"]);
@@ -191,9 +199,7 @@ async fn an_assistant_neither_sees_nor_ends_sign_ins() -> Result<()> {
                 .err()
         ));
         assert!(refused(
-            revoke_my_web_session(&pools, &assistant, session)
-                .await
-                .err()
+            end_session(&pools, &assistant, session).await.err()
         ));
         assert!(refused(
             unlink_my_oidc_identity(&pools, &assistant, ISSUER, "alice-2")
@@ -214,13 +220,8 @@ async fn a_person_reads_the_latest_of_their_own_log() -> Result<()> {
         let pools = connect(db).await?;
         let (alice, _) = signed_in(db, &pools, "alice").await?;
         signed_in(db, &pools, "bob").await?;
-        log(
-            &pools,
-            alice.user_id(),
-            AuthAuditAction::SessionLogout,
-            "alice",
-        )
-        .await;
+        let logout = event(alice.user_id(), AuthAuditAction::SessionLogout, "alice");
+        insert_auth_audit_event(&pools, &logout).await;
         // An old migration logged this one wrongly.
         sqlx::query(
             "INSERT INTO mcp.approval_audit_corrections
@@ -260,7 +261,7 @@ async fn a_session_that_ended_is_not_found() -> Result<()> {
         assert_eq!(found("alice").await?, Some(session));
         assert_eq!(found("other").await?, None);
         assert_eq!(found("ended").await?, None);
-        revoke_my_web_session(&pools, &alice, session).await?;
+        end_session(&pools, &alice, session).await?;
         assert_eq!(found("alice").await?, None);
         Ok(())
     })
@@ -352,6 +353,7 @@ async fn a_logout_of_the_provider_counts_once_and_ends_what_it_names() -> Result
         let (bob, bobs_session) = signed_in(db, &pools, "bob").await?;
         start_session(&pools, alice.user_id(), "alice", "phone", in_minutes(60)).await?;
         let logout = |jti, sid, subject| BackchannelLogout {
+            provider_id: "rauthy",
             issuer: ISSUER,
             jti,
             issued_at: Timestamp::now(),
@@ -366,10 +368,7 @@ async fn a_logout_of_the_provider_counts_once_and_ends_what_it_names() -> Result
 
         // Only one session, and no person whose tokens could be refused.
         let phone = logout("phone", Some("sid-phone"), None);
-        let ended = apply_backchannel_logout(&pools, &phone)
-            .await?
-            .context("a new notice")?;
-        assert_eq!((ended.user_id, ended.revoked_sessions), (None, 1));
+        assert!(apply_backchannel_logout(&pools, &phone).await?);
         assert_eq!(sessions(&pools, &alice).await?.len(), 1);
         assert_eq!(cutoffs().await?, 0);
 
@@ -389,21 +388,100 @@ async fn a_logout_of_the_provider_counts_once_and_ends_what_it_names() -> Result
             .execute("DROP TRIGGER reject_test_cutoff ON mcp.user_identities")
             .await?;
 
-        let ended = apply_backchannel_logout(&pools, &everywhere)
-            .await?
-            .context("a new notice")?;
-        assert_eq!(
-            (ended.user_id, ended.revoked_sessions),
-            (Some(alice.user_id()), 1)
-        );
+        assert!(apply_backchannel_logout(&pools, &everywhere).await?);
         assert!(sessions(&pools, &alice).await?.is_empty());
         assert_eq!(cutoffs().await?, 1);
-        assert!(
-            apply_backchannel_logout(&pools, &everywhere)
-                .await?
-                .is_none()
-        );
+        assert!(!apply_backchannel_logout(&pools, &everywhere).await?);
         assert_eq!(sessions(&pools, &bob).await?, [bobs_session]);
+
+        let entries: Vec<(Option<Uuid>, String, serde_json::Value)> = sqlx::query_as(
+            "SELECT user_id, concat(actor, ' ', provider_id), details FROM mcp.auth_audit_log
+             WHERE action = 'session.backchannel_logout' ORDER BY id",
+        )
+        .fetch_all(&db.admin)
+        .await?;
+        let by_provider = "backchannel-logout rauthy".to_owned();
+        let details = |sid, sub| serde_json::json!({ "revoked_sessions": 1, "has_sid": sid, "has_sub": sub });
+        assert_eq!(
+            entries,
+            [
+                (None, by_provider.clone(), details(true, false)),
+                (Some(alice.user_id().into_uuid()), by_provider, details(false, true)),
+            ]
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// Nobody signs in or out without an entry in the log, and no entry says what did not happen.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_sign_in_or_sign_out_happens_only_with_its_entry() -> Result<()> {
+    isolated(async |db| {
+        let pools = connect(db).await?;
+        let (alice, first) = signed_in(db, &pools, "alice").await?;
+        let user_id = alice.user_id();
+        start_session(&pools, user_id, "alice", "phone", in_minutes(60)).await?;
+        let notice = BackchannelLogout {
+            provider_id: "rauthy",
+            issuer: ISSUER,
+            jti: "phone",
+            issued_at: Timestamp::now(),
+            expires_at: in_minutes(5),
+            sid: Some("sid-phone"),
+            subject: None,
+        };
+        let sign_in = async || start_session(&pools, user_id, "alice", "new", in_minutes(60)).await;
+        let sign_out_everywhere =
+            async || revoke_my_sessions(&pools, &alice, first, Some("rauthy")).await;
+        let everything = async || -> Result<serde_json::Value> {
+            let sql = "SELECT jsonb_build_object(
+                'sessions', (SELECT jsonb_agg(s ORDER BY s.id) FROM mcp.web_sessions s),
+                'users', (SELECT jsonb_agg(u ORDER BY u.id) FROM context.users u),
+                'notices', (SELECT jsonb_agg(n) FROM mcp.logout_token_jtis n),
+                'log', (SELECT jsonb_agg(l ORDER BY l.id) FROM mcp.auth_audit_log l))";
+            Ok(sqlx::query_scalar(sql).fetch_one(&db.admin).await?)
+        };
+
+        db.admin
+            .execute(
+                "CREATE FUNCTION mcp.reject_test_entry() RETURNS trigger LANGUAGE plpgsql
+                   AS 'BEGIN RAISE EXCEPTION ''test entry failure''; END';
+                 CREATE TRIGGER reject_test_entry BEFORE INSERT ON mcp.auth_audit_log
+                   FOR EACH ROW EXECUTE FUNCTION mcp.reject_test_entry()",
+            )
+            .await?;
+        let before = everything().await?;
+        assert!(sign_in().await.is_err());
+        assert!(end_session(&pools, &alice, first).await.is_err());
+        assert!(apply_backchannel_logout(&pools, &notice).await.is_err());
+        assert!(sign_out_everywhere().await.is_err());
+        assert_eq!(everything().await?, before);
+        db.admin
+            .execute("DROP TRIGGER reject_test_entry ON mcp.auth_audit_log")
+            .await?;
+
+        sign_in().await?;
+        assert!(end_session(&pools, &alice, first).await?);
+        assert!(!end_session(&pools, &alice, first).await?);
+        assert!(apply_backchannel_logout(&pools, &notice).await?);
+        assert!(!apply_backchannel_logout(&pools, &notice).await?);
+        sign_out_everywhere().await?;
+        assert!(sessions(&pools, &alice).await?.is_empty());
+        let actions: Vec<String> =
+            sqlx::query_scalar("SELECT action FROM mcp.auth_audit_log ORDER BY id OFFSET 2")
+                .fetch_all(&db.admin)
+                .await?;
+        assert_eq!(
+            actions,
+            [
+                "session.login",
+                "session.revoked",
+                "session.backchannel_logout",
+                "session.revoked_all"
+            ]
+        );
         Ok(())
     })
     .await
@@ -429,6 +507,7 @@ async fn the_clean_up_deletes_only_what_nobody_needs() -> Result<()> {
         }
         for (jti, minutes) in [("counts", 5), ("ended", -1)] {
             let logout = BackchannelLogout {
+                provider_id: "rauthy",
                 issuer: ISSUER,
                 jti,
                 issued_at: Timestamp::now(),

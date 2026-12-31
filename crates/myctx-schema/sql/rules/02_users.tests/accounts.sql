@@ -767,7 +767,7 @@ BEGIN
   -- Without console:full -> 42501
   v_blocked := FALSE;
   BEGIN
-    PERFORM context.revoke_my_sessions();
+    PERFORM context.revoke_my_sessions(uuidv7(), NULL);
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
@@ -777,8 +777,8 @@ BEGIN
 
   -- With console:full -> advances tokens_valid_after + revokes own web_sessions ONLY
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
-  SELECT context.revoke_my_sessions() INTO v_tva;
-  SELECT context.revoke_my_sessions() INTO v_tva_2;
+  SELECT context.revoke_my_sessions(uuidv7(), 'rauthy') INTO v_tva;
+  SELECT context.revoke_my_sessions(uuidv7(), NULL) INTO v_tva_2;
   IF v_tva_2 < v_tva + interval '1 second' THEN
     RAISE EXCEPTION 'FAIL: repeated revoke_my_sessions did not advance monotonically (% -> %)', v_tva, v_tva_2;
   END IF;
@@ -788,6 +788,11 @@ BEGIN
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: revoke_my_sessions left % active sessions for caller', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM mcp.web_sessions WHERE user_id = v_newbie_uid AND revoked_at IS NULL;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: revoke_my_sessions touched another user session'; END IF;
+  SELECT string_agg(concat_ws(' ', action, actor, provider_id, (details ->> 'tokens_valid_after')::timestamptz IN (v_tva, v_tva_2)), ', ' ORDER BY id)
+  INTO v_text FROM mcp.auth_audit_log WHERE user_id = v_vaulted_uid AND action LIKE 'session.%';
+  IF v_text IS DISTINCT FROM 'session.revoked_all console-ui rauthy t, session.revoked_all console-ui t' THEN
+    RAISE EXCEPTION 'FAIL: revoke_my_sessions wrote to the log: %', v_text;
+  END IF;
 
   -- Administration commands report how many sessions were still valid, and end the others too.
   INSERT INTO mcp.web_sessions (

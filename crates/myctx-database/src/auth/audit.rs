@@ -3,9 +3,10 @@
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
 use myctx_types::{AuditAction, SessionUuid, UserId};
-use sqlx::Row;
+use sqlx::{PgExecutor, Row};
 
 use crate::db::DbPools;
+use crate::tx::SystemTx;
 use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 /// Always-on authentication & account lifecycle audit actions (`mcp.auth_audit_log`).
@@ -63,33 +64,50 @@ pub struct NewAuthAuditEvent<'a> {
     pub details: serde_json::Value,
 }
 
-/// Emit structured tracing and append a row to always-on `mcp.auth_audit_log`.
-/// Never fails an auth flow on DB write error (logs a warning instead).
-pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<'_>) {
-    tracing::info!(
-        audit = true,
-        action = event.action.as_str(),
-        actor = event.actor,
-        user_id = ?event.user_id,
-        provider_id = ?event.provider_id,
-        session_id = ?event.session_id,
-        details = %event.details,
-        "auth audit event"
-    );
+impl NewAuthAuditEvent<'_> {
+    /// Ends the transaction of the change that this entry describes. Without the entry, the change does not happen.
+    pub(crate) async fn commit_with(&self, mut tx: SystemTx) -> Result<(), ServiceError> {
+        self.insert(&mut *tx).await.map_err(from_sqlx)?;
+        tx.commit().await?;
+        self.trace();
+        Ok(())
+    }
 
-    if let Err(err) = sqlx::query(
-        "INSERT INTO mcp.auth_audit_log (user_id, action, actor, provider_id, session_id, details)
-         VALUES ($1, $2, $3, $4, $5, $6)",
-    )
-    .bind(event.user_id.map(UserId::into_uuid))
-    .bind(event.action.as_str())
-    .bind(event.actor)
-    .bind(event.provider_id)
-    .bind(event.session_id.map(SessionUuid::into_uuid))
-    .bind(&event.details)
-    .execute(pools.system())
-    .await
-    {
+    pub(crate) fn trace(&self) {
+        tracing::info!(
+            audit = true,
+            action = self.action.as_str(),
+            actor = self.actor,
+            user_id = ?self.user_id,
+            provider_id = ?self.provider_id,
+            session_id = ?self.session_id,
+            details = %self.details,
+            "auth audit event"
+        );
+    }
+
+    async fn insert(&self, executor: impl PgExecutor<'_>) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO mcp.auth_audit_log (user_id, action, actor, provider_id, session_id, details)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(self.user_id.map(UserId::into_uuid))
+        .bind(self.action.as_str())
+        .bind(self.actor)
+        .bind(self.provider_id)
+        .bind(self.session_id.map(SessionUuid::into_uuid))
+        .bind(&self.details)
+        .execute(executor)
+        .await?;
+        Ok(())
+    }
+}
+
+/// For a change that has an entry in `context.audit_log` already, in its own transaction. So this one may fail, with a
+/// warning.
+pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<'_>) {
+    event.trace();
+    if let Err(err) = event.insert(pools.system()).await {
         tracing::warn!(
             action = event.action.as_str(),
             user_id = ?event.user_id,

@@ -6,10 +6,12 @@ use myctx_caller::ServiceError;
 use myctx_types::UserId;
 use uuid::Uuid;
 
+use crate::auth::audit::{AuthAuditAction, NewAuthAuditEvent};
 use crate::db::DbPools;
 use crate::from_sqlx;
 
 pub struct BackchannelLogout<'a> {
+    pub provider_id: &'a str,
     pub issuer: &'a str,
     pub jti: &'a str,
     /// By the clock of the provider.
@@ -19,16 +21,11 @@ pub struct BackchannelLogout<'a> {
     pub subject: Option<&'a str>,
 }
 
-pub struct LogoutResult {
-    pub user_id: Option<UserId>,
-    pub revoked_sessions: u64,
-}
-
-/// None means the notification was already applied.
+/// `false` means the notification was already applied.
 pub async fn apply_backchannel_logout(
     pools: &DbPools,
     request: &BackchannelLogout<'_>,
-) -> anyhow::Result<Option<LogoutResult>> {
+) -> anyhow::Result<bool> {
     // A failed revocation must leave the notification available for retry.
     let mut tx = pools.begin_system_tx().await?;
     let fresh = sqlx::query(
@@ -42,7 +39,7 @@ pub async fn apply_backchannel_logout(
     .await?;
     if fresh.rows_affected() == 0 {
         tx.rollback().await?;
-        return Ok(None);
+        return Ok(false);
     }
     let revoked_sessions = sqlx::query(
         "UPDATE mcp.web_sessions SET revoked_at = now()
@@ -77,11 +74,20 @@ pub async fn apply_backchannel_logout(
     } else {
         None
     };
-    tx.commit().await?;
-    Ok(Some(LogoutResult {
+    let event = NewAuthAuditEvent {
         user_id,
-        revoked_sessions,
-    }))
+        action: AuthAuditAction::BackchannelLogout,
+        actor: "backchannel-logout",
+        provider_id: Some(request.provider_id),
+        session_id: None,
+        details: serde_json::json!({
+            "revoked_sessions": revoked_sessions,
+            "has_sid": request.sid.is_some(),
+            "has_sub": request.subject.is_some(),
+        }),
+    };
+    event.commit_with(tx).await?;
+    Ok(true)
 }
 
 pub async fn prune_expired_logout_token_jtis(pools: &DbPools) -> Result<u64, ServiceError> {

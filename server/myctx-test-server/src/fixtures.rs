@@ -18,6 +18,7 @@ use myctx_config::stores::open_registry;
 use myctx_config::{Config, RuntimeSecrets, StoreSecrets};
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
 use myctx_database::Database;
+use myctx_database::auth::audit::{AuthAuditAction, NewAuthAuditEvent};
 use myctx_database::auth::sessions::{CsrfSecret, NewWebSession, create_web_session};
 use myctx_database::db::DbPools;
 use myctx_database::options::DatabaseUrl;
@@ -224,6 +225,14 @@ pub async fn mint_web_cookie(
             idle_expires_at: now + jiff::SignedDuration::from_hours(24),
             absolute_expires_at: now + jiff::SignedDuration::from_hours(7 * 24),
             user_agent: "e2e-test".to_string(),
+        },
+        &NewAuthAuditEvent {
+            user_id: Some(user_id),
+            action: AuthAuditAction::SessionLogin,
+            actor: "e2e-test",
+            provider_id: None,
+            session_id: None,
+            details: json!({}),
         },
     )
     .await

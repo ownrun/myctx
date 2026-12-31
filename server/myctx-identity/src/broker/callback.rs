@@ -2,7 +2,7 @@ use anyhow::Context as _;
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
-use myctx_database::auth::audit::AuthAuditAction;
+use myctx_database::auth::audit::{AuthAuditAction, NewAuthAuditEvent};
 use myctx_database::auth::identities::{
     IdentityStatus, ProvisionOidcUserParams, find_identity, link_oidc_identity,
     provision_oidc_user, touch_identity_login,
@@ -624,7 +624,19 @@ async fn mint_callback_web_session(
         absolute_expires_at,
         user_agent,
     };
-    if let Err(err) = create_web_session(&state.pools, &new_session)
+    let event = NewAuthAuditEvent {
+        user_id: Some(user_id),
+        action: AuthAuditAction::SessionLogin,
+        actor: "console-ui",
+        provider_id: Some(ctx.provider.options.id.as_str()),
+        session_id: Some(session_id),
+        details: serde_json::json!({
+            "via": via_label,
+            "oidc_kid": verified.oidc_kid,
+            "fresh": ctx.tx.require_fresh_auth
+        }),
+    };
+    if let Err(err) = create_web_session(&state.pools, &new_session, &event)
         .await
         .context("failed creating mcp.web_sessions row")
     {
@@ -634,21 +646,6 @@ async fn mint_callback_web_session(
             CallbackRedirectError::SessionCreateFailed,
         ));
     }
-
-    state
-        .record_auth_audit(
-            Some(user_id),
-            AuthAuditAction::SessionLogin,
-            "console-ui",
-            Some(ctx.provider.options.id.as_str()),
-            Some(session_id),
-            serde_json::json!({
-                "via": via_label,
-                "oidc_kid": verified.oidc_kid,
-                "fresh": ctx.tx.require_fresh_auth
-            }),
-        )
-        .await;
 
     Ok(SignIn {
         return_to: ctx.tx.return_to.clone(),
