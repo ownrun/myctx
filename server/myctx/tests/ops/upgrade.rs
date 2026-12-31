@@ -8,12 +8,12 @@ use anyhow::{Context, Result};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_schema_tests::{describe, isolated};
-use myctx_sealing::{LoginPlace, SealedKey, SealedValue};
+use myctx_sealing::{DataKey, LoginPlace, OpenError, SealedKey, SealedValue};
 use myctx_test_basics::TestTempDir;
 use myctx_types::{
     ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, RecordUuid, UserId, VersionUuid,
 };
-use sqlx::Executor as _;
+use sqlx::{Connection as _, Executor as _, PgConnection};
 
 use crate::cli::cli_with;
 use crate::worker::config;
@@ -38,6 +38,16 @@ const OLD_DATA: &str = "
 const DOCUMENT: &str = "01a2d000-0000-7000-8000-000000000042";
 const SOURCE: &str = "01a2d000-0000-7000-8000-000000000051";
 const UPLOAD: &str = "01a2d000-0000-7000-8000-000000000043";
+/// Every encrypted value. `myctx db key replace-data-key` must know each of these columns, or it loses what is in them.
+const SEALED: [(&str, &str); 7] = [
+    ("context.record_imports", "sealed"),
+    ("context.record_texts", "sealed"),
+    ("context.record_versions", "sealed"),
+    ("ingest.connected_accounts", "login"),
+    ("ingest.password_lists", "list"),
+    ("ingest.password_sign_ins", "sign_in"),
+    ("mcp.blob_uploads", "sealed_description"),
+];
 const OLD_SOURCES_KEY: [u8; 32] = [0xa5; 32];
 const LOGIN: &[u8] = br#"{"username":"mom@example.com","password":"DEMO-mail"}"#;
 
@@ -264,17 +274,168 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         cli_with(db, &[new_key], &["db", "key", "show"], None)?;
 
         // Or the old main key is lost, and the restore key is there.
-        let (new_file, new_public) = make_key("newer_server")?;
+        let (new_file, _) = make_key("newer_server")?;
         let new_key = ("MYCTX_MAIN_KEY_FILE", new_file.as_str());
         let (new_restore_file, new_restore) = make_key("newer_restore")?;
         let with_restore = [&reseal[..], &["--restore-key-file", &restore_file]].concat();
-        // The restore key can change at the same time, and back.
+        // The restore key can change at the same time.
         cli_with(db, &[new_key, ("MYCTX_RESTORE_RECIPIENT", &new_restore)], &with_restore, None)?;
         cli_with(db, &[], &test(&new_restore_file), None)?;
-        cli_with(db, &[new_key, restore], &reseal, None)?;
+        // Later it needs a new main key too. Otherwise somebody could put back the row for the old restore key.
+        cli_with(db, &[new_key, restore], &reseal, Some("also needs a new main key"))?;
+        let with_old = [&reseal[..], &["--old-main-key-file", &new_file]].concat();
+        let (new_file, new_public) = make_key("newest_server")?;
+        let new_key = ("MYCTX_MAIN_KEY_FILE", new_file.as_str());
+        cli_with(db, &[new_key, restore], &with_old, None)?;
         let shown = cli_with(db, &[new_key], &["db", "key", "show"], None)?;
         assert!(shown.contains(&new_public) && !shown.contains(&main_public), "{shown}");
         assert_eq!(data_key().await?.id(), key.id());
+        cli_with(db, &[], &["db", "check"], None)?;
+
+        // Somebody else had the main key, so everything gets a new data key.
+        let columns: Vec<(String, String)> = sqlx::query_as(
+            "SELECT table_schema || '.' || table_name, column_name::text FROM information_schema.columns
+             WHERE domain_name = 'sealed_value' AND (table_schema, table_name) IN (
+               SELECT schemaname, tablename FROM pg_tables) ORDER BY 1",
+        )
+        .fetch_all(&db.admin)
+        .await?;
+        assert_eq!(columns, SEALED.map(|(table, column)| (table.to_owned(), column.to_owned())));
+        let list_place = LoginPlace { part: Some("password list"), ..place };
+        let sender = key.seal_text(RecordUuid::parse(DOCUMENT)?, &"DEMO-sender".parse()?)?;
+        let list = key.seal_login(&list_place, &b"DEMO-list".as_slice().into())?;
+        sqlx::query("INSERT INTO context.record_imports (record_id, external_key, sealed) VALUES ($1::uuid, 'DEMO-mail', $2)")
+            .bind(DOCUMENT)
+            .bind(sender.as_bytes())
+            .execute(&db.admin)
+            .await?;
+        sqlx::query("INSERT INTO ingest.password_lists (connected_account_id, list, read_at) VALUES ($1::uuid, $2, '2026-01-01')")
+            .bind(SOURCE)
+            .bind(list.as_bytes())
+            .execute(&db.admin)
+            .await?;
+        sqlx::query("INSERT INTO ingest.password_sign_ins (connected_account_id, sign_in, ends_at) VALUES ($1::uuid, $2, now())")
+            .bind(SOURCE)
+            .bind(list.as_bytes())
+            .execute(&db.admin)
+            .await?;
+        let every_value = SEALED
+            .map(|(table, column)| format!("SELECT '{table}', {column}::bytea FROM {table} WHERE {column} IS NOT NULL"))
+            .join(" UNION ALL ")
+            + " ORDER BY 1, 2";
+        let values = async || -> sqlx::Result<Vec<(String, Vec<u8>)>> {
+            sqlx::query_as(sqlx::AssertSqlSafe(every_value.as_str())).fetch_all(&db.admin).await
+        };
+        let versions = async |key: &DataKey| -> Result<Vec<(uuid::Uuid, String)>> {
+            let rows: Vec<(uuid::Uuid, uuid::Uuid, Vec<u8>)> = sqlx::query_as(
+                "SELECT id, record_id, sealed::bytea FROM context.record_versions WHERE sealed IS NOT NULL ORDER BY id",
+            )
+            .fetch_all(&db.admin)
+            .await?;
+            rows.into_iter()
+                .map(|(id, record, sealed)| {
+                    let text = key.open_text(RecordUuid::from_non_nil(record)?, &SealedValue::try_new(sealed)?)?;
+                    Ok((id, text.as_ref().expose().to_owned()))
+                })
+                .collect()
+        };
+        let links = async || -> sqlx::Result<i64> {
+            sqlx::query_scalar("SELECT count(*) FROM mcp.file_links").fetch_one(&db.admin).await
+        };
+        db.admin
+            .execute(
+                "INSERT INTO mcp.file_links (digest, owner_id, kind, payload, issued_at, expires_at)
+                 SELECT sha256('DEMO'), id, 'upload', '{\"sealed\": \"DEMO\"}', now(), now() + interval '1 hour'
+                 FROM context.users WHERE username = 'mom'",
+            )
+            .await?;
+        let versions_before = versions(&key).await?;
+        let before = values().await?;
+        assert!(SEALED.iter().all(|(table, _)| before.iter().any(|(found, _)| found == table)), "{before:?}");
+
+        let replace = ["db", "key", "replace-data-key"];
+        cli_with(db, &[new_key, restore], &replace, Some("this main key opens the present data key"))?;
+        let (last_file, last_public) = make_key("last_server")?;
+        let last_key = ("MYCTX_MAIN_KEY_FILE", last_file.as_str());
+        cli_with(db, &[last_key, restore], &replace, Some("--old-main-key-file"))?;
+        let with_old = [&replace[..], &["--old-main-key-file", &new_file]].concat();
+        cli_with(db, &[last_key], &with_old, Some("missing --restore-recipient"))?;
+        let old_main = ("MYCTX_RESTORE_RECIPIENT", new_public.as_str());
+        cli_with(db, &[last_key, old_main], &with_old, Some("this restore key is the old main key"))?;
+        let server = PgConnection::connect(&db.owner_url).await?;
+        cli_with(db, &[last_key, restore], &with_old, Some("another program uses this database"))?;
+        server.close().await?;
+        // The uploads come last, so the texts and logins were encrypted again before this stops.
+        let damage = "UPDATE mcp.blob_uploads SET sealed_description = set_byte(sealed_description, 40, get_byte(sealed_description, 40) # 1)";
+        db.admin.execute(damage).await?;
+        cli_with(db, &[last_key, restore], &with_old, Some("the description of the upload"))?;
+        db.admin.execute(damage).await?;
+        assert_eq!((values().await?, links().await?), (before.clone(), 1));
+        cli_with(db, &[new_key], &["db", "key", "show"], None)?;
+
+        let old_row: (Vec<u8>, Vec<u8>) = sqlx::query_as("SELECT sealed, proof FROM mcp.database_key")
+            .fetch_one(&db.admin)
+            .await?;
+        let done = cli_with(db, &[last_key, restore], &with_old, None)?;
+        assert!(done.contains("1 logins and 1 uploads") && !done.contains("DEMO-"), "{done}");
+        let shown = cli_with(db, &[last_key], &["db", "key", "show"], None)?;
+        assert!(shown.contains(&last_public) && shown.contains(&restore_public), "{shown}");
+        let old = key;
+        let key = data_key().await?;
+        assert_ne!(key.id(), old.id());
+        assert!(!versions_before.is_empty());
+        assert_eq!((versions(&key).await?, links().await?), (versions_before, 0));
+        // A server that nobody stopped still has the old key.
+        let late = old.seal_text(RecordUuid::parse(DOCUMENT)?, &"DEMO-late".parse()?)?;
+        let late_login = old.seal_login(&place, &LOGIN.into())?;
+        for (save, late) in [
+            ("UPDATE context.record_texts SET sealed = $2 WHERE record_id = $1::uuid", (DOCUMENT, late)),
+            ("UPDATE ingest.connected_accounts SET login = $2 WHERE id = $1::uuid", (SOURCE, late_login)),
+        ] {
+            let refused = sqlx::query(save).bind(late.0).bind(late.1.as_bytes()).execute(&db.admin).await;
+            let shown = myctx_db::from_sqlx(refused.err().context(save)?).to_string();
+            assert!(shown.contains("has to restart it"), "{save}: {shown}");
+        }
+        // The person starts the sign-in again. Everything else is there and opens only with the new key.
+        let after = values().await?;
+        assert_eq!(after.len(), before.len() - 1);
+        after.into_iter().try_for_each(|(table, value)| {
+            let value = SealedValue::try_new(value)?;
+            let record = RecordUuid::parse(DOCUMENT)?;
+            let upload = VersionUuid::parse(UPLOAD)?;
+            match table.as_str() {
+                "ingest.connected_accounts" => assert_eq!(key.open_login(&place, &value)?.expose(), LOGIN),
+                "ingest.password_lists" => assert_eq!(key.open_login(&list_place, &value)?.expose(), b"DEMO-list"),
+                "mcp.blob_uploads" => assert_eq!(key.open_upload(upload, &value)?.as_ref().expose(), "DEMO-upload"),
+                "context.record_imports" => assert_eq!(key.open_text(record, &value)?.as_ref().expose(), "DEMO-sender"),
+                // The command has opened each of them at its own record.
+                _ => assert!(matches!(old.open_text(record, &value), Err(OpenError::OtherKey { .. })), "{table}"),
+            }
+            anyhow::Ok(())
+        })?;
+        let read_at: bool = sqlx::query_scalar("SELECT read_at = '2026-01-01' FROM ingest.password_lists")
+            .fetch_one(&db.admin)
+            .await?;
+        assert!(read_at);
+        let (text,): (Vec<u8>,) = sqlx::query_as("SELECT sealed::bytea FROM context.record_texts WHERE record_id = $1::uuid")
+            .bind(DOCUMENT)
+            .fetch_one(&db.admin)
+            .await?;
+        let text = key.open_text(RecordUuid::parse(DOCUMENT)?, &SealedValue::try_new(text)?)?;
+        assert!(text.as_ref().expose().contains("DEMO-maple-42"));
+        // Somebody puts the row with the leaked key back.
+        let new_row: (Vec<u8>, Vec<u8>) = sqlx::query_as("SELECT sealed, proof FROM mcp.database_key")
+            .fetch_one(&db.admin)
+            .await?;
+        put(old_row).await?;
+        cli_with(db, &[last_key], &["db", "key", "show"], Some("was not sealed by a server with this main key"))?;
+        put(new_row).await?;
+        // It can leak again.
+        let (again_file, _) = make_key("again_server")?;
+        let again_key = ("MYCTX_MAIN_KEY_FILE", again_file.as_str());
+        let with_last = [&replace[..], &["--old-main-key-file", &last_file]].concat();
+        cli_with(db, &[again_key, restore], &with_last, None)?;
+        cli_with(db, &[again_key], &["db", "key", "show"], None)?;
         cli_with(db, &[], &["db", "check"], None)?;
 
         // The clean-up needs the store of an unfinished upload, and this one never existed.
@@ -292,6 +453,14 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         // A restore that forgot the key must not end with another one.
         db.admin.execute("DELETE FROM mcp.database_key").await?;
         cli_with(db, &[new_key, restore], &migrate, Some("Restore that row from a backup"))?;
+
+        // If nothing is encrypted any more, a new data key works also after one was replaced.
+        db.admin.execute("TRUNCATE context.records, ingest.connected_accounts, mcp.blob_uploads CASCADE").await?;
+        cli_with(db, &[new_key, restore], &migrate, None)?;
+        let rule: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_constraint WHERE conname = 'sealed_value_data_key'")
+            .fetch_one(&db.admin)
+            .await?;
+        assert_eq!(rule, 0);
         Ok(())
     })
     .await

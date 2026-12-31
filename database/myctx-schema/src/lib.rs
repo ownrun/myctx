@@ -295,7 +295,7 @@ pub async fn migrate(mut conn: PgConnection, secrets: &Secrets<'_>) -> Result<()
             !lost_key,
             "the database has encrypted texts or logins, but the row of mcp.database_key that opens them is missing. Restore that row from a backup. Nothing was changed"
         );
-        sqlx::query(
+        let saved = sqlx::query(
             "INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         )
         .bind(&new_key.sealed)
@@ -303,6 +303,9 @@ pub async fn migrate(mut conn: PgConnection, secrets: &Secrets<'_>) -> Result<()
         .execute(&mut *tx)
         .await
         .context("failed to save the data key")?;
+        if saved.rows_affected() == 1 {
+            allow_all_keys(&mut tx).await?;
+        }
     }
     // pgvector may have been installed after the last upgrade.
     tx.execute("SELECT context.enable_native_embeddings()")
@@ -316,6 +319,16 @@ pub async fn migrate(mut conn: PgConnection, secrets: &Secrets<'_>) -> Result<()
     }
     tx.commit().await?;
     conn.close().await?;
+    Ok(())
+}
+
+/// `myctx db key replace-data-key` lets PostgreSQL refuse values of every other data key. Another new key needs that to
+/// end first.
+pub async fn allow_all_keys(conn: &mut PgConnection) -> sqlx::Result<()> {
+    conn.execute(
+        "ALTER DOMAIN context.sealed_value DROP CONSTRAINT IF EXISTS sealed_value_data_key",
+    )
+    .await?;
     Ok(())
 }
 

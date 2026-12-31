@@ -2858,6 +2858,7 @@ dependencies = [
  "myctx-age-keys",
  "myctx-blobs",
  "myctx-config",
+ "myctx-db",
  "myctx-schema",
  "myctx-schema-tests",
  "myctx-sealing",

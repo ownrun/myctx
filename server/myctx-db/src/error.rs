@@ -153,6 +153,13 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
                         ServiceError::Conflict("Resource already exists.".to_string())
                     }
                 }
+                // `myctx db key replace-data-key` made this rule while the server was running.
+                "23514" if constraint == "sealed_value_data_key" => {
+                    tracing::error!("the data key was replaced, so this server must be restarted");
+                    ServiceError::Unavailable(
+                        "The key of this server was replaced while it was running, so nothing was saved. Its administrator has to restart it.".into(),
+                    )
+                }
                 // check_violation (including Iron Ownership and identity invariants)
                 "23514" => match detail {
                     "last_owner_protected" => ServiceError::tool(

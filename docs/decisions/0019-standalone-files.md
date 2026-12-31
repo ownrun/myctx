@@ -826,7 +826,6 @@ The tables, the two layers and the upgrade work with made-up data. These details
 for them, and does the upgrade. **These parts are only proposed and come later.** For each of them, the text says
 what must be settled before it is built:
 
-- A [new data key](#new-data-key) after a leak
 - The [key keeper](#key-keeper)
 - The page that [makes the restore key](#make-the-recovery-key)
 
@@ -960,13 +959,11 @@ flowchart LR
 | Main key lost | Make a new one and seal the data key and the files keys again with the restore key: `myctx db key reseal --restore-key-file` for the database, and [another command for each encrypted file store](../operations/storage.md#recover-a-lost-server-identity) | Readable |
 | Restore key lost | Make a new one and a new main key, seal the data key and all files keys of every encrypted file store again, and make a new backup | Readable. Older backups can be opened only with the main key of their time |
 | Both lost | Nothing helps | Sensitive texts, logins and encrypted files are lost |
-| One of them leaked | Replace it, and the main key in any case. Make a new data key and new files keys, and encrypt the data again, [also in every file store](../operations/storage.md#respond-to-a-key-compromise). Change the passwords. Make a new backup and test it, and only then delete the old ones | Readable. Copies that were already taken stay open. In the first version, later ones too |
+| One of them leaked | Replace it, and the main key in any case. Make a new data key and new files keys, and encrypt the data again, [also in every file store](../operations/storage.md#respond-to-a-key-compromise). Change the passwords. Make a new backup and test it, and only then delete the old ones | Readable. Copies that were already taken stay open |
 
-- **The first version cannot make a new data key.** After a leak, the person makes a new main key, and a new
-  restore key if that one leaked, and seals the data key for them. Then they change the passwords, make and test
-  a new backup, and delete the old ones. **That does not lock a thief out.** The data key stays
-  the same, so whoever opened it once, with a stolen key and a copy of the database, can open every copy, also a later
-  one with the changed passwords in it. The guide must say so.
+- **Sealing the data key for new keys does not lock a thief out.** The data key stays the same, so whoever opened it
+  once, with a stolen key and a copy of the database, can open every copy, also a later one with the changed passwords
+  in it. Only a [new data key](#new-data-key) helps. v0.2.0 could not make one.
 - A backup from before a leak brings the leaked data key and files keys back, and only the old main key or the restore
   key of that time opens them. After restoring one, they are replaced again.
 
@@ -1024,17 +1021,42 @@ while the database has a key.
 
 #### A new data key
 
-**Proposed.** Everything that writes is stopped: the server, the worker and the admin commands. A command makes a new
-data key, always for a new main key. It encrypts again: all texts and versions, all logins, and the descriptions
-in unfinished uploads and upload links. The old key is removed only after everything was opened with the new one. The
-person makes and tests a new backup before they delete the old ones.
+**Built.** Everything that writes is stopped: the server, the worker and the admin commands.
+`myctx db key replace-data-key` makes a new data key, always for a new main key. It encrypts again: all texts and versions, the
+senders of mails, all logins, the lists of password managers and the descriptions of unfinished uploads. It deletes the
+upload and download links and the sign-ins that wait for a phone, because they last only minutes. The person makes and
+tests a new backup before they delete the old ones.
 
-To settle before it is built:
+- **An interruption at any step loses nothing, because everything changes in one transaction.** Before it ends, the
+  command opens every value with the new key. The person makes the new main key first, as a file. Until the end the
+  old one opens everything, and afterwards only the new one does. The price: the database needs space for a second copy
+  of the texts, and nobody can use myctx meanwhile.
+- **Afterwards PostgreSQL refuses every text and login of another data key.** A server that nobody stopped still has the old key
+  in its memory, and would save texts that nobody can open. The command also refuses to run while another program is
+  connected, but PostgreSQL shows only connections, and an idle server has none. So the command adds a rule to the type
+  of all encrypted columns: the ID of the key, which each value names, must be the new one. PostgreSQL checks
+  all values that are there when the rule is added, and a new encrypted column gets it too. An installation that never
+  replaced its data key has no such rule. PostgreSQL does not check a value that goes from one of these columns into
+  another one, so nobody can read them while the command runs. The rule also does not cover the description in an upload
+  link, which is in JSON, but such a link just does not work and ends soon.
+- **A new main key is required,** so the server refuses the row with the old data key if somebody puts it back.
+- **The files keys are separate.** The person replaces the data key first and then the files keys, with [their own
+  guide](../operations/storage.md#respond-to-a-key-compromise). The server can run in between, because neither needs the
+  other.
+- **PostgreSQL keeps the old encrypted rows in unused space and in its log for some time,** and the leaked key opens
+  them. They say no more than an old backup. `VACUUM FULL` removes them from the files, and the guide says so. The
+  command does not run it, because it needs as much free space as the largest table.
 
-- **An interruption at any step loses nothing.** Either everything changes in one transaction, or both keys stay until
-  the end and the command continues where it stopped. The new main key is a file outside of the transaction.
-- How it goes together with a new files key. That guide starts the servers again in between.
-- PostgreSQL keeps the old encrypted rows in unused space and in its log for some time, and the leaked key opens them.
+Not chosen: keeping both keys in the database until everything is encrypted again, so that the server can run
+meanwhile. Every read would have to know two keys, for something that a home needs once in years, if at all.
+
+Not chosen: a column with the ID beside the sealed key, and a trigger on each table that compares it. It needs a
+migration, and somebody could forget the trigger of a new column.
+
+Tested: a value that does not open stops the command after others were encrypted again, and everything stays as it was.
+A connected program stops it. Afterwards every value opens with the new key and none with the old one, PostgreSQL
+refuses a text and a login with the old key, and the sealed key from before is refused. A test fails if a new
+encrypted column is not in the list.
 
 <a name="key-keeper"></a>
 
