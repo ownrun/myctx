@@ -416,6 +416,29 @@ async fn failed_part_says_why_and_can_be_sent_again() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_part_that_s3_ends_does_not_wait_for_the_caller() -> Result<()> {
+    let uploads = Uploads::open().await?;
+    let saved = uploads.start(PART).await?;
+    let upload = uploads.store.resume_upload(&saved)?;
+    uploads.mock.set_refuse_parts_unread(true);
+
+    let silent: Contents<'_> = stream::pending().boxed();
+    let part = upload.part(1)?;
+    let storing = part.store(vec![1; 12], Some(silent), |_| async { Ok(()) });
+    let ended = tokio::time::timeout(Duration::from_secs(10), storing)
+        .await
+        .context("still waits for the caller")?;
+    assert!(matches!(
+        ended,
+        Err(StorePartError::StorageStopped(Some(S3Error::HttpStatus {
+            status: 503,
+            ..
+        })))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
 async fn unusable_state_stops_a_part_before_s3() -> Result<()> {
     let uploads = Uploads::open().await?;
     let saved = uploads.start(2 * PART).await?;

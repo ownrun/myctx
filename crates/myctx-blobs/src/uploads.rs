@@ -6,9 +6,11 @@
 
 use std::fmt::Display;
 use std::future::Future;
+use std::pin::pin;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use futures_util::future::{Either, select};
 use futures_util::{Stream, StreamExt as _};
 use myctx_types::blob::{
     BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
@@ -729,7 +731,12 @@ impl UploadPart<'_> {
             sent
         };
 
-        let (prod_res, s3_res) = tokio::join!(producer_fut, s3_upload_fut);
+        // If S3 ends the part, nobody has to wait for the rest of the contents.
+        let (prod_res, s3_res) = match select(pin!(producer_fut), pin!(s3_upload_fut)).await {
+            Either::Left((prod_res, s3_upload_fut)) => (prod_res, s3_upload_fut.await),
+            Either::Right((Err(err), _)) => return Err(StorePartError::StorageStopped(Some(err))),
+            Either::Right((stored, producer_fut)) => (producer_fut.await, stored),
+        };
 
         let hash = match prod_res {
             Ok(hash) => hash,
