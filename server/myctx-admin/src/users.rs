@@ -1133,7 +1133,8 @@ async fn reconcile_merge_memberships(
 }
 
 /// The sign-ins of `src` belong to `dst` soon, and with them an assistant gets another ID. Give it there the limits and
-/// the settings for connected accounts that it has now. Approvals and questions stay behind.
+/// the settings for connected accounts that it has now. If `dst` is stricter, that counts. Approvals and questions stay
+/// behind.
 async fn copy_assistants(tx: &mut OwnerTx, src: &ResolvedUser, dst: &ResolvedUser) -> Result<()> {
     // Only for the sign-ins that move. `dst` can have one that belonged to `src` before, with newer limits there.
     let assistants: Vec<(String, String)> = sqlx::query_as(
@@ -1147,26 +1148,38 @@ async fn copy_assistants(tx: &mut OwnerTx, src: &ResolvedUser, dst: &ResolvedUse
     .fetch_all(&mut **tx)
     .await?;
     for (old, new) in &assistants {
-        // Left over if the sign-in belonged to `dst` before.
-        sqlx::query("DELETE FROM context.agents WHERE user_id = $1 AND agent_id = $2")
-            .bind(dst.id.as_uuid())
-            .bind(new)
-            .execute(&mut **tx)
-            .await?;
         for copy in [
+            // `dst` has it already if the sign-in belonged to `dst` before.
             "INSERT INTO context.agents (user_id, agent_id, issuer, subject, client_id, last_seen, selected_only, level,
-               fallback_name, default_name, custom_name)
-             SELECT $3, $4, issuer, subject, client_id, last_seen, selected_only, level, fallback_name,
+               denials, fallback_name, default_name, custom_name)
+             SELECT $3, $4, issuer, subject, client_id, last_seen,
+               selected_only OR (SELECT limit_new_agents FROM context.users WHERE id = $3), level, denials, fallback_name,
                CASE WHEN default_name IS NOT NULL THEN context.agent_label($3, $4, client_id, default_name) END,
                CASE WHEN NOT EXISTS (SELECT FROM context.agents o
                  WHERE o.user_id = $3 AND lower(a.custom_name) IN (lower(o.custom_name), lower(o.default_name))) THEN custom_name END
-             FROM context.agents a WHERE user_id = $1 AND agent_id = $2",
+             FROM context.agents a WHERE user_id = $1 AND agent_id = $2
+             ON CONFLICT (user_id, agent_id) DO UPDATE SET
+               last_seen = greatest(agents.last_seen, excluded.last_seen),
+               selected_only = agents.selected_only OR excluded.selected_only,
+               level = ('{find,read,edit}'::text[])[least(array_position('{find,read,edit}', agents.level::text),
+                 array_position('{find,read,edit}', excluded.level::text))],
+               denials = ARRAY(SELECT d FROM (
+                 SELECT d FROM unnest(agents.denials || excluded.denials) d ORDER BY d DESC LIMIT 5) last ORDER BY d),
+               access_revision = agents.access_revision + 1",
             "INSERT INTO context.agent_records SELECT $3, $4, record_id FROM context.agent_records
-             WHERE user_id = $1 AND agent_id = $2",
+             WHERE user_id = $1 AND agent_id = $2 ON CONFLICT DO NOTHING",
             "INSERT INTO context.agent_circles SELECT $3, $4, circle FROM context.agent_circles
-             WHERE user_id = $1 AND agent_id = $2",
+             WHERE user_id = $1 AND agent_id = $2 ON CONFLICT DO NOTHING",
             "INSERT INTO context.agent_accounts SELECT $3, $4, connected_account_id, access FROM context.agent_accounts
              WHERE user_id = $1 AND agent_id = $2",
+            // The person of `dst` did not let it use these.
+            "INSERT INTO context.agent_accounts SELECT $3, $4, c.id, 'ask'
+             FROM ingest.connected_accounts c JOIN context.agents a ON a.user_id = c.owner_user_id AND a.agent_id = $4
+             WHERE c.owner_user_id = $3 AND c.assistant_access = 'allow' AND a.client_id <> 'external-as'
+             ON CONFLICT DO NOTHING",
+            // As when the person limits it: an approval outside of the selection ends for good.
+            "DELETE FROM context.record_grants
+             WHERE user_id = $3 AND agent_id = $4 AND NOT context.agent_allows_record($3, $4, record_id)",
         ] {
             sqlx::query(copy)
                 .bind(src.id.as_uuid())

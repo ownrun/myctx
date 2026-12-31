@@ -674,6 +674,22 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     .bind(jit_sub)
     .execute(&owner)
     .await?;
+    // A token from before the merge must not get an assistant out of its limits: the level that it has now, and the
+    // selection that the other person chose when the sign-in was theirs.
+    for limit in [
+        "UPDATE context.agents g SET level = 'read' FROM context.users u WHERE u.id = g.user_id AND u.username = $1",
+        "INSERT INTO context.agents (user_id, agent_id, issuer, subject, client_id, default_name, selected_only)
+         SELECT o.id, context.secret_agent_id(o.id, jsonb_build_object('issuer', issuer, 'subject', subject, 'client_id', client_id)),
+           issuer, subject, client_id, default_name, true
+         FROM context.agents g JOIN context.users u ON u.id = g.user_id AND u.username = $1
+         JOIN context.users o ON o.username = 'merged_owner'",
+    ] {
+        let limited = sqlx::query(limit)
+            .bind(&jit_username)
+            .execute(&owner)
+            .await?;
+        assert!(limited.rows_affected() > 0);
+    }
     merge_users(
         &owner,
         &UsersMergeArgs {
@@ -692,6 +708,8 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
         .call_tool(&after_revocation, "orient", json!({}))
         .await?;
     assert_eq!(orient["payload"]["username"], "merged_owner");
+    assert_eq!(orient["payload"]["selected_only"], true);
+    assert_eq!(orient["payload"]["level"], "read");
 
     // 8. `gc-blobs` preserves the referenced blob.
     let gc = run_gc_blobs(&srv.config, &env.context_url).await?;

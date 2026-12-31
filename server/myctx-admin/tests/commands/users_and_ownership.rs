@@ -610,13 +610,17 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .bind(src_file_id)
     .execute(&mut *tx)
     .await?;
-    // Two more are known by their sign-in. One is limited in every way, and `dave` uses its name already. The other one
-    // cannot be identified. The sign-in of the last one was moved to `dave` before, who limited it.
+    // The others are known by their sign-in. One is limited in every way, and `dave` uses its name already. The other one
+    // cannot be identified. The sign-in of `other` was moved to `dave` before, who limited it. That of `back` was at
+    // `dave` once, who limited it too. `dave` limits new assistants, so that counts for `open`.
     sqlx::query(
-        "INSERT INTO context.agents (user_id, agent_id, issuer, subject, client_id, default_name, last_seen, selected_only, level)
-         SELECT u, context.secret_agent_id(u, jsonb_build_object('issuer', i, 'subject', s, 'client_id', c)), i, s, c, n, now(), l, v
+        "INSERT INTO context.agents (user_id, agent_id, issuer, subject, client_id, default_name, last_seen, selected_only, level, custom_name, denials)
+         SELECT u, context.secret_agent_id(u, jsonb_build_object('issuer', i, 'subject', s, 'client_id', c)), i, s, c, n, now(), l, v,
+           CASE WHEN c IN ('limited', 'other') AND l THEN 'Mine' END, CASE WHEN c = 'limited' THEN array_fill(now(), ARRAY[5]) ELSE '{}' END
          FROM (VALUES ($1, $3, 'sub-dave-old', 'limited', 'Claude', true, 'read'), ($1, $3, 'sub-dave-old', 'external-as', NULL, true, 'find'),
-           ($1, $4, 'sub-dave-p2', 'other', 'Before', false, 'edit'), ($2, $4, 'sub-dave-p2', 'other', 'Claude', true, 'find')) x (u, i, s, c, n, l, v)",
+           ($1, $4, 'sub-dave-p2', 'other', 'Before', false, 'edit'), ($2, $4, 'sub-dave-p2', 'other', 'Claude', true, 'find'),
+           ($1, $3, 'sub-dave-old', 'open', 'Open', false, 'edit'),
+           ($1, $3, 'sub-dave-old', 'back', 'Back', false, 'read'), ($2, $3, 'sub-dave-old', 'back', 'Back', true, 'find')) x (u, i, s, c, n, l, v)",
     )
     .bind(src_uid.as_uuid())
     .bind(dst_uid.as_uuid())
@@ -633,6 +637,17 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
          WHERE g.user_id = $1 AND g.client_id = 'limited' AND $2::uuid IS NOT NULL",
         "INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, level, granted_at)
          SELECT user_id, agent_id, $2, 'read', 'read', now() FROM context.agents WHERE user_id = $1 AND client_id = 'limited'",
+        "INSERT INTO context.agent_accounts SELECT g.user_id, g.agent_id, c.id, 'allow' FROM context.agents g
+         JOIN ingest.connected_accounts c ON c.owner_user_id = g.user_id
+         WHERE g.user_id = $1 AND g.client_id = 'open' AND $2::uuid IS NOT NULL",
+        "INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login, assistant_access)
+         SELECT u.id, 'Own', c.kind, c.config, c.login, 'allow' FROM ingest.connected_accounts c, context.users u
+         WHERE c.owner_user_id = $1 AND u.username = 'dave' AND $2::uuid IS NOT NULL",
+        "UPDATE context.users SET limit_new_agents = true WHERE username = 'dave' AND $1::uuid IS NOT NULL AND $2::uuid IS NOT NULL",
+        // Outside of what `dave` selected for it.
+        "INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, level, granted_at)
+         SELECT g.user_id, g.agent_id, $2, 'read', 'read', now() FROM context.agents g JOIN context.users u ON u.id = g.user_id
+         WHERE u.username = 'dave' AND g.client_id = 'back' AND $1::uuid IS NOT NULL",
     ] {
         let added = sqlx::query(limit)
             .bind(src_uid.as_uuid())
@@ -736,9 +751,14 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     let moved = list_user_connected_accounts(&connections, &console_caller(dst_uid))
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let moved = moved
+        .iter()
+        .find(|account| account.id == connected_account.id)
+        .context("the moved account")?;
     // The assistants of `dave` may not use it before the person allows it.
-    assert_eq!(moved[0].assistant_access, AccountAccess::Ask);
-    let login: serde_json::Value = moved[0]
+    assert_eq!(moved.assistant_access, AccountAccess::Ask);
+    let moved_name = moved.name.clone();
+    let login: serde_json::Value = moved
         .open_login(&env.keys)
         .map_err(|e| anyhow::anyhow!("{e:?}"))?
         .read()?;
@@ -780,7 +800,9 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         "SELECT concat_ws(' ', client_id, default_name, level, CASE WHEN selected_only THEN 'selected' END,
            (SELECT string_agg(r.record_id::text, ',') FROM context.agent_records r WHERE (r.user_id, r.agent_id) = (g.user_id, g.agent_id)),
            (SELECT string_agg(c.circle, ',') FROM context.agent_circles c WHERE (c.user_id, c.agent_id) = (g.user_id, g.agent_id)),
-           (SELECT string_agg(a.access, ',') FROM context.agent_accounts a WHERE (a.user_id, a.agent_id) = (g.user_id, g.agent_id)),
+           (SELECT string_agg(c.name || '=' || a.access, ',' ORDER BY c.name = 'Own', c.name) FROM context.agent_accounts a
+             JOIN ingest.connected_accounts c ON c.id = a.connected_account_id WHERE (a.user_id, a.agent_id) = (g.user_id, g.agent_id)),
+           custom_name, CASE WHEN context.agent_paused_until(g) IS NOT NULL THEN 'paused' END,
            (SELECT 'approved' FROM context.record_grants p WHERE (p.user_id, p.agent_id) = (g.user_id, g.agent_id)))
          FROM context.agents g WHERE user_id = $1 AND agent_id = context.secret_agent_id(user_id,
            jsonb_build_object('issuer', issuer, 'subject', subject, 'client_id', client_id)) ORDER BY client_id",
@@ -791,9 +813,13 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     assert_eq!(
         assistants,
         [
+            "back Back find selected Own=ask".to_string(),
             "external-as find selected".to_string(),
-            format!("limited Claude 2 read selected {src_file_id} old_circle deny"),
-            "other Claude find selected".to_string(),
+            format!(
+                "limited Claude 2 read selected {src_file_id} old_circle {moved_name}=deny,Own=ask paused"
+            ),
+            format!("open Open edit selected {moved_name}=allow,Own=ask"),
+            "other Claude find selected Mine".to_string(),
         ]
     );
     // A rename takes documents, files and the trash along, like the merge.
