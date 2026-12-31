@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
-use myctx_file_format::{KeyFileContents, VerifiedKey, inspect_key_file};
+use myctx_file_encryption::{KeyFileContents, VerifiedKey, inspect_key_file};
 use myctx_s3::S3Client;
 use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
 use serde::Serialize;

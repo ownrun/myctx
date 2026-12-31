@@ -1,5 +1,5 @@
 [package]
-name = "myctx-file-format"
+name = "myctx-file-encryption"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }

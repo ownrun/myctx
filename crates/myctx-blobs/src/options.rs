@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 
 use myctx_age_keys::{AgeIdentities, AgeRecipient};
-use myctx_file_format::{
+use myctx_file_encryption::{
     LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_chunks, lcb2_ciphertext_len,
 };
-pub use myctx_file_format::{MAX_STORE_RECIPIENTS, RecipientPolicy};
+pub use myctx_file_encryption::{MAX_STORE_RECIPIENTS, RecipientPolicy};
 pub use myctx_s3::{
     S3AccessKeyId, S3Connection, S3Credentials, S3Limits, S3SecretAccessKey, S3SessionToken,
     S3SseMode,

@@ -1,6 +1,6 @@
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
-use myctx_file_format::LCB2_FULL_RECORD_BYTES;
+use myctx_file_encryption::LCB2_FULL_RECORD_BYTES;
 use myctx_s3::{ByteRange, PutCondition, S3Client};
 
 use crate::options::{S3Connection, S3Credentials, min_chunks_per_part};

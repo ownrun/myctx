@@ -13,7 +13,7 @@ deny = [
     "myctx-test-stores",
     "myctx-transfers",
   ] },
-  { crate = "myctx-file-format", reason = "only the file stores encrypt files and have their keys", wrappers = [
+  { crate = "myctx-file-encryption", reason = "only the file stores encrypt files and have their keys", wrappers = [
     "myctx-blobs",
   ] },
   { crate = "myctx-pinned-dir", reason = "only the file stores work in folders that somebody could replace", wrappers = [

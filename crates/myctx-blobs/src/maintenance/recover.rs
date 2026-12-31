@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
-use myctx_file_format::{
+use myctx_file_encryption::{
     MAX_KEY_FILE_BYTES, RecoveredBlobInfo, RecoveryKey, decrypt_lcb2_reader_to_writer,
 };
 use myctx_pinned_dir::{PinnedDir, RemoveOnDrop, sync_fd};

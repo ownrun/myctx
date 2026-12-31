@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use jiff::Timestamp;
 use myctx_age_keys::AgeIdentities;
-use myctx_file_format::inspect_key_file;
+use myctx_file_encryption::inspect_key_file;
 use myctx_pinned_dir::{PinnedDir, open_or_create_root_dir_and_sync_parent};
 use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
 

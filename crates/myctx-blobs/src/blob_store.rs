@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::time::SystemTime;
 
 use anyhow::Context as _;
-use myctx_file_format::{Lcb2RangePlan, StoreKeys, decrypt_lcb2_bytes};
+use myctx_file_encryption::{Lcb2RangePlan, StoreKeys, decrypt_lcb2_bytes};
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::AsyncRead;

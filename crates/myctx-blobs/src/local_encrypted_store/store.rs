@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
-use myctx_file_format::{
+use myctx_file_encryption::{
     AuthenticatedLcb2Footer, LCB2_FOOTER_BYTES, StoreKeys, VerifiedBlobReport,
     build_lcb2_decrypt_stream, encrypt_lcb2_stream_to_writer, open_lcb2_footer, plan_lcb2_range,
     verify_lcb2_blob_with_footer,
