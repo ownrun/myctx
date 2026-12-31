@@ -35,7 +35,7 @@ use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-/// Live PG 18.7 + `MockS3Server` E2E test for RFC 0006 Phase 1:
+/// Live PG 18.7 + `MockS3Server` E2E test for S3 stores:
 /// - `keys init` bootstrap (uploads `keys/gen-1.age` with `If-None-Match: *`, rejects overwrite)
 /// - `StoreRegistry` permanent coexistence (`local` + `myb2` S3, `default_store = "myb2"`) and remote-only startup
 /// - Single-shot `PutObject` (MCP `upload_file` + `POST /u/{tok}`) AND multi-part encrypted upload

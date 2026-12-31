@@ -325,7 +325,7 @@ const MAX_SINGLE_SHOT_FIELDS: usize = 5;
 const DEFAULT_SINGLE_SHOT_UPLOAD_REASON: &str = "File upload via web console";
 
 /// Bounded route-scoped body limit (`max_blob_bytes + 256 KiB` framing headroom) for
-/// `POST /api/content/files` (RFC 0008 Section 6.4).
+/// `POST /api/content/files`.
 fn single_shot_body_limit(max_blob_bytes: u64) -> usize {
     max_blob_bytes
         .checked_add(SINGLE_SHOT_MULTIPART_OVERHEAD_BYTES)

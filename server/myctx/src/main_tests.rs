@@ -834,7 +834,7 @@ fn phase3_s3_ops_cli_subcommands_parse_and_enforce_mutual_exclusion() -> anyhow:
 }
 
 #[test]
-fn rfc0008_local_encrypted_cli_subcommands_parse_and_enforce_conflicts() -> anyhow::Result<()> {
+fn local_encrypted_cli_subcommands_parse_and_enforce_conflicts() -> anyhow::Result<()> {
     [
         vec![
             "myctx",

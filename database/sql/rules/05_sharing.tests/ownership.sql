@@ -1,5 +1,5 @@
 -- SQL-Managed Circles, Direct Document Ownership, Iron Ownership Rules,
--- Read/Write/Owner Enforcement for Documents and Files, History Privacy, Auto-Detach & Oracle Prevention (RFC 0002)
+-- Read/Write/Owner Enforcement for Documents and Files, History Privacy, Auto-Detach & Oracle Prevention
 
 BEGIN;
 \ir ../../helpers/records.sql

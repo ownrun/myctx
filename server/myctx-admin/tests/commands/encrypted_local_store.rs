@@ -831,7 +831,7 @@ async fn phase_gc_marker_name_mismatch_guard(
     Ok(())
 }
 
-/// Live PostgreSQL 18 E2E suite for RFC 0008 (`LocalEncrypted` stores):
+/// Live PostgreSQL 18 E2E suite for `LocalEncrypted` stores:
 /// 1. `keys init` -> `keys rotate-gen --init-only` -> `keys rotate-gen --from 1 --to 2`
 ///    -> `verify-blobs --forbid-gen 1`
 /// 2. `migrate-blobs`: `local -> local_enc` with `verify: None` (default verify ON + empty

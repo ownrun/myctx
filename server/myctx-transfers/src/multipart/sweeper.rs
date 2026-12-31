@@ -28,8 +28,7 @@ fn rows_or_warn(
 }
 
 impl FileTransfers {
-    /// 6. Run one complete pass of the 6-state multipart upload sweeper / reconciler
-    ///    (RFC 0006 Section 4.1 Step 4).
+    /// 6. Run one complete pass of the 6-state multipart upload sweeper / reconciler.
     pub async fn run_sweeper_once(&self) -> Result<MultipartSweepStats, ServiceError> {
         let mut stats = MultipartSweepStats::default();
 

@@ -227,8 +227,8 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     }
 }
 
-/// `[3]` Strictly read-only verification of every configured blob store in `config.files.stores`
-/// (RFC 0008 Section 6.3): NEVER creates, chmods, writes, or deletes any files.
+/// `[3]` Strictly read-only verification of every configured blob store in `config.files.stores`.
+/// NEVER creates, chmods, writes, or deletes any files.
 /// - `LocalPlaintext`: verifies `root`, `sha256/`, `.tmp/` exist as non-symlink `0700` dirs and contain
 ///   no encrypted store artifacts (`.myctx-store`, `keys`, `blobs`).
 /// - `LocalEncrypted`: verifies `root`, `keys/`, `blobs/`, `.tmp/` exist as non-symlink `0700`

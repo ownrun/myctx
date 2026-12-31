@@ -232,7 +232,7 @@ max_proxied_chunks_per_part = 16
     Config::from_toml_and_secrets(&toml, secrets)
 }
 
-/// Live PostgreSQL 18.7 + `MockS3Server` E2E test suite for RFC 0006 Phase 3:
+/// Live PostgreSQL 18.7 + `MockS3Server` E2E test suite for S3 stores:
 /// 1. Playbook B full lifecycle (`rotate-gen --init-only`, Barrier Step 1 & Step 2 guards,
 ///    `drain-uploads` reconciling `object_committed` vs aborting `open`, `rotate-gen --from 1 --to 3`
 ///    moving active + soft-archived gen-1 rows while leaving healthy gen-2 untouched, idempotent

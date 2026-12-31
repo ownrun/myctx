@@ -1,4 +1,4 @@
--- Search ranking rework (RFC 0009): configurable search languages, token
+-- Search ranking rework: configurable search languages, token
 -- splitting, typo and prefix expansion, phrase / exclusion syntax, coverage ranking, match types,
 -- vocabulary maintenance, and vocabulary isolation between users.
 

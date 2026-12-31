@@ -19,7 +19,7 @@ use sqlx::postgres::PgPoolOptions;
 use crate::owner::OwnerTx;
 use crate::owner::assert_owner;
 
-/// Minimum age before an unreferenced orphan blob is eligible for deletion (RFC 0001 Sec 3.2, RFC 0006 Sec 7.4).
+/// Minimum age before an unreferenced orphan blob is eligible for deletion.
 pub const GC_GRACE_PERIOD: Duration = Duration::from_secs(24 * 3600);
 
 /// Page size used when enumerating blobs via [`BlobStoreGc::list_page`].
@@ -192,7 +192,7 @@ impl PreparedGcStore {
 }
 
 /// Offline orphan blob garbage collector supporting `LocalPlaintext`, `LocalEncrypted`, and
-/// `S3Encrypted` stores (RFC 0006 Section 7.4, RFC 0008 Section 6.1).
+/// `S3Encrypted` stores.
 ///
 /// **Safety invariants:**
 /// 1. Validates `grace_period >= max(24h, files.multipart_session_ttl)` unless
@@ -684,7 +684,7 @@ async fn sweep_unreferenced_blobs_with_limits(
                 stats.referenced += 1;
                 return;
             }
-            // Strict timestamp safety (RFC 0008 Section 6.1): if modified_at > now (future timestamp or
+            // Strict timestamp safety: if modified_at > now (future timestamp or
             // invalid-timestamp sentinel), ALWAYS skip deletion even when grace_period == ZERO!
             let Ok(age) = now.duration_since(entry.modified_at) else {
                 stats.skipped_grace += 1;

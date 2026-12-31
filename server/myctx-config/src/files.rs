@@ -34,7 +34,7 @@ use crate::limits::{
 /// Default store name synthesized when legacy `[files].blob_dir` is used without `[files.stores]`.
 pub const DEFAULT_LOCAL_STORE_NAME: &str = "local";
 
-/// Default single-shot S3 upload cutoff (`8 MiB`, RFC 0006 Section 6.2).
+/// Default single-shot S3 upload cutoff (`8 MiB`).
 pub const DEFAULT_UPLOAD_CUTOFF_BYTES: UploadCutoff =
     unwrap_in_const(&UploadCutoff::try_new(8 * 1024 * 1024));
 
@@ -75,7 +75,7 @@ pub struct LocalPlaintextConfig {
     pub blob_dir: PathBuf,
 }
 
-/// Application-encrypted local filesystem blob store (`type = "local"` with `[encryption]`, RFC 0008).
+/// Application-encrypted local filesystem blob store (`type = "local"` with `[encryption]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalEncryptedConfig {
     pub blob_dir: PathBuf,
@@ -503,7 +503,7 @@ impl FilesConfig {
 
     /// Validate that no configured stores share a `store_id` across `LocalEncrypted` + `S3Encrypted`,
     /// have overlapping S3 `(canonical_endpoint, bucket, prefix)` namespaces, or have equal/nested
-    /// local `blob_dir` paths (Stage 1, RFC 0008 Section 3.4).
+    /// local `blob_dir` paths (Stage 1).
     pub fn validate_store_namespaces(&self) -> Result<()> {
         validate_store_namespaces(&self.stores)
     }
@@ -682,7 +682,7 @@ fn normalize_lexical_path(path: &Path) -> PathBuf {
     }
 }
 
-/// Resolve a local `blob_dir` for Stage 1 namespace overlap validation (RFC 0008 Section 3.4):
+/// Resolve a local `blob_dir` for Stage 1 namespace overlap validation:
 /// canonicalize directly if it exists; otherwise normalize lexical components (`.`, `..`, trailing
 /// slashes), canonicalize the deepest existing ancestor, and re-append the remaining tail.
 fn resolve_local_path_for_overlap(path: &Path) -> PathBuf {

@@ -105,7 +105,7 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         "gc-blobs must refuse myctx_mcp"
     );
 
-    // Default 24h GC uses max(mtime, ctime) on Unix (RFC 0008), so a freshly created orphan
+    // Default 24h GC uses max(mtime, ctime) on Unix, so a freshly created orphan
     // with backdated mtime is preserved while its ctime is still within the grace period.
     assert_eq!(records().await?, 1);
     let default_gc_stats = run_gc_blobs(&env.config, &env.context_url).await?;
