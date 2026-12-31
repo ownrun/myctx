@@ -1104,6 +1104,9 @@ async fn reconcile_merge_memberships(
         }
     }
 
+    // Now, because a selected circle needs its member.
+    copy_assistants(tx, src, dst).await?;
+
     sqlx::query("DELETE FROM context.circle_members WHERE user_id = $1")
         .bind(src.id.as_uuid())
         .execute(&mut **tx)
@@ -1126,6 +1129,54 @@ async fn reconcile_merge_memberships(
     )
     .execute(&mut **tx)
     .await?;
+    Ok(())
+}
+
+/// The sign-ins of `src` belong to `dst` soon, and with them an assistant gets another ID. Give it there the limits and
+/// the settings for connected accounts that it has now. Approvals and questions stay behind.
+async fn copy_assistants(tx: &mut OwnerTx, src: &ResolvedUser, dst: &ResolvedUser) -> Result<()> {
+    // Only for the sign-ins that move. `dst` can have one that belonged to `src` before, with newer limits there.
+    let assistants: Vec<(String, String)> = sqlx::query_as(
+        "SELECT a.agent_id::text, context.secret_agent_id($2, jsonb_build_object(
+           'issuer', a.issuer, 'subject', a.subject, 'client_id', a.client_id))
+         FROM context.agents a JOIN mcp.user_identities i USING (user_id, issuer, subject)
+         WHERE a.user_id = $1 ORDER BY a.agent_id",
+    )
+    .bind(src.id.as_uuid())
+    .bind(dst.id.as_uuid())
+    .fetch_all(&mut **tx)
+    .await?;
+    for (old, new) in &assistants {
+        // Left over if the sign-in belonged to `dst` before.
+        sqlx::query("DELETE FROM context.agents WHERE user_id = $1 AND agent_id = $2")
+            .bind(dst.id.as_uuid())
+            .bind(new)
+            .execute(&mut **tx)
+            .await?;
+        for copy in [
+            "INSERT INTO context.agents (user_id, agent_id, issuer, subject, client_id, last_seen, selected_only, level,
+               fallback_name, default_name, custom_name)
+             SELECT $3, $4, issuer, subject, client_id, last_seen, selected_only, level, fallback_name,
+               CASE WHEN default_name IS NOT NULL THEN context.agent_label($3, $4, client_id, default_name) END,
+               CASE WHEN NOT EXISTS (SELECT FROM context.agents o
+                 WHERE o.user_id = $3 AND lower(a.custom_name) IN (lower(o.custom_name), lower(o.default_name))) THEN custom_name END
+             FROM context.agents a WHERE user_id = $1 AND agent_id = $2",
+            "INSERT INTO context.agent_records SELECT $3, $4, record_id FROM context.agent_records
+             WHERE user_id = $1 AND agent_id = $2",
+            "INSERT INTO context.agent_circles SELECT $3, $4, circle FROM context.agent_circles
+             WHERE user_id = $1 AND agent_id = $2",
+            "INSERT INTO context.agent_accounts SELECT $3, $4, connected_account_id, access FROM context.agent_accounts
+             WHERE user_id = $1 AND agent_id = $2",
+        ] {
+            sqlx::query(copy)
+                .bind(src.id.as_uuid())
+                .bind(old)
+                .bind(dst.id.as_uuid())
+                .bind(new)
+                .execute(&mut **tx)
+                .await?;
+        }
+    }
     Ok(())
 }
 
@@ -1235,8 +1286,7 @@ async fn apply_merge_documents_connected_accounts_and_identities(
             dst.id,
             &connected_account.settings.endpoint,
         );
-        // The assistants start again without the settings that the person chose for single ones, so none of them may use
-        // the account before the person allows it again.
+        // Allow would now open it to the assistants of `dst` too. One with a setting of its own keeps that.
         sqlx::query(
             "UPDATE ingest.connected_accounts SET owner_user_id = $2, login = $3, updated_at = now(),
                assistant_access = CASE assistant_access WHEN 'allow' THEN 'ask' ELSE assistant_access END
