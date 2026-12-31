@@ -52,7 +52,7 @@ struct FeedFilterParams {
 /// Where a page ended. It comes back from outside, so its places can be anything.
 #[derive(Serialize, Deserialize)]
 struct FeedCursor {
-    /// The next page has the same size, because a system can count in pages.
+    /// The next page has the same size, because a system can count in pages. It cannot be larger than the request allows.
     limit: usize,
     inputs: u64,
     places: Vec<Place>,
@@ -93,21 +93,22 @@ impl FeedFilterParams {
             .iter()
             .take(8)
             .fold(0, |sum, byte| (sum << 8) | u64::from(*byte));
+        let limit = match req.limit {
+            0 => DEFAULT_FEED_LIMIT,
+            limit => limit.min(MAX_FEED_LIMIT),
+        };
         let cursor = req
             .cursor
             .as_deref()
             .map(|text| {
                 FeedCursor::read(text)
-                    .filter(|cursor| cursor.inputs == inputs)
+                    .filter(|cursor| cursor.inputs == inputs && (1..=limit).contains(&cursor.limit))
                     .ok_or_else(|| {
                         invalid("`cursor` works only with the same inputs as the page before.")
                     })
             })
             .transpose()?;
-        let limit = match cursor.as_ref().map_or(req.limit, |cursor| cursor.limit) {
-            0 => DEFAULT_FEED_LIMIT,
-            limit => limit.min(MAX_FEED_LIMIT),
-        };
+        let limit = cursor.as_ref().map_or(limit, |cursor| cursor.limit);
         Ok(Self {
             limit,
             folder,
@@ -1083,6 +1084,22 @@ mod tests {
             ..request.clone()
         };
         assert_eq!(FeedFilterParams::from_request(&larger)?.limit, 2);
+        [(0, false), (1, true), (3, true), (4, false)]
+            .into_iter()
+            .try_for_each(|(limit, fits)| -> Result<()> {
+                let places = vec![(place(13)?, None)];
+                let cursor = to_text(&FeedCursor {
+                    limit,
+                    inputs,
+                    places,
+                })?;
+                let request = EmailFeedRequest {
+                    cursor: Some(cursor),
+                    ..larger.clone()
+                };
+                assert_eq!(FeedFilterParams::from_request(&request).is_ok(), fits);
+                Ok(())
+            })?;
         assert_eq!(
             account_of_cursor(request.cursor.as_deref().unwrap_or_default()),
             Some(place(13)?)
@@ -1097,7 +1114,7 @@ mod tests {
                 .map(|id| Ok((id?, Some(place.clone()))))
                 .collect::<Result<_>>()?;
             Ok(to_text(&FeedCursor {
-                limit: usize::MAX,
+                limit: 2,
                 inputs,
                 places,
             })?)
@@ -1108,7 +1125,7 @@ mod tests {
                 request.cursor = Some(places(count)?);
                 let filters = FeedFilterParams::from_request(&request).ok();
                 let limit = filters.map(|filters| filters.limit);
-                assert_eq!(limit, fits.then_some(MAX_FEED_LIMIT));
+                assert_eq!(limit, fits.then_some(2));
                 let account = account_of_cursor(request.cursor.as_deref().unwrap_or_default());
                 assert_eq!(account.is_some(), fits);
                 Ok(())
