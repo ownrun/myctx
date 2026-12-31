@@ -1,5 +1,3 @@
-use anyhow::anyhow;
-
 /// All of it can be in a log. A cause can still name the host, or the names in its certificate.
 #[derive(Debug, thiserror::Error)]
 pub enum EmbeddingError {
@@ -26,7 +24,7 @@ impl From<reqwest::Error> for EmbeddingError {
 impl From<serde_json::Error> for EmbeddingError {
     fn from(error: serde_json::Error) -> Self {
         // Serde can quote the answer, which may repeat the input.
-        Self::Failed(anyhow!(
+        Self::Failed(anyhow::anyhow!(
             "invalid embedding response ({:?} error at line {} column {})",
             error.classify(),
             error.line(),

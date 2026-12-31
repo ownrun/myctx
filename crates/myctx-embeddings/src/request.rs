@@ -3,7 +3,6 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use anyhow::anyhow;
 use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder};
 use serde_json::json;
@@ -82,7 +81,7 @@ impl EmbeddingProvider {
         let mut response = request.send().await?;
         let status = response.status();
         if !status.is_success() {
-            return Err(EmbeddingError::Failed(anyhow!(
+            return Err(EmbeddingError::Failed(anyhow::anyhow!(
                 "the embedding provider answered with HTTP status {status}"
             )));
         }
@@ -90,7 +89,7 @@ impl EmbeddingProvider {
         while let Some(part) = response.chunk().await? {
             // 32 bytes for each number of the longest vector.
             if answer.len() + part.len() > 128 * 1024 * texts.len() {
-                return Err(EmbeddingError::Failed(anyhow!(
+                return Err(EmbeddingError::Failed(anyhow::anyhow!(
                     "oversized embedding response"
                 )));
             }
@@ -318,30 +317,30 @@ mod tests {
     /// keeps it open and says nothing more.
     #[rstest]
     #[case::status(
-        "HTTP/1.1 401 private words\r\ncontent-length: 13\r\n\r\nprivate words",
+        "HTTP/1.1 401 boat 7341\r\ncontent-length: 9\r\n\r\nboat 7341",
         true,
         "the embedding provider answered with HTTP status 401 Unauthorized"
     )]
     #[case::json(
-        "HTTP/1.1 200 OK\r\ncontent-length: 24\r\n\r\n{\"data\":\"private words\"}",
+        "HTTP/1.1 200 OK\r\ncontent-length: 20\r\n\r\n{\"data\":\"boat 7341\"}",
         true,
         "invalid embedding response (Data error at line 1 column "
     )]
     #[case::incomplete(
-        "HTTP/1.1 200 OK\r\ncontent-length: 31\r\n\r\n{\"data\":[],\"x\":\"private words\"}",
+        "HTTP/1.1 200 OK\r\ncontent-length: 27\r\n\r\n{\"data\":[],\"x\":\"boat 7341\"}",
         true,
         "incomplete embedding response"
     )]
     #[case::cut_off(
-        "HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\nprivate words",
+        "HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\nboat 7341",
         true,
         "error decoding response body: "
     )]
-    #[case::no_http("private words\r\n\r\n", true, "error sending request: ")]
+    #[case::no_http("boat 7341\r\n\r\n", true, "error sending request: ")]
     #[case::no_answer("", true, "error sending request: ")]
     #[case::late("", false, "the embedding provider did not answer in time")]
     #[case::late_end(
-        "HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\nprivate words",
+        "HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\nboat 7341",
         false,
         "the embedding provider did not answer in time"
     )]
@@ -371,12 +370,13 @@ mod tests {
         } else {
             Duration::from_millis(200)
         };
-        let error = provider.embed(&["private words"], deadline).await.err();
+        let error = provider.embed(&["boat 7341"], deadline).await.err();
         assert_eq!(matches!(error, Some(EmbeddingError::Timeout)), !closes);
+        // It can have a backtrace with names of code, so the texts above must not look like one.
         let debug = format!("{error:?}");
         let shown = error.map_or_else(String::new, |e| format!("{:#}", anyhow::Error::from(e)));
         assert!(shown.starts_with(expected), "{shown}");
-        ["private", "words", "DEMO", "secret-path"]
+        ["boat", "DEMO", "secret-path"]
             .into_iter()
             .for_each(|secret| {
                 assert!(!shown.contains(secret), "{shown}");

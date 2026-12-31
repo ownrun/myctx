@@ -1,6 +1,5 @@
 //! What comes back.
 
-use anyhow::anyhow;
 use serde::Deserialize;
 
 use crate::embedding::Embedding;
@@ -51,13 +50,13 @@ impl EmbeddingProvider {
             }
         };
         if !complete || vectors.len() != texts {
-            return Err(EmbeddingError::Failed(anyhow!(
+            return Err(EmbeddingError::Failed(anyhow::anyhow!(
                 "incomplete embedding response"
             )));
         }
         let expected = self.dimensions();
         match vectors.iter().find(|vector| vector.len() != expected) {
-            Some(vector) => Err(EmbeddingError::Failed(anyhow!(
+            Some(vector) => Err(EmbeddingError::Failed(anyhow::anyhow!(
                 "the model gives vectors with {} dimensions, not {expected}",
                 vector.len()
             ))),
