@@ -2,9 +2,9 @@
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_types::{QuotaResource, RecordTitle, RecordUuid};
 
+use crate::Database;
 use crate::db::DbPools;
 use crate::from_sqlx;
-use crate::records::Records;
 use crate::records::files::place::UploadPlace;
 
 /// What an upload will publish.
@@ -99,7 +99,7 @@ pub async fn reserve_embedding_bytes(
 }
 
 pub async fn upload_budget(
-    Records { pools, .. }: &Records,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     target: UploadTarget,
 ) -> Result<UploadBudget, ServiceError> {
@@ -138,14 +138,14 @@ pub async fn upload_budget(
 
 /// Check an upload of which everything but the contents is known.
 pub async fn check_upload(
-    records: &Records,
+    database: &Database,
     caller: &Caller,
     place: &UploadPlace,
     filename: &str,
     description: &str,
     bytes: u64,
 ) -> Result<(), ServiceError> {
-    let budget = upload_budget(records, caller, place.into()).await?;
+    let budget = upload_budget(database, caller, place.into()).await?;
     budget.check_size(bytes)?;
     match place {
         UploadPlace::New { details, .. } => {

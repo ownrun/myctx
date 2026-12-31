@@ -190,10 +190,10 @@ pub async fn store_direct_upload(
     let reason = AuditReason::parse_or_default(Some(&req.reason), "MCP file upload")?;
 
     // Pre-flight RLS & privilege check BEFORE writing to BlobStore (zero orphan blobs)
-    let place = req.place.resolve(&transfers.records, &auth.caller).await?;
+    let place = req.place.resolve(&transfers.database, &auth.caller).await?;
 
     check_upload(
-        &transfers.records,
+        &transfers.database,
         &auth.caller,
         &place,
         &filename,
@@ -237,6 +237,7 @@ mod tests {
 
     use anyhow::Context as _;
     use myctx_blobs::{BlobStoreGc as _, LocalPlaintextBlobStore};
+    use myctx_database::Database;
     use myctx_types::{AuthScope, DbRole, EffectiveScopes};
     use sqlx::postgres::PgPoolOptions;
 
@@ -280,6 +281,7 @@ mod tests {
         };
         let transfers = FileTransfers::new(
             Arc::new(options),
+            Database::new(pools.clone(), Keys::default()),
             pools,
             Keys::default(),
             FileStore::new(blobs.clone()),

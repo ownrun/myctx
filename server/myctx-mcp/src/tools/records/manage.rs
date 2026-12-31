@@ -84,7 +84,7 @@ async fn change_record(
         reject_if(expected_revision < 1, "`expected_revision` must be >= 1.")?;
         let id = parse_uuid(&id, "id")?;
         let restored =
-            restore_version(&deps.records, &caller, id, expected_revision, version).await?;
+            restore_version(&deps.database, &caller, id, expected_revision, version).await?;
         return json_success(&ChangeOutput::new(vec![restored.into()], Vec::new()));
     }
 
@@ -105,15 +105,15 @@ async fn change_record(
     let done = match input.action {
         ManageRecordAction::MarkSensitive | ManageRecordAction::MarkOrdinary => {
             let sensitive = input.action == ManageRecordAction::MarkSensitive;
-            set_sensitive(&deps.records, &caller, &records, sensitive).await?
+            set_sensitive(&deps.database, &caller, &records, sensitive).await?
         }
         ManageRecordAction::Delete => {
-            check_ask_to_delete(&deps.records, &caller, &records).await?;
+            check_ask_to_delete(&deps.database, &caller, &records).await?;
             return Err(ServiceError::person_required());
         }
         action => {
             let archive = action == ManageRecordAction::Archive;
-            archive_records(&deps.records, &caller, records, archive).await?
+            archive_records(&deps.database, &caller, records, archive).await?
         }
     };
     let marked = input.action == ManageRecordAction::MarkSensitive

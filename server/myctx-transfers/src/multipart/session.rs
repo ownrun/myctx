@@ -278,9 +278,12 @@ impl FileTransfers {
         let plan = plan_multipart_upload(input.total_size_bytes, &self.options, &upload_store)?;
 
         // Live preflight RLS, write permission, vault USAGE, and optional replace_file_id check.
-        input.place.preflight(&self.records, &caller.caller).await?;
+        input
+            .place
+            .preflight(&self.database, &caller.caller)
+            .await?;
         check_upload(
-            &self.records,
+            &self.database,
             &caller.caller,
             &input.place,
             filename.as_str(),
@@ -616,7 +619,7 @@ impl FileTransfers {
         if !access.status.is_terminal() && !access.is_published {
             access
                 .place
-                .preflight(&self.records, &caller.caller)
+                .preflight(&self.database, &caller.caller)
                 .await?;
         }
 
@@ -687,7 +690,7 @@ impl FileTransfers {
         if !access.is_published {
             access
                 .place
-                .preflight(&self.records, &caller.caller)
+                .preflight(&self.database, &caller.caller)
                 .await?;
         }
 

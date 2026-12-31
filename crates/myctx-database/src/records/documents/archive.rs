@@ -4,10 +4,10 @@ use myctx_types::{AuthScope, RecordKind, RecordLevel, RecordUuid};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
+use crate::Database;
 use crate::access::rights::{
     ChangedRecords, RecordsToChange, check_assistant_all, check_seen, lock_owned,
 };
-use crate::records::Records;
 use crate::records::files::{AttachedRecord, own_attached_in_tx};
 use crate::tx::UserTx;
 use crate::{RowTimestamp, RowValidated, from_sqlx};
@@ -93,7 +93,7 @@ fn version_conflict_err(expected_revision: i32, row: &PgRow) -> ServiceError {
 /// Archive or restore records, all or none, as an owner of each. The files that are left out are those on the records
 /// that could follow.
 pub async fn archive_records(
-    Records { pools, .. }: &Records,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     records: RecordsToChange,
     archive: bool,

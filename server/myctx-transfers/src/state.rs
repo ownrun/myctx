@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_caller::ServiceError;
+use myctx_database::Database;
 use myctx_database::db::DbPools;
 use myctx_database::from_sqlx;
 use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
@@ -34,12 +35,14 @@ impl FilesState {
 
     pub fn new(
         options: Arc<FileOptions>,
+        database: Database,
         pools: DbPools,
         keys: Keys,
         blobs: Arc<dyn BlobStore>,
     ) -> Self {
         let transfers = Arc::new(FileTransfers::new(
             options,
+            database,
             pools.clone(),
             keys,
             FileStore::new(blobs),
@@ -52,12 +55,14 @@ impl FilesState {
     /// enabled automatically.
     pub fn with_registry(
         options: Arc<FileOptions>,
+        database: Database,
         pools: DbPools,
         keys: Keys,
         registry: Arc<StoreRegistry>,
     ) -> Self {
         let transfers = Arc::new(FileTransfers::with_registry(
             options,
+            database,
             pools.clone(),
             keys,
             registry,

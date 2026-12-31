@@ -191,7 +191,7 @@ pub(super) async fn open_file(
             return redirect_found(&format!("{reauth_url}&return_to={page}"));
         }
     };
-    let found = load_file(&state.records, &session.caller(), file_id, version).await;
+    let found = load_file(&state.database, &session.caller(), file_id, version).await;
     match found {
         Ok(Some(_)) => {
             let query = FileDownloadQuery {
@@ -249,7 +249,7 @@ async fn open_contents(
     shown: bool,
 ) -> Result<(FileRow, FileContents), ApiErr> {
     let caller = session.caller().with_reason("Opened file in web console");
-    let found = open_file_contents(&state.records, &caller, id, version, shown).await;
+    let found = open_file_contents(&state.database, &caller, id, version, shown).await;
     match found {
         Ok(Some(found)) => Ok(found),
         // Uniform 404 across nonexistent files, tokens without file access, and other users' spaces.

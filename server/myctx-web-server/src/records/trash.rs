@@ -36,7 +36,7 @@ pub fn router() -> ConsoleRouter {
 }
 
 async fn get_trash(State(state): State<Arc<ConsoleState>>, Session(session): Session) -> ApiResult {
-    let found = trash::list(&state.records, &session.caller()).await?;
+    let found = trash::list(&state.database, &session.caller()).await?;
     Ok(no_cache_json(&trash_view(found)))
 }
 
@@ -49,7 +49,7 @@ async fn restore(
     let id = parse_document_id(&raw_id)?;
     let version = parse_json(payload)?.version_id;
     let caller = session.caller().with_reason("Restored from the trash");
-    trash::restore(&state.records, &caller, id, version).await?;
+    trash::restore(&state.database, &caller, id, version).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 
@@ -62,7 +62,7 @@ async fn who_can_open(
     let id = parse_document_id(&raw_id)?;
     let version = parse_query(query)?.version_id;
     let who_can_open =
-        trash::who_can_open_restored(&state.records, &session.caller(), id, version).await?;
+        trash::who_can_open_restored(&state.database, &session.caller(), id, version).await?;
     Ok(no_cache_json(&WhoCanOpenResponse { who_can_open }))
 }
 
@@ -75,7 +75,7 @@ async fn delete_now(
     let id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
     let caller = session.caller().with_reason("Deleted for good");
-    trash::delete_now(&state.records, &caller, id, req.version_id, req.purge_at).await?;
+    trash::delete_now(&state.database, &caller, id, req.version_id, req.purge_at).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 

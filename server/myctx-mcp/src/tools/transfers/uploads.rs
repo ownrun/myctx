@@ -91,7 +91,7 @@ pub async fn create_upload_link(
     let replace_file_id = request.replace.map(|replace| replace.file);
 
     let (place, cannot_see) = request
-        .resolve_for_link(&deps.records, &auth.caller, auth.db_role.as_str())
+        .resolve_for_link(&deps.database, &auth.caller, auth.db_role.as_str())
         .await?;
     let document_id = place.attach_to();
     let (space, prefix) = match &place {

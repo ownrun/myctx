@@ -14,6 +14,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use myctx_caller::ServiceError;
+use myctx_database::Database;
 use myctx_transfers::FilesState;
 
 use self::multipart::{
@@ -32,6 +33,7 @@ const MULTIPART_OVERHEAD_BYTES: usize = 1_048_576;
 #[derive(Clone)]
 struct LinksState {
     files: Arc<FilesState>,
+    database: Database,
     /// The address of the server without a slash at the end. Uploads of a browser have to come from there.
     public_base_url: Arc<str>,
 }
@@ -51,12 +53,17 @@ impl FromRef<LinksState> for Arc<FilesState> {
 /// - `/u/{tok}/multipart/*`: 5 resumable S3 multipart upload endpoints (init, parts, status, complete, abort)
 ///
 /// The second router has only the part of a large upload, because it can take longer than the others.
-pub fn split_routers(files: Arc<FilesState>, public_base_url: &str) -> (Router, Router) {
+pub fn split_routers(
+    files: Arc<FilesState>,
+    database: Database,
+    public_base_url: &str,
+) -> (Router, Router) {
     let max_body_bytes = usize::try_from(files.transfers.options().max_blob_bytes)
         .unwrap_or(usize::MAX)
         .saturating_add(MULTIPART_OVERHEAD_BYTES);
     let state = LinksState {
         files,
+        database,
         public_base_url: public_base_url.into(),
     };
     let upload_post = post_upload_file.layer(DefaultBodyLimit::max(max_body_bytes));

@@ -17,6 +17,7 @@ use myctx_caller::Caller;
 use myctx_config::stores::open_registry;
 use myctx_config::{Config, RuntimeSecrets, StoreSecrets};
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
+use myctx_database::Database;
 use myctx_database::auth::sessions::{CsrfSecret, NewWebSession, create_web_session};
 use myctx_database::db::DbPools;
 use myctx_database::options::DatabaseUrl;
@@ -381,14 +382,17 @@ allowed_private_hosts = ["127.0.0.1"]
         let registry = Arc::new(open_registry(&config).await?);
         let blobs: Arc<dyn BlobStore> = registry.clone();
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
+        let database = Database::new(pools.clone(), keys.clone());
         let files = Arc::new(FilesState::with_registry(
             Arc::new(file_options(&config)),
+            database.clone(),
             pools.clone(),
             keys.clone(),
             registry,
         ));
         let sync_engine = Arc::new(ConnectedAccountSyncEngine::new(
             sync_options(&config),
+            database,
             pools.clone(),
             keys.clone(),
             files.transfers.store().clone(),
@@ -674,14 +678,17 @@ allowed_private_hosts = ["127.0.0.1"]
         connected_accounts: Option<ConnectedAccountsHandle>,
     ) -> Result<Router> {
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), self.pools.clone())?);
+        let database = Database::new(self.pools.clone(), self.keys.clone());
         build_app(ServerComponents {
             files: Arc::new(FilesState::new(
                 Arc::new(file_options(&config)),
+                database.clone(),
                 self.pools.clone(),
                 self.keys.clone(),
                 self.blobs.clone(),
             )),
             config,
+            database,
             pools: self.pools.clone(),
             keys: self.keys.clone(),
             oauth,

@@ -6,11 +6,11 @@ use myctx_sealing::Keys;
 use myctx_types::RecordUuid;
 use sqlx::Row;
 
+use crate::Database;
 use crate::access::rights::{
     ChangedRecords, OwnedRecord, RecordChange, RecordsToChange, check_assistant_all, check_seen,
     lock_owned,
 };
-use crate::records::Records;
 use crate::records::files::{AttachedRecord, own_attached_in_tx};
 use crate::records::texts::{RowSealed as _, key_error, text};
 use crate::tx::UserTx;
@@ -19,7 +19,7 @@ use crate::{RowEntityUuid, from_sqlx, to_raw_uuids};
 /// Make records sensitive or ordinary, all or none, as an owner of each. An assistant can only make them sensitive.
 /// The files that are left out are those on the records that stay ordinary.
 pub async fn set_sensitive(
-    Records { pools, keys }: &Records,
+    Database { pools, keys, .. }: &Database,
     caller: &Caller,
     records: &RecordsToChange,
     sensitive: bool,

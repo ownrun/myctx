@@ -22,8 +22,8 @@ pub use mail_changes::ChangedMail;
 pub use management::TestFailure;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_connector_api::{Connection, Connector, ConnectorError, ItemRef, Items, Limits, Login};
+use myctx_database::Database;
 use myctx_database::db::DbPools;
-use myctx_database::records::Records;
 use myctx_database::records::imports::ImportLink;
 use myctx_sealing::Keys;
 use myctx_transfers::FileStore;
@@ -70,7 +70,7 @@ pub struct ConnectedAccountSyncEngine {
     pools: DbPools,
     keys: Keys,
     connections: Connections,
-    records: Records,
+    database: Database,
     store: FileStore,
     limits: Limits,
     feed_cache: Mutex<FeedHeaderCache>,
@@ -80,6 +80,7 @@ pub struct ConnectedAccountSyncEngine {
 impl ConnectedAccountSyncEngine {
     pub fn new(
         options: SyncOptions,
+        database: Database,
         pools: DbPools,
         keys: Keys,
         store: FileStore,
@@ -93,7 +94,7 @@ impl ConnectedAccountSyncEngine {
             },
             options,
             connections: Connections::new(pools.clone(), keys.clone(), systems),
-            records: Records::new(pools.clone(), keys.clone()),
+            database,
             claims: SyncClaims::new(pools.clone()),
             pools,
             keys,

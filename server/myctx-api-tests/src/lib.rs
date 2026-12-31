@@ -9,6 +9,7 @@ use anyhow::Result;
 use axum::Router;
 use myctx_config::Config;
 use myctx_connector_host::ConnectedAccountsHandle;
+use myctx_database::Database;
 use myctx_embeddings::EmbeddingProvider;
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_server::fixtures::{TestServer, with_fixture};
@@ -22,6 +23,7 @@ fn app(env: &TestServer) -> Result<Router> {
 pub fn app_with(env: &TestServer, config: Arc<Config>) -> Result<Router> {
     build_app(ServerComponents {
         config,
+        database: Database::new(env.pools.clone(), env.keys.clone()),
         pools: env.pools.clone(),
         keys: env.keys.clone(),
         oauth: env.oauth.clone(),

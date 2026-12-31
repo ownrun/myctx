@@ -33,7 +33,6 @@ use std::sync::Arc;
 use myctx_connector_host::{ConnectedAccountsHandle, Connections};
 use myctx_database::Database;
 use myctx_database::changes::Changes;
-use myctx_database::records::Records;
 use myctx_identity::OAuthState;
 use myctx_search::Search;
 use myctx_transfers::{FileTransfers, FilesState};
@@ -45,7 +44,6 @@ use crate::options::HttpOptions;
 /// What the web server needs. [`router`] turns it into all addresses.
 pub struct WebServer<M> {
     pub options: Arc<HttpOptions>,
-    pub records: Records,
     pub changes: Changes,
     pub search: Search,
     pub database: Database,
@@ -63,7 +61,6 @@ pub struct WebServer<M> {
 #[derive(Clone)]
 struct ConsoleState {
     options: Arc<HttpOptions>,
-    records: Records,
     changes: Changes,
     search: Search,
     database: Database,

@@ -6,11 +6,11 @@ use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
 use sqlx::Row;
 use uuid::Uuid;
 
+use crate::Database;
 use crate::access::circles::require_document_owner;
 use crate::access::readers::who_can_open_in_tx;
 use crate::access::rights::{RecordsToChange, check_assistant_all, check_seen, read_owned};
 use crate::access::sharing::{FileLeftOut, RecordName};
-use crate::records::Records;
 use crate::tx::UserTx;
 use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 
@@ -40,7 +40,7 @@ pub struct OverdueTrash {
 }
 
 pub async fn list(
-    Records { pools, .. }: &Records,
+    Database { pools, .. }: &Database,
     caller: &Caller,
 ) -> Result<(Vec<TrashEntry>, OverdueTrash), ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
@@ -79,7 +79,7 @@ pub async fn list(
 
 /// Until when the caller can restore this deleted record. Only its owners in the console get an answer.
 pub async fn restorable_until(
-    Records { pools, .. }: &Records,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     id: RecordUuid,
 ) -> Result<Option<Timestamp>, ServiceError> {
@@ -173,7 +173,7 @@ pub(crate) async fn delete_in_tx(
 
 /// Whether an assistant may ask the person to delete these. PostgreSQL never lets it do that itself.
 pub async fn check_ask_to_delete(
-    Records { pools, .. }: &Records,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     records: &RecordsToChange,
 ) -> Result<(), ServiceError> {
@@ -234,7 +234,7 @@ fn not_there(err: sqlx::Error, message: &'static str) -> ServiceError {
 
 /// Restore a record, or one version, from the trash. Returns the revision of the record.
 pub async fn restore(
-    Records { pools, .. }: &Records,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     id: RecordUuid,
     version: Option<VersionUuid>,
@@ -262,7 +262,7 @@ async fn restore_in_tx(
 /// Who can open a record, or one version of it, after a restore from the trash. It restores it and undoes that, so the
 /// database decides who may do this and whose names they see.
 pub async fn who_can_open_restored(
-    Records { pools, .. }: &Records,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     id: RecordUuid,
     version: Option<VersionUuid>,
@@ -289,7 +289,7 @@ pub async fn who_can_open_restored(
 /// Delete a record or version in the trash for good, if it has been there since the caller saw it with this
 /// `purge_at`. The contents go with the next `myctx gc`.
 pub async fn delete_now(
-    Records { pools, .. }: &Records,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     id: RecordUuid,
     version: Option<VersionUuid>,

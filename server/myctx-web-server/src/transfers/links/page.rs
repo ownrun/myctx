@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
@@ -12,7 +10,7 @@ use myctx_transfers::{UploadState, UploadToken, format_bytes};
 use crate::error::HttpError as _;
 use crate::http_util::escape_html;
 use crate::transfers::links::{
-    FilesState, apply_interstitial_headers, html_error_page, upload_error_response,
+    LinksState, apply_interstitial_headers, html_error_page, upload_error_response,
 };
 
 const UPLOAD_PAGE_TEMPLATE: &str = include_str!("upload_page.html");
@@ -86,7 +84,11 @@ pub fn place_notice(replaces: bool, readers: &UploadReaders) -> String {
 
 /// `GET /u/{tok}`: HTML-escaped 1-file mobile upload page with per-request nonce-CSP JS.
 pub async fn get_upload_page(
-    State(state): State<Arc<FilesState>>,
+    State(LinksState {
+        files: state,
+        database,
+        ..
+    }): State<LinksState>,
     Path(tok): Path<UploadToken>,
 ) -> Response {
     let Some(cap) = (match state.links().get_upload(&tok).await {
@@ -126,16 +128,8 @@ pub async fn get_upload_page(
     }
 
     // Check access again before rendering. The page says who can open the file, but does not name a document or file.
-    let readers = match cap
-        .place
-        .preflight(state.transfers.records(), &cap.caller)
-        .await
-    {
-        Ok(()) => {
-            cap.place
-                .readers(state.transfers.records(), &cap.caller)
-                .await
-        }
+    let readers = match cap.place.preflight(&database, &cap.caller).await {
+        Ok(()) => cap.place.readers(&database, &cap.caller).await,
         Err(err) => Err(err),
     };
     let readers = match readers {

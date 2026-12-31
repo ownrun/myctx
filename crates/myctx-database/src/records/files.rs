@@ -16,11 +16,11 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 
+use crate::Database;
 use crate::access::access_role;
 use crate::access::approvals::{ApprovedRecord, log_opened};
 use crate::access::rights::RecordChange;
 use crate::access::sharing::{FileLeftOut, RecordName};
-use crate::records::Records;
 use crate::records::documents::archive::check_edit;
 use crate::records::texts::{RowSealed as _, key_error};
 use crate::tx::UserTx;
@@ -171,7 +171,7 @@ pub fn map_file(row: &PgRow) -> Result<FileRow, ServiceError> {
 /// Load a file, also an archived one, by its own ID or by the ID of one of its versions. A version that is not there
 /// is `None`, like a file.
 pub async fn load_file(
-    Records { pools, keys, .. }: &Records,
+    Database { pools, keys, .. }: &Database,
     caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,
@@ -182,7 +182,7 @@ pub async fn load_file(
 /// Load a file with its contents for a person in the console. If they will be `shown` and the file is sensitive, write
 /// down who opened it.
 pub async fn open_file_contents(
-    Records { pools, keys, .. }: &Records,
+    Database { pools, keys, .. }: &Database,
     caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,
@@ -297,7 +297,7 @@ impl From<AttachedRecord> for FileLeftOut {
 
 /// The files on a document that the caller owns. The console offers to change them too.
 pub async fn own_attached(
-    Records { pools, .. }: &Records,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     document: RecordUuid,
 ) -> Result<Vec<AttachedRecord>, ServiceError> {
@@ -348,7 +348,7 @@ pub(crate) async fn own_attached_in_tx(
 
 /// Go back to an earlier version by adding a new one like it: title, text, tags, dates and the contents of a file.
 pub async fn restore_version(
-    Records { pools, .. }: &Records,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     id: RecordUuid,
     expected_revision: i32,

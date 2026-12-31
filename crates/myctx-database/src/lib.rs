@@ -2,10 +2,10 @@
 //!
 //! Never knows: Which web addresses and tools there are, or what happens in the other systems that the server talks to.
 //!
-//! Each topic is a module, so far [`auth`], [`access`], [`records`] and [`changes`]. Crates that still have queries of their own open a
-//! transaction with [`DbPools`](db::DbPools). Its type says whose rights it has: a [`UserTx`](tx::UserTx) has the
-//! rights of one person or assistant, and a [`SystemTx`](tx::SystemTx) has no person. The caller must commit: a
-//! transaction that is dropped is undone.
+//! Each topic is a module, so far [`auth`], [`access`], [`records`] and [`changes`]. Crates that still have queries of
+//! their own open a transaction with [`DbPools`](db::DbPools). Its type says whose rights it has: a
+//! [`UserTx`](tx::UserTx) has the rights of one person or assistant, and a [`SystemTx`](tx::SystemTx) has no person.
+//! The caller must commit: a transaction that is dropped is undone.
 //!
 //! There are two values to call the functions of the topics with. Web addresses and tools have a [`Database`], whose
 //! functions check everything themselves. Only what `myctx-server` starts has [`DbPools`](db::DbPools), because those
@@ -34,22 +34,26 @@ mod time;
 pub mod tx;
 mod uuids;
 
-use db::DbPools;
 pub use error::{answer_for_constraint, from_sqlx};
+use myctx_sealing::Keys;
 pub use row::RowValidated;
 pub use rule::BrokenRule;
 pub use time::RowTimestamp;
 pub use uuids::{RowEntityUuid, collect_entity_uuids, to_raw_uuids};
 
-/// What web addresses and tools have of the database. They cannot reach the connection in it, so they can only call
-/// the functions that take it.
+use crate::db::DbPools;
+
+/// What web addresses and tools have of the database. They cannot reach the connections and keys in it, so they can
+/// only call the functions that take it. Workflows have it too, for the same functions.
 #[derive(Clone)]
 pub struct Database {
     pools: DbPools,
+    /// For the texts of sensitive records.
+    keys: Keys,
 }
 
 impl Database {
-    pub fn new(pools: DbPools) -> Self {
-        Self { pools }
+    pub fn new(pools: DbPools, keys: Keys) -> Self {
+        Self { pools, keys }
     }
 }

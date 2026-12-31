@@ -16,6 +16,7 @@ use myctx_blobs::{
 use myctx_caller::{Caller, ServiceError};
 use myctx_config::stores;
 use myctx_config::{Config, S3StoreCliConfig, StoreSecrets};
+use myctx_database::Database;
 use myctx_database::db::DbPools;
 use myctx_database::records::files::contents::NewContents;
 use myctx_database::records::files::place::UploadPlace;
@@ -189,8 +190,10 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let config = Arc::new(cfg_mut);
 
     let oauth = Arc::new(OAuthState::new(oauth_options(&config), env.pools.clone())?);
+    let database = Database::new(env.pools.clone(), env.keys.clone());
     let files = Arc::new(FilesState::with_registry(
         Arc::new(file_options(&config)),
+        database.clone(),
         env.pools.clone(),
         env.keys.clone(),
         registry.clone(),
@@ -198,6 +201,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let transfers = files.transfers.clone();
     let app = build_app(ServerComponents {
         config: config.clone(),
+        database,
         pools: env.pools.clone(),
         keys: env.keys.clone(),
         oauth,
@@ -3209,6 +3213,7 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
     let pools = DbPools::from_pools(one.clone(), one, timeout, timeout);
     let files = FilesState::with_registry(
         srv.transfers.options().clone(),
+        Database::new(pools.clone(), env.keys.clone()),
         pools,
         env.keys.clone(),
         srv.registry.clone(),
@@ -3234,6 +3239,7 @@ async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<
     options.multipart_strict_mime_allowlist = true;
     let files = FilesState::with_registry(
         Arc::new(options),
+        Database::new(env.pools.clone(), env.keys.clone()),
         env.pools.clone(),
         env.keys.clone(),
         srv.registry.clone(),

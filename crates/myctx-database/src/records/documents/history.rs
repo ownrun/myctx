@@ -5,7 +5,7 @@ use myctx_types::{RecordKind, RecordUuid, Sha256Hex, VersionUuid};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
-use crate::records::Records;
+use crate::Database;
 use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 #[derive(Debug)]
@@ -67,7 +67,7 @@ impl VersionContents {
 const MAX_VERSIONS_LIST_LIMIT: usize = 100;
 
 pub async fn list(
-    Records { pools, .. }: &Records,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     document_id: RecordUuid,
 ) -> Result<Option<DocumentHistory>, ServiceError> {

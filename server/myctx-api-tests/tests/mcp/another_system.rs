@@ -20,6 +20,7 @@ use myctx_connector_host::{
     ConnectedAccountSyncEngine, Connections, Connectors, EmailFeedRequest, EmailImportStatus,
     SyncAuditContext,
 };
+use myctx_database::Database;
 use myctx_server::options::sync_options;
 use myctx_test_server::fixtures::TestServer;
 use myctx_types::{
@@ -421,6 +422,7 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     );
     let engine = ConnectedAccountSyncEngine::new(
         sync_options(&env.config),
+        Database::new(env.pools.clone(), env.keys.clone()),
         env.pools.clone(),
         env.keys.clone(),
         env.files.transfers.store().clone(),

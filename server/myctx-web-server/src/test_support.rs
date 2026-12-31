@@ -11,7 +11,6 @@ use myctx_connector_paperless::PaperlessConnector;
 use myctx_database::Database;
 use myctx_database::changes::Changes;
 use myctx_database::db::DbPools;
-use myctx_database::records::Records;
 use myctx_identity::OAuthState;
 use myctx_identity::options::{
     ClientAuthMethod, ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions,
@@ -160,14 +159,14 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
     Ok(ConsoleState {
         options: Arc::new(test_options(&oauth)),
         oauth: Arc::new(OAuthState::new(oauth, pools.clone())?),
-        records: Records::new(pools.clone(), Keys::default()),
         changes: Changes::new(pools.clone(), Keys::default(), 3),
         search: Search::new(Arc::default(), pools.clone(), Keys::default()),
-        database: Database::new(pools.clone()),
+        database: Database::new(pools.clone(), Keys::default()),
         connections: Connections::new(pools.clone(), Keys::default(), test_connected_accounts()),
         connected_accounts: None,
         transfers: Arc::new(FileTransfers::new(
             Arc::new(test_file_options()),
+            Database::new(pools.clone(), Keys::default()),
             pools,
             Keys::default(),
             FileStore::new(Arc::new(TestBlobStore)),
@@ -211,10 +210,12 @@ pub struct LocalFiles {
 pub fn local_files() -> anyhow::Result<LocalFiles> {
     let root = TestTempDir::uncreated("routes-test");
     let blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
+    let pools = lazy_pools(TEST_DB_URL)?;
     Ok(LocalFiles {
         transfers: FileTransfers::new(
             Arc::new(test_file_options()),
-            lazy_pools(TEST_DB_URL)?,
+            Database::new(pools.clone(), Keys::default()),
+            pools,
             Keys::default(),
             FileStore::new(blobs.clone()),
         ),
@@ -244,6 +245,7 @@ pub async fn stored_files<const N: usize>(
         );
         let transfers = FileTransfers::new(
             Arc::new(test_file_options()),
+            Database::new(pools.clone(), Keys::default()),
             pools,
             Keys::default(),
             FileStore::new(store),

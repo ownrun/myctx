@@ -145,7 +145,7 @@ async fn resolve_place(
     session: &WebSessionUser,
     place: PlaceRequest,
 ) -> Result<UploadPlace, ServiceError> {
-    place.resolve(&state.records, &session.caller()).await
+    place.resolve(&state.database, &session.caller()).await
 }
 
 /// Raw HTTP body for `POST /api/content/files/multipart/init`.
@@ -476,7 +476,7 @@ async fn post_api_content_file_upload(
         Err(err) => return Ok(console_multipart_err(err)),
     };
     let maximum = state.transfers.options().max_blob_bytes;
-    let budget = match upload_budget(&state.records, &caller, (&place).into()).await {
+    let budget = match upload_budget(&state.database, &caller, (&place).into()).await {
         Ok(budget) => budget,
         Err(err) => return Ok(console_multipart_err(err)),
     };

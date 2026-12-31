@@ -4,8 +4,8 @@ use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_types::{AuthScope, LinkRelation, RecordKind, RecordLevel, RecordUuid, SpaceName};
 use sqlx::Row;
 
+use crate::Database;
 use crate::access::sharing::{CannotSee, cannot_see};
-use crate::records::Records;
 use crate::tx::UserTx;
 use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
@@ -186,7 +186,7 @@ async fn check_link_rights(
 
 /// Create or update an explicit typed directional link in `context.record_links`.
 pub async fn upsert_document_link(
-    Records { pools, .. }: &Records,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     from_id: RecordUuid,
     to_id: RecordUuid,
@@ -257,7 +257,7 @@ pub async fn upsert_document_link(
 
 /// Remove an explicit typed directional link from `context.record_links`.
 pub async fn delete_document_link(
-    Records { pools, .. }: &Records,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     from_id: RecordUuid,
     to_id: RecordUuid,

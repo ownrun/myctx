@@ -30,7 +30,7 @@ async fn get_api_content_document_versions(
     let document_id = parse_document_id(&raw_id)?;
     let caller = session.caller();
 
-    let found = match history::list(&state.records, &caller, document_id).await {
+    let found = match history::list(&state.database, &caller, document_id).await {
         Ok(Some(history)) => who_reads_versions(&state.database, &caller, document_id)
             .await?
             .map(|readers| (history, readers)),
@@ -50,7 +50,7 @@ async fn get_attached(
     Session(session): Session,
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
-    let found = own_attached(&state.records, &session.caller(), id).await?;
+    let found = own_attached(&state.database, &session.caller(), id).await?;
     Ok(no_cache_json(
         &found
             .into_iter()

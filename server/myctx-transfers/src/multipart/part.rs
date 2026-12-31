@@ -61,7 +61,7 @@ impl FileTransfers {
         let access = self.load_session_access(caller, upload_id).await?;
         access
             .place
-            .preflight(&self.records, &caller.caller)
+            .preflight(&self.database, &caller.caller)
             .await?;
 
         // Step 1b: Fast-path in-process per-upload_id try_lock.

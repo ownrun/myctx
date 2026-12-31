@@ -77,6 +77,7 @@ fn connected_accounts_handle(
     Ok(myctx_connector_host::ConnectedAccountsHandle {
         sync: Arc::new(ConnectedAccountSyncEngine::new(
             test_sync_options(),
+            state.database.clone(),
             lazy_pools(TEST_DB_URL)?,
             Keys::default(),
             state.transfers.store().clone(),

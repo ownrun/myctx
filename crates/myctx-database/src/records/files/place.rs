@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
 
+use crate::Database;
 use crate::access::sharing::{CannotSee, cannot_see_new};
-use crate::records::Records;
 use crate::records::documents::save::{aliases_refused, normalize_search_aliases};
 use crate::records::texts::{StoredText, key_error};
 use crate::tx::UserTx;
@@ -103,7 +103,7 @@ impl PlaceRequest {
     /// the prefix of its document if both are in the same space.
     pub async fn resolve(
         self,
-        Records { pools, .. }: &Records,
+        Database { pools, .. }: &Database,
         caller: &Caller,
     ) -> Result<UploadPlace, ServiceError> {
         self.resolve_in_tx(&mut pools.begin_read_tx(caller).await?)
@@ -114,7 +114,7 @@ impl PlaceRequest {
     /// `own_space`.
     pub async fn resolve_for_link(
         self,
-        Records { pools, .. }: &Records,
+        Database { pools, .. }: &Database,
         caller: &Caller,
         own_space: &str,
     ) -> Result<(UploadPlace, CannotSee), ServiceError> {
@@ -266,7 +266,7 @@ impl UploadPlace {
     /// Who can open the file afterwards, for the person who is about to choose one.
     pub async fn readers(
         &self,
-        Records { pools, .. }: &Records,
+        Database { pools, .. }: &Database,
         caller: &Caller,
     ) -> Result<UploadReaders, ServiceError> {
         let (space, sensitive) = match self {
@@ -302,7 +302,7 @@ impl UploadPlace {
     /// Check again that the caller may still upload there. Publishing it checks too, but then all bytes are stored.
     pub async fn preflight(
         &self,
-        Records { pools, .. }: &Records,
+        Database { pools, .. }: &Database,
         caller: &Caller,
     ) -> Result<(), ServiceError> {
         let place = self.clone();

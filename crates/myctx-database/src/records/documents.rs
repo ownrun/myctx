@@ -16,11 +16,11 @@ use sqlx::Row;
 
 use self::links::{DocumentLinkDetailRow, load_document_links_by_dir};
 use self::save::{RecordPatch, patch_record_in_tx};
+use crate::Database;
 use crate::access::approvals::{ApprovedRecord, log_opened};
 use crate::access::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, access_role, load_document_acl_rows,
 };
-use crate::records::Records;
 use crate::records::files::{FileRow, load_document_files, load_file_in_tx};
 use crate::records::imports::{SavedMail, saved_mail};
 use crate::records::texts::text_part;
@@ -239,7 +239,7 @@ async fn load_document_version_detail(
 
 /// Load a full document record (current or historical version) with ACLs, optional links and attached files.
 pub async fn get_document_detail(
-    Records { pools, keys, .. }: &Records,
+    Database { pools, keys, .. }: &Database,
     caller: &Caller,
     params: GetDocumentParams,
 ) -> Result<DocumentDetailRecord, ServiceError> {
@@ -445,7 +445,7 @@ pub struct OpenedRecord {
 
 /// Load a record with its text for a person in the console. If it is sensitive, write down who opened it.
 pub async fn open_document(
-    Records { pools, keys, .. }: &Records,
+    Database { pools, keys, .. }: &Database,
     caller: &Caller,
     params: GetDocumentParams,
 ) -> Result<OpenedRecord, ServiceError> {
@@ -457,7 +457,7 @@ pub async fn open_document(
 
 /// Change a document or file at the revision that the person has seen, and open it.
 pub async fn patch_document(
-    Records { pools, keys, .. }: &Records,
+    Database { pools, keys, .. }: &Database,
     caller: &Caller,
     id: RecordUuid,
     expected_revision: i32,
