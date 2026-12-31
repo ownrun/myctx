@@ -158,8 +158,8 @@ $$;
 GRANT EXECUTE ON FUNCTION context.agent_includes(text, uuid) TO myctx_user;
 
 -- p_level is what the assistant may do with ordinary records without asking: find, read or edit.
--- p_records and groups replace the selection. NULL leaves them and the switches "Use connected accounts" and "Use passwords"
--- as they are. A selection turns both off, and they stay off afterwards.
+-- p_records and groups replace the selection. NULL leaves them and the switches "Use connected accounts" and "Use
+-- passwords" as they are. A selection turns both off, and they stay off afterwards.
 CREATE FUNCTION context.set_agent_access(
   aid text, revision bigint, limited boolean, p_level text, p_records uuid[], groups text[],
   p_plugins boolean DEFAULT null, p_passwords boolean DEFAULT null
