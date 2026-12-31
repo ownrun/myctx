@@ -70,8 +70,9 @@ pub(crate) async fn connect_database(
     main_key: Option<&AgeIdentities>,
 ) -> Result<ConnectedDatabase> {
     let pools = DbPools::connect(options).await?;
-    let keys = open_keys(&pools, main_key).await?;
+    // An upgrade saves the version and a new key together. Reading the key first could miss it.
     myctx_schema::check_version(pools.system()).await?;
+    let keys = open_keys(&pools, main_key).await?;
     let enabled_users = boot_self_check(&pools).await?;
     Ok(ConnectedDatabase {
         pools,

@@ -30,18 +30,3 @@ async fn prepared_database_tracks_migrations_and_releases_roles() -> Result<()> 
     .await?;
     exclusive(async |_| Ok(())).await
 }
-
-/// The server opens the key before it checks the version, so it must get as far as the message about that.
-#[tokio::test]
-async fn a_database_from_before_the_data_key_gives_no_key() -> Result<()> {
-    isolated(async |db| {
-        // It has no tables yet.
-        db.with_sibling(async |empty| {
-            let keys = myctx_schema::open_data_key(&empty.admin, None).await?;
-            assert!(keys.id().is_none());
-            Ok(())
-        })
-        .await
-    })
-    .await
-}

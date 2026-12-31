@@ -5,18 +5,12 @@ use myctx_age_keys::AgeIdentities;
 use myctx_sealing::{Keys, SealedKey};
 use sqlx::{Executor as _, PgConnection, PgExecutor};
 
-/// Open the key that the database holds. A database without one, or from before the keys, gives an empty set.
+/// Open the key that the database holds. A database without one gives an empty set. One of another version can fail here,
+/// so ask [`check_version`](crate::check_version) first.
 pub async fn open_data_key(
     db: impl PgExecutor<'_> + Copy,
     main_key: Option<&AgeIdentities>,
 ) -> Result<Keys> {
-    let known: bool =
-        sqlx::query_scalar("SELECT to_regprocedure('mcp.sealed_database_key()') IS NOT NULL")
-            .fetch_one(db)
-            .await?;
-    if !known {
-        return Ok(Keys::default());
-    }
     let row: Option<(Vec<u8>, Vec<u8>)> =
         sqlx::query_as("SELECT sealed, proof FROM mcp.sealed_database_key()")
             .fetch_optional(db)
