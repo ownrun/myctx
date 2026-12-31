@@ -5,7 +5,8 @@
 //! Rules for the tools:
 //! - A name is `verb_noun` in lowercase: `search` for collections, `get` for one record, `save` or `set` for writes,
 //!   `upload` or `import` to bring something in, `manage` with an action enum for related steps, and `create_*_link` for
-//!   what happens outside of MCP. Only `orient` differs. It has the summary of the session.
+//!   what happens outside of MCP. Only two have no noun: `orient` has the summary of the session, and `search` looks in
+//!   several places.
 //! - The old name of a tool, action or input goes to `old_names.rs`, so that a call with it is refused and says the new one.
 //! - A schema is flat, with primitive fields and inline enums. It describes results and safe defaults. If a limit is a
 //!   setting, no text has its value. A tool that needs a setting is only there when it is set.

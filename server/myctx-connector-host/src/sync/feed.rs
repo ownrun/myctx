@@ -58,6 +58,15 @@ struct FeedCursor {
     places: Vec<Place>,
 }
 
+impl FeedCursor {
+    /// `None` if this is no cursor of a feed. One that is too long is not even read.
+    fn read(text: &str) -> Option<Self> {
+        (text.len() <= MAX_CURSOR_CHARS)
+            .then(|| from_text(text))
+            .flatten()
+    }
+}
+
 impl FeedFilterParams {
     fn from_request(req: &EmailFeedRequest) -> Result<Self, ServiceError> {
         let invalid = |text: &str| ServiceError::tool(ErrorCode::InvalidInput, text);
@@ -88,10 +97,8 @@ impl FeedFilterParams {
             .cursor
             .as_deref()
             .map(|text| {
-                (text.len() <= MAX_CURSOR_CHARS)
-                    .then(|| from_text(text))
-                    .flatten()
-                    .filter(|cursor: &FeedCursor| cursor.inputs == inputs)
+                FeedCursor::read(text)
+                    .filter(|cursor| cursor.inputs == inputs)
                     .ok_or_else(|| {
                         invalid("`cursor` works only with the same inputs as the page before.")
                     })
@@ -665,8 +672,7 @@ impl ConnectedAccountSyncEngine {
 
 /// The first connected account that a cursor goes on with. Anybody can write one, so this proves nothing.
 pub fn account_of_cursor(cursor: &str) -> Option<ConnectedAccountUuid> {
-    let cursor: FeedCursor = from_text(cursor)?;
-    cursor.places.first().map(|(id, _)| *id)
+    FeedCursor::read(cursor)?.places.first().map(|(id, _)| *id)
 }
 
 /// `error` is for the log, and `short` for the person.
@@ -1100,6 +1106,8 @@ mod tests {
                 let filters = FeedFilterParams::from_request(&request).ok();
                 let limit = filters.map(|filters| filters.limit);
                 assert_eq!(limit, fits.then_some(MAX_FEED_LIMIT));
+                let account = account_of_cursor(request.cursor.as_deref().unwrap_or_default());
+                assert_eq!(account.is_some(), fits);
                 Ok(())
             })
     }

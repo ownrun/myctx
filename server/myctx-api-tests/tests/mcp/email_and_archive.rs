@@ -596,6 +596,14 @@ pub async fn on_demand_email(
             .await?;
         assert_eq!(toggled["enabled"], false);
     }
+    // A search says it, also if the assistant did not name the account.
+    let scans = json!({ "in": ["connected_files"] });
+    let scans = env.tool_ok(alice_jwt, "search", scans).await?;
+    assert_eq!(json_arr(&scans, "groups")?.len(), 2, "{scans}");
+    for group in json_arr(&scans, "groups")? {
+        assert_eq!(group["state"], "failed", "{scans}");
+        assert!(json_str(group, "error")?.contains("paused"), "{scans}");
+    }
 
     // 13.8 Console HTTP Selective Email API + Feed + Triage
     let bob_web = env.bob_web().await?;

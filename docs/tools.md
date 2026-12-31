@@ -92,7 +92,7 @@ the account set to [Allow](permissions.md#use-connected-accounts).
 
 - `groups`: one for `myctx` and one for each account, with `in`, `account_id`, `account_name`, `state`, `hits`, `next_cursor` and `ignored`. Results of different places are never mixed, because their
   order cannot be compared. The group of `myctx` also says if a narrower search is needed.
-- `state`: `ok`, `timed_out`, `failed` or `not_allowed`. The other groups still have their hits. `error` says why, and with `not_allowed` if the assistant can ask with `manage_assistant`.
+- `state`: `ok`, `timed_out`, `failed` or `not_allowed`. The other groups still have their hits. An account that is turned off is `failed`. `error` says why, and with `not_allowed` if the assistant can ask with `manage_assistant`.
 - An assistant that may see no accounts gets no such groups. If it names a slow place or an `account_id`, the call is refused with the same text, whether the person has accounts or not.
 - `folder`: the folder of a mailbox that was searched. Without the argument `folder` this is the first one that the person chose for the account.
 - A group can have no hits and still a `next_cursor`. Then there is more to search.

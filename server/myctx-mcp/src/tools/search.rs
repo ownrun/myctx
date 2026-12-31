@@ -362,7 +362,7 @@ pub async fn search(
     let limit = input.limit.unwrap_or(10) as usize;
     reject_if(
         !(1..=30).contains(&limit),
-        "`limit` must be between 1 and 30.",
+        format!("`limit` must be between 1 and 30, not {limit}."),
     )?;
     let named = input.places.clone().filter(|places| !places.is_empty());
     let account_id: Option<ConnectedAccountUuid> =

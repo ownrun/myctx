@@ -913,6 +913,18 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
     ] {
         env.tool_err(&jwt, "search", wrong, "INVALID_INPUT").await?;
     }
+    for limit in [1, 30] {
+        search(json!({ "query": "weekly", "limit": limit })).await?;
+    }
+    for wrong in [
+        json!({ "limit": 0 }),
+        json!({ "limit": 31 }),
+        json!({ "account_id": connected_account, "in": ["myctx", "mail"] }),
+    ] {
+        env.tool_err(&jwt, "search", wrong, "INVALID_INPUT").await?;
+    }
+    let same = json!({ "account_id": connected_account, "in": ["mail"], "query": "daily" });
+    env.tool_ok(&jwt, "search", same).await?;
     // Somebody else hears about it what they hear about a connected account that does not exist.
     let bob = env.bob_jwt()?;
     let nowhere = "01950000-0000-7000-8000-00000000c404";
