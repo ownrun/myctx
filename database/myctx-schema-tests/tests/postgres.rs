@@ -442,6 +442,98 @@ async fn a_save_waits_for_a_language_change() -> Result<()> {
     .await
 }
 
+/// Two text files of an enrolled person, by ID, in the archive. Their jobs wait.
+async fn two_archived_files(db: &TestDatabase) -> Result<Vec<Uuid>> {
+    db.prepare().await?;
+    let ana = db.create_user("ana").await?;
+    sqlx::query("INSERT INTO context.embedding_users (user_id, include_files) VALUES ($1, true)")
+        .bind(ana)
+        .execute(&db.admin)
+        .await?;
+    let text = myctx_schema_tests::store_blob(&db.admin, "words").await?;
+    let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+    sqlx::query(
+        "SELECT context.add_record('file', 'ana', name, p_mime => 'text/plain', p_checksum => $1)
+         FROM unnest('{one.txt,two.txt}'::text[]) name",
+    )
+    .bind(text)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    db.admin
+        .execute(
+            "UPDATE context.records SET archived_at = now();
+             UPDATE context.file_text_work SET ready_at = 'infinity'",
+        )
+        .await?;
+    Ok(
+        sqlx::query_scalar("SELECT record_id FROM context.file_text_work ORDER BY record_id")
+            .fetch_all(&db.admin)
+            .await?,
+    )
+}
+
+const CHANGE_OF_ACCESS: &str = "UPDATE context.embedding_users SET include_files = true";
+
+#[tokio::test]
+async fn a_change_of_access_skips_a_job_that_somebody_has() -> Result<()> {
+    isolated(async |db| {
+        let files = two_archived_files(db).await?;
+        let mut other = db.admin.begin().await?;
+        sqlx::query("SELECT FROM context.file_text_work WHERE record_id = $1 FOR UPDATE")
+            .bind(files[0])
+            .execute(&mut *other)
+            .await?;
+        let mut change = db.admin.begin().await?;
+        change.execute("SET LOCAL lock_timeout = '200ms'").await?;
+        change.execute(CHANGE_OF_ACCESS).await?;
+        change.commit().await?;
+        other.rollback().await?;
+        let due: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT record_id FROM context.file_text_work WHERE ready_at <= clock_timestamp()",
+        )
+        .fetch_all(&db.admin)
+        .await?;
+        assert_eq!(due, files[1..]);
+        Ok(())
+    })
+    .await
+}
+
+// The save takes both kinds of jobs for each file in turn. A change of access that takes those for texts before those
+// for vectors would have the second file's when it waits for the first one's.
+#[tokio::test]
+async fn a_change_of_access_and_a_save_of_two_files_both_finish() -> Result<()> {
+    isolated(async |db| {
+        let files = two_archived_files(db).await?;
+        let restore = "UPDATE context.records SET archived_at = NULL WHERE id = $1";
+        let mut save = db.admin.begin().await?;
+        sqlx::query(restore)
+            .bind(files[0])
+            .execute(&mut *save)
+            .await?;
+        let (saved, changed) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    sqlx::query(restore)
+                        .bind(files[1])
+                        .execute(&mut *save)
+                        .await?;
+                    save.commit().await
+                },
+                db.admin.execute(CHANGE_OF_ACCESS)
+            )
+        })
+        .await
+        .context("never waited for the save")?;
+        saved.context("the save")?;
+        changed.context("the change of access")?;
+        Ok(())
+    })
+    .await
+}
+
 // A save can lock any of these first. A language change must wait for it without holding a
 // lock that the save still needs, or the two deadlock.
 #[tokio::test]

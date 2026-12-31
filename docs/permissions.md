@@ -219,7 +219,7 @@ A server role that can reach these tables sees everyone's rows. The server filte
 | Applied migrations (`public._sqlx_migrations`) | `myctx_mcp`: read version, checksum and result only |
 | Accounts (`context.users`) | No server role. Functions and views only |
 
-File links, setup links, quotas, enrolment and the indexing queue have no grants at all. The server reaches them only through functions.
+File links, setup links, quotas, enrolment and both indexing queues have no grants at all. The server reaches them only through functions.
 
 See the [role definitions](../database/sql/setup.sql) and the [rules](../database/sql/rules/) for the exact grants and policies.
 
@@ -749,7 +749,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 | Work | Acts as | Scopes | Limited by |
 | --- | --- | --- | --- |
 | Mail sync | The connected account's owner | Read and write for `context` and `vault` | Own personal space only, by server. Row rules limit it to the owner's connected accounts. Function checks that the connected account is unchanged |
-| Reading text out of files | Each enabled person | `console:full` | Row rule: active files they can edit. Only the server leaves out sensitive files and encrypted stores that semantic search does not cover |
+| Reading text out of files | An enabled person who can edit the file | `console:full` | Function and row rule. No text of a sensitive file. The contents of an encrypted store only if semantic search covers the file |
 | Indexing for semantic search | An enrolled person who can edit the record | `console:full` | Function and row rule. No model gets a sensitive record |
 | Cleaning up old sessions, links and uploads | No one: runs as the server login | - | Expired or stale entries |
 

@@ -208,17 +208,17 @@ out both once for each query:
 ```mermaid
 flowchart TD
     accTitle: Which parts of a record can match
-    accDescr: Everybody who can find a record can match its title, tags and prefix. Only a caller who may read it can match its text, aliases, description, pages and vectors. An assistant can never read a sensitive record in a search.
-    D["Record that the caller can find"] --> R{"May the caller<br/>read it now?"}
-    R -->|"No. Always for an assistant<br/>and a sensitive record"| T["Title or filename,<br/>tags and prefix"]
+    accDescr: Everybody who can find a record can match its title, tags and prefix. Only a caller who may read it can match its text, aliases, description, pages and vectors. Nobody can match those of a sensitive record.
+    D["Record that the caller can find"] --> R{"Is it ordinary, and may<br/>the caller read it now?"}
+    R -->|No| T["Title or filename,<br/>tags and prefix"]
     R -->|Yes| A["Also text, aliases,<br/>description and pages"]
     A -->|Enrolled, and not tagged no-embed| V["Also vectors"]
 ```
 
 **An inaccessible passage cannot produce a hit or improve its rank.** For
 example, a sensitive note called `Bank codes` contains "heron". The person
-finds it by both. Their assistant finds it only by `bank codes`, without an
-excerpt. A search for `heron` finds nothing, and `bank -heron` still finds
+and their assistant find it by `bank codes`, without an excerpt. A search for `heron`
+finds nothing, and `bank -heron` still finds
 the note, because a missing hit would tell about the text too. The assistant
 can then [ask for the note](../permissions.md#approvals). An approval lets it
 read the record, but does not change what its searches match.

@@ -15,7 +15,7 @@ use myctx_records::signals::Signals;
 use myctx_schema_tests::enroll_embeddings;
 use myctx_search::embeddings::{model_identity, run_indexer};
 use myctx_search::options::{EmbeddingBackend, EncoderPlace, SearchOptions};
-use myctx_search::text::{Extractor, UnreadableFiles, next_candidate};
+use myctx_search::text::{Extractor, queue_missing};
 use myctx_server::options::pool_options;
 use myctx_test_server::fixtures::{NewFile, TestServer, json_arr, json_str, json_uuid};
 use myctx_transactions::db::DbPools;
@@ -1000,7 +1000,7 @@ async fn idle_extractor(env: &TestServer) -> Result<()> {
     let check = async {
         upload("first.txt").await?;
         read(1).await?;
-        // After a file it looks again in a second, finds nothing and goes idle.
+        // After a file it looks again, finds nothing and goes idle.
         tokio::time::sleep(Duration::from_secs(4)).await;
         upload("second.txt").await?;
         tokio::time::timeout(Duration::from_secs(10), read(2))
@@ -1023,11 +1023,19 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     let utf16 = myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, b"a\0b").await?;
     let latin1 = myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, b"caf\xe9").await?;
+    let lost = env.blobs.put(Box::pin("lost".as_bytes()), 1024).await?;
+    sqlx::query("INSERT INTO context.blobs (sha256, size_bytes, uri) VALUES ($1, 4, $2)")
+        .bind(lost.sha256_hex.as_str())
+        .bind(lost.blob_ref.to_uri())
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    assert!(env.blobs.delete(&lost.blob_ref).await?);
     sqlx::query(
         "SELECT context.add_record('file',context.acting_user(),name,p_mime=>'text/plain',p_checksum=>sha256)
-         FROM (VALUES ('utf16.txt',$1), ('latin1.txt',$2)) f(name,sha256)",
+         FROM (VALUES ('utf16.txt',$1), ('lost.txt',$2), ('latin1.txt',$3)) f(name,sha256)",
     )
     .bind(utf16)
+    .bind(lost.sha256_hex.as_str())
     .bind(latin1)
     .execute(&mut *tx)
     .await?;
@@ -1035,70 +1043,25 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
 
     let extractor = Extractor { embeddings: true };
     let store = env.files.transfers.store();
-    let (mut cursor, mut unreadable) = (None, UnreadableFiles::new());
     let mut processed = 0;
     while extractor
-        .index_one(
-            &env.pools,
-            &env.signals,
-            store,
-            env.alice_id,
-            &mut cursor,
-            &mut unreadable,
-        )
+        .index_next(&env.pools, &env.signals, store)
         .await?
     {
         processed += 1;
     }
-    assert_eq!((processed, unreadable.len()), (2, 1));
+    assert_eq!(processed, 3);
     let pages: Vec<String> = sqlx::query_scalar("SELECT body FROM context.record_pages")
         .fetch_all(&env.ephemeral_admin_pool)
         .await?;
     assert_eq!(pages, ["caf\u{fffd}"]);
-    // The next pass starts from the beginning and must not read the same file again.
-    assert!(
-        !extractor
-            .index_one(
-                &env.pools,
-                &env.signals,
-                store,
-                env.alice_id,
-                &mut cursor,
-                &mut unreadable,
-            )
-            .await?
-    );
-    Ok(())
-}
-
-/// The worker looks for new files all the time. It checks the access to all of them once.
-async fn text_worker_checks_once(env: &TestServer) -> Result<()> {
-    let contents = myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, "words").await?;
-    let mut tx = env.begin_user_tx(env.alice_id).await?;
-    sqlx::query(
-        "SELECT context.add_record('file',context.acting_user(),'Note '||n,p_mime=>'text/plain',p_checksum=>$1)
-         FROM generate_series(1,300) n",
+    // The other two wait for a day.
+    let later: Vec<bool> = sqlx::query_scalar(
+        "SELECT ready_at > now() + interval '23 hours' FROM context.file_text_work",
     )
-    .bind(contents)
-    .execute(&mut *tx)
+    .fetch_all(&env.ephemeral_admin_pool)
     .await?;
-    tx.execute(
-        "INSERT INTO context.record_pages(version_id,record_id,extractor,page_no,body)
-         SELECT id,record_id,1,1,'words' FROM context.record_versions;
-         RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user",
-    )
-    .await?;
-    let calls = "SELECT coalesce(sum(calls),0)::bigint FROM pg_stat_xact_user_functions
-                 WHERE funcname IN ('my_record_access','my_records','may_read')";
-    let before: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
-    let next = next_candidate(&mut tx, false, None, &UnreadableFiles::new()).await?;
-    assert!(next.is_none());
-    let after: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
-    assert!(
-        (1..10).contains(&(after - before)),
-        "{} calls",
-        after - before
-    );
+    assert_eq!(later, [true, true]);
     Ok(())
 }
 
@@ -1136,19 +1099,14 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
     tx.commit().await?;
     let read_all = async |embeddings: bool| -> Result<(Vec<String>, usize)> {
         let extractor = Extractor { embeddings };
-        let (mut cursor, mut unreadable, mut failed) = (None, UnreadableFiles::new(), 0);
+        // As after an upgrade.
+        sqlx::query("DELETE FROM context.file_text_work")
+            .execute(admin)
+            .await?;
+        queue_missing(&env.pools).await?;
+        let mut failed = 0;
         loop {
-            match extractor
-                .index_one(
-                    &env.pools,
-                    &env.signals,
-                    store,
-                    env.alice_id,
-                    &mut cursor,
-                    &mut unreadable,
-                )
-                .await
-            {
+            match extractor.index_next(&env.pools, &env.signals, store).await {
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(_) => failed += 1,
@@ -1177,11 +1135,6 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
 #[tokio::test]
 async fn only_unencrypted_text_is_read_without_other_services() -> Result<()> {
     with_server(readable_text_files).await
-}
-
-#[tokio::test]
-async fn text_worker_checks_access_once() -> Result<()> {
-    with_server(text_worker_checks_once).await
 }
 
 #[tokio::test]

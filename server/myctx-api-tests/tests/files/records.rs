@@ -6,7 +6,7 @@ use myctx_caller::{Caller, ErrorCode};
 use myctx_records::files::contents::NewContents;
 use myctx_records::files::place::UploadPlace;
 use myctx_schema_tests::enroll_embeddings;
-use myctx_search::text::{Extractor, UnreadableFiles};
+use myctx_search::text::Extractor;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, build_multipart_body, count_disk_blobs,
     json_str, protect, shown,
@@ -564,16 +564,8 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
         if !sensitive {
             alice.set_sensitive(&file.to_string(), false).await?;
         }
-        let (mut cursor, mut unreadable) = (None, UnreadableFiles::new());
         while (Extractor { embeddings: true })
-            .index_one(
-                &env.pools,
-                &env.signals,
-                store,
-                env.alice_id,
-                &mut cursor,
-                &mut unreadable,
-            )
+            .index_next(&env.pools, &env.signals, store)
             .await?
         {}
         let text: Option<String> = sqlx::query_scalar(

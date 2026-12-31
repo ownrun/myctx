@@ -6,17 +6,6 @@ use myctx_transactions::from_sqlx;
 use myctx_transactions::tx::UserTx;
 use myctx_types::{FILE_EXTRACTOR_VERSION, RecordUuid, VersionUuid};
 
-/// Whether a job may read the version `f` of the file `r`, and save its text. The text is saved unencrypted, so the
-/// contents of an encrypted store and sensitive files are read only for semantic search ($1) with files.
-#[macro_export]
-macro_rules! may_read_text {
-    () => {
-        "NOT r.sensitive AND (($1 AND context.file_embedding_access(r.space)>=2 AND NOT ('no-embed'=ANY(r.tags)))
-          OR EXISTS (SELECT FROM context.blobs b WHERE b.sha256=f.checksum
-            AND (b.uri IS NULL OR b.uri LIKE 'blob:%')))"
-    };
-}
-
 /// The text of a version that was read from it.
 #[derive(Debug)]
 pub struct FileText {
@@ -33,22 +22,23 @@ pub async fn save_text(
     embeddings: bool,
     read: &FileText,
 ) -> Result<bool, ServiceError> {
-    // Lock the file, then the version, and check again that it is current and may be read. The policy for new pages
-    // checks the access.
-    let result = sqlx::query(concat!(
+    // Lock the file, then the version, and check again that it is current and may be read, by the same rule as
+    // context.file_text_reader. The policy for new pages checks the access.
+    let result = sqlx::query(
         "WITH source AS (
             SELECT f.id, r.id AS record_id FROM context.records r
             JOIN context.record_versions f ON f.record_id = r.id
             WHERE r.id = $3 AND f.id = $2 AND f.replaced_at IS NULL AND r.archived_at IS NULL
-              AND f.mime_type = $4 AND ",
-        may_read_text!(),
-        "
+              AND f.mime_type = $4 AND NOT r.sensitive
+              AND ($1 AND context.file_embedding_access(r.space) >= 2 AND NOT ('no-embed' = ANY(r.tags))
+                OR EXISTS (SELECT FROM context.blobs b WHERE b.sha256 = f.checksum
+                  AND (b.uri IS NULL OR b.uri LIKE 'blob:%')))
             FOR SHARE OF r
          )
          INSERT INTO context.record_pages(version_id, record_id, extractor, page_no, body)
          SELECT s.id, s.record_id, $5, 1, $6 FROM source s
          ON CONFLICT DO NOTHING",
-    ))
+    )
     .bind(embeddings)
     .bind(read.version.as_uuid())
     .bind(read.file.as_uuid())

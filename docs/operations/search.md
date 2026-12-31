@@ -177,7 +177,7 @@ WHERE c.record_id = r.id AND r.space = :'space';
 
 A separate worker checks for changes every 15 seconds and for new files every 30 seconds. With `serve --with-worker`, saving a document wakes it at once. When extraction saves new pages, it wakes the embedding job.
 
-PostgreSQL queues changes in the same transaction as the write. Repeated edits to one document or file share a job per model profile. Workers poll the queue to catch changes from other instances and direct SQL writes. If a worker stops, its claim expires and another worker goes on from the last saved step. Membership changes revisit affected spaces and linked documents. A new profile can trigger a backfill across enrolled spaces.
+PostgreSQL queues changes in the same transaction as the write, for vectors and for the text of files. Repeated edits to one document or file share a job, for vectors one per model profile. Workers poll the queue to catch changes from other instances and direct SQL writes. If a worker stops, its claim expires and another worker goes on from the last saved step. Membership changes revisit affected spaces and linked documents. A new profile can trigger a backfill across enrolled spaces.
 
 Keep the provider settings, also whether an encoder is local, consistent across instances. When you change these settings with several servers, finish draining workers with the old settings so the new configuration can take over. A quota refusal delays the job and pauses that profile's worker. Check the document account and server budgets if indexing falls behind. A title match alone does not confirm that the encoder ran.
 
@@ -196,6 +196,13 @@ What waits in the queue. A row with a claim is being worked on, or its worker st
 SELECT profile, count(*) AS waiting, count(lease) AS claimed, min(ready_at) AS next
 FROM context.embedding_work
 GROUP BY profile;
+```
+
+The text files that wait to be read. If its time is up to a day away, the worker could not read the file, or nobody may have it read now:
+
+```sql
+SELECT count(*) AS waiting, count(lease) AS claimed, min(ready_at) AS next
+FROM context.file_text_work;
 ```
 
 If a model is missing, check `SELECT to_regtype('public.vector');`, provider variables, enrollments, writer permissions, and [worker logs](#follow-the-logs). `doctor` does not call the encoder, but `myctx embeddings check` does. Test `fallback` with a paraphrase sharing no words or aliases with a document.
