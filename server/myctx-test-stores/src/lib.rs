@@ -105,10 +105,9 @@ pub async fn init_test_keys(
         location,
         recipient_policy: RecipientPolicy::PqRequired,
         recipients: vec![recipient.clone()],
-        has_pinned_keys: false,
         local_roots: Vec::new(),
     };
-    init_keys(&setup, None, false).await
+    init_keys(&setup, None).await
 }
 
 /// Render a `[files.stores.<name>]` + `[files.stores.<name>.encryption]` TOML block for `LocalEncrypted`.

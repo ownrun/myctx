@@ -191,12 +191,7 @@ recipients = ["{pub1}"]
         Config::from_toml_for_encrypted_keys_init_with_env(&enc_boot_toml, local_enc_name, |_| {
             None
         })?;
-    let enc_g1 = Box::pin(init_keys(
-        &stores::key_setup(&enc_boot),
-        Some(parsed_id1),
-        false,
-    ))
-    .await?;
+    let enc_g1 = Box::pin(init_keys(&stores::key_setup(&enc_boot), Some(parsed_id1))).await?;
 
     let s3_boot_toml = format!(
         r#"
@@ -226,12 +221,7 @@ recipients = ["{pub1}"]
             "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some("secrete2e".to_string()),
             _ => None,
         })?;
-    let s3_g1 = Box::pin(init_keys(
-        &stores::key_setup(&s3_boot),
-        Some(parsed_id1),
-        false,
-    ))
-    .await?;
+    let s3_g1 = Box::pin(init_keys(&stores::key_setup(&s3_boot), Some(parsed_id1))).await?;
 
     // Mint generation 2 on `local_enc` via `rotate-gen --init-only`
     let enc_g1_toml = build_local_enc_toml(
@@ -1005,12 +995,7 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                     &store_name,
                     |_| None,
                 )?;
-                let g1 = Box::pin(init_keys(
-                    &stores::key_setup(&boot),
-                    Some(&parsed_id1),
-                    false,
-                ))
-                .await?;
+                let g1 = Box::pin(init_keys(&stores::key_setup(&boot), Some(&parsed_id1))).await?;
                 let g1_toml = build_local_enc_toml(
                     "local_enc",
                     &root,

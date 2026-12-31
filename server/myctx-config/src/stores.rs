@@ -133,7 +133,6 @@ pub fn key_setup(bundle: &EncryptedStoreBootstrapConfig) -> KeySetupOptions {
         },
         recipient_policy: recipient_policy(encryption.recipient_policy),
         recipients: encryption.recipients.clone(),
-        has_pinned_keys: encryption.store_id.is_some() || !encryption.generations.is_empty(),
         local_roots: bundle
             .files
             .local_stores()
@@ -445,35 +444,24 @@ recipients = ["{recipient}"]
     }
 
     #[test]
-    fn a_store_with_pinned_keys_is_not_new() -> Result<()> {
+    fn whoever_makes_a_store_knows_the_folders_of_all_local_ones() -> Result<()> {
         let config = three_stores()?;
         let name = StoreName::try_new("local_enc")?;
-        let mut settings = config
+        let settings = config
             .files
             .local_encrypted_store(&name)
-            .context("local_enc")?
-            .clone();
-        let setup = |local: &LocalEncryptedConfig| {
-            key_setup(&EncryptedStoreBootstrapConfig {
-                store_name: name.clone(),
-                files: config.files.clone(),
-                target: EncryptedStoreCliTarget::Local(Box::new(local.clone())),
-            })
-        };
-
-        let pinned = setup(&settings);
-        assert!(pinned.has_pinned_keys);
-        let roots: Vec<&str> = pinned
+            .context("local_enc")?;
+        let setup = key_setup(&EncryptedStoreBootstrapConfig {
+            store_name: name.clone(),
+            files: config.files.clone(),
+            target: EncryptedStoreCliTarget::Local(Box::new(settings.clone())),
+        });
+        let roots: Vec<&str> = setup
             .local_roots
             .iter()
             .map(|(name, _)| name.as_str())
             .collect();
         assert_eq!(roots, ["local", "local_enc"]);
-
-        settings.encryption.store_id = None;
-        assert!(setup(&settings).has_pinned_keys, "it has generations");
-        settings.encryption.generations.clear();
-        assert!(!setup(&settings).has_pinned_keys);
         Ok(())
     }
 }

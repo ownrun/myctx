@@ -198,7 +198,6 @@ pub(crate) mod tests {
     use secrecy::ExposeSecret as _;
 
     use super::*;
-    use crate::options::RecipientPolicy;
 
     /// The key file of generation 1 for a new store, and who can open it.
     pub(crate) fn new_key() -> Result<(AgeIdentities, StoreId, Vec<u8>)> {
@@ -210,7 +209,7 @@ pub(crate) mod tests {
         )?;
         let store_id = StoreId::now_v7();
         let (contents, _commitment) = KeyFileContents::generate(store_id, GenerationId::FIRST)?;
-        let file = contents.seal(&[recipient], RecipientPolicy::PqRequired)?;
+        let file = contents.seal(&[recipient])?;
         Ok((identities, store_id, file))
     }
 }
