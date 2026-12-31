@@ -31,10 +31,11 @@ use myctx_console_api::search::{
 use myctx_console_api::transfers::{FileStorageKind, UploadedFileView};
 use myctx_console_api::{ApiErrorBody, ApiErrorEnvelope};
 use myctx_types::{
-    AclRole, AgentId, BitwardenSettings, CircleAccess, CircleName, ConnectedAccountUuid,
-    ConnectorSettings, ImapFolder, MailSettings, OidcProviderId, PaperlessSettings,
-    ProviderRegistrationMode, QuestionUuid, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
-    SessionUuid, Sha256Hex, SpaceName, StoredOidcIssuer, UserId, Username, VersionUuid,
+    AccountAccess, AclRole, AgentId, BitwardenSettings, CircleAccess, CircleName,
+    ConnectedAccountUuid, ConnectorSettings, ImapFolder, MailSettings, OidcProviderId,
+    PaperlessSettings, ProviderRegistrationMode, QuestionUuid, RecordKind, RecordLevel,
+    RecordPrefix, RecordUuid, SessionUuid, Sha256Hex, SpaceName, StoredOidcIssuer, UserId,
+    Username, VersionUuid,
 };
 use uuid::{Uuid, uuid};
 
@@ -604,8 +605,6 @@ pub fn agent_view(id: &str, name: impl Into<String>) -> Result<AgentView> {
         revision: 1,
         selected: false,
         level: RecordLevel::Edit,
-        use_connected_accounts: false,
-        use_passwords: false,
         records: Vec::new(),
         circles: Vec::new(),
         tokens: Vec::new(),
@@ -837,6 +836,8 @@ fn connected_account_view(
         last_sync_count: 0,
         consecutive_errors: 0,
         last_error: None,
+        assistant_access: AccountAccess::Allow,
+        assistants: Vec::new(),
     }
 }
 

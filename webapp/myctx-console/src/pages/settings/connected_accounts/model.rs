@@ -1,16 +1,17 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use std::time::Duration;
 
+use leptos::prelude::*;
 use myctx_console_api::connected_accounts::{
     ConnectedAccountDraftView, ConnectedAccountForm, ConnectedAccountPayload, ConnectedAccountView,
     ConnectorKindWire, ImapTlsModeWire, SyncModeWire,
 };
 use myctx_types::{
-    ConnectedAccountName, ConnectedAccountNameError, ConnectedAccountUuid, ImapFolder,
-    ImapFolderError, MailLogin, MailPassword, MailSettings, PaperlessLogin, PaperlessSettings,
-    PaperlessToken, SenderRule, Tag, TagError,
+    AccountAccess, AgentId, ConnectedAccountName, ConnectedAccountNameError, ConnectedAccountUuid,
+    ImapFolder, ImapFolderError, MailLogin, MailPassword, MailSettings, PaperlessLogin,
+    PaperlessSettings, PaperlessToken, SenderRule, Tag, TagError,
 };
 use strum::VariantArray;
 use url::Url;
@@ -478,6 +479,7 @@ pub fn build_imap_payload(
     Ok(ConnectedAccountPayload {
         name,
         enabled: input.enabled,
+        assistant_access: None,
         system: ConnectedAccountForm::Imap {
             settings: MailSettings {
                 host: host.to_string(),
@@ -557,6 +559,7 @@ pub fn build_paperless_payload(
     Ok(ConnectedAccountPayload {
         name,
         enabled: input.enabled,
+        assistant_access: None,
         system: ConnectedAccountForm::Paperless {
             settings: PaperlessSettings {
                 base_url,
@@ -572,12 +575,60 @@ pub fn build_paperless_payload(
     })
 }
 
+/// What a person chose for one assistant, or without one for all of them.
+type AccessChoice = (Option<AgentId>, Option<AccountAccess>);
+
+/// What runs for each account. It stays while the person looks at another page, so that two saves never cross.
+#[derive(Clone, Copy)]
+pub struct AccountWork {
+    pub(super) busy: RwSignal<HashMap<ConnectedAccountUuid, BusyAction>>,
+    /// The last choice for assistants while another one is saved.
+    pub(super) next_access: StoredValue<HashMap<ConnectedAccountUuid, AccessChoice>>,
+}
+
+impl AccountWork {
+    pub fn new() -> Self {
+        Self {
+            busy: RwSignal::new(HashMap::new()),
+            next_access: StoredValue::new(HashMap::new()),
+        }
+    }
+}
+
+/// The accounts as the server has them now. One that the person changed since `before`, or changes now, stays as it is.
+pub(super) fn reloaded(
+    before: &[ConnectedAccountView],
+    now: &[ConnectedAccountView],
+    fresh: Vec<ConnectedAccountView>,
+    is_busy: impl Fn(ConnectedAccountUuid) -> bool,
+) -> Vec<ConnectedAccountView> {
+    let of = |list: &[ConnectedAccountView], id| list.iter().find(|one| one.id == id).cloned();
+    let added: Vec<_> = now
+        .iter()
+        .filter(|one| of(before, one.id).is_none() && of(&fresh, one.id).is_none())
+        .cloned()
+        .collect();
+    fresh
+        .into_iter()
+        .filter_map(|one| {
+            let (was, is) = (of(before, one.id), of(now, one.id));
+            if is_busy(one.id) || was != is {
+                is
+            } else {
+                Some(one)
+            }
+        })
+        .chain(added)
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum BusyAction {
+pub enum BusyAction {
     Save,
     Test,
     Sync,
     Toggle,
+    Access,
     Delete,
 }
 

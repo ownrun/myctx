@@ -39,6 +39,9 @@ pub(super) fn ImapConnectedAccountEditor(
     on_delete: Callback<ConnectedAccountView>,
     on_dismiss_draft: Callback<()>,
     on_unsaved: Callback<bool>,
+    /// What a new account needs besides the login, above the buttons.
+    #[prop(optional)]
+    children: Option<Children>,
 ) -> impl IntoView {
     let is_edit = initial.is_some();
     let edit_id = initial.as_ref().map(|(src, _)| src.id);
@@ -187,9 +190,12 @@ pub(super) fn ImapConnectedAccountEditor(
         }
     });
 
+    // Only a new value counts. Another change of the account must not undo what the person chose here.
+    let saved_enabled =
+        Memo::new(move |_| live_connected_account.with(|src| src.as_ref().map(|src| src.enabled)));
     Effect::new(move || {
-        if let Some(src) = live_connected_account.get() {
-            set_enabled.set(src.enabled);
+        if let Some(enabled) = saved_enabled.get() {
+            set_enabled.set(enabled);
         }
     });
 
@@ -1007,6 +1013,7 @@ pub(super) fn ImapConnectedAccountEditor(
                         </details>
                     </section>
 
+                    {children.map(|children| children())}
                     <div class="editor-footer">
                         <button
                             type="button"

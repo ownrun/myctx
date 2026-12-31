@@ -1,5 +1,5 @@
 mod actions;
-mod agents;
+pub(crate) mod agents;
 mod approvals;
 mod circles;
 pub mod sharing;

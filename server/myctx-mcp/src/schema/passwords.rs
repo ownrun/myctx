@@ -5,6 +5,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::connected_accounts::NotSearched;
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchPasswordsInput {
@@ -17,6 +19,8 @@ pub struct SearchPasswordsOutput {
     /// How many items fit. `items` has only the first ones.
     pub found: usize,
     pub lists: Vec<PasswordListStatus>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_searched: Vec<NotSearched>,
     /// The page where the person updates a list.
     pub update_page: String,
 }

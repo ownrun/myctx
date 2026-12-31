@@ -331,6 +331,7 @@ pub(super) fn SignedInRouteView(
                         connectors_enabled=session.connectors_enabled
                         connected_accounts=state.connected_accounts
                         set_connected_accounts=state.set_connected_accounts
+                        account_work=state.account_work
                         connected_account_defaults=session.connected_account_defaults.clone()
                         target_space=session.target_space.clone()
                         pending_draft=state.pending_draft

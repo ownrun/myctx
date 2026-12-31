@@ -3,13 +3,13 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::access::{AgentLimitsRequest, AgentView, RecordKind, RecordLevel};
-use myctx_types::{AgentId, AuthScope, USE_CONNECTED_ACCOUNTS_ALLOWS, USE_PASSWORDS_ALLOWS};
+use myctx_types::AgentId;
 
 use super::model::{active_agent_scopes, allowed_level, is_agent_connected};
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::ui::{AliveGuard, RadioLine, ToggleSwitch, record_level_label};
+use crate::ui::{AliveGuard, RadioLine, record_level_label};
 
-/// What an agent may do with ordinary records without asking, and whether it can use connected accounts and passwords. Each choice is saved at once.
+/// What an agent may do with ordinary records without asking. Each choice is saved at once.
 #[component]
 pub(super) fn AgentLevels(
     api: ConsoleApi,
@@ -35,15 +35,11 @@ pub(super) fn AgentLevels(
     };
     let agent = Memo::new(move |_| agents.with(find));
     let wanted = RwSignal::new(RecordLevel::Find);
-    let connected_accounts = RwSignal::new(false);
-    let passwords = RwSignal::new(false);
     // `saving` is also on while the page saves something else, such as a name.
     let saving_level = RwSignal::new(false);
     let show_saved = move || {
         if let Some(agent) = agents.with_untracked(find) {
             wanted.set(agent.level);
-            connected_accounts.set(agent.use_connected_accounts);
-            passwords.set(agent.use_passwords);
         }
     };
     Effect::new(move || {
@@ -53,10 +49,7 @@ pub(super) fn AgentLevels(
         }
     });
 
-    // A switch only if the person changed it, so that a new level never brings back an old one.
-    let save = move |level: RecordLevel,
-                     mut use_connected_accounts: Option<bool>,
-                     mut use_passwords: Option<bool>| {
+    let save = move |level: RecordLevel| {
         // With the arrow keys one choice follows another. The save that runs takes the last one too.
         if saving_level.get_untracked() {
             wanted.set(level);
@@ -66,12 +59,6 @@ pub(super) fn AgentLevels(
             return;
         }
         wanted.set(level);
-        if let Some(on) = use_connected_accounts {
-            connected_accounts.set(on);
-        }
-        if let Some(on) = use_passwords {
-            passwords.set(on);
-        }
         let (Some(alive), Some(client)) =
             (alive.token(), store.try_with_value(|(api, _)| api.clone()))
         else {
@@ -87,10 +74,7 @@ pub(super) fn AgentLevels(
                 let Some(now) = agents.with_untracked(find) else {
                     break Ok(());
                 };
-                if now.level == level
-                    && use_connected_accounts.is_none_or(|on| on == now.use_connected_accounts)
-                    && use_passwords.is_none_or(|on| on == now.use_passwords)
-                {
+                if now.level == level {
                     break Ok(());
                 }
                 let limits = AgentLimitsRequest {
@@ -99,8 +83,6 @@ pub(super) fn AgentLevels(
                     level,
                     records: None,
                     circles: None,
-                    use_connected_accounts,
-                    use_passwords,
                 };
                 let saved = client.update_agent_access(&now.id, &limits).await;
                 if saved.is_ok() {
@@ -116,10 +98,6 @@ pub(super) fn AgentLevels(
                             let _ = set_agents.try_update(|list| {
                                 if let Some(agent) = list.iter_mut().find(|a| a.id == now.id) {
                                     agent.level = level;
-                                    agent.use_connected_accounts = use_connected_accounts
-                                        .unwrap_or(agent.use_connected_accounts);
-                                    agent.use_passwords =
-                                        use_passwords.unwrap_or(agent.use_passwords);
                                 }
                             });
                         }
@@ -135,8 +113,6 @@ pub(super) fn AgentLevels(
                 if wanted.get_untracked() == level {
                     break Ok(());
                 }
-                use_connected_accounts = None;
-                use_passwords = None;
             };
             set_saving.set(false);
             saving_level.set(false);
@@ -165,42 +141,6 @@ pub(super) fn AgentLevels(
         }
         .map(|text| view! { <small>{text}</small> })
     };
-    let off = Memo::new(move |_| {
-        let agent = agent.get()?;
-        if agent.client == "external-as" {
-            Some("Always off here, because myctx cannot tell these apps apart.")
-        } else {
-            agent
-                .selected
-                .then_some("Always off for an assistant that is limited to a selection.")
-        }
-    });
-    let not_signed_in_for_connected_accounts = move || {
-        let (agent, now) = (agent.get()?, now_ms.get());
-        (is_agent_connected(&agent, now)
-            && !active_agent_scopes(&agent, now).contains(&AuthScope::ContextRead))
-        .then(|| view! { <div class="row-sub">"Its sign-in does not allow this."</div> })
-    };
-    let toggle = move |title: &'static str,
-                       allows: &'static str,
-                       value: RwSignal<bool>,
-                       on_toggle: Callback<()>| {
-        view! {
-            <div class="toggle-row">
-                <div class="row-main">
-                    <div class="row-title">{title}</div>
-                    <div class="row-sub row-sub-full">{move || off.get().unwrap_or(allows)}</div>
-                    {not_signed_in_for_connected_accounts}
-                </div>
-                <ToggleSwitch
-                    checked=value
-                    aria_label=title
-                    disabled=Signal::derive(move || disabled.get() || saving.get() || off.get().is_some())
-                    on_toggle
-                />
-            </div>
-        }
-    };
     let locked = move || disabled.get() || saving.get() && !saving_level.get();
     let options = RecordLevel::VARIANTS
         .iter()
@@ -218,7 +158,7 @@ pub(super) fn AgentLevels(
                         options
                         value=wanted
                         disabled=Signal::derive(locked)
-                        on_pick=Callback::new(move |level| save(level, None, None))
+                        on_pick=Callback::new(save)
                     />
                     {move || limit(RecordKind::Document, "documents")}
                     {move || limit(RecordKind::File, "files")}
@@ -230,18 +170,7 @@ pub(super) fn AgentLevels(
             </div>
             <p>"Each level includes the one before it. Below Edit, it asks you before it reads or edits more, and it cannot add, archive or share anything."</p>
             {connectors_enabled.then(|| view! {
-                {toggle(
-                    "Use connected accounts",
-                    USE_CONNECTED_ACCOUNTS_ALLOWS,
-                    connected_accounts,
-                    Callback::new(move |()| save(wanted.get_untracked(), Some(!connected_accounts.get_untracked()), None)),
-                )}
-                {toggle(
-                    "Use passwords",
-                    USE_PASSWORDS_ALLOWS,
-                    passwords,
-                    Callback::new(move |()| save(wanted.get_untracked(), None, Some(!passwords.get_untracked()))),
-                )}
+                <p>"Which of your connected accounts it may use is on the page of each account. An app that cannot be identified, or that is limited to a selection, can use none."</p>
             })}
         </section>
     }

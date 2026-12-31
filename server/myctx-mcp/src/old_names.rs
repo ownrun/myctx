@@ -51,6 +51,7 @@ const UNSHARE: &str = "`unshare` with `ids`, and `member` or `circle`";
 const ORIENT: &str = "`orient`, which lists the circles and the names of the archived ones";
 const LISTS: &str = "`search_records`, which has a `limit` and pages";
 const EXPIRING: &str = "`expiring_within_days` of `search_records`, which includes what is overdue";
+const USE_ACCOUNT: &str = "`use_account` with the ID of one account of `connected_accounts` in `orient`, to ask for it. Only the person can take an account away, on its page";
 const ITEM: &str = "`item` from `search_account_items`";
 const ITEMS: &str = "`items` from `search_account_items`";
 
@@ -106,11 +107,9 @@ const INPUTS: &[OldName] = &[
     ("manage_connected_account", "plugin_id", "`account_id`"),
     ("manage_connected_account", "external_key", ITEMS),
     ("get_password", "plugin_id", "`account_id`"),
-    (
-        "manage_assistant",
-        "use_plugins",
-        "`use_connected_accounts`",
-    ),
+    ("manage_assistant", "use_plugins", USE_ACCOUNT),
+    ("manage_assistant", "use_connected_accounts", USE_ACCOUNT),
+    ("manage_assistant", "use_passwords", USE_ACCOUNT),
 ];
 
 /// What is wrong with a call that uses an old name.
@@ -155,7 +154,7 @@ mod tests {
     #[case::plugin_tool("manage_plugin", json!({ "action": "sync" }), "`manage_connected_account`")]
     #[case::source_tool("search_sources", json!({ "query": "x" }), "`search_account_items`")]
     #[case::plugin("get_password", json!({ "plugin_id": "1" }), "`account_id`")]
-    #[case::switch("manage_assistant", json!({ "use_plugins": true }), "`use_connected_accounts`")]
+    #[case::switch("manage_assistant", json!({ "use_passwords": true }), "`use_account`")]
     #[case::action("manage_record", json!({ "action": "move_space" }), "`action: move`")]
     #[case::input("manage_record_access", json!({ "action": "share", "access": "read" }), "`role`")]
     #[case::text("save_record", json!({ "body": "x" }), "`text`")]

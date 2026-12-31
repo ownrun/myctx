@@ -156,6 +156,7 @@ pub fn parse_connected_account_payload(
         settings: connections.check_settings(kind, settings)?,
         login,
         enabled: payload.enabled,
+        assistant_access: payload.assistant_access,
     })
 }
 

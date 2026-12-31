@@ -19,6 +19,7 @@ INSERT INTO hidden VALUES
   ('context.record_texts', 'record_id = ANY($1)'),
   ('context.record_versions', 'record_id = ANY($1)'),
   ('context.record_words', 'record_id = ANY($1)'),
+  ('context.agent_accounts', 'true'),
   ('context.agent_circles', 'true'),
   ('context.agent_records', 'true'),
   ('context.agent_scopes', 'true'),
@@ -47,7 +48,8 @@ INSERT INTO open VALUES
   ('context.my_circle_access_any(text)'), ('context.my_circle_member_exists(text)'), ('context.my_circles()'),
   ('context.circle_has_sensitive(text)'), ('context.may_link(uuid,uuid,text)'), ('context.may_open_circles()'),
   ('context.circle_opens_record(text,uuid)'), ('context.files_to_share(uuid,uuid,text)'),
-  ('context.my_is_enabled()'), ('context.may_use_connected_accounts()'), ('context.may_use_passwords()'),
+  ('context.my_is_enabled()'), ('context.may_see_accounts()'), ('context.may_use_account(uuid)'),
+  ('context.my_account_access(uuid)'),
   ('context.agent_level()'),
   ('context.my_level(text)'),
   ('context.my_record_access(uuid)'),
@@ -124,6 +126,9 @@ BEGIN
   INSERT INTO context.agent_scopes VALUES (mom, repeat('a', 64), '{context:read}', now() + interval '1 hour');
   INSERT INTO context.agent_records VALUES (mom, repeat('a', 64), doc);
   INSERT INTO context.agent_circles VALUES (mom, repeat('a', 64), 'n_trip');
+  WITH added AS (INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
+    VALUES (mom, 'Mail', 'imap', '{}', decode('02' || repeat('00', 48), 'hex')) RETURNING id)
+  INSERT INTO context.agent_accounts SELECT mom, repeat('a', 64), id, 'allow' FROM added;
   INSERT INTO context.record_grants (user_id, record_id, agent_id, asked, binding)
     VALUES (mom, file, repeat('a', 64), 'read', 'token') RETURNING id INTO approval;
   INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records)
@@ -195,7 +200,10 @@ BEGIN
     ('context.forget_agent(text)', 'SELECT context.forget_agent(repeat(''a'', 64))'),
     ('context.limit_new_agents(boolean)', 'SELECT context.limit_new_agents(true)'),
     ('context.new_agents_limited()', 'SELECT context.new_agents_limited()'),
-    ('context.set_agent_access(text,bigint,boolean,text,uuid[],text[],boolean,boolean)',
+    ('context.my_accounts()', 'SELECT name FROM context.my_accounts()'),
+    ('context.set_account_access(uuid,text)', 'SELECT context.set_account_access(uuidv7(), ''allow'')'),
+    ('context.set_agent_account(text,uuid,text)', 'SELECT context.set_agent_account(repeat(''a'', 64), uuidv7(), ''allow'')'),
+    ('context.set_agent_access(text,bigint,boolean,text,uuid[],text[])',
       'SELECT context.set_agent_access(repeat(''a'', 64), 0, false, ''edit'', ''{}'', ''{}'')');
 
   WITH granted AS (

@@ -9,7 +9,9 @@ use myctx_records::texts::RowSealed as _;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,
 };
-use myctx_types::{ApprovalTime, ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind};
+use myctx_types::{
+    ApprovalTime, ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, RecordUuid,
+};
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -276,11 +278,12 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
     .execute(&owner)
     .await?;
 
-    // Everything that the mailbox has in the database, by the names that hold now.
+    // Everything that the mailbox has in the database, by the names that hold now, but not its setting for assistants,
+    // which the versions before did not have.
     let stored = async |connected_account: &str| -> Result<String> {
         let sql = format!(
             "SELECT jsonb_build_array(
-               (SELECT jsonb_agg(to_jsonb(p)) FROM ingest.{connected_account}s p),
+               (SELECT jsonb_agg(to_jsonb(p) - 'assistant_access') FROM ingest.{connected_account}s p),
                (SELECT jsonb_agg(jsonb_build_array({connected_account}_id, part, place, updated_at)) FROM ingest.sync_places),
                (SELECT jsonb_agg(jsonb_build_array({connected_account}_id, external_key)) FROM ingest.email_triage),
                (SELECT jsonb_agg(jsonb_build_array({connected_account}_id, action, details) ORDER BY id) FROM ingest.audit_log),
@@ -331,6 +334,13 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
         assert_eq!(stored("connected_account").await?, before);
         opens("connected_account").await?;
     }
+    // An upgrade restarts the server. Its old connections still know the types that are gone.
+    sqlx::query(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+         WHERE datname = current_database() AND usename = 'myctx_mcp'",
+    )
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
     let draft = alice
         .get_json(&format!("/api/connected-accounts/draft/{link}"))
         .await?;
@@ -351,7 +361,6 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
 /// New messages of a known conversation go to its document, wherever that is now.
 pub async fn known_conversations(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    env.use_connected_accounts(&[&jwt]).await?;
     let connected_account = mail_connected_account(&alice, "manual").await?;
     let import = json!({ "items": mails(&connected_account, &[203, 204]), "prefix": "Visa/2026" });
     let first = alice.post_json(IMPORT, import, StatusCode::OK).await?;
@@ -443,7 +452,6 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
 /// A person took the import key and a file away. Replies still find the document, and bring only what is new.
 pub async fn replies_to_changed_conversations(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    env.use_connected_accounts(&[&jwt]).await?;
     let connected_account = mail_connected_account(&alice, "manual").await?;
     let save = "import_account_items";
     let import =
@@ -506,7 +514,6 @@ pub async fn replies_to_changed_conversations(env: &TestServer) -> Result<()> {
 /// The level of an assistant also limits what it imports, and nothing is left out without a word.
 pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    env.use_connected_accounts(&[&jwt]).await?;
     let mailbox = mail_connected_account(&alice, "manual").await?;
     let paperless = paperless_payload(env, "Scans");
     let paperless = alice
@@ -516,6 +523,8 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     let email =
         json!({ "items": [mail(&mailbox, 202)], "prefix": "Receipts", "reason": "receipt" });
     let lease = json!({ "items": [lease(paperless)], "reason": "lease" });
+    // The first call makes the assistant known.
+    env.tool_ok(&jwt, "orient", json!({})).await?;
     let agents = alice.get_json("/api/agents").await?;
     let agent = format!("/api/agents/{}", json_str(&agents[0], "id")?);
     let limit = async |revision: i32, level: &str| {
@@ -606,21 +615,26 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
-/// Only the person turns on "Use connected accounts", in the console or with one click when the assistant asks.
-pub async fn the_switch_use_connected_accounts(env: &TestServer) -> Result<()> {
+/// Allow, Ask and Deny: the person sets them, or allows one account with a click when the assistant asks.
+pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
     let sign_in = |client: &str, scopes: &str| {
         let mcp = env.url("/mcp");
         env.rauthy
             .sign_client_token(&mcp, "rauthy-sub-alice", scopes, client)
     };
-    let jwt = sign_in("app", FULL_MCP_SCOPES)?;
+    let (jwt, other) = (
+        sign_in("app", FULL_MCP_SCOPES)?,
+        sign_in("other", FULL_MCP_SCOPES)?,
+    );
     let mailbox = mail_connected_account(&alice, "auto").await?;
     env.sync_engine.sync_due_connected_accounts().await?;
     let item = mail(&mailbox, 202);
     let search = json!({ "account_id": mailbox });
+    let link = json!({ "action": "setup_link", "kind": "imap" });
+    let (find, manage) = ("search_account_items", "manage_assistant");
     let calls = [
-        ("search_account_items", search.clone()),
+        (find, search.clone()),
         ("get_account_item", json!({ "item": item })),
         (
             "import_account_items",
@@ -628,11 +642,15 @@ pub async fn the_switch_use_connected_accounts(env: &TestServer) -> Result<()> {
         ),
         (
             "manage_connected_account",
-            json!({ "action": "setup_link", "kind": "imap" }),
+            json!({ "action": "setup_link", "account_id": mailbox }),
         ),
         (
             "manage_connected_account",
             json!({ "action": "sync", "account_id": mailbox }),
+        ),
+        (
+            "manage_connected_account",
+            json!({ "action": "test", "account_id": mailbox }),
         ),
         (
             "manage_connected_account",
@@ -641,89 +659,186 @@ pub async fn the_switch_use_connected_accounts(env: &TestServer) -> Result<()> {
     ];
     let all_refused = async |jwt: &str, code: &str| {
         for (tool, args) in &calls {
-            env.tool_err(jwt, tool, args.clone(), code).await?;
+            let refused = env.tool_err(jwt, tool, args.clone(), code).await?;
+            if code == "ACCOUNT_NOT_ALLOWED" {
+                let named = &refused["error"]["details"]["account_id"];
+                assert_eq!(*named, json!(mailbox), "{tool}: {refused}");
+            }
         }
         anyhow::Ok(())
     };
+    let account = async |jwt: &str| {
+        let start = env.tool_ok(jwt, "orient", json!({})).await?;
+        anyhow::Ok(start["connected_accounts"][0].clone())
+    };
+    let page = format!("/api/connected-accounts/{mailbox}");
+    let set_account = async |access: &str| {
+        let access = json!({ "access": access });
+        let path = format!("{page}/access");
+        let saved = alice.put_status(&path, access, StatusCode::OK).await?;
+        anyhow::Ok(saved.json::<Value>().await?)
+    };
 
-    // It starts off, and the old scopes do not replace it. What the sync saved is an ordinary record.
-    all_refused(&jwt, "CONNECTED_ACCOUNTS_OFF").await?;
-    let old = sign_in(
-        "old",
-        &format!("{FULL_MCP_SCOPES} sources:read sources:write"),
-    )?;
-    all_refused(&old, "CONNECTED_ACCOUNTS_OFF").await?;
-    let start = env.tool_ok(&jwt, "orient", json!({})).await?;
-    assert_eq!(start["use_connected_accounts"], false);
-    assert!(start.get("connected_accounts").is_none(), "{start}");
+    // A mailbox starts with Allow, for each assistant.
+    for jwt in [&jwt, &other] {
+        env.tool_ok(jwt, find, search.clone()).await?;
+    }
+    let seen = account(&jwt).await?;
+    assert_eq!(seen["access"], "allow");
+    assert_eq!(seen["enabled"], true);
+
+    // With Ask an assistant knows that the mailbox is there, but nothing from inside. It counts from the next call on.
+    // What the sync saved is an ordinary record.
+    let changed = set_account("ask").await?;
+    assert_eq!(changed["connected_account"]["assistant_access"], "ask");
+    all_refused(&jwt, "ACCOUNT_NOT_ALLOWED").await?;
+    assert_eq!(
+        account(&jwt).await?,
+        json!({ "id": mailbox, "kind": "imap", "name": seen["name"], "access": "ask" })
+    );
+    let found = env.tool_ok(&jwt, find, json!({})).await?;
+    assert_eq!(found["items"], json!([]));
+    assert_eq!(found["not_searched"][0]["account_id"], json!(mailbox));
+    assert_eq!(found["not_searched"][0]["access"], "ask");
+    let hint = json_str(&found["not_searched"][0], "message")?;
+    assert!(hint.contains("`use_account`"), "{hint}");
+    let scans = env
+        .tool_ok(&jwt, find, json!({ "kind": "paperless" }))
+        .await?;
+    assert!(scans.get("not_searched").is_none(), "{scans}");
+    // Paperless cannot search by sender, so asking for it would not help.
+    let paperless = alice
+        .post_json(
+            "/api/connected-accounts",
+            paperless_payload(env, "Scans"),
+            StatusCode::CREATED,
+        )
+        .await?;
+    let paperless = json_str(&paperless["connected_account"], "id")?;
+    let paperless = format!("/api/connected-accounts/{paperless}");
+    alice
+        .put_status(
+            &format!("{paperless}/access"),
+            json!({ "access": "ask" }),
+            StatusCode::OK,
+        )
+        .await?;
+    let left_out = async |search: Value| {
+        let found = env.tool_ok(&jwt, find, search).await?;
+        anyhow::Ok(json_arr(&found, "not_searched")?.len())
+    };
+    assert_eq!(left_out(json!({})).await?, 2);
+    assert_eq!(left_out(json!({ "from": "shop" })).await?, 1);
+    alice.delete_json(&paperless, None, StatusCode::OK).await?;
+    env.tool_ok(&jwt, "manage_connected_account", link.clone())
+        .await?;
     let saved = env
         .tool_ok(&jwt, "search_records", json!({ "kind": "document" }))
         .await?;
     let saved = json!({ "id": saved["records"][0]["id"] });
     env.tool_ok(&jwt, "get_record", saved).await?;
 
-    // One click turns it on, and the page says what that means.
-    let on = json!({ "use_connected_accounts": true, "reason": "find the ticket" });
+    // One click sets this assistant to Allow, and the page says what that means.
+    let ask = json!({ "use_account": mailbox, "reason": "find the ticket" });
+    let mut both = ask.clone();
+    both["level"] = json!("read");
+    env.tool_err(&jwt, manage, both, "INVALID_INPUT").await?;
+    let unknown = json!({ "use_account": RecordUuid::now_v7(), "reason": "find the ticket" });
+    env.tool_err(&jwt, manage, unknown, "NOT_FOUND").await?;
     let asked = env
-        .tool_err(&jwt, "manage_assistant", on.clone(), "PERSON_REQUIRED")
+        .tool_err(&jwt, manage, ask.clone(), "PERSON_REQUIRED")
         .await?;
-    all_refused(&jwt, "CONNECTED_ACCOUNTS_OFF").await?;
+    all_refused(&jwt, "ACCOUNT_NOT_ALLOWED").await?;
     let change = alice.answer_change(&asked, true).await?;
+    let title = json_str(&change, "title")?;
+    assert!(title.contains(json_str(&seen, "name")?), "{title}");
     let effects = change["effects"].to_string();
     [
-        "read everything in your mailboxes",
-        "those that you connect later",
+        "read everything in this mailbox",
         "login codes",
-        "import from them only as far as",
+        "import from it only as far as",
+        "until you change it",
     ]
     .into_iter()
     .for_each(|warning| assert!(effects.contains(warning), "{warning}: {change}"));
-    env.tool_ok(&jwt, "search_account_items", search.clone())
+    env.tool_ok(&jwt, find, search.clone()).await?;
+    env.tool_err(&jwt, manage, ask.clone(), "INVALID_INPUT")
         .await?;
-    let start = env.tool_ok(&jwt, "orient", json!({})).await?;
-    assert_eq!(start["use_connected_accounts"], true);
-    assert_eq!(start["connected_accounts"][0]["id"], json!(mailbox));
-    // Another assistant of the same person still has to ask.
-    all_refused(&old, "CONNECTED_ACCOUNTS_OFF").await?;
+    // Another assistant of the same person still has to ask, and after a no it cannot ask again.
+    all_refused(&other, "ACCOUNT_NOT_ALLOWED").await?;
+    let asked = env
+        .tool_err(&other, manage, ask.clone(), "PERSON_REQUIRED")
+        .await?;
+    alice.answer_change(&asked, false).await?;
+    env.tool_err(&other, manage, ask.clone(), "REQUEST_DENIED")
+        .await?;
 
+    // The page of the account lists both. A setting of its own wins over the one of the account.
+    let shown = set_account("deny").await?["connected_account"].clone();
+    let assistants = json_arr(&shown, "assistants")?;
     let agents = alice.get_json("/api/agents").await?;
-    let agent = agents
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|agent| agent["client"] == "app")
-        .context("the assistant")?;
-    assert_eq!(agent["use_connected_accounts"], true);
-    let path = format!("/api/agents/{}", json_str(agent, "id")?);
-    let set = async |limits: Value| {
-        let mut limits = limits;
+    let id_of = |client: &str| {
+        let agents = agents.as_array().into_iter().flatten();
+        let mut found = agents.filter(|agent| agent["client"] == client);
+        let agent = found.next().context("the assistant")?;
+        anyhow::Ok(json_str(agent, "id")?.to_owned())
+    };
+    let own = |shown: &[Value], id: &str| {
+        let mut found = shown.iter().filter(|assistant| assistant["id"] == id);
+        found.next().map(|assistant| assistant["access"].clone())
+    };
+    let (app, second) = (id_of("app")?, id_of("other")?);
+    assert_eq!(own(assistants, &app), Some(json!("allow")));
+    assert_eq!(own(assistants, &second), Some(Value::Null));
+    env.tool_ok(&jwt, find, search.clone()).await?;
+    all_refused(&other, "ACCOUNT_NOT_ALLOWED").await?;
+    env.tool_err(&other, manage, ask.clone(), "ACCOUNT_NOT_ALLOWED")
+        .await?;
+    let set_app = async |access: Value| {
+        let path = format!("{page}/assistants/{app}");
+        let access = json!({ "access": access });
+        alice.put_status(&path, access, StatusCode::OK).await
+    };
+    set_app(Value::Null).await?;
+    all_refused(&jwt, "ACCOUNT_NOT_ALLOWED").await?;
+    set_app(json!("allow")).await?;
+    env.tool_ok(&jwt, find, search.clone()).await?;
+
+    // Nobody else changes it.
+    let bob = env.bob_web().await?;
+    let allow = json!({ "access": "allow" });
+    for path in [format!("{page}/access"), format!("{page}/assistants/{app}")] {
+        bob.put_status(&path, allow.clone(), StatusCode::NOT_FOUND)
+            .await?;
+    }
+
+    // A selection hides all accounts, also with a sign-in that allows less, because another one would not help.
+    let path = format!("/api/agents/{app}");
+    let limit = async |mut limits: Value| {
         limits["revision"] = alice.get_json(&path).await?["revision"].clone();
         limits["level"] = json!("edit");
         alice.put_status(&path, limits, StatusCode::OK).await
     };
-    // Off works from the next call on.
-    set(json!({ "selected": false, "use_connected_accounts": false })).await?;
-    all_refused(&jwt, "CONNECTED_ACCOUNTS_OFF").await?;
-    set(json!({ "selected": false, "use_connected_accounts": true })).await?;
-    // The level alone leaves it on. A selection turns it off, and then asking for it alone does not help.
-    set(json!({ "selected": false })).await?;
-    env.tool_ok(&jwt, "search_account_items", search).await?;
-    set(json!({ "selected": true, "records": [], "circles": [] })).await?;
+    limit(json!({ "selected": true, "records": [], "circles": [] })).await?;
     all_refused(&jwt, "WRITE_ACCESS_DENIED").await?;
-    // Also with a sign-in that allows less, because another one would not help.
     all_refused(&sign_in("app", "context:read")?, "WRITE_ACCESS_DENIED").await?;
-    let manage = "manage_assistant";
-    env.tool_err(&jwt, manage, on.clone(), "WRITE_ACCESS_DENIED")
+    env.tool_err(
+        &jwt,
+        "manage_connected_account",
+        link,
+        "WRITE_ACCESS_DENIED",
+    )
+    .await?;
+    env.tool_err(&jwt, manage, ask.clone(), "WRITE_ACCESS_DENIED")
         .await?;
-    let mut both = on.clone();
-    both["selected_only"] = json!(true);
-    env.tool_err(&jwt, manage, both.clone(), "INVALID_INPUT")
-        .await?;
-    both["selected_only"] = json!(false);
-    let asked = env.tool_err(&jwt, manage, both, "PERSON_REQUIRED").await?;
-    alice.answer_change(&asked, true).await?;
-    let start = env.tool_ok(&jwt, "orient", json!({})).await?;
-    assert_eq!(start["use_connected_accounts"], true);
+    assert_eq!(account(&jwt).await?, Value::Null);
+    // Without it the settings count again, and the page of the request says so.
+    let all = json!({ "selected_only": false, "reason": "find the ticket" });
+    let asked = env.tool_err(&jwt, manage, all, "PERSON_REQUIRED").await?;
+    let change = alice.answer_change(&asked, true).await?;
+    let effects = change["effects"].to_string();
+    assert!(effects.contains("accounts count again"), "{change}");
+    env.tool_ok(&jwt, find, search).await?;
 
     // The sign-in still counts.
     let reads = sign_in("app", "context:read vault:read")?;
@@ -738,11 +853,11 @@ pub async fn the_switch_use_connected_accounts(env: &TestServer) -> Result<()> {
     // Nobody knows which app would read the mail.
     let unknown = sign_in("", FULL_MCP_SCOPES)?;
     all_refused(&unknown, "WRITE_ACCESS_DENIED").await?;
-    env.tool_err(&unknown, manage, on.clone(), "WRITE_ACCESS_DENIED")
+    env.tool_err(&unknown, manage, ask.clone(), "WRITE_ACCESS_DENIED")
         .await?;
     // A server without connected accounts has nothing to ask for.
     let refused = env
-        .tool_on_replica(env.config.clone(), &old, manage, on)
+        .tool_on_replica(env.config.clone(), &jwt, manage, ask)
         .await?;
     assert_eq!(refused["error"]["code"], "INVALID_INPUT");
     Ok(())
@@ -751,7 +866,6 @@ pub async fn the_switch_use_connected_accounts(env: &TestServer) -> Result<()> {
 /// Paging through a mailbox, choosing attachments and testing a connection.
 pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    env.use_connected_accounts(&[&jwt]).await?;
     let connected_account = mail_connected_account(&alice, "manual").await?;
     let search = async |inputs: Value| env.tool_ok(&jwt, "search_account_items", inputs).await;
     let first = search(json!({ "query": "weekly", "limit": 2 })).await?;
@@ -772,7 +886,6 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
     }
     // Somebody else hears about it what they hear about a connected account that does not exist.
     let bob = env.bob_jwt()?;
-    env.use_connected_accounts(&[&bob]).await?;
     let nowhere = "01950000-0000-7000-8000-00000000c404";
     let of_alice =
         search(json!({ "account_id": connected_account, "query": "weekly", "limit": 2 })).await?;
@@ -893,7 +1006,6 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
 /// The approval for a sensitive record also counts for the mail or Paperless document that it came from.
 pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    env.use_connected_accounts(&[&jwt]).await?;
     let mailbox = mail_connected_account(&alice, "manual").await?;
     let paperless = paperless_payload(env, "Scans");
     let paperless = alice
@@ -1158,7 +1270,6 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
 /// For an assistant, what is in the trash was never in the mailbox or in Paperless. A person still sees it there.
 pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    env.use_connected_accounts(&[&jwt]).await?;
     let mailbox = mail_connected_account(&alice, "manual").await?;
     let paperless = paperless_payload(env, "Scans");
     let paperless = alice
@@ -1338,7 +1449,6 @@ pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
 
     // The items of somebody else are not there either.
     let bob = env.bob_jwt()?;
-    env.use_connected_accounts(&[&bob]).await?;
     for (tool, args) in [
         ("get_account_item", json!({ "item": receipt })),
         ("import_account_items", import(&[&receipt])),

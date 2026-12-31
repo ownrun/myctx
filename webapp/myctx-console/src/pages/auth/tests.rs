@@ -293,6 +293,33 @@ fn activity_says_what_happened_to_a_record_and_hides_what_is_gone() -> anyhow::R
         sentence("request.use", secret)?,
         "Research Bot was allowed to read the one-time code of an item in your password manager"
     );
+    [
+        (
+            "request.ask",
+            serde_json::json!({"do": "use_account"}),
+            "An assistant asked to use a connected account",
+        ),
+        (
+            "account.access",
+            serde_json::json!({"access": "deny", "account_name": "Family mail"}),
+            "Set \"Family mail\" to Deny for assistants",
+        ),
+        (
+            "agent.account",
+            serde_json::json!({"access": "ask", "agent_name": "Research Bot"}),
+            "Set a connected account to Ask for Research Bot",
+        ),
+        (
+            "agent.account",
+            serde_json::json!({"access": null, "agent_name": "Research Bot"}),
+            "Let the setting of a connected account count for Research Bot",
+        ),
+    ]
+    .into_iter()
+    .try_for_each(|(action, details, expected)| {
+        assert_eq!(sentence(action, details)?, expected);
+        anyhow::Ok(())
+    })?;
     let deleted = |version: Option<u32>| serde_json::json!({"agent_name": "Research Bot", "do": "delete", "title": "Boiler", "records": 1, "version": version});
     assert_eq!(
         sentence("request.allow", deleted(None))?,

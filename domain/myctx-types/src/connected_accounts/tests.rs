@@ -26,6 +26,21 @@ fn connected_account_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> 
     assert_eq!(ConnectorKind::default(), ConnectorKind::Imap);
     assert!("dropbox".parse::<ConnectorKind>().is_err());
 
+    assert_enum_roundtrip(AccountAccess::VARIANTS)?;
+    assert!("Allow".parse::<AccountAccess>().is_err());
+    // The names of all logins say a lot about a person.
+    assert_eq!(
+        ConnectorKind::VARIANTS
+            .iter()
+            .map(|kind| AccountAccess::default_of(*kind))
+            .collect::<Vec<_>>(),
+        [
+            AccountAccess::Allow,
+            AccountAccess::Allow,
+            AccountAccess::Ask
+        ]
+    );
+
     assert_enum_roundtrip(ImapTlsMode::VARIANTS)?;
     assert_eq!(ImapTlsMode::default(), ImapTlsMode::Implicit);
     assert!("plaintext".parse::<ImapTlsMode>().is_err());

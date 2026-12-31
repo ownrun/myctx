@@ -196,64 +196,6 @@ BEGIN
   PERFORM pg_temp.same('limit new ones', context.limit_new_agents(true)::text, 'true');
   PERFORM pg_temp.assistant(uid, 'newcomer');
   PERFORM pg_temp.same('a new assistant', pg_temp.sees(), NULL);
-
-  -- "Use connected accounts" starts off. It does not go with a selection, and only the person turns it on.
-  PERFORM pg_temp.console(uid);
-  PERFORM context.limit_new_agents(false);
-  PERFORM pg_temp.assistant(uid, 'reader');
-  aid := current_setting('myctx.agent_id');
-  FOR item IN SELECT * FROM (VALUES
-      ('at first', NULL::boolean, NULL::boolean, true, 'f'), ('with a selection', true, true, false, 'f'), ('on', false, true, true, 't'),
-      ('without a new value', false, NULL, true, 't'), ('off', false, false, true, 'f'), ('on again', false, true, true, 't'),
-      ('then a selection', true, NULL, true, 'f'), ('no selection any more', false, NULL, true, 'f')
-    ) x (what, limited, connected_accounts, saved, now) LOOP
-    PERFORM pg_temp.console(uid);
-    IF item.limited IS NOT NULL THEN
-      SELECT access_revision INTO revision FROM context.agents WHERE agent_id = aid;
-      PERFORM pg_temp.same(item.what || ': saved',
-        context.set_agent_access(aid, revision, item.limited, 'read', NULL, NULL, item.connected_accounts)::text, item.saved::text);
-    END IF;
-    PERFORM pg_temp.assistant(uid, 'reader');
-    PERFORM pg_temp.same(item.what, context.may_use_connected_accounts()::text, CASE item.now WHEN 't' THEN 'true' ELSE 'false' END);
-  END LOOP;
-  PERFORM pg_temp.same('"Use passwords" with it', context.may_use_passwords()::text, 'false');
-  PERFORM pg_temp.same('an assistant turns it on itself',
-    context.set_agent_access(aid, revision + 1, false, 'read', NULL, NULL, true)::text, 'false');
-  -- Apps that cannot be identified share one entry. Their other settings still work.
-  PERFORM pg_temp.assistant(uid, 'external-as');
-  aid := current_setting('myctx.agent_id');
-  PERFORM pg_temp.console(uid);
-  PERFORM pg_temp.same('on for unidentified apps', context.set_agent_access(aid, 0, false, 'read', NULL, NULL, true)::text, 'false');
-  PERFORM pg_temp.same('off for unidentified apps', context.set_agent_access(aid, 0, false, 'read', NULL, NULL, false)::text, 'true');
-  PERFORM pg_temp.same('passwords for unidentified apps', context.set_agent_access(aid, 1, false, 'read', NULL, NULL, NULL, true)::text, 'false');
-
-  -- "Use passwords" works the same way, and neither switch turns on the other.
-  PERFORM pg_temp.assistant(uid, 'finder');
-  aid := current_setting('myctx.agent_id');
-  FOR item IN SELECT * FROM (VALUES
-      (0, 'with a selection', true, true, false, 'false'), (0, 'on', false, true, true, 'true'),
-      (1, 'without a new value', false, NULL, true, 'true'), (2, 'off', false, false, true, 'false'),
-      (3, 'on again', false, true, true, 'true'), (4, 'then a selection', true, NULL, true, 'false'),
-      (5, 'no selection any more', false, NULL, true, 'false'), (6, 'on for the last time', false, true, true, 'true')
-    ) x (rev, what, limited, passwords, saved, now) LOOP
-    PERFORM pg_temp.console(uid);
-    PERFORM pg_temp.same('passwords ' || item.what || ': saved',
-      context.set_agent_access(aid, item.rev, item.limited, 'read', NULL, NULL, NULL, item.passwords)::text, item.saved::text);
-    PERFORM pg_temp.assistant(uid, 'finder');
-    PERFORM pg_temp.same('passwords ' || item.what, context.may_use_passwords()::text, item.now);
-    PERFORM pg_temp.same('connected accounts with passwords ' || item.what, context.may_use_connected_accounts()::text, 'false');
-  END LOOP;
-  PERFORM set_config('myctx.scopes', 'vault:read,vault:write', true);
-  PERFORM pg_temp.same('passwords with a sign-in for files', context.may_use_passwords()::text, 'false');
-
-  -- The person, the sync, and a caller without a scope for documents.
-  PERFORM pg_temp.console(uid);
-  PERFORM pg_temp.same('the person', context.may_use_connected_accounts()::text, 'true');
-  PERFORM set_config('myctx.scopes', 'context:read,context:write,vault:read,vault:write', true), set_config('myctx.caller', 'background', true);
-  PERFORM pg_temp.same('the sync', context.may_use_connected_accounts()::text, 'true');
-  PERFORM pg_temp.same('the sync and passwords', context.may_use_passwords()::text, 'false');
-  PERFORM set_config('myctx.scopes', 'vault:read', true);
-  PERFORM pg_temp.same('a scope for files', context.may_use_connected_accounts()::text, 'false');
 END;
 $$;
 ROLLBACK;

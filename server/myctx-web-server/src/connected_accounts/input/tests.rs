@@ -50,6 +50,7 @@ fn mailbox(
     Ok(ConnectedAccountPayload {
         name: ConnectedAccountName::try_new("Alice Private Inbox")?,
         enabled: true,
+        assistant_access: None,
         system: ConnectedAccountForm::Imap {
             settings,
             login: MailLogin {
@@ -64,6 +65,7 @@ fn paperless(api_token: &str) -> anyhow::Result<ConnectedAccountPayload> {
     Ok(ConnectedAccountPayload {
         name: ConnectedAccountName::try_new("Home Paperless")?,
         enabled: false,
+        assistant_access: None,
         system: ConnectedAccountForm::Paperless {
             settings: PaperlessSettings {
                 base_url: "https://paperless.example.com/".to_string(),

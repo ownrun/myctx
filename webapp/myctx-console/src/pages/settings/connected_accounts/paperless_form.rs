@@ -29,6 +29,9 @@ pub(super) fn PaperlessConnectedAccountEditor(
     on_delete: Callback<ConnectedAccountView>,
     on_dismiss_draft: Callback<()>,
     on_unsaved: Callback<bool>,
+    /// What a new account needs besides the login, above the buttons.
+    #[prop(optional)]
+    children: Option<Children>,
 ) -> impl IntoView {
     let is_edit = initial.is_some();
     let edit_id = initial.as_ref().map(|(src, _)| src.id);
@@ -95,9 +98,11 @@ pub(super) fn PaperlessConnectedAccountEditor(
     });
 
     // Sync enabled flag when toggled from action bar without discarding dirty inputs.
+    let saved_enabled =
+        Memo::new(move |_| live_connected_account.with(|src| src.as_ref().map(|src| src.enabled)));
     Effect::new(move || {
-        if let Some(src) = live_connected_account.get() {
-            set_enabled.set(src.enabled);
+        if let Some(enabled) = saved_enabled.get() {
+            set_enabled.set(enabled);
         }
     });
 
@@ -345,6 +350,7 @@ pub(super) fn PaperlessConnectedAccountEditor(
                         </div>
                     </section>
 
+                    {children.map(|children| children())}
                     <div class="paperless-form-footer">
                         <button
                             type="button"

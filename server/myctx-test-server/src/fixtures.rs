@@ -447,20 +447,6 @@ allowed_private_hosts = ["127.0.0.1"]
         self.rauthy.sign_access_token(&aud, sub, scope)
     }
 
-    /// Turn on "Use connected accounts" for the assistants of these tokens.
-    pub async fn use_connected_accounts(&self, tokens: &[&str]) -> Result<()> {
-        for jwt in tokens {
-            // The first call makes the assistant known.
-            self.tool_ok(jwt, "orient", json!({})).await?;
-        }
-        sqlx::query(
-            "UPDATE context.agents SET use_connected_accounts = true WHERE client_id <> 'external-as'",
-        )
-        .execute(&self.ephemeral_admin_pool)
-        .await?;
-        Ok(())
-    }
-
     // No workers running here. A committed burst leaves one pending wake-up
     // per affected worker, observable without sleeping or polling the database.
     #[track_caller]

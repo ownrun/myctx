@@ -80,6 +80,8 @@ CREATE DOMAIN context.call_action AS text CHECK (
   )
 );
 CREATE DOMAIN context.connector_kind AS text CHECK (value IN ('imap', 'paperless', 'bitwarden'));
+-- What assistants may do with a connected account: use it, ask the person first, or only know that it is there.
+CREATE DOMAIN context.account_access AS text CHECK (value IN ('allow', 'ask', 'deny'));
 CREATE DOMAIN context.multipart_upload_status AS text CHECK (
   value IN ('initializing', 'open', 'completing', 'object_committed', 'published', 'abort_requested', 'aborted')
 );

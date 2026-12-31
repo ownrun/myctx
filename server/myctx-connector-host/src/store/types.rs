@@ -3,7 +3,9 @@ use myctx_caller::{AuthUser, ServiceError};
 use myctx_connector_api::{Login, Settings};
 use myctx_sealing::Keys;
 use myctx_sealing::SealedValue;
-use myctx_types::{ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, UserId, Username};
+use myctx_types::{
+    AccountAccess, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, UserId, Username,
+};
 
 use crate::crypto::LoginBinding;
 
@@ -31,6 +33,8 @@ pub struct ConnectedAccountChange {
     pub settings: Settings,
     pub login: LoginChange,
     pub enabled: bool,
+    /// Only for a new connected account. Without a value it gets the default of its kind. `myctx-access` changes it.
+    pub assistant_access: Option<AccountAccess>,
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +56,7 @@ pub struct ConnectedAccountRecord {
     pub settings: Settings,
     pub login: SealedValue,
     pub enabled: bool,
+    pub assistant_access: AccountAccess,
     pub last_sync_at: Option<Timestamp>,
     pub last_success_at: Option<Timestamp>,
     pub next_sync_at: Option<Timestamp>,

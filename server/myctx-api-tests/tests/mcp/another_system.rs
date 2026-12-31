@@ -393,6 +393,7 @@ async fn connect(
             connections.check_login(KIND, &Login::of(&json!({ "pin": "1234" }))?)?,
         ),
         enabled: true,
+        assistant_access: None,
     };
     let (connected_account, account) = engine
         .create_connected_account(auth, change, CHANGE)

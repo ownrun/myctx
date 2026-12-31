@@ -52,8 +52,6 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
         revision: 3,
         selected: false,
         level: RecordLevel::Edit,
-        use_connected_accounts: false,
-        use_passwords: false,
         records: Vec::new(),
         circles: Vec::new(),
         tokens: vec![AgentTokenView {
@@ -231,8 +229,6 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
                         revision: if count >= 2 { 2 } else { 1 },
                         selected: false,
                         level: RecordLevel::Edit,
-                        use_connected_accounts: false,
-                        use_passwords: false,
                         records: Vec::new(),
                         circles: Vec::new(),
                         tokens: vec![AgentTokenView {
@@ -249,8 +245,6 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
                         revision: 1,
                         selected: false,
                         level: RecordLevel::Edit,
-                        use_connected_accounts: false,
-                        use_passwords: false,
                         records: Vec::new(),
                         circles: Vec::new(),
                         tokens: Vec::new(),
@@ -433,8 +427,6 @@ async fn settings_agents_tab_saves_optimistic_revision_and_discards_edit_page_on
             level: RecordLevel::Edit,
             records: Some(vec![RecordUuid::parse(DOC_IN_CIRCLE)?]),
             circles: Some(vec![routes.family_circle]),
-            use_connected_accounts: None,
-            use_passwords: None,
         })
     );
 
@@ -536,8 +528,6 @@ async fn settings_agents_tab_shows_what_the_sign_in_leaves_of_a_level() -> Resul
             revision: 1,
             selected: false,
             level: RecordLevel::Edit,
-            use_connected_accounts: false,
-            use_passwords: false,
             records: Vec::new(),
             circles: Vec::new(),
             tokens: vec![AgentTokenView {

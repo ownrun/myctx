@@ -8,7 +8,7 @@ use myctx_console_api::endpoints;
 use myctx_console_api::records::DocumentDetailQuery;
 use myctx_console_api::search::{ArchivedFilter, RecordsQuery};
 use myctx_types::{
-    AgentId, AuditReason, BitwardenClientId, BitwardenClientSecret, BitwardenLogin,
+    AccountAccess, AgentId, AuditReason, BitwardenClientId, BitwardenClientSecret, BitwardenLogin,
     BitwardenSettings, CircleName, ConnectedAccountItem, ConnectedAccountName,
     ConnectedAccountPrefix, ConnectedAccountUuid, DocumentSortOrder, FileKind, OriginFilter,
     RecordKind, RecordPrefix, RecordUuid, SpaceName, TextOf, UploadUuid,
@@ -206,6 +206,7 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
     let payload = ConnectedAccountPayload {
         name: ConnectedAccountName::try_new("Passwords")?,
         enabled: true,
+        assistant_access: Some(AccountAccess::Ask),
         system: ConnectedAccountForm::Bitwarden {
             settings: BitwardenSettings {
                 base_url: "https://vault.example.com".to_string(),
@@ -247,6 +248,19 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
     assert_eq!(
         toggle_src.request().path(),
         format!("/api/connected-accounts/{src_id}/toggle")
+    );
+    let agent = AgentId::try_new("0123456789abcdef".repeat(4))?;
+    let own = api.set_assistant_account(src_id, agent.clone(), None);
+    assert_eq!(own.request().method(), Method::Put);
+    assert_eq!(
+        own.request().path(),
+        format!("/api/connected-accounts/{src_id}/assistants/{agent}")
+    );
+    assert!(own.request().requires_csrf());
+    let of_account = api.set_account_access(src_id, AccountAccess::Deny);
+    assert_eq!(
+        of_account.request().path(),
+        format!("/api/connected-accounts/{src_id}/access")
     );
     assert_eq!(toggle_src.request().group(), RouteGroup::Api);
     assert!(toggle_src.request().requires_csrf());

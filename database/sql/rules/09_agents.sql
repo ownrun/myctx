@@ -158,28 +158,23 @@ $$;
 GRANT EXECUTE ON FUNCTION context.agent_includes(text, uuid) TO myctx_user;
 
 -- p_level is what the assistant may do with ordinary records without asking: find, read or edit.
--- p_records and groups replace the selection. NULL leaves them and the switches "Use connected accounts" and "Use
--- passwords" as they are. A selection turns both off, and they stay off afterwards.
+-- p_records and groups replace the selection. NULL leaves them as they are. With a selection it sees no connected
+-- accounts. Afterwards their settings count again.
 CREATE FUNCTION context.set_agent_access(
-  aid text, revision bigint, limited boolean, p_level text, p_records uuid[], groups text[],
-  p_connected_accounts boolean DEFAULT null, p_passwords boolean DEFAULT null
+  aid text, revision bigint, limited boolean, p_level text, p_records uuid[], groups text[]
 ) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE uid uuid := context._acting_enabled_user_id();
 BEGIN
-  IF NOT context.is_console() OR limited IS NULL OR p_level IS NULL OR limited AND (p_connected_accounts OR p_passwords)
+  IF NOT context.is_console() OR limited IS NULL OR p_level IS NULL
      OR NOT limited AND coalesce(cardinality(p_records),0)+coalesce(cardinality(groups),0)>0
      THEN RETURN false; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
   IF EXISTS (SELECT FROM unnest(p_records) d WHERE context._record_access_for_user(d,uid) < 1)
      OR EXISTS (SELECT FROM unnest(groups) c WHERE context._circle_access_for_user(c,uid) < 1)
      THEN RETURN false; END IF;
-  -- Apps that cannot be identified share one entry, so nobody knows which one would read the mail or the logins.
-  UPDATE context.agents SET selected_only = limited, level = p_level, access_revision = access_revision+1,
-    use_connected_accounts = NOT limited AND coalesce(p_connected_accounts,use_connected_accounts),
-    use_passwords = NOT limited AND coalesce(p_passwords,use_passwords)
-    WHERE user_id = uid AND agent_id = aid AND access_revision = revision AND last_seen IS NOT NULL
-      AND (client_id <> 'external-as' OR p_connected_accounts IS NOT TRUE AND p_passwords IS NOT TRUE);
+  UPDATE context.agents SET selected_only = limited, level = p_level, access_revision = access_revision+1
+    WHERE user_id = uid AND agent_id = aid AND access_revision = revision AND last_seen IS NOT NULL;
   IF NOT FOUND THEN RETURN false; END IF;
   DELETE FROM context.agent_records WHERE user_id = uid AND agent_id = aid AND (p_records IS NOT NULL OR NOT limited);
   DELETE FROM context.agent_circles WHERE user_id = uid AND agent_id = aid AND (groups IS NOT NULL OR NOT limited);
@@ -191,14 +186,12 @@ BEGIN
     SELECT p.id FROM context.record_grants p
     WHERE p.user_id = uid AND p.agent_id = aid AND NOT context.agent_allows_record(uid,aid,p.record_id)));
   INSERT INTO mcp.auth_audit_log(occurred_at,user_id,action,actor,details)
-    SELECT clock_timestamp(),uid,'agent.access','console',jsonb_build_object(
-      'agent_id',aid,'selected_only',limited,'level',p_level,'records',p_records,'circles',groups,
-      'use_connected_accounts',g.use_connected_accounts,'use_passwords',g.use_passwords)
-    FROM context.agents g WHERE g.user_id = uid AND g.agent_id = aid;
+    VALUES (clock_timestamp(),uid,'agent.access','console',jsonb_build_object(
+      'agent_id',aid,'selected_only',limited,'level',p_level,'records',p_records,'circles',groups));
   RETURN true;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.set_agent_access(text, bigint, boolean, text, uuid[], text[], boolean, boolean)
+GRANT EXECUTE ON FUNCTION context.set_agent_access(text, bigint, boolean, text, uuid[], text[])
 TO myctx_user;
 
 -- A label reset must never remove a restriction, an approval or denial, or detach a live token.
@@ -213,6 +206,9 @@ BEGIN
       AND NOT EXISTS (SELECT FROM context.agent_records d WHERE d.user_id = uid AND d.agent_id = aid)
       AND NOT EXISTS (SELECT FROM context.agent_circles c WHERE c.user_id = uid AND c.agent_id = aid))
     AND level = 'edit'
+    AND NOT EXISTS (SELECT FROM context.agent_accounts o JOIN ingest.connected_accounts p ON p.id = o.connected_account_id
+      WHERE o.user_id = uid AND o.agent_id = aid AND (o.access = 'deny' AND p.assistant_access <> 'deny'
+        OR o.access = 'ask' AND p.assistant_access = 'allow'))
     AND NOT EXISTS (SELECT FROM context.agent_scopes s WHERE s.user_id = uid AND s.agent_id = aid AND s.expires_at > now())
     AND NOT EXISTS (SELECT FROM context.record_grants r WHERE r.user_id = uid AND r.agent_id = aid AND NOT context.grant_ended(r))
     AND NOT EXISTS (SELECT FROM context.action_requests q WHERE q.user_id = uid AND q.agent_id = aid

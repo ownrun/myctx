@@ -7,6 +7,7 @@
 //!
 //! It also keeps what assistants ask the person for, and the answers. `myctx-records` makes the change.
 
+pub mod accounts;
 pub mod actions;
 pub mod agents;
 pub mod approvals;
@@ -180,57 +181,6 @@ pub async fn only_selected_in_tx(tx: &mut UserTx) -> Result<bool, ServiceError> 
         .fetch_one(&mut **tx)
         .await
         .map_err(from_sqlx)
-}
-
-/// Whether the person turned on "Use connected accounts" and "Use passwords" for this assistant.
-pub async fn switches_in_tx(tx: &mut UserTx) -> Result<(bool, bool), ServiceError> {
-    sqlx::query_as("SELECT context.may_use_connected_accounts(), context.may_use_passwords()")
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(from_sqlx)
-}
-
-/// What the person turns on for each assistant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Switch {
-    /// Mailboxes and Paperless servers.
-    ConnectedAccounts,
-    /// Password managers.
-    Passwords,
-}
-
-/// Why an assistant cannot use the connected accounts of the person.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoConnectedAccounts {
-    /// The person did not turn on the switch. It can ask for that.
-    Off,
-    /// The person lets it use only a selection of records and circles.
-    Selected,
-    /// Its app cannot be told apart from others.
-    Unidentified,
-}
-
-/// `None` if the caller may use the connected accounts of this switch.
-pub async fn no_connected_accounts(
-    Access { pools }: &Access,
-    caller: &Caller,
-    switch: Switch,
-) -> Result<Option<NoConnectedAccounts>, ServiceError> {
-    let (on, selected, unidentified): (bool, bool, bool) = sqlx::query_as(
-        "SELECT CASE WHEN $1 THEN context.may_use_passwords() ELSE context.may_use_connected_accounts() END,
-           NOT context.agent_allows_circle(NULL::text),
-           coalesce(nullif(current_setting('myctx.secret_client', true), '')::jsonb ->> 'client_id' = 'external-as', false)",
-    )
-    .bind(switch == Switch::Passwords)
-    .fetch_one(&mut *pools.begin_read_tx(caller).await?)
-    .await
-    .map_err(from_sqlx)?;
-    Ok(match (on, unidentified, selected) {
-        (true, ..) => None,
-        (_, true, _) => Some(NoConnectedAccounts::Unidentified),
-        (_, _, true) => Some(NoConnectedAccounts::Selected),
-        _ => Some(NoConnectedAccounts::Off),
-    })
 }
 
 /// Load active circle memberships from `context.my_circles()`.

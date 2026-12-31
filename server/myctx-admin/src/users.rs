@@ -693,6 +693,16 @@ async fn lock_merge_users_pair(
     } else {
         (dst_pre.id.as_uuid(), src_pre.id.as_uuid())
     };
+    // What a person sets for assistants is changed under this lock, and needs the row of the user after it.
+    let settings = "SELECT pg_catalog.pg_advisory_xact_lock(hashtextextended($1::text, 507))";
+    sqlx::query(settings)
+        .bind(first_id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(settings)
+        .bind(second_id)
+        .execute(&mut **tx)
+        .await?;
     let locked_rows = sqlx::query(
         "SELECT id, username, display_name, enabled, merged_into_user_id
          FROM context.users
@@ -1214,6 +1224,10 @@ async fn apply_merge_documents_connected_accounts_and_identities(
     }
 
     // Reassign `ingest.connected_accounts`, with each login encrypted for its new owner, and `ingest.email_triage`.
+    sqlx::query("DELETE FROM context.agent_accounts WHERE user_id = $1")
+        .bind(src.id.as_uuid())
+        .execute(&mut **tx)
+        .await?;
     for connected_account in connected_accounts {
         let login = connected_account.open_login(keys)?;
         let moved = LoginBinding::new(
@@ -1221,8 +1235,12 @@ async fn apply_merge_documents_connected_accounts_and_identities(
             dst.id,
             &connected_account.settings.endpoint,
         );
+        // The assistants start again without the settings that the person chose for single ones, so none of them may use
+        // the account before the person allows it again.
         sqlx::query(
-            "UPDATE ingest.connected_accounts SET owner_user_id = $2, login = $3, updated_at = now() WHERE id = $1",
+            "UPDATE ingest.connected_accounts SET owner_user_id = $2, login = $3, updated_at = now(),
+               assistant_access = CASE assistant_access WHEN 'allow' THEN 'ask' ELSE assistant_access END
+             WHERE id = $1",
         )
         .bind(connected_account.id.as_uuid())
         .bind(dst.id.as_uuid())

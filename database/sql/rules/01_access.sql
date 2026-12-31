@@ -344,26 +344,52 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   ) END::smallint
 $$;
 
--- Whether the caller may use the mailboxes and Paperless servers of the person: the person and the sync of the server
--- always, an assistant only if the person turned on "Use connected accounts" for it. The level does not matter.
-CREATE FUNCTION context.may_use_connected_accounts() RETURNS boolean
+-- Whether the caller may know about the connected accounts of the person: the person and the sync of the server always.
+-- An assistant not if it is limited to a selection. Apps that cannot be identified share one entry, so nobody knows
+-- which one would read the mail or the logins. The level does not matter.
+CREATE FUNCTION context.may_see_accounts() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('context:read') AND (NOT context.is_assistant() OR EXISTS (
     SELECT FROM context.agents g
-    WHERE g.user_id = context.acting_user_id() AND g.agent_id = current_setting('myctx.agent_id',true) AND g.use_connected_accounts))
+    WHERE g.user_id = context.acting_user_id() AND g.agent_id = current_setting('myctx.agent_id',true)
+      AND NOT g.selected_only AND g.client_id IS DISTINCT FROM 'external-as'))
 $$;
 
--- Whether the person turned on "Use passwords" for this assistant. Background work never uses a password manager.
-CREATE FUNCTION context.may_use_passwords() RETURNS boolean
+-- The setting of an assistant for a connected account: its own one, or else the one of the account.
+CREATE FUNCTION context._account_access(uid uuid, aid text, account uuid) RETURNS text
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT coalesce((SELECT o.access FROM context.agent_accounts o
+    WHERE o.user_id = uid AND o.agent_id = aid AND o.connected_account_id = c.id), c.assistant_access)
+  FROM ingest.connected_accounts c WHERE c.id = account AND c.owner_user_id = uid
+$$;
+
+-- The same for the calling assistant. NULL if there is no such account, or if it may not know about it.
+CREATE FUNCTION context.my_account_access(account uuid) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT context.is_assistant() AND context.has_scope('context:read') AND EXISTS (
-    SELECT FROM context.agents g
-    WHERE g.user_id = context.acting_user_id() AND g.agent_id = current_setting('myctx.agent_id',true) AND g.use_passwords)
+  SELECT context._account_access(context.acting_user_id(), current_setting('myctx.agent_id',true), account)
+  WHERE context.is_assistant() AND context.may_see_accounts()
+$$;
+
+-- Whether the caller may use a connected account of the person. Background work never uses a password manager, nor a
+-- new kind before somebody decides about it.
+CREATE FUNCTION context.may_use_account(account uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT CASE WHEN context.is_assistant() THEN coalesce(context.my_account_access(account) = 'allow', false)
+    ELSE context.may_see_accounts() AND EXISTS (
+      SELECT FROM ingest.connected_accounts c WHERE c.id = account AND c.owner_user_id = context.acting_user_id()
+        AND (context.is_console() OR c.kind IN ('imap', 'paperless'))) END
+$$;
+
+-- The connected account in the key of an import, such as email:<account>:<hash>.
+CREATE FUNCTION context._account_of_key(key text) RETURNS uuid
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT substring(key FROM '^(?:email|thread|paperless):([0-9a-f]{32}):')::uuid
 $$;
 GRANT EXECUTE ON FUNCTION context.is_assistant(),
 context.is_console(),
-context.may_use_connected_accounts(),
-context.may_use_passwords(),
+context.may_see_accounts(),
+context.my_account_access(uuid),
+context.may_use_account(uuid),
 context.agent_level(),
 context.my_level(text) TO myctx_user;
 

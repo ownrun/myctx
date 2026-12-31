@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use myctx_access::accounts::MyAccount;
 use myctx_access::circles::{KnownUser, list_circles, list_known_users};
 use myctx_access::{MemberOrder, my_level};
 use myctx_caller::{AuthUser, ServiceError};
@@ -10,7 +11,8 @@ use myctx_search::documents::DocumentListRow;
 use myctx_search::lists::{ListQuery, RecordFilter, SharedWith, list_records};
 use myctx_search::orientation::orientation;
 use myctx_types::{
-    AuthScope, ConnectedAccountUuid, RecordKind, RecordPrefix, SnippetSegment, SpaceName, Tag,
+    AccountAccess, AuthScope, ConnectedAccountUuid, RecordKind, RecordPrefix, SnippetSegment,
+    SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
@@ -19,9 +21,9 @@ use crate::schema::access::sharing::{CircleMemberSummary, CircleSummary};
 use crate::schema::parse_opt_uuid;
 use crate::schema::records::files::AttachedDocument;
 use crate::schema::search::{
-    ConsolePages, ExpiringDocumentSummary, FileHit, KnownUserEntry, OrientConnectedAccountSummary,
-    OrientInput, OrientLimitsOutput, OrientOutput, PrefixEntry, RecentRecordSummary, SearchHit,
-    SearchRecordsInput, SearchRecordsOutput, TagEntry,
+    ConsolePages, ExpiringDocumentSummary, FileHit, KnownUserEntry, OrientAccountDetails,
+    OrientConnectedAccountSummary, OrientInput, OrientLimitsOutput, OrientOutput, PrefixEntry,
+    RecentRecordSummary, SearchHit, SearchRecordsInput, SearchRecordsOutput, TagEntry,
 };
 
 /// Tags and prefixes in `orient`.
@@ -198,58 +200,66 @@ pub async fn orient(
         recent_records,
         expiring_soon,
         expiring_has_more: found.expiring_has_more,
-        use_connected_accounts: deps
-            .connected_accounts
-            .is_some()
-            .then_some(found.use_connected_accounts),
-        use_passwords: deps
-            .connected_accounts
-            .is_some()
-            .then_some(found.use_passwords),
         connected_accounts: None,
         console_pages: console_pages(deps),
     };
 
-    if output.use_connected_accounts == Some(true) || output.use_passwords == Some(true) {
-        let records = list_user_connected_accounts(&deps.connections, &auth.caller).await?;
-        // Nobody can import from a password manager.
-        let account_ids: Vec<ConnectedAccountUuid> = records
-            .iter()
-            .filter(|connected_account| deps.connections.has_items(connected_account.kind))
-            .map(|connected_account| connected_account.id)
-            .collect();
-        let mut stats_by_connected_account = if account_ids.is_empty() {
-            HashMap::new()
-        } else {
-            query_connected_account_import_stats(&deps.connections, auth, &account_ids).await?
-        };
-        let summaries = records
-            .into_iter()
-            .map(|src| {
-                let imported_count = stats_by_connected_account
-                    .remove(&src.id)
-                    .map_or(0, |st| st.imported_count);
-                OrientConnectedAccountSummary {
-                    id: src.id,
-                    kind: src.kind,
-                    folders: deps
-                        .connections
-                        .can_filter(src.kind)
-                        .then_some(src.settings.parts),
-                    name: src.name.into_inner(),
-                    sync_mode: src.settings.sync_mode,
-                    enabled: src.enabled,
-                    imported_count,
-                    last_sync_at: src.last_sync_at,
-                    last_success_at: src.last_success_at,
-                    last_error: src.last_error,
-                }
-            })
-            .collect();
-        output.connected_accounts = Some(summaries);
+    if deps.connected_accounts.is_some() && !found.accounts.is_empty() {
+        output.connected_accounts = Some(account_summaries(deps, auth, found.accounts).await?);
     }
 
     json_success(&output)
+}
+
+/// All accounts of the person, with details of those that the assistant may use.
+async fn account_summaries(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    accounts: Vec<MyAccount>,
+) -> Result<Vec<OrientConnectedAccountSummary>, ServiceError> {
+    let records = list_user_connected_accounts(&deps.connections, &auth.caller).await?;
+    // Nobody can import from a password manager.
+    let account_ids: Vec<ConnectedAccountUuid> = records
+        .iter()
+        .filter(|connected_account| deps.connections.has_items(connected_account.kind))
+        .map(|connected_account| connected_account.id)
+        .collect();
+    let stats = if account_ids.is_empty() {
+        HashMap::new()
+    } else {
+        query_connected_account_import_stats(&deps.connections, auth, &account_ids).await?
+    };
+    let mut details: HashMap<_, _> = records
+        .into_iter()
+        .map(|src| {
+            let details = OrientAccountDetails {
+                folders: deps
+                    .connections
+                    .can_filter(src.kind)
+                    .then_some(src.settings.parts),
+                sync_mode: src.settings.sync_mode,
+                enabled: src.enabled,
+                imported_count: stats.get(&src.id).map_or(0, |st| st.imported_count),
+                last_sync_at: src.last_sync_at,
+                last_success_at: src.last_success_at,
+                last_error: src.last_error,
+            };
+            (src.id, details)
+        })
+        .collect();
+    Ok(accounts
+        .into_iter()
+        .map(|account| OrientConnectedAccountSummary {
+            // The setting can change between the two queries.
+            details: details
+                .remove(&account.id)
+                .filter(|_| account.access == AccountAccess::Allow),
+            id: account.id,
+            kind: account.kind,
+            name: account.name,
+            access: account.access,
+        })
+        .collect())
 }
 
 /// Assistants read Markdown, so a match is bold.

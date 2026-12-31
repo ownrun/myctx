@@ -335,8 +335,8 @@ FOR EACH ROW WHEN (new.external_key ~ '^(email|thread|paperless):[0-9a-f]{32}:')
 EXECUTE FUNCTION context.trg_records_remember_key();
 
 -- Remember the mails or the scan of an import that has just saved a document, and which of its files came with which
--- one. A file is named by its contents, because it can be there already. All keys belong to a connected account of the
--- caller.
+-- one. A file is named by its contents, because it can be there already. All keys belong to connected accounts that the
+-- caller may use.
 CREATE FUNCTION context.remember_import(
   p_id uuid, p_keys text[], p_senders text[], p_sealed bytea[], p_sent timestamptz[],
   p_contents text[], p_file_keys text[]
@@ -344,14 +344,11 @@ CREATE FUNCTION context.remember_import(
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   -- An assistant may add more than it may edit later.
-  IF NOT context.may_use_connected_accounts() OR NOT EXISTS (
+  IF NOT context.may_see_accounts() OR NOT EXISTS (
     SELECT FROM context.records r WHERE r.id = p_id AND r.kind = 'document'
       AND (context.may_edit(r.id) OR r.created_at = now() AND r.created_by = context.acting_person())
   ) OR EXISTS (
-    SELECT FROM unnest(p_keys || p_file_keys) k (key) WHERE NOT EXISTS (
-      SELECT FROM ingest.connected_accounts p
-      WHERE p.id = substring(k.key FROM '^(?:email|thread|paperless):([0-9a-f]{32}):')::uuid
-        AND p.owner_user_id = context._acting_enabled_user_id())
+    SELECT FROM unnest(p_keys || p_file_keys) k (key) WHERE NOT context.may_use_account(context._account_of_key(k.key))
   ) THEN
     RAISE EXCEPTION 'permission denied: cannot remember an import for %', p_id USING ERRCODE = '42501';
   END IF;

@@ -18,10 +18,6 @@ CREATE TABLE context.agents (
   access_revision bigint DEFAULT 0 NOT NULL,
   -- When the person denied its last 5 requests. With 5 in a day it cannot ask for a day.
   denials timestamptz[] DEFAULT '{}' NOT NULL,
-  -- Whether it may use the mailboxes and Paperless servers of the person.
-  use_connected_accounts boolean DEFAULT false NOT NULL,
-  -- Whether it may find logins in the password managers of the person.
-  use_passwords boolean DEFAULT false NOT NULL,
   CONSTRAINT agent_names_pkey PRIMARY KEY (user_id, agent_id),
   CONSTRAINT agent_names_user_id_fkey FOREIGN KEY (user_id) REFERENCES context.users (id) ON DELETE CASCADE,
   CONSTRAINT agent_identity CHECK (
@@ -30,12 +26,6 @@ CREATE TABLE context.agents (
     AND coalesce(subject, '') <> ''
     AND coalesce(client_id, '') <> ''
     AND (client_id = 'external-as') = (default_name IS null)
-  ),
-  CONSTRAINT agents_use_connected_accounts CHECK (
-    NOT use_connected_accounts OR NOT selected_only AND client_id IS DISTINCT FROM 'external-as'
-  ),
-  CONSTRAINT agents_use_passwords CHECK (
-    NOT use_passwords OR NOT selected_only AND client_id IS DISTINCT FROM 'external-as'
   )
 );
 CREATE UNIQUE INDEX agent_names_default ON context.agents (user_id, lower(default_name));

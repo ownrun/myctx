@@ -1,6 +1,5 @@
 //! `search_passwords`: what the person has in their password managers, without any secret. `get_password`: one of the
 //! secrets, once, after the person allowed it in the console and on their phone.
-use myctx_access::Switch;
 use myctx_access::requests::{RequestAnswer, request_answer};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_host::ConnectedAccountSyncEngine;
@@ -25,7 +24,7 @@ pub async fn search_passwords(
     auth: &AuthUser,
     input: SearchPasswordsInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = may_use(Switch::Passwords, deps, auth, &[AuthScope::ContextRead]).await?;
+    let (enabled, closed) = may_use(deps, auth, &[AuthScope::ContextRead]).await?;
     reject_if(
         input.query.trim().is_empty() || input.query.chars().count() > MAX_QUERY_CHARS,
         format!("`query` must have between 1 and {MAX_QUERY_CHARS} characters."),
@@ -66,6 +65,7 @@ pub async fn search_passwords(
                 read_at: list.read_at,
             })
             .collect(),
+        not_searched: closed.not_searched(|kind| !deps.connections.has_items(kind)),
         update_page: format!("{}/?tab=connected-accounts", deps.options.public_base_url),
     })
 }
@@ -75,7 +75,7 @@ pub async fn get_password(
     auth: &AuthUser,
     input: GetPasswordInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = may_use(Switch::Passwords, deps, auth, &[AuthScope::ContextRead]).await?;
+    let (enabled, closed) = may_use(deps, auth, &[AuthScope::ContextRead]).await?;
     if let Some(id) = &input.request_id {
         return allowed_password(deps, &enabled.sync, auth, parse_uuid(id, "request_id")?).await;
     }
@@ -83,6 +83,7 @@ pub async fn get_password(
         parse_uuid(&input.account_id, "account_id")?,
         parse_uuid(&input.item_id, "item_id")?,
     );
+    closed.check(account_id)?;
     let found = enabled
         .sync
         .listed_secret(auth, account_id, item_id, &input.key)

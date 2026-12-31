@@ -10,7 +10,9 @@ use myctx_sealing::SealedValue;
 use myctx_transactions::db::DbPools;
 use myctx_transactions::tx::UserTx;
 use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
-use myctx_types::{ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, UserId};
+use myctx_types::{
+    AccountAccess, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, UserId,
+};
 use serde_json::{Map, Value};
 use sqlx::Row;
 
@@ -45,6 +47,7 @@ pub fn parse_connected_account_row(
         settings,
         login: row.sealed("login")?,
         enabled: row.get("enabled"),
+        assistant_access: row.validated("assistant_access")?,
         last_sync_at: row.opt_timestamp("last_sync_at"),
         last_success_at: row.opt_timestamp("last_success_at"),
         next_sync_at: row.opt_timestamp("next_sync_at"),
@@ -61,7 +64,7 @@ macro_rules! connected_account_select_sql {
         concat!(
             "SELECT s.id, s.owner_user_id, s.name, s.kind, s.config, \
              s.login, \
-             s.enabled, s.last_sync_at, s.last_success_at, s.next_sync_at, \
+             s.enabled, s.assistant_access, s.last_sync_at, s.last_success_at, s.next_sync_at, \
              s.last_sync_count, s.consecutive_errors, s.last_error, s.created_at, s.updated_at\n",
             $rest
         )
@@ -146,7 +149,7 @@ macro_rules! connected_account_returning_cols {
     () => {
         "id, owner_user_id, name, kind, config, \
          login, \
-         enabled, last_sync_at, last_success_at, next_sync_at, \
+         enabled, assistant_access, last_sync_at, last_success_at, next_sync_at, \
          last_sync_count, consecutive_errors, last_error, created_at, updated_at"
     };
 }
@@ -178,6 +181,10 @@ fn connected_account_audit_details(
             connected_account.settings.sync_mode.as_str().into(),
         ),
         ("enabled".to_owned(), connected_account.enabled.into()),
+        (
+            "assistant_access".to_owned(),
+            connected_account.assistant_access.as_str().into(),
+        ),
     ]);
     details
 }
@@ -238,6 +245,7 @@ pub async fn create_connected_account_with_limit(
         settings,
         login,
         enabled,
+        assistant_access,
     } = change;
     let LoginChange::New(login) = login else {
         return Err(ServiceError::Invalid(
@@ -271,9 +279,9 @@ pub async fn create_connected_account_with_limit(
 
     let sql = concat!(
         "INSERT INTO ingest.connected_accounts (
-           id, owner_user_id, name, kind, config, login, enabled
+           id, owner_user_id, name, kind, config, login, enabled, assistant_access
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          RETURNING ",
         connected_account_returning_cols!()
     );
@@ -285,6 +293,11 @@ pub async fn create_connected_account_with_limit(
         .bind(&settings.saved)
         .bind(login.as_bytes())
         .bind(enabled)
+        .bind(
+            assistant_access
+                .unwrap_or_else(|| AccountAccess::default_of(kind))
+                .as_str(),
+        )
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| map_connected_account_name_conflict(&name, e))?;
@@ -366,7 +379,14 @@ pub async fn update_connected_account_tx(
         settings,
         login: login_change,
         enabled,
+        assistant_access,
     } = change;
+    if assistant_access.is_some() {
+        return Err(ServiceError::Invalid(
+            "What assistants may do with a saved connected account has a request of its own."
+                .into(),
+        ));
+    }
     let mut tx = pools.begin_write_tx(caller).await?;
     let existing = sqlx::query(
         "SELECT owner_user_id, kind, config, login

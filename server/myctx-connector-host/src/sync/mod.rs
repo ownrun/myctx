@@ -15,6 +15,7 @@ use std::sync::Mutex;
 
 use anyhow::Result;
 pub use import::query_connected_account_import_stats;
+pub use item::account_of_item;
 pub use management::TestFailure;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_connector_api::{Connection, Connector, ConnectorError, ItemRef, Items, Limits, Login};

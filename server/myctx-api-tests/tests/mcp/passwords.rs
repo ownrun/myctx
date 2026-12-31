@@ -123,7 +123,7 @@ pub async fn the_list_of_a_password_manager(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(check(&alice, passwords).await?["answer"], "gone");
 
-    // Nobody else reaches it, and an assistant does not even see that it is there.
+    // Nobody else reaches it, and an assistant only knows that it is there.
     let bob = env.bob_web().await?;
     bob.get_status(passwords, StatusCode::NOT_FOUND).await?;
     for call in ["request", "check"] {
@@ -132,20 +132,19 @@ pub async fn the_list_of_a_password_manager(env: &TestServer) -> Result<()> {
             .await?;
     }
     let jwt = env.mint_jwt_with_scopes("rauthy-sub-alice", FULL_MCP_SCOPES)?;
-    env.use_connected_accounts(&[&jwt]).await?;
     let find = json!({ "query": "shop" });
-    env.tool_err(&jwt, "search_passwords", find, "PASSWORDS_OFF")
-        .await?;
+    let listed = env.tool_ok(&jwt, "search_passwords", find).await?;
+    assert!(!listed.to_string().contains("Example shop"), "{listed}");
     let start = env.tool_ok(&jwt, "orient", json!({})).await?;
     assert!(!start.to_string().contains("vault.example.com"), "{start}");
-    assert!(!start.to_string().contains("bitwarden"), "{start}");
     let found = env
         .tool_ok(&jwt, "search_account_items", json!({ "query": "shop" }))
         .await?;
     assert!(!found.to_string().contains("Example shop"), "{found}");
     let manage = "manage_connected_account";
     let sync = json!({ "action": "sync", "account_id": connected_account["id"] });
-    env.tool_err(&jwt, manage, sync, "NOT_FOUND").await?;
+    env.tool_err(&jwt, manage, sync, "ACCOUNT_NOT_ALLOWED")
+        .await?;
     let connect = json!({ "action": "setup_link", "kind": "bitwarden" });
     env.tool_err(&jwt, manage, connect, "INVALID_INPUT").await?;
 
@@ -289,7 +288,7 @@ pub async fn the_list_of_a_password_manager(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
-/// "Use passwords" lets an assistant search the list. It sees no secret, and the phone is not asked.
+/// An assistant that may use a password manager searches the list. It sees no secret, and the phone is not asked.
 pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
     let created = alice
@@ -314,20 +313,19 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
     let (search, manage) = ("search_passwords", "manage_assistant");
     let query = json!({ "query": "SHOP alice" });
 
-    // It starts off, and one click turns it on. The page says what that means.
-    env.tool_err(&jwt, search, query.clone(), "PASSWORDS_OFF")
-        .await?;
-    let start = env.tool_ok(&jwt, "orient", json!({})).await?;
-    assert_eq!(start["use_passwords"], false);
-    assert!(start.get("connected_accounts").is_none(), "{start}");
-    let on = json!({ "use_passwords": true, "reason": "find the shop" });
+    // A password manager starts with Ask, and one click allows it. The page says what that means.
+    let found = env.tool_ok(&jwt, search, query.clone()).await?;
+    assert_eq!((&found["found"], &found["lists"]), (&json!(0), &json!([])));
+    assert_eq!(found["not_searched"][0]["account_id"], *connected_account);
+    assert_eq!(found["not_searched"][0]["access"], "ask");
+    let on = json!({ "use_account": connected_account, "reason": "find the shop" });
     let asked = env
         .tool_err(&jwt, manage, on.clone(), "PERSON_REQUIRED")
         .await?;
     let change = alice.answer_change(&asked, true).await?;
     let effects = change["effects"].to_string();
     [
-        "in the lists of your password managers",
+        "in the list of this password manager",
         "you allow each one here and on your phone",
     ]
     .into_iter()
@@ -369,14 +367,9 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
         .into_iter()
         .for_each(|name| assert!(!logged.contains(name), "{name} in {logged}"));
 
-    // It sees the connected account, but mail and Paperless stay closed, and it cannot make the server use the vault.
+    // It sees the connected account, but cannot make the server use the vault.
     let start = env.tool_ok(&jwt, "orient", json!({})).await?;
-    assert_eq!(start["use_connected_accounts"], false);
     assert_eq!(start["connected_accounts"][0]["id"], *connected_account);
-    let mail = json!({ "query": "shop" });
-    env.tool_err(&jwt, "search_account_items", mail, "CONNECTED_ACCOUNTS_OFF")
-        .await?;
-    env.use_connected_accounts(&[&jwt]).await?;
     for action in ["sync", "test", "setup_link"] {
         let args = json!({ "action": action, "account_id": connected_account });
         env.tool_err(&jwt, "manage_connected_account", args, "INVALID_INPUT")
@@ -393,15 +386,13 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
 
     // Another assistant of the person has to ask, and that of somebody else finds nothing.
     let other = sign_in("rauthy-sub-alice", "other")?;
-    env.tool_err(&other, search, query.clone(), "PASSWORDS_OFF")
-        .await?;
+    let found = env.tool_ok(&other, search, query.clone()).await?;
+    assert_eq!((&found["found"], &found["lists"]), (&json!(0), &json!([])));
     let bob = sign_in("rauthy-sub-bob", "app")?;
-    let asked = env
-        .tool_err(&bob, manage, on.clone(), "PERSON_REQUIRED")
-        .await?;
-    env.bob_web().await?.answer_change(&asked, true).await?;
     let found = env.tool_ok(&bob, search, query.clone()).await?;
     assert_eq!((&found["found"], &found["lists"]), (&json!(0), &json!([])));
+    assert!(found.get("not_searched").is_none(), "{found}");
+    env.tool_err(&bob, manage, on.clone(), "NOT_FOUND").await?;
 
     // An app that nobody can identify never gets it.
     let unknown = sign_in("rauthy-sub-alice", "")?;
@@ -410,7 +401,7 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
             .await?;
     }
 
-    // Off works from the next call on, and a selection turns it off too.
+    // Another setting works from the next call on, and a selection hides all accounts.
     let agents = alice.get_json("/api/agents").await?;
     let agent = agents
         .as_array()
@@ -418,19 +409,23 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
         .flatten()
         .find(|agent| agent["client"] == "app")
         .context("the assistant")?;
-    assert_eq!(agent["use_passwords"], true);
-    let path = format!("/api/agents/{}", json_str(agent, "id")?);
-    let set = async |mut limits: Value| {
-        limits["revision"] = alice.get_json(&path).await?["revision"].clone();
-        limits["level"] = json!("edit");
-        alice.put_status(&path, limits, StatusCode::OK).await
-    };
-    set(json!({ "selected": false, "use_passwords": false })).await?;
-    env.tool_err(&jwt, search, query.clone(), "PASSWORDS_OFF")
+    let agent = json_str(agent, "id")?;
+    let own = format!("{one}/assistants/{agent}");
+    alice
+        .put_status(&own, json!({ "access": "deny" }), StatusCode::OK)
         .await?;
-    set(json!({ "selected": false, "use_passwords": true })).await?;
-    env.tool_ok(&jwt, search, query.clone()).await?;
-    set(json!({ "selected": true, "records": [], "circles": [] })).await?;
+    let found = env.tool_ok(&jwt, search, query.clone()).await?;
+    assert_eq!(found["not_searched"][0]["access"], "deny");
+    env.tool_err(&jwt, manage, on.clone(), "ACCOUNT_NOT_ALLOWED")
+        .await?;
+    alice
+        .put_status(&own, json!({ "access": "allow" }), StatusCode::OK)
+        .await?;
+    assert_eq!(env.tool_ok(&jwt, search, query.clone()).await?["found"], 1);
+    let path = format!("/api/agents/{agent}");
+    let revision = alice.get_json(&path).await?["revision"].clone();
+    let limits = json!({ "revision": revision, "level": "edit", "selected": true, "records": [], "circles": [] });
+    alice.put_status(&path, limits, StatusCode::OK).await?;
     env.tool_err(&jwt, search, query, "WRITE_ACCESS_DENIED")
         .await?;
     env.tool_err(&jwt, manage, on, "WRITE_ACCESS_DENIED")
@@ -523,9 +518,16 @@ pub async fn an_assistant_gets_one_secret(env: &TestServer) -> Result<()> {
     };
     let (jwt, other) = (sign_in("app")?, sign_in("other")?);
     let get = "get_password";
-    env.tool_err(&jwt, get, secret_of(connected_account, 1), "PASSWORDS_OFF")
+    let refused = env
+        .tool_err(
+            &jwt,
+            get,
+            secret_of(connected_account, 1),
+            "ACCOUNT_NOT_ALLOWED",
+        )
         .await?;
-    let on = json!({ "use_passwords": true, "reason": "sign in" });
+    assert_eq!(refused["error"]["details"]["access"], "ask");
+    let on = json!({ "use_account": connected_account, "reason": "sign in" });
     for jwt in [&jwt, &other] {
         let asked = env
             .tool_err(jwt, "manage_assistant", on.clone(), "PERSON_REQUIRED")
@@ -847,14 +849,11 @@ pub async fn an_assistant_gets_one_secret(env: &TestServer) -> Result<()> {
         sqlx::query_scalar("SELECT agent_id FROM context.agents WHERE client_id = 'app'")
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
-    let agent = format!("/api/agents/{agent}");
-    for (on, refused) in [(false, "PASSWORDS_OFF"), (true, "NOT_FOUND")] {
-        let revision = &alice.get_json(&agent).await?["revision"];
-        let limits = json!({
-            "revision": revision, "level": "edit", "selected": false, "use_passwords": on,
-        });
-        alice.put_status(&agent, limits, StatusCode::OK).await?;
-        env.tool_err(&jwt, get, again.clone(), refused).await?;
+    let own = format!("{one}/assistants/{agent}");
+    for access in ["ask", "allow"] {
+        let access = json!({ "access": access });
+        alice.put_status(&own, access, StatusCode::OK).await?;
+        env.tool_err(&jwt, get, again.clone(), "NOT_FOUND").await?;
         no_phone(&ask_phone).await?;
     }
     let (_, again) = allow(1).await?;

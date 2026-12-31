@@ -3,9 +3,9 @@ use jiff::civil::Date;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_secret::SecretText;
 use myctx_types::{
-    ConnectedAccountItem, ConnectedAccountName, ConnectedAccountStatusFilter, ConnectedAccountUuid,
-    ConnectorKind, EmailImportStatus, ExternalKey, ImportEmailStatus, RecordUuid, SyncMode,
-    SyncPart,
+    AccountAccess, ConnectedAccountItem, ConnectedAccountName, ConnectedAccountStatusFilter,
+    ConnectedAccountUuid, ConnectorKind, EmailImportStatus, ExternalKey, ImportEmailStatus,
+    RecordUuid, SyncMode, SyncPart,
 };
 use nutype::nutype;
 use schemars::JsonSchema;
@@ -128,6 +128,18 @@ pub struct SearchAccountItemsOutput {
     pub items: Vec<ConnectedAccountSearchHit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_searched: Vec<NotSearched>,
+}
+
+/// An account of the person that a search left out, because the assistant may not use it.
+#[derive(Debug, Serialize)]
+pub struct NotSearched {
+    pub account_id: ConnectedAccountUuid,
+    pub account_name: ConnectedAccountName,
+    pub kind: ConnectorKind,
+    pub access: AccountAccess,
+    pub message: &'static str,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

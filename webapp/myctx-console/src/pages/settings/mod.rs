@@ -4,7 +4,9 @@ use leptos::prelude::*;
 use myctx_console_api::connected_accounts::{ConnectedAccountDefaultsView, ConnectedAccountView};
 use myctx_types::{ConnectedAccountUuid, SpaceName, Username};
 
-use self::connected_accounts::{BoundConnectedAccountDraft, ConnectedAccountsSettingsView};
+use self::connected_accounts::{
+    AccountWork, BoundConnectedAccountDraft, ConnectedAccountsSettingsView,
+};
 use super::access::agents::AgentsSettingsView;
 use super::auth::AccountSettingsView;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -18,6 +20,7 @@ pub fn SettingsView(
     connectors_enabled: bool,
     connected_accounts: ReadSignal<Vec<ConnectedAccountView>>,
     set_connected_accounts: WriteSignal<Vec<ConnectedAccountView>>,
+    account_work: AccountWork,
     connected_account_defaults: ConnectedAccountDefaultsView,
     target_space: SpaceName,
     pending_draft: ReadSignal<Option<BoundConnectedAccountDraft>>,
@@ -96,6 +99,8 @@ pub fn SettingsView(
                             api=api.clone()
                             connected_accounts=connected_accounts
                             set_connected_accounts=set_connected_accounts
+                            account_work=account_work
+                            on_pending_count=on_pending_count
                             defaults=defaults_store.try_get_value().unwrap_or(ConnectedAccountDefaultsView {
                                 max_initial_messages: 50,
                                 poll_interval: std::time::Duration::from_secs(300),

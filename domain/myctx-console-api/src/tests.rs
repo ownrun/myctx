@@ -262,8 +262,6 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
         "revision": 1,
         "selected": false,
         "level": "read",
-        "use_connected_accounts": false,
-        "use_passwords": false,
         "records": [],
         "circles": ["family"],
         "tokens": []
@@ -725,7 +723,9 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
             "settings": { system: { "base_url": "https://paperless.example.com" } },
             "enabled": true,
             "last_sync_count": 0,
-            "consecutive_errors": 0
+            "consecutive_errors": 0,
+            "assistant_access": "ask",
+            "assistants": [{ "id": "0123456789abcdef".repeat(4), "name": "Bot", "access": null, "selected": false }]
         }))
     };
     let src = view("paperless")?;
@@ -1284,8 +1284,6 @@ fn typed_handles_connected_account_ids_and_poll_interval_roundtrip() -> TestResu
             "revision": 1,
             "selected": false,
             "level": "edit",
-            "use_connected_accounts": false,
-            "use_passwords": false,
             "records": [],
             "circles": [],
             "tokens": []
