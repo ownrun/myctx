@@ -1,28 +1,6 @@
 name: Search benchmarks
 
 on:
-  pull_request:
-    paths:
-      - ".github/workflows/search-benchmarks.yml"
-      - "crates/myctx-embeddings/**"
-      - "crates/myctx-schema/sql/rules/01_access.sql"
-      - "crates/myctx-schema/sql/rules/04_records.sql"
-      - "crates/myctx-schema/sql/rules/06_links.sql"
-      - "crates/myctx-schema/sql/rules/08_files.sql"
-      - "crates/myctx-schema/sql/rules/11_search.sql"
-      - "crates/myctx-schema/sql/rules/12_embeddings.sql"
-      - "crates/myctx-schema/sql/tables/*.sql"
-      - "domain/myctx-types/src/content/search.rs"
-      - "server/myctx-search/**"
-      - "server/myctx-records/src/documents.rs"
-      - "server/myctx-records/src/documents/**"
-      - "server/myctx-api-tests/benches/**"
-  # Pull requests can read caches from main but not from each other. This saves one with the dependencies.
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/search-benchmarks.yml"
-      - "Cargo.lock"
   workflow_dispatch:
     inputs:
       docs:
@@ -33,14 +11,10 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: search-benchmarks-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   search:
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: 0
       MYCTX_REQUIRE_WEB_DIST: "0"
@@ -53,16 +27,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: search-benchmarks
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build once to save the cache
-        if: github.event_name == 'push'
-        run: cargo bench --locked --no-run -p myctx-api-tests --bench search
       # Service containers cannot preload pg_stat_statements.
       - name: Start PostgreSQL
-        if: github.event_name != 'push'
         run: |
           set -euo pipefail
           image=$(docker compose -f self-hosting/docker/docker-compose.yml config --no-interpolate --images postgres)
@@ -70,16 +36,13 @@ jobs:
             "docker.io/$image" -c shared_preload_libraries=pg_stat_statements
           timeout 60 bash -c 'until docker exec search-db pg_isready -q -h 127.0.0.1 -U postgres; do sleep 1; done'
       - name: Compare with the base revision
-        if: github.event_name != 'push'
         env:
-          DOCS: ${{ inputs.docs || 2000 }}
+          DOCS: ${{ inputs.docs }}
         run: |
           set -euo pipefail
           bench() { cargo bench -p myctx-api-tests --bench search -- --docs "$DOCS" "$@"; }
           new=$(git rev-parse HEAD)
-          # The first parent of a pull request's merge commit is the base it was merged into.
-          base=HEAD^1
-          [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]] || base=$(git merge-base origin/main HEAD)
+          base=$(git merge-base origin/main HEAD)
           # Build both revisions in this folder, so the second build compiles only what changed.
           git checkout --detach "$base"
           # Send the same requests to the same data on both sides.
