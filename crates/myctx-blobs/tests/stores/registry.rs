@@ -10,7 +10,7 @@ use myctx_blobs::{
 };
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{TestLocalEncFixture, TestS3Fixture};
-use myctx_types::{BlobRef, Sha256Hex, StoreName};
+use myctx_types::{BlobError, BlobRef, Sha256Hex, StoreName};
 use tokio::io::AsyncReadExt as _;
 
 #[tokio::test]
@@ -136,6 +136,7 @@ async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
         )
         .await?;
 
+    let other_sha256 = Sha256Hex::try_new("0".repeat(64))?;
     for (put, expected) in [
         (&enc_put, b"hello-local-enc".as_slice()),
         (&cas_put, b"hello-cas".as_slice()),
@@ -147,6 +148,18 @@ async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
         let mut out = Vec::new();
         s.reader.read_to_end(&mut out).await?;
         assert_eq!(out, expected);
+
+        // A file with another checksum than recorded is refused. With a size, S3 reads it in one request.
+        for size in [None, Some(put.size_bytes)] {
+            let opened = registry
+                .open_range(&put.blob_ref, 0, None, size, &other_sha256)
+                .await;
+            assert!(
+                matches!(&opened, Err(BlobError::Internal(error)) if format!("{error:#}").contains("expected checksum")),
+                "{:?} of {expected:?}",
+                opened.err()
+            );
+        }
     }
 
     // Mount-aware readiness check passes for all local stores
