@@ -1,0 +1,26 @@
+[package]
+name = "myctx-embeddings"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Asks the embedding provider of myctx for the vectors of texts"
+
+[dependencies]
+anyhow = { workspace = true }
+hex = { workspace = true }
+myctx-secret = { workspace = true }
+myctx-types = { workspace = true }
+nutype = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+rstest = { workspace = true }
+
+[lints]
+workspace = true

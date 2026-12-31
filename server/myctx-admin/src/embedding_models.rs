@@ -3,8 +3,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result};
 use clap::Subcommand;
 use myctx_config::search::embedding_profiles;
-use myctx_search::embeddings::model_identity;
-use myctx_search::options::EmbeddingBackend;
+use myctx_embeddings::{EmbeddingBackend, model_identity};
 use myctx_types::{
     EmbeddingModelState, EmbeddingProfile, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION,
 };

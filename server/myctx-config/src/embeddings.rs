@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_search::options::CloudflareAccountId;
+use myctx_embeddings::CloudflareAccountId;
 use myctx_types::EmbeddingProfile;
 use serde::Deserialize;
 

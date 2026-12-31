@@ -1,13 +1,11 @@
-//! Turns the settings of embeddings into the options of `myctx-search`.
+//! Turns the settings of embeddings into the options of `myctx-search` and `myctx-embeddings`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
-use myctx_search::options::{
-    BgeM3Host, EmbeddingBackend, EmbeddingMode, EmbeddingToken, EncoderPlace, SearchOptions,
-    TokenFile,
-};
+use myctx_embeddings::{BgeM3Host, EmbeddingBackend, EmbeddingToken, EncoderPlace, TokenFile};
+use myctx_search::options::{EmbeddingMode, SearchOptions};
 use myctx_types::EmbeddingProfile;
 
 use crate::{Config, read_secret_file};
@@ -105,7 +103,7 @@ fn bge_m3_host(host: crate::BgeM3Host) -> BgeM3Host {
 
 #[cfg(test)]
 mod tests {
-    use myctx_search::options::CloudflareAccountId;
+    use myctx_embeddings::CloudflareAccountId;
     use rstest::rstest;
 
     use super::*;

@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
-use myctx_search::embeddings::{model_identity, run_indexer};
-use myctx_search::options::{EmbeddingBackend, EncoderPlace, SearchOptions};
+use myctx_embeddings::{EmbeddingBackend, EncoderPlace, model_identity};
+use myctx_search::embeddings::run_indexer;
+use myctx_search::options::SearchOptions;
 use myctx_test_database::enroll_embeddings;
 use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, UserId};
 use serde_json::{Value, json};

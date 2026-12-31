@@ -8,15 +8,16 @@ use axum::{Json, Router, http::StatusCode, routing::post};
 use myctx_caller::Caller;
 use myctx_database::db::DbPools;
 use myctx_database::options::{DatabaseUrl, PoolOptions};
+use myctx_embeddings::{EmbeddingBackend, EncoderPlace, model_identity};
 use myctx_sealing::Keys;
 use myctx_search::Search;
 use myctx_search::documents::{
     DocumentListRow, DocumentSortOrder, SearchDocumentsQuery, load_search_previews,
     query_search_documents,
 };
-use myctx_search::embeddings::{model_identity, run_indexer};
+use myctx_search::embeddings::run_indexer;
 use myctx_search::lists::RecordFilter;
-use myctx_search::options::{EmbeddingBackend, EmbeddingMode, EncoderPlace, SearchOptions};
+use myctx_search::options::{EmbeddingMode, SearchOptions};
 use myctx_test_database::enroll_embeddings;
 use myctx_types::{
     AgentId, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber,

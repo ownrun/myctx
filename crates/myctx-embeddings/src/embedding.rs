@@ -3,11 +3,11 @@ use serde::Deserialize;
 /// One validated passage or query vector. Never log the coordinates.
 #[derive(Deserialize)]
 #[serde(try_from = "Vec<f32>")]
-pub(super) struct Embedding(Vec<f32>);
+pub struct Embedding(Vec<f32>);
 
 #[derive(Debug, thiserror::Error)]
 #[error("invalid embedding")]
-pub(super) struct InvalidEmbedding;
+pub struct InvalidEmbedding;
 
 impl TryFrom<Vec<f32>> for Embedding {
     type Error = InvalidEmbedding;
@@ -24,12 +24,12 @@ impl TryFrom<Vec<f32>> for Embedding {
 }
 
 impl Embedding {
-    pub(super) fn as_slice(&self) -> &[f32] {
+    pub fn as_slice(&self) -> &[f32] {
         &self.0
     }
 
     /// Cosine distance, the measure search ranks by.
-    pub(super) fn distance(&self, other: &Self) -> f64 {
+    pub(crate) fn distance(&self, other: &Self) -> f64 {
         let dot = |a: &[f32], b: &[f32]| -> f64 {
             a.iter()
                 .zip(b)

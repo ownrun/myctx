@@ -31,6 +31,7 @@ myctx-age-keys = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-connector-api = { workspace = true }
 myctx-console-api = { workspace = true }
+myctx-embeddings = { workspace = true }
 myctx-identity = { workspace = true }
 myctx-records = { workspace = true }
 myctx-schema = { workspace = true }

@@ -1,7 +1,5 @@
 //! Optional hosted encoding with local retrieval. No HTTP inside PostgreSQL transactions.
 mod index;
-mod provider;
-mod vector;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -10,14 +8,13 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_database::db::DbPools;
 use myctx_database::from_sqlx;
 use myctx_database::tx::UserTx;
+use myctx_embeddings::EmbeddingProvider;
 use myctx_records::quotas;
 use myctx_types::{EmbeddingModelKey, RecordKind, RecordPrefix};
 use sqlx::Row;
 use tokio::sync::Semaphore;
 
 pub use self::index::run_indexer;
-use self::provider::EmbeddingProvider;
-pub use self::provider::{ProviderCheck, check_provider, model_identity};
 use crate::documents::{
     DocumentListRow, SearchDocumentsQuery, SearchPreview, map_document_list_row, shown_page,
 };

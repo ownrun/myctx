@@ -6,6 +6,7 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_database::db::DbPools;
 use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid, collect_entity_uuids, from_sqlx};
+use myctx_embeddings::{BATCH_SIZE, Embedding, EmbeddingBackend, EmbeddingProvider, describe};
 use myctx_records::quotas;
 use myctx_types::{
     EffectiveScopes, EmbeddingModelKey, EmbeddingProfile, RecordUuid, UserId, VersionUuid,
@@ -14,9 +15,7 @@ use sqlx::Row;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::embeddings::provider::{BATCH_SIZE, EmbeddingProvider, describe};
-use crate::embeddings::vector::Embedding;
-use crate::options::{EmbeddingBackend, SearchOptions};
+use crate::options::SearchOptions;
 
 const WINDOW: usize = 1600;
 const OVERLAP: usize = 160;

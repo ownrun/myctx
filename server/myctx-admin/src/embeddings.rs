@@ -2,8 +2,8 @@ use anyhow::Result;
 use clap::{Args, Subcommand};
 use myctx_config::EmbeddingBackend;
 use myctx_config::search::embedding_profiles;
+use myctx_embeddings::check_provider;
 use myctx_schema::check_version;
-use myctx_search::embeddings::check_provider;
 use sqlx::PgPool;
 
 use super::database::{DatabaseUrlArg, with_owner_pool};

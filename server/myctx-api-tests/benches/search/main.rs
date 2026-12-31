@@ -12,7 +12,7 @@ use http::StatusCode;
 use myctx_api_tests::with_configured_server;
 use myctx_config::search::embedding_backend;
 use myctx_config::{EmbeddingBackend, EmbeddingDimensions};
-use myctx_search::embeddings::model_identity;
+use myctx_embeddings::model_identity;
 use myctx_test_database::{begin_role_tx, enroll_embeddings};
 use myctx_test_server::fixtures::{TestServer, WebClient, json_str};
 use myctx_types::FILE_EXTRACTOR_VERSION;

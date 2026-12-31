@@ -8,12 +8,12 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
-use crate::embeddings::vector::Embedding;
+use crate::embedding::Embedding;
 use crate::options::{BgeM3Host, EmbeddingBackend};
 
 const DIMENSIONS: usize = 1024;
 const MODEL: &str = "@cf/baai/bge-m3";
-pub(super) const BATCH_SIZE: usize = 8;
+pub const BATCH_SIZE: usize = 8;
 
 /// Serde can quote the response, which may repeat the input. Keep the position only.
 fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
@@ -96,7 +96,7 @@ pub fn model_identity(
 }
 
 /// Provider and model names for logs and command output.
-pub(super) fn describe(backend: &EmbeddingBackend) -> (&'static str, &str) {
+pub fn describe(backend: &EmbeddingBackend) -> (&'static str, &str) {
     match backend {
         EmbeddingBackend::Cloudflare { .. } => ("cloudflare", MODEL),
         EmbeddingBackend::BgeM3 { host, .. } => (host.name(), host.endpoint().1),
@@ -152,7 +152,7 @@ pub async fn check_provider(backend: &EmbeddingBackend) -> Result<ProviderCheck>
 }
 
 /// Only use direct, stateless inference. Never log inputs, responses, or credentials.
-pub(super) trait EmbeddingProvider: Sync {
+pub trait EmbeddingProvider: Sync {
     fn model_key(&self) -> Result<EmbeddingModelKey, EmbeddingModelKeyError>;
     async fn encode(&self, texts: &[&str], deadline: Duration) -> Result<Vec<Embedding>>;
 }

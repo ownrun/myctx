@@ -22,6 +22,11 @@ deny = [
   { crate = "myctx-s3", reason = "only the file stores talk to S3", wrappers = [
     "myctx-blobs",
   ] },
+  { crate = "myctx-embeddings", reason = "only search sends texts to an embedding provider. the settings choose it, and an owner command checks it with fixed texts", wrappers = [
+    "myctx-admin",
+    "myctx-config",
+    "myctx-search",
+  ] },
   { crate = "myctx-sealing", reason = "only services get the opened keys", wrappers = [
     "myctx-admin",
     "myctx-connector-host",
@@ -90,6 +95,7 @@ deny = [
     "myctx-console-tests",
     "myctx-database",
     "myctx-e2e-tests",
+    "myctx-embeddings",
     "myctx-identity",
     "myctx-mcp",
     "myctx-pinned-dir",
