@@ -35,7 +35,7 @@ Every tool that myctx gives to assistants over MCP: what it takes, what it retur
 
 The lines about rights are short. [Permissions](permissions.md#63-what-each-tool-needs) has the details, and [the list of actions](actions.md) says who confirms what. A write scope always needs its read scope too.
 The `reason` is saved with the change.
-[Decision 0022](decisions/0022-connected-accounts.md#building) will replace **Use connected accounts** and **Use passwords** by a setting for each account.
+For connected accounts, the person [sets each one](permissions.md#use-connected-accounts) to **Allow**, **Ask** or **Deny**. A tool uses only those that are set to Allow for the assistant.
 
 <a name="start"></a>
 
@@ -43,7 +43,7 @@ The `reason` is saved with the change.
 
 ### `orient`
 
-**Changes.** The first call. It lists the spaces, circles, prefixes, tags, recent records and the connected accounts that the assistant may use. Later, `search_in` says what `search` can reach for this
+**Changes.** The first call. It lists the spaces, circles, prefixes, tags, recent records and all connected accounts with their setting in `access`. An assistant with a selection and an app that cannot be identified get no accounts. Later, `search_in` says what `search` can reach for this
 person, and if it is fast or slow. For example, without a mailbox there is no `mail` in it.
 
 | Argument | Needed | Type or values | Details |
@@ -128,7 +128,7 @@ not a part of `search`: an app that always allows `search` must not list all log
 | --- | --- | --- | --- |
 | `query` | Yes | text | All its words have to match. |
 
-**Rights:** `context:read` and **Use passwords**.
+**Rights:** `context:read`, and the account set to [Allow](permissions.md#use-connected-accounts). It names the others in `not_searched`.
 
 <a name="open"></a>
 
@@ -162,7 +162,7 @@ not a part of `search`: an app that always allows `search` must not list all log
 | `max_text_chars` | - | number | 100..=40000 in all (default 8000, thread 40000). |
 | `thread` | - | yes or no | Only for a mail: its whole thread. |
 
-**Rights:** `context:read` and **Use connected accounts**. If the item, or a mail of the thread, is saved in myctx as something sensitive, it needs an approval.
+**Rights:** `context:read`, and the account set to [Allow](permissions.md#use-connected-accounts). If the item, or a mail of the thread, is saved in myctx as something sensitive, it needs an approval.
 
 **The answer:** for one mail or document as today. With `thread`:
 
@@ -175,7 +175,7 @@ thread is not found, as today. myctx checks this, and what is sensitive, for all
 
 ### `get_password`
 
-**Changes.** Gets one secret of an item that `search_passwords` found, once. Later, the setting of the account counts and not **Use passwords**. The first call returns `approval_url` and `request_id`. After the click and the phone, the same call with `request_id` returns the secret.
+**Built.** Gets one secret of an item that `search_passwords` found, once. The first call returns `approval_url` and `request_id`. After the click and the phone, the same call with `request_id` returns the secret.
 A credit card has several secrets, and each needs this. If the password manager wants the master password again for an item, the assistant never gets its secrets.
 
 | Argument | Needed | Type or values | Details |
@@ -186,7 +186,7 @@ A credit card has several secrets, and each needs this. If the password manager 
 | `reason` | Yes | text | Why, shown to the person. |
 | `request_id` | - | text | After the person allowed it. |
 
-**Rights:** `context:read` and **Use passwords**, and for each secret a click of the person and their phone.
+**Rights:** `context:read`, the account set to [Allow](permissions.md#use-connected-accounts), and for each secret a click of the person and their phone.
 
 <a name="change-records"></a>
 
@@ -349,12 +349,12 @@ The rules for reading count here and for `save_mail_draft` too: a mail that is i
 | `tags` | - | list of texts | Tags to set. |
 | `title` | - | text | Its title in myctx. |
 
-**Rights:** `context:write` and **Use connected accounts**. To save files also `vault:write`.
+**Rights:** `context:write`, and the account set to [Allow](permissions.md#use-connected-accounts). To save files also `vault:write`.
 
 ### `manage_connected_account`
 
-**Changes.** Prepares a link where the person connects an account, tests one, or starts the sync of a mailbox that syncs by itself. `dismiss` hides an item from the list of new ones, only in myctx.
-Later, the setting of the account counts and not **Use connected accounts**. `sync` and `test` need `account_id` and take nothing else.
+**Built.** Prepares a link where the person connects an account, tests one, or starts the sync of a mailbox that syncs by itself. `dismiss` hides an item from the list of new ones, only in myctx.
+`sync` and `test` need `account_id` and take nothing else.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
@@ -368,7 +368,7 @@ Later, the setting of the account counts and not **Use connected accounts**. `sy
 | `sync_mode` | - | `manual`, `auto` | Default `manual` (Feed triage); set `auto` only if user asks. |
 | `username` | - | text | IMAP login, no passwords. |
 
-**Rights:** `context:write` and **Use connected accounts**. To sync also the level Edit, and `vault:write` if the sync saves attachments.
+**Rights:** `context:write`, and the account set to [Allow](permissions.md#use-connected-accounts), but not to connect a new one. To sync also the level Edit, and `vault:write` if the sync saves attachments.
 
 <a name="share-and-ask"></a>
 
@@ -422,8 +422,7 @@ Later, the setting of the account counts and not **Use connected accounts**. `sy
 
 ### `manage_assistant`
 
-**Changes.** Asks the person to change the limits of this assistant, for more or for less. Later, `use_account` with the ID of an account asks to use that one, and replaces `use_connected_accounts`
-and `use_passwords`.
+**Built.** Asks the person to change the limits of this assistant, for more or for less, or to let it use one connected account.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
@@ -433,10 +432,9 @@ and `use_passwords`.
 | `record_ids` | - | list of texts | Limit it to these records. |
 | `request_id` | - | text | Only get the result. |
 | `selected_only` | - | yes or no | Only `circles` and `record_ids`. Naming some turns it on. Each of the two lists replaces only itself. |
-| `use_connected_accounts` | - | yes or no | Mail and Paperless. Not `true` with a selection. |
-| `use_passwords` | - | yes or no | Not `true` with a selection. |
+| `use_account` | - | text | The ID of one account that is set to **Ask**. Goes alone, with `reason`. |
 
-**Rights:** `context:read` or `vault:read`. To turn on **Use connected accounts** or **Use passwords**, `context:read`. The person allows each change.
+**Rights:** `context:read` or `vault:read`. For `use_account`, `context:read`. The person allows each change.
 
 <a name="later"></a>
 
