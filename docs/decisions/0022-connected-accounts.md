@@ -30,19 +30,22 @@ For example, a user writes in the chat:
 
 | Action | Mailbox | Paperless | Password manager |
 | --- | --- | --- | --- |
-| Find | At once | At once | At once, without the secrets |
-| Read | At once | At once | **Click and phone** for each password or other secret |
-| Pull a whole thread | At once | - | - |
-| Import into myctx | At once | At once | - |
-| Save something new there | At once, as a draft | At once, as an upload from myctx | **Click and phone** for each new login |
-| Archive | At once | - | - |
-| Delete | **Click** | **Click** | - |
-| Send | **Click** | - | - |
-| Hide something from the list of new items, or show it again | At once | At once | - |
-| Test the connection, or start the sync if it is on | At once | At once | - |
+| Find | Without asking | Without asking | Without asking, but not the secrets |
+| Read | Without asking | Without asking | **Asks first, also on the phone,** for each password or other secret |
+| Pull a whole thread | Without asking | - | - |
+| Import into myctx | Without asking | Without asking | - |
+| Save something new there | Without asking, as a draft | Without asking, as an upload from myctx | **Asks first, also on the phone,** for each new login |
+| Archive | Without asking | - | - |
+| Delete | **Asks first** | **Asks first** | - |
+| Send | **Asks first** | - | - |
+| Hide something from the list of new items, or show it again | Without asking | Without asking | - |
+| Test the connection, or start the sync if it is on | Without asking | Without asking | - |
 
-"Click" means that the assistant [asks every time](#12-what-does-asking-mean). A dash means that the connector does not offer it. Another connector can
-offer other actions, and says for each one if it asks.
+- **Without asking:** the assistant does it immediately, and the user sees changes afterwards in the [list](#rules).
+- **Asks first:** nothing happens until the user [allows it with a click](#12-what-does-asking-mean), every time.
+- **A dash:** the connector does not offer it.
+
+Another connector can offer other actions, and says for each one if it asks.
 
 **The action decides if the assistant asks.** There are no sensitive folders, senders or tags to set up. There is one exception: what the user marked as
 sensitive in myctx [asks before it is read](#rules). If an account is set to [Ask](#boundary), the assistant also asks once before it uses the account.
@@ -61,9 +64,9 @@ The assistant returns a link. It opens a page of the console, the web pages of m
 ```mermaid
 flowchart TB
     accTitle: How a user works with a mailbox through an assistant
-    accDescr: The user tells the assistant what they want. The assistant chooses an action of the connector. Most actions happen at once. To delete or to send, the user clicks first. Then the connector does it in the mailbox.
+    accDescr: The user tells the assistant what they want. The assistant chooses an action of the connector. Most actions happen without asking. To delete or to send, the user clicks first. Then the connector does it in the mailbox.
     U(["The user says<br/>what they want"]) --> A["The assistant<br/>chooses an action"]
-    A --> N["<b>At once</b><br/>Find, read, import,<br/>archive, save a draft"]
+    A --> N["<b>Without asking</b><br/>Find, read, import,<br/>archive, save a draft"]
     A --> E["<b>The user clicks</b><br/>Delete, send"]
     N --> M(["Mailbox"])
     E --> M
@@ -85,7 +88,7 @@ does not tell myctx which one it is.
 
 | Setting | What an assistant can do | Default for |
 | --- | --- | --- |
-| **Allow** | Use the account at once | Mailbox, Paperless |
+| **Allow** | Use the account without asking | Mailbox, Paperless |
 | **Ask** | Ask for access. It returns a link, and one click of the user sets this assistant to Allow | Password manager, because the names of all logins say a lot about a person |
 | **Deny** | Only see that the account exists. It cannot ask | - |
 
@@ -98,7 +101,7 @@ page of the account lists these assistants, so the user sees who still has acces
 
 | | What |
 | --- | --- |
-| **Allowed at once** | Find and read everything in a mailbox or Paperless, also private mails and login codes, except what the user marked as sensitive in myctx. Find the entries of a password manager, without their secrets. Pull a thread, import, archive, save a draft, upload, and the other actions in [1.1](#11-what-a-connector-offers) that do not ask |
+| **Without asking** | Find and read everything in a mailbox or Paperless, also private mails and login codes, except what the user marked as sensitive in myctx. Find the entries of a password manager, without their secrets. Pull a thread, import, archive, save a draft, upload, and the other actions in [1.1](#11-what-a-connector-offers) that do not ask |
 | **Only if the user allows it** | Once: use an account that is set to Ask. Each time: move something to the trash, send a mail, read a secret from a password manager, save a new login there. For a time that the user chooses: read what is marked as sensitive |
 | **Only the user, by hand** | Enter the password of an account, change its settings, disconnect it, choose Allow, Ask or Deny |
 | **Not possible through myctx** | See the password with which myctx signs in to an account, delete for good, empty the trash of the other system, change its filters or forwarding, and all that is not in the table in [1.1](#11-what-a-connector-offers) |
