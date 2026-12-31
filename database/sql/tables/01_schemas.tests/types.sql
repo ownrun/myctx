@@ -81,6 +81,7 @@ BEGIN
   ('acl_role', ARRAY['read', 'write', 'owner'], ARRAY['', 'Read', 'admin']),
   ('circle_access', ARRAY['read', 'write'], ARRAY['', 'Read', 'owner']),
   ('connector_kind', ARRAY['imap', 'paperless', 'bitwarden'], ARRAY['', 'IMAP', 'webdav']),
+  ('account_access', ARRAY['allow', 'ask', 'deny'], ARRAY['', 'Allow', 'on']),
   (
     'multipart_upload_status',
     ARRAY['initializing', 'open', 'completing', 'object_committed', 'published', 'abort_requested', 'aborted'],

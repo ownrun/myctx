@@ -17,13 +17,28 @@ CREATE TABLE ingest.connected_accounts (
   updated_at timestamptz DEFAULT now() NOT NULL,
   owner_user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
   -- The password or token, encrypted for this connected account, its owner and its server.
-  login context.sealed_value NOT NULL
+  login context.sealed_value NOT NULL,
+  -- For all assistants without a setting of their own, also for those that come later.
+  assistant_access context.account_access DEFAULT 'ask' NOT NULL
 );
 CREATE INDEX idx_ingest_connected_accounts_due ON ingest.connected_accounts (next_sync_at NULLS FIRST) WHERE enabled;
 CREATE UNIQUE INDEX uq_ingest_connected_accounts_owner_name ON ingest.connected_accounts (owner_user_id, lower(name));
 ALTER TABLE ingest.connected_accounts ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.connected_accounts IS
 'Mailboxes, Paperless servers and password managers of a person. Row rules limit access to the owner.';
+
+-- The assistants with a setting of their own for a connected account. It wins over the one of the account.
+CREATE TABLE context.agent_accounts (
+  user_id uuid NOT NULL,
+  agent_id context.agent_id NOT NULL,
+  connected_account_id uuid NOT NULL REFERENCES ingest.connected_accounts (id) ON DELETE CASCADE,
+  access context.account_access NOT NULL,
+  PRIMARY KEY (user_id, agent_id, connected_account_id),
+  CONSTRAINT agent_accounts_user_id_agent_id_fkey FOREIGN KEY (user_id, agent_id)
+  REFERENCES context.agents (user_id, agent_id) ON UPDATE CASCADE ON DELETE CASCADE
+);
+CREATE INDEX agent_accounts_connected_account ON context.agent_accounts (connected_account_id);
+ALTER TABLE context.agent_accounts ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE ingest.sync_places (
   connected_account_id uuid NOT NULL REFERENCES ingest.connected_accounts (id) ON DELETE CASCADE,

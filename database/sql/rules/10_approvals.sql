@@ -26,7 +26,7 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   SELECT clock_timestamp(), q.user_id, 'request.' || p_event, p_actor, jsonb_strip_nulls(jsonb_build_object(
     'request_id', q.id, 'do', q.action ->> 'do', 'record_id', q.records[1], 'records', cardinality(q.records),
     'version', q.action -> 'version', 'circle', q.circle,
-    -- Of a secret in a password manager which one it was, but not what the person calls it.
+    -- Which connected account, and of a secret in a password manager which one it was, but not what the person calls it.
     'connected_account_id', q.action -> 'connected_account_id', 'item_id', q.action -> 'item_id', 'key', q.action -> 'key',
     'agent_id', a.agent_id, 'issuer', a.issuer, 'client_id', a.client_id))
   FROM context.agents a WHERE a.user_id = q.user_id AND a.agent_id = q.agent_id
@@ -95,7 +95,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 -- Until when an assistant cannot ask about any of these records, or about this circle, no matter if for an approval or
--- a click. With neither it is about requests of the same kind, or about the same item of a password manager. NULL if
+-- a click. With neither it is about requests of the same kind, for the same connected account or item of a password manager. NULL if
 -- it can ask.
 CREATE FUNCTION context._denied_until(p_agent text, p_records uuid[], p_circle text, p_action jsonb) RETURNS timestamptz
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
@@ -342,7 +342,9 @@ BEGIN
   END IF;
   -- What the assistant may never ask for, whoever it is: more than its scopes, level and selection allow with something
   -- ordinary. IF ends at the first THEN outside of parentheses.
-  IF (CASE WHEN what = 'show_password' THEN NOT context.may_use_passwords()
+  IF (CASE WHEN what = 'show_password' THEN NOT context.may_use_account((p_action ->> 'connected_account_id')::uuid)
+      -- Not for one that is set to Deny, and it needs no question for one that it can use.
+      WHEN what = 'use_account' THEN context.my_account_access((p_action ->> 'connected_account_id')::uuid) IS DISTINCT FROM 'ask'
       WHEN about_itself THEN
         NOT (context.has_scope('context:read') OR context.has_scope('vault:read'))
         OR p_action ->> 'assistant' IS DISTINCT FROM agent.agent_id

@@ -62,14 +62,15 @@ BEGIN
   ASSERT context.may_edit(doc), 'it may edit the document';
   BEGIN
     PERFORM pg_temp.mails(doc, mails[4]);
-    RAISE EXCEPTION 'remembered without the switch' USING ERRCODE = 'P0002';
+    RAISE EXCEPTION 'remembered for an account that it may not use' USING ERRCODE = 'P0002';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RESET ROLE;
-  UPDATE context.agents SET use_connected_accounts = true WHERE agent_id = aid;
+  INSERT INTO context.agent_accounts
+    SELECT mom, aid, c.id, 'allow' FROM ingest.connected_accounts c WHERE c.owner_user_id = mom;
   SET LOCAL ROLE myctx_user;
   PERFORM pg_temp.mails(single, mails[5]);
   PERFORM set_config('myctx.agent_id', '', true), set_config('myctx.scopes', 'console:full', true);
-  ASSERT (SELECT array_agg(i.record_id) FROM context.imported(mails[5:5]) i) = ARRAY[single], 'an assistant with the switch';
+  ASSERT (SELECT array_agg(i.record_id) FROM context.imported(mails[5:5]) i) = ARRAY[single], 'an assistant that may use the account';
 
   -- The sender and the date survive both ways, and PostgreSQL never keeps the readable sender of a sensitive record.
   PERFORM pg_temp.sensitive(doc);

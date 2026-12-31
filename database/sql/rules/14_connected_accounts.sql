@@ -1,4 +1,84 @@
--- Only the owner of a connected account can use it.
+-- Only the owner of a connected account can use it, and the assistants that the owner lets use it.
+
+-- The connected accounts of the person for the calling assistant, also those that it cannot use, so that it can tell the
+-- person where an answer may be. Nothing from inside: no server, login or state.
+CREATE FUNCTION context.my_accounts() RETURNS TABLE (id uuid, name text, kind text, access text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT c.id, c.name, c.kind, context.my_account_access(c.id) FROM ingest.connected_accounts c
+  WHERE c.owner_user_id = context.acting_user_id() AND context.is_assistant() AND context.may_see_accounts()
+  ORDER BY lower(c.name)
+$$;
+GRANT EXECUTE ON FUNCTION context.my_accounts() TO myctx_user;
+
+-- End the requests about a connected account that its new setting does not allow any more: a question to use it, and a
+-- secret that the person allowed but the assistant did not get yet. A denial stays, and so does the result of an answer.
+CREATE FUNCTION context._end_account_requests(uid uuid, account uuid) RETURNS void
+LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+  DELETE FROM context.action_requests q
+  WHERE q.user_id = uid AND q.action ->> 'connected_account_id' = account::text AND q.denied_at IS NULL
+    AND CASE q.action ->> 'do'
+      WHEN 'use_account' THEN q.done_at IS NULL AND context._account_access(uid, q.agent_id, account) IS DISTINCT FROM 'ask'
+      WHEN 'show_password' THEN context._account_access(uid, q.agent_id, account) IS DISTINCT FROM 'allow' END
+$$;
+
+-- Without the connected account there is nothing to allow any more.
+CREATE FUNCTION context.end_requests_of_deleted_account() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  PERFORM context._end_account_requests(OLD.owner_user_id,OLD.id);
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER end_requests_of_deleted_account AFTER DELETE ON ingest.connected_accounts
+FOR EACH ROW EXECUTE FUNCTION context.end_requests_of_deleted_account();
+
+-- The person sets what assistants may do with a connected account. It does not change those with a setting of their own.
+CREATE FUNCTION context.set_account_access(account uuid, p_access text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE uid uuid := context._acting_enabled_user_id();
+BEGIN
+  IF NOT context.is_console() OR p_access IS NULL THEN RETURN false; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
+  UPDATE ingest.connected_accounts SET assistant_access = p_access WHERE id = account AND owner_user_id = uid;
+  IF NOT FOUND THEN RETURN false; END IF;
+  PERFORM context._end_account_requests(uid,account);
+  INSERT INTO mcp.auth_audit_log(occurred_at,user_id,action,actor,details)
+    VALUES(clock_timestamp(),uid,'account.access','console',jsonb_build_object('connected_account_id',account,'access',p_access));
+  RETURN true;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION context.set_account_access(uuid, text) TO myctx_user;
+
+-- The person sets it for one assistant, or with NULL lets the setting of the account count again. An app that cannot be
+-- identified gets none.
+CREATE FUNCTION context.set_agent_account(aid text, account uuid, p_access text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE uid uuid := context._acting_enabled_user_id();
+BEGIN
+  IF NOT context.is_console() THEN RETURN false; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
+  IF NOT EXISTS (SELECT FROM ingest.connected_accounts WHERE id = account AND owner_user_id = uid)
+     OR NOT EXISTS (SELECT FROM context.agents WHERE user_id = uid AND agent_id = aid AND client_id IS DISTINCT FROM 'external-as')
+     THEN RETURN false; END IF;
+  IF p_access IS NULL THEN
+    DELETE FROM context.agent_accounts WHERE user_id = uid AND agent_id = aid AND connected_account_id = account;
+  ELSE
+    INSERT INTO context.agent_accounts VALUES(uid,aid,account,p_access)
+      ON CONFLICT (user_id,agent_id,connected_account_id) DO UPDATE SET access = excluded.access;
+  END IF;
+  PERFORM context._end_account_requests(uid,account);
+  INSERT INTO mcp.auth_audit_log(occurred_at,user_id,action,actor,details)
+    VALUES(clock_timestamp(),uid,'agent.account','console',
+      jsonb_build_object('agent_id',aid,'connected_account_id',account,'access',p_access));
+  RETURN true;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION context.set_agent_account(text, uuid, text) TO myctx_user;
+
+-- context.agent_accounts
+GRANT SELECT ON context.agent_accounts TO myctx_user;
+CREATE POLICY console_read ON context.agent_accounts FOR SELECT
+USING ((SELECT context.is_console()) AND user_id = context.acting_user_id());
 
 -- Whether the connected account did not change since the sync began, and the sync is still at this place, or at none.
 CREATE FUNCTION context.lock_sync_connected_account(
@@ -43,7 +123,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH known AS (
     SELECT r.kind, r.sensitive, r.created_at, r.deleted_at, i.external_key
     FROM context.record_imports i JOIN context.records r ON r.id = i.record_id
-    WHERE context.may_use_connected_accounts() AND i.external_key = ANY(p_keys)
+    WHERE i.external_key = ANY(p_keys) AND context.may_use_account(context._account_of_key(i.external_key))
       AND (r.kind = 'document' OR i.external_key LIKE 'paperless:%')
       AND context._account_record_access(r.id, context._acting_enabled_user_id()) >= 1)
   SELECT DISTINCT k.external_key FROM known k
@@ -60,7 +140,7 @@ GRANT EXECUTE ON FUNCTION context.deleted_imports(text[]) TO myctx_user;
 -- new reply appears beside them.
 CREATE FUNCTION context.mail_is_known(p_keys text[]) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT NOT context.is_assistant() AND context.may_use_connected_accounts() AND (EXISTS (
+  SELECT NOT context.is_assistant() AND context.may_see_accounts() AND (EXISTS (
     SELECT FROM context.record_imports i JOIN context.records r ON r.id = i.record_id
     WHERE i.external_key = ANY(p_keys) AND i.external_key LIKE 'email:%' AND r.kind = 'document'
       AND context._account_record_access(r.id, context._acting_enabled_user_id()) >= 1)
@@ -78,8 +158,9 @@ GRANT EXECUTE ON FUNCTION context.mail_is_known(text[]) TO myctx_user;
 CREATE FUNCTION context.sensitive_imports(p_keys text[], p_files boolean, p_checked uuid DEFAULT null)
 RETURNS TABLE (record_id uuid, deleted boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT s.id, s.deleted_at IS NOT NULL FROM context._sensitive_with_keys(p_keys, p_files) s
-  WHERE context.is_assistant() AND context.may_use_connected_accounts() AND (s.purge_at IS NULL OR s.purge_at > clock_timestamp())
+  SELECT s.id, s.deleted_at IS NOT NULL FROM context._sensitive_with_keys(
+    ARRAY(SELECT k.key FROM unnest(p_keys) k (key) WHERE context.may_use_account(context._account_of_key(k.key))), p_files) s
+  WHERE context.is_assistant() AND (s.purge_at IS NULL OR s.purge_at > clock_timestamp())
     AND s.id IS DISTINCT FROM p_checked AND NOT EXISTS (
       SELECT FROM context.record_links l WHERE l.from_id = p_checked AND l.to_id = s.id AND l.relation = 'attachment')
   ORDER BY s.id
@@ -137,14 +218,10 @@ GRANT EXECUTE ON FUNCTION mcp.take_setup_draft(bytea, uuid) TO myctx_mcp;
 -- ingest.connected_accounts
 GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.connected_accounts TO myctx_user;
 -- An assistant only reads them. The person adds, changes and deletes them in the console.
--- Each switch of an assistant is only about its own kinds. Neither an assistant nor background work can use a new kind
--- before somebody decides about it. The other tables follow this one, or have only the keys of mail and Paperless.
-CREATE POLICY covered_kinds ON ingest.connected_accounts AS RESTRICTIVE
-USING (
-  context.is_console()
-  OR kind IN ('imap', 'paperless') AND (SELECT context.may_use_connected_accounts())
-  OR kind = 'bitwarden' AND (SELECT context.may_use_passwords())
-);
+-- Of one that it may not use it does not even see the row, only what context.my_accounts returns. The other tables
+-- follow this one.
+CREATE POLICY may_use ON ingest.connected_accounts AS RESTRICTIVE
+USING (context.is_console() OR context.may_use_account(id));
 CREATE POLICY own_read ON ingest.connected_accounts FOR SELECT
 USING (owner_user_id = context.acting_user_id());
 CREATE POLICY own_insert ON ingest.connected_accounts FOR INSERT
@@ -233,7 +310,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT q.* FROM context.action_requests q
   WHERE q.id = p_request AND q.user_id = context._acting_enabled_user_id()
     AND q.agent_id = nullif(current_setting('myctx.agent_id', true), '')
-    AND context.may_use_passwords() AND context.password_allowed(q)
+    AND context.may_use_account((q.action ->> 'connected_account_id')::uuid) AND context.password_allowed(q)
 $$;
 
 -- Where the assistant that asked for a secret looks for the answer of the phone. No row if that is over.
@@ -292,11 +369,14 @@ context.end_password_sign_in(uuid, bytea, text) TO myctx_user;
 -- ingest.email_triage
 GRANT SELECT, INSERT, DELETE ON ingest.email_triage TO myctx_user;
 CREATE POLICY own_read ON ingest.email_triage FOR SELECT
-USING (owner_user_id = context.acting_user_id() AND (SELECT context.may_use_connected_accounts()));
+USING (
+  owner_user_id = context.acting_user_id()
+  AND connected_account_id IN (SELECT s.id FROM ingest.connected_accounts s)
+);
 CREATE POLICY own_insert ON ingest.email_triage FOR INSERT
 WITH CHECK (
   owner_user_id = context.acting_user_id()
-  AND context.has_scope('context:write') AND (SELECT context.may_use_connected_accounts())
+  AND context.has_scope('context:write')
   AND EXISTS (
     SELECT FROM ingest.connected_accounts s
     WHERE s.id = email_triage.connected_account_id
@@ -305,7 +385,7 @@ WITH CHECK (
 CREATE POLICY own_delete ON ingest.email_triage FOR DELETE
 USING (
   owner_user_id = context.acting_user_id() AND context.has_scope('context:write')
-  AND (SELECT context.may_use_connected_accounts())
+  AND connected_account_id IN (SELECT s.id FROM ingest.connected_accounts s)
 );
 
 -- ingest.audit_log
@@ -313,7 +393,10 @@ GRANT INSERT ON ingest.audit_log TO myctx_user;
 CREATE POLICY own_insert ON ingest.audit_log FOR INSERT
 WITH CHECK (
   owner_user_id = context.acting_user_id() AND context.has_scope('context:write')
-  AND (SELECT context.may_use_connected_accounts())
+  AND (SELECT context.may_see_accounts())
+  -- Without an account it is about the link for a new one.
+  AND (NOT context.is_assistant() OR connected_account_id IS null
+    OR connected_account_id IN (SELECT s.id FROM ingest.connected_accounts s))
 );
 
 -- updated_at is the revision observed by both sync and the header cache.

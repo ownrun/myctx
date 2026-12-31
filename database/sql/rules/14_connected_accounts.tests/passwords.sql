@@ -1,4 +1,4 @@
--- The list of a password manager is for the person and for an assistant with "Use passwords".
+-- The list of a password manager is for the person and for an assistant that may use it.
 -- The request to the phone is only for the person, in the console.
 BEGIN;
 INSERT INTO context.users (username) VALUES ('vault_owner'), ('vault_other');
@@ -9,7 +9,7 @@ DECLARE
   sealed bytea := decode('02' || repeat('00', 48), 'hex');
   vault uuid; mail uuid; tbl text; n bigint;
 BEGIN
-  INSERT INTO context.agents (user_id,agent_id,default_name,use_connected_accounts) VALUES (owner,repeat('a',64),'Helper',true);
+  INSERT INTO context.agents (user_id,agent_id,default_name) VALUES (owner,repeat('a',64),'Helper');
   INSERT INTO ingest.connected_accounts (owner_user_id,name,kind,config,login) VALUES (owner,'Vault','bitwarden','{}',sealed)
     RETURNING id INTO vault;
 
@@ -26,7 +26,7 @@ BEGIN
   INSERT INTO ingest.password_lists (connected_account_id,list) VALUES (vault,sealed);
   INSERT INTO ingest.password_sign_ins (connected_account_id,sign_in,ends_at) VALUES (vault,sealed,now() + interval '15 minutes');
 
-  -- Neither an assistant with "Use connected accounts", nor the background work of the server, nor somebody else.
+  -- Neither an assistant that has to ask, nor the background work of the server, nor somebody else.
   FOR n IN 1..3 LOOP
     PERFORM set_config('myctx.user_id',(CASE n WHEN 3 THEN other ELSE owner END)::text,true),
       set_config('myctx.agent_id',CASE n WHEN 1 THEN repeat('a',64) ELSE '' END,true),
@@ -41,17 +41,17 @@ BEGIN
     EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   END LOOP;
 
-  -- With "Use passwords" and without "Use connected accounts" it reads the list and nothing else, and it changes nothing.
+  -- With Allow for the password manager it reads the list and nothing else, and it changes nothing.
   RESET ROLE;
-  UPDATE context.agents SET use_connected_accounts = false, use_passwords = true WHERE user_id = owner;
-  INSERT INTO context.agents (user_id,agent_id,default_name,use_passwords) VALUES (other,repeat('b',64),'Other',true);
+  INSERT INTO context.agent_accounts VALUES (owner,repeat('a',64),vault,'allow');
+  INSERT INTO context.agents (user_id,agent_id,default_name) VALUES (other,repeat('b',64),'Other');
   INSERT INTO ingest.connected_accounts (owner_user_id,name,kind,config,login) VALUES (owner,'Mail','imap','{}',sealed) RETURNING id INTO mail;
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',owner::text,true), set_config('myctx.agent_id',repeat('a',64),true),
     set_config('myctx.scopes','context:read,context:write',true);
-  ASSERT (SELECT array_agg(id) FROM ingest.connected_accounts) = ARRAY[vault], 'the connected accounts with "Use passwords"';
-  ASSERT (SELECT array_agg(connected_account_id) FROM ingest.password_lists) = ARRAY[vault], 'the list with "Use passwords"';
-  ASSERT NOT EXISTS (SELECT FROM ingest.password_sign_ins), 'the request with "Use passwords"';
+  ASSERT (SELECT array_agg(id) FROM ingest.connected_accounts) = ARRAY[vault], 'the connected accounts with Allow';
+  ASSERT (SELECT array_agg(connected_account_id) FROM ingest.password_lists) = ARRAY[vault], 'the list with Allow';
+  ASSERT NOT EXISTS (SELECT FROM ingest.password_sign_ins), 'the request with Allow';
   UPDATE ingest.password_lists SET read_at = now();
   GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 0, 'an assistant changed the list';
   DELETE FROM ingest.password_lists;

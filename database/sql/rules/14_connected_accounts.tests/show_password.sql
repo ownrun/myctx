@@ -61,13 +61,14 @@ BEGIN
   INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login) VALUES (mom, 'Work', 'bitwarden', '{}', sealed)
     RETURNING id INTO other;
 
-  -- Only with "Use passwords", and at any level.
+  -- Only for an account that it may use, and at any level.
   SET LOCAL ROLE myctx_user;
   FOREACH app IN ARRAY ARRAY['home', 'work'] LOOP
     PERFORM pg_temp.assistant(mom, app, 'context:read');
-    PERFORM pg_temp.same('without the switch', pg_temp.refusal(format('SELECT pg_temp.want(%L, ''1'')', vault)), '42501');
+    PERFORM pg_temp.same('without Allow', pg_temp.refusal(format('SELECT pg_temp.want(%L, ''1'')', vault)), '42501');
     RESET ROLE;
-    UPDATE context.agents SET use_passwords = true, level = 'read' WHERE user_id = mom;
+    UPDATE context.agents SET level = 'read' WHERE user_id = mom;
+    INSERT INTO context.agent_accounts SELECT mom, current_setting('myctx.agent_id'), c, 'allow' FROM unnest(ARRAY[vault, other]) c;
     SET LOCAL ROLE myctx_user;
   END LOOP;
   PERFORM pg_temp.assistant(mom, 'home', 'vault:read');
@@ -158,7 +159,7 @@ BEGIN
   PERFORM pg_temp.same('too late', context.end_password_sign_in(asked, sealed, 'approved')::text, 'false');
   PERFORM pg_temp.same('after too late', pg_temp.poll(asked), 'ask');
 
-  -- Any change of what the assistant may do ends what was allowed, also if the switch is on again.
+  -- Any change of what the assistant may do ends what was allowed, also if it is the same as before.
   asked := pg_temp.allowed(mom, vault, '4');
   PERFORM pg_temp.ask_phone(vault, asked, sealed);
   RESET ROLE;

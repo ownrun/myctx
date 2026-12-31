@@ -12,7 +12,7 @@ BEGIN
   FOR item IN SELECT * FROM (VALUES
       ('added', 'INSERT INTO ingest.connected_accounts(owner_user_id,name,kind,config,login) VALUES ($1,''More'',''imap'',''{}'',decode(''02'' || repeat(''00'', 48), ''hex''))'),
       ('dismissed', 'INSERT INTO ingest.email_triage(owner_user_id,connected_account_id,external_key) VALUES ($1,$2,$3)'),
-      ('logged', 'INSERT INTO ingest.audit_log(owner_user_id,owner_role,action,actor) VALUES ($1,''src_owner'',''connected_account.created'',''test'')'),
+      ('logged', 'INSERT INTO ingest.audit_log(owner_user_id,owner_role,connected_account_id,action,actor) VALUES ($1,''src_owner'',$2,''connected_account.created'',''test'')'),
       ('changed', 'UPDATE ingest.connected_accounts SET enabled = true'),
       ('restored', 'DELETE FROM ingest.email_triage'),
       ('deleted', 'DELETE FROM ingest.connected_accounts')
@@ -187,24 +187,24 @@ BEGIN
   GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 2, 'an import keeps its key';
   PERFORM set_config('myctx.agent_id','',true);
 
-  -- An assistant needs the switch "Use connected accounts". Old scopes do not replace it.
+  -- An assistant needs the setting Allow. Old scopes do not replace it.
   PERFORM set_config('myctx.agent_id',aid,true);
   FOREACH allowed IN ARRAY ARRAY['context:read,context:write,vault:read,vault:write,sharing:write','sources:read,sources:write'] LOOP
     PERFORM set_config('myctx.scopes',allowed,true);
-    ASSERT NOT EXISTS (SELECT FROM ingest.connected_accounts), 'read without the switch';
-    ASSERT NOT EXISTS (SELECT FROM ingest.sync_places), 'positions without the switch';
-    ASSERT NOT EXISTS (SELECT FROM ingest.email_triage), 'read dismissed mail without the switch';
-    ASSERT NOT EXISTS (SELECT FROM context.deleted_imports(imports)), 'told of the trash without the switch';
-    ASSERT NOT EXISTS (SELECT FROM context.sensitive_imports(ARRAY[saved], false)), 'told of sensitive imports without the switch';
-    ASSERT pg_temp.refused(owner,mail,left(key,-1) || '8') = 'added,dismissed,logged,changed,restored,deleted', 'changes without the switch';
+    ASSERT NOT EXISTS (SELECT FROM ingest.connected_accounts), 'read without Allow';
+    ASSERT NOT EXISTS (SELECT FROM ingest.sync_places), 'positions without Allow';
+    ASSERT NOT EXISTS (SELECT FROM ingest.email_triage), 'read dismissed mail without Allow';
+    ASSERT NOT EXISTS (SELECT FROM context.deleted_imports(imports)), 'told of the trash without Allow';
+    ASSERT NOT EXISTS (SELECT FROM context.sensitive_imports(ARRAY[saved], false)), 'told of sensitive imports without Allow';
+    ASSERT pg_temp.refused(owner,mail,left(key,-1) || '8') = 'added,dismissed,logged,changed,restored,deleted', 'changes without Allow';
   END LOOP;
   RESET ROLE;
-  UPDATE context.agents SET use_connected_accounts = true WHERE agent_id = aid;
+  INSERT INTO context.agent_accounts VALUES (owner,aid,mail,'allow');
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.scopes','vault:read,vault:write,sources:read,sources:write',true);
   ASSERT NOT EXISTS (SELECT FROM ingest.connected_accounts), 'read with a sign-in for files';
   PERFORM set_config('myctx.scopes','context:read',true);
-  ASSERT (SELECT count(*) FROM ingest.connected_accounts) = 1, 'the switch';
+  ASSERT (SELECT count(*) FROM ingest.connected_accounts) = 1, 'with Allow';
   -- The server hides from it what the person deleted.
   ASSERT (SELECT array_agg(k ORDER BY k) FROM context.deleted_imports(imports) k) = (SELECT array_agg(k ORDER BY k) FROM unnest(trashed) k), 'which imports are in the trash';
   -- It still has to ask before it reads a mail that is saved as a sensitive record.
@@ -214,10 +214,11 @@ BEGIN
   ASSERT (SELECT array_agg(record_id) FROM context.sensitive_imports(ARRAY[talk], true)) = ARRAY[scan], 'which files are sensitive';
   ASSERT NOT EXISTS (SELECT FROM context.sensitive_imports(ARRAY[talk], true, talk_doc)), 'the files of the record that gets replies';
   ASSERT (SELECT array_agg(record_id) FROM context.sensitive_imports(ARRAY[saved, talk], true, talk_doc)) = ARRAY[kept], 'another record';
-  -- The assistant of somebody else, with the switch on.
+  -- The assistant of somebody else, with Allow for all of theirs.
   PERFORM set_config('myctx.user_id',other::text,true);
   RESET ROLE;
-  INSERT INTO context.agents (user_id,agent_id,default_name,use_connected_accounts) VALUES (other,repeat('b',64),'Other',true);
+  INSERT INTO context.agents (user_id,agent_id,default_name) VALUES (other,repeat('b',64),'Other');
+  UPDATE ingest.connected_accounts SET assistant_access = 'allow' WHERE owner_user_id = other;
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.agent_id',repeat('b',64),true);
   ASSERT (SELECT array_agg(id) FROM ingest.connected_accounts) = ARRAY[foreign_mail], 'the assistant of someone else';
@@ -231,7 +232,7 @@ BEGIN
   ASSERT NOT EXISTS (SELECT FROM ingest.sync_places), 'an assistant sees the position of a sync';
   ASSERT NOT context.mail_is_known(ARRAY[key]), 'an assistant asked about the trash';
 
-  -- The switch is only for mail and Paperless. A password manager stays closed, but not to the person.
+  -- Allow for the mailbox opens no other account, but the person has all of them.
   RESET ROLE;
   INSERT INTO ingest.connected_accounts(owner_user_id,name,kind,config,login)
     VALUES (owner,'Passwords','bitwarden','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id INTO passwords;
