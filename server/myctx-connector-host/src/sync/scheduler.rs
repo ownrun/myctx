@@ -309,7 +309,7 @@ impl ConnectedAccountSyncEngine {
             .pools
             .try_session_lock(advisory_lock_key(connected_account.id))
             .await
-            .context("failed acquiring DB connection for connected account sync advisory lock")?
+            .context("failed to take the lock for syncing a connected account")?
         else {
             if scheduled {
                 return Ok(None);

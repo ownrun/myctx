@@ -979,7 +979,7 @@ recipients = [{recipients_toml}]
     assert!(
         run_verify_blobs_encrypted(
             &enc_store_v2,
-            &PgPool::connect_lazy(&env.proxy_url)?,
+            &PgPool::connect(&env.proxy_url).await?,
             VerifyBlobsOptions::default()
         )
         .await
