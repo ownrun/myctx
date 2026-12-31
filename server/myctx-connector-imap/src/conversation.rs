@@ -312,8 +312,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
                 Ok(false) => {
                     too_broad.extend(terms.into_iter().map(|term| (folder.clone(), vec![term])));
                 }
-                Err(Failed::Refused(why)) => {
-                    tracing::info!(why, "a folder could not be searched for a conversation");
+                Err(Failed::Refused(_)) => {
+                    tracing::info!("a folder could not be searched for a conversation");
                     self.complete = false;
                     folders.retain(|one| *one != folder);
                 }
