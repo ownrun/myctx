@@ -5,6 +5,7 @@ use myctx_caller::{BrokenRule, Caller, ServiceError};
 use myctx_types::{OidcEmail, OidcSubject, StoredOidcIssuer, UserId};
 use sqlx::Row;
 
+use crate::auth::require_person;
 use crate::auth::users::EnabledUser;
 use crate::db::DbPools;
 use crate::{Database, RowTimestamp, RowValidated, from_sqlx};
@@ -120,11 +121,13 @@ pub async fn find_enabled_identity(
     })
 }
 
-/// All identities of the caller, the oldest first. It reads them with the rights of the server.
+/// All identities of the caller, the oldest first. Only for the person, because it reads them with the
+/// rights of the server.
 pub async fn list_my_identities(
     Database { pools }: &Database,
     caller: &Caller,
 ) -> Result<Vec<LinkedIdentity>, ServiceError> {
+    require_person(caller)?;
     let rows = sqlx::query(
         "SELECT issuer, subject, email, email_verified, created_at, last_login_at
          FROM mcp.user_identities
@@ -202,13 +205,14 @@ pub async fn link_oidc_identity(
 }
 
 /// Atomically unlink an OIDC identity of the caller (refusing to remove the last remaining identity)
-/// via `mcp.unlink_oidc_identity(...)`. It uses the rights of the server.
+/// via `mcp.unlink_oidc_identity(...)`. Only for the person, because it uses the rights of the server.
 pub async fn unlink_my_oidc_identity(
     pools: &DbPools,
     caller: &Caller,
     issuer: &str,
     subject: &str,
 ) -> Result<(), ServiceError> {
+    require_person(caller)?;
     sqlx::query("SELECT mcp.unlink_oidc_identity($1, $2, $3)")
         .bind(caller.user_id().as_uuid())
         .bind(issuer)

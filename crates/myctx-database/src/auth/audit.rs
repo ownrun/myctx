@@ -5,6 +5,7 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_types::{AuditAction, SessionUuid, UserId};
 use sqlx::Row;
 
+use crate::auth::require_person;
 use crate::db::DbPools;
 use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
@@ -99,12 +100,14 @@ pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<
     }
 }
 
-/// The latest entries about the caller, newest first. It reads them with the rights of the server.
+/// The latest entries about the caller, newest first. Only for the person, because it
+/// reads them with the rights of the server.
 pub async fn list_my_auth_audit_events(
     Database { pools }: &Database,
     caller: &Caller,
     limit: i64,
 ) -> Result<Vec<AuthAuditEvent>, ServiceError> {
+    require_person(caller)?;
     let rows = sqlx::query(
         "SELECT id, occurred_at,
                 CASE WHEN c.event_id IS NULL THEN action ELSE 'secret.invalidate' END AS action,

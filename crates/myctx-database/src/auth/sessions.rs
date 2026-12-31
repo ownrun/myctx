@@ -9,6 +9,7 @@ use nutype::nutype;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
+use crate::auth::require_person;
 use crate::db::DbPools;
 use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
@@ -169,11 +170,13 @@ pub async fn touch_web_session(
     Ok(())
 }
 
-/// The active sessions of the caller, the last used first. It reads them with the rights of the server.
+/// The active sessions of the caller, the last used first. Only for the person, because it reads them
+/// with the rights of the server.
 pub async fn list_my_web_sessions(
     Database { pools }: &Database,
     caller: &Caller,
 ) -> Result<Vec<WebSessionSummary>, ServiceError> {
+    require_person(caller)?;
     let rows = sqlx::query(concat!(
         "SELECT
            id, identity_issuer, last_seen_at, idle_expires_at, absolute_expires_at,
@@ -203,12 +206,14 @@ pub async fn list_my_web_sessions(
         .collect()
 }
 
-/// `false` if the caller has no such session, or it was already revoked. It uses the rights of the server.
+/// `false` if the caller has no such session, or it was already revoked. Only for the person,
+/// because it uses the rights of the server.
 pub async fn revoke_my_web_session(
     pools: &DbPools,
     caller: &Caller,
     session_id: SessionUuid,
 ) -> Result<bool, ServiceError> {
+    require_person(caller)?;
     let res = sqlx::query(
         "UPDATE mcp.web_sessions
          SET revoked_at = now()
