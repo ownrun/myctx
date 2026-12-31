@@ -14,9 +14,9 @@ use sqlx::Row;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use super::provider::{BATCH_SIZE, EmbeddingProvider, describe};
-use super::vector::Embedding;
 use crate::LOOK_FOR_WORK;
+use crate::embeddings::provider::{BATCH_SIZE, EmbeddingProvider, describe};
+use crate::embeddings::vector::Embedding;
 use crate::options::{EmbeddingBackend, SearchOptions};
 
 const WINDOW: usize = 1600;

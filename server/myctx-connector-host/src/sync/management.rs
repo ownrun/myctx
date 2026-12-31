@@ -5,14 +5,14 @@ use myctx_connector_api::{Settings, Tested};
 use myctx_transactions::from_sqlx;
 use myctx_types::{ConnectedAccountItem, ConnectedAccountUuid, ConnectorKind, ExternalKey};
 
-use super::feed::{classify_email_status, resolve_email_statuses};
-use super::item::open_item;
-use super::{ConnectedAccountSyncEngine, EmailImportStatus, items_of};
 use crate::error::service_error;
 use crate::store::{
     self, AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditMeta,
     ConnectedAccountChange, ConnectedAccountOwner, ConnectedAccountRecord,
 };
+use crate::sync::feed::{classify_email_status, resolve_email_statuses};
+use crate::sync::item::open_item;
+use crate::sync::{ConnectedAccountSyncEngine, EmailImportStatus, items_of};
 
 /// A whole page of a list.
 const MAX_DISMISSED_ITEMS: usize = 100;
@@ -36,10 +36,6 @@ impl ConnectedAccountSyncEngine {
         settings.saves_files && self.can_sync(kind)
     }
 
-    fn after_save(&self, connected_account: &ConnectedAccountRecord) {
-        self.invalidate_feed_cache(connected_account.owner_user_id);
-    }
-
     pub async fn create_connected_account(
         &self,
         auth: &AuthUser,
@@ -58,7 +54,7 @@ impl ConnectedAccountSyncEngine {
             },
         )
         .await?;
-        self.after_save(&created.0);
+        self.invalidate_feed_cache(created.0.owner_user_id);
         Ok(created)
     }
 
@@ -82,7 +78,7 @@ impl ConnectedAccountSyncEngine {
         )
         .await?
         .ok_or_else(|| ServiceError::NotFound("Connected account not found.".into()))?;
-        self.after_save(&updated.0);
+        self.invalidate_feed_cache(updated.0.owner_user_id);
         Ok(updated)
     }
 

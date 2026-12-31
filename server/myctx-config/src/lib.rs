@@ -183,11 +183,9 @@ fn one_table(
             "the configuration has both {one} and {other}. [plugins] and [sources] are old names of [connectors], so keep only one of them"
         );
     }
-    let connectors = first.map(|(_, table)| table).unwrap_or_default();
+    let (name, connectors) = first.unwrap_or_else(|| ("[connectors]", ConnectorsConfig::default()));
     if connectors.poll_tick.is_some() {
-        tracing::warn!(
-            "connectors.poll_tick is ignored, so remove it: the worker looks every two seconds for connected accounts whose turn it is"
-        );
+        tracing::warn!("poll_tick in {name} is ignored, so remove it");
     }
     Ok(connectors)
 }

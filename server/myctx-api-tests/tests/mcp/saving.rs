@@ -721,7 +721,8 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
     let other = json!({ "title": "Other", "text": "plain", "reason": "test" });
     let other = env.tool_ok(&alice_jwt, "save_record", other).await?;
     let by_id = json!({
-        "id": other["id"], "expected_revision": 1, "external_key": thread_key, "reason": "test"
+        "id": other["id"], "expected_revision": 1, "text": "Rolled back", "external_key": thread_key,
+        "reason": "test"
     });
     let save_by_id = || {
         env.tool_err(
@@ -732,6 +733,10 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
         )
     };
     save_by_id().await?;
+    // The key fails after the new text is saved, so both are undone.
+    let open = json!({ "id": other["id"] });
+    let kept = env.tool_ok(&alice_jwt, "get_record", open).await?;
+    assert_eq!(kept["text"], "plain", "{kept}");
     set_limits(&alice, "edit", &[json_str(&other, "id")?]).await?;
     let refused = save_by_id().await?;
     assert!(

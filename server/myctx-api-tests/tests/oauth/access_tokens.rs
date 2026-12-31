@@ -31,7 +31,7 @@ use tokio::net::TcpListener;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use super::{patched, sign_jwt, with_database};
+use crate::{patched, sign_jwt, with_database};
 
 const ISSUER: &str = "http://localhost:8085/auth/v1";
 

@@ -357,8 +357,8 @@ mod tests {
     use myctx_caller::{ErrorCode, ServiceError};
     use myctx_types::UsernameError;
 
-    use super::is_chargeable_upload_error;
     use crate::error::{UploadError, UploadErrorCode};
+    use crate::state::is_chargeable_upload_error;
 
     #[test]
     fn multipart_link_charging_excludes_coded_errors_and_charges_client_app_errors() {

@@ -29,7 +29,7 @@ use tokio::sync::{Notify, watch};
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
-use super::{StoreFixture, protect, with_store};
+use crate::{StoreFixture, protect, with_store};
 
 #[derive(Default)]
 struct EncoderGate {
