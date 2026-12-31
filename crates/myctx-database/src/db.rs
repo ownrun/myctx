@@ -100,6 +100,19 @@ impl DbPools {
         &self.main
     }
 
+    /// [`Self::system`] for a function that takes a `Caller`. PostgreSQL does not see who asks here, so this refuses
+    /// everybody but the person in the console.
+    pub(crate) fn system_for_person(
+        &self,
+        caller: &Caller,
+    ) -> Result<impl PgExecutor<'_> + Copy + use<'_>, ServiceError> {
+        if caller.scopes().is_console_full() {
+            Ok(self.system())
+        } else {
+            Err(ServiceError::person_required())
+        }
+    }
+
     /// A transaction without a person, for sign-in, links, uploads and the queues of background work.
     pub async fn begin_system_tx(&self) -> Result<SystemTx, ServiceError> {
         self.main
