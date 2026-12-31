@@ -2884,6 +2884,8 @@ fn a_main_key_that_a_person_sets_counts_before_the_file() -> Result<()> {
         (set, &missing, Some(&set_public), false),
         ("", &file, Some(&file_public), false),
         ("", &missing, None, true),
+        // Tests run in the folder of the crate. This file has no key, but the relative path to it is fine.
+        ("", &"Cargo.toml".to_owned(), None, false),
     ]
     .into_iter()
     .try_for_each(|(value, file, public, is_missing)| {
@@ -3025,7 +3027,13 @@ fn a_wrong_token_is_refused_only_with_embeddings_on(
         return Ok(());
     };
     let shown = format!("{:#}", started.err().context("the token was accepted")?);
-    assert!(shown.contains(&path) && shown.contains(reason), "{shown}");
+    assert!(
+        shown.contains(
+            "embedding profile default: failed to read the file with the embedding token"
+        ) && !shown.contains(&path),
+        "{shown}"
+    );
+    assert!(shown.contains(reason), "{shown}");
     assert!(!shown.contains("DEMO"), "{shown}");
     Ok(())
 }

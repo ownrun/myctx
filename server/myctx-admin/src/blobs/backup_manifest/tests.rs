@@ -313,9 +313,10 @@ async fn backup_manifest_validates_identities_and_escapes_restic_excludes() -> R
     ) else {
         anyhow::bail!("relative identity path must be rejected");
     };
+    let rel_err = format!("{rel_err:#}");
     assert!(
-        format!("{rel_err:#}").contains("must be an absolute path"),
-        "unexpected error: {rel_err:#}"
+        rel_err.contains("must be an absolute path") && !rel_err.contains("secrets/id.key"),
+        "unexpected error: {rel_err}"
     );
 
     // 2. Identity paths containing `.` or `..` components are rejected fail-closed.

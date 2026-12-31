@@ -106,6 +106,7 @@ impl FileTransfers {
             tracing::warn!(
                 upload_id = %session.id,
                 store = %session.store_name,
+                gen_id = %session.upload.gen_id,
                 cause,
                 "an upload cannot go on with the settings of its store"
             );

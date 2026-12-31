@@ -65,6 +65,26 @@ recipients = ["{recipient}"]
     Ok(())
 }
 
+/// Somebody may take `DATABASE_URL_FILE` for the address itself.
+#[test]
+fn an_address_in_place_of_its_file_is_not_shown() -> Result<()> {
+    let dir = TestTempDir::new("cli-database-url-file")?;
+    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .env(
+            "DATABASE_URL_FILE",
+            "postgresql://context:DEMO-password@db.example.com/context",
+        )
+        .current_dir(dir.path())
+        .args(["db", "status"])
+        .output()?;
+    let shown = format!("{output:?}");
+    assert!(!output.status.success(), "{shown}");
+    assert!(shown.contains("DATABASE_URL_FILE"), "{shown}");
+    assert!(!shown.contains("DEMO-password"), "{shown}");
+    Ok(())
+}
+
 #[test]
 fn healthcheck_ignores_the_proxy_environment() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0")?;

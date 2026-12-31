@@ -54,7 +54,7 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
     let done = |config: &str, settings: &[(&str, &str)], args: &[&str]| {
         myctx(true, config, settings, args)
     };
-    // Names the option or variable and the file, and never shows the key.
+    // Names these two, and never shows the key.
     let refused = |config: &str, settings: &[(&str, &str)], args: &[&str], named: [&str; 2]| {
         let said = myctx(false, config, settings, args)?;
         assert!(named.iter().all(|name| said.contains(name)), "{said}");
@@ -85,7 +85,8 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
         ["--identity", &old],
     )?;
     assert!(said.contains("0644") && said.contains("0600"), "{said}");
-    refused(&before, &[(STORE_KEYS, &old)], &init, [STORE_KEYS, &old])?;
+    let said = refused(&before, &[(STORE_KEYS, &old)], &init, [STORE_KEYS, "0644"])?;
+    assert!(!said.contains(&old), "{said}");
     // An invalid key names the variable that was used, and its file, but no other variable.
     let invalid = dir.join("invalid");
     fs::write(&invalid, "DEMO-not-a-key")?;
