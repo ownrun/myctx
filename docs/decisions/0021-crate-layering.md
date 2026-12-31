@@ -421,11 +421,12 @@ The topic `auth` has moved. We look at the result before the next one moves. `my
 `myctx-caller` and the other queries in the workflows still are as before. Until a topic moves, new code for it goes
 to the crate that has it now. Each step is a pull request of its own:
 
-1. `access` moves, then `records`, one module after the other. `Caller` and the errors go with them, and in the same pull
-   request the lists of Clippy get the new path of `Caller`. `myctx-mcp` may use the crate from here.
+1. `access` moves, then `records`, one module after the other. `myctx-mcp` may use the crate from here.
 2. The queries of uploads, connected accounts and search move. `records` gets the function that notes where the bytes of
    a file are, and `connected_accounts` the settings of assistants for each account and the clean-up of its own links.
-3. Each workflow gets an error of its own, and the error of `myctx-database` loses what only they need.
+3. Each workflow gets an error of its own, and `ServiceError` loses what only they need. Then `Caller` and the errors
+   move, and in the same pull request the lists of Clippy get the new path of `Caller`. Before that, `myctx-database`
+   would know errors of the file store and of connectors.
 4. The client of the sign-in provider gets a crate of its own.
 5. `myctx-schema` opens a connection of its own for its checks at the start. The transactions become private, `deny.toml`
    allows `sqlx` only in `myctx-database`, `myctx-admin`, `myctx-schema` and for tests, and the old crates are gone.

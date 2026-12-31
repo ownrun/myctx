@@ -24,6 +24,7 @@ pub mod db;
 mod error;
 pub mod options;
 mod row;
+mod rule;
 pub mod self_check;
 mod time;
 pub mod tx;
@@ -32,6 +33,7 @@ mod uuids;
 use db::DbPools;
 pub use error::{answer_for_constraint, from_sqlx};
 pub use row::RowValidated;
+pub use rule::BrokenRule;
 pub use time::RowTimestamp;
 pub use uuids::{RowEntityUuid, collect_entity_uuids, to_raw_uuids};
 

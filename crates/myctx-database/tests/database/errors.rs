@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
-use myctx_caller::{BrokenRule, ServiceError};
-use myctx_database::{answer_for_constraint, from_sqlx};
+use myctx_caller::ServiceError;
+use myctx_database::{BrokenRule, answer_for_constraint, from_sqlx};
 use myctx_test_database::isolated;
 use serde_json::json;
 
