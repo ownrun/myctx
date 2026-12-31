@@ -135,19 +135,20 @@ include separate paths for the Files library and live connected accounts.
 ```mermaid
 flowchart LR
     accTitle: From a save to a search result
-    accDescr: One transaction saves the record and its text, the words of its title, the words of its text in parts, and a job in the queue. From then on the record is found by its words. Later the worker takes the job from the queue, asks the encoder and saves vectors, and the record is found by meaning. The worker also reads text files that have no saved text yet. That saves the words of their pages and adds a job to the queue.
+    accDescr: One transaction saves the record and its text, the words of its title, the words of its text in parts, and a job in the queue. From then on the record is found by its words. Later the worker takes the job from the queue, asks the encoder and saves vectors, and the record is found by meaning. A new text file adds a job of its own. For that, the worker reads the file and saves the words of its pages, which adds a job for the vectors.
     subgraph SAVE["The save, one transaction"]
         R["Record, version, text"] --> T["Words of the title"]
         R --> W["Words of the text,<br/>in parts"]
-        R --> J[("Queue:<br/>one job")]
+        R --> J[("Queue:<br/>jobs")]
     end
     subgraph WORKER["The worker, later"]
-        V["From the queue:<br/>vectors of the chunks"]
-        X["Without a queue:<br/>text out of text files"]
+        V["Vectors of the chunks"]
+        X["Text out of text files"]
     end
     T --> K(["Found by words"])
     W --> K
     J --> V
+    J --> X
     V --> M(["Found by meaning"])
     X --> K
     X -->|adds a job| J
@@ -155,12 +156,12 @@ flowchart LR
 
 | | In the save | By the worker, from the queue | By the worker, on a timer |
 | --- | --- | --- | --- |
-| What | Everything for search by words, and the job for the worker | Vectors for [semantic search](#semantic-search), nothing else | Text out of files, syncs of connected accounts, deleting of expired sessions, links and uploads |
+| What | Everything for search by words, and the job for the worker | Vectors for [semantic search](#semantic-search), and the text out of files | Syncs of connected accounts, deleting of expired sessions, links and uploads |
 | When | At once. If it fails, nothing is saved | Seconds to minutes later, a long text in several steps | See [background jobs](operations.md#background-jobs) |
-| If no worker runs | Works | Vectors that exist are still used. New and changed texts are found by their words only | New files are found by name and description only |
+| If no worker runs | Works | Vectors that exist are still used. New and changed texts are found by their words only, and new files by name and description | Connected accounts sync only on request |
 
-- **The queue is a table in PostgreSQL**, so it survives a restart, and any worker can take the next job. It
-  holds IDs and times, never a text. [Decision 0007](decisions/0007-stateless-server.md#23-how-does-indexing-recover)
+- **The queue is two tables in PostgreSQL**, one for each kind of work. So it survives a restart, and any worker can
+  take the next job. It holds IDs and times, never a text. [Decision 0007](decisions/0007-stateless-server.md#23-how-does-indexing-recover)
   explains what happens if a worker stops in the middle.
 - **A text can have any length.** It stays whole. Only what is derived from it is cut: its words into long
   parts that overlap, and its chunks for the model. [Decision 0006](decisions/0006-search-execution.md#213-how-a-long-text-is-cut)

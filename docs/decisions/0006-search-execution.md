@@ -208,17 +208,17 @@ out both once for each query:
 ```mermaid
 flowchart TD
     accTitle: Which parts of a record can match
-    accDescr: Everybody who can find a record can match its title, tags and prefix. Only a caller who may read it can match its text, aliases, description, pages and vectors. An assistant can never read a sensitive record in a search.
-    D["Record that the caller can find"] --> R{"May the caller<br/>read it now?"}
-    R -->|"No. Always for an assistant<br/>and a sensitive record"| T["Title or filename,<br/>tags and prefix"]
+    accDescr: Everybody who can find a record can match its title, tags and prefix. Only a caller who may read it can match its text, aliases, description, pages and vectors. Nobody can match those of a sensitive record.
+    D["Record that the caller can find"] --> R{"Is it ordinary, and may<br/>the caller read it now?"}
+    R -->|No| T["Title or filename,<br/>tags and prefix"]
     R -->|Yes| A["Also text, aliases,<br/>description and pages"]
     A -->|Enrolled, and not tagged no-embed| V["Also vectors"]
 ```
 
 **An inaccessible passage cannot produce a hit or improve its rank.** For
 example, a sensitive note called `Bank codes` contains "heron". The person
-finds it by both. Their assistant finds it only by `bank codes`, without an
-excerpt. A search for `heron` finds nothing, and `bank -heron` still finds
+and their assistant find it by `bank codes`, without an excerpt. A search for `heron`
+finds nothing, and `bank -heron` still finds
 the note, because a missing hit would tell about the text too. The assistant
 can then [ask for the note](../permissions.md#approvals). An approval lets it
 read the record, but does not change what its searches match.
@@ -444,8 +444,8 @@ encrypted store are read only for semantic search, for somebody who enrolled wit
   `no-embed` makes it due at once. So does enrollment, and for those who are enrolled a new member of a circle or an
   account that is enabled again. Everything else waits for the day.
 - **The contents are missing or no text:** the job waits a day.
-- **Any other error,** for example a store that cannot be reached: the worker waits a minute, and leaves the other
-  jobs alone.
+- **Any other error,** for example a store that cannot be reached: the worker waits a minute and leaves the other
+  jobs alone. This job waits an hour, so that a damaged file does not stop the others again and again.
 - **The text is saved already,** for example by a worker of the old version: the claim deletes the job.
 - **A worker starts:** it adds the missing jobs, for example after an upgrade. Those that wait go on waiting, so a
   restart does not read all unreadable files again.

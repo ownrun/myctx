@@ -72,7 +72,8 @@ A transaction takes only the locks it needs, and skips the rest:
   request about it, asking for a record while it is moved together with another one, saving a file, replacing it or
   going back to an earlier version while somebody uploads the same contents to this file, leaving a circle in the moment
   an owner removes the person, asking for a record while the person leaves its circle and somebody else takes away their
-  access to it, remembering what a file was imported from while the clean-up removes that file, and changing records of a
+  access to it, remembering what a file was imported from while the clean-up removes that file, enrolling several people at
+  once for semantic search while somebody saves several of their files, and changing records of a
   circle when, while the change waits, somebody else puts one of them into the circle or lets the person write to it.
 
 ### 2.2 Slow work

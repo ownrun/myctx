@@ -50,4 +50,15 @@ CREATE TABLE context.preview_passages (
 ALTER TABLE context.preview_passages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE context.preview_passages FORCE ROW LEVEL SECURITY;
 
+-- The text files whose text the worker still has to read. Only IDs and times. A worker with the lease reads for the
+-- person in reader, until ready_at. Then another one can take the job.
+CREATE TABLE context.file_text_work (
+  record_id uuid PRIMARY KEY REFERENCES context.records (id) ON DELETE CASCADE,
+  ready_at timestamptz DEFAULT clock_timestamp() NOT NULL,
+  lease uuid UNIQUE,
+  reader uuid
+);
+CREATE INDEX file_text_work_ready ON context.file_text_work (ready_at, record_id);
+ALTER TABLE context.file_text_work ENABLE ROW LEVEL SECURITY;
+
 INSERT INTO context.search_settings (languages) VALUES ('{english}');

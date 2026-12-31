@@ -142,7 +142,13 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
     WHERE EXISTS (SELECT FROM context.embedding_users)
     ORDER BY profile,doc
     ON CONFLICT (profile,record_id) DO UPDATE
-        SET ready_at=excluded.ready_at,lease=NULL,writer=NULL
+        SET ready_at=excluded.ready_at,lease=NULL,writer=NULL;
+    -- Perhaps the worker may read the text of a file now. This never waits for a job (decision 0018). So it can miss one
+    -- that a claim just found nobody for, and that one waits for its day.
+    UPDATE context.file_text_work SET ready_at=clock_timestamp() WHERE record_id IN (
+        SELECT w.record_id FROM context.file_text_work w
+        WHERE w.record_id=ANY(parents) AND w.lease IS NULL AND w.ready_at>clock_timestamp()
+        FOR UPDATE SKIP LOCKED);
 $$;
 
 -- The vectors are shared across writers. Charging a different writer cannot

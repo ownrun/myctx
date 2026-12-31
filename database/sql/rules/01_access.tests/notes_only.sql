@@ -64,7 +64,8 @@ INSERT INTO open VALUES
   ('context.lock_approvals(uuid[],text)'), ('context.lock_circle(text)'), ('context.lock_circle_to_leave(text)'),
   ('context.lock_to_delete(uuid[])'),
   -- These work on documents, or read files only through the tables above.
-  ('context.embedding_work_record(uuid)'), ('context.find_record_by_key(text,text)'),
+  ('context.embedding_work_record(uuid)'), ('context.file_text_work_record(uuid,boolean)'),
+  ('context.find_record_by_key(text,text)'),
   ('context.later_match(uuid,tsquery)'),
   ('context.search_records(text,text,text,text,text[],text,integer,text,integer,text,text,integer,text,uuid,boolean,boolean)'), -- noqa: LT05
   ('context.search(text,text,text[],boolean,integer,text,text)'), ('context.set_import_key(uuid,text)'),

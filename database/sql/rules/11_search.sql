@@ -995,3 +995,141 @@ WHEN (
   AND left(old.body, 25000) IS DISTINCT FROM left(new.body, 25000)
 )
 EXECUTE FUNCTION context.refresh_preview_passages();
+
+-- The jobs of context.file_text_work. A change of a file adds one. A change of who has access only makes a waiting one
+-- due (context.enqueue_parents).
+
+-- Whether these contents are a text that the worker reads. A page holds at most 2 MB.
+CREATE FUNCTION context.wants_text(r context.records, v context.record_versions) RETURNS boolean
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT r.archived_at IS NULL AND r.deleted_at IS NULL AND NOT r.sensitive AND v.replaced_at IS NULL
+      AND v.kind='file' AND v.checksum IS NOT NULL AND coalesce(v.size_bytes,0)<=2097152
+      AND coalesce(v.mime_type LIKE 'text/%' OR v.mime_type='application/json',false)
+$$;
+
+CREATE FUNCTION context.queue_file_text() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    file uuid;
+BEGIN
+    IF TG_TABLE_NAME='records' THEN file := NEW.id; ELSE file := NEW.record_id; END IF;
+    -- It also cancels a claim, because its worker reads what was there before.
+    INSERT INTO context.file_text_work(record_id)
+    SELECT r.id FROM context.records r JOIN context.record_versions v ON v.record_id=r.id AND v.replaced_at IS NULL
+    WHERE r.id=file AND context.wants_text(r,v)
+    ON CONFLICT (record_id) DO UPDATE SET ready_at=excluded.ready_at,lease=NULL,reader=NULL;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER queue_text_of_version AFTER INSERT ON context.record_versions
+FOR EACH ROW
+WHEN (new.checksum IS NOT NULL)
+EXECUTE FUNCTION context.queue_file_text();
+-- The claim drops the job of a file that is archived, sensitive or in the trash, so it must come back.
+CREATE TRIGGER queue_text_of_record AFTER UPDATE ON context.records
+FOR EACH ROW
+WHEN (
+  new.kind = 'file' AND new.archived_at IS NULL AND new.deleted_at IS NULL AND NOT new.sensitive
+  AND (
+    old.archived_at IS NOT NULL OR old.deleted_at IS NOT NULL OR old.sensitive
+    OR old.space IS DISTINCT FROM new.space
+    OR 'no-embed' = any(old.tags) AND NOT 'no-embed' = any(new.tags)
+  )
+)
+EXECUTE FUNCTION context.queue_file_text();
+
+-- Whether a text of this file has to be read, and is not there yet.
+CREATE FUNCTION context.lacks_text(file uuid, p_extractor integer) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (SELECT FROM context.records r JOIN context.record_versions v ON v.record_id=r.id AND v.replaced_at IS NULL
+        WHERE r.id=file AND context.wants_text(r,v)
+          AND NOT EXISTS (SELECT FROM context.record_pages p WHERE p.version_id=v.id AND p.extractor=p_extractor))
+$$;
+
+-- For whom the worker reads a file: somebody who can edit it. The text is saved unencrypted. So the contents of an
+-- encrypted store are read only for semantic search, for somebody who enrolled with files.
+CREATE FUNCTION context.file_text_reader(file uuid, p_embeddings boolean) RETURNS uuid
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT coalesce(CASE WHEN p_embeddings THEN context.embedding_writer(file) END, (
+        SELECT u.id FROM context.users u
+        WHERE u.enabled AND u.id IN (
+            SELECT m.user_id FROM context.record_members m WHERE m.record_id=file
+            UNION ALL
+            SELECT cm.user_id FROM context.record_circles c JOIN context.circle_members cm ON cm.circle=c.circle
+            WHERE c.record_id=file
+        ) AND context._account_record_access(file,u.id)>=2 AND EXISTS (
+            SELECT FROM context.record_versions v JOIN context.blobs b ON b.sha256=v.checksum
+            WHERE v.record_id=file AND v.replaced_at IS NULL AND (b.uri IS NULL OR b.uri LIKE 'blob:%')
+        )
+        ORDER BY u.id LIMIT 1))
+$$;
+
+-- When a worker starts: add a job for every file that has no text and no job, for example after an upgrade.
+CREATE FUNCTION mcp.queue_missing_file_texts(p_extractor integer) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    files uuid[];
+BEGIN
+    -- Lock all of them before the first job, because a save has the record when it wants the job.
+    SELECT array_agg(missing.id) INTO files FROM (
+        SELECT r.id FROM context.records r JOIN context.record_versions v ON v.record_id=r.id AND v.replaced_at IS NULL
+        WHERE r.kind='file' AND context.wants_text(r,v)
+          AND NOT EXISTS (SELECT FROM context.record_pages p WHERE p.version_id=v.id AND p.extractor=p_extractor)
+          AND NOT EXISTS (SELECT FROM context.file_text_work w WHERE w.record_id=r.id)
+        ORDER BY r.id FOR NO KEY UPDATE OF r) missing;
+    INSERT INTO context.file_text_work(record_id) SELECT unnest(files) ON CONFLICT DO NOTHING;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION mcp.queue_missing_file_texts(integer) TO myctx_mcp;
+
+-- Take the next job that is due. No row if there is none. Without a ticket, there was nothing to read: look again.
+-- The server hears neither the file nor its name here, only for whom to read.
+CREATE FUNCTION mcp.claim_file_text_work(
+  p_embeddings boolean, p_extractor integer
+) RETURNS TABLE (ticket uuid, reader uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    file uuid;
+    -- As a variable, because a condition with clock_timestamp() cannot use the index.
+    cutoff timestamptz := clock_timestamp();
+BEGIN
+    SELECT w.record_id INTO file FROM context.file_text_work w WHERE w.ready_at<=cutoff
+    ORDER BY w.ready_at,w.record_id LIMIT 1 FOR UPDATE SKIP LOCKED;
+    IF NOT FOUND THEN RETURN; END IF;
+    IF context.lacks_text(file,p_extractor) THEN
+        reader := context.file_text_reader(file,p_embeddings);
+        ticket := CASE WHEN reader IS NOT NULL THEN gen_random_uuid() END;
+        -- If nobody may have it read now, a change of access usually makes the job due. The day is for all other cases.
+        UPDATE context.file_text_work w SET lease=ticket,reader=claim_file_text_work.reader,
+            ready_at=clock_timestamp()+CASE WHEN ticket IS NULL THEN interval '1 day' ELSE interval '5 minutes' END
+        WHERE w.record_id=file;
+    ELSE
+        DELETE FROM context.file_text_work w WHERE w.record_id=file;
+    END IF;
+    RETURN NEXT;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION mcp.claim_file_text_work(boolean, integer) TO myctx_mcp;
+
+-- Without retry_seconds the text is saved. A job that changed meanwhile has another lease or none, and stays.
+CREATE FUNCTION mcp.finish_file_text_work(ticket uuid, retry_seconds integer) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    DELETE FROM context.file_text_work WHERE lease=ticket AND retry_seconds IS NULL;
+    UPDATE context.file_text_work SET ready_at=clock_timestamp()+make_interval(secs=>retry_seconds),lease=NULL,reader=NULL
+    WHERE lease=ticket;
+$$;
+GRANT EXECUTE ON FUNCTION mcp.finish_file_text_work(uuid, integer) TO myctx_mcp;
+
+-- The file of a claim, only for the worker and the person it reads for. Not if the text may no longer be read since the
+-- claim, for example because the file became sensitive.
+CREATE FUNCTION context.file_text_work_record(ticket uuid, p_embeddings boolean) RETURNS uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT w.record_id FROM context.file_text_work w
+    WHERE w.lease=ticket AND current_setting('myctx.actor',true)='file-worker'
+      AND w.reader=context._acting_enabled_user_id() AND context.has_scope('context:read')
+      AND context.my_record_access(w.record_id)>=2
+      AND EXISTS (SELECT FROM context.records r JOIN context.record_versions v ON v.record_id=r.id AND v.replaced_at IS NULL
+        WHERE r.id=w.record_id AND context.wants_text(r,v))
+      AND context.file_text_reader(w.record_id,p_embeddings)=w.reader
+$$;
+GRANT EXECUTE ON FUNCTION context.file_text_work_record(uuid, boolean) TO myctx_user;

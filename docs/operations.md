@@ -68,7 +68,7 @@ Two programs work in the background: the worker and the daily clean-up.
 | Work | How it starts |
 | --- | --- |
 | Make vectors for [semantic search](operations/search.md#optional-semantic-search) | From a queue in PostgreSQL. A save that changes a title or text puts a job there, if somebody is [enrolled](operations/search.md#manage-enrollment) |
-| Read the text out of [text files](operations/search.md#index-pdf-text-and-scans) | It looks for files without saved text |
+| Read the text out of [text files](operations/search.md#index-pdf-text-and-scans) | From a queue in PostgreSQL. A new or replaced text file puts a job there |
 | Sync connected accounts | By their schedule |
 | Delete expired sessions, links, drafts and unfinished uploads | On a timer |
 

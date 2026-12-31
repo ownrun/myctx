@@ -1,22 +1,17 @@
 //! Save the text of files for search. No database transaction spans a read of a file.
-use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use anyhow::{Context, Result};
-use myctx_access::check_access_once;
-use myctx_access::users::list_enabled_users;
+use anyhow::{Context as _, Result};
 use myctx_caller::{Caller, ServiceError};
 use myctx_records::files::FileContents;
 use myctx_records::files::text::{FileText, save_text, saved_text};
 use myctx_records::signals::Signals;
+use myctx_transactions::RowEntityUuid as _;
 use myctx_transactions::db::DbPools;
-use myctx_transactions::from_sqlx;
-use myctx_transactions::tx::UserTx;
 use myctx_transfers::download::{find_contents, log_unreadable};
 use myctx_transfers::{FileStore, FileTransfers};
-use myctx_types::{
-    EffectiveScopes, FILE_EXTRACTOR_VERSION, RecordText, RecordUuid, UserId, VersionUuid,
-};
+use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, RecordText, UserId};
+use sqlx::Row as _;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -26,13 +21,13 @@ const MAX_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 
 const RETRY_UNREADABLE: Duration = Duration::from_secs(24 * 60 * 60);
-
-/// Files whose content could not be read, by ID and checksum.
-/// Not stored as an empty page, because that would delete text imported from Paperless.
-pub type UnreadableFiles = HashSet<(VersionUuid, String)>;
-
-/// The version, the file, the checksum and the MIME type.
-pub type FileCandidate = (Uuid, Uuid, String, String);
+/// Longer than `AFTER_ERROR`, so that a damaged file does not stop the others again and again.
+const RETRY_ERROR: Duration = Duration::from_secs(60 * 60);
+const RETRY_CHANGED: Duration = Duration::from_secs(60);
+/// How long the worker does nothing, so that a store that is down does not fail every job.
+const AFTER_ERROR: Duration = Duration::from_secs(60);
+/// Between two looks into the queue when nothing is due.
+const IDLE: Duration = Duration::from_secs(30);
 
 pub struct Extractor {
     /// Whether semantic search is on.
@@ -100,105 +95,120 @@ pub async fn read_text(
         .ok_or(NoText::NoText))
 }
 
-/// The next file after `after` that has no text yet.
-pub async fn next_candidate(
-    tx: &mut UserTx,
-    embeddings: bool,
-    after: Option<VersionUuid>,
-    unreadable: &UnreadableFiles,
-) -> Result<Option<FileCandidate>, ServiceError> {
-    // The worker asks for each person again and again, and mostly finds nothing.
-    check_access_once(tx).await?;
-    let (skip_ids, skip_checksums): (Vec<Uuid>, Vec<&str>) = unreadable
-        .iter()
-        .map(|(id, checksum)| (id.into_uuid(), checksum.as_str()))
-        .unzip();
-    sqlx::query_as(concat!(
-        "SELECT f.id, r.id, f.checksum, f.mime_type
-         FROM context.my_records() m JOIN context.records r ON r.id = m.record_id
-         JOIN context.record_versions f ON f.record_id = r.id
-         WHERE r.kind = 'file' AND r.archived_at IS NULL AND f.replaced_at IS NULL
-           AND m.access_level >= 2
-           AND (f.mime_type LIKE 'text/%' OR f.mime_type='application/json')
-           AND COALESCE(f.size_bytes,0)<=$2 AND f.checksum IS NOT NULL
-           AND ",
-        myctx_records::may_read_text!(),
-        "
-           AND ($3::uuid IS NULL OR f.id > $3)
-           AND NOT EXISTS (SELECT FROM context.record_pages p WHERE p.version_id = f.id
-               AND p.extractor = $4)
-           AND NOT EXISTS (SELECT FROM unnest($5::uuid[], $6::text[]) AS skip(id, checksum)
-               WHERE skip.id = f.id AND skip.checksum = f.checksum)
-         ORDER BY f.id LIMIT 1",
-    ))
-    .bind(embeddings)
-    .bind(MAX_TEXT as i64)
-    .bind(after.map(VersionUuid::into_uuid))
-    .bind(FILE_EXTRACTOR_VERSION)
-    .bind(skip_ids)
-    .bind(skip_checksums)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(from_sqlx)
+/// What became of a job.
+enum Read {
+    Saved,
+    /// The file or the access to it changed meanwhile.
+    Changed,
+    /// The contents are lost or no text. Not stored as an empty page, because that would delete text imported from Paperless.
+    Unreadable,
+}
+
+impl Read {
+    /// When to try again.
+    fn retry(&self) -> Option<Duration> {
+        match self {
+            Self::Saved => None,
+            Self::Changed => Some(RETRY_CHANGED),
+            Self::Unreadable => Some(RETRY_UNREADABLE),
+        }
+    }
 }
 
 impl Extractor {
-    /// Index the next file after `cursor`. Returns false at the end of the list.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a worker reads and indexes for each person"
-    )]
-    pub async fn index_one(
+    /// Take the next job of `context.file_text_work`. Returns false if none is due.
+    pub async fn index_next(
         &self,
         pools: &DbPools,
         signals: &Signals,
         store: &FileStore,
-        user: UserId,
-        cursor: &mut Option<VersionUuid>,
-        unreadable: &mut UnreadableFiles,
     ) -> Result<bool> {
-        let scopes = EffectiveScopes::console_full().for_background();
-        let embeddings = self.embeddings;
-        let caller = Caller::new(user, scopes, "file-worker");
-        let pools = &pools.with_file_timeout();
-        let (after, skip) = (*cursor, unreadable.clone());
-        let candidate = pools
-            .with_read_tx(&caller, move |tx| {
-                Box::pin(async move { next_candidate(tx, embeddings, after, &skip).await })
-            })
+        let job = sqlx::query("SELECT ticket, reader FROM mcp.claim_file_text_work($1, $2)")
+            .bind(self.embeddings)
+            .bind(FILE_EXTRACTOR_VERSION)
+            .fetch_optional(pools.system())
             .await?;
-        let Some((raw_id, record, checksum, mime)) = candidate else {
-            *cursor = None;
+        let Some(job) = job else {
             return Ok(false);
         };
-        let id = VersionUuid::from_non_nil(raw_id)?;
-        *cursor = Some(id);
-        let bytes = find_contents(pools, store, &caller, id)
-            .await?
-            .context("File changed")?
-            .read_all(MAX_BYTES)
-            .await?
-            .context("File too large")?;
-        let Some(text) = readable_text(&bytes) else {
-            tracing::warn!(file_id = %id, "file text cannot be read; next try in a day or after a restart");
-            unreadable.insert((id, checksum));
+        let (Some(ticket), Some(reader)) = (job.try_get("ticket")?, job.opt_entity_uuid("reader")?)
+        else {
             return Ok(true);
         };
-        let read = FileText {
-            version: id,
-            file: RecordUuid::from_non_nil(record)?,
-            mime_type: mime,
+        let read = self.read(pools, store, reader, ticket).await;
+        let retry = read.as_ref().map_or(Some(RETRY_ERROR), Read::retry);
+        let finished = sqlx::query("SELECT mcp.finish_file_text_work($1, $2)")
+            .bind(ticket)
+            .bind(
+                retry
+                    .map(|time| i32::try_from(time.as_secs()))
+                    .transpose()?,
+            )
+            .execute(pools.system())
+            .await;
+        if let (Err(err), Err(_)) = (&read, &finished) {
+            // The caller only gets the second error.
+            tracing::warn!(error = %format!("{err:#}"), "file indexing failed");
+        }
+        finished?;
+        if matches!(read?, Read::Saved) {
+            signals.wake_embeddings();
+        }
+        Ok(true)
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a worker reads and indexes for each person"
+    )]
+    async fn read(
+        &self,
+        pools: &DbPools,
+        store: &FileStore,
+        reader: UserId,
+        ticket: Uuid,
+    ) -> Result<Read> {
+        let scopes = EffectiveScopes::console_full().for_background();
+        let embeddings = self.embeddings;
+        let caller = Caller::new(reader, scopes, "file-worker");
+        let pools = &pools.with_file_timeout();
+        let mut tx = pools.begin_read_tx(&caller).await?;
+        let file = sqlx::query(
+            "SELECT v.id, v.record_id, v.mime_type FROM context.record_versions v
+             WHERE v.record_id = context.file_text_work_record($1, $2) AND v.replaced_at IS NULL",
+        )
+        .bind(ticket)
+        .bind(embeddings)
+        .fetch_optional(&mut *tx)
+        .await?;
+        drop(tx);
+        let Some(file) = file else {
+            return Ok(Read::Changed);
+        };
+        let version = file.entity_uuid("id")?;
+        let Some(contents) = find_contents(pools, store, &caller, version).await? else {
+            return Ok(Read::Changed);
+        };
+        let bytes = match contents.read_all(MAX_BYTES).await {
+            Err(ServiceError::NotFound(_)) => None,
+            bytes => bytes.with_context(|| format!("cannot read file {version}"))?,
+        };
+        let Some(text) = bytes.as_deref().and_then(readable_text) else {
+            tracing::warn!(file_id = %version, "file text cannot be read; next try in a day");
+            return Ok(Read::Unreadable);
+        };
+        let text = FileText {
+            version,
+            file: file.entity_uuid("record_id")?,
+            mime_type: file.try_get("mime_type")?,
             text,
         };
         let saved = pools
             .with_write_tx(&caller.with_reason("Index file text"), move |tx| {
-                Box::pin(async move { save_text(tx, embeddings, &read).await })
+                Box::pin(async move { save_text(tx, embeddings, &text).await })
             })
             .await?;
-        if saved {
-            signals.wake_embeddings();
-        }
-        Ok(true)
+        Ok(if saved { Read::Saved } else { Read::Changed })
     }
 
     pub async fn run(
@@ -208,54 +218,43 @@ impl Extractor {
         store: FileStore,
         mut shutdown: watch::Receiver<bool>,
     ) {
-        let mut cursors = HashMap::new();
-        let mut unreadable = UnreadableFiles::new();
-        let mut cleared = Instant::now();
+        let mut queued = false;
         loop {
-            if cleared.elapsed() >= RETRY_UNREADABLE {
-                unreadable.clear();
-                cleared = Instant::now();
-            }
-            let mut busy = false;
-            let mut failed = false;
-            match list_enabled_users(&pools).await {
-                Ok(users) => {
-                    let mut current = HashMap::new();
-                    for u in users {
-                        let mut cursor = cursors.remove(&u.user_id).flatten();
-                        tokio::select! {
-                            _ = shutdown.changed() => return,
-                            result = self.index_one(&pools, &signals, &store, u.user_id, &mut cursor, &mut unreadable) => match result {
-                                Ok(processed) => busy |= processed,
-                                Err(err) => {
-                                    failed = true;
-                                    tracing::warn!(user_id = %u.user_id, file_id = ?cursor, error = %format!("{err:#}"), "file indexing failed");
-                                }
-                            }
-                        }
-                        current.insert(u.user_id, cursor);
-                    }
-                    cursors = current;
+            let pass = async {
+                if !queued {
+                    queue_missing(&pools).await?;
+                    queued = true;
                 }
+                self.index_next(&pools, &signals, &store).await
+            };
+            let pass = tokio::select! {
+                _ = shutdown.changed() => return,
+                pass = pass => pass,
+            };
+            let delay = match &pass {
+                Ok(true) => continue,
+                Ok(false) => IDLE,
                 Err(err) => {
-                    failed = true;
-                    tracing::warn!(error = %err, "could not list users for file indexing");
+                    tracing::warn!(error = %format!("{err:#}"), "file indexing failed");
+                    AFTER_ERROR
                 }
-            }
-            let delay = if busy {
-                1
-            } else if failed {
-                60
-            } else {
-                30
             };
             tokio::select! {
                 _ = shutdown.changed() => return,
-                _ = signals.wait_for_extraction_work(), if !busy && !failed => {},
-                _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
+                _ = signals.wait_for_extraction_work(), if pass.is_ok() => {},
+                _ = tokio::time::sleep(delay) => {}
             }
         }
     }
+}
+
+/// Add the files that have neither a text nor a job.
+pub async fn queue_missing(pools: &DbPools) -> Result<()> {
+    sqlx::query("SELECT mcp.queue_missing_file_texts($1)")
+        .bind(FILE_EXTRACTOR_VERSION)
+        .execute(pools.system())
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]
