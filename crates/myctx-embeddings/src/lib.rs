@@ -10,8 +10,8 @@
 //! indexed again.
 //!
 //! It sends HTTP requests to that one provider, never through a redirect, and to a local one never through a proxy.
-//! It uses no files itself: for each request it calls the function of the caller that reads the token. It logs one
-//! line for each request, with its size and time. No log and no error has a text, an answer, a token or an account ID.
+//! It uses no files itself: for each request it calls the function of the caller that reads the token. No error
+//! has a text, an answer, a token or an account ID.
 
 mod answer;
 mod check;

@@ -1,7 +1,7 @@
 //! How we ask a provider.
 
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder};
@@ -47,27 +47,6 @@ fn bge_m3_body(provider: BgeM3Provider, texts: &[&str]) -> Value {
 }
 
 impl EmbeddingProvider {
-    /// One vector for each text, in the same order. A request takes at most [`BATCH_SIZE`] texts.
-    pub async fn embed(
-        &self,
-        texts: &[&str],
-        deadline: Duration,
-    ) -> Result<Vec<Embedding>, EmbeddingError> {
-        let started = Instant::now();
-        let result = self.send(texts, deadline).await;
-        tracing::debug!(
-            target: "myctx::embeddings",
-            provider = self.name(),
-            model = self.model(),
-            texts = texts.len(),
-            bytes = texts.iter().map(|t| t.len()).sum::<usize>(),
-            success = result.is_ok(),
-            elapsed_us = started.elapsed().as_micros() as u64,
-            "embedding request"
-        );
-        result
-    }
-
     /// Still without the token.
     fn request(&self, client: &Client, texts: &[&str]) -> RequestBuilder {
         match self {
@@ -88,14 +67,13 @@ impl EmbeddingProvider {
         }
     }
 
-    async fn send(
+    /// One vector for each text, in the same order. The caller cuts the texts, because a request takes at most
+    /// [`BATCH_SIZE`] of them.
+    pub async fn embed(
         &self,
         texts: &[&str],
         deadline: Duration,
     ) -> Result<Vec<Embedding>, EmbeddingError> {
-        if !(1..=BATCH_SIZE).contains(&texts.len()) {
-            return Err(EmbeddingError::BatchSize(texts.len()));
-        }
         let mut request = self.request(&client(self.is_local())?, texts);
         if let Some(file) = self.token_file().cloned() {
             let token = tokio::task::spawn_blocking(move || (file.read)(&file.path))

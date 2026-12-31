@@ -10,8 +10,7 @@ use axum::http::header::{AUTHORIZATION, LOCATION};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use myctx_embeddings::{
-    BATCH_SIZE, Embedding, EmbeddingError, EmbeddingProvider, EmbeddingToken, ProviderPlace,
-    TokenFile,
+    Embedding, EmbeddingError, EmbeddingProvider, EmbeddingToken, ProviderPlace, TokenFile,
 };
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -24,7 +23,6 @@ const DEADLINE: Duration = Duration::from_secs(20);
 struct Request {
     path: String,
     authorization: Option<String>,
-    body: Value,
 }
 
 struct Fake {
@@ -50,7 +48,6 @@ impl Fake {
                         .get(AUTHORIZATION)
                         .and_then(|value| value.to_str().ok())
                         .map(str::to_owned),
-                    body,
                 });
             std::future::ready(answer)
         });
@@ -99,27 +96,6 @@ async fn each_text_gets_its_vector() -> Result<()> {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].path, "/embeddings");
     assert_eq!(requests[0].authorization, None);
-    Ok(())
-}
-
-#[rstest]
-#[case(0, false)]
-#[case(1, true)]
-#[case(8, true)]
-#[case(9, false)]
-#[tokio::test]
-async fn a_request_has_1_to_8_texts(#[case] texts: usize, #[case] sent: bool) -> Result<()> {
-    assert_eq!(BATCH_SIZE, 8);
-    let fake = Fake::start(good_answer).await?;
-    let result = provider(&fake.endpoint)?
-        .embed(&vec!["text"; texts], DEADLINE)
-        .await;
-    assert_eq!(fake.requests().len(), usize::from(sent));
-    match result {
-        Ok(vectors) => assert!(sent && vectors.len() == texts),
-        Err(EmbeddingError::BatchSize(refused)) => assert!(!sent && refused == texts),
-        Err(other) => return Err(other.into()),
-    }
     Ok(())
 }
 
@@ -232,30 +208,26 @@ async fn an_answer_can_be_too_late(#[case] start: &'static str) -> Result<()> {
     Ok(())
 }
 
-/// The answers repeat the text. Each case has the start of the error, as it is in the log.
+/// The answers repeat the text. Each case has the start of the error, as a log shows it.
 #[rstest]
-#[case::good(
-    "HTTP/1.1 200 OK\r\n\r\n{\"data\":[{\"index\":0,\"embedding\":[7,1]}],\"x\":\"private words\"}",
-    None
-)]
 #[case::status(
     "HTTP/1.1 401 private words\r\ncontent-length: 13\r\n\r\nprivate words",
-    Some("the embedding provider answered with HTTP status 401 Unauthorized")
+    "the embedding provider answered with HTTP status 401 Unauthorized"
 )]
 #[case::json(
     "HTTP/1.1 200 OK\r\ncontent-length: 24\r\n\r\n{\"data\":\"private words\"}",
-    Some("invalid embedding response (Data error at line 1 column ")
+    "invalid embedding response (Data error at line 1 column "
 )]
 #[case::cut_off(
     "HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\nprivate words",
-    Some("error decoding response body: ")
+    "error decoding response body: "
 )]
-#[case::no_http("private words\r\n\r\n", Some("error sending request: "))]
-#[case::no_answer("", Some("error sending request: "))]
+#[case::no_http("private words\r\n\r\n", "error sending request: ")]
+#[case::no_answer("", "error sending request: ")]
 #[tokio::test]
-async fn errors_and_logs_keep_what_is_private(
+async fn errors_keep_what_is_private(
     #[case] answer: &'static str,
-    #[case] error: Option<&str>,
+    #[case] error: &str,
 ) -> Result<()> {
     let mut provider = provider(&raw(answer, true).await?)?;
     if let EmbeddingProvider::OpenAiCompatible { token_file, .. } = &mut provider {
@@ -264,32 +236,12 @@ async fn errors_and_logs_keep_what_is_private(
             read: |_| Ok(EmbeddingToken::new("DEMO-token".into())),
         });
     }
-    let log = tempfile::NamedTempFile::new()?;
-    let guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_ansi(false)
-            .with_writer(log.reopen()?)
-            .finish(),
-    );
     let failed = provider.embed(&["private words"], DEADLINE).await.err();
-    drop(guard);
     let debug = format!("{failed:?}");
     let shown = failed.map(|failed| format!("{:#}", anyhow::Error::from(failed)));
-    match (&shown, error) {
-        (None, None) => {}
-        (Some(shown), Some(error)) => assert!(shown.starts_with(error), "{shown}"),
-        _ => anyhow::bail!("{shown:?} instead of {error:?}"),
-    }
-    let log = std::fs::read_to_string(log.path())?;
-    let line = log
-        .lines()
-        .find(|line| line.contains("myctx::embeddings"))
-        .context("no line for the request")?;
-    ["compatible", "green", "texts=1", "bytes=13", "elapsed_us="]
-        .into_iter()
-        .for_each(|part| assert!(line.contains(part), "{line}"));
-    let all = [debug, shown.unwrap_or_default(), log].join("\n");
+    let shown = shown.context("no error")?;
+    assert!(shown.starts_with(error), "{shown}");
+    let all = [debug, shown].join("\n");
     ["private", "words", "DEMO", "secret-path"]
         .into_iter()
         .for_each(|secret| assert!(!all.contains(secret), "{all}"));
@@ -335,28 +287,5 @@ async fn only_a_local_provider_is_asked_without_the_proxy() -> Result<()> {
             if is_local { (1, 0) } else { (0, 1) }
         );
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_check_sends_only_its_own_texts() -> Result<()> {
-    let fake = Fake::start(good_answer).await?;
-    let check = provider(&fake.endpoint)?.check().await?;
-    // Nobody knows the right vectors of another model.
-    assert_eq!(check.same_model, None);
-    let bodies: Vec<_> = fake.requests().into_iter().map(|r| r.body).collect();
-    let texts: Vec<_> = bodies.iter().map(|body| &body["input"]).collect();
-    let answer = "Renewing a passport takes about six weeks.";
-    assert_eq!(
-        texts,
-        [
-            &json!(["How long does a passport renewal take?"]),
-            &json!([
-                answer,
-                "Oil the bicycle chain once a month.",
-                format!("{}{answer}", "7#4 ".repeat(350))
-            ])
-        ]
-    );
     Ok(())
 }

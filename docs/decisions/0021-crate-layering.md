@@ -165,7 +165,7 @@ Each promise needs only the crates in the last column, not the whole code.
 | Routes, tools and workflows cannot open a transaction | The types for it are private, and each public function does one complete thing | `myctx-database` |
 | No request and no job of the server waits for another system while a transaction is open | No transaction leaves the crate, and the crate itself uses no other system: `deny.toml` keeps HTTP clients, connectors and file stores out, and Clippy the rest | `myctx-database`, `deny.toml` |
 | An address that a person enters cannot reach our own network | Connectors open every connection through one crate | `myctx-net-guard` |
-| Texts go to an embedding provider in one place | Only one crate talks to it, and of the workflows only `myctx-search` may use that crate. Its errors and its log have no text, answer or token | `myctx-embeddings`, `myctx-search`, `deny.toml` |
+| Texts go to an embedding provider in one place | Only one crate talks to it, and of the workflows only `myctx-search` may use that crate. Its errors have no text, answer or token | `myctx-embeddings`, `myctx-search`, `deny.toml` |
 | All tools for assistants are in one place | One crate, without SQL | `myctx-mcp` |
 | Routes and tools cannot open a stored file without a check of who asks | They have no access to the file stores. They save new bytes and get files through one workflow, which asks PostgreSQL first. Only a workflow can tell the database which bytes a file has | `myctx-transfers`, `crates/myctx-schema/sql/rules/` |
 | The code for documents cannot touch stored bytes | It has no access to the file store | `myctx-database` |

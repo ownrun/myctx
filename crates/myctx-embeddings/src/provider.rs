@@ -13,9 +13,6 @@ pub(crate) const BGE_M3_AT_CLOUDFLARE: &str = "@cf/baai/bge-m3";
 /// ones from Workers AI, so changing the provider keeps the index.
 ///
 /// People write the names in their settings, so they must not change.
-///
-/// Before you add one, run `myctx embeddings check` with it, because its vectors have to match. Then add it to
-/// `docs/research/embedding-hosts.md` and `docs/server-installation.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray)]
 pub enum BgeM3Provider {
     DeepInfra,

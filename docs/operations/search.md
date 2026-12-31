@@ -222,7 +222,7 @@ These messages appear at the default level. They never contain query text, docum
 
 An encoder error usually carries an HTTP status. 401 or 403 means a wrong key, 404 a wrong address or model, 429 too many requests or no credit, and 5xx a fault at the provider.
 
-For more detail, add `myctx::embeddings=debug` to `RUST_LOG`. It logs every encoder request with its size and duration, and the document ID and passage count after each encoding. A search over its embedding budget appears only in the [timing event](#measure-search-latency), as `quota`.
+For more detail, add `myctx::embeddings=debug` to `RUST_LOG`. After each encoding, the worker logs the document ID, the number of passages, and in `encode_us` how many microseconds it waited for the encoder. For a search, the [timing event](#measure-search-latency) has this time. A search over its embedding budget appears only in the timing event, as `quota`.
 
 <a name="measure-search-latency"></a>
 

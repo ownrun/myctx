@@ -108,7 +108,6 @@ deny = [
     "myctx-console-tests",
     "myctx-database",
     "myctx-e2e-tests",
-    "myctx-embeddings",
     "myctx-identity",
     "myctx-mcp",
     "myctx-pinned-dir",

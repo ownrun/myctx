@@ -3363,8 +3363,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

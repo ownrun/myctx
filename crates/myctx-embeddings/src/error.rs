@@ -5,16 +5,11 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use serde_json::error::Category;
 
-use crate::request::BATCH_SIZE;
-
 /// No variant has a text, the answer, a token or the web address, which can have an account ID. This is also true for
 /// the causes, so all of it can be in a log. A cause can show where a connection failed, such as the host or the names in
 /// its certificate. The cause of [`Self::Token`] comes from the caller.
 #[derive(Debug, thiserror::Error)]
 pub enum EmbeddingError {
-    #[error("an embedding request takes 1 to {BATCH_SIZE} texts, not {0}")]
-    BatchSize(usize),
-
     #[error(transparent)]
     Token(anyhow::Error),
 

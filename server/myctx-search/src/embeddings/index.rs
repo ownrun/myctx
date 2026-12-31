@@ -1,5 +1,5 @@
 use std::ops::ControlFlow;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use myctx_caller::{Caller, ServiceError};
@@ -112,6 +112,7 @@ async fn encode_parts(
         return Ok(ControlFlow::Break(Progress::Deferred));
     }
     let mut vectors = Vec::with_capacity(parts.len());
+    let mut waited = Duration::ZERO;
     for batch in parts.chunks(BATCH_SIZE) {
         // Retirement can occur between users or batches in a long pass.
         // PostgreSQL also fences publication of an already in-flight batch.
@@ -123,12 +124,14 @@ async fn encode_parts(
             return Ok(ControlFlow::Break(Progress::Indexed));
         }
         let texts: Vec<_> = batch.iter().map(|p| p.input.as_str()).collect();
+        let started = Instant::now();
         vectors.extend(
             worker
                 .provider
                 .embed(&texts, Duration::from_secs(15))
                 .await?,
         );
+        waited += started.elapsed();
     }
     anyhow::ensure!(parts.len() == vectors.len(), "incomplete passage set");
     tracing::debug!(
@@ -136,6 +139,7 @@ async fn encode_parts(
         profile = %worker.name,
         record_id = %id,
         passages = parts.len(),
+        encode_us = waited.as_micros() as u64,
         "encoded passages"
     );
     Ok(ControlFlow::Continue(vectors))
