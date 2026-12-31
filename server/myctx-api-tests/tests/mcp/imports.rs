@@ -9,7 +9,7 @@ use myctx_db::RowValidated as _;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,
 };
-use myctx_types::{ApprovalTime, ConnectedAccountUuid};
+use myctx_types::{ApprovalTime, ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind};
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -298,7 +298,7 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
         let place = LoginBinding::new(
             ConnectedAccountUuid::parse(&mailbox)?,
             env.alice_id,
-            "imap:imap.gmail.com:993:implicit",
+            &ConnectedAccountEndpoint::of(ConnectorKind::Imap, "imap.gmail.com:993:implicit"),
         );
         let login = place.open(env.pools.keys(), &row.sealed("login")?)?;
         assert!(

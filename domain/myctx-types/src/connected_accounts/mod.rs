@@ -62,7 +62,8 @@ impl ConnectorKind {
 }
 
 /// The server that gets the login of a connected account, such as `imap:imap.example.com:993:implicit`. Every saved login
-/// names it and opens only with the same text. It starts with the kind, so no two connectors have the same one.
+/// names it and opens only with the same text. It starts with a kind, so different connectors never have the same one.
+/// Nothing checks that a connector gives its own kind.
 #[nutype(derive(Debug, Clone, PartialEq, Eq, Display), constructor(visibility = private))]
 pub struct ConnectedAccountEndpoint(String);
 

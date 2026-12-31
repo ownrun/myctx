@@ -258,6 +258,15 @@ mod tests {
             BitwardenConnector.read_settings(checked.saved.clone())?,
             checked
         );
+        // Saved settings are not cleaned up again, because their login opens only for the text that they had.
+        let saved = json!({"base_url": "https://vault.example.com/", "sync_mode": "manual"});
+        assert_eq!(
+            BitwardenConnector
+                .read_settings(saved)?
+                .endpoint
+                .to_string(),
+            "bitwarden:https://vault.example.com/"
+        );
         let refused = BitwardenConnector.check_settings(json!({"base_url": "vault"}));
         assert!(matches!(refused, Err(ConnectorError::Invalid(_))));
         Ok(())

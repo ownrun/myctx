@@ -324,6 +324,13 @@ mod tests {
             PaperlessConnector.read_settings(checked.saved.clone())?,
             checked
         );
+        // Older settings can still have the slash, and their login opens only for this text.
+        let mut old = checked.saved;
+        old["base_url"] = "https://paperless.example.com/".into();
+        assert_eq!(
+            PaperlessConnector.read_settings(old)?.endpoint.to_string(),
+            "paperless:https://paperless.example.com"
+        );
         Ok(())
     }
 
