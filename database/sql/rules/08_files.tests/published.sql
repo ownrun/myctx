@@ -40,23 +40,35 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   -- Neither another person, nor other contents, nor another file with the same contents count.
   PERFORM set_config('myctx.user_id', dad::text, true);
-  PERFORM context.note_upload_published(same, version);
+  ASSERT NOT context.note_upload_published(same, version), 'another person';
   PERFORM set_config('myctx.user_id', mom::text, true);
-  PERFORM context.note_upload_published(same, other), context.note_upload_published(same, twin);
+  ASSERT NOT context.note_upload_published(same, other), 'other contents';
+  ASSERT NOT context.note_upload_published(same, twin), 'another file';
   SET LOCAL ROLE myctx_mcp;
   ASSERT NOT mcp.check_file_published(same), 'not published yet';
 
   -- Another upload of the same contents has changed their address already.
   SET LOCAL ROLE myctx_user;
   ASSERT context.assert_upload_publishable(same, 'store:store/v1/' || same), 'the first request';
-  PERFORM context.note_upload_published(same, version);
+  ASSERT context.note_upload_published(same, version), 'the first answer';
   -- A second request to finish the upload comes after somebody renamed the file.
   PERFORM context.save_record(file, 1, NULL, NULL, p_title => 'd.pdf');
   later := pg_temp.current_version(file);
   ASSERT later <> version AND NOT context.assert_upload_publishable(same, 'store:store/v1/' || same), 'the second request';
-  PERFORM context.note_upload_published(same, later);
+  ASSERT context.note_upload_published(same, later), 'the second answer';
+  PERFORM set_config('myctx.user_id', dad::text, true);
+  ASSERT NOT context.note_upload_published(same, version), 'another person does not learn that it is published';
+  PERFORM set_config('myctx.user_id', mom::text, true);
   SET LOCAL ROLE myctx_mcp;
   ASSERT mcp.check_file_published(same) AND (SELECT published_version_id FROM mcp.blob_uploads WHERE file_id = same) = version, 'published';
+
+  -- The emptied trash ended the upload after the server had asked whether it may publish.
+  RESET ROLE;
+  UPDATE mcp.blob_uploads SET status = 'abort_requested' WHERE file_id = failed;
+  SET LOCAL ROLE myctx_user;
+  ASSERT NOT context.note_upload_published(failed, later), 'ended, with the same contents';
+  PERFORM context.replace_file(file, 2, 'application/pdf', pg_temp.blob('three'), p_version => failed);
+  ASSERT NOT context.note_upload_published(failed, failed), 'ended, with new contents';
   RESET ROLE;
 END $$;
 

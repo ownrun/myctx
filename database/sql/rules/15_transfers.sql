@@ -19,13 +19,18 @@ GRANT EXECUTE ON FUNCTION context.add_blob(text, bigint, text) TO myctx_user;
 -- Remember which version has the contents of an upload. It is not the one that the session reserved if the file had
 -- the same contents before. The transaction that publishes the contents calls this, so later answers name the same one.
 -- Only the first call counts, because two requests can finish the same upload.
-CREATE FUNCTION context.note_upload_published(p_file_id uuid, p_version uuid) RETURNS void
+-- Returns whether the upload is published now. It is not if purge_trash ended it while this transaction waited for the
+-- file. Then the caller must undo everything: add_blob has given these contents a new place in the store, which the
+-- server deletes with the upload, and other files can have the same contents.
+CREATE FUNCTION context.note_upload_published(p_file_id uuid, p_version uuid) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   UPDATE mcp.blob_uploads u SET published_version_id = v.id FROM context.record_versions v
   WHERE u.user_id = context.acting_user_id() AND u.file_id = p_file_id AND u.status = 'object_committed'
     AND u.published_version_id IS NULL AND v.id = p_version AND v.checksum = u.computed_sha256
     AND (v.id = u.file_id OR v.replaced_at IS NULL
       AND v.record_id = (SELECT x.record_id FROM context.record_versions x WHERE x.id = u.replace_file_id));
+  SELECT EXISTS (SELECT FROM mcp.blob_uploads u
+    WHERE u.user_id = context.acting_user_id() AND u.file_id = p_file_id AND u.published_version_id IS NOT NULL);
 $$;
 GRANT EXECUTE ON FUNCTION context.note_upload_published(uuid, uuid) TO myctx_user;
 
