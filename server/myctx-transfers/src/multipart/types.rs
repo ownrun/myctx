@@ -226,6 +226,9 @@ pub struct MultipartSweepStats {
 }
 
 /// How to split a file of this size into parts, within the limit for one file.
+///
+/// The table `mcp.blob_uploads` takes at most 10,000 parts, and 5 to 5,119 chunks in each. Change that too if a provider
+/// gets other [`S3Limits`](myctx_blobs::options::S3Limits).
 pub(crate) fn plan_multipart_upload(
     total_size_bytes: u64,
     options: &FileOptions,

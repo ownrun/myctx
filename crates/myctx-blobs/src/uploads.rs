@@ -41,9 +41,7 @@ pub struct MultipartUploadPlan {
 impl MultipartUploadPlan {
     /// Divides a file into parts of the same size, only the last one can be smaller. Cloudflare R2 demands this.
     ///
-    /// Refused if the file, or a part of it, is larger than the provider or the server allows. The table for unfinished
-    /// uploads has limits of its own: 10,000 parts, and 5 to 5,119 chunks in each. Change them too if a provider gets
-    /// other [`S3Limits`](crate::options::S3Limits).
+    /// Refused if the file, or a part of it, is larger than the provider or the server allows.
     pub fn compute(
         total_size_bytes: u64,
         max_proxied_chunks_per_part: u32,
