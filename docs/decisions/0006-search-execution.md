@@ -1,6 +1,6 @@
 # Unified, permission-aware search
 
-**Proposed**
+**Proposed.** [Decision 0023](0023-tools-for-assistants.md) replaces `search_records` by one `search` for assistants, also over connected accounts. That is not built yet.
 
 ## 1. Context
 
@@ -26,7 +26,7 @@ and which permissions apply. Only document search uses embeddings.
 | Find saved information across sources | Main search or `search_records` | Documents and files, each as a result of its own, with the page that matched |
 | Browse saved records without text | Lists or the same tool with filters only | Records the caller can find, including an expiry view when requested |
 | Browse files | Files library or `search_records` with `kind: file` | Files only, last changed first |
-| Check a connected system | Live feed or `search_sources` | Source records or email threads with import status |
+| Check a connected system | Live feed or `search_account_items` | Mails, by thread, or documents of Paperless, with import status |
 | Review who has access | Agents and approvals | Agents, records in scope or approvals |
 
 ### 1.2 How specialized searches differ
@@ -36,9 +36,9 @@ as the main search, limited to files, and adds filters such as the type of
 file. So `repo review` finds `repo-review.pdf` in both. An assistant that may
 only find files gets their names, and no hit from their description or pages.
 
-**Live search** sends the query to a connected system. MCP requires
-`sources:read`. Agents restricted to selected documents or circles cannot
-use connectors. IMAP searches mailbox text with optional folder, sender
+**Live search** sends the query to a connected system. An assistant needs
+[Use connected accounts](../permissions.md#use-connected-accounts). Agents restricted to selected documents or circles cannot
+use it. IMAP searches mailbox text with optional folder, sender
 and date filters. Paperless evaluates its own query. Live search
 leaves records in the source system. Searching an imported copy uses
 local document permissions and never queries the original connector.

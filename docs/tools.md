@@ -1,0 +1,454 @@
+# Assistant tools
+
+Every tool that myctx gives to assistants over MCP: what it takes, what it returns and what it needs. For how to connect an assistant, see [Connect my agent](connect-assistant.md).
+
+- **Built:** it works as described.
+- **Changes:** it works, but its name, arguments or description will change.
+- **Goes away:** it works, but another tool will do the same.
+- **Planned:** it does not exist yet. [Decision 0023](decisions/0023-tools-for-assistants.md) says why.
+
+[Overview](#overview) | [Start](#start) | [Find](#find) | [Open](#open) | [Change what is in myctx](#change-records) | [Change a mailbox](#change-a-mailbox) | [Connected accounts](#connected-accounts) | [Share and ask](#share-and-ask) | [Later](#later)
+
+<a name="overview"></a>
+
+## 1. Overview
+
+| To | Tools |
+| --- | --- |
+| Start | `orient` |
+| Find | `search`, `search_passwords` |
+| Open | `get_record`, `get_connected_item`, `get_password` |
+| Change what is in myctx | `save_record`, `manage_record`, `manage_record_links`, `upload_file` |
+| Change a mailbox | `manage_mail`, `save_mail_draft` |
+| Work with connected accounts | `import_connected_items`, `manage_connected_account` |
+| Share and ask | `manage_record_access`, `manage_circle`, `create_approval_link`, `manage_assistant` |
+
+**Until the planned tools are built,** these exist instead:
+
+| Today | Later |
+| --- | --- |
+| `search_records` | `search` |
+| `search_account_items` | `search` with `in: [mail]` or `in: [connected_files]` |
+| `get_account_item` | `get_connected_item` |
+| `create_upload_link` | `upload_file` without contents |
+| `import_account_items` | `import_connected_items` |
+
+The lines about rights are short. [Permissions](permissions.md#63-what-each-tool-needs) has the details, and [the list of actions](actions.md) says who confirms what. A write scope always needs its read scope too.
+The `reason` is saved with the change.
+[Decision 0022](decisions/0022-connected-accounts.md#building) will replace **Use connected accounts** and **Use passwords** by a setting for each account.
+
+<a name="start"></a>
+
+## 2. Start
+
+### `orient`
+
+**Changes.** The first call. It lists the spaces, circles, prefixes, tags, recent records and the connected accounts that the assistant may use. Later, `search_in` says what `search` can reach for this
+person, and if it is fast or slow. For example, without a mailbox there is no `mail` in it.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `space` | - | text | Only tags, prefixes and records of this space. |
+
+**Rights:** `context:read`. With only `vault:read` it returns just the level of the assistant and the pages of the console.
+
+<a name="find"></a>
+
+## 3. Find
+
+### `search`
+
+**Planned.** Finds documents, files and mail. It will replace `search_records` and `search_account_items`.
+
+| `in` | Where | Speed |
+| --- | --- | --- |
+| `myctx`, also if left out | Documents and files in myctx | Fast |
+| `connected_files` | Document servers, such as Paperless | Slow |
+| `mail` | Mailboxes, such as Gmail | Slow |
+
+The slow ones are asked live, and only if the assistant names them.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `query` | - | text | Without it, the newest. |
+| `in` | - | list of `myctx`, `connected_files`, `mail` | Default `myctx`. |
+| `account_id` | - | text | Only this account. `in` is then not needed. |
+| `cursor` | - | text | `next_cursor` of one group, with the same inputs. Continues only that group. |
+| `limit` | - | number | For each place, 1..=30 (default 10). |
+| `from` | - | text | Only `mail`. |
+| `since` | - | text | Only `mail`. `YYYY-MM-DD`, inclusive. |
+| `before` | - | text | Only `mail`. `YYYY-MM-DD`, exclusive. |
+| `folder` | - | text | Only `mail`. |
+| `status` | - | `all`, `new`, `imported`, `archived`, `dismissed` | Only `mail` and `connected_files`. About the copy in myctx: `archived` is not the archive of the mailbox. |
+| `kind` | - | `document`, `file` | Default both. |
+| `space` | - | text | The personal space or a circle. |
+| `prefix` | - | text | This prefix and below. |
+| `tags` | - | list of texts | All of them. |
+| `archived` | - | `exclude`, `include`, `only` | Default `exclude`. With `shared_with` for somebody else, `include`. |
+| `expiring_within_days` | - | number | 1..=3650. Also what has ended, except travel. |
+| `file_type` | - | `pdf`, `image`, `text`, `other` | Leaves out files that need approval. |
+| `document_id` | - | text | Files on this document. |
+| `attached` | - | yes or no | Files on any document (true) or on none that you can find. |
+| `shared_with` | - | text | Person or circle: what they can open. Your own name: what others share with you. Only with `limit`, `cursor`, `archived`. |
+
+The arguments from `kind` on are only for `myctx`. A filter limits only the places that have it, and the groups of the others name it in `ignored`. A call is refused if none of the places in `in` has it.
+
+**Rights:** for `myctx`, `context:read` or `vault:read`. With only `vault:read` it finds only files, and refuses the filters about documents and sharing. For the others, `context:read` and
+permission to use the account.
+
+**The answer:**
+
+- `groups`: one for each place, with `place` (`myctx`, or the name of the account), `account_id`, `state`, `hits`, `next_cursor` and `ignored`. Results of different places are never mixed, because their order
+  cannot be compared. The group of `myctx` also says if a narrower search is needed, as today.
+- `state`: `ok`, `timed_out`, `failed` or `not_allowed`. The other groups still have their hits. `error` says why, and with `not_allowed` if the assistant can ask with `manage_assistant`.
+- An assistant that may see no accounts gets no such groups. If it names a slow place or an `account_id`, the call is refused with the same text, whether the person has accounts or not.
+- `folder`: the folder of a mailbox that was searched. Without `folder` this is the first one that the person chose for the account.
+- A group can have no hits and still a `next_cursor`. Then there is more to search.
+- A hit has what opens it: `id` for `get_record`, or `item` for `get_connected_item`.
+- `not_searched`: the slow places that this person has, that the assistant may see and that were left out. So an assistant can say "it may be in Gmail" and look there.
+
+**Limits:** all places together have one time limit, shorter than the one of the whole call. A place that is late is `timed_out`, and the others still answer.
+If a record is in the trash of myctx, its mail or document is not shown, and one deleted mail hides its whole conversation.
+
+### `search_records`
+
+**Goes away.** Finds and lists what is in myctx today. It has the arguments of `search` that are for `myctx`, without `in`.
+
+### `search_account_items`
+
+**Goes away.** Finds mails and documents of Paperless today. It has the arguments of `search` for those, and `kind` (`imap` or `paperless`) instead of `in`. `limit` is 15 by
+default and counts for all accounts together, with one `cursor`.
+
+### `search_passwords`
+
+**Changes.** Finds the entries of the password managers by name, website, username, folder or collection, without their secrets. Later also by kind, so that "credit card" finds a card with another name. It is
+not a part of `search`: an app that always allows `search` must not list all logins without asking.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `query` | Yes | text | All its words have to match. |
+
+**Rights:** `context:read` and **Use passwords**.
+
+<a name="open"></a>
+
+## 4. Open
+
+### `get_record`
+
+**Built.** Opens a document or file in myctx.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `external_key` | - | text | The own key of a document in its `space`. |
+| `file_as` | - | `image`, `download` | `image`: see a JPEG, PNG, GIF or WebP file. `download`: get links to a file. |
+| `id` | - | text | Pass `id`, or `space` + `external_key`. |
+| `include_versions` | - | yes or no | Also list the earlier versions. |
+| `max_text_chars` | - | number | 200..=40000 (default 12000). |
+| `space` | - | text | The personal space or a circle. |
+| `text_of` | - | `contents`, `description` | Of a file. Without it, the contents if there is a text, else the description. For a scan, only the current version has the text of its contents. |
+| `text_offset` | - | number | Where to go on: `next_text_offset` of the last answer. |
+| `version` | - | number | Read this earlier version. |
+
+**Rights:** `context:read` for a document, `vault:read` for what is in a file. What is sensitive needs an approval.
+
+### `get_connected_item`
+
+**Changes.** Opens a mail, its whole thread or a document of Paperless. Today it is called `get_account_item` and does not have `thread`.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `item` | Yes | text | From a search. |
+| `max_text_chars` | - | number | 100..=40000 in all (default 8000, thread 40000). |
+| `thread` | - | yes or no | Only for a mail: its whole thread. |
+
+**Rights:** `context:read` and **Use connected accounts**. If the item, or a mail of the thread, is saved in myctx as something sensitive, it needs an approval.
+
+**The answer:** for one mail or document as today. With `thread`:
+
+- `messages`: the oldest first. Each has `item`, `from`, `to`, `subject`, `date`, `folder`, `text`, `text_truncated`, `attachments` and `import_status`.
+- `without_text`: `item`, `from`, `subject` and `date` of the mails that did not fit.
+- `complete`: `false` if something was left out, a folder could not be searched or the time was over.
+
+**Limits:** up to 100 mails, with the text of the newest 25. It does not look in the trash, spam or drafts. If a mail of the conversation is in the trash of myctx, the whole
+thread is not found, as today. myctx checks this, and what is sensitive, for all mails that it found before it returns any text. If it cannot, the call fails. Mails belong together by the IDs in their headers, and the same subject alone is not enough. Reading does not mark a mail as read.
+
+### `get_password`
+
+**Changes.** Gets one secret of an item that `search_passwords` found, once. Later, the setting of the account counts and not **Use passwords**. The first call returns `approval_url` and `request_id`. After the click and the phone, the same call with `request_id` returns the secret.
+A credit card has several secrets, and each needs this. If the password manager wants the master password again for an item, the assistant never gets its secrets.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `account_id` | Yes | text | From `search_passwords`. |
+| `item_id` | Yes | text | From `search_passwords`. |
+| `key` | Yes | text | Of one of its `secrets`. |
+| `reason` | Yes | text | Why, shown to the person. |
+| `request_id` | - | text | After the person allowed it. |
+
+**Rights:** `context:read` and **Use passwords**, and for each secret a click of the person and their phone.
+
+<a name="change-records"></a>
+
+## 5. Change what is in myctx
+
+### `save_record`
+
+**Built.** Creates a document, or changes a document or file.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `reason` | Yes | text | Why. |
+| `clear_fields` | - | list of `starts_on`, `ends_on`, `external_key`, `prefix` | Update only. |
+| `ends_on` | - | text | As `starts_on`, such as when a passport expires. |
+| `expected_revision` | - | number | Needed with `id`: the revision that was read. If somebody changed the record since, the call is refused. |
+| `external_key` | - | text | Your upsert slug, while it is in `space`. |
+| `id` | - | text | Document or file to update. |
+| `prefix` | - | text | Like `Travel/2026`. Reuse one from `orient`. |
+| `search_aliases` | - | list of texts | Synonyms, translations, name variants. No secrets. Replaces all. Without it, they stay. Changing only these adds no version and no entry in the history. |
+| `sensitive` | - | yes or no | Create only: encrypt the text. Later reads need approval. |
+| `space` | - | text | Create only (default personal). |
+| `starts_on` | - | text | `YYYY-MM-DD` or RFC 3339. |
+| `tags` | - | list of texts | Lowercase. |
+| `text` | - | text | All of the Markdown, not only a part. For a file, its description or what it says. |
+| `title` | - | text | Title or file name. Needed without `id`. |
+
+**Rights:** `context:write`. For a file, `vault:write` is enough.
+
+### `manage_record`
+
+**Built.** Archives, restores, deletes or marks records in myctx.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `action` | Yes | `archive`, `restore`, `restore_version`, `mark_sensitive`, `mark_ordinary`, `delete` | What to do with all `ids`. |
+| `reason` | Yes | text | Why. |
+| `expected_revision` | - | number | Only for `restore_version`, and needed there. |
+| `id` | - | text | `restore_version` only, with `expected_revision` and `version`. |
+| `ids` | - | list of texts | All or none, 1..=100. Not for `restore_version`. |
+| `request_id` | - | text | Only get the result. |
+| `version` | - | number | With `delete`, only this earlier version of one record goes. With `restore_version`, the one to bring back. |
+
+**Rights:** `context:write` for documents, `vault:write` for files. Deleting, and making something ordinary, need a click.
+
+### `manage_record_links`
+
+**Built.** Links two documents, or attaches a file.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `action` | Yes | `link`, `unlink` | - |
+| `from_id` | Yes | text | The record that the link starts from. For an attachment, the document. |
+| `reason` | Yes | text | Why. |
+| `relation` | Yes | text | `attachment` (from a document to a file), `part_of`, `evidence_for`, `supersedes`, `related_to`. |
+| `to_id` | Yes | text | The record that it leads to. For an attachment, the file. |
+| `note` | - | text | Readable by all who see the link. |
+
+**Rights:** `context:write`. For a file also `vault:write`.
+
+### `upload_file`
+
+**Changes.** Stores a small file. Later, it returns an upload link if there are no contents, for a large file or for the phone of the person. `filename` is then not needed.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `filename` | Yes | text | With its ending. |
+| `reason` | Yes | text | Why. |
+| `content_base64` | - | text | The file, or `content_text`. |
+| `content_text` | - | text | UTF-8 text (or `content_base64`). |
+| `document_id` | - | text | Attach to it. Sensitive if it is. |
+| `ends_on` | - | text | As `starts_on`, such as when a passport expires. |
+| `expected_revision` | - | number | The revision that was read. If somebody changed the record since, the call is refused. |
+| `mime_type` | - | text | Such as `application/pdf`. |
+| `prefix` | - | text | Like `Travel/2026`. |
+| `replace_file_id` | - | text | Add a version (needs `expected_revision`). The file keeps its place, title, tags and all other details, so leave them out. |
+| `search_aliases` | - | list of texts | Other words to find it by. No secrets. |
+| `sensitive` | - | yes or no | New file only. Later reads need approval. |
+| `space` | - | text | The personal space or a circle. |
+| `starts_on` | - | text | `YYYY-MM-DD` or RFC 3339. |
+| `tags` | - | list of texts | Tags to set. |
+| `text` | - | text | The description. For a PDF or scan, what it says, so that a search finds it. |
+| `title` | - | text | Without it, `filename`. |
+
+**Rights:** `vault:write`. For a file on a document also `context:write`.
+
+### `create_upload_link`
+
+**Goes away.** Returns the upload link today. It takes the arguments of `upload_file` without `filename`, `content_text`, `content_base64` and `mime_type`, and needs the same rights.
+
+<a name="change-a-mailbox"></a>
+
+## 6. Change a mailbox
+
+### `manage_mail`
+
+**Planned.** Changes mails in the mailbox itself, and not their copies in myctx.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `action` | Yes | `archive`, `unarchive`, `delete` | `archive` moves to the archive, `unarchive` back to where it was, or else to the inbox, `delete` to the trash. |
+| `items` | Yes | list of texts | 1..=100, of one account. |
+| `reason` | Yes | text | Why. |
+| `request_id` | - | text | Only get the result. |
+
+**Rights:** `context:write`, the level Edit and permission to use the mailbox. `delete` also needs a click, each time.
+
+**The answer:** `results`, one for each item in the same order:
+
+- `item`, and `result`: `done`, `failed`, `unknown`, or `kept` if the person took the mail out of the list. After `unknown`, the assistant looks first and does not repeat the call.
+- `new_item`, if the mail moved and the mail server says where it is now.
+- `error`, with the reason.
+
+**`delete` first answers `PERSON_REQUIRED`** with `approval_url` and `request_id`. The person sees the list there, can take mails out and clicks **Move to trash**. The same call with
+`request_id` then gets the results.
+
+If the mail server does not say which folder is the archive or the trash, nothing moves and nothing asks. The answer says why. For `delete` it names the folder, sender, subject and date of
+each mail, so that the person can delete it by hand.
+
+`archive` refuses a mail without an ID if the server does not report where a moved mail is. `unarchive` moves nothing if it finds several mails with the same ID.
+
+The rules for reading count here and for `save_mail_draft` too: a mail that is in the trash of myctx is not found, and one that is sensitive there needs an approval.
+
+### `save_mail_draft`
+
+**Planned.** Saves a draft in the mailbox. It sends nothing. Either `account_id` or `reply_to_item` is needed, and not both.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `text` | Yes | text | Plain text. |
+| `reason` | Yes | text | Why. |
+| `account_id` | - | text | For a new mail. |
+| `reply_to_item` | - | text | Or the mail that it answers. |
+| `to` | - | list of texts | Addresses. Needed for a new mail. For an answer, the address that the mail names for answers if left out. |
+| `cc` | - | list of texts | Addresses. |
+| `subject` | - | text | For an answer, `Re:` and the subject of the mail if left out. |
+
+**Rights:** `context:write`, the level Edit and permission to use the mailbox.
+
+**The answer:** `account_name`, `folder`, `from`, `subject` and `result`, as for `manage_mail`. A draft is plain text without attachments. A line break in an address or subject is refused, because it could add a header.
+
+<a name="connected-accounts"></a>
+
+## 7. Work with connected accounts
+
+### `import_connected_items`
+
+**Changes.** Today it is called `import_account_items`. Copies a mail, a thread or a document of Paperless into myctx, where it is a record like any other.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `items` | Yes | list of texts | One, or the mails of one thread as one document (max 25). |
+| `reason` | Yes | text | Why. |
+| `attachment_indices` | - | list of numbers | Only these, by `index`, of one mail. |
+| `link_note` | - | text | A note on the link to `link_to_id`. |
+| `link_relation` | - | text | The kind of that link. |
+| `link_to_id` | - | text | Document to link. |
+| `prefix` | - | text | Like `Travel/2026`. |
+| `save_files` | - | yes or no | Attachments, or the PDF of Paperless. Left out, a mail is saved with all its attachments, and Paperless uses the setting of the account. |
+| `space` | - | text | The personal space or a circle. |
+| `tags` | - | list of texts | Tags to set. |
+| `title` | - | text | Its title in myctx. |
+
+**Rights:** `context:write` and **Use connected accounts**. To save files also `vault:write`.
+
+### `manage_connected_account`
+
+**Changes.** Prepares a link where the person connects an account, tests one, or starts the sync of a mailbox that syncs by itself. `dismiss` hides an item from the list of new ones, only in myctx.
+Later, the setting of the account counts and not **Use connected accounts**. `sync` and `test` need `account_id` and take nothing else.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `action` | Yes | `setup_link`, `sync`, `test`, `dismiss`, `undismiss` | See above. |
+| `account_id` | - | text | Not for `dismiss` and `undismiss`. With it, `setup_link` takes no other argument. |
+| `enabled` | - | yes or no | For the new account of `setup_link`. |
+| `host_or_url` | - | text | No secrets. |
+| `items` | - | list of texts | To dismiss or undismiss, of one connected account. |
+| `kind` | - | `imap`, `paperless` | For `setup_link`. |
+| `name` | - | text | For `setup_link`. |
+| `sync_mode` | - | `manual`, `auto` | Default `manual` (Feed triage); set `auto` only if user asks. |
+| `username` | - | text | IMAP login, no passwords. |
+
+**Rights:** `context:write` and **Use connected accounts**. To sync also the level Edit, and `vault:write` if the sync saves attachments.
+
+<a name="share-and-ask"></a>
+
+## 8. Share and ask
+
+### `manage_record_access`
+
+**Built.** Shares records, stops sharing them or moves them.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `action` | Yes | `share`, `set_role`, `unshare`, `leave`, `move` | `share` gives at least `role`, `set_role` exactly it. `leave` is for the person. |
+| `ids` | Yes | list of texts | All or none, 1..=100. |
+| `reason` | Yes | text | Why. |
+| `circle` | - | text | Instead of `member`. |
+| `member` | - | text | Username, also one not in `known_users`. |
+| `request_id` | - | text | Only get the result. |
+| `role` | - | `read`, `write`, `owner` | `read` or `write` for a circle. |
+| `space` | - | text | Where to `move`. |
+
+**Rights:** `sharing:write`, plus `context:write` for a document or `vault:write` for a file.
+
+### `manage_circle`
+
+**Built.** Creates and changes circles and their members.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `action` | Yes | `create`, `update`, `archive`, `restore`, `add_member`, `set_role`, `remove_member`, `leave` | - |
+| `circle` | Yes | text | Its name. |
+| `reason` | Yes | text | Why. |
+| `description` | - | text | For `create` and `update`. |
+| `joint_ownership` | - | yes or no | Owners of the circle also own what is shared with it for writing from then on. |
+| `member` | - | text | Username, also one not in `known_users`. |
+| `request_id` | - | text | Only get the result. |
+| `role` | - | `read`, `write`, `owner` | For `add_member` and `set_role`. |
+
+**Rights:** `context:write` to create one, `sharing:write` to leave one, and for the rest all three write scopes.
+
+### `create_approval_link`
+
+**Built.** Asks the person if the assistant may read or edit records that it cannot open or change now.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `reason` | Yes | text | Why, shown to the person. |
+| `edit_ids` | - | list of texts | Records to edit, and not only to read. |
+| `read_ids` | - | list of texts | 1..=20 together with `edit_ids`. |
+
+**Rights:** for each record the scopes that reading or editing it needs.
+
+### `manage_assistant`
+
+**Changes.** Asks the person to change the limits of this assistant, for more or for less. Later, `use_account` with the ID of an account asks to use that one, and replaces `use_connected_accounts`
+and `use_passwords`.
+
+| Argument | Needed | Type or values | Details |
+| --- | --- | --- | --- |
+| `reason` | Yes | text | Why, shown to the person. |
+| `circles` | - | list of texts | Limit the assistant to these circles. |
+| `level` | - | `find`, `read`, `edit` | What an assistant may do with a record. Each level includes the one before it. |
+| `record_ids` | - | list of texts | Limit it to these records. |
+| `request_id` | - | text | Only get the result. |
+| `selected_only` | - | yes or no | Only `circles` and `record_ids`. Naming some turns it on. Each of the two lists replaces only itself. |
+| `use_connected_accounts` | - | yes or no | Mail and Paperless. Not `true` with a selection. |
+| `use_passwords` | - | yes or no | Not `true` with a selection. |
+
+**Rights:** `context:read` or `vault:read`. To turn on **Use connected accounts** or **Use passwords**, `context:read`. The person allows each change.
+
+<a name="later"></a>
+
+## 9. Later tools
+
+These belong to later steps of [decision 0022](decisions/0022-connected-accounts.md#building). The names and arguments are a draft, and nothing is prepared for them.
+
+| Tool | Does | Arguments | Asks |
+| --- | --- | --- | --- |
+| `save_connected_file` | Uploads a document or file of myctx to Paperless | `id`, `account_id`, `reason` | No |
+| `manage_connected_file` | Moves documents of Paperless to its trash | `action: delete`, `items`, `reason`, `request_id` | A click, each time |
+| `send_mail` | Sends a mail | As `save_mail_draft`, and `request_id` | A click, each time |
+| `save_password` | Saves a new login | `account_id`, `name`, `website`, `username`, `reason`, `request_id`. How the password gets there is open | A click and the phone, each time |
+
+Google Drive would be one more place for `connected_files`, and 1Password one more list for `search_passwords`. Each needs a decision of its own, because of its sign-in.

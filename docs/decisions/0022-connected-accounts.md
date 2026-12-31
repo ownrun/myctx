@@ -46,6 +46,8 @@ For example, a user writes in the chat:
 - **Asks first:** nothing happens until the user [allows it with a click](#12-what-does-asking-mean), every time.
 - **A dash:** the connector does not offer it.
 
+[Decision 0023](0023-tools-for-assistants.md) names the tools for these actions.
+
 Another connector can offer other actions. If an action asks is a [fixed rule](#types) of myctx, and a connector cannot change it.
 
 **The action decides if the assistant asks.** There are no sensitive folders, senders or tags to set up. There is one exception: what the user marked as
@@ -84,6 +86,10 @@ flowchart TB
 **An assistant sees which accounts are connected,** also those that it cannot use: the name and the kind, but nothing from inside. So it can tell the user
 that the answer may be in the mailbox from work. Two kinds of assistants see and use no accounts: one that the user limited to some records, and an app that
 does not tell myctx which one it is.
+
+**An account has one name, the same for the user and for every assistant.** myctx suggests it from the kind and the login, such as
+`Gmail alice@gmail.com` or `Bitwarden alice@example.com`, and the user can change it. So an assistant sees the login also of an account that it
+cannot use, unless the user chooses a name without it.
 
 **Each account has a setting for assistants:**
 
@@ -137,8 +143,11 @@ there is a document in myctx, and the travel assistant can read it, unless the u
 - **Of a password manager** an assistant sees the names, websites, usernames and [some other fields](../permissions.md#use-passwords), but no secret, as today. It cannot
   ask for a secret of an entry for which the password manager wants the master password again. The list of entries is saved encrypted in myctx, without
   secrets. The user loads and updates it with their phone.
-- **Delete means the trash of the other system.** If it has none, nothing asks: the assistant only gives the user a link to the item, and the user
-  deletes it there by hand.
+- **Archive means the archive folder of the mailbox,** or "All Mail" in Gmail. The mail server has to say which folder that is, because myctx does
+  not guess it from a name. If it does not say, the assistant cannot archive there and tells the user why. We do not know yet how many servers that concerns.
+  myctx archives a mail only if it has an ID, or if the server reports where a moved mail is. Otherwise nobody could move it back.
+- **Delete means the trash of the other system.** If it has none, nothing asks, and the user deletes the item there by hand. The assistant gives them
+  a link to it. A mail has no link, so there it names the folder, sender, subject and date.
 - **The automatic sync** stays as it is: off for a new account, and it can be turned on. It then imports mails by itself.
 - **Each change ends as done, failed or unknown.** If myctx stops while it sends a mail, nobody knows if the mail went
   out. Then the result is unknown, and myctx does not try again by itself, because the mail could go out twice. For the code, the rules for
@@ -198,6 +207,7 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 
 - **Ask as the default for every account.** With six assistants and five accounts there would be 30 questions. Who wants that can choose it.
 - **Hide the accounts that an assistant cannot use.** Then it would say that it found nothing, and the user would not know why.
+- **Show the login only to assistants that can use the account.** Then the user and an assistant would have different names for the same account.
 - **Sensitive folders and senders.** A mailbox does not say what is sensitive, so the user would have to sort their mail a second time, and an assistant would ask again and
   again. Who does not want an assistant to read a mailbox sets it to Deny there.
 - **Copy everything into myctx when connecting.** Most mails are never needed again. The assistant finds them in the mailbox, and imports what matters.
