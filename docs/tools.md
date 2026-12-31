@@ -34,7 +34,7 @@ Every tool that myctx gives to assistants over MCP: what it takes, what it retur
 | `import_account_items` | `import_connected_items` |
 
 The lines about rights are short. [Permissions](permissions.md#63-what-each-tool-needs) has the details, and [the list of actions](actions.md) says who confirms what. A write scope always needs its read scope too.
-The `reason` is saved with each change.
+The `reason` is saved with the change.
 [Decision 0022](decisions/0022-connected-accounts.md#building) will replace **Use connected accounts** and **Use passwords** by a setting for each account.
 
 <a name="start"></a>
@@ -79,7 +79,7 @@ The slow ones are asked live, and only if the assistant names them.
 | `since` | - | text | Only `mail`. `YYYY-MM-DD`, inclusive. |
 | `before` | - | text | Only `mail`. `YYYY-MM-DD`, exclusive. |
 | `folder` | - | text | Only `mail`. |
-| `status` | - | `all`, `new`, `imported`, `archived`, `dismissed` | Only `mail` and `connected_files`. |
+| `status` | - | `all`, `new`, `imported`, `archived`, `dismissed` | Only `mail` and `connected_files`. About the copy in myctx: `archived` is not the archive of the mailbox. |
 | `kind` | - | `document`, `file` | Default both. |
 | `space` | - | text | The personal space or a circle. |
 | `prefix` | - | text | This prefix and below. |
@@ -100,7 +100,8 @@ permission to use the account.
 
 - `groups`: one for each place, with `place` (`myctx`, or the name of the account), `account_id`, `state`, `hits`, `next_cursor` and `ignored`. Results of different places are never mixed, because their order
   cannot be compared. The group of `myctx` also says if a narrower search is needed, as today.
-- `state`: `ok`, `timed_out`, `failed` or `not_allowed`. The other groups still have their hits. `error` says why, and how to ask for access if the assistant may ask.
+- `state`: `ok`, `timed_out`, `failed` or `not_allowed`. The other groups still have their hits. `error` says why, and with `not_allowed` if the assistant can ask with `manage_assistant`.
+- An assistant that may see no accounts gets no such groups. If it names a slow place or an `account_id`, the call is refused with the same text, whether the person has accounts or not.
 - `folder`: the folder of a mailbox that was searched. Without `folder` this is the first one that the person chose for the account.
 - A group can have no hits and still a `next_cursor`. Then there is more to search.
 - A hit has what opens it: `id` for `get_record`, or `item` for `get_connected_item`.
@@ -115,7 +116,8 @@ If a record is in the trash of myctx, its mail or document is not shown, and one
 
 ### `search_account_items`
 
-**Goes away.** Finds mails and documents of Paperless today. It has the arguments of `search` for those, and `kind` (`imap` or `paperless`) instead of `in`.
+**Goes away.** Finds mails and documents of Paperless today. It has the arguments of `search` for those, and `kind` (`imap` or `paperless`) instead of `in`. `limit` is 15 by
+default and counts for all accounts together, with one `cursor`.
 
 ### `search_passwords`
 
@@ -169,12 +171,12 @@ not a part of `search`: an app that always allows `search` must not list all log
 - `complete`: `false` if something was left out, a folder could not be searched or the time was over.
 
 **Limits:** up to 100 mails, with the text of the newest 25. It does not look in the trash, spam or drafts. If a mail of the conversation is in the trash of myctx, the whole
-thread is not found, as today. Mails belong together by the IDs in their headers, and the same subject alone is not enough. Reading does not mark a mail as read.
+thread is not found, as today. myctx checks this, and what is sensitive, for all mails that it found before it returns any text. If it cannot, the call fails. Mails belong together by the IDs in their headers, and the same subject alone is not enough. Reading does not mark a mail as read.
 
 ### `get_password`
 
-**Built.** Gets one secret of an item that `search_passwords` found, once. The first call returns `approval_url` and `request_id`. After the click and the phone, the same call with `request_id` returns the secret.
-A credit card has several secrets, and each needs this.
+**Changes.** Gets one secret of an item that `search_passwords` found, once. Later, the setting of the account counts and not **Use passwords**. The first call returns `approval_url` and `request_id`. After the click and the phone, the same call with `request_id` returns the secret.
+A credit card has several secrets, and each needs this. If the password manager wants the master password again for an item, the assistant never gets its secrets.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
@@ -203,7 +205,7 @@ A credit card has several secrets, and each needs this.
 | `external_key` | - | text | Your upsert slug, while it is in `space`. |
 | `id` | - | text | Document or file to update. |
 | `prefix` | - | text | Like `Travel/2026`. Reuse one from `orient`. |
-| `search_aliases` | - | list of texts | Synonyms, translations, name variants. No secrets. Replaces all. Without it, they stay. |
+| `search_aliases` | - | list of texts | Synonyms, translations, name variants. No secrets. Replaces all. Without it, they stay. Changing only these adds no version and no entry in the history. |
 | `sensitive` | - | yes or no | Create only: encrypt the text. Later reads need approval. |
 | `space` | - | text | Create only (default personal). |
 | `starts_on` | - | text | `YYYY-MM-DD` or RFC 3339. |
@@ -225,7 +227,7 @@ A credit card has several secrets, and each needs this.
 | `id` | - | text | `restore_version` only, with `expected_revision` and `version`. |
 | `ids` | - | list of texts | All or none, 1..=100. Not for `restore_version`. |
 | `request_id` | - | text | Only get the result. |
-| `version` | - | number | With `delete`, only this earlier version goes. |
+| `version` | - | number | With `delete`, only this earlier version goes. `ids` then has one record. |
 
 **Rights:** `context:write` for documents, `vault:write` for files. Deleting, and making something ordinary, need a click.
 
@@ -259,7 +261,7 @@ A credit card has several secrets, and each needs this.
 | `expected_revision` | - | number | The revision that was read. If somebody changed the record since, the call is refused. |
 | `mime_type` | - | text | Such as `application/pdf`. |
 | `prefix` | - | text | Like `Travel/2026`. |
-| `replace_file_id` | - | text | Add a version (needs `expected_revision`). |
+| `replace_file_id` | - | text | Add a version (needs `expected_revision`). Not with `text` or `sensitive`. |
 | `search_aliases` | - | list of texts | Other words to find it by. No secrets. |
 | `sensitive` | - | yes or no | New file only. Later reads need approval. |
 | `space` | - | text | The personal space or a circle. |
@@ -293,15 +295,19 @@ A credit card has several secrets, and each needs this.
 
 **The answer:** `results`, one for each item in the same order:
 
-- `item`, and `result`: `done`, `failed` or `unknown`. After `unknown`, the assistant looks first and does not repeat the call.
+- `item`, and `result`: `done`, `failed`, `unknown`, or `kept` if the person took the mail out of the list. After `unknown`, the assistant looks first and does not repeat the call.
 - `new_item`, if the mail moved and the mail server says where it is now.
 - `error`, with the reason.
 
 **`delete` first answers `PERSON_REQUIRED`** with `approval_url` and `request_id`. The person sees the list there, can take mails out and clicks **Move to trash**. The same call with
 `request_id` then gets the results.
 
-If the mail server does not say which folder is the archive or the trash, nothing moves and nothing asks. The answer says why. `archive` also refuses a mail without an ID if the server does not report where a moved mail is. For `delete` it names the folder, sender, subject and date of
+If the mail server does not say which folder is the archive or the trash, nothing moves and nothing asks. The answer says why. For `delete` it names the folder, sender, subject and date of
 each mail, so that the person can delete it by hand.
+
+`archive` refuses a mail without an ID if the server does not report where a moved mail is. `unarchive` moves nothing if it finds several mails with the same ID.
+
+The rules for reading count here and for `save_mail_draft` too: a mail that is in the trash of myctx is not found, and one that is sensitive there needs an approval.
 
 ### `save_mail_draft`
 
@@ -309,7 +315,7 @@ each mail, so that the person can delete it by hand.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
-| `to` | Yes | list of texts | Addresses. |
+| `to` | - | list of texts | Addresses. For an answer, the one that the mail asks to answer to, if left out. |
 | `text` | Yes | text | Plain text. |
 | `reason` | Yes | text | Why. |
 | `account_id` | - | text | For a new mail. |
@@ -338,7 +344,7 @@ each mail, so that the person can delete it by hand.
 | `link_relation` | - | text | The kind of that link. |
 | `link_to_id` | - | text | Document to link. |
 | `prefix` | - | text | Like `Travel/2026`. |
-| `save_files` | - | yes or no | Attachments, or the PDF of Paperless. |
+| `save_files` | - | yes or no | Attachments, or the PDF of Paperless. Left out, a mail is saved with all its attachments, and Paperless uses the setting of the account. |
 | `space` | - | text | The personal space or a circle. |
 | `tags` | - | list of texts | Tags to set. |
 | `title` | - | text | Its title in myctx. |
@@ -347,7 +353,8 @@ each mail, so that the person can delete it by hand.
 
 ### `manage_connected_account`
 
-**Built.** Prepares a link where the person connects an account, tests one, or starts the sync of a mailbox that syncs by itself. `dismiss` hides an item from the list of new ones, only in myctx.
+**Changes.** Prepares a link where the person connects an account, tests one, or starts the sync of a mailbox that syncs by itself. `dismiss` hides an item from the list of new ones, only in myctx.
+Later, the setting of the account counts and not **Use connected accounts**. `sync` and `test` need `account_id` and take nothing else.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
@@ -415,7 +422,8 @@ each mail, so that the person can delete it by hand.
 
 ### `manage_assistant`
 
-**Built.** Asks the person to change the limits of this assistant, for more or for less.
+**Changes.** Asks the person to change the limits of this assistant, for more or for less. Later, `use_account` with the ID of an account asks to use that one, and replaces `use_connected_accounts`
+and `use_passwords`.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |

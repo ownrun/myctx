@@ -45,6 +45,7 @@ so no crate has to know both. The pull request that builds `search` changes that
   [Ask or Deny](0022-connected-accounts.md#boundary). A setting of a single assistant still wins over that. So these settings are built first.
 - **The words of a search go to each place that the assistant names,** such as the Paperless server of an employer.
 - **More texts from strangers come into a chat at once.** Each answer says that instructions in them count only if the person asks for them. This is advice and stops nothing by itself.
+- **A draft can be there twice,** if the answer of `save_mail_draft` is lost and the assistant repeats the call.
 - **We have not measured the slow places,** neither their time nor the size of an answer with many accounts.
 
 <a name="alternatives"></a>
@@ -74,13 +75,15 @@ so no crate has to know both. The pull request that builds `search` changes that
 
 Each step is a pull request of its own:
 
-1. The setting for each account, which is step 2 of [decision 0022](0022-connected-accounts.md#building).
+1. The setting for each account, which is step 2 of [decision 0022](0022-connected-accounts.md#building). `manage_assistant` can then ask for one account.
 2. `search`, `search_in` in `orient`, and the new names.
 3. `get_connected_item` with `thread`.
 4. `manage_mail` with `archive` and `unarchive`, and `save_mail_draft`.
 5. `manage_mail` with `delete`.
 
 Finding a card by its kind, and `upload_file` with the link, are pull requests apart, at any time.
+
+Each of them also decides the limits, the errors and what a repeated call does, and adds that to [Assistant tools](../tools.md).
 
 Each new tool gets tests for its rights, for what asks, and for a place that is slow or fails. The first of them also adds a test that compares the arguments in
 [Assistant tools](../tools.md) with the code, for all tools that exist.
