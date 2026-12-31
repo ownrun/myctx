@@ -1,117 +1,130 @@
-//! What an answer says. It has to have one vector of the right size for each text.
+//! What comes back.
 
+use anyhow::anyhow;
 use serde::Deserialize;
 
 use crate::embedding::Embedding;
 use crate::error::EmbeddingError;
+use crate::provider::EmbeddingProvider;
 
 #[derive(Deserialize)]
-struct Reply {
+struct CloudflareAnswer {
     success: bool,
-    result: Vectors,
+    result: CloudflareVectors,
 }
 
 #[derive(Deserialize)]
-struct Vectors {
+struct CloudflareVectors {
     data: Vec<Embedding>,
 }
 
-pub(crate) fn decode_cloudflare(
-    bytes: &[u8],
-    expected: usize,
-    dimensions: usize,
-) -> Result<Vec<Embedding>, EmbeddingError> {
-    let reply: Reply = serde_json::from_slice(bytes)?;
-    let data = reply.result.data;
-    if !reply.success || data.len() != expected {
-        return Err(EmbeddingError::Incomplete);
-    }
-    if data.iter().any(|v| v.as_slice().len() != dimensions) {
-        return Err(EmbeddingError::WrongVectors);
-    }
-    Ok(data)
+#[derive(Deserialize)]
+struct OpenAiAnswer {
+    data: Vec<OpenAiVector>,
 }
 
 #[derive(Deserialize)]
-struct IndexedReply {
-    data: Vec<IndexedEmbedding>,
-}
-
-#[derive(Deserialize)]
-struct IndexedEmbedding {
+struct OpenAiVector {
     index: usize,
     embedding: Embedding,
 }
 
-pub(crate) fn decode_openai(
-    bytes: &[u8],
-    expected: usize,
-    dimensions: usize,
-) -> Result<Vec<Embedding>, EmbeddingError> {
-    let mut reply: IndexedReply = serde_json::from_slice(bytes)?;
-    if reply.data.len() != expected {
-        return Err(EmbeddingError::Incomplete);
+impl EmbeddingProvider {
+    /// One vector for each text, in the order of the texts.
+    pub(crate) fn read_answer(
+        &self,
+        answer: &[u8],
+        texts: usize,
+    ) -> Result<Vec<Embedding>, EmbeddingError> {
+        let (complete, vectors): (bool, Vec<_>) = match self {
+            Self::Cloudflare { .. } => {
+                let answer: CloudflareAnswer = serde_json::from_slice(answer)?;
+                (answer.success, answer.result.data)
+            }
+            Self::BgeM3 { .. } | Self::OpenAiCompatible { .. } => {
+                let mut data = serde_json::from_slice::<OpenAiAnswer>(answer)?.data;
+                data.sort_unstable_by_key(|vector| vector.index);
+                (
+                    data.iter().map(|vector| vector.index).eq(0..data.len()),
+                    data.into_iter().map(|vector| vector.embedding).collect(),
+                )
+            }
+        };
+        if !complete || vectors.len() != texts {
+            return Err(EmbeddingError::Failed(anyhow!(
+                "incomplete embedding response"
+            )));
+        }
+        let expected = self.dimensions();
+        match vectors.iter().find(|vector| vector.len() != expected) {
+            Some(vector) => Err(EmbeddingError::Failed(anyhow!(
+                "the model gives vectors with {} dimensions, not {expected}",
+                vector.len()
+            ))),
+            None => Ok(vectors),
+        }
     }
-    reply.data.sort_unstable_by_key(|row| row.index);
-    reply
-        .data
-        .into_iter()
-        .enumerate()
-        .map(|(n, row)| {
-            (n == row.index && row.embedding.as_slice().len() == dimensions)
-                .then_some(row.embedding)
-                .ok_or(EmbeddingError::WrongVectors)
-        })
-        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
+    use rstest::rstest;
+    use serde_json::json;
 
-    use super::*;
+    use crate::provider::tests::{cloudflare, own};
 
-    #[test]
-    fn compatible_batch_preserves_input_order_and_rejects_bad_indices() -> Result<()> {
-        let data = br#"{"data":[{"index":1,"embedding":[1,2]},{"index":0,"embedding":[3,4]}]}"#;
-        let batch = decode_openai(data, 2, 2)?;
-        assert_eq!(batch[0].as_slice(), &[3.0, 4.0]);
-        assert!(decode_openai(data, 1, 2).is_err());
-        assert!(decode_openai(data, 2, 3).is_err());
-        let repeated = br#"{"data":[{"index":0,"embedding":[1,2]},{"index":0,"embedding":[3,4]}]}"#;
-        assert!(decode_openai(repeated, 2, 2).is_err());
+    const INCOMPLETE: &str = "incomplete embedding response";
+    const UNREADABLE: &str = "invalid embedding response (Data error at line 1 column ";
+
+    #[rstest]
+    #[case::other_order(
+        r#"[{"index":1,"embedding":[1,2]},{"index":0,"embedding":[3,4]}]"#,
+        None
+    )]
+    #[case::one_missing(r#"[{"index":0,"embedding":[1,2]}]"#, Some(INCOMPLETE))]
+    #[case::one_twice(
+        r#"[{"index":0,"embedding":[1,2]},{"index":0,"embedding":[3,4]}]"#,
+        Some(INCOMPLETE)
+    )]
+    #[case::other_size(
+        r#"[{"index":0,"embedding":[1,2]},{"index":1,"embedding":[3,4,5]}]"#,
+        Some("the model gives vectors with 3 dimensions, not 2")
+    )]
+    #[case::only_zeros(
+        r#"[{"index":0,"embedding":[1,2]},{"index":1,"embedding":[0,0]}]"#,
+        Some(UNREADABLE)
+    )]
+    #[case::infinite(
+        r#"[{"index":0,"embedding":[1,2]},{"index":1,"embedding":[1,1e39]}]"#,
+        Some(UNREADABLE)
+    )]
+    fn each_text_has_one_good_vector(
+        #[case] data: &str,
+        #[case] refused: Option<&str>,
+    ) -> Result<()> {
+        let answer = format!(r#"{{"data":{data}}}"#);
+        match own("http://localhost/v1")?.read_answer(answer.as_bytes(), 2) {
+            Ok(vectors) => {
+                assert_eq!(refused, None);
+                let vectors: Vec<_> = vectors.iter().map(|vector| vector.as_slice()).collect();
+                assert_eq!(vectors, [[3.0, 4.0], [1.0, 2.0]]);
+            }
+            Err(error) => {
+                let error = error.to_string();
+                assert!(refused.is_some_and(|r| error.starts_with(r)), "{error}");
+            }
+        }
         Ok(())
     }
 
-    #[test]
-    fn decoding_errors_do_not_repeat_the_response() {
-        let error = decode_openai(br#"{"data":"private words"}"#, 1, 2)
-            .err()
-            .map(|e| format!("{:#}", anyhow::Error::from(e)));
-        assert!(error.is_some_and(|e| e.contains("Data error") && !e.contains("private")));
-    }
-
-    #[test]
-    fn checks_batch_shape_and_values() -> Result<()> {
-        [
-            (vec![1.0; 4], true),
-            (vec![0.0; 4], false),
-            (vec![1.0; 12], false),
-        ]
-        .into_iter()
-        .try_for_each(|(vector, valid)| {
-            let bytes = serde_json::to_vec(
-                &serde_json::json!({"success":true, "result":{"data":[vector]}}),
-            )?;
-            assert_eq!(decode_cloudflare(&bytes, 1, 4).is_ok(), valid);
-            assert!(decode_cloudflare(&bytes, 2, 4).is_err());
-            anyhow::Ok(())
-        })?;
-        let refused = br#"{"success":false,"result":{"data":[[1,1,1,1]]}}"#;
-        assert!(matches!(
-            decode_cloudflare(refused, 1, 4),
-            Err(EmbeddingError::Incomplete)
-        ));
+    #[rstest]
+    #[case(true)]
+    #[case(false)]
+    fn cloudflare_says_whether_it_worked(#[case] success: bool) -> Result<()> {
+        let answer = json!({"success": success, "result": {"data": [vec![1.0; 1024]]}});
+        let vectors = cloudflare()?.read_answer(answer.to_string().as_bytes(), 1);
+        assert_eq!(vectors.is_ok(), success);
         Ok(())
     }
 }

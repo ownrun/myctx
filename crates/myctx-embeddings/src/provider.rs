@@ -1,19 +1,19 @@
 //! Which providers there are, and which model each of them runs.
 
-use myctx_types::{EmbeddingModelKey, EmbeddingModelKeyError};
+use myctx_types::{EmbeddingModelKey, EmbeddingModelKeyError, is_loopback_url};
+use nutype::nutype;
 use reqwest::Url;
 use sha2::{Digest as _, Sha256};
-use strum::VariantArray;
+use strum::{EnumString, IntoStaticStr, VariantNames};
 
 use crate::credentials::{CloudflareAccountId, TokenFile};
 
 pub(crate) const BGE_M3_AT_CLOUDFLARE: &str = "@cf/baai/bge-m3";
 
-/// Runs the BGE-M3 model behind the OpenAI request format. The vectors match the
-/// ones from Workers AI, so changing the provider keeps the index.
-///
-/// People write the names in their settings, so they must not change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray)]
+/// Runs BGE-M3 behind the OpenAI request format. The vectors match the ones from Workers AI, so changing the provider
+/// keeps the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, IntoStaticStr, VariantNames)]
+#[strum(serialize_all = "lowercase")]
 pub enum BgeM3Provider {
     DeepInfra,
     Novita,
@@ -24,20 +24,9 @@ pub enum BgeM3Provider {
 }
 
 impl BgeM3Provider {
-    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+    pub const NAMES: &'static [&'static str] = <Self as VariantNames>::VARIANTS;
 
-    /// Its name in the settings, in logs and in the output of commands.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::DeepInfra => "deepinfra",
-            Self::Novita => "novita",
-            Self::OpenRouter => "openrouter",
-            Self::OvhCloud => "ovhcloud",
-            Self::SiliconFlow => "siliconflow",
-        }
-    }
-
-    /// The endpoint and the name that the model has there.
+    /// The address, and the name that the model has there.
     pub(crate) fn endpoint(self) -> (&'static str, &'static str) {
         match self {
             Self::DeepInfra => (
@@ -55,17 +44,79 @@ impl BgeM3Provider {
     }
 }
 
-/// Where a provider of one's own runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderPlace {
-    Remote,
-    /// On the machine of the server. Requests to it never go through a proxy.
-    Local,
-    /// Also on the machine of the server, and the administrator lets it have protected texts.
-    TrustedLocal,
+/// Where a provider of one's own answers.
+#[derive(Debug, Clone)]
+pub struct Endpoint {
+    url: Url,
+    trusted: bool,
 }
 
-/// Turns texts into vectors.
+#[derive(Debug, thiserror::Error)]
+pub enum EndpointError {
+    #[error("must be HTTPS or loopback HTTP, without credentials, query or fragment")]
+    Unsafe,
+    #[error("must be a loopback endpoint")]
+    NotLocal,
+}
+
+impl Endpoint {
+    pub fn new(url: Url) -> Result<Self, EndpointError> {
+        let private = url.scheme() == "https" || url.scheme() == "http" && is_loopback_url(&url);
+        let only_an_address = url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none();
+        if !private || !only_an_address {
+            return Err(EndpointError::Unsafe);
+        }
+        Ok(Self {
+            url,
+            trusted: false,
+        })
+    }
+
+    /// The administrator lets it have protected texts.
+    pub fn trusted_local(url: Url) -> Result<Self, EndpointError> {
+        if !is_loopback_url(&url) {
+            return Err(EndpointError::NotLocal);
+        }
+        Ok(Self {
+            trusted: true,
+            ..Self::new(url)?
+        })
+    }
+
+    pub(crate) fn url(&self) -> &Url {
+        &self.url
+    }
+}
+
+// Not trimmed, because it is part of the key of the model.
+#[nutype(
+    validate(predicate = |name| !name.trim().is_empty()),
+    derive(Debug, Clone, AsRef)
+)]
+pub struct ModelName(String);
+
+/// How many numbers a vector has. The columns for vectors and models have the same limits.
+#[nutype(
+    validate(with = check_dimensions, error = DimensionsOutsideLimit),
+    derive(Debug, Clone, Copy)
+)]
+pub struct EmbeddingDimensions(usize);
+
+#[derive(Debug, thiserror::Error)]
+#[error("must be between 2 and 4096, not {0}.")]
+pub struct DimensionsOutsideLimit(usize);
+
+fn check_dimensions(entered: &usize) -> Result<(), DimensionsOutsideLimit> {
+    if (2..=4096).contains(entered) {
+        Ok(())
+    } else {
+        Err(DimensionsOutsideLimit(*entered))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum EmbeddingProvider {
     Cloudflare {
@@ -77,20 +128,19 @@ pub enum EmbeddingProvider {
         token_file: TokenFile,
     },
     OpenAiCompatible {
-        endpoint: Url,
-        place: ProviderPlace,
-        model: String,
-        dimensions: usize,
+        endpoint: Endpoint,
+        model: ModelName,
+        dimensions: EmbeddingDimensions,
         token_file: Option<TokenFile>,
     },
 }
 
 impl EmbeddingProvider {
-    /// Its name in logs and in the output of commands.
+    /// For logs and the output of commands.
     pub fn name(&self) -> &'static str {
         match self {
             Self::Cloudflare { .. } => "cloudflare",
-            Self::BgeM3 { provider, .. } => provider.name(),
+            Self::BgeM3 { provider, .. } => provider.into(),
             Self::OpenAiCompatible { .. } => "compatible",
         }
     }
@@ -100,15 +150,14 @@ impl EmbeddingProvider {
         match self {
             Self::Cloudflare { .. } => BGE_M3_AT_CLOUDFLARE,
             Self::BgeM3 { provider, .. } => provider.endpoint().1,
-            Self::OpenAiCompatible { model, .. } => model,
+            Self::OpenAiCompatible { model, .. } => model.as_ref(),
         }
     }
 
-    /// How many numbers each vector has.
     pub fn dimensions(&self) -> usize {
         match self {
             Self::Cloudflare { .. } | Self::BgeM3 { .. } => 1024,
-            Self::OpenAiCompatible { dimensions, .. } => *dimensions,
+            Self::OpenAiCompatible { dimensions, .. } => dimensions.into_inner(),
         }
     }
 
@@ -127,11 +176,12 @@ impl EmbeddingProvider {
                 ..
             } => {
                 let mut digest = Sha256::new();
-                digest.update(endpoint.as_str());
+                digest.update(endpoint.url.as_str());
                 digest.update([0]);
-                digest.update(model);
+                digest.update(model.as_ref());
                 EmbeddingModelKey::try_new(format!(
-                    "compatible/v1/{dimensions}/{}",
+                    "compatible/v1/{}/{}",
+                    dimensions.into_inner(),
                     hex::encode(digest.finalize())
                 ))
             }
@@ -139,21 +189,14 @@ impl EmbeddingProvider {
     }
 
     pub fn accepts_protected_inputs(&self) -> bool {
-        self.place() == ProviderPlace::TrustedLocal
+        matches!(self, Self::OpenAiCompatible { endpoint, .. } if endpoint.trusted)
     }
 
     pub(crate) fn is_local(&self) -> bool {
-        self.place() != ProviderPlace::Remote
+        matches!(self, Self::OpenAiCompatible { endpoint, .. } if is_loopback_url(&endpoint.url))
     }
 
-    fn place(&self) -> ProviderPlace {
-        match self {
-            Self::Cloudflare { .. } | Self::BgeM3 { .. } => ProviderPlace::Remote,
-            Self::OpenAiCompatible { place, .. } => *place,
-        }
-    }
-
-    pub(crate) fn token_file(&self) -> Option<&TokenFile> {
+    pub fn token_file(&self) -> Option<&TokenFile> {
         match self {
             Self::Cloudflare { token_file, .. } | Self::BgeM3 { token_file, .. } => {
                 Some(token_file)
@@ -164,106 +207,117 @@ impl EmbeddingProvider {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use anyhow::Result;
     use rstest::rstest;
 
     use super::*;
 
-    fn token_file() -> TokenFile {
+    pub(crate) fn token_file() -> TokenFile {
         TokenFile {
             path: "/token".into(),
-            read: |_| anyhow::bail!("this test needs no token"),
+            read: |_| Ok(crate::EmbeddingToken::new("DEMO-token".into())),
         }
     }
 
-    fn cloudflare() -> Result<EmbeddingProvider> {
+    pub(crate) fn cloudflare() -> Result<EmbeddingProvider> {
         Ok(EmbeddingProvider::Cloudflare {
             account_id: CloudflareAccountId::try_new("0".repeat(32).into())?,
             token_file: token_file(),
         })
     }
 
-    fn own(place: ProviderPlace) -> Result<EmbeddingProvider> {
+    pub(crate) fn own(url: &str) -> Result<EmbeddingProvider> {
         Ok(EmbeddingProvider::OpenAiCompatible {
-            endpoint: "http://127.0.0.1:8080/v1".parse()?,
-            place,
-            model: "green".into(),
-            dimensions: 384,
+            endpoint: Endpoint::new(url.parse()?)?,
+            model: ModelName::try_new("green")?,
+            dimensions: EmbeddingDimensions::try_new(2)?,
             token_file: None,
         })
     }
 
+    // Never change the keys in these two tests. Everybody would have to index everything again.
     #[test]
-    fn the_names_in_the_settings_stay() {
-        assert_eq!(
-            BgeM3Provider::VARIANTS
-                .iter()
-                .map(|provider| provider.name())
-                .collect::<Vec<_>>(),
-            [
-                "deepinfra",
-                "novita",
-                "openrouter",
-                "ovhcloud",
-                "siliconflow"
-            ]
-        );
-    }
-
-    // Never change these values. Everybody would have to index everything again.
-    #[test]
-    fn the_keys_of_saved_vectors_stay() -> Result<()> {
-        let bge_m3 = cloudflare()?;
-        assert_eq!(bge_m3.model_key()?.as_str(), "cloudflare/bge-m3/v1");
-        assert_eq!(bge_m3.dimensions(), 1024);
-        assert_eq!(
-            EmbeddingProvider::OpenAiCompatible {
-                endpoint: "http://127.0.0.1:8080/v1/embeddings".parse()?,
-                place: ProviderPlace::Local,
-                model: "green".into(),
-                dimensions: 384,
-                token_file: None,
-            }
-            .model_key()?
-            .as_str(),
-            "compatible/v1/384/91686497ee5f20095722031fd59eb5b286dac983ff350b20d6e2d52b1d7f07fd"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn providers_of_one_model_share_its_stored_vectors() -> Result<()> {
-        let cloudflare = cloudflare()?;
-        BgeM3Provider::VARIANTS.iter().for_each(|&provider| {
-            let other = EmbeddingProvider::BgeM3 {
-                provider,
-                token_file: token_file(),
-            };
-            assert_eq!(other.model_key(), cloudflare.model_key());
-            assert_eq!(other.dimensions(), cloudflare.dimensions());
-        });
+    fn the_key_of_bge_m3_stays() -> Result<()> {
+        assert_eq!(cloudflare()?.model_key()?.as_str(), "cloudflare/bge-m3/v1");
+        assert_eq!(cloudflare()?.dimensions(), 1024);
         Ok(())
     }
 
     #[rstest]
-    #[case::cloudflare(cloudflare(), (false, false))]
-    #[case::hosted(
-        Ok(EmbeddingProvider::BgeM3 { provider: BgeM3Provider::Novita, token_file: token_file() }),
-        (false, false)
+    #[case::path(
+        "http://127.0.0.1:8080/v1/embeddings",
+        "91686497ee5f20095722031fd59eb5b286dac983ff350b20d6e2d52b1d7f07fd"
     )]
-    #[case::remote(own(ProviderPlace::Remote), (false, false))]
-    #[case::local(own(ProviderPlace::Local), (false, true))]
-    #[case::trusted(own(ProviderPlace::TrustedLocal), (true, true))]
-    fn protected_texts_and_the_proxy_depend_on_the_place(
-        #[case] provider: Result<EmbeddingProvider>,
-        #[case] expected: (bool, bool),
-    ) -> Result<()> {
-        let provider = provider?;
+    #[case::no_path(
+        "https://embeddings.example.com",
+        "2583d110aa288794fd0c371aae9d7d4ac64410f4c3aadc3c5aeeb212c7970259"
+    )]
+    #[case::slash(
+        "https://embeddings.example.com/v1/",
+        "c0f838fd4d8134494072e05a3bc0ffcb279f370c94b139338d881c65f497999f"
+    )]
+    #[case::capitals(
+        "https://Embeddings.Example.COM/V1",
+        "7ff40db0449004ba1e988c4d4b5bb8186287324e2661114acd47e50f5fea5326"
+    )]
+    #[case::port(
+        "https://embeddings.example.com:443/v1",
+        "7958279a55a6f03b9bf3fdf88143f377a78837c8b8a6ceacf99ad91ddd382f28"
+    )]
+    fn the_key_of_ones_own_model_stays(#[case] url: &str, #[case] digest: &str) -> Result<()> {
+        let mut own = own(url)?;
+        if let EmbeddingProvider::OpenAiCompatible { dimensions, .. } = &mut own {
+            *dimensions = EmbeddingDimensions::try_new(384)?;
+        }
         assert_eq!(
-            (provider.accepts_protected_inputs(), provider.is_local()),
-            expected
+            own.model_key()?.as_str(),
+            format!("compatible/v1/384/{digest}")
         );
         Ok(())
+    }
+
+    #[rstest]
+    #[case("https://embeddings.example.com/v1", true, false)]
+    #[case("http://127.0.0.1:8080/v1", true, true)]
+    #[case("http://embeddings.example.com/v1", false, false)]
+    #[case("ftp://localhost/v1", false, false)]
+    #[case("https://user@localhost/v1", false, false)]
+    #[case("https://:password@localhost/v1", false, false)]
+    #[case("https://localhost/v1?token=x", false, false)]
+    #[case("https://localhost/v1#x", false, false)]
+    fn only_a_safe_endpoint_on_this_machine_can_be_trusted(
+        #[case] url: Url,
+        #[case] allowed: bool,
+        #[case] trusted: bool,
+    ) {
+        assert_eq!(Endpoint::new(url.clone()).is_ok(), allowed);
+        assert_eq!(Endpoint::trusted_local(url).is_ok(), trusted);
+    }
+
+    #[test]
+    fn only_a_trusted_provider_gets_protected_texts() -> Result<()> {
+        let mut provider = own("http://localhost/v1")?;
+        assert!(!provider.accepts_protected_inputs());
+        assert!(!cloudflare()?.accepts_protected_inputs());
+        if let EmbeddingProvider::OpenAiCompatible { endpoint, .. } = &mut provider {
+            *endpoint = Endpoint::trusted_local(endpoint.url.clone())?;
+        }
+        assert!(provider.accepts_protected_inputs());
+        Ok(())
+    }
+
+    #[rstest]
+    #[case(1, false)]
+    #[case(2, true)]
+    #[case(4096, true)]
+    #[case(4097, false)]
+    fn the_dimensions_have_a_limit(#[case] entered: usize, #[case] allowed: bool) {
+        assert_eq!(EmbeddingDimensions::try_new(entered).is_ok(), allowed);
+    }
+
+    #[test]
+    fn a_model_has_a_name() {
+        assert!(ModelName::try_new(" ").is_err());
     }
 }

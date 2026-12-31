@@ -13,6 +13,7 @@ myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
 myctx-connector-host = { workspace = true }
 myctx-database = { workspace = true }
+myctx-embeddings = { workspace = true }
 myctx-server = { workspace = true }
 myctx-test-server = { workspace = true }
 myctx-types = { workspace = true }
@@ -31,7 +32,6 @@ myctx-age-keys = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-connector-api = { workspace = true }
 myctx-console-api = { workspace = true }
-myctx-embeddings = { workspace = true }
 myctx-identity = { workspace = true }
 myctx-records = { workspace = true }
 myctx-schema = { workspace = true }

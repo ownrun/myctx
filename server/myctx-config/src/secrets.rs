@@ -6,13 +6,14 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::options::{S3AccessKeyId, S3Credentials, S3SecretAccessKey, S3SessionToken};
+use myctx_embeddings::EmbeddingProvider;
 use myctx_secret::{SecretKey, SecretText};
 use myctx_types::{EmbeddingProfile, StoreName};
 use nutype::nutype;
 use zeroize::Zeroizing;
 
 use crate::auth::{AuthConfig, ClientAuthMethod};
-use crate::embeddings::EmbeddingBackend;
+use crate::embeddings::embedding_profiles;
 use crate::secret_file::{SecretFileError, read_secret_file};
 
 /// Per-store secret bundle (S3 credentials and `age` private identities, never persisted in TOML).
@@ -25,7 +26,7 @@ pub struct StoreSecrets {
 /// Runtime secrets loaded strictly from environment variables or `*_FILE` paths (never in TOML).
 #[derive(Debug, Clone)]
 pub struct RuntimeSecrets {
-    pub embedding_profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
+    pub embedding_profiles: BTreeMap<EmbeddingProfile, EmbeddingProvider>,
     /// As the administrator entered it. `DatabaseUrl` of `myctx-database` makes it fit for `sqlx`.
     pub db_url: SecretText,
     /// Per-provider confidential OIDC client secrets keyed by `OidcProviderId` string.
@@ -250,7 +251,7 @@ pub fn load_runtime_secrets_with(
     let store_secrets = resolve_all_store_secrets(s3_stores, encrypted_stores, &lookup_var)?;
 
     Ok(RuntimeSecrets {
-        embedding_profiles: EmbeddingBackend::profiles(&lookup_var)?,
+        embedding_profiles: embedding_profiles(&lookup_var)?,
         db_url,
         oidc_client_secrets,
         introspection_client_secret,

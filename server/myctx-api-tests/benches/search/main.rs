@@ -10,8 +10,7 @@ use axum::{Json, Router, routing::post};
 use clap::Parser;
 use http::StatusCode;
 use myctx_api_tests::with_configured_server;
-use myctx_config::search::embedding_provider;
-use myctx_config::{EmbeddingBackend, EmbeddingDimensions};
+use myctx_embeddings::{EmbeddingDimensions, EmbeddingProvider, Endpoint, ModelName};
 use myctx_test_database::{begin_role_tx, enroll_embeddings};
 use myctx_test_server::fixtures::{TestServer, WebClient, json_str};
 use myctx_types::FILE_EXTRACTOR_VERSION;
@@ -143,13 +142,13 @@ async fn main() -> Result<()> {
         Some(path) => serde_json::from_slice(&fs::read(path)?)?,
         None => Results::new(),
     };
-    let backend = encoder().await?;
-    let model = embedding_provider(&backend).model_key()?;
+    let provider = encoder().await?;
+    let model = provider.model_key()?;
     let mut results = Results::new();
     for &(mode, cases) in MODES {
         with_configured_server(
             &format!("[embeddings]\nmode='{mode}'"),
-            [("default".parse()?, backend.clone())].into(),
+            [("default".parse()?, provider.clone())].into(),
             async |env| {
                 load(env, &model, args.docs).await?;
                 for case in cases {
@@ -359,12 +358,13 @@ async fn selected_client(env: &TestServer, web: &WebClient<'_>) -> Result<String
     Ok(jwt)
 }
 
-async fn encoder() -> Result<EmbeddingBackend> {
+async fn encoder() -> Result<EmbeddingProvider> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let backend = EmbeddingBackend::OpenAiCompatible {
-        endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
-        trusted_local: true,
-        model: "fixture".into(),
+    let provider = EmbeddingProvider::OpenAiCompatible {
+        endpoint: Endpoint::trusted_local(
+            format!("http://{}/embeddings", listener.local_addr()?).parse()?,
+        )?,
+        model: ModelName::try_new("fixture")?,
         dimensions: EmbeddingDimensions::try_new(1024)?,
         token_file: None,
     };
@@ -377,5 +377,5 @@ async fn encoder() -> Result<EmbeddingBackend> {
         }),
     );
     tokio::spawn(axum::serve(listener, app).into_future());
-    Ok(backend)
+    Ok(provider)
 }

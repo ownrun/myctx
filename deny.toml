@@ -24,8 +24,10 @@ deny = [
   ] },
   { crate = "myctx-embeddings", reason = "only search sends texts to an embedding provider. the settings choose it, and an owner command checks it with fixed texts", wrappers = [
     "myctx-admin",
+    "myctx-api-tests",
     "myctx-config",
     "myctx-search",
+    "myctx-test-server",
   ] },
   { crate = "myctx-sealing", reason = "only services get the opened keys", wrappers = [
     "myctx-admin",

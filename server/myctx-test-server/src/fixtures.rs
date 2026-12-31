@@ -15,12 +15,13 @@ use myctx_age_keys::AgeIdentities;
 use myctx_blobs::BlobStore;
 use myctx_caller::Caller;
 use myctx_config::stores::open_registry;
-use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
+use myctx_config::{Config, RuntimeSecrets, StoreSecrets};
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
 use myctx_database::auth::sessions::{CsrfSecret, NewWebSession, create_web_session};
 use myctx_database::db::DbPools;
 use myctx_database::options::DatabaseUrl;
 use myctx_database::tx::UserTx;
+use myctx_embeddings::EmbeddingProvider;
 use myctx_identity::{OAuthState, SessionToken};
 use myctx_sealing::Keys;
 use myctx_server::options::{file_options, oauth_options, pool_options, sync_options};
@@ -55,7 +56,7 @@ pub const TEST_OIDC_ISSUER: &str = "https://id.ts.example.com/auth/v1";
 
 pub async fn with_fixture(
     config: &str,
-    profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
+    profiles: BTreeMap<EmbeddingProfile, EmbeddingProvider>,
     router: Option<fn(&TestServer) -> Result<Router>>,
     run: impl AsyncFnOnce(&TestServer) -> Result<()>,
 ) -> Result<()> {
@@ -259,7 +260,7 @@ impl TestServer {
     async fn setup(
         db: &TestDatabase,
         extra_config: &str,
-        profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
+        profiles: BTreeMap<EmbeddingProfile, EmbeddingProvider>,
     ) -> Result<(Self, TcpListener)> {
         let db_name = &db.name;
         let suffix = &db_name[db_name.len() - 12..];

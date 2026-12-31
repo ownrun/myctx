@@ -1,7 +1,7 @@
 //! The commands for the models of semantic search compare and remove the vectors of documents and files.
 use anyhow::Result;
 use myctx_admin::embedding_models::{ModelAction, run_models};
-use myctx_embeddings::{EmbeddingProvider, ProviderPlace};
+use myctx_embeddings::{EmbeddingDimensions, EmbeddingProvider, Endpoint, ModelName};
 use myctx_test_database::isolated;
 use myctx_test_server::fixtures::{
     add_embedding_sources, add_vectors_without_the_last_letter, complete_vectors,
@@ -16,12 +16,12 @@ async fn a_model_is_ready_when_it_has_all_that_it_may_have() -> Result<()> {
         db.prepare().await?;
         let mom = db.create_user("mom").await?;
         add_embedding_sources(&db.admin, mom).await?;
-        let provider = |place, model: &str| {
+        let url = "http://127.0.0.1:9/embeddings";
+        let provider = |endpoint, model: &str| {
             anyhow::Ok(EmbeddingProvider::OpenAiCompatible {
-                endpoint: "http://127.0.0.1:9/embeddings".parse()?,
-                place,
-                model: model.into(),
-                dimensions: 3,
+                endpoint,
+                model: ModelName::try_new(model)?,
+                dimensions: EmbeddingDimensions::try_new(3)?,
                 token_file: None,
             })
         };
@@ -30,9 +30,12 @@ async fn a_model_is_ready_when_it_has_all_that_it_may_have() -> Result<()> {
         let profiles = [
             (
                 default.clone(),
-                provider(ProviderPlace::TrustedLocal, "local")?,
+                provider(Endpoint::trusted_local(url.parse()?)?, "local")?,
             ),
-            (outside.clone(), provider(ProviderPlace::Local, "outside")?),
+            (
+                outside.clone(),
+                provider(Endpoint::new(url.parse()?)?, "outside")?,
+            ),
         ]
         .into();
         let owner = PgPool::connect(&db.owner_url).await?;

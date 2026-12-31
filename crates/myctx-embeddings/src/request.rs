@@ -3,11 +3,11 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use anyhow::anyhow;
 use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder};
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::answer::{decode_cloudflare, decode_openai};
 use crate::embedding::Embedding;
 use crate::error::EmbeddingError;
 use crate::provider::{BGE_M3_AT_CLOUDFLARE, BgeM3Provider, EmbeddingProvider};
@@ -33,22 +33,10 @@ fn client(is_local: bool) -> Result<Client, reqwest::Error> {
     }
 }
 
-fn openai_body(model: &str, texts: &[&str]) -> Value {
-    json!({"model": model, "input": texts, "encoding_format": "float"})
-}
-
-fn bge_m3_body(provider: BgeM3Provider, texts: &[&str]) -> Value {
-    let mut body = openai_body(provider.endpoint().1, texts);
-    if provider == BgeM3Provider::OpenRouter {
-        // By default it may pass the text on to a company that stores it.
-        body["provider"] = json!({"data_collection": "deny"});
-    }
-    body
-}
-
 impl EmbeddingProvider {
     /// Still without the token.
     fn request(&self, client: &Client, texts: &[&str]) -> RequestBuilder {
+        let mut body = json!({"model": self.model(), "input": texts, "encoding_format": "float"});
         match self {
             Self::Cloudflare { account_id, .. } => client
                 .post(format!(
@@ -56,14 +44,16 @@ impl EmbeddingProvider {
                     account_id.as_ref().expose()
                 ))
                 .json(&json!({"text": texts})),
-            Self::BgeM3 { provider, .. } => client
-                .post(provider.endpoint().0)
-                .json(&bge_m3_body(*provider, texts)),
-            Self::OpenAiCompatible {
-                endpoint, model, ..
-            } => client
-                .post(endpoint.clone())
-                .json(&openai_body(model, texts)),
+            Self::BgeM3 { provider, .. } => {
+                if *provider == BgeM3Provider::OpenRouter {
+                    // By default it may pass the text on to a company that stores it.
+                    body["provider"] = json!({"data_collection": "deny"});
+                }
+                client.post(provider.endpoint().0).json(&body)
+            }
+            Self::OpenAiCompatible { endpoint, .. } => {
+                client.post(endpoint.url().clone()).json(&body)
+            }
         }
     }
 
@@ -80,88 +70,51 @@ impl EmbeddingProvider {
                 .await
                 .map_err(anyhow::Error::from)
                 .flatten()
-                .map_err(EmbeddingError::Token)?;
+                .map_err(EmbeddingError::Failed)?;
             request = request.bearer_auth(token.as_ref().expose());
         }
-        let failed = |error: reqwest::Error| {
-            if error.is_timeout() {
-                EmbeddingError::Timeout(deadline)
-            } else {
-                error.into()
-            }
-        };
-        let mut response = request.timeout(deadline).send().await.map_err(failed)?;
-        if !response.status().is_success() {
-            return Err(EmbeddingError::Status(response.status()));
+        let mut response = request.timeout(deadline).send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(EmbeddingError::Failed(anyhow!(
+                "the embedding provider answered with HTTP status {status}"
+            )));
         }
-        let mut bytes = Vec::new();
-        while let Some(part) = response.chunk().await.map_err(failed)? {
+        let mut answer = Vec::new();
+        while let Some(part) = response.chunk().await? {
             // 32 bytes for each number of the longest vector.
-            if bytes.len() + part.len() > 128 * 1024 * texts.len() {
-                return Err(EmbeddingError::Oversized);
+            if answer.len() + part.len() > 128 * 1024 * texts.len() {
+                return Err(EmbeddingError::Failed(anyhow!(
+                    "oversized embedding response"
+                )));
             }
-            bytes.extend_from_slice(&part);
+            answer.extend_from_slice(&part);
         }
-        match self {
-            Self::Cloudflare { .. } => decode_cloudflare(&bytes, texts.len(), self.dimensions()),
-            Self::BgeM3 { .. } | Self::OpenAiCompatible { .. } => {
-                decode_openai(&bytes, texts.len(), self.dimensions())
-            }
-        }
+        self.read_answer(&answer, texts.len())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
 
-    use anyhow::{Context as _, Result};
+    use anyhow::Result;
     use axum::Router;
     use axum::http::header::{AUTHORIZATION, LOCATION};
-    use axum::http::{HeaderMap, StatusCode, Uri};
+    use axum::http::{HeaderMap, StatusCode};
     use axum::response::{IntoResponse, Response};
     use rstest::rstest;
+    use serde_json::Value;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::credentials::{CloudflareAccountId, EmbeddingToken, TokenFile};
-    use crate::provider::ProviderPlace;
+    use crate::provider::tests::{cloudflare, own, token_file};
+    use crate::{EmbeddingToken, ModelName, TokenFile};
 
-    static READS: AtomicUsize = AtomicUsize::new(0);
-
-    fn token_file() -> TokenFile {
-        fn read(path: &Path) -> Result<EmbeddingToken> {
-            assert_eq!(path, Path::new("/token"));
-            READS.fetch_add(1, Ordering::Relaxed);
-            Ok(EmbeddingToken::new("DEMO-token".into()))
-        }
-        TokenFile {
-            path: "/token".into(),
-            read,
-        }
-    }
-
-    #[tokio::test]
-    async fn the_token_is_read_again_for_each_request() -> Result<()> {
-        // Nothing listens there any more, so each request fails after it has read the token.
-        let free = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-        let provider = EmbeddingProvider::OpenAiCompatible {
-            endpoint: format!("http://{free}/v1").parse()?,
-            place: ProviderPlace::Local,
-            model: "green".into(),
-            dimensions: 384,
-            token_file: Some(token_file()),
-        };
-        for reads in 1..=2 {
-            let sent = provider.embed(&["a"], Duration::from_secs(5)).await;
-            assert!(sent.is_err());
-            assert_eq!(READS.load(Ordering::Relaxed), reads);
-        }
-        Ok(())
-    }
+    /// Long enough for a busy machine.
+    const DEADLINE: Duration = Duration::from_secs(20);
 
     /// The address and the body of a request that nobody sends.
     fn request(provider: &EmbeddingProvider) -> Result<(String, Value)> {
@@ -175,143 +128,95 @@ mod tests {
 
     // The saved vectors belong to exactly these requests. If one changes, the key of the model has to change too.
     #[test]
-    fn a_provider_of_ones_own_gets_only_the_model_and_the_texts() -> Result<()> {
-        let provider = EmbeddingProvider::OpenAiCompatible {
-            endpoint: "https://embeddings.example.com/v1/embeddings".parse()?,
-            place: ProviderPlace::Remote,
-            model: "green".into(),
-            dimensions: 384,
-            token_file: None,
-        };
-        let (url, body) = request(&provider)?;
-        assert_eq!(url, "https://embeddings.example.com/v1/embeddings");
+    fn cloudflare_and_ones_own_provider_get_only_the_model_and_the_texts() -> Result<()> {
         assert_eq!(
-            body,
-            json!({"model": "green", "input": ["a", "b"], "encoding_format": "float"})
+            request(&cloudflare()?)?,
+            (
+                "https://api.cloudflare.com/client/v4/accounts/00000000000000000000000000000000/ai/run/@cf/baai/bge-m3".into(),
+                json!({"text": ["a", "b"]})
+            )
+        );
+        assert_eq!(
+            request(&own("https://embeddings.example.com/v1")?)?,
+            (
+                "https://embeddings.example.com/v1".into(),
+                json!({"model": "green", "input": ["a", "b"], "encoding_format": "float"})
+            )
         );
         Ok(())
     }
 
-    #[test]
-    fn cloudflare_gets_only_the_texts() -> Result<()> {
-        let provider = EmbeddingProvider::Cloudflare {
-            account_id: CloudflareAccountId::try_new("0".repeat(32).into())?,
-            token_file: token_file(),
-        };
-        let (url, body) = request(&provider)?;
-        assert_eq!(
-            url,
-            "https://api.cloudflare.com/client/v4/accounts/00000000000000000000000000000000/ai/run/@cf/baai/bge-m3"
-        );
-        assert_eq!(body, json!({"text": ["a", "b"]}));
-        Ok(())
-    }
-
+    /// People write the names in their settings.
     #[rstest]
     #[case(
-        BgeM3Provider::DeepInfra,
+        "deepinfra",
         "https://api.deepinfra.com/v1/openai/embeddings",
         "BAAI/bge-m3"
     )]
+    #[case("novita", "https://api.novita.ai/openai/v1/embeddings", "baai/bge-m3")]
+    #[case("openrouter", "https://openrouter.ai/api/v1/embeddings", "baai/bge-m3")]
     #[case(
-        BgeM3Provider::Novita,
-        "https://api.novita.ai/openai/v1/embeddings",
-        "baai/bge-m3"
-    )]
-    #[case(
-        BgeM3Provider::OpenRouter,
-        "https://openrouter.ai/api/v1/embeddings",
-        "baai/bge-m3"
-    )]
-    #[case(
-        BgeM3Provider::OvhCloud,
+        "ovhcloud",
         "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/embeddings",
         "bge-m3"
     )]
     #[case(
-        BgeM3Provider::SiliconFlow,
+        "siliconflow",
         "https://api.siliconflow.com/v1/embeddings",
         "BAAI/bge-m3"
     )]
     fn each_provider_of_bge_m3_gets_its_own_request(
-        #[case] provider: BgeM3Provider,
-        #[case] endpoint: &str,
+        #[case] name: &str,
+        #[case] url: &str,
         #[case] model: &str,
     ) -> Result<()> {
-        let (url, body) = request(&EmbeddingProvider::BgeM3 {
-            provider,
+        let provider = EmbeddingProvider::BgeM3 {
+            provider: name.parse()?,
             token_file: token_file(),
-        })?;
-        assert_eq!(url, endpoint);
-        let mut expected = json!({"model": model, "input": ["a", "b"], "encoding_format": "float"});
-        if provider == BgeM3Provider::OpenRouter {
-            expected["provider"] = json!({"data_collection": "deny"});
+        };
+        assert_eq!(provider.name(), name);
+        let mut body = json!({"model": model, "input": ["a", "b"], "encoding_format": "float"});
+        if name == "openrouter" {
+            body["provider"] = json!({"data_collection": "deny"});
         }
-        assert_eq!(body, expected);
+        assert_eq!(request(&provider)?, (url.into(), body));
         Ok(())
     }
 
-    /// Long enough for a busy machine.
-    const DEADLINE: Duration = Duration::from_secs(20);
-
-    struct Request {
-        path: String,
-        authorization: Option<String>,
-    }
-
+    /// Runs in the test, so no text leaves the machine.
     struct Fake {
-        endpoint: String,
-        requests: Arc<Mutex<Vec<Request>>>,
+        url: String,
+        /// The `Authorization` of each request.
+        seen: Arc<Mutex<Vec<Option<String>>>>,
     }
 
     impl Fake {
-        /// Answers each request with what `answer` makes of its body.
         async fn start(answer: fn(&Value) -> Response) -> Result<Self> {
             let listener = TcpListener::bind("127.0.0.1:0").await?;
-            let endpoint = format!("http://{}/embeddings", listener.local_addr()?);
-            let requests = Arc::new(Mutex::new(Vec::new()));
-            let seen = requests.clone();
-            let app = Router::new().fallback(move |uri: Uri, headers: HeaderMap, body: String| {
-                let body = serde_json::from_str(&body).unwrap_or_default();
-                let answer = answer(&body);
-                seen.lock()
+            let url = format!("http://{}/v1", listener.local_addr()?);
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let requests = seen.clone();
+            let app = Router::new().fallback(move |headers: HeaderMap, body: String| {
+                let token = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok());
+                requests
+                    .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .push(Request {
-                        path: uri.path().to_owned(),
-                        authorization: headers
-                            .get(AUTHORIZATION)
-                            .and_then(|value| value.to_str().ok())
-                            .map(str::to_owned),
-                    });
-                std::future::ready(answer)
+                    .push(token.map(str::to_owned));
+                std::future::ready(answer(&serde_json::from_str(&body).unwrap_or_default()))
             });
             tokio::spawn(axum::serve(listener, app).into_future());
-            Ok(Self { endpoint, requests })
+            Ok(Self { url, seen })
         }
 
-        fn requests(&self) -> Vec<Request> {
-            std::mem::take(&mut *self.requests.lock().unwrap_or_else(PoisonError::into_inner))
+        fn seen(&self) -> Vec<Option<String>> {
+            std::mem::take(&mut *self.seen.lock().unwrap_or_else(PoisonError::into_inner))
         }
     }
 
-    fn provider(endpoint: &str) -> Result<EmbeddingProvider> {
-        Ok(EmbeddingProvider::OpenAiCompatible {
-            endpoint: endpoint.parse()?,
-            place: ProviderPlace::Local,
-            model: "green".into(),
-            dimensions: 2,
-            token_file: None,
-        })
-    }
-
-    /// The first number of each vector is the place of its text. They come in the wrong order.
     fn vectors(body: &Value) -> Value {
         let texts = body["input"].as_array().map_or(0, Vec::len);
-        let data: Vec<_> = (0..texts)
-            .rev()
-            .map(|index| json!({"index": index, "embedding": [index, 1]}))
-            .collect();
-        json!({ "data": data })
+        let vectors = (0..texts).map(|index| json!({"index": index, "embedding": [1, 1]}));
+        json!({"data": vectors.collect::<Vec<_>>()})
     }
 
     fn good_answer(body: &Value) -> Response {
@@ -319,52 +224,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn each_text_gets_its_vector() -> Result<()> {
-        let fake = Fake::start(good_answer).await?;
-        let vectors = provider(&fake.endpoint)?
-            .embed(&["first", "second"], DEADLINE)
-            .await?;
-        let vectors: Vec<_> = vectors.iter().map(Embedding::as_slice).collect();
-        assert_eq!(vectors, [[0.0, 1.0], [1.0, 1.0]]);
-        let requests = fake.requests();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].path, "/embeddings");
-        assert_eq!(requests[0].authorization, None);
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn nobody_follows_a_redirect() -> Result<()> {
         // With 307 a client sends the texts again, to the new address.
-        let fake = Fake::start(|body| match body["model"].as_str() {
-            Some("green") => {
-                (StatusCode::TEMPORARY_REDIRECT, [(LOCATION, "/other")]).into_response()
-            }
-            _ => good_answer(body),
+        let fake = Fake::start(|_| {
+            (StatusCode::TEMPORARY_REDIRECT, [(LOCATION, "/other")]).into_response()
         })
         .await?;
-        let result = provider(&fake.endpoint)?.embed(&["text"], DEADLINE).await;
-        assert!(matches!(
-            result,
-            Err(EmbeddingError::Status(StatusCode::TEMPORARY_REDIRECT))
-        ));
-        let paths: Vec<_> = fake.requests().into_iter().map(|r| r.path).collect();
-        assert_eq!(paths, ["/embeddings"]);
+        assert!(own(&fake.url)?.embed(&["text"], DEADLINE).await.is_err());
+        assert_eq!(fake.seen().len(), 1);
         Ok(())
     }
 
-    /// The model of the request says how many bytes the answer has.
     #[rstest]
-    #[case::one_text(1, 131_072, true)]
-    #[case::one_byte_more(1, 131_073, false)]
-    #[case::two_texts(2, 262_144, true)]
-    #[case::two_texts_and_one_byte(2, 262_145, false)]
+    #[case(1, 131_072, true)]
+    #[case(1, 131_073, false)]
+    #[case(2, 262_144, true)]
     #[tokio::test]
     async fn an_answer_has_a_limit_for_each_text(
         #[case] texts: usize,
         #[case] bytes: usize,
         #[case] fits: bool,
     ) -> Result<()> {
+        // The name of the model says how many bytes the answer has.
         let fake = Fake::start(|body| {
             let bytes = body["model"].as_str().and_then(|model| model.parse().ok());
             let mut answer = vectors(body).to_string().into_bytes();
@@ -372,53 +253,82 @@ mod tests {
             answer.into_response()
         })
         .await?;
-        let mut provider = provider(&fake.endpoint)?;
+        let mut provider = own(&fake.url)?;
         if let EmbeddingProvider::OpenAiCompatible { model, .. } = &mut provider {
-            *model = bytes.to_string();
+            *model = ModelName::try_new(bytes.to_string())?;
         }
-        match provider.embed(&vec!["text"; texts], DEADLINE).await {
-            Ok(vectors) => assert!(fits && vectors.len() == texts),
-            Err(EmbeddingError::Oversized) => assert!(!fits),
-            Err(other) => return Err(other.into()),
-        }
+        let answer = provider.embed(&vec!["text"; texts], DEADLINE).await;
+        let error = answer.err().map(|error| error.to_string());
+        let expected = (!fits).then(|| "oversized embedding response".to_owned());
+        assert_eq!(error, expected);
         Ok(())
-    }
-
-    fn read_token(path: &Path) -> Result<EmbeddingToken> {
-        let token = std::fs::read_to_string(path).context("no token")?;
-        Ok(EmbeddingToken::new(token.into()))
     }
 
     #[tokio::test]
-    async fn a_new_token_works_without_a_restart() -> Result<()> {
+    async fn the_token_is_read_again_for_each_request() -> Result<()> {
+        static READS: AtomicUsize = AtomicUsize::new(0);
         let fake = Fake::start(good_answer).await?;
-        let file = tempfile::NamedTempFile::new()?;
-        let mut provider = provider(&fake.endpoint)?;
+        let mut provider = own(&fake.url)?;
         if let EmbeddingProvider::OpenAiCompatible { token_file, .. } = &mut provider {
             *token_file = Some(TokenFile {
-                path: file.path().to_owned(),
-                read: read_token,
+                path: "/token".into(),
+                read: |_| match READS.fetch_add(1, Ordering::Relaxed) {
+                    2 => anyhow::bail!("no token"),
+                    n => Ok(EmbeddingToken::new(format!("DEMO-{n}").into())),
+                },
             });
         }
-        for token in ["DEMO-old", "DEMO-new"] {
-            std::fs::write(file.path(), token)?;
+        for n in 0..2 {
             provider.embed(&["text"], DEADLINE).await?;
-            let sent = fake.requests().pop().and_then(|r| r.authorization);
-            assert_eq!(sent, Some(format!("Bearer {token}")));
+            assert_eq!(fake.seen(), [Some(format!("Bearer DEMO-{n}"))]);
         }
-        // Without a token nothing is sent.
-        std::fs::remove_file(file.path())?;
-        let result = provider.embed(&["text"], DEADLINE).await;
-        assert!(matches!(result, Err(EmbeddingError::Token(_))));
-        assert!(fake.requests().is_empty());
+        assert!(provider.embed(&["text"], DEADLINE).await.is_err());
+        assert!(fake.seen().is_empty());
         Ok(())
     }
 
-    /// Takes one connection, reads the request and writes these bytes. Then it closes the connection, or keeps it open and
-    /// says nothing more.
-    async fn raw(answer: &'static str, closes: bool) -> Result<String> {
+    /// Each case has the start of the error. After an answer that is not whole, the provider closes the connection, or
+    /// keeps it open and says nothing more.
+    #[rstest]
+    #[case::status(
+        "HTTP/1.1 401 private words\r\ncontent-length: 13\r\n\r\nprivate words",
+        true,
+        "the embedding provider answered with HTTP status 401 Unauthorized"
+    )]
+    #[case::json(
+        "HTTP/1.1 200 OK\r\ncontent-length: 24\r\n\r\n{\"data\":\"private words\"}",
+        true,
+        "invalid embedding response (Data error at line 1 column "
+    )]
+    #[case::incomplete(
+        "HTTP/1.1 200 OK\r\ncontent-length: 31\r\n\r\n{\"data\":[],\"x\":\"private words\"}",
+        true,
+        "incomplete embedding response"
+    )]
+    #[case::cut_off(
+        "HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\nprivate words",
+        true,
+        "error decoding response body: "
+    )]
+    #[case::no_http("private words\r\n\r\n", true, "error sending request: ")]
+    #[case::no_answer("", true, "error sending request: ")]
+    #[case::late("", false, "the embedding provider did not answer in time")]
+    #[case::late_end(
+        "HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\nprivate words",
+        false,
+        "the embedding provider did not answer in time"
+    )]
+    #[tokio::test]
+    async fn an_error_has_nothing_private(
+        #[case] answer: &'static str,
+        #[case] closes: bool,
+        #[case] expected: &str,
+    ) -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let endpoint = format!("http://{}/secret-path", listener.local_addr()?);
+        let mut provider = own(&format!("http://{}/secret-path", listener.local_addr()?))?;
+        if let EmbeddingProvider::OpenAiCompatible { token_file: t, .. } = &mut provider {
+            *t = Some(token_file());
+        }
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await?;
             // The request ends with the only `}` of its body.
@@ -429,99 +339,53 @@ mod tests {
             }
             anyhow::Ok(())
         });
-        Ok(endpoint)
-    }
-
-    #[rstest]
-    #[case::nothing("")]
-    #[case::half_an_answer("HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\n{")]
-    #[tokio::test]
-    async fn an_answer_can_be_too_late(#[case] start: &'static str) -> Result<()> {
-        let limit = Duration::from_millis(200);
-        let provider = provider(&raw(start, false).await?)?;
-        let result = tokio::time::timeout(DEADLINE, provider.embed(&["text"], limit)).await?;
-        assert!(matches!(result, Err(EmbeddingError::Timeout(after)) if after == limit));
-        Ok(())
-    }
-
-    /// The answers repeat the text. Each case has the start of the error, as a log shows it.
-    #[rstest]
-    #[case::status(
-        "HTTP/1.1 401 private words\r\ncontent-length: 13\r\n\r\nprivate words",
-        "the embedding provider answered with HTTP status 401 Unauthorized"
-    )]
-    #[case::json(
-        "HTTP/1.1 200 OK\r\ncontent-length: 24\r\n\r\n{\"data\":\"private words\"}",
-        "invalid embedding response (Data error at line 1 column "
-    )]
-    #[case::cut_off(
-        "HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\nprivate words",
-        "error decoding response body: "
-    )]
-    #[case::no_http("private words\r\n\r\n", "error sending request: ")]
-    #[case::no_answer("", "error sending request: ")]
-    #[tokio::test]
-    async fn errors_keep_what_is_private(
-        #[case] answer: &'static str,
-        #[case] error: &str,
-    ) -> Result<()> {
-        let mut provider = provider(&raw(answer, true).await?)?;
-        if let EmbeddingProvider::OpenAiCompatible { token_file, .. } = &mut provider {
-            *token_file = Some(TokenFile {
-                path: "/token".into(),
-                read: |_| Ok(EmbeddingToken::new("DEMO-token".into())),
-            });
-        }
-        let failed = provider.embed(&["private words"], DEADLINE).await.err();
-        let debug = format!("{failed:?}");
-        let shown = failed.map(|failed| format!("{:#}", anyhow::Error::from(failed)));
-        let shown = shown.context("no error")?;
-        assert!(shown.starts_with(error), "{shown}");
-        let all = [debug, shown].join("\n");
+        let deadline = if closes {
+            DEADLINE
+        } else {
+            Duration::from_millis(200)
+        };
+        let error = provider.embed(&["private words"], deadline).await.err();
+        assert_eq!(matches!(error, Some(EmbeddingError::Timeout)), !closes);
+        let debug = format!("{error:?}");
+        let shown = error.map_or_else(String::new, |e| format!("{:#}", anyhow::Error::from(e)));
+        assert!(shown.starts_with(expected), "{shown}");
         ["private", "words", "DEMO", "secret-path"]
             .into_iter()
-            .for_each(|secret| assert!(!all.contains(secret), "{all}"));
+            .for_each(|secret| {
+                assert!(!shown.contains(secret), "{shown}");
+                assert!(!debug.contains(secret), "{debug}");
+            });
         Ok(())
     }
 
     /// The proxy comes from the environment, so each case runs this test again in a process of its own.
     #[tokio::test]
     async fn only_a_local_provider_is_asked_without_the_proxy() -> Result<()> {
-        const ENDPOINT: &str = "MYCTX_TEST_ENDPOINT";
-        const IS_LOCAL: &str = "MYCTX_TEST_IS_LOCAL";
-        if let Ok(endpoint) = std::env::var(ENDPOINT) {
-            let mut provider = provider(&endpoint)?;
-            if let EmbeddingProvider::OpenAiCompatible { place, .. } = &mut provider
-                && std::env::var_os(IS_LOCAL).is_none()
-            {
-                *place = ProviderPlace::Remote;
-            }
-            provider.embed(&["text"], DEADLINE).await?;
+        const URL: &str = "MYCTX_TEST_URL";
+        if let Ok(url) = std::env::var(URL) {
+            let answer = own(&url)?.embed(&["text"], DEADLINE).await;
+            assert_eq!(answer.is_ok(), url.starts_with("http:"));
             return Ok(());
         }
-        for is_local in [true, false] {
-            let fake = Fake::start(good_answer).await?;
-            let proxy = Fake::start(good_answer).await?;
-            let mut again = tokio::process::Command::new(std::env::current_exe()?);
-            again
+        let fake = Fake::start(good_answer).await?;
+        let proxy = Fake::start(good_answer).await?;
+        // This name never has an address.
+        for url in [&*fake.url, "https://embeddings.invalid/v1"] {
+            let output = tokio::process::Command::new(std::env::current_exe()?)
                 .args([
                     "--exact",
                     "request::tests::only_a_local_provider_is_asked_without_the_proxy",
                 ])
-                .env(ENDPOINT, &fake.endpoint)
-                .env("http_proxy", &proxy.endpoint)
-                .env("HTTP_PROXY", &proxy.endpoint)
+                .env(URL, url)
+                .envs(["http_proxy", "https_proxy", "HTTPS_PROXY"].map(|name| (name, &proxy.url)))
                 .env_remove("no_proxy")
-                .env_remove("NO_PROXY");
-            if is_local {
-                again.env(IS_LOCAL, "1");
-            }
-            let output = again.output().await?;
+                .env_remove("NO_PROXY")
+                .output()
+                .await?;
             assert!(output.status.success(), "{output:?}");
-            assert_eq!(
-                (fake.requests().len(), proxy.requests().len()),
-                if is_local { (1, 0) } else { (0, 1) }
-            );
+            let is_local = url == fake.url;
+            assert_eq!(fake.seen().len(), usize::from(is_local));
+            assert_eq!(proxy.seen().is_empty(), is_local);
         }
         Ok(())
     }

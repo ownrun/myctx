@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
-use myctx_embeddings::{EmbeddingProvider, ProviderPlace};
+use myctx_embeddings::{EmbeddingDimensions, EmbeddingProvider, Endpoint, ModelName};
 use myctx_search::embeddings::run_indexer;
 use myctx_search::options::SearchOptions;
 use myctx_test_database::enroll_embeddings;
@@ -23,10 +23,11 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let provider = EmbeddingProvider::OpenAiCompatible {
-        endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
-        place: ProviderPlace::TrustedLocal,
-        model: "fixture".into(),
-        dimensions: 3,
+        endpoint: Endpoint::trusted_local(
+            format!("http://{}/embeddings", listener.local_addr()?).parse()?,
+        )?,
+        model: ModelName::try_new("fixture")?,
+        dimensions: EmbeddingDimensions::try_new(3)?,
         token_file: None,
     };
     let model = provider.model_key()?;
@@ -133,15 +134,15 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
     let db = &env.ephemeral_admin_pool;
     enroll_embeddings(db, env.alice_id.as_uuid()).await?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/embeddings", listener.local_addr()?).parse()?;
     let provider = EmbeddingProvider::OpenAiCompatible {
-        endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
-        place: if local {
-            ProviderPlace::TrustedLocal
+        endpoint: if local {
+            Endpoint::trusted_local(url)?
         } else {
-            ProviderPlace::Local
+            Endpoint::new(url)?
         },
-        model: "fixture".into(),
-        dimensions: 3,
+        model: ModelName::try_new("fixture")?,
+        dimensions: EmbeddingDimensions::try_new(3)?,
         token_file: None,
     };
     env.add_document("Diary", "hidden").await?;
@@ -236,10 +237,11 @@ pub async fn long_text(env: &StoreFixture) -> Result<()> {
     enroll_embeddings(db, env.alice_id.as_uuid()).await?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let provider = EmbeddingProvider::OpenAiCompatible {
-        endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
-        place: ProviderPlace::TrustedLocal,
-        model: "fixture".into(),
-        dimensions: 3,
+        endpoint: Endpoint::trusted_local(
+            format!("http://{}/embeddings", listener.local_addr()?).parse()?,
+        )?,
+        model: ModelName::try_new("fixture")?,
+        dimensions: EmbeddingDimensions::try_new(3)?,
         token_file: None,
     };
     // Every chunk is different, and the last one has 1,600 characters too.

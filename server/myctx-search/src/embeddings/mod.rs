@@ -61,7 +61,7 @@ fn in_time<T>(
 ) -> Option<Result<T, EmbeddingError>> {
     encoded
         .ok()
-        .filter(|result| !matches!(result, Err(EmbeddingError::Timeout(_))))
+        .filter(|result| !matches!(result, Err(EmbeddingError::Timeout)))
 }
 
 /// Check enrollment and accessible vectors before sending any query text.
@@ -441,9 +441,10 @@ mod tests {
         let limit = Duration::ZERO;
         let search = tokio::time::timeout(limit, std::future::pending()).await;
         assert!(search.is_err() && in_time::<()>(search).is_none());
-        assert!(in_time::<()>(Ok(Err(EmbeddingError::Timeout(limit)))).is_none());
+        assert!(in_time::<()>(Ok(Err(EmbeddingError::Timeout))).is_none());
         // Any other error is one of the provider.
-        assert!(in_time::<()>(Ok(Err(EmbeddingError::Incomplete))).is_some_and(|e| e.is_err()));
+        let failed = EmbeddingError::Failed(anyhow::anyhow!("no key"));
+        assert!(in_time::<()>(Ok(Err(failed))).is_some_and(|e| e.is_err()));
         assert!(in_time(Ok(Ok(()))).is_some_and(|vectors| vectors.is_ok()));
     }
 

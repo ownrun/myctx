@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_blobs::options::{S3AccessKeyId, S3Credentials, S3SecretAccessKey};
-use myctx_embeddings::BgeM3Provider;
 use myctx_secret::SecretText;
 use myctx_types::{AuthScope, StoreId, StoreName};
 use rstest::rstest;
@@ -2955,13 +2954,11 @@ fn a_wrong_token_for_embeddings_is_refused_at_the_start(
     fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
     let mut config = Config::from_toml_and_secrets(&base_toml(""), minimal_secrets())?;
     config.embeddings.mode = EmbeddingMode::Hybrid;
-    config.secrets.embedding_profiles.insert(
-        "green".parse()?,
-        EmbeddingBackend::BgeM3 {
-            provider: BgeM3Provider::Novita,
-            token_file: path.clone().into(),
-        },
-    );
+    config.secrets.embedding_profiles = crate::embeddings::embedding_profiles(&|key| match key {
+        "MYCTX_EMBEDDING_PROVIDER" => Some("novita".into()),
+        "MYCTX_EMBEDDING_TOKEN_FILE" => Some(path.clone()),
+        _ => None,
+    })?;
     let started = config.verify_runtime_prereqs();
     let Some(reason) = refused else {
         return started;

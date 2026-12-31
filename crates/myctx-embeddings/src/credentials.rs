@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use myctx_secret::SecretText;
 use nutype::nutype;
 
-/// The secret that a provider wants with each request.
 #[nutype(derive(Debug, AsRef))]
 pub struct EmbeddingToken(SecretText);
 
@@ -16,11 +15,11 @@ pub struct EmbeddingToken(SecretText);
 )]
 pub struct CloudflareAccountId(SecretText);
 
-/// A token that is read for each request, so that somebody can replace the file without a restart.
+/// It is read for each request, so that somebody can replace the file without a restart.
 #[derive(Debug, Clone)]
 pub struct TokenFile {
     pub path: PathBuf,
-    /// Also checks who else may use the file, and that it has a token. This crate only calls it.
+    /// Also checks who else may use the file, and that it has a token.
     pub read: fn(&Path) -> anyhow::Result<EmbeddingToken>,
 }
 

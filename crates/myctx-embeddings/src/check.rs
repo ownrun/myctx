@@ -32,11 +32,10 @@ fn matches_bge_m3(query: &Embedding, passages: &[Embedding]) -> bool {
         && passages
             .iter()
             .zip(BGE_M3_DISTANCES)
-            .all(|(p, expected)| (distance(query.as_slice(), p.as_slice()) - expected).abs() < 0.01)
+            .all(|(p, expected)| (distance(query, p) - expected).abs() < 0.01)
 }
 
 impl EmbeddingProvider {
-    /// Sends only fixed texts.
     pub async fn check(&self) -> Result<ProviderCheck, EmbeddingError> {
         let answer = "Renewing a passport takes about six weeks.";
         let long = "7#4 ".repeat(350) + answer;
@@ -72,7 +71,7 @@ mod tests {
         let at = |distance: f64| {
             let cos = 1.0 - distance;
             // Twice as long, because the length must not matter.
-            Embedding::try_from(vec![
+            Embedding::try_new(vec![
                 2.0 * cos as f32,
                 2.0 * (1.0 - cos * cos).sqrt() as f32,
             ])

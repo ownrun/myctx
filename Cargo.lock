@@ -3360,7 +3360,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "strum",
- "tempfile",
  "thiserror 2.0.24",
  "tokio",
 ]
@@ -3749,6 +3748,7 @@ dependencies = [
  "myctx-connector-imap",
  "myctx-connector-paperless",
  "myctx-database",
+ "myctx-embeddings",
  "myctx-identity",
  "myctx-net-guard",
  "myctx-schema",

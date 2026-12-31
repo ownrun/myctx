@@ -1,7 +1,6 @@
 use anyhow::Result;
 use clap::{Args, Subcommand};
-use myctx_config::EmbeddingBackend;
-use myctx_config::search::embedding_profiles;
+use myctx_config::embedding_profiles_from_env;
 use myctx_schema::check_version;
 use sqlx::PgPool;
 
@@ -49,7 +48,7 @@ struct Target {
 }
 
 async fn check() -> Result<()> {
-    let profiles = embedding_profiles(&EmbeddingBackend::profiles_from_env()?);
+    let profiles = embedding_profiles_from_env()?;
     anyhow::ensure!(!profiles.is_empty(), "no embedding provider is configured");
     let mut failed = 0;
     for (name, provider) in &profiles {

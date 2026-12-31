@@ -2,7 +2,6 @@ use anyhow::Result;
 
 use crate::Config;
 use crate::auth::ClientAuthMethod;
-use crate::search::read_token_file;
 
 impl Config {
     pub fn verify_runtime_prereqs(&self) -> Result<()> {
@@ -13,9 +12,9 @@ impl Config {
             self.secrets
                 .embedding_profiles
                 .values()
-                .try_for_each(|backend| {
-                    if let Some(file) = backend.token_file() {
-                        read_token_file(file)?;
+                .try_for_each(|provider| {
+                    if let Some(file) = provider.token_file() {
+                        (file.read)(&file.path)?;
                     }
                     anyhow::Ok(())
                 })?;
