@@ -327,8 +327,8 @@ $$;
 CREATE TRIGGER bump_connected_account_revision BEFORE UPDATE ON ingest.connected_accounts
 FOR EACH ROW EXECUTE FUNCTION ingest.bump_connected_account_revision();
 
--- A paused connected account opens no vault, also if the person approves afterwards. Another server, login or owner makes
--- the list worthless too.
+-- A paused connected account opens no vault, also if the person approves afterwards. Another server, login or owner
+-- makes the list worthless too.
 CREATE FUNCTION ingest.end_password_sign_in() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
