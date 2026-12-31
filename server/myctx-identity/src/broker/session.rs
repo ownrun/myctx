@@ -362,7 +362,7 @@ impl OAuthState {
             session_id: Some(session.session_id),
             details: serde_json::json!({}),
         };
-        // `false` means that somebody else ended it since the check, which is as good. That has an entry of its own.
+        // `false` means that somebody else ended it since the check, which is as good.
         revoke_my_web_session(&self.pools, &session.caller(), session.session_id, &event)
             .await
             .context("failed revoking web session")?;

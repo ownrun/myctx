@@ -16,10 +16,48 @@ use myctx_test_server::mocks::ed25519_test_key;
 use myctx_types::{TokenHash, UserId};
 use reqwest::Response;
 use serde_json::{Value, json};
+use sqlx::Executor as _;
 use url::Url;
 use uuid::Uuid;
 
 use crate::{MultiIdpServer, patched, sign_jwt, with_database};
+
+/// If the entry in the log cannot be saved, the session goes on. The person has to learn that.
+pub async fn nobody_seems_signed_out_who_is_not(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    env.ephemeral_admin_pool
+        .execute(
+            "CREATE FUNCTION mcp.reject_test_entry() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'test entry failure'; END $$;
+             CREATE TRIGGER reject_test_entry BEFORE INSERT ON mcp.auth_audit_log
+               FOR EACH ROW EXECUTE FUNCTION mcp.reject_test_entry()",
+        )
+        .await?;
+    let failed = alice
+        .post_status(
+            "/api/auth/logout",
+            json!({}),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+        .await?;
+    assert!(!failed.headers().contains_key(header::SET_COOKIE));
+    let failed: Value = failed.json().await?;
+    assert_eq!(
+        failed["error"]["message"],
+        "Could not sign you out. Please try again."
+    );
+    assert_eq!(alice.get_json("/api/me").await?["authenticated"], true);
+
+    env.ephemeral_admin_pool
+        .execute("DROP TRIGGER reject_test_entry ON mcp.auth_audit_log")
+        .await?;
+    let ended = alice
+        .post_status("/api/auth/logout", json!({}), StatusCode::OK)
+        .await?;
+    assert!(ended.headers().contains_key(header::SET_COOKIE));
+    assert_eq!(alice.get_json("/api/me").await?["authenticated"], false);
+    Ok(())
+}
 
 /// A sign-in at the first provider that waits for the browser to come back.
 struct Started {
