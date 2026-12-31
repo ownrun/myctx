@@ -39,9 +39,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # If only Markdown changed, only the quick jobs of Lint run. The package is slow to build, so a
+      # If only Markdown changed, only the first job of Lint runs. The package is slow to build, so a
       # pull request builds it only for changes of the packaging, and for migrations: the package upgrades the
-      # last release, and a migration cannot be edited after the merge. Main always builds it.
+      # last release, and a migration cannot be edited after the merge. Main always builds it, also for arm64,
+      # and checks what a release publishes.
       - name: Check what the pull request changes
         id: changes
         if: github.event_name == 'pull_request'
@@ -58,8 +59,6 @@ jobs:
               - .dockerignore
               - server.json
               - .github/workflows/package.yml
-              - .github/workflows/release.yml
-              - .github/release/**
               - crates/myctx-schema/sql/migrations/**
               - e2e/**
               - demo/**

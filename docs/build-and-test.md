@@ -13,7 +13,7 @@ cargo build --locked -p myctx
 
 ## Checks
 
-Run the steps of the [CI](../.github/workflows/ci.yml) jobs that match your change. The Rust steps are single commands you can copy. If you change only Markdown, a pull request runs only the quick jobs of Lint. A change of [`docs/actions.md`](actions.md) also runs Server, because a test reads that file. For everything else it runs all jobs but Package, which starts only for packaging files and migrations.
+Run the steps of the [CI](../.github/workflows/ci.yml) jobs that match your change. The Rust steps are single commands you can copy. If you change only Markdown, a pull request runs only Lint / Docs, workflows and scripts. A change of [`docs/actions.md`](actions.md) also runs Server, because a test reads that file. For everything else it runs all jobs but Package, which starts only for changes of the image, its tests or a migration.
 
 | You changed | CI jobs | You need |
 | --- | --- | --- |
@@ -27,7 +27,8 @@ Run the steps of the [CI](../.github/workflows/ci.yml) jobs that match your chan
 | The web console or the server | Frontend / Browser tests | [Trunk](#web-console), Google Chrome and [PostgreSQL](#postgresql) |
 | `Cargo.toml` or `Cargo.lock` | Lint / Dependencies and licenses | `cargo-machete` and `cargo-deny` |
 | Which crates use the database, the file stores or the settings | Lint / Dependencies and licenses | The same change in [`deny.toml`](../deny.toml) |
-| `server.json`, Docker or release files | Lint / Docs, workflows and scripts and [Package](../.github/workflows/package.yml) | Nothing. CI runs these for you |
+| `server.json` or Docker files | Lint / Docs, workflows and scripts and [Package](../.github/workflows/package.yml) | Nothing. CI runs these for you |
+| Release files | Lint / Docs, workflows and scripts | Nothing. The rehearsal of the publishing runs only on `main` |
 | `e2e/` | Package / Use the image as an agent | [An image](#mcp-end-to-end) |
 | The demo in `demo/` | Package / Start the demo, and Offline page in [Demo](../.github/workflows/demo.yml) | [An image](#mcp-end-to-end) in `MYCTX_IMAGE` |
 
