@@ -1,8 +1,8 @@
 mod cache;
+mod claim;
 mod feed;
 mod import;
 mod item;
-mod locks;
 mod management;
 mod passwords;
 mod scheduler;
@@ -10,7 +10,6 @@ mod scheduler;
 mod tests;
 mod types;
 
-use std::collections::HashSet;
 use std::sync::Mutex;
 
 use anyhow::Result;
@@ -68,7 +67,6 @@ pub struct ConnectedAccountSyncEngine {
     records: Records,
     store: FileStore,
     limits: Limits,
-    in_flight: Mutex<HashSet<ConnectedAccountUuid>>,
     feed_cache: Mutex<FeedHeaderCache>,
 }
 
@@ -92,7 +90,6 @@ impl ConnectedAccountSyncEngine {
             pools,
             keys,
             store,
-            in_flight: Mutex::new(HashSet::new()),
             feed_cache: Mutex::new(FeedHeaderCache::new(
                 FEED_CACHE_TTL,
                 FEED_CACHE_MAX_GLOBAL,

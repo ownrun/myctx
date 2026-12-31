@@ -2,7 +2,6 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::StatusCode;
-use myctx_connector_host::store::list_connected_accounts_to_sync;
 use myctx_test_server::fixtures::{TestServer, json_arr, json_str, shown};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -50,15 +49,13 @@ pub async fn on_demand_email(
         json_str(&manual_created["connected_account"], "id")?.to_string();
 
     // Confirm background scheduler skips `manual` connected accounts completely
-    let targets = list_connected_accounts_to_sync(&env.pools).await?;
-    assert!(
-        targets
-            .iter()
-            .any(|t| t.connected_account_id.to_string() == manual_connected_account_id)
-    );
-    assert!(
-        targets.iter().all(|t| !t.due),
-        "sync_mode = 'manual' connected accounts must never be due, got {targets:?}"
+    let due: Option<Uuid> =
+        sqlx::query_scalar("SELECT connected_account_id FROM ingest.claim_sync(60)")
+            .fetch_optional(&env.ephemeral_admin_pool)
+            .await?;
+    assert_eq!(
+        due, None,
+        "nobody asked for a sync of {manual_connected_account_id}"
     );
 
     let ls_before = env.tool_ok(alice_jwt, "orient", json!({})).await?;

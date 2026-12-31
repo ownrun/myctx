@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use jiff_sqlx::ToSqlx;
 use myctx_access::users::find_enabled_user;
 use myctx_caller::{Caller, ServiceError};
-use myctx_connector_api::{Draft, FIND_NEW_TIMEOUT, FindsNew, Found};
+use myctx_connector_api::{Draft, FIND_NEW_TIMEOUT, Found};
 use myctx_records::imports::{add_import, may_add_files};
 use myctx_records::quotas::UploadTarget;
 use myctx_transactions::from_sqlx;
@@ -17,8 +17,8 @@ use myctx_types::{
 use serde_json::Value;
 use tokio::sync::watch;
 
+use super::claim::SyncClaim;
 use super::import::add_file_contents;
-use super::locks::{InFlightGuard, advisory_lock_key};
 use super::types::{SyncAuditContext, SyncOutcome};
 use super::{ConnectedAccountSyncEngine, SYNC_ACTOR};
 use crate::store::{
@@ -27,10 +27,13 @@ use crate::store::{
     record_sync_success, save_place,
 };
 
-/// Between two looks for connected accounts whose turn it is.
+/// Each worker syncs one connected account at a time, so that a slow mail server does not hold up the others.
+const WORKERS: usize = 4;
+/// Between two looks for a connected account whose turn it is.
 const LOOK_FOR_WORK: Duration = Duration::from_secs(2);
-/// A connected account that cannot be loaded stays due, so this keeps it from filling the log.
 const AFTER_ERROR: Duration = Duration::from_secs(60);
+/// Longer than a connector has for one part, so that what it found until then still gets saved.
+pub(super) const SYNC_TIMEOUT: Duration = Duration::from_secs(FIND_NEW_TIMEOUT.as_secs() + 120);
 
 /// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
 /// writes documents and attaches files
@@ -52,160 +55,78 @@ fn sync_caller(owner: UserId) -> Result<Caller> {
 }
 
 impl ConnectedAccountSyncEngine {
-    /// The server's login cannot read connected accounts, so each one is loaded as its owner. One that cannot
-    /// be loaded does not hold up the others. Also returns how many those were.
-    async fn load_connected_accounts(
-        &self,
-        targets: impl IntoIterator<Item = SyncTarget>,
-        keep: impl Fn(&SyncTarget, &ConnectedAccountRecord) -> bool,
-    ) -> Result<(Vec<ConnectedAccountRecord>, usize)> {
-        let mut connected_accounts = Vec::new();
-        let mut failed = 0;
-        for target in targets {
-            let caller = sync_caller(target.owner_user_id)?;
-            match get_user_connected_account(
-                &self.connections,
-                &caller,
-                target.connected_account_id,
-            )
-            .await
-            {
-                Ok(connected_account) => {
-                    connected_accounts.extend(connected_account.filter(|s| keep(&target, s)))
-                }
-                Err(error) => {
-                    failed += 1;
-                    tracing::error!(connected_account_id = %target.connected_account_id, %error, "skipping a connected account that could not be loaded");
-                }
-            }
-        }
-        Ok((connected_accounts, failed))
-    }
-
-    /// Background polling loop spawned by `myctx worker` when connected accounts are on.
-    pub async fn run_background_loop(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+    /// Sync the connected accounts whose turn it is until `shutdown`.
+    pub async fn run_background_loop(self: Arc<Self>, shutdown: watch::Receiver<bool>) {
         tracing::info!("connected accounts background sync loop started");
-
-        loop {
-            if *shutdown.borrow() {
-                break;
-            }
-
-            let wait = match self
-                .sync_due_connected_accounts_with_shutdown(Some(&shutdown))
-                .await
-            {
-                Ok((_, 0)) => LOOK_FOR_WORK,
-                Ok(_) => AFTER_ERROR,
-                Err(err) => {
-                    tracing::warn!(error = %format!("{err:#}"), "background connected accounts sweep encountered an error");
-                    AFTER_ERROR
-                }
-            };
-
-            if *shutdown.borrow() {
-                break;
-            }
-
-            tokio::select! {
-                _ = shutdown.changed() => {
-                    if *shutdown.borrow() {
-                        break;
-                    }
-                }
-                () = tokio::time::sleep(wait) => {}
-            }
-        }
-
+        futures_util::future::join_all((0..WORKERS).map(|_| self.run_worker(shutdown.clone())))
+            .await;
         tracing::info!("connected accounts background sync loop stopped");
     }
 
-    /// Sync all enabled connected accounts whose `poll_interval_secs` has elapsed.
+    async fn run_worker(&self, mut shutdown: watch::Receiver<bool>) {
+        while !*shutdown.borrow() {
+            let wait = match self.sync_next(Some(&shutdown)).await {
+                Ok(Some(Some(_))) => continue,
+                // After a failure too, because it may still be due if the failure could not be saved.
+                Ok(_) => LOOK_FOR_WORK,
+                Err(error) => {
+                    tracing::warn!(%error, "could not look for connected accounts to sync");
+                    AFTER_ERROR
+                }
+            };
+            tokio::select! {
+                _ = shutdown.wait_for(|stop| *stop) => return,
+                () = tokio::time::sleep(wait) => {}
+            }
+        }
+    }
+
+    /// Sync the connected accounts whose turn it is, one after the other. The log says which ones failed.
     pub async fn sync_due_connected_accounts(&self) -> Result<Vec<SyncOutcome>> {
-        let (outcomes, _failed) = self.sync_due_connected_accounts_with_shutdown(None).await?;
+        let mut outcomes = Vec::new();
+        while let Some(outcome) = self.sync_next(None).await? {
+            outcomes.extend(outcome);
+        }
         Ok(outcomes)
     }
 
-    /// Also returns how many could not be loaded.
-    async fn sync_due_connected_accounts_with_shutdown(
+    /// Sync the next connected account whose turn it is. `None` if there is none, and `Some(None)` if the sync failed.
+    async fn sync_next(
         &self,
         shutdown: Option<&watch::Receiver<bool>>,
-    ) -> Result<(Vec<SyncOutcome>, usize)> {
-        let targets = list_connected_accounts_to_sync(&self.pools)
-            .await
-            .context("failed listing due connected accounts")?;
-        // A connected account that changed since it was listed may no longer be due.
-        let (due, failed) = self
-            .load_connected_accounts(
-                targets.into_iter().filter(|t| t.due),
-                SyncTarget::is_current,
-            )
-            .await?;
-
-        // Run due connected account syncs with bounded concurrency and a per-connected-account wall-clock deadline
-        // so one slow/tarpit IMAP server cannot starve other users.
-        use futures_util::StreamExt as _;
-        // Longer than a connector has for one part, so what it found until its own deadline still gets saved.
-        const PER_CONNECTED_ACCOUNT_DEADLINE: Duration =
-            Duration::from_secs(FIND_NEW_TIMEOUT.as_secs() + 120);
-        const MAX_CONCURRENT_SCHEDULED_SYNCS: usize = 4;
-
-        let results: Vec<Option<SyncOutcome>> = futures_util::stream::iter(due)
-            .map(|connected_account| async move {
-                if shutdown.is_some_and(|s| *s.borrow()) {
-                    return None;
-                }
-                let res = tokio::time::timeout(
-                    PER_CONNECTED_ACCOUNT_DEADLINE,
-                    self.sync_connected_account_record_with_shutdown(
-                        &connected_account,
-                        shutdown,
-                        SyncAuditContext {
-                            actor: ConnectedAccountAuditActor::Scheduler,
-                            auth_key_id: None,
-                            session_jti: None,
-                        },
-                    ),
-                )
-                .await;
-                match res {
-                    Ok(Ok(outcome)) => outcome,
-                    Ok(Err(err)) => {
-                        tracing::warn!(
-                            connected_account_id = %connected_account.id,
-                            owner_user_id = %connected_account.owner_user_id,
-                            error = %format!("{err:#}"),
-                            "scheduled connected account sync failed"
-                        );
-                        None
-                    }
-                    Err(_) => {
-                        tracing::warn!(
-                            connected_account_id = %connected_account.id,
-                            owner_user_id = %connected_account.owner_user_id,
-                            deadline_secs = PER_CONNECTED_ACCOUNT_DEADLINE.as_secs(),
-                            "scheduled connected account sync timed out"
-                        );
-                        // The dropped future never reached its own error arm.
-                        let recorded = async {
-                            let caller = sync_caller(connected_account.owner_user_id)?;
-                            let message = "sync exceeded the per-connected-account deadline";
-                            record_sync_error(&self.pools, &caller, &connected_account, message)
-                                .await?;
-                            anyhow::Ok(())
-                        };
-                        if let Err(error) = recorded.await {
-                            tracing::warn!(%error, "could not record sync timeout");
-                        }
-                        None
-                    }
-                }
-            })
-            .buffer_unordered(MAX_CONCURRENT_SCHEDULED_SYNCS)
-            .collect()
-            .await;
-
-        Ok((results.into_iter().flatten().collect(), failed))
+    ) -> Result<Option<Option<SyncOutcome>>, ServiceError> {
+        let Some(claim) = SyncClaim::take(&self.pools, None).await? else {
+            return Ok(None);
+        };
+        let connected_account_id = claim.account;
+        let audit = SyncAuditContext {
+            actor: ConnectedAccountAuditActor::Scheduler,
+            auth_key_id: None,
+            session_jti: None,
+        };
+        let ready = match self.load_claimed(&claim).await {
+            Ok(ready) => ready,
+            Err(error) => {
+                // It stays due, so without the claim it would be the next one again.
+                claim.leave();
+                tracing::error!(%connected_account_id, error = %format!("{error:#}"), "skipping a connected account that cannot sync");
+                return Ok(Some(None));
+            }
+        };
+        let synced = self.sync_loaded(&ready, shutdown, audit).await;
+        claim.release().await;
+        Ok(Some(
+            synced
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        %connected_account_id,
+                        owner_user_id = %ready.owner_user_id,
+                        error = %format!("{error:#}"),
+                        "scheduled connected account sync failed"
+                    );
+                })
+                .ok(),
+        ))
     }
 
     /// Sync all enabled connected accounts that find new items (used by `myctx sync-connected-accounts`). Also returns how many could not be
@@ -217,16 +138,28 @@ impl ConnectedAccountSyncEngine {
         let targets = list_connected_accounts_to_sync(&self.pools)
             .await
             .context("failed listing enabled connected accounts")?;
-        let (connected_accounts, failed) = self
-            .load_connected_accounts(
-                targets
-                    .into_iter()
-                    .filter(|t| owner_filter.is_none_or(|owner| t.owner_user_id == owner)),
-                |_, connected_account| {
-                    connected_account.enabled && self.can_sync(connected_account.kind)
-                },
-            )
-            .await?;
+        let mut connected_accounts = Vec::new();
+        let mut failed = 0;
+        for target in targets
+            .into_iter()
+            .filter(|t| owner_filter.is_none_or(|owner| t.owner_user_id == owner))
+        {
+            let SyncTarget {
+                connected_account_id,
+                owner_user_id,
+            } = target;
+            let caller = sync_caller(owner_user_id)?;
+            match get_user_connected_account(&self.connections, &caller, connected_account_id).await
+            {
+                Ok(found) => {
+                    connected_accounts.extend(found.filter(|s| s.enabled && self.can_sync(s.kind)))
+                }
+                Err(error) => {
+                    failed += 1;
+                    tracing::error!(%connected_account_id, %error, "skipping a connected account that could not be loaded");
+                }
+            }
+        }
 
         let mut results = Vec::with_capacity(connected_accounts.len());
         for connected_account in connected_accounts {
@@ -266,7 +199,7 @@ impl ConnectedAccountSyncEngine {
         self.sync_connected_account_record(&connected_account).await
     }
 
-    /// Execute an incremental sync for one `ConnectedAccountRecord` with in-process & cross-process single-flight protection.
+    /// Execute an incremental sync for one `ConnectedAccountRecord`, if nobody else syncs it.
     pub async fn sync_connected_account_record(
         &self,
         connected_account: &ConnectedAccountRecord,
@@ -288,116 +221,75 @@ impl ConnectedAccountSyncEngine {
         connected_account: &ConnectedAccountRecord,
         audit: SyncAuditContext<'_>,
     ) -> Result<SyncOutcome> {
-        self.sync_connected_account_record_with_shutdown(connected_account, None, audit)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("Connected account is disabled or no longer available"))
+        let claim = SyncClaim::take(&self.pools, Some(connected_account.id))
+            .await
+            .context("failed to claim a connected account for a sync")?
+            .with_context(|| {
+                format!(
+                    "sync is already in progress for connected account {:?}",
+                    connected_account.name
+                )
+            })?;
+        let synced = async {
+            let ready = self.load_claimed(&claim).await?;
+            let by_request = matches!(
+                audit.actor,
+                ConnectedAccountAuditActor::McpClient(_) | ConnectedAccountAuditActor::Ui
+            );
+            anyhow::ensure!(
+                !by_request || ready.settings.sync_mode != SyncMode::Manual,
+                "Connected account is configured for on-demand access"
+            );
+            self.sync_loaded(&ready, None, audit).await
+        }
+        .await;
+        claim.release().await;
+        synced
     }
 
-    async fn sync_connected_account_record_with_shutdown(
+    /// The connected account as it is now, because it can have changed since the caller saw it.
+    async fn load_claimed(&self, claim: &SyncClaim) -> Result<ConnectedAccountRecord> {
+        let caller = sync_caller(claim.owner)?;
+        let connected_account =
+            get_user_connected_account(&self.connections, &caller, claim.account)
+                .await?
+                .filter(|s| s.enabled)
+                .context("Connected account is disabled or no longer available")?;
+        anyhow::ensure!(
+            self.can_sync(connected_account.kind),
+            "connected account {:?} ({}) finds nothing on its own, so it has no sync",
+            connected_account.name,
+            connected_account.kind.as_str()
+        );
+        Ok(connected_account)
+    }
+
+    /// The caller has its claim. An error is saved with the connected account, which also sets when to try again.
+    async fn sync_loaded(
         &self,
         connected_account: &ConnectedAccountRecord,
         shutdown: Option<&watch::Receiver<bool>>,
         audit: SyncAuditContext<'_>,
-    ) -> Result<Option<SyncOutcome>> {
-        let scheduled = audit.actor == ConnectedAccountAuditActor::Scheduler;
-        let Some(_in_flight_guard) =
-            InFlightGuard::try_acquire(&self.in_flight, connected_account.id)
-        else {
-            if scheduled {
-                return Ok(None);
-            }
-            return Err(anyhow::anyhow!(
-                "sync is already in progress for connected account {:?}",
-                connected_account.name
-            ));
+    ) -> Result<SyncOutcome> {
+        let caller = sync_caller(connected_account.owner_user_id)?;
+        let owner = find_enabled_user(&self.pools, connected_account.owner_user_id).await;
+        let owner_username = match &owner {
+            Ok(Some(owner)) => owner.username.as_str().to_owned(),
+            _ => connected_account.owner_user_id.to_string(),
         };
-        let Some(pg_lock) = self
-            .pools
-            .try_session_lock(advisory_lock_key(connected_account.id))
-            .await
-            .context("failed to take the lock for syncing a connected account")?
-        else {
-            if scheduled {
-                return Ok(None);
-            }
-            return Err(anyhow::anyhow!(
-                "sync is already in progress for connected account {:?} in another process",
-                connected_account.name
-            ));
-        };
-        let result = self.sync_locked(connected_account, shutdown, audit).await;
-        pg_lock.release().await;
-        result
-    }
-
-    async fn sync_locked(
-        &self,
-        listed: &ConnectedAccountRecord,
-        shutdown: Option<&watch::Receiver<bool>>,
-        audit: SyncAuditContext<'_>,
-    ) -> Result<Option<SyncOutcome>> {
-        // A queued request can wait behind a sync or a configuration edit.
-        // Scheduled work must still be the due revision. An explicit request
-        // can use the latest settings. After an ownership change the row rules hide the connected account.
-        let caller = sync_caller(listed.owner_user_id)?;
-        let Some(current) = get_user_connected_account(&self.connections, &caller, listed.id)
-            .await?
-            .filter(|s| s.enabled)
-        else {
-            return Ok(None);
-        };
-        if audit.actor == ConnectedAccountAuditActor::Scheduler
-            && current.updated_at != listed.updated_at
-        {
-            return Ok(None);
-        }
-        if matches!(
-            audit.actor,
-            ConnectedAccountAuditActor::McpClient(_) | ConnectedAccountAuditActor::Ui
-        ) && current.settings.sync_mode == SyncMode::Manual
-        {
-            return Err(anyhow::anyhow!(
-                "Connected account is configured for on-demand access"
-            ));
-        }
-        let connected_account = &current;
-        let Some(finder) = self.system(connected_account.kind)?.finds_new() else {
-            return Err(anyhow::anyhow!(
-                "connected account {:?} ({}) finds nothing on its own, so it has no sync",
-                connected_account.name,
-                connected_account.kind.as_str()
-            ));
-        };
-        let owner_user = find_enabled_user(&self.pools, connected_account.owner_user_id)
-            .await
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "failed looking up connected account owner {}: {e}",
-                    connected_account.owner_user_id
-                )
-            })?;
-        let owner_username = owner_user
-            .as_ref()
-            .map(|u| u.username.as_str().to_string())
-            .unwrap_or_else(|| connected_account.owner_user_id.to_string());
-
-        let res = match owner_user {
-            Some(ref u) => {
-                self.sync_connected_account_inner(
-                    &caller,
-                    connected_account,
-                    finder,
-                    &u.username,
-                    shutdown,
-                )
+        let sync = async {
+            let owner = owner?.context("the owner is disabled or not registered")?;
+            self.sync_connected_account_inner(&caller, connected_account, &owner.username, shutdown)
                 .await
-            }
-            None => Err(anyhow::anyhow!(
-                "connected account {:?} owner {} is disabled or not registered",
-                connected_account.name,
-                connected_account.owner_user_id
-            )),
         };
+        let res = tokio::time::timeout(SYNC_TIMEOUT, sync)
+            .await
+            .unwrap_or_else(|_| {
+                Err(anyhow::anyhow!(
+                    "the sync took longer than {} seconds",
+                    SYNC_TIMEOUT.as_secs()
+                ))
+            });
 
         match res {
             Ok((outcome, completed)) => {
@@ -427,9 +319,9 @@ impl ConnectedAccountSyncEngine {
                 )
                 .await;
                 self.invalidate_feed_cache(connected_account.owner_user_id);
-                Ok(Some(outcome))
+                Ok(outcome)
             }
-            // Another sync advanced the mailbox. Do not overwrite its status.
+            // The connected account changed meanwhile. Do not overwrite its status.
             Err(err)
                 if matches!(
                     err.downcast_ref::<ServiceError>(),
@@ -464,10 +356,13 @@ impl ConnectedAccountSyncEngine {
         &self,
         caller: &Caller,
         connected_account: &ConnectedAccountRecord,
-        finder: &dyn FindsNew,
         owner_username: &Username,
         shutdown: Option<&watch::Receiver<bool>>,
     ) -> Result<(SyncOutcome, bool)> {
+        let finder = self
+            .system(connected_account.kind)?
+            .finds_new()
+            .context("this connected account has no sync")?;
         let login = connected_account.open_login(&self.keys)?;
         let connection = self.connection(connected_account, &login);
 

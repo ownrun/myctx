@@ -28,8 +28,8 @@ pub async fn get_place(
     Ok(place)
 }
 
-/// Serialize against connected account edits, including resets that delete all places.
-/// A worker with a lost advisory lock must still know the place that is saved.
+/// Serialize against connected account edits, including resets that delete all places. A new claim changes the revision
+/// too, so a worker that lost its claim saves nothing.
 pub async fn save_place(
     pools: &DbPools,
     caller: &Caller,

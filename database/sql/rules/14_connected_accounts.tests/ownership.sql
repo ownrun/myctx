@@ -260,17 +260,12 @@ BEGIN
     ASSERT SQLERRM = 'Unidentified caller', SQLERRM;
   END;
 
-  -- The scheduler finds the connected accounts of enabled people. Users cannot ask for that list.
+  -- The server finds the connected accounts of enabled people. Users cannot ask for that list.
   ASSERT NOT has_function_privilege('ingest.connected_accounts_to_sync()','EXECUTE'), 'user lists all connected accounts';
-  RESET ROLE;
-  UPDATE ingest.connected_accounts SET config = '{"sync_mode":"manual"}' WHERE id = foreign_mail;
-  SET LOCAL ROLE myctx_mcp;
-  ASSERT (SELECT due FROM ingest.connected_accounts_to_sync() WHERE connected_account_id = mail AND owner_user_id = owner), 'due';
-  ASSERT (SELECT NOT due FROM ingest.connected_accounts_to_sync() WHERE connected_account_id = foreign_mail), 'manual';
+  RESET ROLE; SET LOCAL ROLE myctx_mcp;
+  ASSERT EXISTS (SELECT FROM ingest.connected_accounts_to_sync() WHERE connected_account_id = mail AND owner_user_id = owner), 'listed';
   ASSERT NOT EXISTS (SELECT FROM ingest.connected_accounts_to_sync() WHERE connected_account_id = hidden), 'disabled person';
   RESET ROLE;
-  UPDATE ingest.connected_accounts SET next_sync_at = now() + interval '1 hour' WHERE id = mail;
-  ASSERT (SELECT NOT due FROM ingest.connected_accounts_to_sync() WHERE connected_account_id = mail), 'not due yet';
   UPDATE ingest.connected_accounts SET enabled = false WHERE id = mail;
   ASSERT NOT EXISTS (SELECT FROM ingest.connected_accounts_to_sync() WHERE connected_account_id = mail), 'paused';
 END;

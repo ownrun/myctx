@@ -152,8 +152,8 @@ process, but has to ask for it with `serve --with-worker`.
 [jobs for vectors and for the text of files](0006-search-execution.md#25-when-changes-become-searchable),
 and the time of the next sync of a connected account. A worker that has nothing to do looks for due
 rows every two seconds. Nothing in memory tells it to look, so it makes no difference whether the worker runs in the
-same process as the server. A lease reserves a job for one worker. A sync still has a
-[lock](0018-locking.md#5-what-is-left) instead.
+same process as the server. A lease reserves a job for one worker, and a
+[claim](0018-locking.md#22-slow-work) reserves a connected account for one sync.
 
 The clean-up of expired sessions, links and uploads has no jobs. It runs on a timer, because nothing
 waits for it and the expired rows are the list of its work.
@@ -219,7 +219,7 @@ before reusing headers. Reject stale sync updates after a mailbox reset.
 | --- | --- |
 | [IMAP search](../../server/myctx-connector-host/src/sync/feed.rs) can add thread members from a previous unfiltered request. | Build filtered groups from the same bounded query on cold and warm servers. Remove the sibling cache and its merge step. This may show fewer unrelated messages. |
 | [Feed summaries](../../server/myctx-connector-host/src/sync/cache.rs) are invalidated only on the replica that sees the change. | Read the current source selection and configuration revisions on each request. Include them and the owner in the cache key. Bypass the cache if a revision is unavailable. Keep import and dismissal checks live. |
-| [Source sync](../../server/myctx-connector-host/src/sync/scheduler.rs) can outlive its advisory lock connection. | Reload the source after locking and skip superseded scheduled work. Check the source revision in the same transaction as the write. Advance a folder cursor only if the previous mailbox generation and UID still match. Reject stale inserts after a reset. Stop on conflict. Existing external-key uniqueness prevents duplicate active documents. |
+| [Source sync](../../server/myctx-connector-host/src/sync/scheduler.rs) can outlive its claim. | Load the source after claiming it. Check the source revision in the same transaction as the write. Advance a folder cursor only if the previous mailbox generation and UID still match. Reject stale inserts after a reset. Stop on conflict. Existing external-key uniqueness prevents duplicate active documents. |
 
 </details>
 
@@ -236,7 +236,7 @@ work, the decision belongs in PostgreSQL.
 | --- | --- |
 | Sign-in transactions, web sessions, logout replay records, grants, audit, source schedules and cursors | Already in PostgreSQL. Keep the existing authorities. |
 | [OIDC metadata and public keys](../../server/myctx-identity/src/broker/oidc.rs) | Refresh locally with bounded lifetimes. A cold start reloads public data. Continue verifying each token. |
-| [Upload locks](../../server/myctx-transfers/src/multipart/upload.rs) and [sync locks](../../server/myctx-connector-host/src/sync/locks.rs) | Local guards reject redundant work early. Database claims or advisory locks coordinate processes. Local guards cannot be required for correctness. |
+| [Upload locks](../../server/myctx-transfers/src/multipart/upload.rs) | Local guards reject redundant work early. Database claims or advisory locks coordinate processes. Local guards cannot be required for correctness. |
 | [Multipart cleanup](../../server/myctx-transfers/src/multipart/sweeper.rs) and [auth pruning](../../server/myctx-identity/src/broker/session.rs) | Each worker may schedule cleanup. Coordinate destructive operations in PostgreSQL and tolerate repeated cleanup. |
 | Pools, HTTP clients, stream buffers, transfer slots and inference limits | Recreate on restart. Each process protects its own resources. |
 | [Blob storage](../operations/storage.md) | Use shared S3 across hosts. Local stores require a common persistent root on one host. Never put local encrypted stores on a network share. |
@@ -288,7 +288,7 @@ Restart the issuer and test recovery on another worker.
 | Mint up to the limit, redeem, prune, restart both servers and mint again | The budget holds through the rolling window. Two owners racing for the last slot cannot exceed capacity or evict each other's work. |
 | Disconnect PostgreSQL during a claim | A service error, no local fallback and no duplicate effect after recovery. |
 | Change a source on A and search on B with a warm cache | Obsolete headers are absent. Thread membership for unchanged inputs matches a cold server. |
-| Drop the sync lock connection, reset the mailbox and let the old worker finish | No duplicate active import or stale cursor update. |
+| Let the claim of a sync run out, reset the mailbox and let the old worker finish | No duplicate active import or stale cursor update. |
 | Save on A, disconnect B after it claims the embedding job and start C | C waits for lease expiry, indexes the current revision and clears the job. B cannot clear C's job or publish vectors, even for an unchanged document. |
 | Stop a worker while it reads the text of a file, and replace the file before another one takes the job | The other worker reads the new contents. Nothing saves the old text. |
 | Read version 1 on A, save version 2, then let A finish | The job of version 2 stays, and the next claim reads version 2. |

@@ -4,12 +4,12 @@ use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_caller::Caller;
 use myctx_connector_host::Connections;
-use myctx_connector_host::store::{get_user_connected_account, list_connected_accounts_to_sync};
+use myctx_connector_host::store::get_user_connected_account;
 use myctx_test_server::fixtures::{
     TestServer, assert_no_store_headers, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
 };
-use myctx_test_server::mocks::mock_connectors;
+use myctx_test_server::mocks::{NO_ANSWER, mock_connectors};
 use myctx_types::EffectiveScopes;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -459,8 +459,7 @@ pub async fn connected_accounts_ui_and_sync(
             .is_empty()
     );
 
-    // The scheduler finds a due mailbox and syncs it as its owner, but not one that changed
-    // after it was listed.
+    // The scheduler finds a due mailbox and syncs it as its owner, but only one worker at a time.
     let set_mode = "UPDATE ingest.connected_accounts SET next_sync_at = NULL,
          config = jsonb_set(config, '{sync_mode}', to_jsonb($2::text)) WHERE id = $1";
     sqlx::query(set_mode)
@@ -470,27 +469,23 @@ pub async fn connected_accounts_ui_and_sync(
         .await?;
     let connected_account_uuid =
         myctx_types::ConnectedAccountUuid::from_non_nil(connected_account_id)?;
-    let find_due = async || {
-        let targets = list_connected_accounts_to_sync(&env.pools).await?;
-        targets.into_iter().find(|t| t.due).context("due mailbox")
-    };
-    let load = async || {
-        get_user_connected_account(
-            &Connections::new(env.pools.clone(), env.keys.clone(), mock_connectors()),
-            &alice(env),
-            connected_account_uuid,
-        )
-        .await?
-        .context("mailbox")
-    };
-    let listed = find_due().await?;
-    assert!(listed.is_current(&load().await?));
-    sqlx::query(set_mode)
+    let claim = "INSERT INTO ingest.sync_claims VALUES ($1, uuidv7(), now() + interval '1 minute')";
+    sqlx::query(claim)
         .bind(connected_account_id)
-        .bind("auto")
         .execute(&env.ephemeral_admin_pool)
         .await?;
-    assert!(!listed.is_current(&load().await?));
+    let none = env.sync_engine.sync_due_connected_accounts().await?;
+    assert_eq!(none.len(), 0, "somebody else has the mailbox");
+    let busy = env.sync_engine.sync_connected_account_record(&queued).await;
+    let busy = busy.err().context("synced twice at once")?.to_string();
+    assert!(busy.contains("already in progress"), "{busy}");
+    let claims = async || -> Result<i64> {
+        let count = sqlx::query_scalar("SELECT count(*) FROM ingest.sync_claims");
+        Ok(count.fetch_one(&env.ephemeral_admin_pool).await?)
+    };
+    sqlx::query("UPDATE ingest.sync_claims SET expires_at = now()")
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
     let synced = env.sync_engine.sync_due_connected_accounts().await?;
     assert_eq!(synced.len(), 1);
     assert_eq!(synced[0].connected_account_id, connected_account_uuid);
@@ -502,6 +497,49 @@ pub async fn connected_accounts_ui_and_sync(
             .is_empty(),
         "a finished sync must set the next time"
     );
+    assert_eq!(claims().await?, 0, "a finished sync must free the mailbox");
+
+    // One that cannot be loaded keeps its claim, so that it does not come first again and again.
+    let set_config = async |config: &Value| -> Result<Value> {
+        sqlx::query("DELETE FROM ingest.sync_claims")
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
+        let before = sqlx::query_scalar(
+            "UPDATE ingest.connected_accounts SET next_sync_at = NULL, config = $2 WHERE id = $1 RETURNING old.config",
+        );
+        Ok(before
+            .bind(connected_account_id)
+            .bind(config)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?)
+    };
+    let config = set_config(&json!({ "host": 5 })).await?;
+    let none = env.sync_engine.sync_due_connected_accounts().await?;
+    assert_eq!((none.len(), claims().await?), (0, 1));
+
+    // Somebody closes the page during a sync, so the server drops it.
+    let mut slow = config.clone();
+    slow["folders"] = json!([NO_ANSWER]);
+    set_config(&slow).await?;
+    let until = async |wanted: i64| {
+        let reached = async {
+            while claims().await? != wanted {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            anyhow::Ok(())
+        };
+        tokio::time::timeout(Duration::from_secs(10), reached)
+            .await
+            .with_context(|| format!("not {wanted} claims"))?
+    };
+    tokio::select! {
+        synced = env.sync_engine.sync_connected_account_record(&queued) => {
+            anyhow::bail!("the mail server answered: {synced:?}")
+        }
+        claimed = until(1) => claimed?,
+    }
+    until(0).await?;
+    set_config(&config).await?;
 
     // Nobody tells the worker that it is due again.
     let (_shutdown, stop) = tokio::sync::watch::channel(false);
