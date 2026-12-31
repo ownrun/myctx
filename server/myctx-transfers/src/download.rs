@@ -275,7 +275,7 @@ impl BlobStore for DatabaseContents {
         read_only()
     }
 
-    fn delete(&self, _blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>> {
+    fn delete(&self, _blob_ref: &BlobRef) -> BoxFuture<'_, Result<(), BlobError>> {
         read_only()
     }
 }

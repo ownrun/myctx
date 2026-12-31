@@ -714,7 +714,7 @@ mod tests {
         assert!(s3_a.store.size(&s3_a_row1.blob_ref).await?.is_some());
 
         // 3. s3_b -> local (remove local copy first to prove s3_b -> local restores it + verifies readback)
-        assert!(local.delete(&local_put.blob_ref).await?);
+        local.delete(&local_put.blob_ref).await?;
         assert!(local.size(&local_put.blob_ref).await?.is_none());
 
         let restored_local = copy_and_verify_single_blob(
@@ -883,7 +883,7 @@ mod tests {
         assert_ne!(back_enc.blob_ref, enc_a_1.blob_ref);
 
         // 5. local_enc_a -> local_plaintext (clean rollback)
-        assert!(local.delete(&cas_put.blob_ref).await?);
+        local.delete(&cas_put.blob_ref).await?;
         let back_cas = copy_and_verify_single_blob(
             &registry,
             &back_enc.blob_ref,

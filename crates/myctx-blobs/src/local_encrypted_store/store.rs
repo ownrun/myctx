@@ -410,7 +410,7 @@ impl BlobStore for LocalEncryptedBlobStore {
         })
     }
 
-    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>> {
+    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<(), BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let blob_id = blob_ref.blob_id_in(&self.store_name)?;

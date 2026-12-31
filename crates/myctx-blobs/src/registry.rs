@@ -352,7 +352,7 @@ impl BlobStore for StoreRegistry {
         })
     }
 
-    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>> {
+    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<(), BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let target = self.resolve_for_ref(&blob_ref)?;

@@ -44,9 +44,9 @@ pub trait BlobStore: Send + Sync {
     /// The size of the file in bytes, without reading its contents. `None` if the store does not have it.
     fn size(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<u64>, BlobError>>;
 
-    /// Delete a blob that no file uses. The server does so when an upload fails. Garbage collection uses
+    /// Delete a blob that no file uses. It is no error if the store does not have it. The server does so when an upload fails. Garbage collection uses
     /// [`BlobStoreGc::delete_batch`].
-    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>>;
+    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<(), BlobError>>;
 }
 
 /// Lists the files of a store and deletes those that nobody uses.

@@ -397,8 +397,9 @@ async fn a_file_is_deleted_only_once() -> Result<()> {
         .store
         .put(Box::pin(Cursor::new(b"scan".to_vec())), 1024)
         .await?;
-    assert!(fx.store.delete(&put.blob_ref).await?);
-    assert!(!fx.store.delete(&put.blob_ref).await?);
+    fx.store.delete(&put.blob_ref).await?;
+    assert_eq!(fx.store.size(&put.blob_ref).await?, None);
+    fx.store.delete(&put.blob_ref).await?;
     assert_eq!(fx.store.size(&put.blob_ref).await?, None);
     Ok(())
 }

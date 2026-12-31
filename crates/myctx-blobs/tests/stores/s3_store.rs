@@ -624,8 +624,9 @@ async fn a_large_file_with_another_length_or_without_an_etag_is_not_read() -> Re
 async fn a_file_is_deleted_only_once() -> Result<()> {
     let (_mock, store) = setup_s3_store(MIB, 5, 5 * 1024 * 1024).await?;
     let put = store.put(Box::pin(Cursor::new(b"file")), 100).await?;
-    assert!(store.delete(&put.blob_ref).await?);
-    assert!(!store.delete(&put.blob_ref).await?);
+    store.delete(&put.blob_ref).await?;
+    assert_eq!(store.size(&put.blob_ref).await?, None);
+    store.delete(&put.blob_ref).await?;
     assert_eq!(store.size(&put.blob_ref).await?, None);
     Ok(())
 }

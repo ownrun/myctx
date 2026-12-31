@@ -539,25 +539,16 @@ impl BlobStore for S3EncryptedBlobStore {
         })
     }
 
-    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>> {
+    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<(), BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let blob_id = blob_ref.blob_id_in(&self.store_name)?;
             let key = self.options.connection.blob_object_key(blob_id);
-            let exists = self
-                .client
-                .head_object(&key)
-                .await
-                .context("S3 HeadObject failed")?
-                .is_some();
-            if !exists {
-                return Ok(false);
-            }
             self.client
                 .delete_object(&key)
                 .await
                 .context("S3 DeleteObject failed")?;
-            Ok(true)
+            Ok(())
         })
     }
 }
