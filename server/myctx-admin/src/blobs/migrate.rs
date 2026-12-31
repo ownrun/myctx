@@ -261,8 +261,7 @@ enum RowMigrateOutcome {
     Failed(MigrateBlobFailure),
 }
 
-/// Optional crash-resumable batch blob copier (`local -> s3`, `s3 -> s3`, `s3 -> local`),
-/// implementing RFC 0006 Section 7.3.
+/// Optional crash-resumable batch blob copier (`local -> s3`, `s3 -> s3`, `s3 -> local`).
 ///
 /// **Safety invariants:**
 /// 1. Asserts PostgreSQL `current_user == "context"` (table owner) before querying or writing.
