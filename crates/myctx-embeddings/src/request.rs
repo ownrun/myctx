@@ -64,28 +64,17 @@ impl EmbeddingProvider {
     }
 
     /// One vector for each text, in the same order. A request takes at most [`BATCH_SIZE`] texts. The caller cuts them,
-    /// and nothing here checks it. The deadline is for all of it, also for reading the token.
+    /// and nothing here checks it.
     pub async fn embed(
         &self,
         texts: &[&str],
         deadline: Duration,
     ) -> Result<Vec<Embedding>, EmbeddingError> {
-        tokio::time::timeout(deadline, self.send(texts))
-            .await
-            .unwrap_or(Err(EmbeddingError::Timeout))
-    }
-
-    async fn send(&self, texts: &[&str]) -> Result<Vec<Embedding>, EmbeddingError> {
         let mut request = self.request(&client(self.is_local())?, texts);
-        if let Some(file) = self.token_file().cloned() {
-            let token = tokio::task::spawn_blocking(move || (file.read)(&file.path))
-                .await
-                .map_err(anyhow::Error::from)
-                .flatten()
-                .map_err(EmbeddingError::Failed)?;
+        if let Some(token) = self.token() {
             request = request.bearer_auth(token.as_ref().expose());
         }
-        let mut response = request.send().await?;
+        let mut response = request.timeout(deadline).send().await?;
         let status = response.status();
         if !status.is_success() {
             return Err(EmbeddingError::Failed(anyhow::anyhow!(
@@ -108,7 +97,6 @@ impl EmbeddingProvider {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
 
     use anyhow::Result;
@@ -121,8 +109,8 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::provider::tests::{cloudflare, own, token_file};
-    use crate::{EmbeddingToken, ModelName, TokenFile};
+    use crate::provider::tests::{cloudflare, own};
+    use crate::{EmbeddingToken, ModelName};
 
     /// Long enough for a busy machine.
     const DEADLINE: Duration = Duration::from_secs(20);
@@ -184,7 +172,7 @@ mod tests {
     ) -> Result<()> {
         let provider = EmbeddingProvider::BgeM3 {
             provider: name.parse()?,
-            token_file: token_file(),
+            token: None,
         };
         assert_eq!((provider.name(), provider.model()), (name, model));
         // The saved vectors stay valid if somebody changes to another provider.
@@ -281,42 +269,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_token_is_read_again_for_each_request() -> Result<()> {
-        static READS: AtomicUsize = AtomicUsize::new(0);
+    async fn only_a_provider_with_a_token_gets_one() -> Result<()> {
         let fake = Fake::start(good_answer).await?;
-        let mut provider = own(&fake.url)?;
-        if let EmbeddingProvider::OpenAiCompatible { token_file, .. } = &mut provider {
-            *token_file = Some(TokenFile {
-                path: "/token".into(),
-                read: |_| match READS.fetch_add(1, Ordering::Relaxed) {
-                    2 => anyhow::bail!("no token"),
-                    n => Ok(EmbeddingToken::new(format!("DEMO-{n}").into())),
-                },
-            });
-        }
-        for n in 0..2 {
-            provider.embed(&["text"], DEADLINE).await?;
-            assert_eq!(fake.seen(), [Some(format!("Bearer DEMO-{n}"))]);
-        }
-        assert!(provider.embed(&["text"], DEADLINE).await.is_err());
-        assert!(fake.seen().is_empty());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn the_deadline_includes_the_token() -> Result<()> {
-        let mut provider = own("http://localhost/v1")?;
-        if let EmbeddingProvider::OpenAiCompatible { token_file, .. } = &mut provider {
-            *token_file = Some(TokenFile {
-                path: "/token".into(),
-                read: |_| {
-                    std::thread::sleep(Duration::from_millis(300));
-                    anyhow::bail!("too late")
-                },
-            });
-        }
-        let answer = provider.embed(&["text"], Duration::from_millis(50)).await;
-        assert!(matches!(answer, Err(EmbeddingError::Timeout)));
+        let provider = own(&fake.url)?;
+        provider.embed(&["text"], DEADLINE).await?;
+        assert_eq!(fake.seen(), [None]);
+        let provider = provider.with_token(EmbeddingToken::new("DEMO-token".into()));
+        provider.embed(&["text"], DEADLINE).await?;
+        assert_eq!(fake.seen(), [Some("Bearer DEMO-token".to_owned())]);
         Ok(())
     }
 
@@ -358,10 +318,8 @@ mod tests {
         #[case] expected: &str,
     ) -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let mut provider = own(&format!("http://{}/secret-path", listener.local_addr()?))?;
-        if let EmbeddingProvider::OpenAiCompatible { token_file: t, .. } = &mut provider {
-            *t = Some(token_file());
-        }
+        let provider = own(&format!("http://{}/secret-path", listener.local_addr()?))?
+            .with_token(EmbeddingToken::new("DEMO-token".into()));
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await?;
             // The request ends with the only `}` of its body.

@@ -6,7 +6,7 @@ use reqwest::Url;
 use sha2::{Digest as _, Sha256};
 use strum::{EnumString, IntoStaticStr, VariantNames};
 
-use crate::credentials::{CloudflareAccountId, TokenFile};
+use crate::credentials::{CloudflareAccountId, EmbeddingToken};
 
 pub(crate) const BGE_M3_AT_CLOUDFLARE: &str = "@cf/baai/bge-m3";
 
@@ -122,17 +122,17 @@ fn check_dimensions(entered: &usize) -> Result<(), DimensionsOutsideLimit> {
 pub enum EmbeddingProvider {
     Cloudflare {
         account_id: CloudflareAccountId,
-        token_file: TokenFile,
+        token: Option<EmbeddingToken>,
     },
     BgeM3 {
         provider: BgeM3Provider,
-        token_file: TokenFile,
+        token: Option<EmbeddingToken>,
     },
     OpenAiCompatible {
         endpoint: Endpoint,
         model: ModelName,
         dimensions: EmbeddingDimensions,
-        token_file: Option<TokenFile>,
+        token: Option<EmbeddingToken>,
     },
 }
 
@@ -197,13 +197,20 @@ impl EmbeddingProvider {
         matches!(self, Self::OpenAiCompatible { endpoint, .. } if is_loopback_url(&endpoint.url))
     }
 
-    pub fn token_file(&self) -> Option<&TokenFile> {
-        match self {
-            Self::Cloudflare { token_file, .. } | Self::BgeM3 { token_file, .. } => {
-                Some(token_file)
-            }
-            Self::OpenAiCompatible { token_file, .. } => token_file.as_ref(),
-        }
+    /// The settings make sure that a provider that needs a token gets one.
+    pub fn with_token(mut self, new: EmbeddingToken) -> Self {
+        let (Self::Cloudflare { token, .. }
+        | Self::BgeM3 { token, .. }
+        | Self::OpenAiCompatible { token, .. }) = &mut self;
+        *token = Some(new);
+        self
+    }
+
+    pub(crate) fn token(&self) -> Option<&EmbeddingToken> {
+        let (Self::Cloudflare { token, .. }
+        | Self::BgeM3 { token, .. }
+        | Self::OpenAiCompatible { token, .. }) = self;
+        token.as_ref()
     }
 }
 
@@ -214,17 +221,10 @@ pub(crate) mod tests {
 
     use super::*;
 
-    pub(crate) fn token_file() -> TokenFile {
-        TokenFile {
-            path: "/token".into(),
-            read: |_| Ok(crate::EmbeddingToken::new("DEMO-token".into())),
-        }
-    }
-
     pub(crate) fn cloudflare() -> Result<EmbeddingProvider> {
         Ok(EmbeddingProvider::Cloudflare {
             account_id: CloudflareAccountId::try_new("0".repeat(32).into())?,
-            token_file: token_file(),
+            token: None,
         })
     }
 
@@ -233,7 +233,7 @@ pub(crate) mod tests {
             endpoint: Endpoint::new(url.parse()?)?,
             model: ModelName::try_new("green")?,
             dimensions: EmbeddingDimensions::try_new(2)?,
-            token_file: None,
+            token: None,
         })
     }
 

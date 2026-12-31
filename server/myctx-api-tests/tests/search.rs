@@ -140,13 +140,13 @@ pub async fn run(hybrid: bool) -> Result<()> {
         endpoint: Endpoint::trusted_local(url.clone())?,
         model: ModelName::try_new("fixture")?,
         dimensions: EmbeddingDimensions::try_new(4)?,
-        token_file: None,
+        token: None,
     };
     let candidate = EmbeddingProvider::OpenAiCompatible {
         endpoint: Endpoint::new(url)?,
         model: ModelName::try_new("green")?,
         dimensions: EmbeddingDimensions::try_new(5)?,
-        token_file: None,
+        token: None,
     };
     let inputs = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = inputs.clone();

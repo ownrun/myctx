@@ -22,7 +22,7 @@ async fn a_model_is_ready_when_it_has_all_that_it_may_have() -> Result<()> {
                 endpoint,
                 model: ModelName::try_new(model)?,
                 dimensions: EmbeddingDimensions::try_new(3)?,
-                token_file: None,
+                token: None,
             })
         };
         let default: EmbeddingProfile = "default".parse()?;

@@ -366,7 +366,7 @@ async fn encoder() -> Result<EmbeddingProvider> {
         )?,
         model: ModelName::try_new("fixture")?,
         dimensions: EmbeddingDimensions::try_new(1024)?,
-        token_file: None,
+        token: None,
     };
     let app = Router::new().route(
         "/embeddings",

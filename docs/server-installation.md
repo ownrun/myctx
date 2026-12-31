@@ -415,7 +415,7 @@ MYCTX_EMBEDDING_DIMENSIONS=384
 
 Use HTTPS without credentials, query or fragment. HTTP works only on loopback. In Compose, `127.0.0.1` belongs to the app container unless it shares a network namespace with the encoder. For bearer authentication, set `MYCTX_EMBEDDING_TOKEN_FILE` to the absolute token path inside the service.
 
-When a token is required, store it in a file owned by the service user with mode `0400` or `0600`. Keep the token value out of TOML and Compose configuration.
+When a token is required, store it in a file owned by the service user with mode `0400` or `0600`. After you change the token, restart the server and the worker. Keep the token value out of TOML and Compose configuration.
 
 <a name="compose-with-semantic-search"></a>
 

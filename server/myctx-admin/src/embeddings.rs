@@ -1,6 +1,6 @@
 use anyhow::Result;
 use clap::{Args, Subcommand};
-use myctx_config::embedding_profiles_from_env;
+use myctx_config::embedding_settings_from_env;
 use myctx_schema::check_version;
 use sqlx::PgPool;
 
@@ -48,11 +48,12 @@ struct Target {
 }
 
 async fn check() -> Result<()> {
-    let profiles = embedding_profiles_from_env()?;
+    let profiles = embedding_settings_from_env()?;
     anyhow::ensure!(!profiles.is_empty(), "no embedding provider is configured");
     let mut failed = 0;
-    for (name, provider) in &profiles {
-        match provider.check().await.map_err(anyhow::Error::from) {
+    for (name, settings) in &profiles {
+        let checked = async { anyhow::Ok(settings.read_token()?.check().await?) };
+        match checked.await {
             Ok(check) => {
                 let (status, note) = match check.same_model {
                     Some(true) => ("ok", ", vectors match BGE-M3"),
@@ -62,8 +63,8 @@ async fn check() -> Result<()> {
                 failed += usize::from(check.same_model == Some(false));
                 println!(
                     "{name} {status} provider={} model={} query_ms={}{note}",
-                    provider.name(),
-                    provider.model(),
+                    settings.provider.name(),
+                    settings.provider.model(),
                     check.query_duration.as_millis()
                 );
             }

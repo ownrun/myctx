@@ -30,7 +30,7 @@ pub use auth::{
     ProviderRegistrationMode, SessionsConfig,
 };
 pub use duration::parse_config_duration;
-pub use embeddings::{EmbeddingsConfig, embedding_profiles_from_env};
+pub use embeddings::{EmbeddingSettings, EmbeddingsConfig, embedding_settings_from_env};
 pub use files::{
     DEFAULT_LOCAL_STORE_NAME, DEFAULT_MAX_OPEN_UPLOADS_PER_USER,
     DEFAULT_MAX_PROXIED_CHUNKS_PER_PART, DEFAULT_MULTIPART_CHUNKS_PER_PART,
@@ -291,11 +291,13 @@ impl Config {
 
     pub fn load_from_env() -> Result<Self> {
         let raw = Self::read_raw()?;
+        let mode = raw.embeddings.mode;
         Self::resolve(raw, FilesValidationMode::Strict, |auth, files| {
             RuntimeSecrets::load_from_env_for_auth_and_stores(
                 auth,
                 &files.s3_store_names(),
                 &files.encrypted_stores(),
+                mode,
             )
         })
     }

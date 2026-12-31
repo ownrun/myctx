@@ -291,9 +291,11 @@ client_secret_env = "MYCTX_RAUTHY_SECRET"
     let cfg = Config::from_toml_and_secrets(basic_ok, minimal_secrets())?;
     // Missing secret must fail in load_for_auth_with AND verify_runtime_prereqs.
     let without_secret = |auth: &AuthConfig| {
-        let loaded = load_runtime_secrets_with(auth, &[], &BTreeMap::new(), |k| {
-            (k == "MYCTX_DB_URL").then(|| "postgres://myctx_mcp:pw@127.0.0.1/context".to_string())
-        });
+        let loaded =
+            load_runtime_secrets_with(auth, &[], &BTreeMap::new(), EmbeddingMode::Off, |k| {
+                (k == "MYCTX_DB_URL")
+                    .then(|| "postgres://myctx_mcp:pw@127.0.0.1/context".to_string())
+            });
         loaded.err().map(|err| format!("{err:#}"))
     };
     // The name of the variable can be the secret itself, entered in the wrong place.
@@ -307,11 +309,17 @@ client_secret_env = "MYCTX_RAUTHY_SECRET"
     ));
     assert!(cfg.verify_runtime_prereqs().is_err());
 
-    let loaded = load_runtime_secrets_with(&cfg.auth, &[], &BTreeMap::new(), |k| match k {
-        "MYCTX_DB_URL" => Some("postgres://myctx_mcp:pw@127.0.0.1/context".to_string()),
-        "MYCTX_RAUTHY_SECRET" => Some("super-secret".to_string()),
-        _ => None,
-    })?;
+    let loaded = load_runtime_secrets_with(
+        &cfg.auth,
+        &[],
+        &BTreeMap::new(),
+        EmbeddingMode::Off,
+        |k| match k {
+            "MYCTX_DB_URL" => Some("postgres://myctx_mcp:pw@127.0.0.1/context".to_string()),
+            "MYCTX_RAUTHY_SECRET" => Some("super-secret".to_string()),
+            _ => None,
+        },
+    )?;
     assert_eq!(
         loaded.oidc_client_secret("rauthy").map(SecretText::expose),
         Some("super-secret")
@@ -2767,18 +2775,22 @@ fn a_secret_that_others_can_read_is_refused_at_the_start(
     let path = secret_file(&dir, "secret", secret)?;
     let encrypted = encrypted_stores(&[&stores[0]]);
     let load = || {
-        load_runtime_secrets_with(&auth, &stores, &encrypted, |name| match name {
-            name if name == variable => Some(path.clone()),
-            "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".to_owned()),
-            "MYCTX_CLIENT" | "MYCTX_INTROSPECT" => Some("DEMO-client".to_owned()),
-            "MYCTX_S3_ACCESS_KEY_ID" | "MYCTX_S3_SECRET_ACCESS_KEY" => Some("DEMO-s3".to_owned()),
-            // Without these, the server takes the ones for all stores.
-            "MYCTX_STORE_MYB2_ACCESS_KEY_ID" | "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY"
-                if variable.starts_with("MYCTX_STORE_") =>
-            {
-                Some("DEMO-s3".to_owned())
+        load_runtime_secrets_with(&auth, &stores, &encrypted, EmbeddingMode::Off, |name| {
+            match name {
+                name if name == variable => Some(path.clone()),
+                "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".to_owned()),
+                "MYCTX_CLIENT" | "MYCTX_INTROSPECT" => Some("DEMO-client".to_owned()),
+                "MYCTX_S3_ACCESS_KEY_ID" | "MYCTX_S3_SECRET_ACCESS_KEY" => {
+                    Some("DEMO-s3".to_owned())
+                }
+                // Without these, the server takes the ones for all stores.
+                "MYCTX_STORE_MYB2_ACCESS_KEY_ID" | "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY"
+                    if variable.starts_with("MYCTX_STORE_") =>
+                {
+                    Some("DEMO-s3".to_owned())
+                }
+                _ => None,
             }
-            _ => None,
         })
     };
     load()?;
@@ -2816,7 +2828,7 @@ fn the_old_name_of_the_main_key_is_refused(#[case] old: &str, #[case] new: &str)
     let old_value = value("old", old_key.as_ref().expose())?;
     let new_value = value("new", new_key.as_ref().expose())?;
     let load = |settings: &[(&str, &str)]| {
-        load_runtime_secrets_with(&auth, &[], &BTreeMap::new(), |asked| {
+        load_runtime_secrets_with(&auth, &[], &BTreeMap::new(), EmbeddingMode::Off, |asked| {
             [("MYCTX_DB_URL", "postgres://127.0.0.1/context")]
                 .iter()
                 .chain(settings)
@@ -2909,6 +2921,7 @@ fn a_wrong_private_key_is_refused_at_the_start(
             &config.auth,
             &[],
             &config.files.encrypted_stores(),
+            EmbeddingMode::Off,
             |asked| match asked {
                 "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".to_owned()),
                 asked => (asked == name).then(|| value.to_owned()),
@@ -2943,7 +2956,7 @@ fn a_wrong_private_key_is_refused_at_the_start(
 #[case("DEMO-token\n", 0o600, None)]
 #[case("DEMO-token\n", 0o644, Some("0644"))]
 #[case(" \n", 0o600, Some("is empty"))]
-fn a_wrong_token_for_embeddings_is_refused_at_the_start(
+fn a_wrong_token_is_refused_only_with_embeddings_on(
     #[case] token: &str,
     #[case] mode: u32,
     #[case] refused: Option<&str>,
@@ -2953,16 +2966,36 @@ fn a_wrong_token_for_embeddings_is_refused_at_the_start(
     let dir = tempfile::tempdir()?;
     let path = secret_file(&dir, "token", token)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
-    let mut config = Config::from_toml_and_secrets(&base_toml(""), minimal_secrets())?;
-    config.embeddings.mode = EmbeddingMode::Hybrid;
-    config.secrets.embedding_profiles = crate::embeddings::embedding_profiles(&|key| match key {
-        "MYCTX_EMBEDDING_PROVIDER" => Some("novita".into()),
-        "MYCTX_EMBEDDING_TOKEN_FILE" => Some(path.clone()),
-        _ => None,
-    })?;
-    let started = config.verify_runtime_prereqs();
+    let load = |mode| {
+        let mut config = Config::from_toml_and_secrets(&base_toml(""), minimal_secrets())?;
+        config.embeddings.mode = mode;
+        config.secrets = load_runtime_secrets_with(
+            &config.auth,
+            &[],
+            &BTreeMap::new(),
+            mode,
+            |key| match key {
+                "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".into()),
+                "MYCTX_EMBEDDING_PROVIDER" => Some("novita".into()),
+                "MYCTX_EMBEDDING_TOKEN_FILE" => Some(path.clone()),
+                _ => None,
+            },
+        )?;
+        config.verify_runtime_prereqs()?;
+        anyhow::Ok(config)
+    };
+    load(EmbeddingMode::Off)?;
+    let started = load(EmbeddingMode::Hybrid);
     let Some(reason) = refused else {
-        return started;
+        let config = started?;
+        let shown = format!("{config:?} {:?}", crate::search::search_options(&config));
+        assert_eq!(
+            shown.matches("EmbeddingToken([REDACTED])").count(),
+            2,
+            "{shown}"
+        );
+        assert!(!shown.contains("DEMO"), "{shown}");
+        return Ok(());
     };
     let shown = format!("{:#}", started.err().context("the token was accepted")?);
     assert!(shown.contains(&path) && shown.contains(reason), "{shown}");

@@ -28,7 +28,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
         )?,
         model: ModelName::try_new("fixture")?,
         dimensions: EmbeddingDimensions::try_new(3)?,
-        token_file: None,
+        token: None,
     };
     let model = provider.model_key()?;
     let started = Arc::new(Notify::new());
@@ -143,7 +143,7 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
         },
         model: ModelName::try_new("fixture")?,
         dimensions: EmbeddingDimensions::try_new(3)?,
-        token_file: None,
+        token: None,
     };
     env.add_document("Diary", "hidden").await?;
     env.add_file("diary.pdf", &["hidden page"]).await?;
@@ -242,7 +242,7 @@ pub async fn long_text(env: &StoreFixture) -> Result<()> {
         )?,
         model: ModelName::try_new("fixture")?,
         dimensions: EmbeddingDimensions::try_new(3)?,
-        token_file: None,
+        token: None,
     };
     // Every chunk is different, and the last one has 1,600 characters too.
     let body: String = (0..(CHUNKS * 1440 + 160) / 10)

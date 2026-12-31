@@ -107,7 +107,7 @@ async fn with_search(
             )?,
             model: ModelName::try_new("fixture")?,
             dimensions: EmbeddingDimensions::try_new(4)?,
-            token_file: None,
+            token: None,
         };
         let model = provider.model_key()?;
         let options = SearchOptions {

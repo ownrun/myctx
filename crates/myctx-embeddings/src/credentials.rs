@@ -1,11 +1,9 @@
 //! How a provider knows who asks.
 
-use std::path::{Path, PathBuf};
-
 use myctx_secret::SecretText;
 use nutype::nutype;
 
-#[nutype(derive(Debug, AsRef))]
+#[nutype(derive(Debug, Clone, AsRef))]
 pub struct EmbeddingToken(SecretText);
 
 /// It is part of the address of Workers AI. It opens nothing, but it should not be in a log.
@@ -14,14 +12,6 @@ pub struct EmbeddingToken(SecretText);
     derive(Debug, Clone, AsRef)
 )]
 pub struct CloudflareAccountId(SecretText);
-
-/// It is read for each request, so that somebody can replace the file without a restart.
-#[derive(Debug, Clone)]
-pub struct TokenFile {
-    pub path: PathBuf,
-    /// Also checks who else may use the file, and that it has a token.
-    pub read: fn(&Path) -> anyhow::Result<EmbeddingToken>,
-}
 
 #[cfg(test)]
 mod tests {

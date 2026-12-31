@@ -6,19 +6,9 @@ use crate::auth::ClientAuthMethod;
 
 impl Config {
     pub fn verify_runtime_prereqs(&self) -> Result<()> {
-        if self.embeddings.mode != EmbeddingMode::Off {
-            if self.secrets.embedding_profiles.is_empty() {
-                anyhow::bail!("embeddings require a provider in the service environment");
-            }
-            self.secrets
-                .embedding_profiles
-                .values()
-                .try_for_each(|provider| {
-                    if let Some(file) = provider.token_file() {
-                        (file.read)(&file.path)?;
-                    }
-                    anyhow::Ok(())
-                })?;
+        if self.embeddings.mode != EmbeddingMode::Off && self.secrets.embedding_profiles.is_empty()
+        {
+            anyhow::bail!("embeddings require a provider in the service environment");
         }
         self.auth.providers.iter().try_for_each(|provider| {
             if provider.client_auth != ClientAuthMethod::None {
