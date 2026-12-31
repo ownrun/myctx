@@ -74,15 +74,16 @@ pub struct ConnectedAccountSyncEngine {
 impl ConnectedAccountSyncEngine {
     fn wake_after_import(&self, has_files: bool) {
         if has_files {
-            self.pools.wake_file_indexing();
+            self.records.wake_file_indexing();
         } else {
-            self.pools.wake_embeddings();
+            self.records.wake_embeddings();
         }
     }
 
     pub fn new(
         options: SyncOptions,
         pools: DbPools,
+        records: Records,
         store: FileStore,
         systems: Connectors,
     ) -> Self {
@@ -94,8 +95,8 @@ impl ConnectedAccountSyncEngine {
             },
             options,
             connections: Connections::new(pools.clone(), systems),
-            records: Records::new(pools.clone()),
             pools,
+            records,
             store,
             in_flight: Mutex::new(HashSet::new()),
             feed_cache: Mutex::new(FeedHeaderCache::new(

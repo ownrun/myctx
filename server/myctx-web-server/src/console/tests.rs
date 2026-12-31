@@ -77,6 +77,7 @@ fn connected_accounts_handle(
         sync: Arc::new(ConnectedAccountSyncEngine::new(
             test_sync_options(),
             lazy_pools(TEST_DB_URL)?,
+            state.records.clone(),
             state.transfers.store().clone(),
             crate::test_support::test_connected_accounts(),
         )),

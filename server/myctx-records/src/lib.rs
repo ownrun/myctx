@@ -14,20 +14,29 @@ pub mod files;
 pub mod imports;
 pub mod quotas;
 pub mod sensitive;
+mod signals;
 pub mod trash;
 
 use myctx_db::db::DbPools;
 
+use self::signals::Signals;
+
 /// The documents and files.
 ///
 /// Routes and tools hold it and cannot reach the database in it. So they can only call the functions that take it.
+///
+/// Make one for the whole process and clone it. A second one would not wake the indexers of the first.
 #[derive(Clone)]
 pub struct Records {
     pools: DbPools,
+    signals: Signals,
 }
 
 impl Records {
     pub fn new(pools: DbPools) -> Self {
-        Self { pools }
+        Self {
+            pools,
+            signals: Signals::default(),
+        }
     }
 }

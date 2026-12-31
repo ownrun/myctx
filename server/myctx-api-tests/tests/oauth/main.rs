@@ -337,6 +337,7 @@ blob_dir = "{blob_dir}"
         let files = Arc::new(FilesState::new(
             Arc::new(file_options(&config)),
             env.pools.clone(),
+            env.files.transfers.records().clone(),
             blobs,
         ));
         let app = build_app(ServerComponents {

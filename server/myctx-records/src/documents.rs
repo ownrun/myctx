@@ -237,7 +237,7 @@ async fn load_document_version_detail(
 
 /// Load a full document record (current or historical version) with ACLs, optional links and attached files.
 pub async fn get_document_detail(
-    Records { pools }: &Records,
+    Records { pools, .. }: &Records,
     caller: &Caller,
     params: GetDocumentParams,
 ) -> Result<DocumentDetailRecord, ServiceError> {
@@ -438,7 +438,7 @@ pub struct OpenedRecord {
 
 /// Load a record with its text for a person in the console. If it is sensitive, write down who opened it.
 pub async fn open_document(
-    Records { pools }: &Records,
+    Records { pools, .. }: &Records,
     caller: &Caller,
     params: GetDocumentParams,
 ) -> Result<OpenedRecord, ServiceError> {
@@ -450,7 +450,7 @@ pub async fn open_document(
 
 /// Change a document or file at the revision that the person has seen, and open it.
 pub async fn patch_document(
-    Records { pools }: &Records,
+    Records { pools, .. }: &Records,
     caller: &Caller,
     id: RecordUuid,
     expected_revision: i32,

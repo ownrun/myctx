@@ -169,7 +169,7 @@ pub fn map_file(row: &PgRow) -> Result<FileRow, ServiceError> {
 /// Load a file, also an archived one, by its own ID or by the ID of one of its versions. A version that is not there
 /// is `None`, like a file.
 pub async fn load_file(
-    Records { pools }: &Records,
+    Records { pools, .. }: &Records,
     caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,
@@ -186,7 +186,7 @@ pub async fn load_file(
 /// Load a file with its contents for a person in the console. If they will be `shown` and the file is sensitive, write
 /// down who opened it.
 pub async fn open_file_contents(
-    Records { pools }: &Records,
+    Records { pools, .. }: &Records,
     caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,
@@ -301,7 +301,7 @@ impl From<AttachedRecord> for FileLeftOut {
 
 /// The files on a document that the caller owns. The console offers to change them too.
 pub async fn own_attached(
-    Records { pools }: &Records,
+    Records { pools, .. }: &Records,
     caller: &Caller,
     document: RecordUuid,
 ) -> Result<Vec<AttachedRecord>, ServiceError> {
@@ -352,13 +352,13 @@ pub(crate) async fn own_attached_in_tx(
 
 /// Go back to an earlier version by adding a new one like it: title, text, tags, dates and the contents of a file.
 pub async fn restore_version(
-    Records { pools }: &Records,
+    records: &Records,
     caller: &Caller,
     id: RecordUuid,
     expected_revision: i32,
     version: i32,
 ) -> Result<RecordChange, ServiceError> {
-    let mut tx = pools.begin_file_write_tx(caller).await?;
+    let mut tx = records.pools.begin_file_write_tx(caller).await?;
     let revision = restore_version_in_tx(&mut tx, id, expected_revision, version).await?;
     let row = sqlx::query("SELECT kind, title FROM context.records WHERE id = $1")
         .bind(id.as_uuid())
@@ -374,7 +374,7 @@ pub async fn restore_version(
     };
     tx.commit().await.map_err(from_sqlx)?;
     if restored.changed {
-        pools.wake_file_indexing();
+        records.wake_file_indexing();
     }
     Ok(restored)
 }

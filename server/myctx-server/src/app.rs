@@ -10,7 +10,6 @@ use myctx_connector_host::{ConnectedAccountsHandle, Connections};
 use myctx_db::db::DbPools;
 use myctx_identity::{OAuthState, SignIns};
 use myctx_mcp::ToolDeps;
-use myctx_records::Records;
 use myctx_records::changes::Changes;
 use myctx_search::Search;
 use myctx_transfers::{FileTransfers, FilesState};
@@ -38,8 +37,8 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     } = components;
 
     let access = Access::new(pools.clone());
-    let records = Records::new(pools.clone());
-    let changes = Changes::new(pools.clone(), config.server.trash_days);
+    let records = files.transfers.records().clone();
+    let changes = Changes::new(records.clone(), config.server.trash_days);
     let search = Search::new(Arc::new(search_options(&config)), pools.clone());
     let sign_ins = SignIns::new(pools.clone());
     let connections = Connections::new(pools.clone(), crate::connectors::connectors());
@@ -119,6 +118,7 @@ mod tests {
     use myctx_config::{Config, RuntimeSecrets};
     use myctx_db::db::DbPools;
     use myctx_identity::OAuthState;
+    use myctx_records::Records;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt as _;
 
@@ -193,6 +193,7 @@ blob_dir = "{}"
         let files = Arc::new(FilesState::new(
             Arc::new(file_options(&config)),
             pools.clone(),
+            Records::new(pools.clone()),
             blobs,
         ));
 
@@ -904,6 +905,7 @@ recipients = ["{pub_rec}"]
         let files = Arc::new(FilesState::with_registry(
             Arc::new(file_options(&config)),
             pools.clone(),
+            Records::new(pools.clone()),
             registry.clone(),
         ));
 

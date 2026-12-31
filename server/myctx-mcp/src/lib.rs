@@ -1112,6 +1112,7 @@ mod tests {
                 allowed_private_hosts: Vec::new(),
             },
             pools,
+            deps.records.clone(),
             deps.transfers.store().clone(),
             myctx_connector_host::Connectors::new([]),
         ));

@@ -357,6 +357,7 @@ recipients = [{recipients_toml}]
     let s3_files = Arc::new(FilesState::with_registry(
         Arc::new(file_options(&s3_config)),
         env.pools.clone(),
+        env.files.transfers.records().clone(),
         registry.clone(),
     ));
     let s3_app = build_app(ServerComponents {

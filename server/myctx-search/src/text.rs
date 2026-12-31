@@ -9,6 +9,7 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
+use myctx_records::Records;
 use myctx_records::files::FileContents;
 use myctx_records::files::text::{FileText, save_text, saved_text};
 use myctx_transfers::download::{find_contents, log_unreadable};
@@ -150,6 +151,7 @@ impl Extractor {
     pub async fn index_one(
         &self,
         pools: &DbPools,
+        records: &Records,
         store: &FileStore,
         user: UserId,
         cursor: &mut Option<VersionUuid>,
@@ -194,12 +196,18 @@ impl Extractor {
             })
             .await?;
         if saved {
-            pools.wake_embeddings();
+            records.wake_embeddings();
         }
         Ok(true)
     }
 
-    pub async fn run(self, pools: DbPools, store: FileStore, mut shutdown: watch::Receiver<bool>) {
+    pub async fn run(
+        self,
+        pools: DbPools,
+        records: Records,
+        store: FileStore,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
         let mut cursors = HashMap::new();
         let mut unreadable = UnreadableFiles::new();
         let mut cleared = Instant::now();
@@ -217,7 +225,7 @@ impl Extractor {
                         let mut cursor = cursors.remove(&u.user_id).flatten();
                         tokio::select! {
                             _ = shutdown.changed() => return,
-                            result = self.index_one(&pools, &store, u.user_id, &mut cursor, &mut unreadable) => match result {
+                            result = self.index_one(&pools, &records, &store, u.user_id, &mut cursor, &mut unreadable) => match result {
                                 Ok(processed) => busy |= processed,
                                 Err(err) => {
                                     failed = true;
@@ -243,7 +251,7 @@ impl Extractor {
             };
             tokio::select! {
                 _ = shutdown.changed() => return,
-                _ = pools.wait_for_extraction_work(), if !busy && !failed => {},
+                _ = records.wait_for_extraction_work(), if !busy && !failed => {},
                 _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
             }
         }

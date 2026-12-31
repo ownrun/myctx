@@ -87,30 +87,37 @@ impl std::fmt::Debug for FileTransfers {
 
 impl FileTransfers {
     /// Without uploads in parts and without the check of the stores on this machine.
-    pub fn new(options: Arc<FileOptions>, pools: DbPools, store: FileStore) -> Self {
-        Self::with(options, pools, store, None)
+    pub fn new(
+        options: Arc<FileOptions>,
+        pools: DbPools,
+        records: Records,
+        store: FileStore,
+    ) -> Self {
+        Self::with(options, pools, records, store, None)
     }
 
     pub fn with_registry(
         options: Arc<FileOptions>,
         pools: DbPools,
+        records: Records,
         registry: Arc<StoreRegistry>,
     ) -> Self {
         let store = FileStore::new(registry.clone());
-        Self::with(options, pools, store, Some(registry))
+        Self::with(options, pools, records, store, Some(registry))
     }
 
     fn with(
         options: Arc<FileOptions>,
         pools: DbPools,
+        records: Records,
         store: FileStore,
         registry: Option<Arc<StoreRegistry>>,
     ) -> Self {
         let transfer_semaphore = Arc::new(Semaphore::new(options.max_concurrent_transfers.max(1)));
         Self {
             options,
-            records: Records::new(pools.clone()),
             pools,
+            records,
             store,
             registry,
             transfer_semaphore,

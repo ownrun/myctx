@@ -155,12 +155,13 @@ pub fn test_connections() -> anyhow::Result<Connections> {
 
 pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<ConsoleState> {
     let pools = lazy_pools(db_url)?;
+    let records = Records::new(pools.clone());
     Ok(ConsoleState {
         options: Arc::new(test_options(&oauth)),
         oauth: Arc::new(OAuthState::new(oauth, pools.clone())?),
         access: Access::new(pools.clone()),
-        records: Records::new(pools.clone()),
-        changes: Changes::new(pools.clone(), 3),
+        records: records.clone(),
+        changes: Changes::new(records.clone(), 3),
         search: Search::new(Arc::default(), pools.clone()),
         sign_ins: SignIns::new(pools.clone()),
         connections: Connections::new(pools.clone(), test_connected_accounts()),
@@ -168,6 +169,7 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
         transfers: Arc::new(FileTransfers::new(
             Arc::new(test_file_options()),
             pools,
+            records,
             FileStore::new(Arc::new(TestBlobStore)),
         )),
     })
@@ -210,10 +212,12 @@ pub struct LocalFiles {
 pub fn local_files() -> anyhow::Result<LocalFiles> {
     let root = TestTempDir::uncreated("routes-test");
     let blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
+    let pools = lazy_pools(TEST_DB_URL)?;
     Ok(LocalFiles {
         transfers: FileTransfers::new(
             Arc::new(test_file_options()),
-            lazy_pools(TEST_DB_URL)?,
+            pools.clone(),
+            Records::new(pools),
             FileStore::new(blobs.clone()),
         ),
         blobs,
@@ -240,8 +244,12 @@ pub async fn stored_files<const N: usize>(
             EffectiveScopes::console_full(),
             "test",
         );
-        let transfers =
-            FileTransfers::new(Arc::new(test_file_options()), pools, FileStore::new(store));
+        let transfers = FileTransfers::new(
+            Arc::new(test_file_options()),
+            pools.clone(),
+            Records::new(pools),
+            FileStore::new(store),
+        );
         for (put, size_bytes) in contents {
             // Without the function for uploads, because only old rows lack a size.
             sqlx::query(

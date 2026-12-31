@@ -23,6 +23,7 @@ use myctx_db::options::DatabaseUrl;
 use myctx_db::tx::UserTx;
 use myctx_identity::db::{NewWebSession, create_web_session};
 use myctx_identity::{CsrfSecret, OAuthState, SessionToken};
+use myctx_records::Records;
 use myctx_schema_tests::{
     TestDatabase, begin_role_tx, enroll_embeddings, isolated, new_data_key, store_blob,
 };
@@ -383,11 +384,13 @@ allowed_private_hosts = ["127.0.0.1"]
         let files = Arc::new(FilesState::with_registry(
             Arc::new(file_options(&config)),
             pools.clone(),
+            Records::new(pools.clone()),
             registry,
         ));
         let sync_engine = Arc::new(ConnectedAccountSyncEngine::new(
             sync_options(&config),
             pools.clone(),
+            files.transfers.records().clone(),
             files.transfers.store().clone(),
             mock_connectors(),
         ));
@@ -413,7 +416,7 @@ allowed_private_hosts = ["127.0.0.1"]
                 base_url,
                 config,
                 sync_engine,
-                embedding_work: Mutex::new(pools.subscribe_embedding_work()),
+                embedding_work: Mutex::new(files.transfers.records().subscribe_embedding_work()),
                 pools,
                 oauth,
                 rauthy,
@@ -462,7 +465,9 @@ allowed_private_hosts = ["127.0.0.1"]
             "expected embedding wakeup: {embeddings}"
         );
         anyhow::ensure!(
-            self.pools
+            self.files
+                .transfers
+                .records()
                 .wait_for_extraction_work()
                 .now_or_never()
                 .is_some()
@@ -708,6 +713,7 @@ allowed_private_hosts = ["127.0.0.1"]
             files: Arc::new(FilesState::new(
                 Arc::new(file_options(&config)),
                 self.pools.clone(),
+                self.files.transfers.records().clone(),
                 self.blobs.clone(),
             )),
             config,

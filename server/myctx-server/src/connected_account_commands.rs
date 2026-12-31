@@ -18,6 +18,7 @@ use myctx_connector_imap::{
     ImapTransport as _, LiveImapTransport, check_login, settings_of, validate_and_normalize,
 };
 use myctx_db::db::DbPools;
+use myctx_records::Records;
 use myctx_transfers::FileStore;
 use myctx_types::{
     ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, EffectiveScopes, ImapTlsMode,
@@ -45,8 +46,13 @@ async fn start_engine() -> Result<(DbPools, ConnectedAccountSyncEngine)> {
     let store = FileStore::new(Arc::new(stores::open_registry(&config).await?));
     // Drop and zeroize all private age keys immediately after eager boot validation.
     config.secrets.drop_private_keys();
-    let engine =
-        ConnectedAccountSyncEngine::new(sync_options(&config), pools.clone(), store, connectors());
+    let engine = ConnectedAccountSyncEngine::new(
+        sync_options(&config),
+        pools.clone(),
+        Records::new(pools.clone()),
+        store,
+        connectors(),
+    );
     Ok((pools, engine))
 }
 

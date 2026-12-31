@@ -12,6 +12,7 @@ use myctx_api_tests::{with_configured_server, with_server};
 use myctx_config::EmbeddingDimensions;
 use myctx_config::search::search_options;
 use myctx_db::db::DbPools;
+use myctx_records::Records;
 use myctx_schema_tests::enroll_embeddings;
 use myctx_search::embeddings::{model_identity, run_indexer};
 use myctx_search::options::{EmbeddingBackend, EncoderPlace};
@@ -336,6 +337,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
         run_indexer(
             search_options(&env.config).profiles,
             env.pools.clone(),
+            env.files.transfers.records().clone(),
             stop,
         ),
         "SELECT count(*) FROM context.record_chunks",
@@ -519,6 +521,7 @@ async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result
         run_indexer(
             [("default".parse()?, backend)].into(),
             replacement.clone(),
+            Records::new(replacement.clone()),
             stop,
         ),
         "SELECT count(*) FROM context.record_chunks
@@ -561,7 +564,12 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     let store = env.files.transfers.store().clone();
     run_until(
         env,
-        extractor.run(env.pools.clone(), store, stop.clone()),
+        extractor.run(
+            env.pools.clone(),
+            env.files.transfers.records().clone(),
+            store,
+            stop.clone(),
+        ),
         "SELECT count(*) FROM context.record_pages",
         1,
     )
@@ -583,6 +591,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
         run_indexer(
             [(profile.clone(), backend)].into(),
             env.pools.clone(),
+            env.files.transfers.records().clone(),
             stop.clone(),
         )
     };
@@ -681,7 +690,14 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     let jwt = env.alice_jwt()?;
     let search = || env.tool_ok(&jwt, "search_records", json!({"query":"expenses"}));
     let (_shutdown, stop) = watch::channel(false);
-    let workers = || run_indexer(profiles.clone(), env.pools.clone(), stop.clone());
+    let workers = || {
+        run_indexer(
+            profiles.clone(),
+            env.pools.clone(),
+            env.files.transfers.records().clone(),
+            stop.clone(),
+        )
+    };
     let add = async |name: &str| {
         manage(ModelAction::Add {
             name: name.parse()?,
@@ -969,6 +985,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     while extractor
         .index_one(
             &env.pools,
+            env.files.transfers.records(),
             store,
             env.alice_id,
             &mut cursor,
@@ -988,6 +1005,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
         !extractor
             .index_one(
                 &env.pools,
+                env.files.transfers.records(),
                 store,
                 env.alice_id,
                 &mut cursor,
@@ -1068,6 +1086,7 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
             match extractor
                 .index_one(
                     &env.pools,
+                    env.files.transfers.records(),
                     store,
                     env.alice_id,
                     &mut cursor,

@@ -10,7 +10,6 @@ use myctx_access::readers::ChangedRecord;
 use myctx_access::rights::{RecordChange, RecordsToChange};
 use myctx_access::sharing::FileLeftOut;
 use myctx_caller::{Caller, ServiceError};
-use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, from_sqlx};
 use myctx_types::{AssistantAction, Sha256Hex};
@@ -18,21 +17,25 @@ use myctx_types::{AssistantAction, Sha256Hex};
 pub use self::asked::{Request, answer_request, ask_action, open_request};
 pub use self::run::{AccessChanged, Change};
 use self::run::{Ran, run};
+use crate::Records;
 use crate::sensitive::set_sensitive_in_tx;
 
-/// The database, and what a change of records needs to know from the settings.
+/// The records, and what a change of them needs to know from the settings.
 ///
 /// Routes and tools hold it and cannot reach the database in it. So they can only call the functions that take it.
 #[derive(Clone)]
 pub struct Changes {
-    pools: DbPools,
+    records: Records,
     /// How long what is deleted stays in the trash.
     trash_days: u16,
 }
 
 impl Changes {
-    pub fn new(pools: DbPools, trash_days: u16) -> Self {
-        Self { pools, trash_days }
+    pub fn new(records: Records, trash_days: u16) -> Self {
+        Self {
+            records,
+            trash_days,
+        }
     }
 }
 
@@ -82,7 +85,7 @@ pub async fn change_in_console(
     if matches!(action, AssistantAction::MarkOrdinary { .. })
         && let Some(change) = &ran.change
     {
-        let now = make_ordinary(&mut tx, &change.records, changes.pools.keys()).await?;
+        let now = make_ordinary(&mut tx, &change.records, changes.records.pools.keys()).await?;
         ran.done.records.iter_mut().for_each(|record| {
             let revision = now.iter().find(|now| now.id == record.id);
             if let (Some(found), Some(now)) = (&mut record.found, revision) {
@@ -101,7 +104,7 @@ async fn begin(
     action: &AssistantAction,
     shown: &RecordsToChange,
 ) -> Result<(UserTx, Ran), ServiceError> {
-    let mut tx = changes.pools.begin_write_tx(caller).await?;
+    let mut tx = changes.records.pools.begin_write_tx(caller).await?;
     let days = changes.trash_days;
     let ran = run(&mut tx, caller.user_id(), action, shown, days).await?;
     Ok((tx, ran))
@@ -113,13 +116,12 @@ async fn commit(
     (tx, ran): (UserTx, Ran),
 ) -> Result<AccessChanged, ServiceError> {
     tx.commit().await.map_err(from_sqlx)?;
-    let pools = &changes.pools;
     let ordinary = matches!(action, AssistantAction::MarkOrdinary { .. });
     if ordinary || matches!(action, AssistantAction::Move { .. }) {
-        pools.wake_file_indexing();
+        changes.records.wake_file_indexing();
     }
     if ordinary {
-        pools.wake_embeddings();
+        changes.records.wake_embeddings();
     }
     Ok(ran.done)
 }

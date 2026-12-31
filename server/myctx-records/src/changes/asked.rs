@@ -32,7 +32,7 @@ pub async fn ask_action(
     action: &AssistantAction,
     why: &AuditReason,
 ) -> Result<AskedAction, ServiceError> {
-    let pools = &changes.pools;
+    let pools = &changes.records.pools;
     let seen = call_ask(pools, caller, action, why, false).await?;
     // A link asks nothing, so it does not matter what waits or was denied.
     if seen.status != RequestStatus::New && !only_a_link(changes, action) {
@@ -99,7 +99,7 @@ pub async fn open_request(
     caller: &Caller,
     id: QuestionUuid,
 ) -> Result<Option<Request>, ServiceError> {
-    let mut tx = changes.pools.begin_write_tx(caller).await?;
+    let mut tx = changes.records.pools.begin_write_tx(caller).await?;
     let Some(row) = sqlx::query(
         "SELECT context.request_action(q) AS action, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
                 q.reported_name, g.client_id, g.issuer, g.client_id = 'external-as' AS unidentified, q.why, q.asked_at, q.answer_until,
@@ -150,9 +150,9 @@ pub async fn answer_request(
     id: QuestionUuid,
     seen: Option<Sha256Hex>,
 ) -> Result<bool, ServiceError> {
-    let pools = &changes.pools;
+    let pools = &changes.records.pools;
     let (user, keys, allow) = (caller.user_id(), pools.keys().clone(), seen.is_some());
-    let changes = changes.clone();
+    let attempt = changes.clone();
     let answered = pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
@@ -162,7 +162,7 @@ pub async fn answer_request(
                 let Some(seen) = seen else {
                     return Ok(true);
                 };
-                let now = run_if_possible(&changes, tx, user, id, &action).await?.ok();
+                let now = run_if_possible(&attempt, tx, user, id, &action).await?.ok();
                 let digest = now.as_ref().map(|(change, _)| change.digest()).transpose()?;
                 let Some((change, outcome)) = now.filter(|_| digest == Some(seen)) else {
                     // This also undoes the change and the answer.
@@ -186,8 +186,8 @@ pub async fn answer_request(
         })
         .await?;
     if answered && allow {
-        pools.wake_file_indexing();
-        pools.wake_embeddings();
+        changes.records.wake_file_indexing();
+        changes.records.wake_embeddings();
     }
     Ok(answered)
 }

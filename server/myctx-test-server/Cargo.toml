@@ -27,6 +27,7 @@ myctx-connector-paperless = { workspace = true }
 myctx-db = { workspace = true }
 myctx-identity = { workspace = true }
 myctx-net-guard = { workspace = true }
+myctx-records = { workspace = true }
 myctx-schema-tests = { workspace = true }
 myctx-server = { workspace = true }
 myctx-test-basics = { workspace = true }

@@ -101,7 +101,7 @@ pub async fn reserve_embedding_bytes(
 }
 
 pub async fn upload_budget(
-    Records { pools }: &Records,
+    Records { pools, .. }: &Records,
     caller: &Caller,
     target: UploadTarget,
 ) -> Result<UploadBudget, ServiceError> {
