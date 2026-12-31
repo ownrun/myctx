@@ -3019,6 +3019,7 @@ dependencies = [
  "jiff",
  "myctx-age-keys",
  "myctx-file-format",
+ "myctx-pinned-dir",
  "myctx-s3",
  "myctx-test-basics",
  "myctx-test-stores",
@@ -3443,6 +3444,18 @@ dependencies = [
  "serde",
  "thiserror 2.0.24",
  "tokio",
+]
+
+[[package]]
+name = "myctx-pinned-dir"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "myctx-test-basics",
+ "rustix",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

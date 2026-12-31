@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use myctx_file_format::MAX_KEY_FILE_BYTES;
+use myctx_pinned_dir::{DirError, PinnedDir};
 use myctx_types::StoreName;
 
 use crate::layout::{
@@ -10,7 +11,6 @@ use crate::layout::{
 };
 use crate::local_encrypted_store::read_and_validate_marker;
 use crate::options::EncryptionOptions;
-use crate::pinned_dir::{DirError, PinnedDir};
 
 /// Check a local store without changing it, and return what a backup must contain. A plaintext store
 /// has no `encryption`.

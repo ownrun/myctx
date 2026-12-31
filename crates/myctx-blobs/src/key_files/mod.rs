@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use myctx_age_keys::AgeIdentities;
 use myctx_file_format::{KeyFileContents, KeyFileError, StoreKeys};
+use myctx_pinned_dir::DirError;
 use myctx_s3::S3Error;
 use myctx_types::GenerationId;
 use myctx_types::blob::BoxFuture;
@@ -18,7 +19,6 @@ pub use self::local::LocalKeyFiles;
 pub use self::s3::S3KeyFiles;
 use crate::layout::LocalStoreError;
 use crate::options::EncryptionOptions;
-use crate::pinned_dir::DirError;
 
 /// The version of a key file. With it, a file that changed in the meantime is not replaced.
 #[derive(Debug, Clone, PartialEq, Eq)]

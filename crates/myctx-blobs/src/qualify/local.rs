@@ -2,14 +2,14 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
+use myctx_pinned_dir::{
+    DirError, PinnedDir, PublishMethod, RemoveOnDrop, create_root_dir_0700_and_sync_parent, sync_fd,
+};
 use rustix::io::Errno;
 use serde::Serialize;
 use uuid::Uuid;
 
 use crate::layout::{refuse_encrypted_store, refuse_plaintext_store};
-use crate::pinned_dir::{
-    DirError, PinnedDir, PublishMethod, RemoveOnDrop, create_root_dir_0700_and_sync_parent, sync_fd,
-};
 
 /// Individual probe outcome returned by [`qualify_local_store`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

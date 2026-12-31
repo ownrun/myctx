@@ -4,6 +4,7 @@ use anyhow::{Context as _, Result};
 use jiff::Timestamp;
 use myctx_age_keys::AgeIdentities;
 use myctx_file_format::KeyFileContents;
+use myctx_pinned_dir::{PinnedDir, open_or_create_root_dir_and_sync_parent};
 use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
 
 use crate::key_files::{KeyFileVersion, KeyFiles, LocalKeyFiles};
@@ -16,7 +17,6 @@ use crate::local_encrypted_store::marker::{
     write_marker_exclusive,
 };
 use crate::overlap::refuse_overlap_of_opened;
-use crate::pinned_dir::{PinnedDir, open_or_create_root_dir_and_sync_parent};
 
 /// Result of [`recover_existing_local_encrypted_store`] (`keys init --recover-existing`).
 #[derive(Debug)]

@@ -6,7 +6,6 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
 
 use rustix::fs::{
     AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fchmod, fstat, linkat, mkdirat, openat,
@@ -24,8 +23,8 @@ const FINDING: &str = "finding ancestor directory";
 /// Device + inode pair uniquely identifying an opened directory on POSIX filesystems.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DirIdentity {
-    pub dev: u64,
-    pub ino: u64,
+    dev: u64,
+    ino: u64,
 }
 
 impl DirIdentity {
@@ -37,7 +36,7 @@ impl DirIdentity {
     }
 }
 
-/// Why a folder of a local store, or a file in it, cannot be used.
+/// Why a folder, or a file in it, cannot be used.
 #[derive(Debug, thiserror::Error)]
 pub enum DirError {
     #[error("failed {action} {}", path.display())]
@@ -73,7 +72,7 @@ pub enum DirError {
     #[error("file {} exceeds maximum allowed size of {max} bytes", path.display())]
     FileTooLong { path: PathBuf, max: usize },
     #[error(
-        "local store root {} mount/inode changed (expected {expected:?}, observed {found:?})",
+        "root directory {} mount/inode changed (expected {expected:?}, observed {found:?})",
         path.display()
     )]
     Replaced {
@@ -81,14 +80,14 @@ pub enum DirError {
         expected: DirIdentity,
         found: DirIdentity,
     },
-    #[error("encrypted local store root must be an absolute path: {}", .0.display())]
+    #[error("root directory must be an absolute path: {}", .0.display())]
     Relative(PathBuf),
-    #[error("encrypted local store root must not contain '.' or '..' components: {}", .0.display())]
+    #[error("root directory must not contain '.' or '..' components: {}", .0.display())]
     DotComponents(PathBuf),
 }
 
 impl DirError {
-    pub(crate) fn io(
+    pub fn io(
         action: &'static str,
         path: impl Into<PathBuf>,
         source: impl Into<io::Error>,
@@ -100,7 +99,7 @@ impl DirError {
         }
     }
 
-    pub(crate) fn is_missing(&self) -> bool {
+    pub fn is_missing(&self) -> bool {
         matches!(self, Self::Io { source, .. } if source.kind() == ErrorKind::NotFound)
     }
 
@@ -132,31 +131,6 @@ fn validate_single_component(name: &str) -> io::Result<()> {
         ));
     }
     Ok(())
-}
-
-fn checked_unix_timestamp(secs: i128, nanos: i128) -> Option<SystemTime> {
-    if secs < 0 || !(0..1_000_000_000).contains(&nanos) {
-        return None;
-    }
-    let secs_u64 = u64::try_from(secs).ok()?;
-    let nanos_u32 = u32::try_from(nanos).ok()?;
-    SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs_u64, nanos_u32))
-}
-
-/// Convert `fstat` signed `st_mtime`/`st_ctime` seconds + nanoseconds with checked arithmetic,
-/// returning `Some(max(mtime, ctime))` only when BOTH are valid (NEVER `UNIX_EPOCH` fallback).
-pub fn checked_stat_effective_timestamp(st: &Stat) -> Option<SystemTime> {
-    let mtime = checked_unix_timestamp(i128::from(st.st_mtime), i128::from(st.st_mtime_nsec))?;
-    let ctime = checked_unix_timestamp(i128::from(st.st_ctime), i128::from(st.st_ctime_nsec))?;
-    Some(mtime.max(ctime))
-}
-
-/// Convert `std::fs::Metadata` timestamps with checked arithmetic (`max(mtime, ctime)`),
-/// returning `None` if either timestamp is negative or overflows (NEVER `UNIX_EPOCH` fallback).
-pub fn checked_metadata_effective_timestamp(meta: &fs::Metadata) -> Option<SystemTime> {
-    let mtime = checked_unix_timestamp(i128::from(meta.mtime()), i128::from(meta.mtime_nsec()))?;
-    let ctime = checked_unix_timestamp(i128::from(meta.ctime()), i128::from(meta.ctime_nsec()))?;
-    Some(mtime.max(ctime))
 }
 
 /// Return `true` when a macOS `fcntl_fullfsync` error indicates unsupported filesystem barrier
@@ -269,10 +243,10 @@ impl PinnedDir {
     }
 
     /// Re-stat `self.path` without following symlinks and assert `(st_dev, st_ino)` still matches
-    /// the pinned directory descriptor opened at startup (detects unmounted/replaced mounts).
+    /// the pinned directory descriptor that was opened first (detects unmounted/replaced mounts).
     pub fn verify_mount_identity(&self) -> Result<(), DirError> {
         let metadata = fs::symlink_metadata(&self.path)
-            .map_err(|err| DirError::io("finding local store root", &self.path, err))?;
+            .map_err(|err| DirError::io("finding root directory", &self.path, err))?;
         if !metadata.is_dir() {
             return Err(DirError::NotDirectory(self.path.clone()));
         }
@@ -319,9 +293,8 @@ impl PinnedDir {
 
     /// Ensure direct child directory `name` exists with mode `0700` relative to `self.fd`.
     ///
-    /// Executes the concurrent shard durability barrier by syncing `self.fd` EVEN when `mkdirat`
-    /// returned `EEXIST` (another concurrent writer may have created the shard dir and not yet
-    /// synced its parent).
+    /// Syncs `self.fd` EVEN when `mkdirat` returned `EEXIST`: another writer may have created the
+    /// folder and not yet synced its parent.
     pub fn ensure_child_dir_0700(&self, name: &str) -> Result<Self, DirError> {
         let creating = |err| DirError::io(CREATING, self.path.join(name), err);
         validate_single_component(name).map_err(creating)?;
@@ -329,7 +302,7 @@ impl PinnedDir {
             Ok(()) | Err(Errno::EXIST) => {}
             Err(err) => return Err(creating(err.into())),
         }
-        // Concurrent shard durability barrier: always sync parent dir even on EEXIST.
+        // Always sync the parent, even on EEXIST.
         self.synced()?;
 
         let dir = self.open_child_dir(name, false)?;
@@ -509,7 +482,7 @@ impl PinnedDir {
 
     /// Atomically replace `dst_dir/dst_name` with `src_dir/src_name` via `renameat`.
     ///
-    /// Only for [`Self::write_and_replace_atomic_0600`]. NEVER use for immutable blobs.
+    /// Only for [`Self::write_and_replace_atomic_0600`]. NEVER for a file that must not be replaced.
     fn replace_atomic(
         src_dir: &Self,
         src_name: &str,
@@ -568,7 +541,7 @@ impl PinnedDir {
     ///
     /// The temp file is also the lock: while it exists, nobody else can replace `final_name` with
     /// the same `tmp_name`. `check` runs in between, and `E` is its error. NEVER use this for
-    /// immutable blobs.
+    /// a file that must not be replaced.
     pub fn write_and_replace_atomic_0600<E: From<DirError>>(
         &self,
         tmp_name: &str,
@@ -787,10 +760,9 @@ impl OpenedOrCreatedRootDir {
 /// parent directories component-by-component if needed and durably syncing every affected parent
 /// directory up to the first pre-existing ancestor), WITHOUT calling `fchmod` on `<root>`.
 ///
-/// Callers that must validate the opened [`PinnedDir`] against sibling stores before mutating
-/// permissions should call this helper, run [`refuse_overlap_of_opened`] (calling
-/// [`OpenedOrCreatedRootDir::remove_created_leaf`] on failure), and only then enforce `0700` via
-/// [`PinnedDir::ensure_mode_0700`].
+/// A caller that must check the opened [`PinnedDir`] before it changes the mode calls this, then checks it, and calls
+/// [`OpenedOrCreatedRootDir::remove_created_leaf`] if it refuses the folder, or else
+/// [`OpenedOrCreatedRootDir::finalize_0700`].
 pub fn open_or_create_root_dir_and_sync_parent(
     root: &Path,
 ) -> Result<OpenedOrCreatedRootDir, DirError> {
@@ -931,13 +903,12 @@ pub fn create_root_dir_0700_and_sync_parent(root: &Path) -> Result<PinnedDir, Di
 mod tests {
     use std::io;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::time::Duration;
 
     use anyhow::{Context as _, Result};
     use myctx_test_basics::TestTempDir;
-    use myctx_types::StoreName;
 
     use super::*;
-    use crate::overlap::refuse_overlap_of_opened;
 
     fn temp_dir(label: &str) -> TestTempDir {
         TestTempDir::uncreated(&format!("pinned-dir-{label}"))
@@ -1076,16 +1047,6 @@ mod tests {
         assert_eq!(fs::read(root.join("blobs/obj1"))?, b"first");
 
         Ok(())
-    }
-
-    #[test]
-    fn checked_timestamp_rejects_negative_and_overflow() {
-        assert!(checked_unix_timestamp(-1, 0).is_none());
-        assert!(checked_unix_timestamp(100, -1).is_none());
-        assert!(checked_unix_timestamp(100, 1_000_000_000).is_none());
-        assert!(checked_unix_timestamp(i128::from(u64::MAX), 0).is_none());
-        let valid = checked_unix_timestamp(1_700_000_000, 500);
-        assert!(valid.is_some());
     }
 
     #[test]
@@ -1233,21 +1194,15 @@ mod tests {
             fs::set_permissions(&raced_clone, fs::Permissions::from_mode(0o755))
         })?;
         assert_eq!(
+            opened_raced.dir.identity(),
+            DirIdentity::from_metadata(&fs::metadata(&raced)?)
+        );
+        assert_eq!(
             fs::metadata(&raced)?.permissions().mode() & 0o777,
             0o755,
-            "EEXIST raced directory must not be chmodded before overlap validation"
+            "EEXIST raced directory must not be chmodded before the caller has checked it"
         );
-        // Simulate overlap validation failure against a sibling aliasing `raced`.
-        let target_name = StoreName::try_new("local_enc")?;
-        let sib_name = StoreName::try_new("local")?;
-        assert!(
-            refuse_overlap_of_opened(
-                &target_name,
-                &opened_raced.dir,
-                &[(sib_name, raced.clone())],
-            )
-            .is_err()
-        );
+        // The caller refuses the folder.
         assert!(
             !opened_raced.remove_created_leaf()?,
             "EEXIST raced directory must not be removed on validation failure"

@@ -1,0 +1,19 @@
+[package]
+name = "myctx-pinned-dir"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Changes files of myctx in a folder, so that no link leads out of it"
+
+[dependencies]
+rustix = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+myctx-test-basics = { workspace = true }
+tokio = { workspace = true, features = ["sync", "time"] }
+
+[lints]
+workspace = true

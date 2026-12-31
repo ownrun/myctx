@@ -55,7 +55,7 @@ flowchart TB
     subgraph P1["1 Engines: no database, no settings"]
         PIM["myctx-connector-imap"] --> EML["myctx-email"]
         PIM & PPA["myctx-connector-paperless"] & PBW["myctx-connector-bitwarden"] --> PAPI["myctx-connector-api"]
-        BLOBS["myctx-blobs"] --> S3["myctx-s3"]
+        BLOBS["myctx-blobs"] --> S3["myctx-s3"] & DIR["myctx-pinned-dir"]
         BLOBS --> FORMAT["myctx-file-format"] --> AGE["myctx-age-keys"]
         BLOBS --> AGE
         SEAL["myctx-sealing"] --> AGE
@@ -96,7 +96,7 @@ flowchart TB
     class ROU,MCP,WEB,MD surface
     class PLG,TRA,REC,ACC,SEA,IDN service
     class DB,SCH database
-    class PIM,PPA,PBW,PAPI,EML,BLOBS,S3,FORMAT,AGE,SEAL,GUARD,CALLER engine
+    class PIM,PPA,PBW,PAPI,EML,BLOBS,S3,DIR,FORMAT,AGE,SEAL,GUARD,CALLER engine
     class API,TYPES,SECRET,HID shared
 ```
 
@@ -126,6 +126,7 @@ Some pairs are easy to confuse:
 | `myctx-transfers` and `myctx-records` | An upload while it runs: its parts, its link, who has it open | The file once it exists: name, space, versions |
 | `myctx-transfers` and `myctx-blobs` | Knows which upload or file of which person the bytes are | Encrypts and stores bytes |
 | `myctx-blobs` and `myctx-file-format` | Keeps files and their keys on a disk or in S3 | What the bytes of an encrypted file and a key file mean. It uses neither files nor the network |
+| `myctx-blobs` and `myctx-pinned-dir` | Which folders and files a store has | Opens, writes and deletes one file in a folder, without following a link |
 | `myctx-blobs` and `myctx-s3` | What is in a store, and where: files, keys, uploads | One request to S3 and its answer. It never knows what an object is for |
 
 `myctx-mcp` does not use `myctx-console-api`. Its tools have schemas of their own, written for

@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Context as _;
+use myctx_pinned_dir::PinnedDir;
 use myctx_types::blob::{BlobError, BlobRef, BoxFuture};
 use myctx_types::{BlobId, StoreId, StoreName};
 use rustix::fs::FileType;
@@ -10,9 +11,9 @@ use serde::Serialize;
 
 use crate::blob_store::BlobStoreGc;
 use crate::blob_store::{BlobDeleteBatchResult, BlobListEntry, BlobListPage};
+use crate::file_age::checked_stat_effective_timestamp;
 use crate::layout::{LocalStoreError, is_shard_name};
 use crate::local_encrypted_store::marker::{open_store_folder, open_verified_local_root};
-use crate::pinned_dir::{PinnedDir, checked_stat_effective_timestamp};
 
 /// Summary returned by [`LocalEncryptedGcStore::sweep_tmp_orphans`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
