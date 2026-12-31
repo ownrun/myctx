@@ -119,8 +119,7 @@ pub fn build_complete_multipart_xml(parts: &[CompletedPart]) -> Result<Bytes, S3
             })
             .collect(),
     };
-    let xml = quick_xml::se::to_string(&payload)
-        .map_err(|e| S3Error::Protocol(format!("XML encode error: {e}")))?;
+    let xml = quick_xml::se::to_string(&payload)?;
     Ok(Bytes::from(xml))
 }
 
@@ -129,8 +128,7 @@ pub fn build_delete_objects_xml(keys: &[String]) -> Result<Bytes, S3Error> {
         quiet: false,
         objects: keys.iter().map(|k| DeleteObjectKeyXml { key: k }).collect(),
     };
-    let xml = quick_xml::se::to_string(&payload)
-        .map_err(|e| S3Error::Protocol(format!("XML encode error: {e}")))?;
+    let xml = quick_xml::se::to_string(&payload)?;
     Ok(Bytes::from(xml))
 }
 
@@ -166,11 +164,7 @@ pub fn try_parse_s3_xml_error(
 }
 
 pub fn parse_initiate_multipart_upload_xml(xml: &str) -> Result<String, S3Error> {
-    let parsed: InitiateMultipartUploadResultXml = quick_xml::de::from_str(xml).map_err(|e| {
-        S3Error::Protocol(format!(
-            "failed parsing InitiateMultipartUploadResult XML: {e}"
-        ))
-    })?;
+    let parsed: InitiateMultipartUploadResultXml = quick_xml::de::from_str(xml)?;
     let trimmed = parsed.upload_id.trim();
     if trimmed.is_empty() {
         return Err(S3Error::Protocol(
@@ -181,17 +175,12 @@ pub fn parse_initiate_multipart_upload_xml(xml: &str) -> Result<String, S3Error>
 }
 
 pub fn parse_complete_multipart_xml(xml: &str) -> Result<String, S3Error> {
-    let parsed: CompleteMultipartUploadResultXml = quick_xml::de::from_str(xml).map_err(|e| {
-        S3Error::Protocol(format!(
-            "failed parsing CompleteMultipartUploadResult XML: {e}"
-        ))
-    })?;
+    let parsed: CompleteMultipartUploadResultXml = quick_xml::de::from_str(xml)?;
     normalize_etag(&parsed.etag)
 }
 
 pub fn parse_list_objects_v2_xml(xml: &str) -> Result<ListObjectsV2Output, S3Error> {
-    let parsed: ListBucketResultXml = quick_xml::de::from_str(xml)
-        .map_err(|e| S3Error::Protocol(format!("failed parsing ListObjectsV2 XML: {e}")))?;
+    let parsed: ListBucketResultXml = quick_xml::de::from_str(xml)?;
 
     let is_truncated = parsed
         .is_truncated
@@ -253,8 +242,7 @@ pub fn parse_list_objects_v2_xml(xml: &str) -> Result<ListObjectsV2Output, S3Err
 }
 
 pub fn parse_delete_objects_xml(xml: &str) -> Result<DeleteObjectsOutput, S3Error> {
-    let parsed: DeleteResultXml = quick_xml::de::from_str(xml)
-        .map_err(|e| S3Error::Protocol(format!("failed parsing DeleteResult XML: {e}")))?;
+    let parsed: DeleteResultXml = quick_xml::de::from_str(xml)?;
 
     let deleted = parsed.deleted.into_iter().filter_map(|d| d.key).collect();
     let errors = parsed

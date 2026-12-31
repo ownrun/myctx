@@ -68,7 +68,7 @@ pub async fn init_local_encrypted_store(
         if let Err(err) = opened_root.remove_created_leaf()
             && err.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::warn!(error = %err, "failed to clean up temporary path");
+            tracing::warn!(path = %root.display(), error = %err, "failed to remove the new folder");
         }
         return Err(err).with_context(|| {
             format!(

@@ -217,7 +217,7 @@ impl TempPartGuard {
             && let Err(err) = tokio::fs::remove_file(path).await
             && err.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::warn!(error = %err, "failed to remove temporary blob");
+            tracing::warn!(path = %path.display(), error = %err, "failed to remove temporary blob");
         }
         self.disarm();
     }
@@ -226,10 +226,10 @@ impl TempPartGuard {
 impl Drop for TempPartGuard {
     fn drop(&mut self) {
         if let Some(path) = self.path.take()
-            && let Err(err) = std::fs::remove_file(path)
+            && let Err(err) = std::fs::remove_file(&path)
             && err.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::warn!(error = %err, "failed to clean up temporary path");
+            tracing::warn!(path = %path.display(), error = %err, "failed to clean up temporary path");
         }
     }
 }
@@ -637,7 +637,7 @@ fn sweep_stale_tmp_parts(tmp_dir: &Path, max_age: Duration) -> Result<(), DirErr
             && let Err(err) = fs::remove_file(&path)
             && err.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::warn!(error = %err, "failed to clean up temporary path");
+            tracing::warn!(path = %path.display(), error = %err, "failed to clean up temporary path");
         }
     });
     Ok(())

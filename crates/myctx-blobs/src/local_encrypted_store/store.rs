@@ -25,7 +25,7 @@ use crate::options::LocalEncryptedOptions;
 use crate::pinned_dir::{DirError, PinnedDir, PublishMethod, sync_fd};
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) local filesystem blob store.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct LocalEncryptedBlobStore {
     store_name: StoreName,
     options: LocalEncryptedOptions,
@@ -35,17 +35,6 @@ pub struct LocalEncryptedBlobStore {
     keys_dir: PinnedDir,
     marker: LocalStoreMarker,
     keys: Arc<StoreKeys>,
-}
-
-impl std::fmt::Debug for LocalEncryptedBlobStore {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LocalEncryptedBlobStore")
-            .field("store_name", &self.store_name)
-            .field("root", &self.root_dir.path())
-            .field("store_id", &self.marker.store_id)
-            .field("keys", &self.keys)
-            .finish()
-    }
 }
 
 impl LocalEncryptedBlobStore {

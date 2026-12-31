@@ -668,7 +668,7 @@ impl S3Client {
             headers_to_sign.iter().copied(),
             signable_body,
         )
-        .map_err(|e| S3Error::Signing(format!("failed to create SignableRequest: {e}")))?;
+        .map_err(|err| S3Error::Signing(err.into()))?;
 
         let (instructions, _sig) = self
             .credentials
@@ -693,27 +693,24 @@ impl S3Client {
                     .time(SystemTime::now())
                     .settings(signing_settings)
                     .build()
-                    .map_err(|e| S3Error::Signing(format!("failed to build SigV4 params: {e}")))?
+                    .map_err(|err| S3Error::Signing(err.into()))?
                     .into();
-                sign(signable_req, &signing_params)
-                    .map_err(|e| S3Error::Signing(format!("SigV4 signing failed: {e}")))
+                sign(signable_req, &signing_params).map_err(|err| S3Error::Signing(err.into()))
             })?
             .into_parts();
 
         let mut header_map = HeaderMap::new();
         extra_headers.iter().try_for_each(|(k, v)| {
-            let name = HeaderName::from_bytes(k.as_bytes())
-                .map_err(|e| S3Error::Protocol(format!("invalid header name {k:?}: {e}")))?;
-            let val = HeaderValue::from_str(v)
-                .map_err(|e| S3Error::Protocol(format!("invalid header value for {k:?}: {e}")))?;
+            let name =
+                HeaderName::from_bytes(k.as_bytes()).map_err(|err| S3Error::Signing(err.into()))?;
+            let val = HeaderValue::from_str(v).map_err(|err| S3Error::Signing(err.into()))?;
             header_map.insert(name, val);
             Ok::<_, S3Error>(())
         })?;
         instructions.headers().into_iter().try_for_each(|(k, v)| {
-            let name = HeaderName::from_bytes(k.as_bytes())
-                .map_err(|e| S3Error::Signing(format!("invalid signed header name {k:?}: {e}")))?;
-            let mut val = HeaderValue::from_str(v)
-                .map_err(|e| S3Error::Signing(format!("invalid signed header value: {e}")))?;
+            let name =
+                HeaderName::from_bytes(k.as_bytes()).map_err(|err| S3Error::Signing(err.into()))?;
+            let mut val = HeaderValue::from_str(v).map_err(|err| S3Error::Signing(err.into()))?;
             if k.eq_ignore_ascii_case("authorization")
                 || k.eq_ignore_ascii_case("x-amz-security-token")
             {
@@ -990,7 +987,25 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::key_files::S3KeyFiles;
     use crate::options::tests::test_s3_connection_and_creds;
+    use crate::options::{S3AccessKeyId, S3SecretAccessKey, S3SessionToken};
+
+    #[test]
+    fn debug_shows_no_secret() -> Result<()> {
+        let (connection, mut credentials) =
+            test_s3_connection_and_creds("https://s3.example.com".to_string(), "bucket", 120)?;
+        credentials.access_key_id = S3AccessKeyId::new("hidden-id".into());
+        credentials.secret_access_key = S3SecretAccessKey::new("hidden-key".into());
+        credentials.session_token = Some(S3SessionToken::new("hidden-token".into()));
+
+        let client = S3Client::new(&connection, &credentials)?;
+        let shown = format!("{:?}", S3KeyFiles::new(client, connection));
+
+        assert!(shown.contains("REDACTED"), "{shown}");
+        assert!(!shown.contains("hidden"), "{shown}");
+        Ok(())
+    }
 
     #[test]
     fn url_builder_handles_path_style_and_virtual_host_and_rfc3986_encoding() -> Result<()> {

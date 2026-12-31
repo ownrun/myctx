@@ -28,25 +28,12 @@ use crate::s3::{CompletedPart, MAX_UPLOAD_PARTS, PutCondition, S3Client, S3Error
 use crate::s3_encrypted_store::gc::S3EncryptedGcStore;
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) S3-compatible blob store.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct S3EncryptedBlobStore {
     store_name: StoreName,
     options: S3StoreOptions,
     client: S3Client,
     keys: Arc<StoreKeys>,
-}
-
-impl std::fmt::Debug for S3EncryptedBlobStore {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("S3EncryptedBlobStore")
-            .field("store_name", &self.store_name)
-            .field("bucket", &self.options.connection.bucket)
-            .field("prefix", &self.options.connection.prefix)
-            .field("keys", &self.keys)
-            .field("upload_cutoff_bytes", &self.options.upload_cutoff_bytes)
-            .field("chunks_per_part", &self.options.chunks_per_part)
-            .finish()
-    }
 }
 
 /// Drop guard that triggers a best-effort background `AbortMultipartUpload` if a streaming

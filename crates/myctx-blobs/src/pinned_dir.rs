@@ -465,7 +465,7 @@ impl PinnedDir {
                 unlinkat(&*self.fd, name, AtFlags::empty()).map_err(std::io::Error::from)
                 && err.kind() != std::io::ErrorKind::NotFound
             {
-                tracing::warn!(error = %err, "failed to clean up temporary path");
+                tracing::warn!(path = %self.path.join(name).display(), error = %err, "failed to clean up temporary path");
             }
             return Err(err);
         }
@@ -757,7 +757,7 @@ impl Drop for RemoveOnDrop {
                 self.dir.unlink_child(&name)
             };
             if let Err(err) = result {
-                tracing::warn!(error = %err, "failed to clean up temporary entry");
+                tracing::warn!(path = %self.dir.path().join(&name).display(), error = %err, "failed to clean up temporary entry");
             }
         }
     }
@@ -784,7 +784,7 @@ impl OpenedOrCreatedRootDir {
         match unlinkat(&parent_fd, leaf_name.as_os_str(), AtFlags::REMOVEDIR) {
             Ok(()) => {
                 if let Err(err) = sync_fd(&parent_fd) {
-                    tracing::warn!(error = %err, "failed to sync parent after removing directory");
+                    tracing::warn!(path = %self.dir.path().display(), error = %err, "failed to sync parent after removing directory");
                 }
                 Ok(true)
             }
