@@ -6,10 +6,10 @@ use myctx_file_encryption::MAX_KEY_FILE_BYTES;
 use myctx_pinned_dir::{DirError, PinnedDir};
 use myctx_types::StoreName;
 
-use crate::layout::{
+use crate::encrypted_store::local::read_and_validate_marker;
+use crate::local_folder::layout::{
     LOCAL_STORE_MARKER_FILE, LocalStoreError, refuse_encrypted_store, refuse_plaintext_store,
 };
-use crate::local_encrypted_store::read_and_validate_marker;
 use crate::options::EncryptionOptions;
 
 /// Check a local store without changing it, and return what a backup must contain. A plaintext store

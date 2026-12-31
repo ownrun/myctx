@@ -6,7 +6,7 @@ use myctx_s3::{PutCondition, S3Client, S3Error};
 use myctx_types::GenerationId;
 use myctx_types::blob::BoxFuture;
 
-use crate::key_files::{
+use crate::encrypted_store::key_files::{
     KeyFileVersion, KeyFiles, KeyStoreError, ListedGenerations, VersionedKeyFile,
     classify_key_file_name,
 };

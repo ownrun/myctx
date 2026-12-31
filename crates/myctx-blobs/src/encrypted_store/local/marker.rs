@@ -1,3 +1,5 @@
+//! The file `.myctx-store`, which says which store a folder is.
+
 use std::path::Path;
 
 use jiff::Timestamp;
@@ -6,7 +8,7 @@ use myctx_types::{StoreId, StoreName};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::layout::{
+use crate::local_folder::layout::{
     LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LOCAL_STORE_MARKER_FILE, LocalStoreError,
     refuse_plaintext_store,
 };
@@ -169,7 +171,7 @@ mod tests {
         write_marker_exclusive(&root, &marker)?;
         assert_eq!(
             fs::read_to_string(dir.join(".myctx-store"))?,
-            include_str!("../../tests/stores/saved/marker.json")
+            include_str!("../../../tests/stores/saved/marker.json")
         );
         assert_eq!(read_marker_from_dir(&root)?, Some(marker));
         Ok(())
@@ -194,7 +196,7 @@ mod tests {
         let read = || read_and_validate_marker(&root, id, &name, true);
         assert!(matches!(read(), Err(LocalStoreError::NoMarker { .. })));
 
-        let saved = include_str!("../../tests/stores/saved/marker.json");
+        let saved = include_str!("../../../tests/stores/saved/marker.json");
         let file = dir.join(".myctx-store");
         fs::write(&file, saved)?;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;

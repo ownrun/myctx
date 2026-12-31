@@ -1,3 +1,5 @@
+//! Lists and deletes encrypted files and unfinished uploads in S3, without the keys. The caller decides which.
+
 use std::collections::HashMap;
 
 use anyhow::Context as _;

@@ -1,3 +1,5 @@
+//! What every store can do.
+
 use std::io::Cursor;
 use std::pin::Pin;
 use std::time::SystemTime;

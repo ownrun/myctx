@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use clap::Args;
-use myctx_blobs::{qualify_local_store, qualify_s3_store};
+use myctx_blobs::maintenance::{qualify_local_store, qualify_s3_store};
 use myctx_config::Config;
 use myctx_config::stores;
 use myctx_types::{S3Prefix, StoreName};

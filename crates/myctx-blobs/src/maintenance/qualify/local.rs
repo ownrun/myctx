@@ -9,7 +9,7 @@ use rustix::io::Errno;
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::layout::{refuse_encrypted_store, refuse_plaintext_store};
+use crate::local_folder::layout::{refuse_encrypted_store, refuse_plaintext_store};
 
 /// Individual probe outcome returned by [`qualify_local_store`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

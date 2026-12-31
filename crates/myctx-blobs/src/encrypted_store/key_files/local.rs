@@ -7,7 +7,7 @@ use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
 
-use crate::key_files::{
+use crate::encrypted_store::key_files::{
     KeyFileVersion, KeyFiles, KeyStoreError, ListedGenerations, VersionedKeyFile,
     classify_key_file_name,
 };
@@ -196,8 +196,8 @@ mod tests {
     use myctx_types::StoreName;
 
     use super::*;
-    use crate::key_files::tests::new_key;
-    use crate::local_encrypted_store::{init_local_encrypted_store, open_local_key_files};
+    use crate::encrypted_store::key_files::tests::new_key;
+    use crate::encrypted_store::local::{init_local_encrypted_store, open_local_key_files};
 
     #[tokio::test]
     async fn the_list_of_keys_has_only_regular_files_with_exact_names() -> Result<()> {

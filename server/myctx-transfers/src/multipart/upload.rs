@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
-use myctx_blobs::uploads::{
+use myctx_blobs::multipart_uploads::{
     PartSizes, ResumedUpload, RunningHash, StorePartError, StoredPart, UploadPart,
 };
 use myctx_caller::ServiceError;

@@ -1,3 +1,5 @@
+//! All stores of a server, by their names.
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -12,11 +14,11 @@ use tokio::io::AsyncRead;
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
 use crate::encrypted_store::EncryptedStore;
-use crate::key_files::OpenStoreError;
+use crate::encrypted_store::key_files::OpenStoreError;
+use crate::encrypted_store::multipart_uploads::MultipartUploadStore;
+use crate::local_folder::overlap::{OverlapError, refuse_overlapping_stores};
 use crate::local_plaintext_store::LocalPlaintextBlobStore;
 use crate::options::{EncryptedStoreOptions, RecipientPolicy, StoreOptions};
-use crate::overlap::{OverlapError, refuse_overlapping_stores};
-use crate::uploads::MultipartUploadStore;
 
 /// Concrete backend entry managed by [`StoreRegistry`].
 #[derive(Clone, Debug)]

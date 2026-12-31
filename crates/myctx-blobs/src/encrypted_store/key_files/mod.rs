@@ -16,7 +16,7 @@ use tokio::task::JoinError;
 
 pub use self::local::LocalKeyFiles;
 pub use self::s3::S3KeyFiles;
-use crate::layout::LocalStoreError;
+use crate::local_folder::layout::LocalStoreError;
 use crate::options::EncryptionOptions;
 
 /// The version of a key file. With it, a file that changed in the meantime is not replaced.

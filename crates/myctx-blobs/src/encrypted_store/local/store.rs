@@ -1,3 +1,5 @@
+//! Encrypted files in a folder.
+
 use std::io::{ErrorKind, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 use std::pin::Pin;
@@ -16,12 +18,12 @@ use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
-use crate::key_files::{LocalKeyFiles, OpenStoreError, open_store_keys};
-use crate::layout::LocalStoreError;
-use crate::local_encrypted_store::gc::delete_local_encrypted_blob_sync;
-use crate::local_encrypted_store::marker::{
+use crate::encrypted_store::key_files::{LocalKeyFiles, OpenStoreError, open_store_keys};
+use crate::encrypted_store::local::gc::delete_local_encrypted_blob_sync;
+use crate::encrypted_store::local::marker::{
     LocalStoreMarker, open_store_folder, open_verified_local_root, read_and_validate_marker,
 };
+use crate::local_folder::layout::LocalStoreError;
 use crate::options::LocalEncryptedOptions;
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) local filesystem blob store.

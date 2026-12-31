@@ -1,3 +1,10 @@
+//! Stores that encrypt their files, in a folder or in S3.
+
+pub mod key_files;
+pub mod local;
+pub mod multipart_uploads;
+pub mod s3;
+
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -8,10 +15,10 @@ use myctx_types::{BlobId, Sha256Hex, StoreId, StoreName};
 use tokio::io::AsyncRead;
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
-use crate::key_files::{KeyFiles as _, KeyStoreError, OpenStoreError};
-use crate::local_encrypted_store::LocalEncryptedBlobStore;
+use crate::encrypted_store::key_files::{KeyFiles as _, KeyStoreError, OpenStoreError};
+use crate::encrypted_store::local::LocalEncryptedBlobStore;
+use crate::encrypted_store::s3::S3EncryptedBlobStore;
 use crate::options::{EncryptedStoreOptions, EncryptionOptions};
-use crate::s3_encrypted_store::S3EncryptedBlobStore;
 
 /// Unified handle over any application-encrypted (`LCB2` + `age 0.13` PQ) blob store backend.
 #[derive(Clone, Debug)]
