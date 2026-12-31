@@ -16,8 +16,7 @@ pub struct ProviderCheck {
 /// BGE-M3 weights. The last one changes a lot if a provider shortens long input.
 const BGE_M3_DISTANCES: [f64; 3] = [0.1448, 0.6210, 0.2381];
 
-/// Cosine distance, the measure search ranks by.
-fn distance(a: &[f32], b: &[f32]) -> f64 {
+fn cosine_distance(a: &[f32], b: &[f32]) -> f64 {
     let dot = |a: &[f32], b: &[f32]| -> f64 {
         a.iter()
             .zip(b)
@@ -31,7 +30,7 @@ fn matches_bge_m3(query: &Embedding, passages: &[Embedding]) -> bool {
     passages
         .iter()
         .zip(BGE_M3_DISTANCES)
-        .all(|(p, expected)| (distance(query, p) - expected).abs() < 0.01)
+        .all(|(p, expected)| (cosine_distance(query, p) - expected).abs() < 0.01)
 }
 
 impl EmbeddingProvider {

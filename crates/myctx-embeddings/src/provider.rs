@@ -97,7 +97,9 @@ impl Endpoint {
 )]
 pub struct ModelName(String);
 
-/// How many numbers a vector has. The columns for vectors and models have the same limits.
+pub(crate) const MAX_DIMENSIONS: usize = 4096;
+
+/// How many numbers a vector has.
 #[nutype(
     validate(with = check_dimensions, error = DimensionsOutsideLimit),
     derive(Debug, Clone, Copy)
@@ -105,11 +107,11 @@ pub struct ModelName(String);
 pub struct EmbeddingDimensions(usize);
 
 #[derive(Debug, thiserror::Error)]
-#[error("must be between 2 and 4096, not {0}.")]
+#[error("must be between 2 and {MAX_DIMENSIONS}, not {0}.")]
 pub struct DimensionsOutsideLimit(usize);
 
 fn check_dimensions(entered: &usize) -> Result<(), DimensionsOutsideLimit> {
-    if (2..=4096).contains(entered) {
+    if (2..=MAX_DIMENSIONS).contains(entered) {
         Ok(())
     } else {
         Err(DimensionsOutsideLimit(*entered))

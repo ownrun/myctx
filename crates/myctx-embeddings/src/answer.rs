@@ -86,6 +86,10 @@ mod tests {
         r#"[{"index":0,"embedding":[1,2]},{"index":0,"embedding":[3,4]}]"#,
         Some(INCOMPLETE)
     )]
+    #[case::one_more(
+        r#"[{"index":0,"embedding":[1,2]},{"index":1,"embedding":[3,4]},{"index":2,"embedding":[5,6]}]"#,
+        Some(INCOMPLETE)
+    )]
     #[case::other_size(
         r#"[{"index":0,"embedding":[1,2]},{"index":1,"embedding":[3,4,5]}]"#,
         Some("the model gives vectors with 3 dimensions, not 2")
@@ -96,6 +100,10 @@ mod tests {
     )]
     #[case::infinite(
         r#"[{"index":0,"embedding":[1,2]},{"index":1,"embedding":[1,1e39]}]"#,
+        Some(UNREADABLE)
+    )]
+    #[case::minus_infinite(
+        r#"[{"index":0,"embedding":[1,2]},{"index":1,"embedding":[1,-1e39]}]"#,
         Some(UNREADABLE)
     )]
     fn each_text_has_one_good_vector(

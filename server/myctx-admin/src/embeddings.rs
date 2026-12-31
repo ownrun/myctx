@@ -4,8 +4,8 @@ use myctx_config::embedding_profiles_from_env;
 use myctx_schema::check_version;
 use sqlx::PgPool;
 
-use super::database::{DatabaseUrlArg, with_owner_pool};
-use super::embedding_models::{self, ModelAction};
+use crate::database::{DatabaseUrlArg, with_owner_pool};
+use crate::embedding_models::{self, ModelAction};
 use crate::owner::OwnerTx;
 use crate::owner::assert_owner;
 

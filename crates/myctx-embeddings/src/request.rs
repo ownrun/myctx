@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::embedding::Embedding;
 use crate::error::EmbeddingError;
-use crate::provider::{BGE_M3_AT_CLOUDFLARE, BgeM3Provider, EmbeddingProvider};
+use crate::provider::{BGE_M3_AT_CLOUDFLARE, BgeM3Provider, EmbeddingProvider, MAX_DIMENSIONS};
 
 /// The most texts of one request.
 pub const BATCH_SIZE: usize = 8;
@@ -32,10 +32,13 @@ fn client(is_local: bool) -> Result<Client, reqwest::Error> {
     }
 }
 
+fn openai_body(model: &str, texts: &[&str]) -> Value {
+    json!({"model": model, "input": texts, "encoding_format": "float"})
+}
+
 impl EmbeddingProvider {
     /// Still without the token.
     fn request(&self, client: &Client, texts: &[&str]) -> RequestBuilder {
-        let mut body = json!({"model": self.model(), "input": texts, "encoding_format": "float"});
         match self {
             Self::Cloudflare { account_id, .. } => client
                 .post(format!(
@@ -44,15 +47,19 @@ impl EmbeddingProvider {
                 ))
                 .json(&json!({"text": texts})),
             Self::BgeM3 { provider, .. } => {
+                let (address, model) = provider.address_and_model();
+                let mut body = openai_body(model, texts);
                 if *provider == BgeM3Provider::OpenRouter {
                     // By default it may pass the text on to a company that stores it.
                     body["provider"] = json!({"data_collection": "deny"});
                 }
-                client.post(provider.address_and_model().0).json(&body)
+                client.post(address).json(&body)
             }
-            Self::OpenAiCompatible { endpoint, .. } => {
-                client.post(endpoint.url().clone()).json(&body)
-            }
+            Self::OpenAiCompatible {
+                endpoint, model, ..
+            } => client
+                .post(endpoint.url().clone())
+                .json(&openai_body(model.as_ref(), texts)),
         }
     }
 
@@ -88,7 +95,7 @@ impl EmbeddingProvider {
         let mut answer = Vec::new();
         while let Some(part) = response.chunk().await? {
             // 32 bytes for each number of the longest vector.
-            if answer.len() + part.len() > 128 * 1024 * texts.len() {
+            if answer.len() + part.len() > 32 * MAX_DIMENSIONS * texts.len() {
                 return Err(EmbeddingError::Failed(anyhow::anyhow!(
                     "oversized embedding response"
                 )));
@@ -110,7 +117,6 @@ mod tests {
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::{IntoResponse, Response};
     use rstest::rstest;
-    use serde_json::Value;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
 
@@ -180,10 +186,11 @@ mod tests {
             provider: name.parse()?,
             token_file: token_file(),
         };
-        assert_eq!(provider.name(), name);
+        assert_eq!((provider.name(), provider.model()), (name, model));
         // The saved vectors stay valid if somebody changes to another provider.
         assert_eq!(provider.model_key(), cloudflare()?.model_key());
         assert_eq!(provider.dimensions(), cloudflare()?.dimensions());
+        assert!(!provider.accepts_protected_inputs());
         let mut body = json!({"model": model, "input": ["a", "b"], "encoding_format": "float"});
         if name == "openrouter" {
             body["provider"] = json!({"data_collection": "deny"});
