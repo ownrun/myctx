@@ -17,8 +17,8 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
-use super::archive::{check_edit, lock_record};
 use crate::Records;
+use crate::documents::archive::{check_edit, lock_record};
 use crate::texts::{StoredText, stored_text};
 
 /// Fields a save under a key may leave out. An omitted field keeps its stored value.

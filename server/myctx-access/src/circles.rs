@@ -1499,7 +1499,7 @@ pub async fn move_records_in_tx(
         files_left_out: Vec::new(),
     };
     if let Ok(circle) = CircleName::try_new(target.as_str())
-        && out.changed()
+        && out.records.iter().any(|record| record.changed)
     {
         out.files_left_out = files_not_in(tx, to_move, &circle).await?;
     }

@@ -16,7 +16,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 
-use super::{StoreFixture, begin_as, protect};
+use crate::{StoreFixture, begin_as, protect};
 
 pub async fn publication(env: &StoreFixture) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;

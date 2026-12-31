@@ -66,7 +66,7 @@ async fn fetch_document_diag(
     document_id: RecordUuid,
 ) -> Result<PgRow, ServiceError> {
     sqlx::query(
-        "SELECT id, kind, space, title, tags, starts_on, ends_on, sensitive, revision, archived_at, updated_at,
+        "SELECT id, kind, starts_on, ends_on, sensitive, revision, archived_at, updated_at,
                 context.has_scope(CASE kind WHEN 'file' THEN 'vault:write' ELSE 'context:write' END) AS may_write,
                 context.may_edit(id) AS may_edit,
                 context.person_name(updated_by) AS updated_by,

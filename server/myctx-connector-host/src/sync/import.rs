@@ -26,15 +26,15 @@ use myctx_types::{
 };
 use sqlx::Row;
 
-use super::item::open_item;
-use super::types::{
-    ConnectedAccountImportStats, ConnectedAccountImportedEmailSummary, ImportEmailStatus,
-    ImportOptions, ImportOutcome, ImportRequest, Original, SyncAuditContext,
-};
-use super::{ConnectedAccountSyncEngine, items_of};
 use crate::Connections;
 use crate::error::service_error;
 use crate::store::{ConnectedAccountAuditAction, refuse_deleted_in_tx};
+use crate::sync::item::open_item;
+use crate::sync::types::{
+    ConnectedAccountImportStats, ConnectedAccountImportedEmailSummary, ImportEmailStatus,
+    ImportOptions, ImportOutcome, ImportRequest, Original, SyncAuditContext,
+};
+use crate::sync::{ConnectedAccountSyncEngine, items_of};
 
 impl ConnectedAccountSyncEngine {
     /// Import one item, or one conversation, as one document with its files.
@@ -916,8 +916,8 @@ mod tests {
     use myctx_types::{EffectiveScopes, UserId};
     use sqlx::types::Uuid;
 
-    use super::super::item::name_item;
     use super::*;
+    use crate::sync::item::name_item;
 
     #[test]
     fn an_import_takes_the_items_of_one_connected_account() -> anyhow::Result<()> {

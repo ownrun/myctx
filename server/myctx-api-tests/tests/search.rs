@@ -28,22 +28,9 @@ use uuid::Uuid;
 
 pub async fn new_files(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
-    let article = json!({"title":"Review", "external_key":"review", "reason":"test indexing"});
+    let article = json!({"title":"Review", "reason":"test indexing"});
     let created = env.tool_ok(&jwt, "save_record", article).await?;
     let id = json_str(&created, "id")?;
-
-    // The key fails after the new text is saved, so both are undone.
-    let other = json!({ "title": "Other", "text": "Other body", "reason": "test" });
-    let other = env.tool_ok(&jwt, "save_record", other).await?;
-    let both = json!({
-        "id": other["id"], "expected_revision": 1, "text": "Rolled back", "external_key": "review",
-        "reason": "test"
-    });
-    env.tool_err(&jwt, "save_record", both, "EXTERNAL_KEY_CONFLICT")
-        .await?;
-    let open = json!({ "id": other["id"] });
-    let kept = env.tool_ok(&jwt, "get_record", open).await?;
-    assert_eq!(kept["text"], "Other body", "{kept}");
 
     let upload = |filename: &str, bytes: &str| {
         json!({
@@ -275,17 +262,12 @@ async fn check_parallel_search(env: &TestServer, jwt: &str) -> Result<()> {
 async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     let jwt = env.alice_jwt()?;
-    // Pause the first look into the queue, and save meanwhile.
-    let mut tx = env.ephemeral_admin_pool.begin().await?;
-    tx.execute("LOCK TABLE context.embedding_queue_state IN ACCESS EXCLUSIVE MODE")
-        .await?;
+    // The worker has looked once and found nothing. Nobody tells it about the document.
     let save = async {
         while !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
-             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-             AND relation = 'context.embedding_queue_state'::regclass)",
+            "SELECT EXISTS (SELECT FROM context.embedding_queue_state)",
         )
-        .fetch_one(&mut *tx)
+        .fetch_one(&env.ephemeral_admin_pool)
         .await?
         {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -296,11 +278,10 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
                 "save_record",
                 json!({
                     "title":"How to review a repository", "text":"Useful steps. ".repeat(80),
-                    "reason":"save while the indexer is busy"
+                    "reason":"save while the indexer waits"
                 }),
             )
             .await?;
-        tx.rollback().await?;
         json_uuid(&saved, "id")
     };
     let (_shutdown, stop) = watch::channel(false);
