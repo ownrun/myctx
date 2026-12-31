@@ -256,6 +256,7 @@ async fn nothing_starts_without_the_main_key_of_the_database() -> Result<()> {
             .await?;
         let report = String::from_utf8(doctor.stdout)?;
         assert!(report.contains(reason), "{report}");
+        assert!(!doctor.status.success(), "{report}");
         Ok(())
     })
     .await

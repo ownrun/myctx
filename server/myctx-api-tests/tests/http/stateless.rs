@@ -14,6 +14,7 @@ use myctx_records::signals::Signals;
 use myctx_server::options::pool_options;
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_server::fixtures::{TestServer, json_str, with_fixture};
+use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::{FilesState, MintUploadRequest, UploadState, UploadToken};
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, TokenHash};
@@ -35,12 +36,12 @@ fn upload_token(link: &serde_json::Value) -> anyhow::Result<UploadToken> {
 fn replica_app(
     env: &TestServer,
     files: &Arc<FilesState>,
-    pools: &DbPools,
+    (pools, keys): (&DbPools, &Keys),
 ) -> anyhow::Result<Router> {
     build_app(ServerComponents {
         config: env.config.clone(),
         pools: pools.clone(),
-        keys: env.keys.clone(),
+        keys: keys.clone(),
         signals: Signals::default(),
         oauth: env.oauth.clone(),
         files: files.clone(),
@@ -48,19 +49,20 @@ fn replica_app(
     })
 }
 
-/// Another server for the same data, and its connections to the database.
-async fn replica(env: &TestServer) -> anyhow::Result<(Arc<FilesState>, DbPools)> {
+/// Another server for the same data, with its connections to the database and the key that it opened itself.
+async fn replica(env: &TestServer) -> anyhow::Result<(Arc<FilesState>, DbPools, Keys)> {
     let mut options = (**env.files.transfers.options()).clone();
     options.max_concurrent_transfers = 1;
     let pools = DbPools::connect(&pool_options(&env.config)?).await?;
+    let keys = Keys::load(pools.system(), env.config.secrets.main_key.as_ref()).await?;
     let state = FilesState::new(
         Arc::new(options),
         pools.clone(),
-        env.keys.clone(),
+        keys.clone(),
         Signals::default(),
         Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),
     );
-    Ok((Arc::new(state), pools))
+    Ok((Arc::new(state), pools, keys))
 }
 
 #[rstest]
@@ -74,7 +76,7 @@ where
     F: AsyncFnOnce(&TestServer, &Arc<FilesState>) -> anyhow::Result<()>,
 {
     with_fixture("", Default::default(), None, async |env| {
-        let (state, _) = replica(env).await?;
+        let (state, ..) = replica(env).await?;
         scenario(env, &state).await
     })
     .await
@@ -83,8 +85,8 @@ where
 #[tokio::test]
 async fn file_links_survive_replica_and_connection_failures() -> anyhow::Result<()> {
     with_server(async |env| {
-        let (state, pools) = replica(env).await?;
-        Box::pin(shared_state(env, &state, &pools)).await
+        let (state, pools, keys) = replica(env).await?;
+        Box::pin(shared_state(env, &state, (&pools, &keys))).await
     })
     .await
 }
@@ -93,7 +95,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     env: &TestServer,
     state: &Arc<FilesState>,
 ) -> anyhow::Result<()> {
-    let app = replica_app(env, state, &env.pools)?;
+    let app = replica_app(env, state, (&env.pools, &env.keys))?;
     let caps = state.links();
 
     let request = MintUploadRequest {
@@ -246,7 +248,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
     env: &TestServer,
     state: &Arc<FilesState>,
 ) -> anyhow::Result<()> {
-    let app = replica_app(env, state, &env.pools)?;
+    let app = replica_app(env, state, (&env.pools, &env.keys))?;
     let caps = state.links();
     let (tok, _) = caps
         .mint_upload(MintUploadRequest {
@@ -355,7 +357,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
 async fn shared_state(
     env: &TestServer,
     peer: &Arc<FilesState>,
-    peer_pools: &DbPools,
+    (peer_pools, peer_keys): (&DbPools, &Keys),
 ) -> anyhow::Result<()> {
     use myctx_test_server::fixtures::json_uuid;
     use serde_json::json;
@@ -433,7 +435,7 @@ async fn shared_state(
     )
     .execute(&env.ephemeral_admin_pool)
     .await?;
-    let interrupted = replica_app(env, peer, peer_pools)?
+    let interrupted = replica_app(env, peer, (peer_pools, peer_keys))?
         .oneshot(upload()?)
         .await?;
     sqlx::raw_sql(
@@ -473,8 +475,8 @@ async fn shared_state(
             ),
         ))?;
     let (first, second) = tokio::try_join!(
-        replica_app(env, peer, peer_pools)?.oneshot(form),
-        replica_app(env, &Arc::new(issuer.clone()), &env.pools)?.oneshot(upload()?)
+        replica_app(env, peer, (peer_pools, peer_keys))?.oneshot(form),
+        replica_app(env, &Arc::new(issuer.clone()), (&env.pools, &env.keys))?.oneshot(upload()?)
     )?;
     assert!(
         matches!(
@@ -487,7 +489,7 @@ async fn shared_state(
     );
     drop((first, second));
     assert_eq!(
-        replica_app(env, peer, peer_pools)?
+        replica_app(env, peer, (peer_pools, peer_keys))?
             .oneshot(upload()?)
             .await?
             .status(),
@@ -568,7 +570,7 @@ async fn shared_state(
             .await;
         assert!(err.is_err());
     }
-    let exhausted = replica_app(env, peer, peer_pools)?
+    let exhausted = replica_app(env, peer, (peer_pools, peer_keys))?
         .oneshot(Request::get(format!("/u/{}", retry_token.as_ref().expose())).body(Body::empty())?)
         .await?;
     assert_eq!(exhausted.status(), StatusCode::GONE);
@@ -610,12 +612,14 @@ async fn shared_state(
             )
             .body(Body::empty())
     };
-    let app = replica_app(env, &Arc::new(issuer), &env.pools)?;
+    let app = replica_app(env, &Arc::new(issuer), (&env.pools, &env.keys))?;
     let mut range = fetch()?;
     range
         .headers_mut()
         .insert(header::RANGE, "bytes=0-2".parse()?);
-    let response = replica_app(env, peer, peer_pools)?.oneshot(range).await?;
+    let response = replica_app(env, peer, (peer_pools, peer_keys))?
+        .oneshot(range)
+        .await?;
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(
         &axum::body::to_bytes(response.into_body(), 3).await?[..],
@@ -627,7 +631,7 @@ async fn shared_state(
     );
     peer_pools.close().await;
     assert_eq!(
-        replica_app(env, peer, peer_pools)?
+        replica_app(env, peer, (peer_pools, peer_keys))?
             .oneshot(upload()?)
             .await?
             .status(),
