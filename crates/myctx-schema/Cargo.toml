@@ -16,7 +16,7 @@ myctx-hidden-text = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-types = { workspace = true }
 sha2 = { workspace = true }
-sqlx = { workspace = true, features = ["migrate", "macros", "uuid", "json"] }
+sqlx = { workspace = true, features = ["migrate", "macros", "uuid"] }
 
 [dev-dependencies]
 myctx-admin = { workspace = true }

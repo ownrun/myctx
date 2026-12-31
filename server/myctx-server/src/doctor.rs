@@ -189,9 +189,9 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
 async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     let result = async {
         let pools = DbPools::connect(&pool_options(config)?).await?;
-        open_keys(&pools, config.secrets.main_key.as_ref()).await?;
         let check_res = async {
             myctx_schema::check_version(pools.system()).await?;
+            open_keys(&pools, config.secrets.main_key.as_ref()).await?;
             boot_self_check(&pools).await
         }
         .await;

@@ -10,9 +10,9 @@ use crate::names;
 /// All of `sql/rules/` in the order of the numbers. The first file removes the loaded rules.
 static RULES: Migrator = sqlx::migrate!("sql/rules");
 
-/// Identifies the rules of this binary.
-fn rules_version() -> String {
-    let hash = RULES
+/// Another text in any of the files gives another version.
+fn version_of(rules: &Migrator) -> String {
+    let hash = rules
         .iter()
         .fold(Sha256::new_with_prefix(names::RULE), |hash, file| {
             hash.chain_update(file.sql.as_ref())
@@ -29,7 +29,7 @@ async fn loaded_rules_version(db: impl PgExecutor<'_>) -> sqlx::Result<Option<St
 
 /// Whether the database has exactly the rules of this binary.
 pub(crate) async fn has_these_rules(db: impl PgExecutor<'_>) -> sqlx::Result<bool> {
-    Ok(loaded_rules_version(db).await? == Some(rules_version()))
+    Ok(loaded_rules_version(db).await? == Some(version_of(&RULES)))
 }
 
 pub(crate) async fn access_problems(db: impl PgExecutor<'_>) -> Result<Vec<String>> {
@@ -72,8 +72,27 @@ pub(crate) async fn load_rules(conn: &mut PgConnection) -> Result<()> {
     }
     conn.execute(AssertSqlSafe(format!(
         "COMMENT ON SCHEMA context IS '{}'",
-        rules_version()
+        version_of(&RULES)
     )))
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlx::SqlSafeStr as _;
+
+    use super::*;
+
+    /// Otherwise an upgrade without a migration would keep the old rules.
+    #[test]
+    fn a_change_in_any_file_changes_the_version() {
+        let version = version_of(&RULES);
+        (0..RULES.iter().count()).for_each(|changed| {
+            let mut files: Vec<_> = RULES.iter().cloned().collect();
+            files[changed].sql =
+                AssertSqlSafe(format!("{} ", files[changed].sql.as_str())).into_sql_str();
+            assert_ne!(version_of(&Migrator::with_migrations(files)), version);
+        });
+    }
 }

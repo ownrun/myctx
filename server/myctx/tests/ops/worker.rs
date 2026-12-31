@@ -239,24 +239,33 @@ async fn nothing_starts_without_the_main_key_of_the_database() -> Result<()> {
             .execute(&db.admin)
             .await?;
         let dir = TestTempDir::new("cli-worker")?;
-        let reason = "MYCTX_MAIN_KEY_FILE and MYCTX_MAIN_KEY are missing";
+        let refused_because = async |reason: &str| -> Result<()> {
+            let ready = "myctx listening";
+            let refused =
+                while_running(dir.path(), &url, &["serve"], ready, async |_log| Ok(())).await;
+            let error = format!("{:#}", refused.err().context("the server started")?);
+            assert!(error.contains(reason), "{error}");
 
-        let ready = "myctx listening";
-        let refused = while_running(dir.path(), &url, &["serve"], ready, async |_log| Ok(())).await;
-        let error = format!("{:#}", refused.err().context("served without the key")?);
-        assert!(error.contains(reason), "{error}");
+            let doctor = Command::new(env!("CARGO_BIN_EXE_myctx"))
+                .env_clear()
+                .env("MYCTX_CONFIG_TOML", config(dir.path()))
+                .env("MYCTX_DB_URL", &url)
+                .current_dir(dir.path())
+                .arg("doctor")
+                .output()
+                .await?;
+            let report = String::from_utf8(doctor.stdout)?;
+            assert!(report.contains(reason), "{report}");
+            assert!(!doctor.status.success(), "{report}");
+            Ok(())
+        };
+        refused_because("MYCTX_MAIN_KEY_FILE and MYCTX_MAIN_KEY are missing").await?;
 
-        let doctor = Command::new(env!("CARGO_BIN_EXE_myctx"))
-            .env_clear()
-            .env("MYCTX_CONFIG_TOML", config(dir.path()))
-            .env("MYCTX_DB_URL", &url)
-            .current_dir(dir.path())
-            .arg("doctor")
-            .output()
+        // An upgrade can still add or change the key, so the version comes first.
+        sqlx::query("UPDATE public._sqlx_migrations SET success = false")
+            .execute(&db.admin)
             .await?;
-        let report = String::from_utf8(doctor.stdout)?;
-        assert!(report.contains(reason), "{report}");
-        assert!(!doctor.status.success(), "{report}");
+        refused_because("Run `myctx db migrate`").await?;
         Ok(())
     })
     .await
