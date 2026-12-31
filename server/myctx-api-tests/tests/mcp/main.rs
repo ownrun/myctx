@@ -367,6 +367,11 @@ async fn a_whole_thread() -> Result<()> {
 }
 
 #[tokio::test]
+async fn settings_count_when_the_mailbox_answers() -> Result<()> {
+    with_server(async |env| imports::settings_count_when_the_mailbox_answers(env).await).await
+}
+
+#[tokio::test]
 async fn originals_of_sensitive_records() -> Result<()> {
     with_server(async |env| imports::originals_of_sensitive_records(env).await).await
 }

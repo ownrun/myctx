@@ -153,12 +153,12 @@ not a part of `search`: an app that always allows `search` must not list all log
 **The answer with `thread`:**
 
 - `messages`: the mails with their text, the oldest first. Each has `item`, `from`, `to`, `subject`, `date`, `folder`, `text`, `text_truncated`, `attachments` and `import_status`. If the texts are too long together, short ones stay whole and long ones are cut.
-- `without_text`: `item`, `from`, `subject` and `date` of the mails without a text here, because they are too old, too big, alone or together, or came too late. The assistant can try to open them one by one.
+- `without_text`: `item`, `from`, `subject` and `date` of the mails without a text here, because they are not among the newest, too big, alone or together, or came too late. The assistant can try to open them one by one.
 - `complete`: `false` if a text is missing, or if a mail of the folders below can be missing, for example because the mail server refused one or marks none for sent mails. A mail in any other folder is missing without a word.
 
-**Where it looks:** in the folder of the mail, the inbox, the folders that the mail server marks for sent mails and as the archive, and the folders in the settings of the account. In Gmail it looks in the folder with all mails, if Gmail shows it to myctx. It does not look in what the mail server marks as trash, spam or drafts.
+**Where it looks:** in the folder of the mail, the inbox, the folders that the mail server marks for sent mails and as the archive, and the folders in the settings of the account. In Gmail it looks in the folder with all mails, if Gmail shows it to myctx, for the thread as Gmail sees it and for the IDs. Nobody has tried yet if Gmail finds all of these IDs, so a mail that Gmail puts into another thread can be missing without a word. It does not look in what the mail server marks as trash, spam or drafts.
 
-**Limits with `thread`:** up to 100 mails, with the text of the newest 25. It may take two thirds of the time for the whole call, and then returns what it has. It fails if it has not found the `item` itself by then. Mails belong together by the IDs in their headers, and the same subject alone is not enough. Mails with the same ID, date, sender and subject count as one. Reading does not mark a mail as read.
+**Limits with `thread`:** up to 100 mails, with the text of the `item` and the newest others, 25 in all. It may take two thirds of the time for the whole call, and then returns what it has. It fails if it has not found the `item` itself by then. Mails belong together by the IDs in their headers, and the same subject alone is not enough. Mails with the same ID, date, sender and subject count as one. Reading does not mark a mail as read.
 
 If a mail of the answer is in the trash of myctx, the whole thread is not found. myctx checks this, and what is sensitive, for all these mails before it returns any of them. It cannot check a mail that has no ID and whose text is missing here, so it leaves that one out, and `complete` is `false`. If this is the `item` itself, the call fails.
 

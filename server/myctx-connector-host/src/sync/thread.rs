@@ -39,7 +39,8 @@ impl ConnectedAccountSyncEngine {
             .iter_mut()
             .flat_map(|one| std::mem::take(&mut one.preview.saved_keys))
             .collect();
-        self.require_original(auth, saved_keys, false).await?;
+        self.require_original(auth, connected_account_id, saved_keys, false)
+            .await?;
         let keys: Vec<_> = thread
             .messages
             .iter()

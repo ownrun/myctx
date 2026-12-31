@@ -320,6 +320,19 @@ pub struct MockImapTransport;
 /// A search in a mailbox on this server never ends.
 pub const SLOW_MAIL_SERVER: &str = "slow.example.com";
 
+/// Its next answer waits if [`MAIL_WAITS`] says so.
+pub const WAITING_MAIL_SERVER: &str = "waits.example.com";
+pub static MAIL_WAITS: AtomicBool = AtomicBool::new(false);
+/// The mail server has the question, and it may answer.
+pub static WAITING_MAIL: (Notify, Notify) = (Notify::const_new(), Notify::const_new());
+
+async fn wait_if_told(cfg: &MailSettings) {
+    if cfg.host == WAITING_MAIL_SERVER && MAIL_WAITS.swap(false, Ordering::Relaxed) {
+        WAITING_MAIL.0.notify_one();
+        WAITING_MAIL.1.notified().await;
+    }
+}
+
 fn check_mock_imap_creds(creds: &MailLogin) -> Result<(), ConnectorError> {
     connects();
     if creds.username != "alice@gmail.com"
@@ -561,6 +574,7 @@ impl ImapTransport for MockImapTransport {
             if cfg.host == SLOW_MAIL_SERVER {
                 std::future::pending::<()>().await;
             }
+            wait_if_told(cfg).await;
             let folder = match &req.folder {
                 Some(folder) => folder.clone(),
                 None => ImapFolder::parse_or_inbox("").map_err(ValidationError::from)?,
@@ -634,7 +648,7 @@ impl ImapTransport for MockImapTransport {
 
     fn fetch_single_message<'a>(
         &'a self,
-        _cfg: &'a MailSettings,
+        cfg: &'a MailSettings,
         creds: &'a MailLogin,
         message: &'a ImapMessageFetchRef,
         _max_message_bytes: usize,
@@ -642,6 +656,7 @@ impl ImapTransport for MockImapTransport {
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, ConnectorError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
+            wait_if_told(cfg).await;
             mock_message(message)
         })
     }
@@ -663,7 +678,7 @@ impl ImapTransport for MockImapTransport {
     /// 202 and all its replies. 208 is too big. The others have no replies.
     fn find_conversation<'a>(
         &'a self,
-        _cfg: &'a MailSettings,
+        cfg: &'a MailSettings,
         creds: &'a MailLogin,
         mail: &'a ImapMessageFetchRef,
         _max_message_bytes: usize,
@@ -672,6 +687,7 @@ impl ImapTransport for MockImapTransport {
     ) -> BoxFuture<'a, Result<FoundConversation, ConnectorError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
+            wait_if_told(cfg).await;
             let replies = [208, 206, 205, 204, 203, 202];
             let uids = match replies.contains(&mail.uid.get()) {
                 true => replies.to_vec(),

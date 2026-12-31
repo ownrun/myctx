@@ -1,6 +1,7 @@
 //! Finds the mails of one conversation, which can be in several folders. It opens each folder only for reading.
 
-use std::collections::{HashSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::fmt;
 
 use async_imap::imap_proto::{
@@ -25,6 +26,8 @@ const MAX_MAILS: usize = 100;
 /// As many as one import takes.
 const MAX_TEXTS: usize = MAX_THREAD_IMPORT_MESSAGES;
 const IDS_PER_SEARCH: usize = 10;
+/// How many mails one call looks at, also those that do not belong to the conversation.
+const MAX_FETCHED_HEADERS: usize = 1_000;
 /// RFC 2683 says that a server should accept a line of 8000 bytes.
 const MAX_SEARCH_BYTES: usize = 7_500;
 /// Each mail can name many IDs, and anybody can write them.
@@ -43,7 +46,7 @@ pub(crate) struct ConversationRequest<'a> {
 pub struct FoundMail {
     pub place: ImapMessageFetchRef,
     pub raw_headers: Vec<u8>,
-    /// The whole mail. Only the newest ones have it, and not one that is too big.
+    /// The whole mail. Only the newest ones and the one that somebody asked for have it, and none that is too big.
     pub raw: Option<Vec<u8>>,
 }
 
@@ -63,10 +66,11 @@ struct Candidate {
 }
 
 impl Candidate {
-    /// The same mail can be in two folders, such as the inbox and all mails.
+    /// The same mail can be in two folders, such as the inbox and all mails. Without an ID, nobody can say that.
     fn is_copy_of(&self, other: &Self) -> bool {
         let (one, other) = (&self.headers, &other.headers);
-        one.message_id == other.message_id
+        one.message_id.is_some()
+            && one.message_id == other.message_id
             && one.date == other.date
             && one.from == other.from
             && one.subject == other.subject
@@ -121,18 +125,24 @@ pub(crate) async fn find_conversation<S: AsyncRead + AsyncWrite + Unpin + Send +
         mails: Vec::new(),
         others: Vec::new(),
         seen: HashSet::new(),
+        bytes: 0,
         complete: true,
     };
     let outcome = timeout_at(request.deadline, async {
         found.find_first().await?;
         found.find_others().await?;
-        found.read_texts().await?;
-        logout_best_effort(found.session).await;
-        Ok::<_, ConnectorError>(())
+        found.read_texts().await
     })
     .await;
     let failure = match outcome {
-        Ok(Ok(())) => None,
+        Ok(Ok(())) => {
+            // A slow goodbye takes nothing away from the answer.
+            let goodbye = timeout_at(request.deadline, logout_best_effort(found.session));
+            if goodbye.await.is_err() {
+                tracing::debug!("IMAP logout timed out");
+            }
+            None
+        }
         Ok(Err(error)) => Some(error),
         Err(_elapsed) => Some(ConnectorError::unavailable(
             Reason::TimedOut,
@@ -164,9 +174,14 @@ struct Search<'a, S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> {
     mails: Vec<Candidate>,
     /// Those that a search found, but that share no ID with the conversation so far.
     others: Vec<Candidate>,
-    seen: HashSet<(ImapFolder, ImapUid)>,
+    seen: HashSet<(ImapFolder, ImapUidValidity, ImapUid)>,
+    /// Of the texts so far.
+    bytes: usize,
     complete: bool,
 }
+
+/// What one command searches: a folder, and terms of which one is enough.
+type FolderSearch = (ImapFolder, Vec<String>);
 
 impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
     async fn find_first(&mut self) -> Result<(), ConnectorError> {
@@ -182,7 +197,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
             return Err(ConnectorError::NotFound);
         }
         self.mails.append(&mut self.others);
-        Ok(())
+        // Before the searches, because they can use up all the time.
+        self.read_text(0).await
     }
 
     /// Searches for the IDs of the mails that it knows, and again for the new IDs that this brings.
@@ -198,32 +214,27 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
         let mut folders = self.folders(can_name_use, gmail_thread.is_some()).await?;
         let gmail_thread = gmail_thread.filter(|_| folders.all_mails);
         let mut searched = HashSet::new();
-        let mut round = 0;
+        let mut by_number = gmail_thread.map(|number| vec![format!("X-GM-THRID {number}")]);
         loop {
             let ids = self.new_ids(&mut searched);
             if ids.is_empty() {
                 return Ok(());
             }
-            let searches = match gmail_thread {
-                Some(number) if round == 0 => vec![vec![format!("X-GM-THRID {number}")]],
-                // The first round brought all of them.
-                Some(_) => Vec::new(),
-                None => self.searches(&ids),
+            // Gmail starts another conversation if the subject changes, so its number does not find all.
+            let mut searches: Vec<_> = by_number.take().into_iter().collect();
+            searches.extend(self.searches(&ids));
+            let in_folder = |folder: &ImapFolder| {
+                let searches = searches.iter().cloned();
+                let folder = folder.clone();
+                searches.map(move |terms| (folder.clone(), terms))
             };
-            round += 1;
-            let mut refused = Vec::new();
-            for folder in &folders.names {
-                match self.search_folder(folder, &searches).await {
-                    Ok(()) => {}
-                    Err(Failed::Refused(why)) => {
-                        tracing::info!(why, "a folder could not be searched for a conversation");
-                        self.complete = false;
-                        refused.push(folder.clone());
-                    }
-                    Err(broken) => return Err(broken.into()),
-                }
-            }
-            folders.names.retain(|folder| !refused.contains(folder));
+            let planned = folders.names.iter().flat_map(in_folder).collect();
+            let mut too_broad = self.search(planned, &mut folders.names).await?;
+            // A server also finds a part of an ID. So each ID then gets its own search, and the most exact ones come
+            // first.
+            too_broad
+                .sort_by_key(|(_, terms)| Reverse(terms.iter().map(String::len).sum::<usize>()));
+            self.search(too_broad, &mut folders.names).await?;
             self.join();
             if self.mails.len() > MAX_MAILS {
                 self.complete = false;
@@ -235,24 +246,33 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
     /// Newest first, because there the space is limited.
     async fn read_texts(&mut self) -> Result<(), ConnectorError> {
         self.sort_and_limit();
-        let mut bytes = 0;
-        for index in 0..self.mails.len().min(MAX_TEXTS) {
-            let Candidate { mail, size, .. } = &self.mails[index];
-            let (place, size) = (mail.place.clone(), *size);
-            if size > self.request.max_message_bytes || bytes + size > MAX_FOLDER_PASS_BYTES {
-                continue;
-            }
-            match self.open(&place.folder).await {
-                Ok(uidvalidity) if uidvalidity == place.uidvalidity => {}
-                Ok(_) | Err(Failed::Refused(_)) => continue,
-                Err(broken) => return Err(broken.into()),
-            }
-            let raw = self.fetch_text(place.uid).await?;
-            // The server can send more than it said.
-            let raw = raw.filter(|raw| raw.len() <= self.request.max_message_bytes);
-            bytes += raw.as_ref().map_or(0, Vec::len).max(size);
-            self.mails[index].mail.raw = raw;
+        let asked = self.request.mail;
+        let others = self.mails.iter().enumerate();
+        let others = others.filter(|(_, one)| one.mail.place != *asked);
+        let newest: Vec<_> = others.map(|(at, _)| at).take(MAX_TEXTS - 1).collect();
+        for at in newest {
+            self.read_text(at).await?;
         }
+        Ok(())
+    }
+
+    /// Of one of `mails`, if it is not too big.
+    async fn read_text(&mut self, at: usize) -> Result<(), ConnectorError> {
+        let Candidate { mail, size, .. } = &self.mails[at];
+        let (place, size) = (mail.place.clone(), *size);
+        if size > self.request.max_message_bytes || self.bytes + size > MAX_FOLDER_PASS_BYTES {
+            return Ok(());
+        }
+        match self.open(&place.folder).await {
+            Ok(uidvalidity) if uidvalidity == place.uidvalidity => {}
+            Ok(_) | Err(Failed::Refused(_)) => return Ok(()),
+            Err(broken) => return Err(broken.into()),
+        }
+        let raw = self.fetch_text(place.uid).await?;
+        // The server can send more than it said.
+        let raw = raw.filter(|raw| raw.len() <= self.request.max_message_bytes);
+        self.bytes += raw.as_ref().map_or(0, Vec::len).max(size);
+        self.mails[at].mail.raw = raw;
         Ok(())
     }
 
@@ -273,48 +293,70 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
         Ok(uidvalidity)
     }
 
-    /// Each search is a list of terms, and a mail with one of them is enough.
+    /// Returns the searches that found too much, one for each term. A folder that the server refuses is taken out of
+    /// `folders`.
+    async fn search(
+        &mut self,
+        planned: Vec<FolderSearch>,
+        folders: &mut Vec<ImapFolder>,
+    ) -> Result<Vec<FolderSearch>, Failed> {
+        let mut too_broad = Vec::new();
+        for (folder, terms) in planned {
+            if !folders.contains(&folder) {
+                continue;
+            }
+            if Instant::now() >= self.search_until || self.seen.len() >= MAX_FETCHED_HEADERS {
+                self.complete = false;
+                break;
+            }
+            match self.search_folder(&folder, &terms).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    too_broad.extend(terms.into_iter().map(|term| (folder.clone(), vec![term])));
+                }
+                Err(Failed::Refused(why)) => {
+                    tracing::info!(why, "a folder could not be searched for a conversation");
+                    self.complete = false;
+                    folders.retain(|one| *one != folder);
+                }
+                Err(broken) => return Err(broken),
+            }
+        }
+        Ok(too_broad)
+    }
+
+    /// Looks for mails with one of these terms. False if there are too many for several terms, and then it takes none.
     async fn search_folder(
         &mut self,
         folder: &ImapFolder,
-        searches: &[Vec<String>],
-    ) -> Result<(), Failed> {
-        let mut waiting: VecDeque<_> = searches.iter().cloned().collect();
-        while let Some(terms) = waiting.pop_front() {
-            if Instant::now() >= self.search_until {
-                self.complete = false;
-                return Ok(());
+        terms: &[String],
+    ) -> Result<bool, Failed> {
+        let uidvalidity = self.open(folder).await?;
+        let command = format!("UID SEARCH {}", any_of(terms));
+        let answers = run(self.session, &command, |answer| match answer {
+            Response::MailboxData(MailboxDatum::Search(uids)) => Some(uids.clone()),
+            _ => None,
+        })
+        .await?;
+        let mut uids: Vec<_> = answers
+            .into_iter()
+            .flatten()
+            .filter_map(ImapUid::new)
+            .filter(|uid| !self.seen.contains(&(folder.clone(), uidvalidity, *uid)))
+            .collect();
+        uids.sort_unstable_by(|a, b| b.cmp(a));
+        uids.dedup();
+        if uids.len() > MAX_MAILS {
+            if terms.len() > 1 {
+                return Ok(false);
             }
-            self.open(folder).await?;
-            let command = format!("UID SEARCH {}", any_of(&terms));
-            let answers = run(self.session, &command, |answer| match answer {
-                Response::MailboxData(MailboxDatum::Search(uids)) => Some(uids.clone()),
-                _ => None,
-            })
-            .await?;
-            let mut uids: Vec<_> = answers
-                .into_iter()
-                .flatten()
-                .filter_map(ImapUid::new)
-                .filter(|uid| !self.seen.contains(&(folder.clone(), *uid)))
-                .collect();
-            uids.sort_unstable_by(|a, b| b.cmp(a));
-            uids.dedup();
-            // A server also finds a part of an ID, and a short one is a part of many. It must not hide what the others
-            // find.
-            if uids.len() > MAX_MAILS && terms.len() > 1 {
-                waiting.extend(terms.into_iter().map(|term| vec![term]));
-                continue;
-            }
-            if uids.len() > MAX_MAILS {
-                self.complete = false;
-                uids.truncate(MAX_MAILS);
-            }
-            if !uids.is_empty() {
-                self.fetch_headers(&uids, false).await?;
-            }
+            self.complete = false;
+            uids.truncate(MAX_MAILS);
         }
-        Ok(())
+        if !uids.is_empty() {
+            self.fetch_headers(&uids, false).await?;
+        }
+        Ok(true)
     }
 
     /// Of the open folder. A draft that is not sent is no part of a conversation, unless somebody asked for it.
@@ -327,20 +369,25 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
         else {
             return Ok(());
         };
+        // The flags of a mail can come in an answer of their own.
+        let answers = |uid: ImapUid| fetched.iter().filter(move |one| one.uid == Some(uid.get()));
         let mails = fetched.iter().filter_map(|one| {
             let uid = one.uid.and_then(ImapUid::new)?;
             let raw_headers = one.header()?.to_vec();
-            if !uids.contains(&uid) || !self.seen.insert((folder.clone(), uid)) {
+            // Without a size, its length counts after reading.
+            let size = answers(uid).find_map(|one| one.size).unwrap_or(0) as usize;
+            if !uids.contains(&uid) || !self.seen.insert((folder.clone(), *uidvalidity, uid)) {
                 return None;
             }
-            if !with_drafts && one.flags().any(|flag| flag == Flag::Draft) {
+            let is_draft = answers(uid).any(|one| one.flags().any(|flag| flag == Flag::Draft));
+            if is_draft && !with_drafts {
                 return None;
             }
             let headers = Headers::parse(&raw_headers);
             Some(Candidate {
                 ids: conversation_ids(&headers),
                 headers,
-                size: one.size? as usize,
+                size,
                 mail: FoundMail {
                     place: ImapMessageFetchRef {
                         folder: folder.clone(),
@@ -355,7 +402,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
         self.others.extend(mails);
         if uids
             .iter()
-            .any(|uid| !self.seen.contains(&(folder.clone(), *uid)))
+            .any(|uid| !self.seen.contains(&(folder.clone(), *uidvalidity, *uid)))
         {
             self.complete = false;
         }
@@ -417,12 +464,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
         })
         .await;
         let listed = match listed {
-            Ok(listed) => listed,
-            Err(Failed::Refused(_)) => Vec::new(),
+            Ok(listed) => Some(listed),
+            Err(Failed::Refused(_)) => None,
             Err(broken) => return Err(broken),
         };
-        let folders = Folders::to_search(self.request, &listed, is_gmail);
-        self.complete &= folders.has_sent;
+        let folders = Folders::to_search(self.request, listed.as_deref(), is_gmail);
+        self.complete &= folders.has_all_uses;
         Ok(folders)
     }
 
@@ -480,8 +527,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
     /// Newest first. The mail that somebody asked for is never left out.
     fn sort_and_limit(&mut self) {
         let asked = self.request.mail;
-        let newest_first =
-            |one: &Candidate| std::cmp::Reverse((one.headers.date, one.mail.place.uid));
+        let newest_first = |one: &Candidate| Reverse((one.headers.date, one.mail.place.uid));
         self.mails
             .sort_by_key(|one| (one.mail.place != *asked, newest_first(one)));
         self.mails.truncate(MAX_MAILS);
@@ -517,20 +563,28 @@ struct Folders {
     names: Vec<ImapFolder>,
     /// The only folder is the one of Gmail with all mails except trash and spam.
     all_mails: bool,
-    /// Without it, the answers of the person can be missing.
-    has_sent: bool,
+    /// False if a folder for sent mails or as the archive is missing here, or has a name that myctx cannot use. A server
+    /// does not have to mark an archive, but without one for sent mails the answers of the person can be missing.
+    has_all_uses: bool,
 }
 
 impl Folders {
+    /// If the server refused the list, `listed` is `None`. Then the folders in the settings are left out too, because one
+    /// of them can be the trash.
     fn to_search(
         request: &ConversationRequest<'_>,
-        listed: &[(String, Vec<FolderUse>)],
+        listed: Option<&[(String, Vec<FolderUse>)]>,
         is_gmail: bool,
     ) -> Self {
+        let chosen = listed.map_or(&[][..], |_| request.folders);
+        let listed = listed.unwrap_or_default();
         let with = |wanted: FolderUse| {
             listed
                 .iter()
-                .filter(move |(_, uses)| uses.contains(&wanted))
+                .filter(move |(_, uses)| {
+                    let is_left_out = uses.contains(&FolderUse::LeftOut);
+                    uses.contains(&wanted) && (wanted == FolderUse::LeftOut || !is_left_out)
+                })
                 .filter_map(|(name, _)| ImapFolder::try_new(name.as_str()).ok())
         };
         // With another server, this folder can also have the trash.
@@ -538,9 +592,13 @@ impl Folders {
             return Self {
                 names: vec![all],
                 all_mails: true,
-                has_sent: true,
+                has_all_uses: true,
             };
         }
+        let is_used = |(name, uses): &(String, Vec<FolderUse>)| {
+            let is_wanted = uses.contains(&FolderUse::Sent) || uses.contains(&FolderUse::Archive);
+            !is_wanted || ImapFolder::try_new(name.as_str()).is_ok()
+        };
         let left_out: HashSet<_> = with(FolderUse::LeftOut).collect();
         let mut seen = HashSet::new();
         Self {
@@ -549,11 +607,11 @@ impl Folders {
                 .chain(ImapFolder::try_new("INBOX").ok())
                 .chain(with(FolderUse::Sent))
                 .chain(with(FolderUse::Archive))
-                .chain(request.folders.iter().cloned())
+                .chain(chosen.iter().cloned())
                 .filter(|folder| !left_out.contains(folder) && seen.insert(folder.clone()))
                 .collect(),
             all_mails: false,
-            has_sent: with(FolderUse::Sent).next().is_some(),
+            has_all_uses: with(FolderUse::Sent).next().is_some() && listed.iter().all(is_used),
         }
     }
 }

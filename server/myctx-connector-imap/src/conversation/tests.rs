@@ -12,7 +12,7 @@ struct FakeMail {
     headers: String,
     flags: &'static str,
     gmail_thread: u64,
-    /// What the server says, if it is not the real size.
+    /// What the server says, if it is not the real size. With 0 it says nothing.
     said_size: Option<usize>,
 }
 
@@ -31,6 +31,8 @@ struct FakeServer {
     refuses: Option<&'static str>,
     /// It never answers a command with this text.
     hangs_at: Option<&'static str>,
+    /// Each folder has other UIDs when it is opened again.
+    renumbers: bool,
     /// Before each answer.
     delay: Duration,
     /// It closes the connection at a command with this text.
@@ -40,12 +42,12 @@ struct FakeServer {
 /// Each mail is one minute newer than the one with the UID before it.
 fn mail(uid: u32, id: &str, references: &[&str]) -> FakeMail {
     let references: String = references.iter().map(|id| format!(" <{id}>")).collect();
-    let (hour, minute) = (uid / 60, uid % 60);
+    let (day, hour, minute) = (1 + uid / 1440, uid / 60 % 24, uid % 60);
     FakeMail {
         uid,
         headers: format!(
             "From: Bob <bob@example.com>\r\nSubject: Trip\r\nMessage-ID: <{id}>\r\n\
-             References:{references}\r\nDate: Tue, 01 Dec 2026 {hour:02}:{minute:02}:00 +0000\r\n\r\n"
+             References:{references}\r\nDate: {day:02} Dec 2026 {hour:02}:{minute:02}:00 +0000\r\n\r\n"
         ),
         flags: "",
         gmail_thread: 0,
@@ -82,10 +84,14 @@ impl FakeMail {
     fn answer(&self, fields: &str) -> String {
         let Self { uid, flags, .. } = self;
         let text = self.text();
+        let size = match self.said_size.unwrap_or(text.len()) {
+            0 => String::new(),
+            size => format!(" RFC822.SIZE {size}"),
+        };
         match fields {
             SEARCH_FIELDS => format!(
-                "* 1 FETCH (UID {uid} FLAGS ({flags}) RFC822.SIZE {} BODY[HEADER] {{{}}}\r\n{})\r\n",
-                self.said_size.unwrap_or(text.len()),
+                "* 1 FETCH (UID {uid} FLAGS ({flags}))\r\n\
+                 * 1 FETCH (UID {uid}{size} BODY[HEADER] {{{}}}\r\n{})\r\n",
                 self.headers.len(),
                 self.headers
             ),
@@ -105,8 +111,14 @@ impl FakeMail {
 
 impl FakeServer {
     /// The lines before the last one. `None` if it refuses.
-    fn answer(&self, open: &mut Option<usize>, command: &str) -> Option<String> {
-        let mails = || open.map_or(&[][..], |at| &self.folders[at].mails);
+    fn answer(&self, opened: &mut Vec<Option<usize>>, command: &str) -> Option<String> {
+        let mails = || {
+            opened
+                .last()
+                .copied()
+                .flatten()
+                .map_or(&[][..], |at| &self.folders[at].mails)
+        };
         if self.refuses.is_some_and(|text| command.contains(text)) {
             None
         } else if command.starts_with("LOGIN ") || command == "LOGOUT" {
@@ -119,8 +131,11 @@ impl FakeServer {
             Some(self.folders.iter().map(line).collect())
         } else if let Some(name) = command.strip_prefix("EXAMINE ") {
             let name = name.trim_matches('"');
-            *open = self.folders.iter().position(|one| one.name == name);
-            open.map(|_| "* 1 EXISTS\r\n* OK [UIDVALIDITY 42] ok\r\n".to_owned())
+            let at = self.folders.iter().position(|one| one.name == name);
+            let is_new = self.renumbers && opened.contains(&at);
+            opened.push(at);
+            let uidvalidity = if is_new { 43 } else { 42 };
+            at.map(|_| format!("* 1 EXISTS\r\n* OK [UIDVALIDITY {uidvalidity}] ok\r\n"))
         } else if let Some(search) = command.strip_prefix("UID SEARCH ") {
             let found = mails().iter().filter(|mail| mail.matches(search));
             let uids: String = found.map(|mail| format!(" {}", mail.uid)).collect();
@@ -147,7 +162,7 @@ impl FakeServer {
         let task = tokio::spawn(async move {
             let (read, mut write) = tokio::io::split(server);
             let mut lines = BufReader::new(read).lines();
-            let (mut commands, mut open) = (Vec::new(), None);
+            let (mut commands, mut opened) = (Vec::new(), Vec::new());
             while let Some(line) = lines.next_line().await? {
                 let (tag, command) = line.split_once(' ').context("no tag")?;
                 commands.push(command.to_owned());
@@ -158,7 +173,7 @@ impl FakeServer {
                     continue;
                 }
                 tokio::time::sleep(self.delay).await;
-                let answer = match self.answer(&mut open, command) {
+                let answer = match self.answer(&mut opened, command) {
                     Some(lines) => format!("{lines}{tag} OK done\r\n"),
                     None => format!("{tag} NO not here\r\n"),
                 };
@@ -361,7 +376,7 @@ async fn a_server_that_hangs_at_a_text_leaves_the_names() -> Result<()> {
     assert_eq!(uids(&found), [40, 30, 20, 10]);
     assert_eq!(
         found.mails.iter().map(with_text).collect::<Vec<_>>(),
-        [true, false, false, false]
+        [true, false, true, false]
     );
     assert!(!found.complete);
     Ok(())
@@ -440,7 +455,9 @@ async fn gmail_searches_all_mails_by_its_own_number() -> Result<()> {
         .iter()
         .filter(|command| command.starts_with("UID SEARCH"))
         .collect();
-    assert_eq!(searches, ["UID SEARCH X-GM-THRID 7"]);
+    // Gmail starts another conversation if the subject changes, so the IDs count too.
+    assert_eq!(searches[0], "UID SEARCH X-GM-THRID 7");
+    assert!(searches[1].contains("HEADER References"), "{searches:?}");
     assert!(!commands.iter().any(|command| command.contains("Out")));
     Ok(())
 }
@@ -463,7 +480,7 @@ async fn a_long_conversation_keeps_its_newest_mails_and_the_asked_one() -> Resul
     expected.push(1);
     assert_eq!(uids(&found), expected);
     let with_text = found.mails.iter().take_while(|one| one.raw.is_some());
-    assert_eq!(with_text.count(), MAX_TEXTS);
+    assert_eq!(with_text.count(), MAX_TEXTS - 1);
     let texts = found.mails.iter().filter(|one| one.raw.is_some());
     assert_eq!(texts.count(), MAX_TEXTS);
     assert!(!found.complete);
@@ -592,9 +609,9 @@ async fn many_ids_do_not_make_many_searches() -> Result<()> {
     Ok(())
 }
 
-/// A server finds "." in every ID.
+/// A server also finds a part of an ID.
 #[tokio::test]
-async fn a_short_id_does_not_hide_the_mails_of_the_others() -> Result<()> {
+async fn each_id_counts_if_all_together_find_too_much() -> Result<()> {
     let mut mails = vec![mail(1, "first@example.com", &[])];
     mails.extend((2..=130).map(|uid| mail(uid, &format!("{uid}@other.example"), &[])));
     mails.push(mail(131, "last@example.com", &["first@example.com", "."]));
@@ -676,7 +693,225 @@ async fn all_texts_together_have_a_limit() -> Result<()> {
     let texts: Vec<_> = found.mails.iter().map(|one| one.raw.is_some()).collect();
     assert_eq!(
         (uids(&found), texts),
-        (vec![3, 2, 1], vec![true, true, false])
+        (vec![3, 2, 1], vec![true, false, true])
     );
+    Ok(())
+}
+
+/// Each other text can also fail.
+#[tokio::test(start_paused = true)]
+async fn the_mail_that_somebody_asked_for_has_its_text() -> Result<()> {
+    let slow = FakeServer {
+        hangs_at: Some("UID SEARCH"),
+        ..trip()
+    };
+    let found = find(slow, 20).await?;
+    assert_eq!((uids(&found), found.complete), (vec![20], false));
+    assert!(found.mails[0].raw.is_some());
+
+    let newer = |uid: u32| mail(uid, &format!("{uid}@example.com"), &["1@example.com"]);
+    let server = FakeServer {
+        folders: vec![folder("INBOX", "", (1..=30).map(newer).collect())],
+        ..FakeServer::default()
+    };
+    let found = find(server, 1).await?;
+    let with_text = found.mails.iter().filter(|one| one.raw.is_some());
+    let with_text: Vec<_> = with_text.map(|one| one.place.uid.get()).collect();
+    let expected: Vec<_> = (7..=30).rev().chain([1]).collect();
+    assert_eq!(with_text, expected);
+    Ok(())
+}
+
+/// The number of a mail can then belong to another one.
+#[tokio::test]
+async fn a_folder_with_new_uids_gives_no_text() -> Result<()> {
+    let server = FakeServer {
+        renumbers: true,
+        ..trip()
+    };
+    let found = find(server, 20).await?;
+    let texts = found.mails.iter().filter(|one| one.raw.is_some());
+    let texts: Vec<_> = texts.map(|one| one.place.uid.get()).collect();
+    // 40 was found only when its folder had the new ones.
+    assert_eq!((texts, found.complete), (vec![40, 20], true));
+    Ok(())
+}
+
+/// Gmail lets a person hide it from programs.
+#[tokio::test]
+async fn gmail_without_the_folder_with_all_mails_is_like_other_servers() -> Result<()> {
+    let server = FakeServer {
+        capabilities: "X-GM-EXT-1",
+        ..trip()
+    };
+    let (found, commands) = find_with_commands(server, 20).await?;
+    let found = found?;
+    assert_eq!((uids(&found), found.complete), (vec![40, 30, 20, 10], true));
+    assert!(!commands.iter().any(|one| one.contains("SEARCH X-GM-THRID")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn gmail_also_finds_a_mail_with_another_number() -> Result<()> {
+    let numbered = |gmail_thread, mail| FakeMail {
+        gmail_thread,
+        ..mail
+    };
+    let server = FakeServer {
+        capabilities: "X-GM-EXT-1",
+        folders: vec![
+            folder(
+                "INBOX",
+                "",
+                vec![numbered(7, mail(1, "1@example.com", &[]))],
+            ),
+            folder(
+                "Everything",
+                r"\All",
+                vec![
+                    numbered(7, mail(2, "2@example.com", &["1@example.com"])),
+                    numbered(8, mail(3, "3@example.com", &["2@example.com"])),
+                ],
+            ),
+        ],
+        ..FakeServer::default()
+    };
+    assert_eq!(uids(&find(server, 1).await?), [3, 2, 1]);
+    Ok(())
+}
+
+/// The most exact IDs come first, so the answer in the folder for sent mails is still found.
+#[tokio::test]
+async fn one_thread_looks_at_a_limited_number_of_mails() -> Result<()> {
+    let short: Vec<_> = ('a'..='o').map(String::from).collect();
+    let mut ids: Vec<_> = short.iter().map(String::as_str).collect();
+    ids.push("first@example.com");
+    let mut mails: Vec<_> = (1..=3_000)
+        .map(|uid| mail(uid, &format!("abcdefghijklmno-{uid}@other.example"), &[]))
+        .collect();
+    mails.push(mail(3_001, "last@example.com", &ids));
+    let mut sent: Vec<_> = (2..=150)
+        .map(|uid| mail(uid, &format!("abcdefghijklmno-{uid}@sent.example"), &[]))
+        .collect();
+    sent.push(mail(1, "answer@example.com", &["first@example.com"]));
+    let server = FakeServer {
+        folders: vec![folder("INBOX", "", mails), folder("Out", r"\Sent", sent)],
+        ..FakeServer::default()
+    };
+    let (found, commands) = find_with_commands(server, 3_001).await?;
+    let found = found?;
+    assert_eq!((uids(&found), found.complete), (vec![3_001, 1], false));
+    let fetched = commands.iter().filter(|one| one.ends_with(SEARCH_FIELDS));
+    let fetched: usize = fetched.map(|one| one.split(',').count()).sum();
+    assert!(fetched <= MAX_FETCHED_HEADERS + MAX_MAILS, "{fetched}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_archive_that_myctx_cannot_open_makes_it_incomplete() -> Result<()> {
+    let mut server = trip();
+    server.folders[1].name = Box::leak("a".repeat(2_000).into_boxed_str());
+    let found = find(server, 20).await?;
+    assert_eq!((uids(&found), found.complete), (vec![40, 30, 20], false));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_goodbye_takes_nothing_away() -> Result<()> {
+    let server = FakeServer {
+        hangs_at: Some("LOGOUT"),
+        ..trip()
+    };
+    let found = find(server, 20).await?;
+    assert_eq!((uids(&found).len(), found.complete), (4, true));
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_mails_without_an_id_are_no_copies() -> Result<()> {
+    let unnamed = |uid: u32| {
+        let mut one = mail(uid, "none", &["first@example.com"]);
+        one.headers = one.headers.replace("Message-ID: <none>\r\n", "");
+        one.headers = one.headers.replace(&format!("00:{uid:02}:00"), "00:30:00");
+        one
+    };
+    let server = FakeServer {
+        folders: vec![
+            folder(
+                "INBOX",
+                "",
+                vec![mail(1, "first@example.com", &[]), unnamed(2)],
+            ),
+            folder("Out", r"\Sent", vec![unnamed(3)]),
+            folder("School", "", Vec::new()),
+        ],
+        ..FakeServer::default()
+    };
+    let found = find(server, 1).await?;
+    assert_eq!((uids(&found), found.complete), (vec![3, 2, 1], true));
+    Ok(())
+}
+
+#[rstest]
+#[case::nobody_can_open_it(r"\Sent \Noselect")]
+#[case::it_is_the_trash(r"\Sent \Trash")]
+#[tokio::test]
+async fn a_folder_that_is_left_out_is_not_the_one_for_sent_mails(
+    #[case] uses: &'static str,
+) -> Result<()> {
+    let mut server = trip();
+    server.folders[2].uses = uses;
+    let found = find(server, 20).await?;
+    assert_eq!((uids(&found), found.complete), (vec![20, 10], false));
+    Ok(())
+}
+
+/// Nobody knows then if it is the trash.
+#[tokio::test]
+async fn without_the_list_the_folders_of_the_settings_are_left_out() -> Result<()> {
+    let answer = mail(40, "deleted@example.com", &["second@example.com"]);
+    let mut server = trip();
+    server.folders[3].mails = vec![answer];
+    server.refuses = Some("LIST");
+    let found = find(server, 20).await?;
+    assert_eq!((uids(&found), found.complete), (vec![20], false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_mail_without_a_size_is_read() -> Result<()> {
+    let mut server = trip();
+    server.folders[2].mails[0].said_size = Some(0);
+    let found = find(server, 20).await?;
+    assert_eq!((uids(&found), found.complete), (vec![40, 30, 20, 10], true));
+    assert!(found.mails.iter().all(|one| one.raw.is_some()));
+    Ok(())
+}
+
+/// Each command stays one line, whatever a mail says.
+#[tokio::test]
+async fn an_encoded_line_break_in_an_id_is_no_line_break() -> Result<()> {
+    let id = "=?utf-8?q?a=0D=0AX_DELETE_INBOX=0D=0A?=@example.com";
+    let mut one = mail(20, "a@example.com", &[id, "b=0D=0AX@example.com"]);
+    one.headers = one
+        .headers
+        .replace("Message-ID: <a@example.com>", &format!("Message-ID: {id}"));
+    let server = FakeServer {
+        folders: vec![folder("INBOX", "", vec![one])],
+        ..FakeServer::default()
+    };
+    let (found, commands) = find_with_commands(server, 20).await?;
+    assert_eq!(uids(&found?), [20]);
+    let known = [
+        "CAPABILITY",
+        "LIST ",
+        "EXAMINE ",
+        "UID SEARCH ",
+        "UID FETCH ",
+        "LOGOUT",
+    ];
+    let is_known = |command: &String| known.iter().any(|name| command.starts_with(name));
+    assert!(commands.iter().all(is_known), "{commands:?}");
+    assert!(commands.iter().any(|one| one.starts_with("UID SEARCH ")));
     Ok(())
 }
