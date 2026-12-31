@@ -1,8 +1,14 @@
 //! What does the database look like?
 //!
-//! Never knows: The services that use it.
+//! Never knows: Who uses the database, and for what.
 //!
-//! Migrations change tables and data. The access rules are files that an upgrade loads as a whole.
+//! Migrations change tables and data. The access rules are files that an upgrade loads as a whole. Before the first
+//! upgrade, an administrator runs [`SETUP_SQL`].
+//!
+//! It talks to PostgreSQL, because an upgrade also does what SQL cannot, such as encrypting. [`migrate`], [`revert`] and
+//! [`allow_all_keys`] need the login of the owner. The others only read, and the login of the server is enough.
+//!
+//! It promises that an upgrade and the way back change everything or nothing. It does not log.
 
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
@@ -99,7 +105,7 @@ pub fn up_migrations() -> impl Iterator<Item = &'static Migration> {
 }
 
 /// Identifies the rules of this binary.
-pub fn rules_version() -> String {
+fn rules_version() -> String {
     let hash = RULES
         .iter()
         .fold(Sha256::new_with_prefix(names::RULE), |hash, file| {
@@ -109,7 +115,7 @@ pub fn rules_version() -> String {
 }
 
 /// The database keeps the version as a comment on a schema, which every login can read.
-pub async fn loaded_rules_version(db: impl PgExecutor<'_>) -> sqlx::Result<Option<String>> {
+async fn loaded_rules_version(db: impl PgExecutor<'_>) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar("SELECT obj_description(to_regnamespace('context'), 'pg_namespace')")
         .fetch_one(db)
         .await
@@ -119,7 +125,7 @@ pub async fn loaded_rules_version(db: impl PgExecutor<'_>) -> sqlx::Result<Optio
 #[derive(sqlx::FromRow)]
 pub struct AppliedMigration {
     pub version: i64,
-    pub checksum: Vec<u8>,
+    checksum: Vec<u8>,
     pub success: bool,
 }
 
