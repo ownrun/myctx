@@ -22,8 +22,12 @@ fn app(env: &TestServer) -> Result<Router> {
 /// The same server with other settings for the web addresses and tools.
 pub fn app_with(env: &TestServer, config: Arc<Config>) -> Result<Router> {
     build_app(ServerComponents {
+        database: Database::new(
+            env.pools.clone(),
+            env.keys.clone(),
+            config.server.trash_days,
+        ),
         config,
-        database: Database::new(env.pools.clone(), env.keys.clone()),
         pools: env.pools.clone(),
         keys: env.keys.clone(),
         oauth: env.oauth.clone(),

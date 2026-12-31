@@ -50,7 +50,7 @@ async fn start_engine() -> Result<(DbPools, ConnectedAccountSyncEngine)> {
     config.secrets.drop_private_keys();
     let engine = ConnectedAccountSyncEngine::new(
         sync_options(&config),
-        Database::new(pools.clone(), keys.clone()),
+        Database::new(pools.clone(), keys.clone(), config.server.trash_days),
         pools.clone(),
         keys,
         store,

@@ -382,7 +382,7 @@ allowed_private_hosts = ["127.0.0.1"]
         let registry = Arc::new(open_registry(&config).await?);
         let blobs: Arc<dyn BlobStore> = registry.clone();
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
-        let database = Database::new(pools.clone(), keys.clone());
+        let database = Database::new(pools.clone(), keys.clone(), config.server.trash_days);
         let files = Arc::new(FilesState::with_registry(
             Arc::new(file_options(&config)),
             database.clone(),
@@ -678,7 +678,11 @@ allowed_private_hosts = ["127.0.0.1"]
         connected_accounts: Option<ConnectedAccountsHandle>,
     ) -> Result<Router> {
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), self.pools.clone())?);
-        let database = Database::new(self.pools.clone(), self.keys.clone());
+        let database = Database::new(
+            self.pools.clone(),
+            self.keys.clone(),
+            config.server.trash_days,
+        );
         build_app(ServerComponents {
             files: Arc::new(FilesState::new(
                 Arc::new(file_options(&config)),

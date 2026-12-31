@@ -15,7 +15,7 @@ use myctx_connector_host::{ConnectedAccountsHandle, Connections};
 use myctx_database::Database;
 use myctx_database::access::only_selected;
 use myctx_database::access::requests::{RequestAnswer, request_answer};
-use myctx_database::changes::{Changes, ask_action};
+use myctx_database::changes::ask_action;
 use myctx_search::Search;
 use myctx_transfers::FileTransfers;
 use myctx_types::{
@@ -44,7 +44,6 @@ use crate::schema::parse_uuid;
 pub struct ToolDeps {
     pub options: Arc<McpOptions>,
     pub database: Database,
-    pub changes: Changes,
     pub search: Search,
     pub connections: Connections,
     pub transfers: Arc<FileTransfers>,
@@ -141,7 +140,7 @@ async fn ask_person(
 ) -> Result<ServiceError, ServiceError> {
     let why = AuditReason::try_new(reason)?;
     let caller = auth.caller.with_reason(why.as_str().to_string());
-    let asked = ask_action(&deps.changes, &caller, action, &why).await?;
+    let asked = ask_action(&deps.database, &caller, action, &why).await?;
     let base = &deps.options.public_base_url;
     Ok(match (asked.status, asked.id, asked.ends_at) {
         (RequestStatus::Pending, Some(id), Some(ends_at)) => waits(deps, id, ends_at),

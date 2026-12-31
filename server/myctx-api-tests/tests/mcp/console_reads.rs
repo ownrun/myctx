@@ -1562,7 +1562,11 @@ async fn verify_preview_disabled_connected_accounts_and_triage_check(
     let blobs = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
     let files = Arc::new(FilesState::new(
         env.files.transfers.options().clone(),
-        Database::new(env.pools.clone(), env.keys.clone()),
+        Database::new(
+            env.pools.clone(),
+            env.keys.clone(),
+            env.config.server.trash_days,
+        ),
         env.pools.clone(),
         env.keys.clone(),
         blobs,
@@ -1578,7 +1582,11 @@ async fn verify_preview_disabled_connected_accounts_and_triage_check(
     );
     let disabled_app = build_app(ServerComponents {
         config: env.config.clone(),
-        database: Database::new(pools.clone(), env.keys.clone()),
+        database: Database::new(
+            pools.clone(),
+            env.keys.clone(),
+            env.config.server.trash_days,
+        ),
         pools,
         keys: env.keys.clone(),
         oauth: env.oauth.clone(),

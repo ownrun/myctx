@@ -48,7 +48,7 @@ pub fn local_files() -> anyhow::Result<LocalFiles> {
     let blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
     let state = Arc::new(FilesState::new(
         Arc::new(test_options()),
-        Database::new(pools.clone(), Keys::default()),
+        Database::new(pools.clone(), Keys::default(), 3),
         pools,
         Keys::default(),
         blobs,

@@ -335,7 +335,11 @@ blob_dir = "{blob_dir}"
 
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), env.pools.clone())?);
         let blobs = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
-        let database = Database::new(env.pools.clone(), env.keys.clone());
+        let database = Database::new(
+            env.pools.clone(),
+            env.keys.clone(),
+            config.server.trash_days,
+        );
         let files = Arc::new(FilesState::new(
             Arc::new(file_options(&config)),
             database.clone(),

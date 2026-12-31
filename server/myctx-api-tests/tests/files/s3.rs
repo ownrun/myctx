@@ -359,7 +359,11 @@ recipients = [{recipients_toml}]
         oauth_options(&s3_config),
         env.pools.clone(),
     )?);
-    let database = Database::new(env.pools.clone(), env.keys.clone());
+    let database = Database::new(
+        env.pools.clone(),
+        env.keys.clone(),
+        env.config.server.trash_days,
+    );
     let s3_files = Arc::new(FilesState::with_registry(
         Arc::new(file_options(&s3_config)),
         database.clone(),

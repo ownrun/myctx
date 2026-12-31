@@ -9,33 +9,34 @@ use myctx_types::{
 use sqlx::Row;
 use sqlx::types::Json;
 
+use crate::Database;
 use crate::access::requests::{AskedAction, answer, ask, finish};
 use crate::changes::attempt::try_as_person;
+use crate::changes::make_ordinary;
 use crate::changes::perform::Outcome;
 use crate::changes::run::{Change, run_request};
-use crate::changes::{Changes, make_ordinary};
 use crate::db::DbPools;
 use crate::tx::UserTx;
 use crate::{RowTimestamp, RowValidated, from_sqlx};
 
 /// Without the trash a deletion is final, so the person does it on the page of the record.
-fn only_a_link(changes: &Changes, action: &AssistantAction) -> bool {
-    changes.trash_days == 0 && matches!(action, AssistantAction::Delete { .. })
+fn only_a_link(database: &Database, action: &AssistantAction) -> bool {
+    database.trash_days == 0 && matches!(action, AssistantAction::Delete { .. })
 }
 
 /// Ask the person to let the server do something. It tries that first and undoes it, so that the person gets no
 /// question about something that cannot work. For what an assistant may do it always asks, because the answer would
 /// tell a limited one what it may not see. The page tells the person. A secret of a password manager changes nothing.
 pub async fn ask_action(
-    changes: &Changes,
+    database: &Database,
     caller: &Caller,
     action: &AssistantAction,
     why: &AuditReason,
 ) -> Result<AskedAction, ServiceError> {
-    let pools = &changes.pools;
+    let pools = &database.pools;
     let seen = call_ask(pools, caller, action, why, false).await?;
     // A link asks nothing, so it does not matter what waits or was denied.
-    if seen.status != RequestStatus::New && !only_a_link(changes, action) {
+    if seen.status != RequestStatus::New && !only_a_link(database, action) {
         return Ok(seen);
     }
     if matches!(
@@ -46,8 +47,8 @@ pub async fn ask_action(
     ) {
         return call_ask(pools, caller, action, why, true).await;
     }
-    try_as_person(changes, caller, action).await?;
-    if only_a_link(changes, action) {
+    try_as_person(database, caller, action).await?;
+    if only_a_link(database, action) {
         return Ok(AskedAction {
             status: RequestStatus::Link,
             ends_at: None,
@@ -97,11 +98,11 @@ pub struct Request {
 /// A request with what it would change now. `None` once it is answered, its time is over, or it belongs to somebody
 /// else. One for a secret stays after the answer, until the assistant got it. This makes the change and undoes it.
 pub async fn open_request(
-    changes: &Changes,
+    database: &Database,
     caller: &Caller,
     id: QuestionUuid,
 ) -> Result<Option<Request>, ServiceError> {
-    let mut tx = changes.pools.begin_write_tx(caller).await?;
+    let mut tx = database.pools.begin_write_tx(caller).await?;
     let Some(row) = sqlx::query(
         "SELECT context.request_action(q) AS action, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
                 q.reported_name, g.client_id, g.issuer, g.client_id = 'external-as' AS unidentified, q.why, q.asked_at, q.answer_until,
@@ -118,7 +119,7 @@ pub async fn open_request(
     };
     let Json(action): Json<AssistantAction> = row.get("action");
     let (change, problem) =
-        match run_if_possible(changes, &mut tx, caller.user_id(), id, &action).await? {
+        match run_if_possible(database, &mut tx, caller.user_id(), id, &action).await? {
             Ok((change, _)) => (Some(change), None),
             Err(err) => {
                 let untold = matches!(action, AssistantAction::SetAssistantAccess { .. });
@@ -147,14 +148,14 @@ pub async fn open_request(
 /// Deny a request, or allow it with the digest of the change that the person saw, and make that change. `false` if there
 /// is no such open request. A secret that the person allowed already can still be denied.
 pub async fn answer_request(
-    changes: &Changes,
+    database: &Database,
     caller: &Caller,
     id: QuestionUuid,
     seen: Option<Sha256Hex>,
 ) -> Result<bool, ServiceError> {
-    let pools = &changes.pools;
-    let (user, keys, allow) = (caller.user_id(), changes.keys.clone(), seen.is_some());
-    let attempt = changes.clone();
+    let pools = &database.pools;
+    let (user, keys, allow) = (caller.user_id(), database.keys.clone(), seen.is_some());
+    let attempt = database.clone();
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
@@ -191,17 +192,17 @@ pub async fn answer_request(
 
 /// The inner error is why it cannot be done any more. The log says it too.
 async fn run_if_possible(
-    changes: &Changes,
+    database: &Database,
     tx: &mut UserTx,
     user: UserId,
     id: QuestionUuid,
     action: &AssistantAction,
 ) -> Result<Result<(Change, Outcome), ServiceError>, ServiceError> {
     // The setting can change while a request waits.
-    let done = if only_a_link(changes, action) {
+    let done = if only_a_link(database, action) {
         Err(ServiceError::person_required())
     } else {
-        run_request(tx, user, action, changes.trash_days).await
+        run_request(tx, user, action, database.trash_days).await
     };
     match done {
         Err(err) if may_pass(&err) => Err(err),

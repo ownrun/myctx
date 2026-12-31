@@ -9,7 +9,6 @@ use myctx_connector_host::{Connections, Connectors};
 use myctx_connector_imap::{LiveImapTransport, MailConnector};
 use myctx_connector_paperless::PaperlessConnector;
 use myctx_database::Database;
-use myctx_database::changes::Changes;
 use myctx_database::db::DbPools;
 use myctx_identity::OAuthState;
 use myctx_identity::options::{
@@ -159,14 +158,13 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
     Ok(ConsoleState {
         options: Arc::new(test_options(&oauth)),
         oauth: Arc::new(OAuthState::new(oauth, pools.clone())?),
-        changes: Changes::new(pools.clone(), Keys::default(), 3),
         search: Search::new(Arc::default(), pools.clone(), Keys::default()),
-        database: Database::new(pools.clone(), Keys::default()),
+        database: Database::new(pools.clone(), Keys::default(), 3),
         connections: Connections::new(pools.clone(), Keys::default(), test_connected_accounts()),
         connected_accounts: None,
         transfers: Arc::new(FileTransfers::new(
             Arc::new(test_file_options()),
-            Database::new(pools.clone(), Keys::default()),
+            Database::new(pools.clone(), Keys::default(), 3),
             pools,
             Keys::default(),
             FileStore::new(Arc::new(TestBlobStore)),
@@ -214,7 +212,7 @@ pub fn local_files() -> anyhow::Result<LocalFiles> {
     Ok(LocalFiles {
         transfers: FileTransfers::new(
             Arc::new(test_file_options()),
-            Database::new(pools.clone(), Keys::default()),
+            Database::new(pools.clone(), Keys::default(), 3),
             pools,
             Keys::default(),
             FileStore::new(blobs.clone()),
@@ -245,7 +243,7 @@ pub async fn stored_files<const N: usize>(
         );
         let transfers = FileTransfers::new(
             Arc::new(test_file_options()),
-            Database::new(pools.clone(), Keys::default()),
+            Database::new(pools.clone(), Keys::default(), 3),
             pools,
             Keys::default(),
             FileStore::new(store),

@@ -47,8 +47,7 @@ fn test_file_options() -> FileOptions {
 pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
     ToolDeps {
         options: Arc::new(test_options()),
-        database: Database::new(pools.clone(), Keys::default()),
-        changes: Changes::new(pools.clone(), Keys::default(), 3),
+        database: Database::new(pools.clone(), Keys::default(), 3),
         search: Search::new(Arc::default(), pools.clone(), Keys::default()),
         connections: Connections::new(
             pools.clone(),
@@ -57,7 +56,7 @@ pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
         ),
         transfers: Arc::new(FileTransfers::new(
             Arc::new(test_file_options()),
-            Database::new(pools.clone(), Keys::default()),
+            Database::new(pools.clone(), Keys::default(), 3),
             pools.clone(),
             Keys::default(),
             FileStore::new(blobs),
@@ -74,7 +73,7 @@ pub fn with_accounts(deps: ToolDeps, pools: DbPools) -> ToolDeps {
             max_connected_accounts_per_user: 2,
             allowed_private_hosts: Vec::new(),
         },
-        deps.database.clone(),
+        Database::new(pools.clone(), Keys::default(), 3),
         pools,
         Keys::default(),
         deps.transfers.store().clone(),

@@ -12,7 +12,7 @@ use crate::{caller, connect};
 #[ignore = "requires disposable PostgreSQL 18"]
 async fn only_who_may_read_documents_sees_the_other_people() -> Result<()> {
     isolated(async |db| {
-        let database = Database::new(connect(db).await?, Keys::default());
+        let database = Database::new(connect(db).await?, Keys::default(), 3);
         db.create_user("carol").await?;
         db.create_user("bob").await?;
         let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
