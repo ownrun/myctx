@@ -84,7 +84,7 @@ fn encoder(encoder: Arc<EncoderGate>) -> Router {
                 match body["input"][0].as_str() {
                     Some("repo changes") => return Err(StatusCode::SERVICE_UNAVAILABLE),
                     Some("changes repo") => return std::future::pending().await,
-                    Some("eclipse") => {
+                    Some("eclipse" | "Eclipse\n") => {
                         gate.started.notify_one();
                         gate.resume.notified().await;
                     }
@@ -132,6 +132,57 @@ async fn with_search(
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn revoked_document_disappears_during_inference() -> Result<()> {
     with_search(check_revocation).await
+}
+
+/// Waits for a request to the provider, then for the end of all transactions, and only then lets the provider answer.
+async fn answer_without_transactions(env: &StoreFixture, gate: &EncoderGate) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(10), gate.started.notified())
+        .await
+        .context("nobody asked the provider")?;
+    let ended = async {
+        while sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity
+             WHERE datname = current_database() AND state LIKE 'idle in transaction%')",
+        )
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        anyhow::Ok(())
+    };
+    // Shorter than a search waits, because it would end its transaction then.
+    let result = tokio::time::timeout(Duration::from_millis(500), ended).await;
+    gate.resume.notify_one();
+    result.context("a transaction stays open while the provider works")?
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn no_transaction_waits_for_the_provider() -> Result<()> {
+    with_search(async |env, options, gate, _, _| {
+        let index = Search::new(
+            Arc::new(options.clone()),
+            env.pools.clone(),
+            Keys::default(),
+        );
+        let caller = console_caller(env);
+        let search = query_search_documents(&index, &caller, search_query("eclipse", 9), 0..9);
+        let (found, ended) = tokio::join!(search, answer_without_transactions(env, gate));
+        ended.context("search")?;
+        found?;
+
+        env.add_document("Eclipse", "").await?;
+        let (_shutdown, stop) = watch::channel(false);
+        let interval = Duration::from_secs(2);
+        tokio::select! {
+            () = run_indexer(options.clone(), env.pools.clone(), interval, stop) => {
+                anyhow::bail!("indexer stopped early")
+            }
+            ended = answer_without_transactions(env, gate) => ended.context("worker"),
+        }
+    })
+    .await
 }
 
 #[expect(clippy::disallowed_methods, reason = "a caller of the test")]

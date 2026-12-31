@@ -138,9 +138,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use anyhow::Result;
+    use rstest::rstest;
 
     use super::*;
-    use crate::credentials::{EmbeddingToken, TokenFile};
+    use crate::credentials::{CloudflareAccountId, EmbeddingToken, TokenFile};
     use crate::provider::ProviderPlace;
 
     static READS: AtomicUsize = AtomicUsize::new(0);
@@ -176,15 +177,91 @@ mod tests {
         Ok(())
     }
 
+    /// The address and the body of a request that nobody sends.
+    fn request(provider: &EmbeddingProvider) -> Result<(String, Value)> {
+        let request = provider.request(&Client::new(), &["a", "b"]).build()?;
+        let body = request.body().and_then(reqwest::Body::as_bytes);
+        Ok((
+            request.url().to_string(),
+            serde_json::from_slice(body.unwrap_or_default())?,
+        ))
+    }
+
+    // The saved vectors belong to exactly these requests. If one changes, the key of the model has to change too.
     #[test]
-    fn openrouter_must_avoid_companies_that_store_text() {
-        BgeM3Provider::ALL.into_iter().for_each(|provider| {
-            let body = bge_m3_body(provider, &["a"]);
-            assert_eq!(body["input"], json!(["a"]));
-            assert_eq!(
-                body["provider"]["data_collection"] == "deny",
-                provider == BgeM3Provider::OpenRouter
-            );
-        });
+    fn a_provider_of_its_own_gets_only_the_model_and_the_texts() -> Result<()> {
+        let provider = EmbeddingProvider::OpenAiCompatible {
+            endpoint: "https://encoder.example.com/v1/embeddings".parse()?,
+            place: ProviderPlace::Remote,
+            model: "green".into(),
+            dimensions: 384,
+            token_file: None,
+        };
+        let (url, body) = request(&provider)?;
+        assert_eq!(url, "https://encoder.example.com/v1/embeddings");
+        assert_eq!(
+            body,
+            json!({"model": "green", "input": ["a", "b"], "encoding_format": "float"})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cloudflare_gets_only_the_texts() -> Result<()> {
+        let provider = EmbeddingProvider::Cloudflare {
+            account_id: CloudflareAccountId::try_new("0".repeat(32).into())?,
+            token_file: token_file(),
+        };
+        let (url, body) = request(&provider)?;
+        assert_eq!(
+            url,
+            "https://api.cloudflare.com/client/v4/accounts/00000000000000000000000000000000/ai/run/@cf/baai/bge-m3"
+        );
+        assert_eq!(body, json!({"text": ["a", "b"]}));
+        Ok(())
+    }
+
+    #[rstest]
+    #[case(
+        BgeM3Provider::DeepInfra,
+        "https://api.deepinfra.com/v1/openai/embeddings",
+        "BAAI/bge-m3"
+    )]
+    #[case(
+        BgeM3Provider::Novita,
+        "https://api.novita.ai/openai/v1/embeddings",
+        "baai/bge-m3"
+    )]
+    #[case(
+        BgeM3Provider::OpenRouter,
+        "https://openrouter.ai/api/v1/embeddings",
+        "baai/bge-m3"
+    )]
+    #[case(
+        BgeM3Provider::OvhCloud,
+        "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/embeddings",
+        "bge-m3"
+    )]
+    #[case(
+        BgeM3Provider::SiliconFlow,
+        "https://api.siliconflow.com/v1/embeddings",
+        "BAAI/bge-m3"
+    )]
+    fn openrouter_must_avoid_companies_that_store_text(
+        #[case] provider: BgeM3Provider,
+        #[case] endpoint: &str,
+        #[case] model: &str,
+    ) -> Result<()> {
+        let (url, body) = request(&EmbeddingProvider::BgeM3 {
+            provider,
+            token_file: token_file(),
+        })?;
+        assert_eq!(url, endpoint);
+        let mut expected = json!({"model": model, "input": ["a", "b"], "encoding_format": "float"});
+        if provider == BgeM3Provider::OpenRouter {
+            expected["provider"] = json!({"data_collection": "deny"});
+        }
+        assert_eq!(body, expected);
+        Ok(())
     }
 }

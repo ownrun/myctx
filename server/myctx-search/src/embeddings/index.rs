@@ -64,6 +64,9 @@ struct Chunk {
 }
 
 /// The next step of a text that has chunks up to the character `indexed_to`.
+///
+/// The saved vectors belong to exactly these inputs. Whoever changes how they are made, also [`WINDOW`] or [`OVERLAP`],
+/// has to raise the versions in `EmbeddingProvider::model_key`. Then everything is indexed again.
 fn chunks(title: &str, body: &str, indexed_to: usize) -> Vec<Chunk> {
     // Postgres substring offsets count Unicode characters, not UTF-8 bytes.
     let chars: Vec<_> = body.chars().collect();
@@ -454,6 +457,27 @@ mod tests {
                 assert_eq!(parts.last().map(|p| p.end), Some(body.len() as i32));
                 assert!(parts[0].end > indexed_to as i32, "no progress");
             });
+    }
+
+    // Written down here, and not made with the constants above, so that it notices when they change.
+    #[test]
+    fn the_inputs_belong_to_the_version_in_the_model_key() {
+        let lines = |numbers: std::ops::Range<u32>| -> String {
+            numbers.map(|n| format!("{n:09}\n")).collect()
+        };
+        let inputs: Vec<_> = chunks("Diary", &lines(0..170), 0)
+            .into_iter()
+            .map(|chunk| chunk.input)
+            .collect();
+        assert_eq!(
+            inputs,
+            [
+                format!("Diary\n{}", lines(0..160)),
+                format!("Diary\n{}", lines(144..170))
+            ],
+            "the model gets other texts than before, so the saved vectors are not valid any more: \
+             raise the versions in EmbeddingProvider::model_key in myctx-embeddings"
+        );
     }
 
     #[test]

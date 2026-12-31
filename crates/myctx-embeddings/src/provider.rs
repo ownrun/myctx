@@ -117,8 +117,9 @@ impl EmbeddingProvider {
         }
     }
 
+    /// Saved vectors are only valid for the same key. If it changes, everything has to be indexed again.
     pub fn model_key(&self) -> Result<EmbeddingModelKey, EmbeddingModelKeyError> {
-        // Includes the passage layout version. Bump when the input changes.
+        // `v1` also stands for the way in which the caller makes the texts. It has to change with them.
         match self {
             // All providers of the same model share its vectors.
             Self::Cloudflare { .. } | Self::BgeM3 { .. } => {
@@ -210,6 +211,25 @@ mod tests {
                 "siliconflow"
             ]
         );
+    }
+
+    // Never change these values. Everybody would have to index everything again.
+    #[test]
+    fn the_keys_of_saved_vectors_stay() -> Result<()> {
+        assert_eq!(cloudflare()?.model_key()?.as_str(), "cloudflare/bge-m3/v1");
+        assert_eq!(
+            EmbeddingProvider::OpenAiCompatible {
+                endpoint: "http://127.0.0.1:8080/v1/embeddings".parse()?,
+                place: ProviderPlace::Local,
+                model: "green".into(),
+                dimensions: 384,
+                token_file: None,
+            }
+            .model_key()?
+            .as_str(),
+            "compatible/v1/384/91686497ee5f20095722031fd59eb5b286dac983ff350b20d6e2d52b1d7f07fd"
+        );
+        Ok(())
     }
 
     #[test]
