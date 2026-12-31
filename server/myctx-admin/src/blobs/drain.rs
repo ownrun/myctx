@@ -110,8 +110,8 @@ pub async fn run_keys_drain_uploads(
         .context("failed acquiring drain-uploads advisory lock")?;
 
         let locked = sqlx::query(
-            "SELECT s3_key, s3_upload_id, s3_etag,
-                    next_part_number, total_parts, status
+            "SELECT s3_key, s3_upload_id, status,
+                    (next_part_number > total_parts) AS all_parts_sent
              FROM mcp.blob_uploads
              WHERE id = $1
              FOR UPDATE",
@@ -132,9 +132,8 @@ pub async fn run_keys_drain_uploads(
             .with_context(|| format!("unexpected mcp.blob_uploads status on row {upload_id}"))?;
         let s3_key: String = locked.get("s3_key");
         let s3_upload_id: Option<String> = locked.get("s3_upload_id");
-        let s3_etag: Option<String> = locked.get("s3_etag");
-        let next_part_number: i32 = locked.get("next_part_number");
-        let total_parts: i32 = locked.get("total_parts");
+        // Only then can S3 have joined them, also for an `open` upload: it is open again after an error of S3.
+        let all_parts_sent: bool = locked.get("all_parts_sent");
 
         let (abort_upload, delete_object) = match status {
             MultipartUploadStatus::Published | MultipartUploadStatus::Aborted => {
@@ -146,13 +145,7 @@ pub async fn run_keys_drain_uploads(
             | MultipartUploadStatus::ObjectCommitted
             | MultipartUploadStatus::Completing
             | MultipartUploadStatus::AbortRequested => {
-                // Reconcile against `context.record_versions` under the advisory lock for ALL states that
-                // could have completed S3 assembly or published a row (matching Phase 2 sweeper).
-                let may_have_assembled = !matches!(
-                    status,
-                    MultipartUploadStatus::Initializing | MultipartUploadStatus::Open
-                );
-                let is_published = may_have_assembled
+                let is_published = all_parts_sent
                     && sqlx::query_scalar::<_, bool>("SELECT mcp.check_file_published($1)")
                         .bind(file_id.as_uuid())
                         .fetch_one(&mut *tx)
@@ -191,12 +184,10 @@ pub async fn run_keys_drain_uploads(
                     .await
                     .context("failed marking unpublished upload as aborted")?;
                     aborted = aborted.saturating_add(1);
-                    if status == MultipartUploadStatus::ObjectCommitted {
-                        (None, true)
-                    } else {
-                        let all_parts_sent = s3_etag.is_some() || next_part_number > total_parts;
-                        (s3_upload_id, may_have_assembled && all_parts_sent)
-                    }
+                    // S3 no longer knows an upload whose parts it surely joined.
+                    let unfinished =
+                        s3_upload_id.filter(|_| status != MultipartUploadStatus::ObjectCommitted);
+                    (unfinished, all_parts_sent)
                 }
             }
         };
