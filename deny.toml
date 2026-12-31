@@ -69,7 +69,6 @@ deny = [
   ] },
   { crate = "sqlx", reason = "only services and the crates below them know the database, not web addresses and tools", wrappers = [
     "jiff-sqlx",
-    "myctx-access",
     "myctx-admin",
     "myctx-connector-host",
     "myctx-database",
@@ -81,11 +80,11 @@ deny = [
     "myctx-transfers",
   ] },
   { crate = "myctx-database", reason = "only who needs a topic that moved there, or still has queries of its own, and myctx-blobs stays usable without the rest of the server", wrappers = [
-    "myctx-access",
     "myctx-admin",
     "myctx-api-tests",
     "myctx-connector-host",
     "myctx-identity",
+    "myctx-mcp",
     "myctx-records",
     "myctx-search",
     "myctx-server",

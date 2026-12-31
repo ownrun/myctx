@@ -2,8 +2,8 @@
 //! search aliases.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_access::{MemberOrder, load_document_acl_rows};
 use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
+use myctx_database::access::{MemberOrder, load_document_acl_rows};
 use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_hidden_text::{first_hidden, without_noise};

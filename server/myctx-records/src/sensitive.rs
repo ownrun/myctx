@@ -1,11 +1,11 @@
 //! Make records sensitive or ordinary, together with their texts.
 use std::collections::BTreeMap;
 
-use myctx_access::rights::{
+use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_database::access::rights::{
     ChangedRecords, OwnedRecord, RecordChange, RecordsToChange, check_assistant_all, check_seen,
     lock_owned,
 };
-use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid, from_sqlx, to_raw_uuids};
 use myctx_sealing::Keys;

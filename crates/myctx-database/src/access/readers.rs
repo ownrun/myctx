@@ -3,14 +3,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_database::tx::UserTx;
-use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{AclRole, RecordKind, RecordUuid, SERVER_ACTORS, SpaceName};
 use serde::Serialize;
 use sqlx::Row;
 use sqlx::types::Json;
 
-use crate::Access;
+use crate::access::Access;
+use crate::tx::UserTx;
+use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 
 /// A record as the person sees it before a change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

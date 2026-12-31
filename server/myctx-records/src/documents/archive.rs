@@ -1,8 +1,8 @@
 //! Archive and restore documents, and explain why a version-checked change was refused.
-use myctx_access::rights::{
+use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
+use myctx_database::access::rights::{
     ChangedRecords, RecordsToChange, check_assistant_all, check_seen, lock_owned,
 };
-use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
 use myctx_database::tx::UserTx;
 use myctx_database::{RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{AuthScope, RecordKind, RecordLevel, RecordUuid};

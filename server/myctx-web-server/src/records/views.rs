@@ -1,8 +1,8 @@
-use myctx_access::readers::VersionReaders;
 use myctx_console_api::records::{
     AttachedToView, ContentDocumentVersionsResponse, ContentFileView, ContentVersionSummary,
     OverdueTrashView, TrashEntryView, TrashResponse, VersionContentsView,
 };
+use myctx_database::access::readers::VersionReaders;
 use myctx_records::documents::history;
 use myctx_records::files::{AttachedTo, FileRow};
 use myctx_records::trash;

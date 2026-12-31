@@ -2,8 +2,8 @@
 use core::fmt;
 
 use jiff::Timestamp;
-use myctx_access::sharing::{CannotSee, cannot_see_new};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_database::access::sharing::{CannotSee, cannot_see_new};
 use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid, RowValidated, from_sqlx};
 use myctx_sealing::Keys;

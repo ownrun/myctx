@@ -2,20 +2,20 @@
 use std::collections::BTreeSet;
 
 use jiff::Timestamp;
-use myctx_access::accounts::account_name;
-use myctx_access::agents::limits::{assistant_now, limit_changes, merged};
-use myctx_access::circles::{
+use myctx_caller::{ErrorCode, ServiceError};
+use myctx_database::access::accounts::account_name;
+use myctx_database::access::agents::limits::{assistant_now, limit_changes, merged};
+use myctx_database::access::circles::{
     circle_has_sensitive, left_circle, lock_own_circle, lock_target, other_members,
     ownership_stays, person_label, records_that_leave, sensitive_in,
 };
-use myctx_access::readers::{
+use myctx_database::access::readers::{
     ChangedRecord, Readers, after, all, differences, differences_or_none, has_new_owner, listed,
     moved, not_yours_again, quoted, readers, titles, who_can_open,
 };
-use myctx_access::requests::{FoundRecord, RequestedRecord};
-use myctx_access::rights::{RecordsToChange, lock_records};
-use myctx_access::sharing::{FileLeftOut, lock_access};
-use myctx_caller::{ErrorCode, ServiceError};
+use myctx_database::access::requests::{FoundRecord, RequestedRecord};
+use myctx_database::access::rights::{RecordsToChange, lock_records};
+use myctx_database::access::sharing::{FileLeftOut, lock_access};
 use myctx_database::tx::UserTx;
 use myctx_database::{from_sqlx, to_raw_uuids};
 use myctx_types::{

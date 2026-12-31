@@ -3,11 +3,12 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use myctx_caller::{ErrorCode, ServiceError, VersionConflictDetails};
-use myctx_database::tx::UserTx;
-use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{AuthScope, RecordKind, RecordUuid, SpaceName};
 use serde_json::json;
 use sqlx::Row;
+
+use crate::tx::UserTx;
+use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 
 /// Say why an assistant may not change a record, or who can see it, although the person may. The rules in
 /// PostgreSQL refuse it as well, but they only hide the record. An approval does not count here.

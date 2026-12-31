@@ -1,12 +1,12 @@
 //! Make the change: every action asks the service that has it.
 use jiff::Timestamp;
-use myctx_access::accounts::set_assistant_account_in_tx;
-use myctx_access::agents;
-use myctx_access::agents::limits::{assistant_now, merged};
-use myctx_access::circles::{self, InviteCircleMemberParams};
-use myctx_access::rights::{RecordsToChange, lock_owned};
-use myctx_access::sharing::{AccessChange, FileLeftOut, change_access_in_tx};
 use myctx_caller::{ErrorCode, ServiceError};
+use myctx_database::access::accounts::set_assistant_account_in_tx;
+use myctx_database::access::agents;
+use myctx_database::access::agents::limits::{assistant_now, merged};
+use myctx_database::access::circles::{self, InviteCircleMemberParams};
+use myctx_database::access::rights::{RecordsToChange, lock_owned};
+use myctx_database::access::sharing::{AccessChange, FileLeftOut, change_access_in_tx};
 use myctx_database::tx::UserTx;
 use myctx_types::{
     AccountAccess, AssistantAction, RecordUuid, ShareWith, ShortDescription, UnshareWith, UserId,

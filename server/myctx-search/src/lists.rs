@@ -4,8 +4,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_access::{check_access_each, check_access_once};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_database::access::{check_access_each, check_access_once};
 use myctx_database::from_sqlx;
 use myctx_database::tx::UserTx;
 use myctx_types::{

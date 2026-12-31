@@ -1,11 +1,13 @@
 //! Deleted records and versions, which only their owners reach in the console.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_access::circles::require_document_owner;
-use myctx_access::readers::who_can_open_in_tx;
-use myctx_access::rights::{RecordsToChange, check_assistant_all, check_seen, read_owned};
-use myctx_access::sharing::{FileLeftOut, RecordName};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_database::access::circles::require_document_owner;
+use myctx_database::access::readers::who_can_open_in_tx;
+use myctx_database::access::rights::{
+    RecordsToChange, check_assistant_all, check_seen, read_owned,
+};
+use myctx_database::access::sharing::{FileLeftOut, RecordName};
 use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};

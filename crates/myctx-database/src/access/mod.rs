@@ -2,7 +2,7 @@
 //!
 //! Never knows: What a record says.
 //!
-//! A circle is a group of people who share records. PostgreSQL decides who may open and change what. This crate changes
+//! A circle is a group of people who share records. PostgreSQL decides who may open and change what. This module changes
 //! who gets access, and says why something was refused. Whoever changes records asks [`rights`] first.
 //!
 //! It also keeps what assistants ask the person for, and the answers. `myctx-records` makes the change.
@@ -20,14 +20,15 @@ pub mod sharing;
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_database::db::DbPools;
-use myctx_database::tx::UserTx;
-use myctx_database::{BrokenRule, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     AclRole, CircleAccess, CircleName, RecordLevel, RecordUuid, SpaceName, UserId, Username,
 };
 use serde::Serialize;
 use sqlx::Row;
+
+use crate::db::DbPools;
+use crate::tx::UserTx;
+use crate::{BrokenRule, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 /// Who gets access, and who decided it.
 ///

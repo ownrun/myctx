@@ -4,9 +4,6 @@ pub mod limits;
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_database::db::DbPools;
-use myctx_database::tx::UserTx;
-use myctx_database::{from_sqlx, to_raw_uuids};
 use myctx_types::{
     AclRole, AgentClientIdentity, AgentId, AuthScope, CircleName, EffectiveScopes, RecordKind,
     RecordLevel, RecordPrefix, RecordUuid, SpaceName, StoredOidcIssuer,
@@ -14,7 +11,10 @@ use myctx_types::{
 use serde::Deserialize;
 use sqlx::types::Json;
 
-use crate::Access;
+use crate::access::Access;
+use crate::db::DbPools;
+use crate::tx::UserTx;
+use crate::{from_sqlx, to_raw_uuids};
 
 /// Notes that this assistant signed in for the person. Returns the scopes that its limits leave, with its ID.
 pub async fn observe_agent(
@@ -148,7 +148,7 @@ pub async fn directory(
 
 /// The assistants of the person that connected at least once, the last seen first.
 pub async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, ServiceError> {
-    crate::check_access_once(tx).await?;
+    crate::access::check_access_once(tx).await?;
     let rows: Vec<Json<AgentDirectoryEntry>> = sqlx::query_scalar(
             "SELECT jsonb_build_object(
               'id',g.agent_id,'name',coalesce(g.custom_name,g.default_name,'Unidentified apps'),

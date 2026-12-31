@@ -5,11 +5,11 @@ pub mod place;
 pub mod text;
 
 use jiff::Timestamp;
-use myctx_access::access_role;
-use myctx_access::approvals::{ApprovedRecord, log_opened};
-use myctx_access::rights::RecordChange;
-use myctx_access::sharing::{FileLeftOut, RecordName};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_database::access::access_role;
+use myctx_database::access::approvals::{ApprovedRecord, log_opened};
+use myctx_database::access::rights::RecordChange;
+use myctx_database::access::sharing::{FileLeftOut, RecordName};
 use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_sealing::Keys;

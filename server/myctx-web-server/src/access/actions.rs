@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
-use myctx_access::actions::{self, ActionsFilter};
 use myctx_console_api::access::{ActionsQuery, ActionsResponse};
 use myctx_console_api::endpoints;
+use myctx_database::access::actions::{self, ActionsFilter};
 
 use super::views::action_view;
 use crate::ConsoleState;

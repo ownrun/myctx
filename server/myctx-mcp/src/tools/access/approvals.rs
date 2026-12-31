@@ -1,6 +1,6 @@
 //! `create_approval_link`: ask the person for records that the assistant may not read or change.
-use myctx_access::approvals::ask_access;
 use myctx_caller::{AuthUser, ServiceError};
+use myctx_database::access::approvals::ask_access;
 use myctx_types::{AuditReason, AuthScope};
 use rmcp::model::CallToolResult;
 

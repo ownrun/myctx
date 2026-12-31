@@ -8,7 +8,6 @@ description = "Puts the server and the worker of myctx together and runs them"
 [dependencies]
 anyhow = { workspace = true }
 axum = { workspace = true }
-myctx-access = { workspace = true }
 myctx-age-keys = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }

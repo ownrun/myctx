@@ -33,7 +33,7 @@ pub struct ConnectedAccountChange {
     pub settings: Settings,
     pub login: LoginChange,
     pub enabled: bool,
-    /// Only for a new connected account. Without a value it gets the default of its kind. `myctx-access` changes it.
+    /// Only for a new connected account. Without a value it gets the default of its kind. `myctx-database` changes it.
     pub assistant_access: Option<AccountAccess>,
 }
 

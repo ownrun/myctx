@@ -2,10 +2,10 @@
 //!
 //! Never knows: Which web addresses and tools there are, or what happens in the other systems that the server talks to.
 //!
-//! Each topic is a module, so far only [`auth`]. Crates that still have queries of their own open a transaction with
-//! [`DbPools`](db::DbPools). Its type says whose rights it has: a [`UserTx`](tx::UserTx) has the rights of one person or
-//! assistant, and a [`SystemTx`](tx::SystemTx) has no person. The caller must commit: a transaction that is dropped is
-//! undone.
+//! Each topic is a module, so far [`auth`] and [`access`]. Crates that still have queries of their own open a
+//! transaction with [`DbPools`](db::DbPools). Its type says whose rights it has: a [`UserTx`](tx::UserTx) has the
+//! rights of one person or assistant, and a [`SystemTx`](tx::SystemTx) has no person. The caller must commit: a
+//! transaction that is dropped is undone.
 //!
 //! There are two values to call the functions of the topics with. Web addresses have a [`Database`], whose
 //! functions check everything themselves. Only what `myctx-server` starts has [`DbPools`](db::DbPools), because those
@@ -19,6 +19,7 @@
 //! It promises that a disabled account gets no transaction, and that the next user of a connection has none of the
 //! rights of the last one.
 
+pub mod access;
 pub mod auth;
 pub mod db;
 mod error;

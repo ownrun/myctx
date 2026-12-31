@@ -1,6 +1,6 @@
 //! The text of files, which is kept for search.
-use myctx_access::approved_files::read_approved_pages;
 use myctx_caller::ServiceError;
+use myctx_database::access::approved_files::read_approved_pages;
 use myctx_database::from_sqlx;
 use myctx_database::tx::UserTx;
 use myctx_hidden_text::mark_hidden;

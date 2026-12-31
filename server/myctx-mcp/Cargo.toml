@@ -10,9 +10,9 @@ anyhow = { workspace = true }
 base64 = { workspace = true }
 http = { workspace = true }
 jiff = { workspace = true }
-myctx-access = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-connector-host = { workspace = true }
+myctx-database = { workspace = true }
 myctx-records = { workspace = true }
 myctx-search = { workspace = true }
 myctx-secret = { workspace = true }
@@ -30,7 +30,6 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 myctx-blobs = { workspace = true }
-myctx-database = { workspace = true }
 myctx-sealing = { workspace = true }
 rstest = { workspace = true }
 sqlx = { workspace = true }

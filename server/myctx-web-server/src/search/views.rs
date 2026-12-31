@@ -1,9 +1,9 @@
-use myctx_access::MyCircleRow;
 use myctx_console_api::search::{
     CircleSummary, ContentDocumentLinkTarget, ContentDocumentLinkView,
     ContentDocumentRelationsResponse, ContentOverviewResponse, PrefixSummary, RelatedDocumentView,
     SpaceSummary, TagSummary,
 };
+use myctx_database::access::MyCircleRow;
 use myctx_search::documents::{catalog, relations};
 
 use crate::access::views::access_summary;

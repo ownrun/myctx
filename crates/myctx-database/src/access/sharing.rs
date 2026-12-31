@@ -3,8 +3,6 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
-use myctx_database::tx::UserTx;
-use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     AclRole, CircleAccess, CircleName, RecordUuid, ShareWith, SpaceName, UnshareWith, UserId,
     Username,
@@ -12,9 +10,11 @@ use myctx_types::{
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
-use crate::circles;
-use crate::resolve_enabled_user_id;
-use crate::rights::Failed;
+use crate::access::circles;
+use crate::access::resolve_enabled_user_id;
+use crate::access::rights::Failed;
+use crate::tx::UserTx;
+use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 
 /// Lock the records whose access this transaction changes, and their approvals. `circle` is one that loses them, because
 /// its owner can take out what somebody else owns.

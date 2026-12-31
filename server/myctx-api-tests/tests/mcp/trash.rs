@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode};
-use myctx_access::rights::RecordsToChange;
 use myctx_caller::Caller;
+use myctx_database::access::rights::RecordsToChange;
 use myctx_records::changes::{
     Changes, ConsoleAnswer, answer_request, change_in_console, open_request,
 };

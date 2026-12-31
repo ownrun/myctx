@@ -47,8 +47,7 @@ const DATABASE: [&str; 17] = [
 ];
 
 /// They have the database, but routes and tools hold them, so they must not hand it out.
-const SERVICES: [&str; 7] = [
-    "myctx-access",
+const SERVICES: [&str; 6] = [
     "myctx-connector-host",
     "myctx-database",
     "myctx-identity",
