@@ -200,7 +200,7 @@ async fn check(agent: &Agent, note: &str, file: &str) -> Result<()> {
     assert_eq!(get(format!("content/files/{file}")).await?, FILE);
     // The name and the password of a login are encrypted together.
     assert!(
-        get("connected_accounts".to_owned())
+        get("connected-accounts".to_owned())
             .await?
             .contains(USERNAME)
     );
