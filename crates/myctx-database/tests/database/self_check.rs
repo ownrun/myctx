@@ -26,6 +26,18 @@ async fn a_request_without_a_person_must_not_write() -> Result<()> {
             format!("{refused:#}").contains("can write: SELECT context.add_record('document'"),
             "{refused:#}"
         );
+        // An attempt that fails for another reason shows nothing.
+        db.admin
+            .execute(
+                "CREATE OR REPLACE FUNCTION context.add_record(text, text, text) RETURNS uuid LANGUAGE plpgsql
+                 AS 'BEGIN RAISE EXCEPTION ''broken''; END'",
+            )
+            .await?;
+        let refused = refuse_unknown_caller(&pools)
+            .await
+            .err()
+            .context("nobody knows who can write")?;
+        assert!(format!("{refused:#}").contains("broken"), "{refused:#}");
         Ok(())
     })
     .await

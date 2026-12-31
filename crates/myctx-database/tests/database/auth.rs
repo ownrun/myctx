@@ -16,7 +16,7 @@ use myctx_database::auth::identities::{
 use myctx_database::auth::invites::find_pending_invite;
 use myctx_database::auth::sessions::{
     CsrfSecret, NewWebSession, create_web_session, find_active_web_session, list_my_web_sessions,
-    prune_expired_web_sessions, revoke_my_web_session,
+    prune_expired_web_sessions, revoke_my_web_session, touch_web_session,
 };
 use myctx_database::auth::sign_ins::{
     NewSignIn, PkceVerifier, ReturnTo, SignInNonce, consume_sign_in, create_sign_in,
@@ -234,6 +234,30 @@ async fn a_session_that_ended_is_not_found() -> Result<()> {
         assert_eq!(found("ended").await?, None);
         revoke_my_web_session(&pools, &alice, session).await?;
         assert_eq!(found("alice").await?, None);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_session_in_use_stays_open_until_its_last_end() -> Result<()> {
+    isolated(async |db| {
+        let pools = connect(db).await?;
+        let (alice, _) = signed_in(db, &pools, "alice").await?;
+        let id = start_session(&pools, alice.user_id(), "alice", "phone", in_minutes(5)).await?;
+        let ends = async || {
+            let found = list_my_web_sessions(&Database::new(pools.clone()), &alice).await?;
+            let phone = found.into_iter().find(|session| session.id == id);
+            let phone = phone.context("the session is still active")?;
+            anyhow::Ok((phone.idle_expires_at, phone.absolute_expires_at))
+        };
+        let (before, last) = ends().await?;
+        touch_web_session(&pools, id, Timestamp::now(), in_minutes(30)).await?;
+        let (longer, _) = ends().await?;
+        assert!(before < longer && longer < last);
+        touch_web_session(&pools, id, Timestamp::now(), in_minutes(120)).await?;
+        assert_eq!(ends().await?, (last, last));
         Ok(())
     })
     .await
@@ -458,7 +482,6 @@ async fn only_an_open_invite_is_shown() -> Result<()> {
     .await
 }
 
-/// Two first requests of a person can arrive together.
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
 async fn an_account_is_made_once_and_keeps_its_cutoff() -> Result<()> {
@@ -471,8 +494,12 @@ async fn an_account_is_made_once_and_keeps_its_cutoff() -> Result<()> {
             display_name: "Carol",
             verified_email: None,
         };
-        let first = provision_oidc_user(&pools, &params).await?;
-        assert!(first.created);
+        let (first, other) = tokio::try_join!(
+            provision_oidc_user(&pools, &params),
+            provision_oidc_user(&pools, &params)
+        )?;
+        assert_ne!(first.created, other.created);
+        assert_eq!(first.identity, other.identity);
         assert_eq!(first.identity.user.username.as_str(), "carol");
         assert_eq!(first.identity.effective_tokens_valid_after(), None);
 

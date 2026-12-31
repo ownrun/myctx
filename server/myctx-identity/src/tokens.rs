@@ -1,4 +1,5 @@
-//! Secrets that a browser or a provider sends us. The database never gets them, at most a hash.
+//! Secrets that a browser or a provider sends us. The database has at most their hash, but it keeps the secret that the
+//! [`CsrfToken`] of a session is made from.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

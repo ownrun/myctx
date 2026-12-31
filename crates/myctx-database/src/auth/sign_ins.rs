@@ -55,7 +55,7 @@ impl PkceVerifier {
     }
 }
 
-/// Durable OIDC PKCE / invite / link / reauth transaction stored in `mcp.auth_transactions`.
+/// What we have to know when the browser comes back from the provider. It is a row of `mcp.auth_transactions`.
 #[derive(Debug)]
 pub struct StartedSignIn {
     pub purpose: AuthTransactionPurpose,
@@ -88,7 +88,7 @@ impl StartedSignIn {
     }
 }
 
-/// Parameters for creating a new durable row in `mcp.auth_transactions`.
+/// A sign-in to save as a row of `mcp.auth_transactions`.
 #[derive(Debug)]
 pub struct NewSignIn {
     pub id: AuthTxUuid,
@@ -132,7 +132,7 @@ pub async fn create_sign_in(pools: &DbPools, sign_in: &NewSignIn) -> Result<(), 
     Ok(())
 }
 
-/// Atomically consume a single-use unexpired OIDC transaction matching both `tx_hash` (browser
+/// Atomically consume a single-use unexpired sign-in matching both `tx_hash` (browser
 /// cookie) and `state_hash` (callback query parameter).
 pub async fn consume_sign_in(
     pools: &DbPools,
