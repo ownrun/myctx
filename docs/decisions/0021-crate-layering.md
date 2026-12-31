@@ -182,6 +182,7 @@ The compiler cannot stop a crate from using the network or files through the sta
 Clippy refuses its direct use in the crates that promise to use neither: each links to
 [one list](../../no-network-or-files.clippy.toml). In the same way, Clippy refuses that a connector opens a
 connection without `myctx-net-guard`: each connector links to [another list](../../guarded-network.clippy.toml).
+That list also refuses files, other programs, variables of the environment and Unix sockets.
 
 PostgreSQL stays the security boundary ([decision 0011](0011-database-boundary.md)). These
 borders make mistakes hard to write and easy to see.
