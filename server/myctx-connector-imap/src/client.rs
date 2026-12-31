@@ -32,10 +32,10 @@ const IMAP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const IMAP_OP_TIMEOUT: Duration = Duration::from_secs(45);
 const IMAP_SESSION_TIMEOUT: Duration = FIND_NEW_TIMEOUT;
 const IMAP_FETCH_BATCH_SIZE: usize = 10;
-pub(crate) const MAX_LIST_FOLDERS: usize = 500;
+const MAX_LIST_FOLDERS: usize = 500;
 const MAX_SEARCH_LIMIT: usize = 50;
 const DEFAULT_SEARCH_LIMIT: usize = 15;
-pub(crate) const MAX_SEARCH_TERM_CHARS: usize = 500;
+const MAX_SEARCH_TERM_CHARS: usize = 500;
 /// Hard per-session byte budget read from an IMAP socket (prevents OOM from malicious servers).
 const MAX_IMAP_SESSION_READ_BYTES: u64 = 128 * 1024 * 1024;
 /// Hard cumulative raw message byte cap buffered in one folder pass (fits cleanly under 512M MemoryMax).
@@ -57,7 +57,7 @@ pub struct FolderFetchResult {
     pub skipped_oversized: u32,
 }
 
-/// Read-only on-demand IMAP search criteria (`search_emails`).
+/// Read-only on-demand IMAP search criteria.
 #[derive(Debug, Clone, Default)]
 pub struct ImapSearchRequest {
     /// Mailbox folder to open read-only via `EXAMINE` (defaults to `"INBOX"` when `None`).
@@ -181,8 +181,8 @@ pub trait ImapTransport: Send + Sync {
         })
     }
 
-    /// All mails that belong together by their headers, in one session and only for reading. After `time`, it returns
-    /// what it has.
+    /// The mails of one conversation in the folders where they usually are, in one session and only for reading. Fails
+    /// if `time` is over before it finds `mail` itself, and else returns what it has by then.
     fn find_conversation<'a>(
         &'a self,
         _cfg: &'a MailSettings,
@@ -1062,7 +1062,7 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
     })?
 }
 
-/// Verify that a mailbox's `UIDVALIDITY` matches the expected value from `search_emails`.
+/// Verify that a mailbox's `UIDVALIDITY` matches the expected value from a search.
 /// Returns `ConnectorError::Changed` on mismatch or missing server `UIDVALIDITY`.
 pub(crate) fn verify_uidvalidity(
     folder: &ImapFolder,

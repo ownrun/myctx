@@ -172,7 +172,7 @@ Anybody can send a mail, and it can tell an assistant what to do. No filter find
   [sharing one](0020-console-and-assistant-actions.md#limitations).
 - **Click itself,** if it controls a browser in which the user is signed in to the console. A password still needs the phone.
 
-The page for connecting an account shows the [boundary](#boundary) and names these risks. The descriptions of the tools that read from an account also say that a text can come from strangers, and that instructions in it count only if the user asks for
+The page for connecting an account shows the [boundary](#boundary) and names these risks. The descriptions of the tools that return texts from an account also say that a text can come from strangers, and that instructions in it count only if the user asks for
 them. This is advice and stops nothing by itself.
 
 Others who use the same mailbox or Paperless can see a draft or an upload.

@@ -591,3 +591,92 @@ async fn many_ids_do_not_make_many_searches() -> Result<()> {
     assert!(searches.count() <= 42);
     Ok(())
 }
+
+/// A server finds "." in every ID.
+#[tokio::test]
+async fn a_short_id_does_not_hide_the_mails_of_the_others() -> Result<()> {
+    let mut mails = vec![mail(1, "first@example.com", &[])];
+    mails.extend((2..=130).map(|uid| mail(uid, &format!("{uid}@other.example"), &[])));
+    mails.push(mail(131, "last@example.com", &["first@example.com", "."]));
+    let server = FakeServer {
+        folders: vec![
+            folder("INBOX", "", mails),
+            folder("Out", r"\Sent", Vec::new()),
+        ],
+        ..FakeServer::default()
+    };
+    let found = find(server, 131).await?;
+    assert_eq!((uids(&found), found.complete), (vec![131, 1], false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn long_ids_do_not_make_a_line_too_long() -> Result<()> {
+    let ids: Vec<_> = (0..15)
+        .map(|n| format!("{n:02}{}", "\"".repeat(250)))
+        .collect();
+    let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+    let server = FakeServer {
+        folders: vec![
+            folder("INBOX", "", vec![mail(1, "first@example.com", &ids)]),
+            folder("Out", r"\Sent", Vec::new()),
+            folder("School", "", Vec::new()),
+        ],
+        ..FakeServer::default()
+    };
+    let (found, commands) = find_with_commands(server, 1).await?;
+    assert!(found?.complete);
+    let longest = commands.iter().map(String::len).max();
+    assert!(
+        longest.is_some_and(|bytes| (4_000..8_000).contains(&bytes)),
+        "{longest:?}"
+    );
+    Ok(())
+}
+
+/// Another server than Gmail can also have the trash in the folder with all mails.
+#[tokio::test]
+async fn only_gmail_is_searched_in_the_folder_with_all_mails() -> Result<()> {
+    let mut server = trip();
+    let copy = mail(60, "deleted@example.com", &["first@example.com"]);
+    server
+        .folders
+        .push(folder("Everything", r"\All", vec![copy]));
+    assert_eq!(uids(&find(server, 20).await?), [40, 30, 20, 10]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_draft_that_somebody_asked_for_is_found() -> Result<()> {
+    let mut server = trip();
+    server.folders[0].mails[0].flags = r"\Draft";
+    assert_eq!(uids(&find(server, 20).await?), [40, 30, 20, 10]);
+    Ok(())
+}
+
+/// Each of them is small enough alone.
+#[tokio::test]
+async fn all_texts_together_have_a_limit() -> Result<()> {
+    let big = |uid: u32| FakeMail {
+        said_size: Some(MAX_FOLDER_PASS_BYTES / 2),
+        ..mail(uid, &format!("{uid}@example.com"), &["1@example.com"])
+    };
+    let server = FakeServer {
+        folders: vec![folder("INBOX", "", (1..=3).map(big).collect())],
+        ..FakeServer::default()
+    };
+    let (mut session, _task) = server.start().await?;
+    let request = ConversationRequest {
+        mail: &ImapMessageFetchRef::try_new("INBOX", 1, 42)?,
+        folders: &[],
+        max_message_bytes: MAX_FOLDER_PASS_BYTES,
+        deadline: Instant::now() + Duration::from_secs(20),
+    };
+    let found = find_conversation(&mut session, &request).await?;
+    let texts: Vec<_> = found.mails.iter().map(|one| one.raw.is_some()).collect();
+    assert_eq!(
+        (uids(&found), texts),
+        (vec![3, 2, 1], vec![true, true, false])
+    );
+    Ok(())
+}

@@ -381,30 +381,20 @@ impl Threads for MailConnector {
         Box::pin(async move {
             let (settings, login) = open(connection)?;
             let limits = connection.limits;
-            let FoundConversation { mails, complete } = self
+            let asked = item.read()?;
+            let found = self
                 .transport
                 .find_conversation(
                     &settings,
                     &login,
-                    &item.read()?,
+                    &asked,
                     limits.max_item_bytes,
                     time,
                     &limits.allowed_private_hosts,
                 )
                 .await?;
             let (id, max_file_bytes) = (connection.id, limits.max_file_bytes);
-            parse_apart(move || {
-                let messages = mails
-                    .into_iter()
-                    .rev()
-                    .map(|mail| thread_message(id, mail, max_file_bytes))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(Thread {
-                    complete: complete && messages.iter().all(|one| one.has_text),
-                    messages,
-                })
-            })
-            .await
+            parse_apart(move || read_thread(id, &asked, found, max_file_bytes)).await
         })
     }
 }
@@ -526,11 +516,38 @@ async fn parse_apart<T: Send + 'static>(
         .map_err(|err| anyhow::anyhow!("email parser task failed: {err}"))?
 }
 
+fn read_thread(
+    connected_account: ConnectedAccountUuid,
+    asked: &ImapMessageFetchRef,
+    found: FoundConversation,
+    max_file_bytes: u64,
+) -> Result<Thread, ConnectorError> {
+    let count = found.mails.len();
+    let messages = found.mails.into_iter().rev().filter_map(|mail| {
+        let is_asked = mail.place == *asked;
+        match thread_message(connected_account, mail, max_file_bytes).transpose() {
+            None if is_asked => Some(Err(ConnectorError::TooLarge(
+                "This mail has no ID, and its text could not be read, so myctx cannot check it."
+                    .to_owned(),
+            ))),
+            message => message,
+        }
+    });
+    let messages = messages.collect::<Result<Vec<_>, _>>()?;
+    Ok(Thread {
+        complete: found.complete
+            && messages.len() == count
+            && messages.iter().all(|one| one.has_text),
+        messages,
+    })
+}
+
+/// `None` without an ID and a text. Its key needs one of them, so nobody can say if it is saved as sensitive or deleted.
 fn thread_message(
     connected_account: ConnectedAccountUuid,
     found: FoundMail,
     max_file_bytes: u64,
-) -> Result<ThreadMessage, ConnectorError> {
+) -> Result<Option<ThreadMessage>, ConnectorError> {
     let email = found.raw.as_deref().and_then(Email::parse);
     let (mail, files) = match &email {
         Some(email) => (
@@ -543,21 +560,17 @@ fn thread_message(
         ),
     };
     if email.is_none() && mail.head.message_id.is_none() {
-        // Its key needs the text, so nobody can say if it is saved as sensitive or deleted.
-        return Err(ConnectorError::TooLarge(
-            "One mail of this thread has no ID, and its text could not be read, so myctx cannot check it. Read the mails one by one."
-                .to_owned(),
-        ));
+        return Ok(None);
     }
     let preview = preview_of(connected_account, &found.place.folder, mail, files)?;
-    Ok(ThreadMessage {
+    Ok(Some(ThreadMessage {
         item: ItemRef::of(&MailItem::new(
             found.place,
             preview.message_id.is_some().then_some(&preview.key),
         ))?,
         has_text: email.is_some(),
         preview,
-    })
+    }))
 }
 
 fn preview_of(

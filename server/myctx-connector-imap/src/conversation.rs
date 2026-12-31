@@ -1,6 +1,6 @@
 //! Finds the mails of one conversation, which can be in several folders. It opens each folder only for reading.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 
 use async_imap::imap_proto::{
@@ -9,22 +9,24 @@ use async_imap::imap_proto::{
 use async_imap::types::Flag;
 use myctx_connector_api::{ConnectorError, Reason};
 use myctx_email::Headers;
-use myctx_types::{ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity};
+use myctx_types::{
+    ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MAX_THREAD_IMPORT_MESSAGES,
+};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, timeout_at};
 
 use crate::client::{
-    MAX_FOLDER_PASS_BYTES, MAX_LIST_FOLDERS, MAX_SEARCH_TERM_CHARS, SEARCH_FIELDS,
-    encode_imap_search_string, format_uid_seq_set, logout_best_effort, uid_fetch_bounded,
-    verify_uidvalidity,
+    MAX_FOLDER_PASS_BYTES, SEARCH_FIELDS, encode_imap_search_string, format_uid_seq_set,
+    logout_best_effort, uid_fetch_bounded, verify_uidvalidity,
 };
 use crate::group::conversation_ids;
 
 const MAX_MAILS: usize = 100;
 /// As many as one import takes.
-const MAX_TEXTS: usize = 25;
-/// Each ID is in three terms of a search, and a server limits the length of a line.
+const MAX_TEXTS: usize = MAX_THREAD_IMPORT_MESSAGES;
 const IDS_PER_SEARCH: usize = 10;
+/// RFC 2683 says that a server should accept a line of 8000 bytes.
+const MAX_SEARCH_BYTES: usize = 7_500;
 /// Each mail can name many IDs, and anybody can write them.
 const MAX_SEARCHED_IDS: usize = 200;
 
@@ -110,10 +112,11 @@ pub async fn find_conversation<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
     session: &mut async_imap::Session<S>,
     request: &ConversationRequest<'_>,
 ) -> Result<FoundConversation, ConnectorError> {
+    let started = Instant::now();
     let mut found = Search {
         session,
         request,
-        started: Instant::now(),
+        search_until: started + (request.deadline - started) / 2,
         open: None,
         mails: Vec::new(),
         others: Vec::new(),
@@ -154,7 +157,8 @@ pub async fn find_conversation<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
 struct Search<'a, S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> {
     session: &'a mut async_imap::Session<S>,
     request: &'a ConversationRequest<'a>,
-    started: Instant,
+    /// The rest of the time is for the texts.
+    search_until: Instant,
     open: Option<OpenFolder>,
     /// Those that belong to the conversation. The first one is the mail that somebody asked for.
     mails: Vec<Candidate>,
@@ -183,8 +187,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
 
     /// Searches for the IDs of the mails that it knows, and again for the new IDs that this brings.
     async fn find_others(&mut self) -> Result<(), ConnectorError> {
-        // The rest of the time is for the texts.
-        let until = self.started + (self.request.deadline - self.started) / 2;
         let capabilities = self.session.capabilities().await.map_err(Failed::from)?;
         let gmail_thread = match capabilities.has_str("X-GM-EXT-1") {
             true => self.gmail_thread().await?,
@@ -203,7 +205,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
                 return Ok(());
             }
             let searches = match gmail_thread {
-                Some(number) if round == 0 => vec![format!("X-GM-THRID {number}")],
+                Some(number) if round == 0 => vec![vec![format!("X-GM-THRID {number}")]],
                 // The first round brought all of them.
                 Some(_) => Vec::new(),
                 None => self.searches(&ids),
@@ -211,14 +213,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
             round += 1;
             let mut refused = Vec::new();
             for folder in &folders.names {
-                if searches.is_empty() {
-                    break;
-                }
-                if Instant::now() >= until {
-                    self.complete = false;
-                    self.join();
-                    return Ok(());
-                }
                 match self.search_folder(folder, &searches).await {
                     Ok(()) => {}
                     Err(Failed::Refused(why)) => {
@@ -256,7 +250,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
             let raw = self.fetch_text(place.uid).await?;
             // The server can send more than it said.
             let raw = raw.filter(|raw| raw.len() <= self.request.max_message_bytes);
-            bytes += raw.as_ref().map_or(0, Vec::len);
+            bytes += raw.as_ref().map_or(0, Vec::len).max(size);
             self.mails[index].mail.raw = raw;
         }
         Ok(())
@@ -279,14 +273,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
         Ok(uidvalidity)
     }
 
+    /// Each search is a list of terms, and a mail with one of them is enough.
     async fn search_folder(
         &mut self,
         folder: &ImapFolder,
-        searches: &[String],
+        searches: &[Vec<String>],
     ) -> Result<(), Failed> {
-        self.open(folder).await?;
-        for search in searches {
-            let command = format!("UID SEARCH {search}");
+        let mut waiting: VecDeque<_> = searches.iter().cloned().collect();
+        while let Some(terms) = waiting.pop_front() {
+            if Instant::now() >= self.search_until {
+                self.complete = false;
+                return Ok(());
+            }
+            self.open(folder).await?;
+            let command = format!("UID SEARCH {}", any_of(&terms));
             let answers = run(self.session, &command, |answer| match answer {
                 Response::MailboxData(MailboxDatum::Search(uids)) => Some(uids.clone()),
                 _ => None,
@@ -300,6 +300,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
                 .collect();
             uids.sort_unstable_by(|a, b| b.cmp(a));
             uids.dedup();
+            // A server also finds a part of an ID, and a short one is a part of many. It must not hide what the others
+            // find.
+            if uids.len() > MAX_MAILS && terms.len() > 1 {
+                waiting.extend(terms.into_iter().map(|term| vec![term]));
+                continue;
+            }
             if uids.len() > MAX_MAILS {
                 self.complete = false;
                 uids.truncate(MAX_MAILS);
@@ -410,12 +416,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
             _ => None,
         })
         .await;
-        let mut listed = match listed {
+        let listed = match listed {
             Ok(listed) => listed,
             Err(Failed::Refused(_)) => Vec::new(),
             Err(broken) => return Err(broken),
         };
-        listed.truncate(MAX_LIST_FOLDERS);
         let folders = Folders::to_search(self.request, &listed, is_gmail);
         self.complete &= folders.has_sent;
         Ok(folders)
@@ -438,12 +443,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
         ids
     }
 
-    fn searches(&mut self, ids: &[String]) -> Vec<String> {
+    fn searches(&mut self, ids: &[String]) -> Vec<Vec<String>> {
         let terms: Vec<_> = ids.iter().filter_map(|id| search_for_id(id)).collect();
         if terms.len() < ids.len() {
             self.complete = false;
         }
-        terms.chunks(IDS_PER_SEARCH).map(any_of).collect()
+        let mut searches: Vec<Vec<String>> = Vec::new();
+        terms.into_iter().for_each(|term| {
+            let fits = |search: &&mut Vec<String>| {
+                search.len() < IDS_PER_SEARCH
+                    && search.iter().map(String::len).sum::<usize>() + term.len() < MAX_SEARCH_BYTES
+            };
+            match searches.last_mut().filter(fits) {
+                Some(search) => search.push(term),
+                None => searches.push(vec![term]),
+            }
+        });
+        searches
     }
 
     /// A server also finds an ID that is only a part of another one, so the headers have to say it. The same subject does
@@ -542,12 +558,9 @@ impl Folders {
     }
 }
 
-/// `None` if a server cannot search for it.
+/// `None` if a server cannot search for it: only ASCII works without a character set. An ID from `conversation_ids` is
+/// short and has no control characters.
 fn search_for_id(id: &str) -> Option<String> {
-    if id.len() > MAX_SEARCH_TERM_CHARS || id.chars().any(char::is_control) {
-        return None;
-    }
-    // Only ASCII works without a character set.
     let id = encode_imap_search_string(id, false).ok()?;
     let in_header = |name: &str| format!("HEADER {name} {id}");
     Some(any_of(
