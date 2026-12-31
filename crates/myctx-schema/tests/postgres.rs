@@ -1816,6 +1816,31 @@ async fn migration_reversibility() -> Result<()> {
     .await
 }
 
+/// Between the steps of an upgrade, the way back would take the rules away, and the upgrade would not load them again.
+#[tokio::test]
+async fn the_way_back_waits_for_an_upgrade() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let mut upgrade = db.admin.begin().await?;
+        upgrade
+            .execute("SELECT pg_advisory_xact_lock(hashtextextended('myctx.migrate', 0))")
+            .await?;
+        let newest = myctx_schema::up_migrations().map(|m| m.version).max();
+        let conn = PgConnection::connect(&db.owner_url).await?;
+        let both = async {
+            tokio::try_join!(
+                myctx_schema::revert(conn, newest.context("no migration")?),
+                async { Ok(commit_once_blocked(&db.admin, upgrade).await?) },
+            )
+        };
+        tokio::time::timeout(Duration::from_secs(10), both)
+            .await
+            .context("it did not wait")??;
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 async fn cancelled_fixture_releases_databases_and_roles() -> Result<()> {
     let (ready, names) = tokio::sync::oneshot::channel();

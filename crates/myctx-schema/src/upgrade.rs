@@ -15,6 +15,7 @@ const OLDEST_UPGRADABLE: i64 = 20270103000001;
 /// The last migration before the one that adds `context.record_imports` and needs the imported mails for it.
 const BEFORE_RECORD_IMPORTS: i64 = 20270108000001;
 
+/// All migrations with their way back. To run them, use [`migrate`] and [`revert`], which also care for the access rules.
 pub static MIGRATOR: Migrator = sqlx::migrate!("sql/migrations");
 
 /// Forward migrations only.
@@ -105,10 +106,8 @@ pub enum UpgradeKey {
 /// This takes the connection because sqlx may still hold a lock on it after an error.
 pub async fn migrate(mut conn: PgConnection, key: Option<&UpgradeKey>) -> Result<()> {
     let mut tx = conn.begin().await?;
-    tx.execute("SELECT pg_advisory_xact_lock(hashtextextended('myctx.migrate', 0))")
-        .await
-        .context("failed to wait for another migration")?;
-    // Behind the lock, because somebody can restore a backup or undo an upgrade at the same time.
+    wait_for_others(&mut tx).await?;
+    // Behind the lock, because the database can be another one after the wait.
     refuse_old_database(&mut tx).await?;
     let newest = newest_migration(&mut tx).await?;
     let outdated = newest != up_migrations().map(|m| m.version).max()
@@ -152,6 +151,7 @@ pub async fn migrate(mut conn: PgConnection, key: Option<&UpgradeKey>) -> Result
 /// Undo migrations. The rules go too, because they belong to the newer tables.
 pub async fn revert(mut conn: PgConnection, target: i64) -> Result<()> {
     let mut tx = conn.begin().await?;
+    wait_for_others(&mut tx).await?;
     remove_rules(&mut tx).await?;
     MIGRATOR
         .undo(&mut *tx, target)
@@ -159,6 +159,14 @@ pub async fn revert(mut conn: PgConnection, target: i64) -> Result<()> {
         .context("failed to revert sqlx migrations")?;
     tx.commit().await?;
     conn.close().await?;
+    Ok(())
+}
+
+/// Until the transaction ends, no other upgrade or way back runs in this database.
+async fn wait_for_others(tx: &mut PgConnection) -> Result<()> {
+    tx.execute("SELECT pg_advisory_xact_lock(hashtextextended('myctx.migrate', 0))")
+        .await
+        .context("failed to wait for another migration")?;
     Ok(())
 }
 
