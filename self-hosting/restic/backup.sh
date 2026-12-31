@@ -32,6 +32,8 @@
 #   BACKUP_STAGING_DIR      Default: /var/backups/myctx
 #   MYCTX_CONFIG      Config file honored directly by `myctx backup-manifest`
 #                           when `CONFIG_FILE` is unset (matches `myctx serve`)
+#   MYCTX_MAIN_KEY_FILE     Path to the file with the main key, such as /etc/myctx/main_key. Set it here too if the
+#                           server has one: then a backup with the key in it is refused. Without it nothing checks this.
 #   CONFIG_FILE             Optional explicit `--config` override (deprecated alias: MCP_CONFIG_FILE);
 #                           when unset, `myctx` resolves MYCTX_CONFIG / standard search path
 #   MYCTX_BIN         Default: myctx

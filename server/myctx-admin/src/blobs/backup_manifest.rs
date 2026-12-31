@@ -87,7 +87,8 @@ pub fn escape_restic_pattern(raw: &str) -> String {
 }
 
 fn is_identity_file_env_var(name: &str) -> bool {
-    name == "MYCTX_BLOBS_IDENTITIES_FILE"
+    name == "MYCTX_MAIN_KEY_FILE"
+        || name == "MYCTX_BLOBS_IDENTITIES_FILE"
         || name
             .strip_prefix("MYCTX_STORE_")
             .and_then(|rest| rest.strip_suffix("_IDENTITIES_FILE"))
@@ -251,7 +252,7 @@ fn resolve_physical_path(norm: &Path) -> Result<PathBuf> {
 /// - Every configured `LocalEncrypted` store has an existing non-symlink root, ZERO `sha256`
 ///   artifact, valid `.myctx-store` matching `store_id`, existing `keys/` and `blobs/`
 ///   directories, and EVERY pinned `keys/gen-<N>.age` regular file present and size-bounded.
-/// - Every `MYCTX_BLOBS_IDENTITIES_FILE` and `MYCTX_STORE_*_IDENTITIES_FILE` env var
+/// - Every `MYCTX_MAIN_KEY_FILE`, `MYCTX_BLOBS_IDENTITIES_FILE` and `MYCTX_STORE_*_IDENTITIES_FILE` env var
 ///   is an absolute path with no `.`/`..` components, resolves cleanly without symlink loops, and
 ///   neither it nor its physical target equals or resides inside any backup path.
 /// - Emits restic glob-escaped (`\`, `*`, `?`, `[`, `]`) literal exclude patterns for `.tmp`,

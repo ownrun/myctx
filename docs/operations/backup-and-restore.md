@@ -55,10 +55,11 @@ A backup holds ordinary notes in [readable form](secrets.md#what-is-encrypted), 
 
    Save the deployment directory in another place than the backup, because its `.env` holds the main key. Do not lose it: without `RAUTHY_KEY` from `.env`, the copy of the accounts is useless.
 
-   On a Linux host with a symlinked config, run this as the service user with your actual path. Back up the resolved file.
+   On a Linux host with a symlinked config, run this as the service user with your actual path. Back up the resolved file. If your server has a main key, name its file too, because the shell does not know the settings of the service. Then the command refuses a backup with the key in it. Without the variable it cannot check this.
 
    ```sh
-   myctx backup-manifest --config "$(readlink -f /etc/myctx/config.toml)"
+   MYCTX_MAIN_KEY_FILE=/etc/myctx/main_key \
+     myctx backup-manifest --config "$(readlink -f /etc/myctx/config.toml)"
    ```
 
 3. Mirror S3 prefixes append-only (never deletions) with dated `keys/` snapshots, or use a versioned repository.
