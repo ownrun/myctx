@@ -28,23 +28,20 @@ For example, a user writes in the chat:
 
 ### 1.1 What a connector offers
 
-| Action | Mailbox | Paperless | Password manager | Does it ask? |
-| --- | --- | --- | --- | --- |
-| Find | Yes | Yes | Yes | No |
-| Read a mail or a document | Yes | Yes | - | No |
-| Pull a whole thread | Yes | - | - | No |
-| Import into myctx | Yes | Yes | - | No |
-| Hide something from the list of new items, or show it again | Yes | Yes | - | No |
-| Test the connection, or start the sync if it is on | Yes | Yes | - | No |
-| Archive | Yes | - | - | No |
-| Save a draft | Yes | - | - | No |
-| Upload from myctx | - | Yes | - | No |
-| Delete | Yes | Yes | - | Every time |
-| Send | Yes | - | - | Every time |
-| Read a secret, such as a password | - | - | Yes | Every time, and on the phone |
-| Save a new login with its password | - | - | Yes | Every time, and on the phone |
+| Action | Mailbox | Paperless | Password manager |
+| --- | --- | --- | --- |
+| Find | At once | At once | At once, without the secrets |
+| Read | At once | At once | **Click and phone** for each password or other secret |
+| Pull a whole thread | At once | - | - |
+| Import into myctx | At once | At once | - |
+| Save something new there | At once, as a draft | At once, as an upload from myctx | **Click and phone** for each new login |
+| Archive | At once | - | - |
+| Delete | **Click** | **Click** | - |
+| Send | **Click** | - | - |
+| Hide something from the list of new items, or show it again | At once | At once | - |
+| Test the connection, or start the sync if it is on | At once | At once | - |
 
-A dash means that the connector does not offer it. Another connector can
+"Click" means that the assistant [asks every time](#12-what-does-asking-mean). A dash means that the connector does not offer it. Another connector can
 offer other actions, and says for each one if it asks.
 
 **The action decides if the assistant asks.** There are no sensitive folders, senders or tags to set up. There is one exception: what the user marked as
