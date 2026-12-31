@@ -27,7 +27,7 @@ All our crates belong in `crates/`, each in a folder with its name. Some still h
 - **Each crate answers one question.** It is the first line of its `lib.rs` or `main.rs`, and what the crate never knows comes next. [Decision 0021](docs/decisions/0021-crate-layering.md) explains the layers, says who changes which tables, and has [examples](docs/decisions/0021-crate-layering.md#3-where-does-it-go).
 - **A crate uses only crates in the layers below its own,** and may skip layers. [Decision 0021](docs/decisions/0021-crate-layering.md#21-seven-layers) has the layers, and the few arrows that still go to a crate in the same layer. Add no new one. `myctx-web-server` and `myctx-mcp` use only the services, `myctx-caller` and the types that the browser shares, never the database, the file stores or the keys.
 - **To change a crate,** find the one whose question fits.
-- **To add a crate,** you need a new question, or another connector. Otherwise it is a module. If it needs the database, the file stores or the settings, add it to the lists in [`deny.toml`](deny.toml) and say why in the pull request. If the crate promises to use neither network nor files, also add a symbolic link `clippy.toml` in its folder to [`no-network-or-files.clippy.toml`](no-network-or-files.clippy.toml).
+- **To add a crate,** you need a new question, or another connector, and it must pass the [test for a crate](#rules-for-the-structure). Otherwise it is a module. If it needs the database, the file stores or the settings, add it to the lists in [`deny.toml`](deny.toml) and say why in the pull request. If the crate promises to use neither network nor files, also add a symbolic link `clippy.toml` in its folder to [`no-network-or-files.clippy.toml`](no-network-or-files.clippy.toml).
 - **The top of `lib.rs` explains the crate to somebody who sees it for the first time.** It starts with the question and what the crate never knows. Then come, if there are any: words that need an explanation, what the caller must do itself, and what the crate promises, such as never showing a key. Keep it to a few lines: what a single item does stays at that item. [`myctx-age-keys`](crates/myctx-age-keys/src/lib.rs) is an example.
 - **A topic has [the same name](docs/decisions/0021-crate-layering.md#25-one-name-for-a-topic-everywhere) in every crate.** A page with several topics has the name that a person sees.
 - **Write a crate without I/O and logs, unless it needs them.** I/O is the network, files and the database. Let the caller read and write, and give the crate the values. Return an error with its cause, and let the caller log it. If the crate needs one of them, the top of its `lib.rs` says which and why, and one that logs is in the list for `tracing` in `deny.toml`. `myctx-net-guard`, for example, connects, but does not log.
@@ -51,6 +51,19 @@ Before you write, read those that your change touches, and **the top of `lib.rs`
 - **An import names the full path** from `crate::`, so that it says where something is and stays right when the file moves. `super::` is only for `use super::*` in the tests of that module. Older code still has others: change those in the files that you touch.
 - **No Cargo features** in our crates, not even for tests. Helpers for tests go to a crate for tests, such as `myctx-test-basics`.
 - **A crate from others** comes from crates.io, and its license fits Apache-2.0. Copyleft-only ones do not.
+
+<a name="rules-for-the-structure"></a>
+
+### Rules for moving and splitting code
+
+- **Start with the callers, not with the files.** Follow a few real operations from the person or the command down to the disk, the database or the network. Note what each step decides and what it has to know. A border belongs where that changes. If you only sort the files by topic, the same tangle is in more places.
+- **First join what is written twice, then move it.** Look for a calculation, a loop or an order of steps that exists more than once. The rules for encrypted records were in six places, and no new crate would have changed that.
+- **The test for a crate:** What does it do, in one sentence with a verb? Can it be used and tested without the crates beside it? If it is a tool below the services, could another program use it as it is? `myctx-pinned-dir` passes. A list such as "backends" does not, and neither does "what only owners may call".
+- **Share only what is really the same.** If a common interface hides a difference, or has a part that only one side can do, keep both sides and share the pieces. A folder takes a stream of any length, but S3 wants it in parts, so one `write` for both would be wrong.
+- **Two similar things can differ for a reason.** Find it before you make them the same, also in the history. Otherwise you may remove what one of them needs.
+- **Try a new interface with its real callers before you propose it.** In a copy, let them compile and run the tests that exist. Say what you did not try.
+- **What is saved keeps its bytes.** A test opens examples that the old code wrote, and does not build them with the code that you change. Never make them again in the same pull request. After a rename, read each text that changed: a script once also renamed a text that is part of the check of every store key.
+- **A move only moves.** What the code does changes in another commit, or better in another pull request. Then a reviewer can compare the lines.
 
 ### Rules for access
 
@@ -93,11 +106,13 @@ Go through these questions in this order, with your whole diff and the code that
 
 **Look first for what can go.** Add code only for a case that can happen today, and name who runs into it.
 
+**A finding needs a case that can happen with our code and our settings.** Try to refute it before you report it or fix it. A disk or a provider that you thought of yourself is not a case.
+
 **A question about your change is a finding.** If somebody asks what a thing is or why it is there, see whether it can go or be clearer before you explain it.
 
 ### Is it needed?
 
-- **What is lost without it?** Ask this for each type, field, variant, function, option and public item. That something uses it is not enough, because the user may not need it either. Imagine it removed, or written directly where it is used. If nobody misses anything and no rule or decision requires it, remove it.
+- **What is lost without it?** Ask this for each type, field, variant, function, option and public item. That something uses it is not enough, because the user may not need it either. Imagine it removed, or written directly where it is used. If nobody misses anything and no rule or decision requires it, remove it. But an answer that nobody uses can also mean that a caller forgot something: whether a deleted file was there at all is now in the log.
 - **Does it say something twice?** Examples are an error with a value that the caller has just passed in, a type around another one that adds neither a rule nor a meaning, a function that only prints such a value, and two variants that every caller treats the same.
 - **Does it exist already?** Look in our code, the standard library and the crates that we build anyway, before you add a crate or write your own. Use the type of a library as it is.
 - **Does a protection stop something that can happen,** without an easy way around it? If not, and no rule or decision requires it, remove it, and say so in the pull request.
@@ -105,9 +120,9 @@ Go through these questions in this order, with your whole diff and the code that
 
 ### Is it clear?
 
-- **Does the name say what you get or which rule applies,** and no more than the code does? `refuse_private` says its rule. `check_addresses` did not, and `safe`, `handle` or `process` say nothing. Prefer the positive form: `is_public_ip`.
+- **Does the name say what you get or which rule applies,** and no more than the code does? `refuse_private` says its rule. `check_addresses` did not, and `safe`, `handle` or `process` say nothing. Prefer the positive form: `is_public_ip`. Use several words if they make it clear. Name the whole result and not one step of it, and do not take a name that a library in the same crate has. A file is named after its topic, not `types` or `stream`.
 - **Does the type say what it is?** An ID, a unit, a closed choice, and a name or handle that routes or protects something each have a type of their own. Two meanings get two types, even if their rule is the same. An alias is not a type of its own. Text without a rule that is only shown stays a `String`.
-- **Is a number with a meaning written once?** Two types with the same limit use one constant.
+- **Is a number with a meaning written once?** Two types with the same limit use one constant. If others calculate with it, offer the result as a function next to it. If another system sets the limits, they are one value that the caller can change.
 - **Does it only go down?** Run `cargo tree -p <crate> --depth 1 -e normal` for each crate whose `Cargo.toml` changed, and look up each of our crates in the [layers](docs/decisions/0021-crate-layering.md#21-seven-layers). If one is above, or in the same layer without an arrow there, the code is in the wrong crate: move what both need down, or let a crate above both connect them. A new name in a list of `deny.toml` is no way around it.
 - **Does a crate know what is above it?** This also counts without a dependency: a name, a text, a table or an error that belongs to a layer above. For example, `myctx-caller` never knows the database, so the names of constraints are in `myctx-transactions`.
 - **Is it in the right file?** A helper with one user is private and next to that user, not `pub(crate)` in a file of helpers. Only something with a topic and tests of its own gets its own file. If a second module needs it, move it to the module whose topic it is. A module does not import a helper from another one only because it was written there first.
