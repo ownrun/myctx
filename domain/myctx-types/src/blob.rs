@@ -230,7 +230,8 @@ pub struct BlobListEntry {
     /// Backend-specific object key (e.g. `<prefix>/blobs/hh/jj/<uuidv7>` or `sha256/hh/jj/<hex>`).
     pub key: String,
     pub size_bytes: u64,
-    pub modified_at: SystemTime,
+    /// When it was stored. `None` if the disk has no usable date. Then nobody knows its age, so it is never deleted.
+    pub modified_at: Option<SystemTime>,
 }
 
 /// Single page returned by `BlobStoreGc::list_page`.

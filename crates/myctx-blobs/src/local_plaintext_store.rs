@@ -20,9 +20,7 @@ use uuid::Uuid;
 
 use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc};
 use crate::layout::{LocalStoreError, is_shard_name, refuse_encrypted_store};
-use crate::pinned_dir::{
-    DirError, PinnedDir, checked_metadata_effective_timestamp, invalid_timestamp_sentinel,
-};
+use crate::pinned_dir::{DirError, PinnedDir, checked_metadata_effective_timestamp};
 
 /// Chunk size for streaming uploads to `.tmp/` (`64 KiB` keeps RAM O(1)).
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
@@ -131,10 +129,13 @@ impl LocalPlaintextBlobStore {
                 "LocalPlaintextBlobStore was opened read-only and cannot delete blobs.".to_string(),
             ));
         }
+        let Some(listed_at) = blob.modified_at else {
+            return Ok(false);
+        };
         let path = self.blob_path(Self::extract_local_sha256(&blob.blob_ref)?);
         // Leave a new copy where it is. If the process ends after the move, a file in `.tmp` is lost.
         if let Ok(meta) = tokio::fs::symlink_metadata(&path).await
-            && meta.modified().map_err(BlobError::Io)? > blob.modified_at
+            && meta.modified().map_err(BlobError::Io)? > listed_at
         {
             return Ok(false);
         }
@@ -154,7 +155,7 @@ impl LocalPlaintextBlobStore {
             .await
             .and_then(|meta| meta.modified())
             .map_err(BlobError::Io)?;
-        if written <= blob.modified_at {
+        if written <= listed_at {
             tokio::fs::remove_file(&moved)
                 .await
                 .map_err(BlobError::Io)?;
@@ -717,8 +718,7 @@ fn shard_blobs(dir: &Path, prefix: &str, after: &str) -> Result<Vec<BlobListEntr
                 key: format!("sha256/{}/{}/{hex}", &hex[..2], &hex[2..4]),
                 blob_ref: BlobRef::LocalSha256(sha256_hex.clone()),
                 size_bytes: meta.len(),
-                modified_at: checked_metadata_effective_timestamp(&meta)
-                    .unwrap_or_else(invalid_timestamp_sentinel),
+                modified_at: checked_metadata_effective_timestamp(&meta),
             }))
         })
         .filter_map(std::io::Result::transpose)

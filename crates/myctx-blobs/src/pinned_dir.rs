@@ -16,13 +16,6 @@ use rustix::fs::{
 use rustix::fs::{RenameFlags, renameat_with};
 use rustix::io::Errno;
 
-/// Year 9999-12-31T23:59:59Z expressed as seconds since `UNIX_EPOCH`.
-///
-/// Used as a fail-safe far-future sentinel when `BlobListEntry.modified_at` must carry a
-/// `SystemTime` for a file whose kernel timestamp was invalid or overflowed, guaranteeing GC
-/// skips deletion even when `grace_period == Duration::ZERO`.
-const FAR_FUTURE_SENTINEL_SECS: u64 = 253_402_300_799;
-
 // What failed, for `DirError::Io`.
 const OPENING: &str = "opening (O_DIRECTORY|O_NOFOLLOW) directory";
 const CREATING: &str = "creating directory";
@@ -139,13 +132,6 @@ fn validate_single_component(name: &str) -> io::Result<()> {
         ));
     }
     Ok(())
-}
-
-/// Fail-safe far-future timestamp sentinel guaranteeing GC skips deletion even at zero grace.
-pub fn invalid_timestamp_sentinel() -> SystemTime {
-    SystemTime::UNIX_EPOCH
-        .checked_add(Duration::from_secs(FAR_FUTURE_SENTINEL_SECS))
-        .unwrap_or_else(|| SystemTime::now() + Duration::from_secs(365 * 86_400))
 }
 
 fn checked_unix_timestamp(secs: i128, nanos: i128) -> Option<SystemTime> {

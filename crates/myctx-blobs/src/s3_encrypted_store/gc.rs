@@ -104,7 +104,7 @@ impl BlobStoreGc for S3EncryptedGcStore {
                         },
                         key: obj.key,
                         size_bytes: obj.size,
-                        modified_at: obj.last_modified,
+                        modified_at: Some(obj.last_modified),
                     })
                 })
                 .collect();

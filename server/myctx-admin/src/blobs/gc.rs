@@ -684,9 +684,8 @@ async fn sweep_unreferenced_blobs_with_limits(
                 stats.referenced += 1;
                 return;
             }
-            // Strict timestamp safety: if modified_at > now (future timestamp or
-            // invalid-timestamp sentinel), ALWAYS skip deletion even when grace_period == ZERO!
-            let Ok(age) = now.duration_since(entry.modified_at) else {
+            // Without a date, or with one in the future, nobody knows the age. Then it stays, also without a grace period.
+            let Some(age) = entry.modified_at.and_then(|at| now.duration_since(at).ok()) else {
                 stats.skipped_grace += 1;
                 return;
             };
@@ -1093,7 +1092,7 @@ mod tests {
                         blob_ref: BlobRef::StoreV1 { store, blob_id },
                         key: format!("blobs/00/00/{blob_id}"),
                         size_bytes: 128,
-                        modified_at: SystemTime::UNIX_EPOCH,
+                        modified_at: Some(SystemTime::UNIX_EPOCH),
                     }],
                     next_cursor: next,
                 })
@@ -1381,19 +1380,19 @@ required_scopes = ["context:read"]
                     blob_ref: future_ref.clone(),
                     key: "00/00/future".to_string(),
                     size_bytes: 100,
-                    modified_at: now + Duration::from_secs(5),
+                    modified_at: Some(now + Duration::from_secs(5)),
                 },
                 BlobListEntry {
                     blob_ref: invalid_ref.clone(),
                     key: "00/00/invalid".to_string(),
                     size_bytes: 200,
-                    modified_at: now + Duration::from_secs(100 * 365 * 86_400),
+                    modified_at: None,
                 },
                 BlobListEntry {
                     blob_ref: past_ref.clone(),
                     key: "00/00/past".to_string(),
                     size_bytes: 300,
-                    modified_at: now - Duration::from_secs(1),
+                    modified_at: Some(now - Duration::from_secs(1)),
                 },
             ],
             deleted: Mutex::new(Vec::new()),
