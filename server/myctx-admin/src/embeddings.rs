@@ -52,7 +52,7 @@ async fn check() -> Result<()> {
     anyhow::ensure!(!profiles.is_empty(), "no embedding provider is configured");
     let mut failed = 0;
     for (name, settings) in &profiles {
-        let checked = async { anyhow::Ok(settings.read_token()?.check().await?) };
+        let checked = async { anyhow::Ok(settings.with_token()?.check().await?) };
         match checked.await {
             Ok(check) => {
                 let (status, note) = match check.same_model {

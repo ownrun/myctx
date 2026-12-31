@@ -1,3 +1,5 @@
+//! Why there are no vectors.
+
 /// All of it can be in a log. A cause can still name the host, or the names in its certificate.
 #[derive(Debug, thiserror::Error)]
 pub enum EmbeddingError {

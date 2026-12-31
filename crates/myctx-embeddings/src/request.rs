@@ -3,10 +3,12 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use myctx_types::is_loopback_url;
 use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
 
+use crate::credentials::EmbeddingToken;
 use crate::embedding::Embedding;
 use crate::error::EmbeddingError;
 use crate::provider::{BGE_M3_AT_CLOUDFLARE, BgeM3Provider, EmbeddingProvider, MAX_DIMENSIONS};
@@ -37,6 +39,17 @@ fn openai_body(model: &str, texts: &[&str]) -> Value {
 }
 
 impl EmbeddingProvider {
+    fn is_local(&self) -> bool {
+        matches!(self, Self::OpenAiCompatible { endpoint, .. } if is_loopback_url(endpoint.url()))
+    }
+
+    fn token(&self) -> Option<&EmbeddingToken> {
+        let (Self::Cloudflare { token, .. }
+        | Self::BgeM3 { token, .. }
+        | Self::OpenAiCompatible { token, .. }) = self;
+        token.as_ref()
+    }
+
     /// Still without the token.
     fn request(&self, client: &Client, texts: &[&str]) -> RequestBuilder {
         match self {
@@ -109,8 +122,8 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::ModelName;
     use crate::provider::tests::{cloudflare, own};
-    use crate::{EmbeddingToken, ModelName};
 
     /// Long enough for a busy machine.
     const DEADLINE: Duration = Duration::from_secs(20);
