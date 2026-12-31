@@ -2460,6 +2460,33 @@ async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<(
         .await?;
     assert_eq!(raw_retry.status(), StatusCode::CONFLICT);
 
+    // Even if the link were free again, it would not open a second upload beside the first.
+    let set_outcome = async |outcome: Option<&str>| {
+        sqlx::query("UPDATE mcp.file_links SET outcome = $2 WHERE digest = $1")
+            .bind(cap_8_hash.to_bytes())
+            .bind(outcome)
+            .execute(&env.ephemeral_admin_pool)
+            .await
+    };
+    set_outcome(None).await?;
+    let second = env
+        .http
+        .post(format!("{cap_8_url}/multipart/init"))
+        .json(&json!({
+            "filename": "second.pdf",
+            "total_size_bytes": payload_8.len(),
+            "mime_type": "application/pdf"
+        }))
+        .send()
+        .await?;
+    assert_eq!(second.status(), StatusCode::CONFLICT);
+    let refused = second.text().await?;
+    assert!(
+        refused.contains("An active upload session already exists for this upload link."),
+        "{refused}"
+    );
+    set_outcome(Some("multipart")).await?;
+
     assert_eq!(
         env.http
             .put(format!("{cap_8_url}/multipart/{up_8}/parts/1"))

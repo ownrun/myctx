@@ -446,6 +446,11 @@ async fn owner_actions_by_kind() -> Result<()> {
 }
 
 #[tokio::test]
+async fn sharing_at_once() -> Result<()> {
+    with_server(async |env| sharing::sharing_at_once(env).await).await
+}
+
+#[tokio::test]
 async fn asking_for_a_change() -> Result<()> {
     with_server(async |env| sharing::asking_for_a_change(env).await).await
 }

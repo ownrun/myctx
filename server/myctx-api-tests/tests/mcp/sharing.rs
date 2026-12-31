@@ -42,6 +42,60 @@ fn owner_calls(env: &TestServer, id: RecordUuid) -> [(&'static str, Value); 4] {
     ]
 }
 
+/// Somebody shares a document that is being shared the same way. That waits for the first one, and then has nothing to do.
+pub async fn sharing_at_once(env: &TestServer) -> Result<()> {
+    let db = &env.ephemeral_admin_pool;
+    let alice_jwt = env.alice_jwt()?;
+    let id = add(env, RecordKind::Document, "Alarm").await?;
+    for (insert, with, name) in [
+        (
+            "INSERT INTO context.record_members (record_id, user_id, role)
+             SELECT $1, id, 'read' FROM context.users WHERE username = $2",
+            "member",
+            env.kid_role.as_str(),
+        ),
+        (
+            "INSERT INTO context.record_circles (record_id, circle, access) VALUES ($1, $2, 'read')",
+            "circle",
+            "family",
+        ),
+    ] {
+        let mut first = db.begin().await?;
+        let added = sqlx::query(insert)
+            .bind(id.as_uuid())
+            .bind(name)
+            .execute(&mut *first)
+            .await?;
+        assert_eq!(added.rows_affected(), 1);
+        let commit_once_blocked = async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT FROM pg_stat_activity
+                 WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
+            )
+            .fetch_one(db)
+            .await?
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            first.commit().await?;
+            anyhow::Ok(())
+        };
+        let mut second =
+            json!({ "ids": [id], "action": "share", "role": "read", "reason": "test" });
+        second[with] = json!(name);
+        let ((), shared) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::try_join!(
+                commit_once_blocked,
+                env.tool_ok(&alice_jwt, "manage_record_access", second)
+            )
+        })
+        .await
+        .context("the second one did not wait")??;
+        assert_eq!(shared["records"][0]["changed"], false, "{shared}");
+    }
+    Ok(())
+}
+
 pub async fn owner_actions(env: &TestServer) -> Result<()> {
     let (alice, bob) = (env.alice_web().await?, env.bob_web().await?);
     let (alice_jwt, bob_jwt) = (env.alice_jwt()?, env.bob_jwt()?);

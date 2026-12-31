@@ -431,7 +431,14 @@ impl FileTransfers {
         .bind(details)
         .execute(&mut *init_tx)
         .await
-        .map_err(from_sqlx)?;
+        .map_err(|err| match err.as_database_error() {
+            Some(refused) if refused.constraint() == Some("uq_mcp_blob_uploads_cap_hash") => {
+                ServiceError::Conflict(
+                    "An active upload session already exists for this upload link.".into(),
+                )
+            }
+            _ => from_sqlx(err),
+        })?;
 
         init_tx.commit().await.map_err(from_sqlx)?;
 

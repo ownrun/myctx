@@ -4,12 +4,14 @@
 
 mod conflict;
 mod error;
+mod rule;
 
 pub use conflict::VersionConflictDetails;
 pub use error::{ErrorCode, ServiceError};
 use myctx_secret::SecretText;
 use myctx_types::{DbRole, EffectiveScopes, UserId, Username};
 use nutype::nutype;
+pub use rule::BrokenRule;
 
 /// The verified app and its sign-in as JSON. It has no token, only a code that is made from one.
 #[nutype(derive(Debug, Clone, AsRef))]

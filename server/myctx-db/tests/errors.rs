@@ -1,7 +1,10 @@
 //! What an app hears when PostgreSQL refuses something.
 
+use std::collections::BTreeSet;
+use std::path::Path;
+
 use anyhow::{Context as _, Result, bail};
-use myctx_caller::ServiceError;
+use myctx_caller::{BrokenRule, ServiceError};
 use myctx_db::from_sqlx;
 use myctx_schema_tests::isolated;
 use serde_json::json;
@@ -107,4 +110,29 @@ async fn every_refusal_keeps_its_code_and_text() -> Result<()> {
         Ok(())
     })
     .await
+}
+
+/// PostgreSQL says why it refuses something in `DETAIL`. A name without an answer here gives a wrong reason.
+#[test]
+fn every_reason_of_the_database_has_an_answer() -> std::io::Result<()> {
+    let rules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../database/sql/rules");
+    let sql = std::fs::read_dir(rules)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .filter(|path| {
+            path.as_ref()
+                .map_or(true, |path| path.extension() == Some("sql".as_ref()))
+        })
+        .map(|path| std::fs::read_to_string(path?))
+        .collect::<std::io::Result<String>>()?;
+    let missing: BTreeSet<_> = sql
+        .split("DETAIL = '")
+        .skip(1)
+        .filter_map(|rest| rest.split('\'').next())
+        // Its SQLSTATE says it already.
+        .filter(|name| *name != "identity_not_found")
+        .filter(|name| name.parse::<BrokenRule>().is_err())
+        .collect();
+    assert!(sql.contains("DETAIL = 'record_archived'"));
+    assert_eq!(missing, BTreeSet::new());
+    Ok(())
 }
