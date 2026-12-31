@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
 use anyhow::{Context as _, Result};
-use myctx_sealing::{DataKey, OpenedKey, SealedKey, SealedValue};
+use myctx_age_keys::AgeIdentities;
+use myctx_sealing::{DataKey, Keys, OpenedKey, SealedKey, SealedValue};
 use myctx_types::{RecordUuid, VersionUuid};
 use sha2::{Digest as _, Sha256};
 use sqlx::migrate::{Migration, Migrator};
@@ -140,6 +141,31 @@ async fn records_migrations(db: impl PgExecutor<'_>) -> sqlx::Result<bool> {
     sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
         .fetch_one(db)
         .await
+}
+
+/// Open the key that the database holds. A database without one, or from before the keys, gives an empty set.
+pub async fn load_keys(
+    db: impl PgExecutor<'_> + Copy,
+    main_key: Option<&AgeIdentities>,
+) -> Result<Keys> {
+    let known: bool =
+        sqlx::query_scalar("SELECT to_regprocedure('mcp.sealed_database_key()') IS NOT NULL")
+            .fetch_one(db)
+            .await?;
+    if !known {
+        return Ok(Keys::default());
+    }
+    let row: Option<(Vec<u8>, Vec<u8>)> =
+        sqlx::query_as("SELECT sealed, proof FROM mcp.sealed_database_key()")
+            .fetch_optional(db)
+            .await?;
+    let Some((sealed, proof)) = row else {
+        return Ok(Keys::default());
+    };
+    let main_key = main_key.context(
+        "the database has encrypted texts or logins, but MYCTX_MAIN_KEY_FILE and MYCTX_MAIN_KEY are missing (before: MYCTX_SERVER_KEY)",
+    )?;
+    Ok(SealedKey { sealed, proof }.open(main_key)?.into())
 }
 
 /// Refuse a database whose migrations or access rules are not exactly the ones of this binary.

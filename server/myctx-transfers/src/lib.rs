@@ -33,7 +33,7 @@ use myctx_blobs::StoreRegistry;
 use myctx_caller::{Caller, ServiceError};
 use myctx_records::Records;
 use myctx_records::signals::Signals;
-use myctx_transactions::Keys;
+use myctx_sealing::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_types::blob::BlobError;
 use myctx_types::{UploadUuid, VersionUuid};

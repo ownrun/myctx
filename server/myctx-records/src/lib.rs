@@ -15,9 +15,10 @@ pub mod imports;
 pub mod quotas;
 pub mod sensitive;
 pub mod signals;
+pub mod texts;
 pub mod trash;
 
-use myctx_transactions::Keys;
+use myctx_sealing::Keys;
 use myctx_transactions::db::DbPools;
 
 use self::signals::Signals;

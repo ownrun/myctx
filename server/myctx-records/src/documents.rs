@@ -11,8 +11,9 @@ use myctx_access::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, access_role, load_document_acl_rows,
 };
 use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_sealing::Keys;
 use myctx_transactions::tx::UserTx;
-use myctx_transactions::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     AclRole, RecordKind, RecordPrefix, RecordText, RecordUuid, SpaceName, VersionUuid,
 };
@@ -24,6 +25,7 @@ use self::save::{RecordPatch, patch_record_in_tx};
 use crate::Records;
 use crate::files::{FileRow, load_document_files, load_file_in_tx};
 use crate::imports::{SavedMail, saved_mail};
+use crate::texts::text_part;
 
 /// Lookup key for fetching a document.
 #[derive(Debug, Clone)]
@@ -214,7 +216,7 @@ async fn load_document_version_detail(
 
     row.map(|r| {
         let (body, body_total_chars) =
-            keys.text_part(document_id, &r, body_offset, max_body_chars)?;
+            text_part(keys, document_id, &r, body_offset, max_body_chars)?;
         Ok(DocumentVersionDetailRow {
             version_id: r.entity_uuid("version_id")?,
             version: r.get("version"),
@@ -315,8 +317,13 @@ async fn get_document_detail_in_tx(
     let text = row
         .opt_entity_uuid("version_id")?
         .map(|version_id| {
-            let (body, body_total_chars) =
-                keys.text_part(document_id, &row, params.body_offset, params.max_body_chars)?;
+            let (body, body_total_chars) = text_part(
+                keys,
+                document_id,
+                &row,
+                params.body_offset,
+                params.max_body_chars,
+            )?;
             Ok::<_, ServiceError>(TextPage {
                 version_id,
                 version: row.get("version"),

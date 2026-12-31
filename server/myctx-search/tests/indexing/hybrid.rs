@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use axum::{Json, Router, http::StatusCode, routing::post};
 use myctx_caller::Caller;
 use myctx_schema_tests::enroll_embeddings;
+use myctx_sealing::Keys;
 use myctx_search::Search;
 use myctx_search::documents::{
     DocumentListRow, DocumentSortOrder, SearchDocumentsQuery, load_search_previews,
@@ -15,7 +16,6 @@ use myctx_search::documents::{
 use myctx_search::embeddings::{model_identity, run_indexer};
 use myctx_search::lists::RecordFilter;
 use myctx_search::options::{EmbeddingBackend, EmbeddingMode, EncoderPlace, SearchOptions};
-use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transactions::options::{DatabaseUrl, PoolOptions};
 use myctx_types::{

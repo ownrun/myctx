@@ -18,6 +18,7 @@ use myctx_identity::OAuthState;
 use myctx_records::files::contents::NewContents;
 use myctx_records::files::place::UploadPlace;
 use myctx_records::signals::Signals;
+use myctx_records::texts::{RowSealed as _, StoredText};
 use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_server::fixtures::{
@@ -27,7 +28,6 @@ use myctx_test_server::fixtures::{
 use myctx_test_server::fixtures::{shown, with_fixture};
 use myctx_test_stores::{MockS3Server, test_s3_credentials};
 use myctx_transactions::db::DbPools;
-use myctx_transactions::{RowValidated as _, StoredText};
 use myctx_transfers::{
     FileTransfers, FilesState, MultipartCaller, MultipartInitInput, UploadError, UploadErrorCode,
     commit_multipart_upload,

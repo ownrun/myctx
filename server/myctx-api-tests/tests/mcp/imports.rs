@@ -5,10 +5,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
 use myctx_admin::database::{RevertArgs, cmd_migrate, cmd_revert, connect};
 use myctx_connector_host::{Connectors, LoginBinding};
+use myctx_records::texts::RowSealed as _;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,
 };
-use myctx_transactions::RowValidated as _;
 use myctx_types::{ApprovalTime, ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind};
 use reqwest::Method;
 use serde_json::{Value, json};

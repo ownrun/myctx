@@ -21,7 +21,7 @@ use myctx_connector_api::{Connection, Connector, ConnectorError, ItemRef, Items,
 use myctx_records::Records;
 use myctx_records::imports::ImportLink;
 use myctx_records::signals::Signals;
-use myctx_transactions::Keys;
+use myctx_sealing::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::FileStore;
 use myctx_types::{ConnectedAccountUuid, ConnectorKind, ExternalKey, RecordUuid, UserId};

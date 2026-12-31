@@ -2,9 +2,10 @@
 
 use myctx_caller::ServiceError;
 use myctx_connector_api::Login;
+use myctx_records::texts::key_error;
+use myctx_sealing::Keys;
 use myctx_sealing::{LoginPlace, SealedValue};
 use myctx_secret::SecretBytes;
-use myctx_transactions::Keys;
 use myctx_types::{ConnectedAccountEndpoint, ConnectedAccountUuid, UserId};
 
 /// Whose login it is and where it is sent. A login opens only for the same connected account, owner and server, so a changed row
@@ -40,10 +41,13 @@ impl LoginBinding {
 
     pub fn seal(&self, keys: &Keys, login: &Login) -> Result<SealedValue, ServiceError> {
         keys.seal_login(&self.place(), login.as_ref())
+            .map_err(key_error)
     }
 
     pub fn open(&self, keys: &Keys, sealed: &SealedValue) -> Result<Login, ServiceError> {
-        keys.open_login(&self.place(), sealed).map(Login::from_json)
+        keys.open_login(&self.place(), sealed)
+            .map(Login::from_json)
+            .map_err(key_error)
     }
 
     /// Something else that belongs to the connected account. It never opens as the login or as a part with another name.
@@ -60,7 +64,7 @@ impl LoginBinding {
         name: &str,
         data: &SecretBytes,
     ) -> Result<SealedValue, ServiceError> {
-        keys.seal_login(&self.part(name), data)
+        keys.seal_login(&self.part(name), data).map_err(key_error)
     }
 
     pub(crate) fn open_part(
@@ -69,6 +73,6 @@ impl LoginBinding {
         name: &str,
         sealed: &SealedValue,
     ) -> Result<SecretBytes, ServiceError> {
-        keys.open_login(&self.part(name), sealed)
+        keys.open_login(&self.part(name), sealed).map_err(key_error)
     }
 }

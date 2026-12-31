@@ -2,13 +2,12 @@
 use std::str::FromStr;
 
 use myctx_caller::ServiceError;
-use myctx_sealing::SealedValue;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use crate::error::from_sqlx;
 
-/// Read `text` and `text[]` columns into newtypes or enums, and encrypted columns into a [`SealedValue`].
+/// Read `text` and `text[]` columns into newtypes or enums.
 pub trait RowValidated {
     fn validated<T>(&self, column: &str) -> Result<T, ServiceError>
     where
@@ -24,10 +23,6 @@ pub trait RowValidated {
     where
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static;
-
-    fn sealed(&self, column: &str) -> Result<SealedValue, ServiceError>;
-
-    fn opt_sealed(&self, column: &str) -> Result<Option<SealedValue>, ServiceError>;
 }
 
 impl RowValidated for PgRow {
@@ -63,19 +58,6 @@ impl RowValidated for PgRow {
         let raw: Vec<String> = self.try_get(column).map_err(from_sqlx)?;
         collect_validated(raw)
     }
-
-    fn sealed(&self, column: &str) -> Result<SealedValue, ServiceError> {
-        sealed_value(self.try_get(column).map_err(from_sqlx)?)
-    }
-
-    fn opt_sealed(&self, column: &str) -> Result<Option<SealedValue>, ServiceError> {
-        let raw: Option<Vec<u8>> = self.try_get(column).map_err(from_sqlx)?;
-        raw.map(sealed_value).transpose()
-    }
-}
-
-pub(crate) fn sealed_value(raw: Vec<u8>) -> Result<SealedValue, ServiceError> {
-    SealedValue::try_new(raw).map_err(|err| ServiceError::Internal(err.into()))
 }
 
 /// Convert a `Vec<String>` returned by PostgreSQL into validated domain newtypes or enums.

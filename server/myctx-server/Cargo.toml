@@ -21,6 +21,7 @@ myctx-identity = { workspace = true }
 myctx-mcp = { workspace = true }
 myctx-records = { workspace = true }
 myctx-schema = { workspace = true }
+myctx-sealing = { workspace = true }
 myctx-search = { workspace = true }
 myctx-transactions = { workspace = true }
 myctx-transfers = { workspace = true }

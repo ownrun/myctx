@@ -716,7 +716,7 @@ mod tests {
     use myctx_connector_host::ConnectedAccountsHandle;
     use myctx_connector_host::options::SyncOptions;
     use myctx_records::signals::Signals;
-    use myctx_transactions::Keys;
+    use myctx_sealing::Keys;
     use myctx_transactions::db::DbPools;
     use rstest::rstest;
     use sqlx::postgres::PgPoolOptions;

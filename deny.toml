@@ -16,9 +16,13 @@ deny = [
   { crate = "myctx-sealing", reason = "only services get the opened keys", wrappers = [
     "myctx-admin",
     "myctx-connector-host",
+    "myctx-records",
     "myctx-schema",
     "myctx-schema-tests",
-    "myctx-transactions",
+    "myctx-search",
+    "myctx-server",
+    "myctx-test-server",
+    "myctx-transfers",
   ] },
   { crate = "myctx-config", reason = "it has all secrets, and each crate gets only its own options", wrappers = [
     "myctx-admin",

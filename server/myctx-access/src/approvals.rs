@@ -5,8 +5,7 @@ use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_transactions::tx::UserTx;
 use myctx_transactions::{
-    RowEntityUuid, RowTimestamp, RowValidated, StoredText, collect_entity_uuids, from_sqlx,
-    to_raw_uuids,
+    RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
 };
 use myctx_types::{
     AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, CircleName, QuestionUuid,
@@ -144,16 +143,24 @@ pub struct ApprovedRecord {
 /// for an empty one.
 pub struct SealedApprovedRecord {
     record: ApprovedRecord,
-    text: StoredText,
+    text: ApprovedText,
+}
+
+enum ApprovedText {
+    Readable(RecordText),
+    Sealed(Vec<u8>),
 }
 
 impl SealedApprovedRecord {
-    /// `open_text` opens the text of the record with this ID.
+    /// `open_sealed` opens the encrypted text of the record with this ID. A readable text does not need it.
     pub fn open(
         mut self,
-        open_text: impl FnOnce(RecordUuid, &StoredText) -> Result<RecordText, ServiceError>,
+        open_sealed: impl FnOnce(RecordUuid, Vec<u8>) -> Result<RecordText, ServiceError>,
     ) -> Result<ApprovedRecord, ServiceError> {
-        self.record.body = open_text(self.record.record_id, &self.text)?;
+        self.record.body = match self.text {
+            ApprovedText::Readable(text) => text,
+            ApprovedText::Sealed(sealed) => open_sealed(self.record.record_id, sealed)?,
+        };
         Ok(self.record)
     }
 }
@@ -192,10 +199,11 @@ pub async fn read_approved(
                     change_reason: row.get("change_reason"),
                     replaced_at: row.opt_timestamp("replaced_at"),
                 };
-                Ok::<_, ServiceError>(SealedApprovedRecord {
-                    record,
-                    text: StoredText::from_row(&row, "body")?,
-                })
+                let text = match row.try_get("sealed").map_err(from_sqlx)? {
+                    Some(sealed) => ApprovedText::Sealed(sealed),
+                    None => ApprovedText::Readable(row.validated("body")?),
+                };
+                Ok::<_, ServiceError>(SealedApprovedRecord { record, text })
             })
             .transpose()?;
     if approved.is_none() && version.is_some() {

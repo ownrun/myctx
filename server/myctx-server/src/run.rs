@@ -10,8 +10,8 @@ use myctx_config::stores;
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
 use myctx_identity::OAuthState;
 use myctx_records::signals::Signals;
+use myctx_sealing::Keys;
 use myctx_search::options::EmbeddingMode;
-use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transactions::options::PoolOptions;
 use myctx_transfers::{FileTransfers, FilesState};
@@ -82,7 +82,7 @@ pub(crate) async fn connect_database(
 }
 
 pub(crate) async fn open_keys(pools: &DbPools, main_key: Option<&AgeIdentities>) -> Result<Keys> {
-    Keys::load(pools.system(), main_key)
+    myctx_schema::load_keys(pools.system(), main_key)
         .await
         .context("failed to open the data key")
 }

@@ -11,7 +11,7 @@ pub mod text;
 
 use std::sync::Arc;
 
-use myctx_transactions::Keys;
+use myctx_sealing::Keys;
 use myctx_transactions::db::DbPools;
 
 use crate::options::SearchOptions;

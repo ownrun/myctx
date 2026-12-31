@@ -11,6 +11,7 @@ futures-util = { workspace = true }
 hex = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
+myctx-age-keys = { workspace = true }
 myctx-hidden-text = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-types = { workspace = true }

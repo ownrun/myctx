@@ -10,10 +10,9 @@ use myctx_access::approvals::{ApprovedRecord, log_opened};
 use myctx_access::rights::RecordChange;
 use myctx_access::sharing::{FileLeftOut, RecordName};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_sealing::Keys;
 use myctx_transactions::tx::UserTx;
-use myctx_transactions::{
-    Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids,
-};
+use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     AclRole, FileStorageKind, RecordOrVersionUuid, RecordPrefix, RecordText, RecordUuid, Sha256Hex,
     SpaceName, VersionUuid,
@@ -25,6 +24,7 @@ use sqlx::types::Json;
 
 use crate::Records;
 use crate::documents::archive::check_edit;
+use crate::texts::{RowSealed as _, key_error};
 
 /// A document that a file is on.
 #[derive(Debug, Clone, Deserialize)]
@@ -229,7 +229,7 @@ pub async fn load_file_in_tx(
     };
     let mut file = map_file(&row)?;
     if let (Some(contents), Some(sealed)) = (&mut file.contents, row.opt_sealed("sealed")?) {
-        contents.description = Some(keys.open_text(file.id, &sealed)?);
+        contents.description = Some(keys.open_text(file.id, &sealed).map_err(key_error)?);
     }
     if version.is_some() && file.contents.is_none() && may_read(tx, file.id).await? {
         return Ok(None);

@@ -11,10 +11,10 @@ use myctx_caller::Caller;
 use myctx_config::{DbRole, PoolConnections};
 use myctx_records::files::place::UploadPlace;
 use myctx_records::signals::Signals;
+use myctx_sealing::Keys;
 use myctx_server::options::pool_options;
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_server::fixtures::{TestServer, json_str, with_fixture};
-use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::{FilesState, MintUploadRequest, UploadState, UploadToken};
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, TokenHash};
@@ -54,7 +54,8 @@ async fn replica(env: &TestServer) -> anyhow::Result<(Arc<FilesState>, DbPools, 
     let mut options = (**env.files.transfers.options()).clone();
     options.max_concurrent_transfers = 1;
     let pools = DbPools::connect(&pool_options(&env.config)?).await?;
-    let keys = Keys::load(pools.system(), env.config.secrets.main_key.as_ref()).await?;
+    let keys =
+        myctx_schema::load_keys(pools.system(), env.config.secrets.main_key.as_ref()).await?;
     let state = FilesState::new(
         Arc::new(options),
         pools.clone(),

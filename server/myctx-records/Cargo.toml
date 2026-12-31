@@ -12,6 +12,7 @@ jiff-sqlx = { workspace = true }
 myctx-access = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-hidden-text = { workspace = true }
+myctx-sealing = { workspace = true }
 myctx-transactions = { workspace = true }
 myctx-types = { workspace = true }
 serde = { workspace = true }
@@ -25,6 +26,7 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }
+myctx-schema-tests = { workspace = true }
 
 [lints]
 workspace = true

@@ -23,10 +23,10 @@ use myctx_records::signals::Signals;
 use myctx_schema_tests::{
     TestDatabase, begin_role_tx, enroll_embeddings, isolated, new_data_key, store_blob,
 };
+use myctx_sealing::Keys;
 use myctx_server::options::{file_options, oauth_options, pool_options, sync_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_basics::TestTempDir;
-use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transactions::options::DatabaseUrl;
 use myctx_transactions::tx::UserTx;
@@ -380,7 +380,8 @@ allowed_private_hosts = ["127.0.0.1"]
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         config.verify_runtime_prereqs()?;
         let pools = DbPools::connect(&pool_options(&config)?).await?;
-        let keys = Keys::load(pools.system(), config.secrets.main_key.as_ref()).await?;
+        let keys =
+            myctx_schema::load_keys(pools.system(), config.secrets.main_key.as_ref()).await?;
         let registry = Arc::new(open_registry(&config).await?);
         let blobs: Arc<dyn BlobStore> = registry.clone();
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);

@@ -6,13 +6,15 @@ use myctx_access::rights::{
     lock_owned,
 };
 use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_sealing::Keys;
 use myctx_transactions::tx::UserTx;
-use myctx_transactions::{Keys, RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
+use myctx_transactions::{RowEntityUuid, from_sqlx, to_raw_uuids};
 use myctx_types::RecordUuid;
 use sqlx::Row;
 
 use crate::Records;
 use crate::files::{AttachedRecord, own_attached_in_tx};
+use crate::texts::{RowSealed as _, key_error, text};
 
 /// Make records sensitive or ordinary, all or none, as an owner of each. An assistant can only make them sensitive.
 /// The files that are left out are those on the records that stay ordinary.
@@ -97,7 +99,7 @@ async fn convert_texts(
     keys: &Keys,
 ) -> Result<(), ServiceError> {
     if sensitive {
-        keys.require_for_texts()?;
+        keys.require_for_texts().map_err(key_error)?;
     }
     // PostgreSQL has no key, so the server converts the current texts and those of all versions. This locks them.
     let texts =
@@ -111,10 +113,10 @@ async fn convert_texts(
             .iter()
             .map(|row| {
                 let id: RecordUuid = row.entity_uuid("record_id")?;
-                let body = keys.text(id, row)?.unwrap_or_default();
+                let body = text(keys, id, row)?.unwrap_or_default();
                 let sealed = match row.opt_sealed("sealed")? {
                     Some(sealed) => sealed,
-                    None => keys.seal_text(id, &body)?,
+                    None => keys.seal_text(id, &body).map_err(key_error)?,
                 };
                 Ok((id, body, sealed))
             })
