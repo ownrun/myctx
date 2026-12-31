@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
-use myctx_file_format::KeyFileContents;
+use myctx_file_format::{KeyFileContents, VerifiedKey, inspect_key_file};
 use myctx_s3::S3Client;
 use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
 use serde::Serialize;
@@ -103,16 +103,15 @@ pub async fn init_keys(
     let gen_id = GenerationId::FIRST;
     let min_next_gen = 2u32;
 
-    let (contents, generation_key, commitment) = KeyFileContents::generate(store_id, gen_id)?;
+    let (contents, commitment) = KeyFileContents::generate(store_id, gen_id)?;
     let ciphertext = contents
         .seal(&options.recipients, options.recipient_policy)
         .context("failed encrypting the key file of generation 1")?;
     drop(contents);
-    drop(generation_key);
 
     let roundtrip_verified = if let Some(identities) = verify_identities {
         let recovered =
-            KeyFileContents::open_verified(&ciphertext, identities, store_id, gen_id, &commitment)
+            VerifiedKey::open(&ciphertext, identities, store_id, gen_id, &commitment)
                 .context(
                     "keys init round-trip decryption failed: configured identity cannot decrypt configured recipients",
                 )?;
@@ -207,9 +206,9 @@ pub async fn finish_init(
 
     Ok(FinishedInit {
         store_name: options.store_name.clone(),
-        store_id: recovered.contents.store_id,
-        gen_id: recovered.contents.gen_id,
-        min_next_gen: recovered.contents.gen_id.get().saturating_add(1),
+        store_id: recovered.marker.store_id,
+        gen_id: GenerationId::FIRST,
+        min_next_gen: GenerationId::FIRST.get().saturating_add(1),
         commitment: recovered.commitment,
         initial_store_name: recovered.marker.initial_store_name,
         marker_created: recovered.marker_created,
@@ -241,9 +240,9 @@ pub async fn inspect_key(
             let res = inspect_local_encrypted_store(blob_dir, gen_id, identities).await?;
             InspectedKey {
                 store_name: options.store_name.clone(),
-                store_id: res.contents.store_id,
-                gen_id: res.contents.gen_id,
-                min_next_gen: res.contents.gen_id.get().saturating_add(1),
+                store_id: res.store_id,
+                gen_id,
+                min_next_gen: gen_id.get().saturating_add(1),
                 commitment: res.commitment,
                 location: res.location,
                 marker_initial_store_name: res.marker.map(|m| m.initial_store_name),
@@ -255,20 +254,18 @@ pub async fn inspect_key(
         } => {
             let key_files = open_s3_key_files(&options.store_name, location, credentials)?;
             let versioned = key_files.read(gen_id).await?;
-            let (contents, generation_key, commitment) =
-                KeyFileContents::open_unverified(&versioned.bytes, identities, Some(gen_id))
-                    .with_context(|| {
-                        format!(
-                            "failed decrypting the key file of generation {gen_id} at {}",
-                            key_files.location(gen_id)
-                        )
-                    })?;
-            drop(generation_key);
+            let (store_id, commitment) = inspect_key_file(&versioned.bytes, identities, gen_id)
+                .with_context(|| {
+                    format!(
+                        "failed decrypting the key file of generation {gen_id} at {}",
+                        key_files.location(gen_id)
+                    )
+                })?;
             InspectedKey {
                 store_name: options.store_name.clone(),
-                store_id: contents.store_id,
-                gen_id: contents.gen_id,
-                min_next_gen: contents.gen_id.get().saturating_add(1),
+                store_id,
+                gen_id,
+                min_next_gen: gen_id.get().saturating_add(1),
                 commitment,
                 location: key_files.location(gen_id),
                 marker_initial_store_name: None,
@@ -359,7 +356,7 @@ pub async fn rewrap_keys(
             .with_context(|| format!("failed reading generation key {loc:?}"))?;
         let old_etag = current.version.as_str().to_string();
 
-        let generation_key = KeyFileContents::open_verified(
+        let generation_key = VerifiedKey::open(
             &current.bytes,
             decrypt_identities,
             store_id,
@@ -373,8 +370,7 @@ pub async fn rewrap_keys(
             )
         })?;
 
-        let new_contents = KeyFileContents::new(store_id, g.id, &generation_key)?;
-        let new_ct = new_contents
+        let new_ct = KeyFileContents::from(&generation_key)
             .seal(&enc.recipients, RecipientPolicy::PqRequired)
             .with_context(|| {
                 format!(
@@ -382,7 +378,6 @@ pub async fn rewrap_keys(
                     g.id
                 )
             })?;
-        drop(new_contents);
         drop(generation_key);
 
         let must_open = match check {
@@ -404,7 +399,7 @@ pub async fn rewrap_keys(
             NewKeyCheck::Skip => None,
         };
         if let Some((identities, failed)) = must_open {
-            KeyFileContents::open_verified(&new_ct, identities, store_id, g.id, &g.commitment)
+            VerifiedKey::open(&new_ct, identities, store_id, g.id, &g.commitment)
                 .context(failed)?;
         }
 
@@ -488,16 +483,15 @@ pub async fn add_generation(
         .next()
         .context("min_next_gen overflow: u32::MAX exhausted")?;
 
-    let (contents, generation_key, commitment) = KeyFileContents::generate(store_id, next_id)?;
+    let (contents, commitment) = KeyFileContents::generate(store_id, next_id)?;
     let ciphertext = contents
         .seal(&enc.recipients, RecipientPolicy::PqRequired)
         .with_context(|| format!("failed encrypting the key file of generation {next_id}"))?;
     drop(contents);
-    drop(generation_key);
 
     let roundtrip_verified = if let Some(identities) = verify_identities {
         let recovered =
-            KeyFileContents::open_verified(&ciphertext, identities, store_id, next_id, &commitment)
+            VerifiedKey::open(&ciphertext, identities, store_id, next_id, &commitment)
                 .context(
                     "rotate-gen --init-only round-trip decryption failed: loaded identity cannot decrypt configured recipients",
                 )?;

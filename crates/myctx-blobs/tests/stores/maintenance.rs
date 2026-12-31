@@ -259,7 +259,7 @@ async fn offline_recovery_says_which_key_is_needed() -> Result<()> {
     };
     let (longest, too_long) = (sized_key(64 * 1024)?, sized_key(64 * 1024 + 1)?);
     let other_generation = format!(
-        "blob requires generation 1, but key file {} contains generation 2",
+        "with key file {}: blob requires generation 1, but the key file contains generation 2",
         key("gen-2.age").display()
     );
     let expected = commitment_1(&fx)?;

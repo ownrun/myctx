@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use jiff::Timestamp;
 use myctx_age_keys::AgeIdentities;
-use myctx_file_format::KeyFileContents;
+use myctx_file_format::inspect_key_file;
 use myctx_pinned_dir::{PinnedDir, open_or_create_root_dir_and_sync_parent};
 use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
 
@@ -22,10 +22,9 @@ use crate::overlap::refuse_overlap_of_opened;
 #[derive(Debug)]
 pub struct LocalRecoverResult {
     pub marker: LocalStoreMarker,
-    pub contents: KeyFileContents,
     pub commitment: GenerationCommitment,
     /// `true` when `.myctx-store` was missing (interrupted init) and newly committed;
-    /// `false` when `.myctx-store` already existed and matched `contents.store_id`.
+    /// `false` when `.myctx-store` already existed and matched the key file.
     pub marker_created: bool,
 }
 
@@ -35,7 +34,7 @@ pub struct LocalInspectResult {
     /// Where the key file is.
     pub location: String,
     pub marker: Option<LocalStoreMarker>,
-    pub contents: KeyFileContents,
+    pub store_id: StoreId,
     pub commitment: GenerationCommitment,
 }
 
@@ -198,22 +197,21 @@ pub async fn recover_existing_local_encrypted_store(
             root.display()
         )
     })?;
-    let (contents, _key, commitment) =
-        KeyFileContents::open_unverified(&versioned.bytes, identities, Some(GenerationId::FIRST))
+    let (store_id, commitment) =
+        inspect_key_file(&versioned.bytes, identities, GenerationId::FIRST)
             .context("failed decrypting keys/gen-1.age during --recover-existing")?;
 
     if let Some(existing_marker) = read_marker_from_dir(&root_dir)? {
-        if existing_marker.store_id != contents.store_id {
+        if existing_marker.store_id != store_id {
             anyhow::bail!(
                 "corrupted local store at {}: marker store_id {} does not match keys/gen-1.age store_id {}",
                 root.display(),
                 existing_marker.store_id,
-                contents.store_id
+                store_id
             );
         }
         return Ok(LocalRecoverResult {
             marker: existing_marker,
-            contents,
             commitment,
             marker_created: false,
         });
@@ -222,7 +220,7 @@ pub async fn recover_existing_local_encrypted_store(
     let marker = LocalStoreMarker {
         marker_version: LOCAL_MARKER_VERSION,
         format: LOCAL_MARKER_FORMAT.to_string(),
-        store_id: contents.store_id,
+        store_id,
         initial_store_name: store_name.clone(),
         created_at: Timestamp::now(),
     };
@@ -230,7 +228,6 @@ pub async fn recover_existing_local_encrypted_store(
 
     Ok(LocalRecoverResult {
         marker,
-        contents,
         commitment,
         marker_created: true,
     })
@@ -256,24 +253,23 @@ pub async fn inspect_local_encrypted_store(
         .with_context(|| format!("failed opening keys/ in {} for inspect", root.display()))?;
     let key_files = LocalKeyFiles::new(keys_dir);
     let versioned = key_files.read(gen_id).await?;
-    let (contents, _key, commitment) =
-        KeyFileContents::open_unverified(&versioned.bytes, identities, Some(gen_id))?;
+    let (store_id, commitment) = inspect_key_file(&versioned.bytes, identities, gen_id)?;
 
     if let Some(ref m) = marker
-        && m.store_id != contents.store_id
+        && m.store_id != store_id
     {
         anyhow::bail!(
             "marker store_id {} in {} does not match keys/gen-{gen_id}.age store_id {}",
             m.store_id,
             root.display(),
-            contents.store_id
+            store_id
         );
     }
 
     Ok(LocalInspectResult {
         location: key_files.location(gen_id),
         marker,
-        contents,
+        store_id,
         commitment,
     })
 }
@@ -433,7 +429,7 @@ mod tests {
         )
         .await?;
         assert!(rec_ok.marker_created);
-        assert_eq!(rec_ok.contents.store_id, store_id);
+        assert_eq!(rec_ok.marker.store_id, store_id);
         assert!(key_only.join(".myctx-store").exists());
 
         Ok(())

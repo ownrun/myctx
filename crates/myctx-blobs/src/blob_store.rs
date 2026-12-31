@@ -41,7 +41,7 @@ impl BlobRangeStream {
         let (plaintext, footer) =
             decrypt_lcb2_bytes(ct, keys, blob_id, expected_size, expected_sha256)
                 .with_context(|| format!("failed checking blob {blob_id} of store {store_name}"))?;
-        let total_size = footer.header.plaintext_len;
+        let total_size = footer.header().plaintext_len;
         Ok(Self {
             reader: Box::pin(Cursor::new(plaintext)),
             total_size,
