@@ -10,6 +10,4 @@ pub use embedding::Embedding;
 pub use options::{
     BgeM3Host, CloudflareAccountId, EmbeddingBackend, EmbeddingToken, EncoderPlace, TokenFile,
 };
-pub use provider::{
-    BATCH_SIZE, EmbeddingProvider, ProviderCheck, check_provider, describe, model_identity,
-};
+pub use provider::{BATCH_SIZE, ProviderCheck, check_provider, describe, model_identity};

@@ -152,13 +152,8 @@ pub async fn check_provider(backend: &EmbeddingBackend) -> Result<ProviderCheck>
 }
 
 /// Only use direct, stateless inference. Never log inputs, responses, or credentials.
-pub trait EmbeddingProvider: Sync {
-    fn model_key(&self) -> Result<EmbeddingModelKey, EmbeddingModelKeyError>;
-    async fn encode(&self, texts: &[&str], deadline: Duration) -> Result<Vec<Embedding>>;
-}
-
-impl EmbeddingProvider for EmbeddingBackend {
-    fn model_key(&self) -> Result<EmbeddingModelKey, EmbeddingModelKeyError> {
+impl EmbeddingBackend {
+    pub fn model_key(&self) -> Result<EmbeddingModelKey, EmbeddingModelKeyError> {
         // Includes the passage layout version. Bump when the input changes.
         match self {
             // Hosts of the same model share its vectors.
@@ -183,7 +178,7 @@ impl EmbeddingProvider for EmbeddingBackend {
         }
     }
 
-    async fn encode(&self, texts: &[&str], deadline: Duration) -> Result<Vec<Embedding>> {
+    pub async fn encode(&self, texts: &[&str], deadline: Duration) -> Result<Vec<Embedding>> {
         let started = Instant::now();
         let result = send(self, texts, deadline).await;
         let (provider, model) = describe(self);

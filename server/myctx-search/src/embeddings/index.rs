@@ -6,7 +6,7 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_database::db::DbPools;
 use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid, collect_entity_uuids, from_sqlx};
-use myctx_embeddings::{BATCH_SIZE, Embedding, EmbeddingBackend, EmbeddingProvider, describe};
+use myctx_embeddings::{BATCH_SIZE, Embedding, EmbeddingBackend, describe};
 use myctx_records::quotas;
 use myctx_types::{
     EffectiveScopes, EmbeddingModelKey, EmbeddingProfile, RecordUuid, UserId, VersionUuid,

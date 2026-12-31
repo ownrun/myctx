@@ -8,7 +8,7 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_database::db::DbPools;
 use myctx_database::from_sqlx;
 use myctx_database::tx::UserTx;
-use myctx_embeddings::EmbeddingProvider;
+use myctx_embeddings::EmbeddingBackend;
 use myctx_records::quotas;
 use myctx_types::{EmbeddingModelKey, RecordKind, RecordPrefix};
 use sqlx::Row;
@@ -118,7 +118,7 @@ async fn try_search(
     let profiles = &options.profiles;
     let default = profiles.get("default");
     let default_key = default
-        .map(EmbeddingProvider::model_key)
+        .map(EmbeddingBackend::model_key)
         .transpose()
         .map_err(|e| unavailable("configuration", None, &e))
         .ok()?;
