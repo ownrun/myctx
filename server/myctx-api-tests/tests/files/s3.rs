@@ -27,7 +27,7 @@ use myctx_test_server::fixtures::{
 };
 use myctx_test_stores::{MockS3Server, test_s3_credentials};
 use myctx_transfers::FilesState;
-use myctx_types::{BlobRef, StoreName};
+use myctx_types::{BlobRef, Sha256Hex, StoreName};
 use serde_json::{Value, json};
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
@@ -930,7 +930,7 @@ recipients = [{recipients_toml}]
             0,
             None,
             Some(large_len as u64),
-            Some(&large_checksum),
+            Some(&Sha256Hex::try_new(&large_checksum)?),
         )
         .await?;
     let mut reopened_bytes = Vec::with_capacity(large_len);

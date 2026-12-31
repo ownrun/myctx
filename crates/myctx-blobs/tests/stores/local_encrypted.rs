@@ -16,7 +16,7 @@ use myctx_blobs::{
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{TestLocalEncFixture, init_test_keys};
 use myctx_types::blob::{BlobError, BlobListEntry, BlobRef, LCB2_CHUNK_BYTES, lcb2_ciphertext_len};
-use myctx_types::{BlobId, StoreId, StoreName};
+use myctx_types::{BlobId, Sha256Hex, StoreId, StoreName};
 use rstest::rstest;
 use tokio::io::AsyncReadExt as _;
 
@@ -513,9 +513,9 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     let orig_ct = fs::read(&blob_path)?;
 
     // Another size or checksum than recorded
-    let other_sha256 = "0".repeat(64);
+    let other_sha256 = Sha256Hex::try_new("0".repeat(64))?;
     for (size, sha256, reason) in [
-        (51, put.sha256_hex.as_str(), "is not the recorded size 51"),
+        (51, &put.sha256_hex, "is not the recorded size 51"),
         (50, &other_sha256, "is not the recorded checksum"),
     ] {
         let opened = fx

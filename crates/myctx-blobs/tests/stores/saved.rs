@@ -24,7 +24,7 @@ use myctx_test_stores::{
     DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server, test_encryption_options, test_s3_connection,
     test_s3_credentials, test_s3_store_options,
 };
-use myctx_types::{BlobId, BlobRef, GenerationCommitment, StoreId, StoreName};
+use myctx_types::{BlobId, BlobRef, GenerationCommitment, Sha256Hex, StoreId, StoreName};
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
 
@@ -357,7 +357,7 @@ async fn a_saved_upload_becomes_a_readable_file() -> Result<()> {
             |_| async { Ok(()) },
         )
         .await?;
-    let hash = hex::encode(Sha256::digest(&contents));
+    let hash = Sha256Hex::try_new(hex::encode(Sha256::digest(&contents)))?;
     assert_eq!(last.hash, PartHash::Final(hash));
     let finished = upload.finish(&[first, last.completed]).await;
     assert!(matches!(finished, FinishedUpload::Stored { .. }));

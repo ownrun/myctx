@@ -6,7 +6,7 @@ use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::{BlobRangeStream, BlobStore as _, StoreRegistry};
 use myctx_config::stores::registry_options;
 use myctx_config::{Config, StoreConfig};
-use myctx_types::{BlobPutResult, BlobRef, StoreName};
+use myctx_types::{BlobPutResult, BlobRef, Sha256Hex, StoreName};
 use serde::Serialize;
 use sqlx::PgPool;
 use subtle::ConstantTimeEq as _;
@@ -119,7 +119,7 @@ pub async fn copy_and_verify_single_blob(
     src_ref: &BlobRef,
     to_store: &StoreName,
     expected_size: Option<u64>,
-    expected_sha256: Option<&str>,
+    expected_sha256: Option<&Sha256Hex>,
     verify: bool,
 ) -> Result<BlobPutResult> {
     let stream = registry
@@ -152,7 +152,7 @@ async fn write_and_verify(
     stream: BlobRangeStream,
     to_store: &StoreName,
     expected_size: Option<u64>,
-    expected_sha256: Option<&str>,
+    expected_sha256: Option<&Sha256Hex>,
     verify: bool,
 ) -> Result<BlobPutResult> {
     let put = registry
@@ -465,10 +465,11 @@ async fn migrate_one_row_inner(
     verify: bool,
 ) -> Result<RowMigrateOutcome> {
     let size = row.size_bytes.map(u64::try_from).transpose()?;
+    let sha256 = Sha256Hex::try_new(&row.sha256).context("invalid sha256")?;
 
     let put = if let Some(uri) = &row.uri {
         let source = BlobRef::parse(uri).with_context(|| format!("invalid address {uri:?}"))?;
-        copy_and_verify_single_blob(registry, &source, to_store, size, Some(&row.sha256), verify)
+        copy_and_verify_single_blob(registry, &source, to_store, size, Some(&sha256), verify)
             .await?
     } else {
         let data: Option<Vec<u8>> =
@@ -488,7 +489,7 @@ async fn migrate_one_row_inner(
             end_inclusive: len.saturating_sub(1),
             content_length: len,
         };
-        write_and_verify(registry, stream, to_store, size, Some(&row.sha256), verify).await?
+        write_and_verify(registry, stream, to_store, size, Some(&sha256), verify).await?
     };
 
     // A newer upload of the same contents may have moved them already.

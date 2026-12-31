@@ -7,8 +7,7 @@ use anyhow::Context as _;
 use bytes::Bytes;
 use futures_util::{TryStreamExt as _, stream};
 use myctx_types::blob::{
-    BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, is_valid_sha256_hex,
-    lcb2_ciphertext_len,
+    BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len,
 };
 use myctx_types::{BlobId, Sha256Hex, StoreId, StoreName};
 use sha2::{Digest as _, Sha256};
@@ -258,14 +257,8 @@ fn validate_authenticated_footer(
     footer: &AuthenticatedLcb2Footer,
     total_ct_len: u64,
     expected_size: Option<u64>,
-    expected_sha256: Option<&str>,
+    expected_sha256: Option<&Sha256Hex>,
 ) -> anyhow::Result<()> {
-    if let Some(sha) = expected_sha256
-        && !is_valid_sha256_hex(sha)
-    {
-        anyhow::bail!("the recorded checksum is not a SHA-256");
-    }
-
     let plaintext_len = footer.header.plaintext_len;
     let computed_ct_len =
         lcb2_ciphertext_len(plaintext_len).context("LCB2 footer plaintext_len overflow")?;
@@ -500,7 +493,7 @@ pub(crate) fn open_and_validate_lcb2_footer(
     blob_id: BlobId,
     total_ct_len: u64,
     expected_size: Option<u64>,
-    expected_sha256: Option<&str>,
+    expected_sha256: Option<&Sha256Hex>,
 ) -> Result<AuthenticatedLcb2Footer, BlobError> {
     open_lcb2_footer(footer_bytes, keys, blob_id)
         .map_err(anyhow::Error::from)
@@ -520,7 +513,7 @@ pub(crate) fn decrypt_small_lcb2_to_range_stream(
     store_name: &StoreName,
     blob_id: BlobId,
     expected_size: Option<u64>,
-    expected_sha256: Option<&str>,
+    expected_sha256: Option<&Sha256Hex>,
 ) -> Result<BlobRangeStream, BlobError> {
     let (plaintext, footer) = decrypt_lcb2_bytes(ct, keys, blob_id, expected_size, expected_sha256)
         .with_context(|| format!("failed checking blob {blob_id} of store {store_name}"))?;

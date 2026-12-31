@@ -10,7 +10,7 @@ use anyhow::Context as _;
 use myctx_types::Sha256Hex;
 use myctx_types::blob::{
     BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobPutResult, BlobRef,
-    BoxFuture, is_valid_sha256_hex,
+    BoxFuture,
 };
 use rustix::fs::OFlags;
 use sha2::{Digest, Sha256};
@@ -131,7 +131,7 @@ impl LocalPlaintextBlobStore {
                 "LocalPlaintextBlobStore was opened read-only and cannot delete blobs.".to_string(),
             ));
         }
-        let path = self.blob_path(Self::extract_local_sha256(&blob.blob_ref)?)?;
+        let path = self.blob_path(Self::extract_local_sha256(&blob.blob_ref)?);
         // Leave a new copy where it is. If the process ends after the move, a file in `.tmp` is lost.
         if let Ok(meta) = tokio::fs::symlink_metadata(&path).await
             && meta.modified().map_err(BlobError::Io)? > blob.modified_at
@@ -178,23 +178,17 @@ impl LocalPlaintextBlobStore {
         self.root.join(".tmp")
     }
 
-    /// Construct `<root>/sha256/<hh>/<jj>/<hex>` strictly from a validated 64-char lowercase hex hash.
-    fn blob_path(&self, sha256_hex: &str) -> Result<PathBuf, BlobError> {
-        if !is_valid_sha256_hex(sha256_hex) {
-            return Err(BlobError::BadRequest(
-                "Invalid blob digest format.".to_string(),
-            ));
-        }
-        Ok(self
-            .sha256_dir()
+    /// `<root>/sha256/<hh>/<jj>/<hex>`
+    fn blob_path(&self, sha256_hex: &Sha256Hex) -> PathBuf {
+        self.sha256_dir()
             .join(&sha256_hex[0..2])
             .join(&sha256_hex[2..4])
-            .join(sha256_hex))
+            .join(sha256_hex.as_str())
     }
 
-    fn extract_local_sha256(blob_ref: &BlobRef) -> Result<&str, BlobError> {
+    fn extract_local_sha256(blob_ref: &BlobRef) -> Result<&Sha256Hex, BlobError> {
         match blob_ref {
-            BlobRef::LocalSha256(sha) => Ok(sha.as_str()),
+            BlobRef::LocalSha256(sha) => Ok(sha),
             BlobRef::StoreV1 { store, .. } => Err(BlobError::BadRequest(format!(
                 "The file belongs to store {store}, not to the unencrypted local store."
             ))),
@@ -298,7 +292,7 @@ impl BlobStore for LocalPlaintextBlobStore {
             let sha_validated =
                 Sha256Hex::try_new(hex::encode(digest)).context("invalid computed sha256 hex")?;
             let blob_ref = BlobRef::LocalSha256(sha_validated.clone());
-            let final_path = self.blob_path(sha_validated.as_str())?;
+            let final_path = self.blob_path(&sha_validated);
 
             let level1 = self.sha256_dir().join(&sha_validated.as_str()[0..2]);
             let level2 = level1.join(&sha_validated.as_str()[2..4]);
@@ -335,22 +329,21 @@ impl BlobStore for LocalPlaintextBlobStore {
         start: u64,
         end_inclusive: Option<u64>,
         expected_size: Option<u64>,
-        expected_sha256: Option<&str>,
+        expected_sha256: Option<&Sha256Hex>,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
-        let expected_sha256 = expected_sha256.map(str::to_string);
+        let expected_sha256 = expected_sha256.cloned();
         Box::pin(async move {
             let sha256_hex = Self::extract_local_sha256(&blob_ref)?;
-            let expected = Sha256Hex::try_new(sha256_hex).context("invalid local blob digest")?;
+            let expected = sha256_hex.clone();
             if let Some(ref exp_sha) = expected_sha256
-                && (!is_valid_sha256_hex(exp_sha)
-                    || !bool::from(sha256_hex.as_bytes().ct_eq(exp_sha.as_bytes())))
+                && !bool::from(sha256_hex.as_bytes().ct_eq(exp_sha.as_bytes()))
             {
                 return Err(BlobError::Internal(anyhow::anyhow!(
                     "local blob digest does not match expected checksum"
                 )));
             }
-            let path = self.blob_path(sha256_hex)?;
+            let path = self.blob_path(sha256_hex);
 
             // Reject symlinks before open (defense-in-depth alongside O_NOFOLLOW)
             let sym_meta = match tokio::fs::symlink_metadata(&path).await {
@@ -448,7 +441,7 @@ impl BlobStore for LocalPlaintextBlobStore {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let sha256_hex = Self::extract_local_sha256(&blob_ref)?;
-            let path = self.blob_path(sha256_hex)?;
+            let path = self.blob_path(sha256_hex);
             let meta = match tokio::fs::symlink_metadata(&path).await {
                 Ok(m) => m,
                 Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -473,7 +466,7 @@ impl BlobStore for LocalPlaintextBlobStore {
                 ));
             }
             let sha256_hex = Self::extract_local_sha256(&blob_ref)?;
-            let path = self.blob_path(sha256_hex)?;
+            let path = self.blob_path(sha256_hex);
             match tokio::fs::remove_file(&path).await {
                 Ok(()) => Ok(true),
                 Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
@@ -805,7 +798,7 @@ mod tests {
         };
         let blob_ref = put().await?.blob_ref;
         let listed = store.list_page(None, 10).await?.entries;
-        let file = store.blob_path(LocalPlaintextBlobStore::extract_local_sha256(&blob_ref)?)?;
+        let file = store.blob_path(LocalPlaintextBlobStore::extract_local_sha256(&blob_ref)?);
         fs::File::options()
             .write(true)
             .open(&file)?
@@ -850,7 +843,6 @@ mod tests {
             .put(Box::pin(Cursor::new(payload.to_vec())), 1024)
             .await?;
         assert_eq!(res1.size_bytes, payload.len() as u64);
-        assert!(is_valid_sha256_hex(&res1.sha256_hex));
 
         // Duplicate put deduplicates cleanly
         let res2 = store
@@ -898,13 +890,7 @@ mod tests {
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
         let read = async |blob: &BlobPutResult, start, end| -> anyhow::Result<(Vec<u8>, bool)> {
             let mut stream = store
-                .open_range(
-                    &blob.blob_ref,
-                    start,
-                    end,
-                    None,
-                    Some(blob.sha256_hex.as_str()),
-                )
+                .open_range(&blob.blob_ref, start, end, None, Some(&blob.sha256_hex))
                 .await?;
             let mut out = Vec::new();
             let ok = stream.reader.read_to_end(&mut out).await.is_ok();
@@ -920,7 +906,7 @@ mod tests {
         }
         let mut damaged = contents.clone();
         damaged[10] ^= 1;
-        fs::write(store.blob_path(&blob.sha256_hex)?, &damaged)?;
+        fs::write(store.blob_path(&blob.sha256_hex), &damaged)?;
         for end in [None, Some(199_999)] {
             let (out, ok) = read(&blob, 0, end).await?;
             assert!(!ok && out.len() < contents.len());
@@ -931,7 +917,7 @@ mod tests {
 
         let empty = store.put(Box::pin(Cursor::new(Vec::new())), 1024).await?;
         assert_eq!(read(&empty, 0, None).await?, (Vec::new(), true));
-        fs::write(store.blob_path(&blob.sha256_hex)?, b"")?;
+        fs::write(store.blob_path(&blob.sha256_hex), b"")?;
         assert!(read(&blob, 0, None).await.is_err());
         Ok(())
     }
@@ -991,7 +977,7 @@ mod tests {
             .map(|(i, prefix)| format!("{prefix}{i:060}"))
             .collect::<Vec<_>>();
         hashes.iter().try_for_each(|hash| {
-            let path = store.blob_path(hash)?;
+            let path = store.blob_path(&Sha256Hex::try_new(hash)?);
             fs::create_dir_all(path.parent().context("shard folder")?)?;
             fs::write(path, b"x")?;
             anyhow::Ok(())
@@ -1044,13 +1030,9 @@ mod tests {
         let root = temp_root("security");
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
 
-        // Path traversal / invalid hex rejected at BlobRef parse & blob_path boundary
+        // A path is made only from a SHA-256.
         assert!(BlobRef::parse("blob:sha256/../../etc/passwd").is_none());
         assert!(BlobRef::parse(&format!("blob:sha256/{}", "A".repeat(64))).is_none());
-        assert!(matches!(
-            store.blob_path("../../etc/passwd"),
-            Err(BlobError::BadRequest(_))
-        ));
 
         // Symlink inside sha256 shard must be rejected
         let target = root.join("outside.txt");
@@ -1270,7 +1252,7 @@ mod tests {
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
         let payload = b"contents that no file uses any more";
         let put = || store.put(Box::pin(&payload[..]), 1024);
-        let blob_path = store.blob_path(&put().await?.sha256_hex)?;
+        let blob_path = store.blob_path(&put().await?.sha256_hex);
 
         // Stored again after cleanup has listed the old copy, which is damaged on disk
         fs::write(&blob_path, b"damaged")?;

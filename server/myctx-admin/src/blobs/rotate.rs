@@ -2,7 +2,7 @@ use anyhow::{Context as _, Result};
 use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::options::RecipientPolicy;
 use myctx_blobs::{BlobStore as _, EncryptedStore};
-use myctx_types::{BlobRef, StoreId, StoreName};
+use myctx_types::{BlobRef, Sha256Hex, StoreId, StoreName};
 use serde::Serialize;
 use sqlx::PgPool;
 
@@ -278,8 +278,9 @@ async fn rotate_gen_one_row_inner(
         }
         None => None,
     };
+    let expected_sha256 = Sha256Hex::try_new(&cand.sha256).context("invalid sha256")?;
     let footer = store
-        .verify_blob(blob_id, expected_size, Some(&cand.sha256), true)
+        .verify_blob(blob_id, expected_size, Some(&expected_sha256), true)
         .await
         .with_context(|| format!("EOF footer inspection failed for {}", cand.uri))?;
     if footer.gen_id != from_gen {
@@ -290,7 +291,7 @@ async fn rotate_gen_one_row_inner(
     }
 
     let stream = store
-        .open_range(&old_ref, 0, None, expected_size, Some(&cand.sha256))
+        .open_range(&old_ref, 0, None, expected_size, Some(&expected_sha256))
         .await
         .with_context(|| format!("failed opening source blob {}", cand.uri))?;
     let max_bytes = stream.total_size;
@@ -315,7 +316,7 @@ async fn rotate_gen_one_row_inner(
             put.size_bytes
         );
     }
-    if put.sha256_hex.as_str() != cand.sha256 {
+    if put.sha256_hex != expected_sha256 {
         anyhow::bail!(
             "re-encrypted blob SHA-256 ({}) != context.blobs.sha256 ({})",
             put.sha256_hex,

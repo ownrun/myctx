@@ -19,7 +19,7 @@ pub struct StoredFile {
     store: Arc<dyn BlobStore>,
     blob: BlobRef,
     pub size_bytes: Option<i64>,
-    checksum: String,
+    checksum: Sha256Hex,
 }
 
 impl StoredFile {
@@ -29,7 +29,7 @@ impl StoredFile {
         store: Arc<dyn BlobStore>,
         blob: BlobRef,
         size_bytes: Option<i64>,
-        checksum: String,
+        checksum: Sha256Hex,
     ) -> Self {
         Self {
             filename,
@@ -159,7 +159,7 @@ pub async fn find_contents(
         tx.commit().await.map_err(from_sqlx)?;
     }
     let Some(FoundContents {
-        sha256: checksum,
+        sha256,
         size_bytes,
         uri,
         filename,
@@ -168,6 +168,7 @@ pub async fn find_contents(
     else {
         return Ok(None);
     };
+    let checksum = Sha256Hex::try_new(sha256).map_err(|e| ServiceError::Internal(e.into()))?;
     let (store, blob): (Arc<dyn BlobStore>, _) = match uri {
         Some(uri) => (
             Arc::clone(store.blobs()),
@@ -175,19 +176,15 @@ pub async fn find_contents(
                 ServiceError::Internal(anyhow::anyhow!("invalid address of contents {checksum}"))
             })?,
         ),
-        None => {
-            let sha256 =
-                Sha256Hex::try_new(&checksum).map_err(|e| ServiceError::Internal(e.into()))?;
-            (
-                Arc::new(DatabaseContents {
-                    pools: pools.with_file_timeout(),
-                    caller: caller.clone(),
-                    file_id,
-                    approved,
-                }),
-                BlobRef::LocalSha256(sha256),
-            )
-        }
+        None => (
+            Arc::new(DatabaseContents {
+                pools: pools.with_file_timeout(),
+                caller: caller.clone(),
+                file_id,
+                approved,
+            }),
+            BlobRef::LocalSha256(checksum.clone()),
+        ),
     };
     Ok(Some(StoredFile::new(
         filename, mime_type, store, blob, size_bytes, checksum,
@@ -227,7 +224,7 @@ impl BlobStore for DatabaseContents {
         start: u64,
         end_inclusive: Option<u64>,
         _expected_external_size: Option<u64>,
-        _expected_sha256: Option<&str>,
+        _expected_sha256: Option<&Sha256Hex>,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let file_id = self.file_id;
         Box::pin(async move {

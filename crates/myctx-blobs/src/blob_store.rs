@@ -1,5 +1,6 @@
 use std::pin::Pin;
 
+use myctx_types::Sha256Hex;
 use myctx_types::blob::{
     BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobPutResult, BlobRef,
     BoxFuture,
@@ -37,7 +38,7 @@ pub trait BlobStore: Send + Sync {
         start: u64,
         end_inclusive: Option<u64>,
         expected_size: Option<u64>,
-        expected_sha256: Option<&str>,
+        expected_sha256: Option<&Sha256Hex>,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>>;
 
     /// The size of the file in bytes, without reading its contents. `None` if the store does not have it.

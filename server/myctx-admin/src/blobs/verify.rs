@@ -5,7 +5,7 @@ use clap::Args;
 use myctx_blobs::EncryptedStore;
 use myctx_config::stores;
 use myctx_config::{Config, FilesConfig};
-use myctx_types::{BlobRef, StoreName};
+use myctx_types::{BlobRef, Sha256Hex, StoreName};
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
 
@@ -176,8 +176,24 @@ pub async fn run_verify_blobs_encrypted(
             },
             None => None,
         };
+        let expected_sha256 = match Sha256Hex::try_new(&sha256) {
+            Ok(checksum) => checksum,
+            Err(err) => {
+                failures.push(VerifyBlobFailure {
+                    sha256,
+                    uri,
+                    error: format!("invalid sha256: {err}"),
+                });
+                continue;
+            }
+        };
         match store
-            .verify_blob(blob_id, expected_size, Some(&sha256), opts.headers_only)
+            .verify_blob(
+                blob_id,
+                expected_size,
+                Some(&expected_sha256),
+                opts.headers_only,
+            )
             .await
         {
             Ok(report) => {

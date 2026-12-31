@@ -10,7 +10,7 @@ use myctx_blobs::{
 };
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{TestLocalEncFixture, TestS3Fixture};
-use myctx_types::{BlobRef, StoreName};
+use myctx_types::{BlobRef, Sha256Hex, StoreName};
 use tokio::io::AsyncReadExt as _;
 
 #[tokio::test]
@@ -223,7 +223,7 @@ async fn a_part_of_a_file_with_another_size_or_checksum_is_refused() -> Result<(
         let put = registry
             .put_to_store(name, Box::pin(Cursor::new(b"original contents")), 1024)
             .await?;
-        let (right, other) = (put.sha256_hex.as_str(), "0".repeat(64));
+        let (right, other) = (&put.sha256_hex, Sha256Hex::try_new("0".repeat(64))?);
         for (size, sha256, opens) in [(17, right, true), (18, right, false), (17, &other, false)] {
             let part = registry
                 .open_range(&put.blob_ref, 0, Some(3), Some(size), Some(sha256))

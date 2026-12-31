@@ -27,7 +27,7 @@ use myctx_test_server::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, encryption_toml_block, sha256_hex,
 };
 use myctx_test_stores::{MockS3Server, test_s3_credentials};
-use myctx_types::{BlobId, BlobRef, GenerationCommitment, StoreId, StoreName};
+use myctx_types::{BlobId, BlobRef, GenerationCommitment, Sha256Hex, StoreId, StoreName};
 use serde_json::json;
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
@@ -1350,7 +1350,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             0,
             None,
             Some(b2_extra_pt.len() as u64),
-            Some(&sha256_hex(&b2_extra_pt)),
+            Some(&Sha256Hex::try_new(sha256_hex(&b2_extra_pt))?),
         )
         .await?;
     let mut got_pt = Vec::new();

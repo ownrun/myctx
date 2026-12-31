@@ -208,16 +208,7 @@ pub fn is_managed_blob_uri(uri: &str) -> bool {
 /// Strictly validate and extract the 64 lowercase hex digest from `blob:sha256/<64-hex>`.
 pub fn parse_blob_sha256_uri(uri: &str) -> Option<&str> {
     let hex = uri.strip_prefix("blob:sha256/")?;
-    if is_valid_sha256_hex(hex) {
-        Some(hex)
-    } else {
-        None
-    }
-}
-
-/// Check that `hex` is exactly 64 lowercase ASCII hex digits `[0-9a-f]`.
-pub fn is_valid_sha256_hex(hex: &str) -> bool {
-    Sha256Hex::validate(hex).is_ok()
+    Sha256Hex::validate(hex).is_ok().then_some(hex)
 }
 
 /// Result of writing a blob to the active default store.
