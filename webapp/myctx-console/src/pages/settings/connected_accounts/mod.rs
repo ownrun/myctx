@@ -335,11 +335,14 @@ pub fn ConnectedAccountsSettingsView(
             let res = client.delete_connected_account(id).await;
             set_busy(id, None);
             if !alive_tok.load(Ordering::Acquire) {
-                if let Err(err) = res {
-                    let _ = on_flash.try_run(FlashMessage::err(format!(
-                        "Failed to delete \"{name}\": {}",
-                        err.message
-                    )));
+                match res {
+                    Ok(_) => count_open(&client, on_pending_count).await,
+                    Err(err) => {
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
+                            "Failed to delete \"{name}\": {}",
+                            err.message
+                        )));
+                    }
                 }
                 return;
             }
@@ -375,8 +378,13 @@ pub fn ConnectedAccountsSettingsView(
         });
     };
 
-    // What this page has can be old: an assistant got another name or limit since, or an answer got lost.
-    let reload = move || {
+    // What this page has can be old: an assistant got another name or limit since, an answer got lost, or it came while
+    // the person looked at another page. So it loads the accounts when it opens and whenever nothing runs any more.
+    let idle = Memo::new(move |_| busy_by_connected_account.with(HashMap::is_empty));
+    Effect::new(move || {
+        if !idle.get() {
+            return;
+        }
         let (Some(client), Some(alive_tok)) = (api_store.try_get_value(), alive.token()) else {
             return;
         };
@@ -399,8 +407,7 @@ pub fn ConnectedAccountsSettingsView(
                 res => crate::ui::report_browser_error(res, "load the connected accounts"),
             }
         });
-    };
-    reload();
+    });
 
     let pick_access = Callback::new(
         move |(src, assistant, access): (
@@ -457,8 +464,6 @@ pub fn ConnectedAccountsSettingsView(
                             "Could not change what assistants may do with \"{}\": {}",
                             src.name, err.message
                         )));
-                        // It may be saved all the same.
-                        reload();
                     }
                 }
             });
@@ -498,6 +503,9 @@ pub fn ConnectedAccountsSettingsView(
                     Some(id) => client.update_connected_account(id, &payload).await,
                     None => client.create_connected_account(&payload).await,
                 };
+                if let Some(id) = edit_id {
+                    set_busy(id, None);
+                }
                 if !alive_tok.load(Ordering::Acquire) {
                     if let Err(err) = res {
                         let _ = on_flash.try_run(FlashMessage::err(format!(
@@ -506,9 +514,6 @@ pub fn ConnectedAccountsSettingsView(
                         )));
                     }
                     return;
-                }
-                if let Some(id) = edit_id {
-                    set_busy(id, None);
                 }
                 let same_editor = editor_arc.load(Ordering::Acquire) == save_seq;
                 if same_editor {

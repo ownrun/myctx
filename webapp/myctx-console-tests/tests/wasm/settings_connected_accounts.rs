@@ -911,3 +911,58 @@ async fn a_choice_for_assistants_is_saved_also_after_leaving_the_page() -> Resul
         .await?;
     page.close().await
 }
+
+/// The answer to a pause comes while the person is on the page again. It shows what the server has, and nothing is stuck.
+#[tokio::test]
+async fn a_pause_counts_also_after_leaving_the_page() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let id = ConnectedAccountUuid::parse("01950000-0000-7000-8000-00000000c00c")?;
+    let account = paperless_connected_account_view(id, "Home Paperless", false);
+    setup_connected_accounts_base_routes(&page, vec![account.clone()]).await?;
+    let paused = Arc::new(AtomicBool::new(false));
+    let listed = Arc::clone(&paused);
+    page.route("**/api/connected-accounts", move |_| {
+        let account = ConnectedAccountView {
+            enabled: !listed.load(Ordering::Acquire),
+            ..account.clone()
+        };
+        async move {
+            RouteAction::json(ConnectedAccountsListEnvelope {
+                connected_accounts: vec![account],
+            })
+        }
+    })
+    .await?;
+    let answer = Arc::new(Notify::new());
+    let answers = Arc::clone(&answer);
+    page.route(
+        format!("**/api/connected-accounts/{id}/toggle"),
+        move |_| {
+            let (paused, answers) = (Arc::clone(&paused), Arc::clone(&answers));
+            async move {
+                paused.store(true, Ordering::Release);
+                answers.notified().await;
+                RouteAction::json(ConnectedAccountToggleResponse { enabled: false })
+            }
+        },
+    )
+    .await?;
+
+    page.goto(&env.url("/?tab=connected-accounts")).await?;
+    let row = page
+        .locator(".connected-account-row-trigger")
+        .filter_has_text("Home Paperless");
+    let button = |name: &str| page.get_by_role("button", Some(NameMatch::contains(name)));
+    let go = |name: &str| page.locator(".rail-nav-item").filter_has_text(name);
+    row.click().await?;
+    button("Pause").click().await?;
+    go("Circles").click().await?;
+    row.wait_for_detached().await?;
+    go("Connected accounts").click().await?;
+    row.click().await?;
+    answer.notify_one();
+    button("Resume").wait_for().await?;
+    assert!(!button("Resume").is_disabled().await?);
+    page.close().await
+}
