@@ -17,11 +17,12 @@
 //! Keeping files is the task of this crate, so it uses the disk and the network itself. It logs only what it does not
 //! return, such as a cleanup that failed or a request that it sends again.
 
+mod backup;
 mod blob_store;
 mod crypto;
 mod encrypted_store;
+mod key_files;
 mod layout;
-mod lcb2_codec;
 mod local_encrypted_store;
 pub mod maintenance;
 pub mod options;
@@ -31,11 +32,12 @@ mod s3_store;
 mod safe_fs;
 pub mod uploads;
 
+pub use backup::local_store_backup_paths;
 pub use blob_store::{BlobRangeStream, BlobStore, BlobStoreGc, LocalPlaintextBlobStore};
-pub use encrypted_store::{EncryptedStore, OpenStoreError};
+pub use crypto::VerifiedBlobReport;
+pub use encrypted_store::EncryptedStore;
+pub use key_files::OpenStoreError;
 pub use layout::LocalStoreError;
-pub use layout::local_store_backup_paths;
-pub use lcb2_codec::VerifiedBlobReport;
 pub use local_encrypted_store::{
     LocalEncryptedBlobStore, LocalEncryptedGcStore, LocalQualifyCheck, LocalQualifyReport,
     TmpSweepStats, run_local_filesystem_qualification,

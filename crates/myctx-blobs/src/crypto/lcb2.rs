@@ -17,7 +17,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::envelope::{GenerationKey, StoreKeyRuntime};
+use crate::crypto::key_file::{GenerationKey, StoreKeyRuntime};
 
 /// 4-byte `LCB2` leading magic bytes.
 pub const LCB2_MAGIC: &[u8; 4] = b"LCB2";

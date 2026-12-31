@@ -9,17 +9,15 @@ use rustix::io::Errno;
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::envelopes::LocalKeyEnvelopeBackend;
-use super::marker::{
-    LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LocalStoreMarker, read_marker_from_dir,
-    write_marker_exclusive,
-};
-use super::store::{open_store_folder, open_verified_local_root};
 use crate::crypto::{GenKekEnvelope, decrypt_gen_kek_envelope_bootstrap};
-use crate::encrypted_store::{EnvelopeVersion, KeyEnvelopeBackend};
+use crate::key_files::{EnvelopeVersion, KeyEnvelopeBackend, LocalKeyEnvelopeBackend};
 use crate::layout::{
-    LOCAL_STORE_MARKER_FILE, LocalStoreError, check_local_encrypted_no_cas_artifacts,
-    check_local_plaintext_no_encrypted_artifacts,
+    LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LOCAL_STORE_MARKER_FILE, LocalStoreError,
+    check_local_encrypted_no_cas_artifacts, check_local_plaintext_no_encrypted_artifacts,
+};
+use crate::local_encrypted_store::marker::{
+    LocalStoreMarker, open_store_folder, open_verified_local_root, read_marker_from_dir,
+    write_marker_exclusive,
 };
 use crate::safe_fs::{
     DirError, PublishMethod, SafeDir, SafeEntryGuard, create_root_dir_0700_and_sync_parent,

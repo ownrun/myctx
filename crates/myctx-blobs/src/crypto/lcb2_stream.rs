@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::future::Future;
 use std::io::{Cursor, ErrorKind};
 use std::pin::Pin;
@@ -7,7 +6,6 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use bytes::Bytes;
 use futures_util::{TryStreamExt as _, stream};
-use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{
     BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, is_valid_sha256_hex,
     lcb2_ciphertext_len,
@@ -21,12 +19,9 @@ use tokio_util::io::StreamReader;
 use crate::blob_store::BlobRangeStream;
 use crate::crypto::{
     AuthenticatedLcb2Footer, FileKey, GenerationKey, Lcb2RangePlan, StoreKeyRuntime, StreamKey,
-    build_record_aad, decrypt_gen_kek_envelope, decrypt_lcb2_bytes, decrypt_lcb2_record,
-    derive_lcb2_stream_key, encrypt_lcb2_record, open_lcb2_footer, plan_lcb2_range,
-    seal_lcb2_footer,
+    build_record_aad, decrypt_lcb2_bytes, decrypt_lcb2_record, derive_lcb2_stream_key,
+    encrypt_lcb2_record, open_lcb2_footer, plan_lcb2_range, seal_lcb2_footer,
 };
-use crate::encrypted_store::{KeyEnvelopeBackend, OpenStoreError};
-use crate::options::EncryptionOptions;
 
 /// Read buffer size for streaming `LCB2` encryption (`64 KiB` keeps RAM O(1)).
 const STREAM_READ_CHUNK_BYTES: usize = 64 * 1024;
@@ -49,37 +44,6 @@ pub struct Lcb2EncryptedStreamSummary {
     pub plaintext_len: u64,
     pub ciphertext_len: u64,
     pub plaintext_sha256_hex: Sha256Hex,
-}
-
-/// Eagerly fetch, decrypt, and constant-time commitment-verify every generation in
-/// `encryption.generations` through a [`KeyEnvelopeBackend`], and construct the immutable
-/// [`StoreKeyRuntime`]. It does not keep the private `age` keys. The caller drops them.
-pub async fn open_runtime_from_envelope_backend(
-    encryption: &EncryptionOptions,
-    backend: &dyn KeyEnvelopeBackend,
-    identities: &AgeIdentities,
-) -> Result<Arc<StoreKeyRuntime>, OpenStoreError> {
-    let store_id = encryption.store_id;
-    let mut gen_keks = HashMap::with_capacity(encryption.generations.len());
-    for gen_cfg in &encryption.generations {
-        let envelope = backend.read_envelope(gen_cfg.id).await?;
-        let kek = decrypt_gen_kek_envelope(
-            &envelope.bytes,
-            identities,
-            store_id,
-            gen_cfg.id,
-            &gen_cfg.commitment,
-        )
-        .map_err(|source| OpenStoreError::KeyFile {
-            location: backend.envelope_location(gen_cfg.id),
-            source: Box::new(source),
-        })?;
-        gen_keks.insert(gen_cfg.id, Arc::new(kek));
-    }
-
-    let runtime = StoreKeyRuntime::new(store_id, encryption.active_gen, gen_keks)
-        .map_err(OpenStoreError::Generations)?;
-    Ok(Arc::new(runtime))
 }
 
 /// Shared O(1)-RAM streaming `LCB2` encryptor with 1-chunk final-record lookahead.
@@ -652,6 +616,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::io::Cursor;
 
     use anyhow::Result;
@@ -660,7 +625,7 @@ mod tests {
 
     use super::*;
     use crate::crypto::lcb2::Lcb2Error;
-    use crate::crypto::{decrypt_lcb2_reader_to_writer, encrypt_lcb2_bytes};
+    use crate::crypto::lcb2::{decrypt_lcb2_reader_to_writer, encrypt_lcb2_bytes};
 
     fn make_runtime(
         store_id: StoreId,

@@ -7,8 +7,8 @@ use rand::Rng as _;
 use sha2::Sha256;
 use sha2::digest::common::hazmat::{DeserializeStateError, SerializableState, SerializedState};
 
-use super::envelope::GenerationKey;
-use super::lcb2::{FileKey, LCB2_NONCE_BYTES};
+use crate::crypto::key_file::GenerationKey;
+use crate::crypto::lcb2::{FileKey, LCB2_NONCE_BYTES};
 
 /// 14-byte domain-separated prefix for multipart session DEK AAD.
 pub const LCB2_SESSION_DEK_AAD_PREFIX: &[u8; 14] = b"LCB2-UPLOAD-V2";

@@ -10,9 +10,9 @@ use myctx_types::{BlobId, StoreId, StoreName};
 use rustix::fs::FileType;
 use serde::Serialize;
 
-use super::store::{open_store_folder, open_verified_local_root};
 use crate::blob_store::BlobStoreGc;
 use crate::layout::{LocalStoreError, is_shard_name};
+use crate::local_encrypted_store::marker::{open_store_folder, open_verified_local_root};
 use crate::safe_fs::{SafeDir, checked_stat_effective_timestamp, invalid_timestamp_sentinel};
 
 /// Summary returned by [`LocalEncryptedGcStore::sweep_tmp_orphans`].

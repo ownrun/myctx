@@ -9,7 +9,7 @@ use crate::crypto::{
     GenKekEnvelope, decrypt_gen_kek_envelope, decrypt_gen_kek_envelope_bootstrap,
     encrypt_gen_kek_envelope,
 };
-use crate::encrypted_store::{KeyEnvelopeBackend, S3KeyEnvelopeBackend};
+use crate::key_files::{KeyEnvelopeBackend, S3KeyEnvelopeBackend};
 use crate::local_encrypted_store::{
     init_local_encrypted_store, inspect_local_encrypted_store,
     open_local_key_envelope_backend_for_maintenance, recover_existing_local_encrypted_store,

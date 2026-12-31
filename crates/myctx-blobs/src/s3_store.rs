@@ -19,12 +19,12 @@ use crate::crypto::{
     AuthenticatedLcb2Footer, GenerationKey, Lcb2RangePlan, StoreKeyRuntime, encrypt_lcb2_bytes,
     plan_lcb2_range,
 };
-use crate::encrypted_store::{OpenStoreError, S3KeyEnvelopeBackend};
-use crate::lcb2_codec::{
+use crate::crypto::{
     Lcb2StreamEncryptor, VerifiedBlobReport, build_lcb2_decrypt_stream,
     decrypt_small_lcb2_to_range_stream, open_and_validate_lcb2_footer,
-    open_runtime_from_envelope_backend, verify_lcb2_blob_with_footer,
+    verify_lcb2_blob_with_footer,
 };
+use crate::key_files::{OpenStoreError, S3KeyEnvelopeBackend, open_runtime_from_envelope_backend};
 use crate::options::{S3Connection, S3Credentials, S3StoreOptions};
 use crate::s3::{
     CompletedPart, MAX_DELETE_OBJECTS_BATCH, MAX_UPLOAD_PARTS, PutCondition, S3Client, S3Error,

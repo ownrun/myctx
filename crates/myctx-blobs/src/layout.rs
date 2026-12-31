@@ -6,14 +6,16 @@ use std::path::{Path, PathBuf};
 use myctx_types::{StoreId, StoreName};
 
 use crate::crypto::MAX_GEN_ENVELOPE_BYTES;
-use crate::local_encrypted_store::{
-    LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, read_and_validate_marker,
-};
-use crate::options::EncryptionOptions;
-use crate::safe_fs::{DirError, SafeDir};
+use crate::safe_fs::DirError;
 
 /// Written last when an encrypted local store is initialized.
 pub(crate) const LOCAL_STORE_MARKER_FILE: &str = ".myctx-store";
+
+/// Current schema version of `<blob_dir>/.myctx-store`.
+pub const LOCAL_MARKER_VERSION: u32 = 1;
+
+/// Current format identifier of `<blob_dir>/.myctx-store`.
+pub const LOCAL_MARKER_FORMAT: &str = "local-lcb2-v1";
 
 /// Why the folder of a local store cannot be used.
 #[derive(Debug, thiserror::Error)]
@@ -154,45 +156,6 @@ pub(crate) fn check_local_encrypted_no_cas_artifacts(root: &Path) -> Result<(), 
         return Err(LocalStoreError::PlaintextEntry(root.to_path_buf()));
     }
     Ok(())
-}
-
-/// Check a local store without changing it, and return what a backup must contain. A plaintext store
-/// has no `encryption`.
-pub fn local_store_backup_paths(
-    name: &StoreName,
-    blob_dir: &Path,
-    encryption: Option<&EncryptionOptions>,
-) -> Result<Vec<PathBuf>, LocalStoreError> {
-    let Some(encryption) = encryption else {
-        check_local_plaintext_no_encrypted_artifacts(blob_dir)?;
-        SafeDir::open_root(blob_dir, false)?.open_child_dir("sha256", false)?;
-        return Ok(vec![blob_dir.join("sha256")]);
-    };
-    check_local_encrypted_no_cas_artifacts(blob_dir)?;
-    let root = SafeDir::open_root(blob_dir, false)?;
-    read_and_validate_marker(&root, encryption.store_id, name, false)?;
-    let keys = root.open_child_dir("keys", false)?;
-    root.open_child_dir("blobs", false)?;
-    encryption.generations.iter().try_for_each(|generation| {
-        let file = format!("gen-{}.age", generation.id);
-        let path = keys.path().join(&file);
-        let Some((_, stat)) = keys
-            .open_regular_file_readonly(&file)
-            .map_err(|err| DirError::io("opening key", &path, err))?
-        else {
-            return Err(LocalStoreError::NoKey(path));
-        };
-        if stat.st_size == 0 {
-            return Err(LocalStoreError::EmptyKey(path));
-        }
-        if stat.st_size > MAX_GEN_ENVELOPE_BYTES as i64 {
-            return Err(LocalStoreError::KeyTooLong(path));
-        }
-        Ok(())
-    })?;
-    Ok([LOCAL_STORE_MARKER_FILE, "keys", "blobs"]
-        .map(|entry| blob_dir.join(entry))
-        .to_vec())
 }
 
 /// Whether `name` is one of the two-digit folders that the files of a store are divided into.

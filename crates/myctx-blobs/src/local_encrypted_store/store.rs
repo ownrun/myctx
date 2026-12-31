@@ -6,20 +6,22 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture, LCB2_FOOTER_BYTES};
-use myctx_types::{BlobId, StoreId, StoreName};
+use myctx_types::{BlobId, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 
-use super::envelopes::LocalKeyEnvelopeBackend;
-use super::gc::delete_local_encrypted_blob_sync;
-use super::marker::{LocalStoreMarker, read_and_validate_marker};
 use crate::blob_store::{BlobRangeStream, BlobStore};
-use crate::crypto::{AuthenticatedLcb2Footer, StoreKeyRuntime, plan_lcb2_range};
-use crate::encrypted_store::OpenStoreError;
-use crate::layout::{LocalStoreError, check_local_encrypted_no_cas_artifacts};
-use crate::lcb2_codec::{
-    VerifiedBlobReport, build_lcb2_decrypt_stream, decrypt_small_lcb2_to_range_stream,
-    encrypt_lcb2_stream_to_writer, open_and_validate_lcb2_footer,
-    open_runtime_from_envelope_backend, verify_lcb2_blob_with_footer,
+use crate::crypto::{
+    AuthenticatedLcb2Footer, StoreKeyRuntime, VerifiedBlobReport, build_lcb2_decrypt_stream,
+    decrypt_small_lcb2_to_range_stream, encrypt_lcb2_stream_to_writer,
+    open_and_validate_lcb2_footer, plan_lcb2_range, verify_lcb2_blob_with_footer,
+};
+use crate::key_files::{
+    LocalKeyEnvelopeBackend, OpenStoreError, open_runtime_from_envelope_backend,
+};
+use crate::layout::LocalStoreError;
+use crate::local_encrypted_store::gc::delete_local_encrypted_blob_sync;
+use crate::local_encrypted_store::marker::{
+    LocalStoreMarker, open_store_folder, open_verified_local_root, read_and_validate_marker,
 };
 use crate::options::LocalEncryptedOptions;
 use crate::safe_fs::{DirError, PublishMethod, SafeDir, sync_fd};
@@ -46,39 +48,6 @@ impl std::fmt::Debug for LocalEncryptedBlobStore {
             .field("runtime", &self.runtime)
             .finish()
     }
-}
-
-/// Open and verify a `LocalEncrypted` root directory (`lstat` downgrade check + `0700` `SafeDir` +
-/// `.myctx-store` marker validation).
-pub fn open_verified_local_root(
-    root: &Path,
-    store_name: &StoreName,
-    expected_store_id: StoreId,
-    strict_store_name: bool,
-) -> Result<(SafeDir, LocalStoreMarker), LocalStoreError> {
-    check_local_encrypted_no_cas_artifacts(root)?;
-    let root_dir = SafeDir::open_root(root, true).map_err(|source| LocalStoreError::Root {
-        name: store_name.clone(),
-        root: root.to_path_buf(),
-        source,
-    })?;
-    let marker =
-        read_and_validate_marker(&root_dir, expected_store_id, store_name, strict_store_name)?;
-    Ok((root_dir, marker))
-}
-
-/// Open a folder of a store that [`open_verified_local_root`] has opened.
-pub fn open_store_folder(
-    root: &SafeDir,
-    store_name: &StoreName,
-    folder: &str,
-) -> Result<SafeDir, LocalStoreError> {
-    root.open_child_dir(folder, true)
-        .map_err(|source| LocalStoreError::Folder {
-            name: store_name.clone(),
-            path: root.path().join(folder),
-            source,
-        })
 }
 
 impl LocalEncryptedBlobStore {

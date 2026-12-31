@@ -11,7 +11,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::*;
 use crate::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
-use crate::encrypted_store::{
+use crate::key_files::{
     EnvelopeVersion, KeyEnvelopeBackend as _, KeyStoreError, ListedGenerations,
 };
 use crate::options::RecipientPolicy;

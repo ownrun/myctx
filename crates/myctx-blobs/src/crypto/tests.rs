@@ -13,12 +13,14 @@ use secrecy::ExposeSecret as _;
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::crypto::envelope::KeyFileError;
+use crate::crypto::key_file::KeyFileError;
 use crate::crypto::lcb2::{
     Lcb2Error, Lcb2FooterHeader, RangeError, encrypt_lcb2_record_with_nonce,
     parse_lcb2_footer_header, seal_lcb2_footer_with_nonce,
 };
-use crate::crypto::session::{SessionKeyError, build_session_dek_aad, wrap_session_dek_with_nonce};
+use crate::crypto::upload_state::{
+    SessionKeyError, build_session_dek_aad, wrap_session_dek_with_nonce,
+};
 use crate::options::RecipientPolicy;
 
 fn test_store_id() -> Result<StoreId> {

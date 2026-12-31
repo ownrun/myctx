@@ -1,16 +1,15 @@
+use std::path::Path;
+
 use jiff::Timestamp;
 use myctx_types::{StoreId, StoreName};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::layout::{LOCAL_STORE_MARKER_FILE, LocalStoreError};
+use crate::layout::{
+    LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LOCAL_STORE_MARKER_FILE, LocalStoreError,
+    check_local_encrypted_no_cas_artifacts,
+};
 use crate::safe_fs::SafeDir;
-
-/// Current schema version of `<blob_dir>/.myctx-store`.
-pub const LOCAL_MARKER_VERSION: u32 = 1;
-
-/// Current format identifier of `<blob_dir>/.myctx-store`.
-pub const LOCAL_MARKER_FORMAT: &str = "local-lcb2-v1";
 
 /// Maximum accepted byte size of `.myctx-store` JSON marker (`16 KiB`).
 const MAX_MARKER_BYTES: usize = 16 * 1024;
@@ -109,6 +108,39 @@ pub fn write_marker_exclusive(root: &SafeDir, marker: &LocalStoreMarker) -> anyh
     payload.push(b'\n');
     let _ = root.write_and_publish_no_replace_0600(&tmp_name, LOCAL_STORE_MARKER_FILE, &payload)?;
     Ok(())
+}
+
+/// Open and verify a `LocalEncrypted` root directory (`lstat` downgrade check + `0700` `SafeDir` +
+/// `.myctx-store` marker validation).
+pub fn open_verified_local_root(
+    root: &Path,
+    store_name: &StoreName,
+    expected_store_id: StoreId,
+    strict_store_name: bool,
+) -> Result<(SafeDir, LocalStoreMarker), LocalStoreError> {
+    check_local_encrypted_no_cas_artifacts(root)?;
+    let root_dir = SafeDir::open_root(root, true).map_err(|source| LocalStoreError::Root {
+        name: store_name.clone(),
+        root: root.to_path_buf(),
+        source,
+    })?;
+    let marker =
+        read_and_validate_marker(&root_dir, expected_store_id, store_name, strict_store_name)?;
+    Ok((root_dir, marker))
+}
+
+/// Open a folder of a store that [`open_verified_local_root`] has opened.
+pub fn open_store_folder(
+    root: &SafeDir,
+    store_name: &StoreName,
+    folder: &str,
+) -> Result<SafeDir, LocalStoreError> {
+    root.open_child_dir(folder, true)
+        .map_err(|source| LocalStoreError::Folder {
+            name: store_name.clone(),
+            path: root.path().join(folder),
+            source,
+        })
 }
 
 #[cfg(test)]

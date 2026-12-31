@@ -5,7 +5,7 @@ use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
 
 use crate::crypto::MAX_GEN_ENVELOPE_BYTES;
-use crate::encrypted_store::{
+use crate::key_files::{
     EnvelopeVersion, KeyEnvelopeBackend, KeyStoreError, ListedGenerations, VersionedEnvelope,
     classify_gen_envelope_filename, parse_gen_envelope_filename,
 };
