@@ -82,10 +82,13 @@ pub async fn limit_changes(
                     "It can also create and share records, as far as its sign-in allows.".into(),
                 );
             }
-            lines.push(
+            // An app that cannot be identified never sees an account.
+            if now.client != "external-as" {
+                lines.push(
                 "The settings of your connected accounts count again: it can use each account that is set to Allow for it."
                     .into(),
             );
+            }
         }
         // By ID, because two records can have the same title.
         (_, true) if !now.selected || was != will => {
@@ -100,7 +103,7 @@ pub async fn limit_changes(
             if now.selected && !was.is_empty() {
                 lines.push(format!("Until now it finds only {}.", all(&names(&was))));
             }
-            if !now.selected {
+            if !now.selected && now.client != "external-as" {
                 lines.push("It cannot see or use your connected accounts.".into());
             }
         }

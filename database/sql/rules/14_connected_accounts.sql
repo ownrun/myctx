@@ -22,6 +22,18 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
       WHEN 'show_password' THEN context._account_access(uid, q.agent_id, account) IS DISTINCT FROM 'allow' END
 $$;
 
+-- Requests and settings are changed under this lock. A deletion waits for it before it locks an account, or it and an
+-- answer could wait for each other.
+CREATE FUNCTION context.lock_to_delete_account() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended(context.acting_user_id()::text,507));
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER lock_to_delete_account BEFORE DELETE ON ingest.connected_accounts
+FOR EACH STATEMENT EXECUTE FUNCTION context.lock_to_delete_account();
+
 -- Without the connected account there is nothing to allow any more.
 CREATE FUNCTION context.end_requests_of_deleted_account() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -403,7 +415,8 @@ WITH CHECK (
   )
 );
 
--- updated_at is the revision observed by both sync and the header cache.
+-- updated_at is the revision observed by both sync and the header cache. What assistants may do with an account is
+-- nothing to them, so a change of that does not stop a sync.
 CREATE FUNCTION ingest.bump_connected_account_revision() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -412,7 +425,8 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER bump_connected_account_revision BEFORE UPDATE ON ingest.connected_accounts
-FOR EACH ROW EXECUTE FUNCTION ingest.bump_connected_account_revision();
+FOR EACH ROW WHEN (old.assistant_access = new.assistant_access)
+EXECUTE FUNCTION ingest.bump_connected_account_revision();
 
 -- A paused connected account opens no vault, also if the person approves afterwards. Another server, login or owner
 -- makes the list worthless too.

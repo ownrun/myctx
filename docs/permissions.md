@@ -629,7 +629,7 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | --- | --- | --- |
 | **Allow** | Use the account without a question. In a mailbox or on a Paperless server it can search and read everything, and import as far as its level and sign-in allow. In a password manager it can [find items](#use-passwords) | Mailbox, Paperless server |
 | **Ask** | Ask the person for this account. One click sets it to Allow for this assistant | Password manager |
-| **Deny** | Only see the name and the kind of the account. It cannot ask | - |
+| **Deny** | Only see the name, the kind and the setting of the account. It cannot ask | - |
 
 | Rule | Enforced by |
 | --- | --- |

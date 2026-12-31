@@ -9,12 +9,14 @@ use myctx_console_api::connected_accounts::{
     AccountAccessRequest, AccountAssistantView, AssistantAccountRequest,
     ConnectedAccountDefaultsView, ConnectedAccountDraftView, ConnectedAccountEnvelope,
     ConnectedAccountForm, ConnectedAccountPayload, ConnectedAccountToggleResponse,
-    ConnectedAccountView, ConnectorKindWire, DraftEnvelope, PaperlessTestResponse,
-    PasswordAnswerView, PasswordListResponse, PasswordListView, PasswordRequestView, SyncModeWire,
+    ConnectedAccountView, ConnectedAccountsListEnvelope, ConnectorKindWire, DraftEnvelope,
+    PaperlessTestResponse, PasswordAnswerView, PasswordListResponse, PasswordListView,
+    PasswordRequestView, SyncModeWire,
 };
 use myctx_console_tests::fixtures::{
-    api_error, bitwarden_connected_account_view, empty_overview, mail_connected_account_view,
-    paperless_connected_account_view, signed_in_me_builder, space_summary,
+    api_error, bitwarden_connected_account_view, empty_overview, imap_connected_account_view,
+    mail_connected_account_view, paperless_connected_account_view, signed_in_me_builder,
+    space_summary,
 };
 use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{AccountAccess, AgentId, ConnectedAccountUuid, ConnectorSettings};
@@ -672,9 +674,10 @@ async fn serve_access(
                 let Ok(new) = req.post_data_as::<AssistantAccountRequest>() else {
                     return RouteAction::json_status(400, api_error("Invalid setting"));
                 };
-                for row in &mut account.assistants {
-                    row.access = new.access;
-                }
+                account
+                    .assistants
+                    .iter_mut()
+                    .for_each(|row| row.access = new.access);
                 RouteAction::json(ConnectedAccountEnvelope {
                     connected_account: account.clone(),
                 })
@@ -778,5 +781,107 @@ async fn an_account_says_what_assistants_may_do_and_saves_each_choice_at_once() 
         .filter_has_text("Ask")
         .wait_for()
         .await?;
+    page.close().await
+}
+
+/// Leaving the page does not lose a choice that waits for another one, and a save does not undo what is not saved yet.
+#[tokio::test]
+async fn a_choice_for_assistants_is_saved_also_after_leaving_the_page() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let id = ConnectedAccountUuid::parse("01950000-0000-7000-8000-00000000c00b")?;
+    let account = imap_connected_account_view(id, "Family mail", vec!["INBOX"]);
+    setup_connected_accounts_base_routes(&page, vec![account.clone()]).await?;
+    // The assistant got a new name since the console started.
+    let mut fresh = account.clone();
+    fresh.assistants = vec![AccountAssistantView {
+        id: AgentId::try_new("0123456789abcdef".repeat(4))?,
+        name: "Renamed Bot".to_string(),
+        access: None,
+        selected: false,
+    }];
+    page.route_json(
+        "**/api/connected-accounts",
+        ConnectedAccountsListEnvelope {
+            connected_accounts: vec![fresh.clone()],
+        },
+    )
+    .await?;
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let saves = Arc::clone(&saved);
+    let answer = Arc::new(tokio::sync::Semaphore::new(1));
+    let answers = Arc::clone(&answer);
+    page.route(
+        format!("**/api/connected-accounts/{id}/access"),
+        move |req| {
+            let (saves, answers) = (Arc::clone(&saves), Arc::clone(&answers));
+            let mut account = fresh.clone();
+            async move {
+                let Ok(new) = req.post_data_as::<AccountAccessRequest>() else {
+                    return RouteAction::json_status(400, api_error("Invalid setting"));
+                };
+                saves.lock().await.push(new.access);
+                if let Ok(permit) = answers.acquire().await {
+                    permit.forget();
+                }
+                account.assistant_access = new.access;
+                RouteAction::json(ConnectedAccountEnvelope {
+                    connected_account: account,
+                })
+            }
+        },
+    )
+    .await?;
+
+    page.goto(&env.url("/?tab=connected-accounts")).await?;
+    page.locator(".connected-account-row-trigger")
+        .filter_has_text("Family mail")
+        .click()
+        .await?;
+    page.get_by_text("Renamed Bot").wait_for().await?;
+    let access = page
+        .locator("section[aria-label='What assistants may do'] fieldset")
+        .filter_has_text("Assistants");
+    page.locator("details summary")
+        .filter_has_text("Import mode")
+        .click()
+        .await?;
+    let enabled = page.get_by_label("Enabled");
+    enabled.click().await?;
+    let was = enabled.is_checked().await?;
+    access.get_by_label("Ask").click().await?;
+    all_saved(&page).await?;
+    access
+        .locator("label:has(input:checked)")
+        .filter_has_text("Ask")
+        .wait_for()
+        .await?;
+    assert_eq!(enabled.is_checked().await?, was);
+
+    // The first answer does not come before the person leaves.
+    access.get_by_label("Allow").click().await?;
+    access.get_by_label("Deny").click().await?;
+    page.get_by_role("button", Some(NameMatch::contains("Cancel")))
+        .click()
+        .await?;
+    page.locator(".connected-account-row-trigger")
+        .filter_has_text("Family mail")
+        .wait_for()
+        .await?;
+    answer.add_permits(2);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while saved.lock().await.len() < 3 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert_eq!(
+        *saved.lock().await,
+        [
+            AccountAccess::Ask,
+            AccountAccess::Allow,
+            AccountAccess::Deny
+        ]
+    );
     page.close().await
 }

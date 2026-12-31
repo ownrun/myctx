@@ -190,6 +190,7 @@ pub async fn search_account_items(
         ));
     }
 
+    let filtered = folder.is_some() || from.is_some() || since.is_some() || before.is_some();
     let request = EmailFeedRequest {
         connected_account_id: account_id,
         kind: input.kind,
@@ -231,6 +232,8 @@ pub async fn search_account_items(
             account_id.is_none()
                 && input.kind.is_none_or(|wanted| wanted == kind)
                 && deps.connections.has_items(kind)
+                // The search skips a system without these filters anyway.
+                && (!filtered || deps.connections.can_filter(kind))
         }),
     })
 }

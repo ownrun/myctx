@@ -1,9 +1,10 @@
 use myctx_console_api::connected_accounts::{
     AccountAccessRequest, AssistantAccountRequest, ConnectedAccountEnvelope,
     ConnectedAccountPayload, ConnectedAccountTestResponse, ConnectedAccountToggleResponse,
-    DraftEnvelope, EmailFeedResponse, ImportEmailOutcomeView, ItemImportPayload,
-    ItemPreviewPayload, ItemPreviewView, ItemSearchPayload, ItemsPayload, ItemsStatusResponse,
-    PasswordAnswerView, PasswordListResponse, PasswordRequestView, SyncResponse,
+    ConnectedAccountsListEnvelope, DraftEnvelope, EmailFeedResponse, ImportEmailOutcomeView,
+    ItemImportPayload, ItemPreviewPayload, ItemPreviewView, ItemSearchPayload, ItemsPayload,
+    ItemsStatusResponse, PasswordAnswerView, PasswordListResponse, PasswordRequestView,
+    SyncResponse,
 };
 use myctx_console_api::endpoint::EmptyJson;
 use myctx_console_api::{DeletedResponse, endpoints};
@@ -23,6 +24,10 @@ impl ConsoleApi {
             )
             .effect(Effect::Mutation),
         )
+    }
+
+    pub fn list_connected_accounts(&self) -> ApiCall<ConnectedAccountsListEnvelope> {
+        self.call(ApiRequest::get(endpoints::LIST_CONNECTED_ACCOUNTS, (), &()))
     }
 
     pub fn create_connected_account(

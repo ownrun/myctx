@@ -30,6 +30,10 @@ SELECT
 FROM context.agents a JOIN ingest.connected_accounts c ON c.owner_user_id = a.user_id
 WHERE a.client_id IS DISTINCT FROM 'external-as';
 
+-- An open question for a switch ends. A denial stays, and so does an answer, without the switches.
 DELETE FROM context.action_requests
+WHERE action -> 'limits' ?| ARRAY['use_connected_accounts', 'use_passwords'] AND denied_at IS NULL AND done_at IS NULL;
+UPDATE context.action_requests
+SET action = jsonb_set(action, '{limits}', (action -> 'limits') - ARRAY['use_connected_accounts', 'use_passwords'])
 WHERE action -> 'limits' ?| ARRAY['use_connected_accounts', 'use_passwords'];
 ALTER TABLE context.agents DROP COLUMN use_connected_accounts, DROP COLUMN use_passwords;

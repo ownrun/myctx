@@ -11,7 +11,8 @@ use myctx_search::documents::DocumentListRow;
 use myctx_search::lists::{ListQuery, RecordFilter, SharedWith, list_records};
 use myctx_search::orientation::orientation;
 use myctx_types::{
-    AuthScope, ConnectedAccountUuid, RecordKind, RecordPrefix, SnippetSegment, SpaceName, Tag,
+    AccountAccess, AuthScope, ConnectedAccountUuid, RecordKind, RecordPrefix, SnippetSegment,
+    SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
@@ -249,7 +250,10 @@ async fn account_summaries(
     Ok(accounts
         .into_iter()
         .map(|account| OrientConnectedAccountSummary {
-            details: details.remove(&account.id),
+            // The setting can change between the two queries.
+            details: details
+                .remove(&account.id)
+                .filter(|_| account.access == AccountAccess::Allow),
             id: account.id,
             kind: account.kind,
             name: account.name,

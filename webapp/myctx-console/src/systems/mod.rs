@@ -8,6 +8,7 @@ mod paperless;
 use myctx_console_api::connected_accounts::{
     ConnectedAccountView, ConnectorKindWire, EmailFeedHitView, SyncModeWire,
 };
+use myctx_types::AccountAccess;
 
 pub use self::mail::{is_email_chain, sender_name};
 use crate::ui::IconName;
@@ -34,6 +35,15 @@ pub struct Feed {
     /// Whether an import saves the files, if the person did not choose. `None` leaves it to the settings.
     pub saves_files: Option<bool>,
     can_import_by_itself: bool,
+}
+
+/// What a person chooses for assistants.
+pub const fn access_label(access: AccountAccess) -> &'static str {
+    match access {
+        AccountAccess::Allow => "Allow",
+        AccountAccess::Ask => "Ask",
+        AccountAccess::Deny => "Deny",
+    }
 }
 
 pub fn system(kind: ConnectorKindWire) -> &'static System {

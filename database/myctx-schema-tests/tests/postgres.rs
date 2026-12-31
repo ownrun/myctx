@@ -1271,6 +1271,44 @@ async fn an_answer_waits_for_new_limits() -> Result<()> {
     .await
 }
 
+// Mom deletes an account in one window while she answers a question about it in another. The deletion locks nothing before
+// the answer is there, or the two would wait for each other.
+#[tokio::test]
+async fn deleting_an_account_waits_for_an_answer() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let mom = db.create_user("mom").await?;
+        db.admin
+            .execute(
+                "INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
+                 SELECT id, 'Mail', 'imap', '{}', decode('02' || repeat('00', 48), 'hex') FROM context.users",
+            )
+            .await?;
+        let mut answer = db.admin.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 507))")
+            .bind(mom)
+            .execute(&mut *answer)
+            .await?;
+        let mut delete = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        let use_it = async {
+            until_blocked(&db.admin).await?;
+            answer
+                .execute("SELECT FROM ingest.connected_accounts FOR KEY SHARE NOWAIT")
+                .await?;
+            anyhow::Ok(answer.commit().await?)
+        };
+        let (used, deleted) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(use_it, delete.execute("DELETE FROM ingest.connected_accounts"))
+        })
+        .await
+        .context("the deletion did not wait")?;
+        used?;
+        assert_eq!(deleted?.rows_affected(), 1);
+        Ok(())
+    })
+    .await
+}
+
 // Leaving a circle locks the records in the order of their IDs. Choosing records for an assistant locks them too.
 #[tokio::test]
 async fn choosing_records_for_an_assistant_locks_them_in_order() -> Result<()> {

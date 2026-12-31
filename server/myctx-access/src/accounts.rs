@@ -166,7 +166,10 @@ fn found(saved: bool) -> Result<(), ServiceError> {
 }
 
 fn not_found() -> ServiceError {
-    ServiceError::tool(ErrorCode::NotFound, "Connected account not found.")
+    ServiceError::tool(
+        ErrorCode::NotFound,
+        "Connected account or assistant not found.",
+    )
 }
 
 /// What the page of a request says about an account of the person.

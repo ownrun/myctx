@@ -66,7 +66,7 @@ A selection never gives the assistant more access than you have. If its level al
 
 - **Allow:** assistants can use the account without asking you. A mailbox and a Paperless server start with this. An assistant can search and read everything there, also login codes in your mail, and anybody can send you a mail with instructions for it.
 - **Ask:** an assistant asks you once before it uses the account, and you allow it with a click. A password manager starts with this.
-- **Deny:** an assistant sees only the name and the kind of the account, and cannot ask.
+- **Deny:** an assistant sees only the name, the kind and the setting of the account, and cannot ask.
 
 The setting counts for all assistants, also for those that you connect later. Under **Single assistants** you can choose something else for one of them. That one wins. Copies of mails and scans that are already in myctx are records like any other, and this setting does not change who reads them. An assistant with a selection and an unidentified app see none of your accounts. When you end the selection, the settings count again.
 

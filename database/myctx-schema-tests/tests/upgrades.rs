@@ -1580,7 +1580,11 @@ async fn the_switches_become_a_setting_of_each_account() -> Result<()> {
              INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records)
                SELECT user_id, agent_id, 0, jsonb_build_object('do', 'set_assistant_access', 'limits', l::jsonb), '{}'
                FROM context.agents, (VALUES ('{\"level\":\"read\"}'), ('{\"level\":\"read\",\"use_passwords\":true}'),
-                 ('{\"use_connected_accounts\":true}')) v (l) WHERE default_name = 'a'",
+                 ('{\"use_connected_accounts\":true}')) v (l) WHERE default_name = 'a';
+             INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records, denied_at, done_at)
+               SELECT user_id, agent_id, 0, '{\"do\":\"set_assistant_access\",\"limits\":{\"level\":\"find\",\"use_passwords\":true}}', '{}',
+                 CASE WHEN denied THEN now() END, CASE WHEN NOT denied THEN now() END
+               FROM context.agents, (VALUES (true), (false)) v (denied) WHERE default_name = 'b'",
         )
         .execute(&owner)
         .await?;
@@ -1602,19 +1606,26 @@ async fn the_switches_become_a_setting_of_each_account() -> Result<()> {
             "a bitwarden ask, a imap allow, a paperless allow, b bitwarden allow, b imap ask, b paperless ask, \
              c bitwarden ask, c imap ask, c paperless ask, d bitwarden allow, d imap allow, d paperless allow"
         );
-        let requests = "SELECT string_agg(action ->> 'limits', ', ') FROM context.action_requests";
-        assert_eq!(text(requests).await?, r#"{"level": "read"}"#);
+        let requests = "SELECT string_agg(concat_ws(' ', action ->> 'limits', CASE WHEN denied_at IS NOT NULL THEN 'denied' END,
+                          CASE WHEN done_at IS NOT NULL THEN 'done' END), ', ' ORDER BY agent_id, denied_at) FROM context.action_requests";
+        assert_eq!(
+            text(requests).await?,
+            r#"{"level": "read"}, {"level": "find"} denied, {"level": "find"} done"#
+        );
         // The older server opens all accounts of a kind or none, so one account with Ask closes them all.
         sqlx::raw_sql(
             "UPDATE context.agent_accounts SET access = 'ask' WHERE agent_id = repeat('d', 64)
-             AND connected_account_id = (SELECT id FROM ingest.connected_accounts WHERE kind = 'paperless')",
+             AND connected_account_id = (SELECT id FROM ingest.connected_accounts WHERE kind = 'paperless');
+             -- Without a setting of its own, the one of the account counts.
+             DELETE FROM context.agent_accounts WHERE agent_id = repeat('b', 64);
+             UPDATE ingest.connected_accounts SET assistant_access = 'deny' WHERE kind = 'bitwarden'",
         )
         .execute(&owner)
         .await?;
         cmd_revert(&owner, &before).await?;
         let switches = "SELECT string_agg(concat_ws(' ', left(agent_id, 1), CASE WHEN use_connected_accounts THEN 'mail' END,
                           CASE WHEN use_passwords THEN 'passwords' END), ', ' ORDER BY agent_id) FROM context.agents";
-        assert_eq!(text(switches).await?, "a mail, b passwords, c, d passwords, e");
+        assert_eq!(text(switches).await?, "a mail, b mail, c, d passwords, e");
         owner.close().await;
         Ok(())
     })

@@ -3,22 +3,15 @@ use myctx_console_api::connected_accounts::ConnectedAccountView;
 use myctx_types::{AccountAccess, AgentId, ConnectorKind};
 
 use super::model::BusyAction;
+use crate::systems::access_label;
 use crate::ui::{RadioLine, SectionHead};
 
 const LEGEND: &str = "Assistants";
 
-const fn label(access: AccountAccess) -> &'static str {
-    match access {
-        AccountAccess::Allow => "Allow",
-        AccountAccess::Ask => "Ask",
-        AccountAccess::Deny => "Deny",
-    }
-}
-
 fn labels() -> Vec<(AccountAccess, &'static str)> {
     AccountAccess::VARIANTS
         .iter()
-        .map(|access| (*access, label(*access)))
+        .map(|access| (*access, access_label(*access)))
         .collect()
 }
 
@@ -39,7 +32,7 @@ fn AccessHint(kind: ConnectorKind) -> impl IntoView {
             <br/>
             <strong>"Ask: "</strong>"An assistant asks you once before it uses this account."
             <br/>
-            <strong>"Deny: "</strong>"An assistant only sees the name and the kind of this account, and cannot ask."
+            <strong>"Deny: "</strong>"An assistant only sees the name, the kind and this setting, and cannot ask."
         </p>
         <p class="hint">"What was imported into myctx is a record like any other, and this setting does not change who reads it."</p>
     }
@@ -68,7 +61,7 @@ pub(super) fn NewAccountAccess(
     }
 }
 
-/// Buttons that save at once. They stay in place, so the focus stays too, and the last choice counts.
+/// Buttons that save at once. They stay in place, so the focus stays too. The page saves the last choice.
 #[component]
 fn SavedChoice<T>(
     legend: &'static str,
@@ -85,24 +78,13 @@ where
     T: Copy + PartialEq + Send + Sync + 'static,
 {
     let shown = RwSignal::new(now.get_untracked());
-    let sent = RwSignal::new(None::<T>);
-    let send = move |choice: T| {
-        sent.set(Some(choice));
-        let _ = on_pick.try_run(choice);
-    };
+    // Whether the page saves a choice of these buttons, and not something else.
+    let sent = RwSignal::new(false);
     Effect::new(move || {
         let now = now.get();
-        if busy.get().is_some() {
-            return;
-        }
-        let wanted = shown.get_untracked();
-        match sent.get_untracked() {
-            // Another choice followed while this one was saved.
-            Some(last) if last != wanted && now != wanted => send(wanted),
-            _ => {
-                sent.set(None);
-                shown.set(now);
-            }
+        if busy.get().is_none() {
+            sent.set(false);
+            shown.set(now);
         }
     });
     view! {
@@ -112,13 +94,12 @@ where
             options=options
             value=shown
             disabled=Signal::derive(move || {
-                saving.get() || busy.get().is_some() && sent.get().is_none()
+                saving.get() || busy.get().is_some() && !sent.get()
             })
             on_pick=Callback::new(move |choice| {
                 shown.set(choice);
-                if busy.get_untracked().is_none() {
-                    send(choice);
-                }
+                sent.set(true);
+                let _ = on_pick.try_run(choice);
             })
         />
     }

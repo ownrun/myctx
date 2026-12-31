@@ -51,8 +51,7 @@ const UNSHARE: &str = "`unshare` with `ids`, and `member` or `circle`";
 const ORIENT: &str = "`orient`, which lists the circles and the names of the archived ones";
 const LISTS: &str = "`search_records`, which has a `limit` and pages";
 const EXPIRING: &str = "`expiring_within_days` of `search_records`, which includes what is overdue";
-const USE_ACCOUNT: &str =
-    "`use_account` with the ID of one account of `connected_accounts` in `orient`";
+const USE_ACCOUNT: &str = "`use_account` with the ID of one account of `connected_accounts` in `orient`, to ask for it. Only the person can take an account away, on its page";
 const ITEM: &str = "`item` from `search_account_items`";
 const ITEMS: &str = "`items` from `search_account_items`";
 

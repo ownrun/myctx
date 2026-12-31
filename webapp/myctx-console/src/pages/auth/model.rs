@@ -4,6 +4,7 @@ use myctx_console_api::auth::{AuthAuditEntryView, AuthProviderView, UserIdentity
 use myctx_types::{OidcProviderId, SessionUuid};
 
 use crate::routes::AuditFilter;
+use crate::systems::access_label;
 use crate::ui::{PendingConfirm, format_secret};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,6 +183,11 @@ fn format_agent_activity(action: &str, details: &serde_json::Value) -> Option<St
     } else {
         "read"
     };
+    let access = || {
+        text("access")
+            .and_then(|access| access.parse().ok())
+            .map_or("another setting", access_label)
+    };
     let sentence = match action {
         "approval.ask" | "secret.request" => format!("{agent} asked to {verb} {record}"),
         "approval.allow" | "secret.once" | "secret.always" => {
@@ -206,6 +212,11 @@ fn format_agent_activity(action: &str, details: &serde_json::Value) -> Option<St
         ),
         "secret.read" => format!("{agent} read {record}"),
         "agent.access" => format!("Changed the access of {agent}"),
+        "account.access" => format!("Set a connected account to {} for assistants", access()),
+        "agent.account" if text("access").is_none() => {
+            format!("Let the setting of a connected account count for {agent}")
+        }
+        "agent.account" => format!("Set a connected account to {} for {agent}", access()),
         "agent.default" => match details
             .get("selected_only")
             .and_then(serde_json::Value::as_bool)
@@ -263,6 +274,7 @@ fn request_verb(details: &serde_json::Value, record: &str) -> String {
         "list_reads" => format!("see who opened {what}"),
         "list_sign_ins" => "see your sign-ins".to_string(),
         "show_password" => format!("see {}", asked_secret(details)),
+        "use_account" => "use a connected account".to_string(),
         _ => format!("change who can use {what}"),
     }
 }

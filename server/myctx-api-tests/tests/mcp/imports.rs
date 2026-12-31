@@ -706,6 +706,30 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
         .tool_ok(&jwt, find, json!({ "kind": "paperless" }))
         .await?;
     assert!(scans.get("not_searched").is_none(), "{scans}");
+    // Paperless cannot search by sender, so asking for it would not help.
+    let paperless = alice
+        .post_json(
+            "/api/connected-accounts",
+            paperless_payload(env, "Scans"),
+            StatusCode::CREATED,
+        )
+        .await?;
+    let paperless = json_str(&paperless["connected_account"], "id")?;
+    let paperless = format!("/api/connected-accounts/{paperless}");
+    alice
+        .put_status(
+            &format!("{paperless}/access"),
+            json!({ "access": "ask" }),
+            StatusCode::OK,
+        )
+        .await?;
+    let left_out = async |search: Value| {
+        let found = env.tool_ok(&jwt, find, search).await?;
+        anyhow::Ok(json_arr(&found, "not_searched")?.len())
+    };
+    assert_eq!(left_out(json!({})).await?, 2);
+    assert_eq!(left_out(json!({ "from": "shop" })).await?, 1);
+    alice.delete_json(&paperless, None, StatusCode::OK).await?;
     env.tool_ok(&jwt, "manage_connected_account", link.clone())
         .await?;
     let saved = env

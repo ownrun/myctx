@@ -74,8 +74,7 @@ where
 pub struct ConnectedAccountPayload {
     pub name: ConnectedAccountName,
     pub enabled: bool,
-    /// What assistants may do with it. Without a value a new account gets the default of its kind, and a saved one keeps
-    /// what it has.
+    /// What assistants may do with it. Only for a new account, which gets the default of its kind without a value.
     pub assistant_access: Option<AccountAccess>,
     pub system: ConnectedAccountForm,
 }

@@ -369,6 +369,34 @@ pub fn ConnectedAccountsSettingsView(
         });
     };
 
+    // What this page has can be old: an assistant got another name or limit since, or an answer got lost.
+    let reload = move || {
+        let (Some(client), Some(alive_tok)) = (api_store.try_get_value(), alive.token()) else {
+            return;
+        };
+        let before = connected_accounts.get_untracked();
+        spawn_local(async move {
+            let res = client.list_connected_accounts().await;
+            // A change of the person since then is newer than this list.
+            if !alive_tok.load(Ordering::Acquire)
+                || !busy_by_connected_account.with_untracked(HashMap::is_empty)
+                || connected_accounts.with_untracked(|now| *now != before)
+            {
+                return;
+            }
+            match res {
+                Ok(list) => {
+                    let _ = set_connected_accounts.try_set(list.connected_accounts);
+                }
+                Err(err) if is_auth_redirect_error(&err) => on_auth_err(err),
+                res => crate::ui::report_browser_error(res, "load the connected accounts"),
+            }
+        });
+    };
+    reload();
+
+    // The last choice while another one is saved. It is saved too if the person leaves the page before.
+    let next_access = ArcStoredValue::new(HashMap::new());
     let pick_access = Callback::new(
         move |(src, assistant, access): (
             ConnectedAccountView,
@@ -376,20 +404,37 @@ pub fn ConnectedAccountsSettingsView(
             Option<AccountAccess>,
         )| {
             let id = src.id;
-            if busy_by_connected_account.get_untracked().contains_key(&id) {
-                return;
+            match busy_by_connected_account.with_untracked(|busy| busy.get(&id).copied()) {
+                Some(BusyAction::Access) => {
+                    next_access.update_value(|next| {
+                        next.insert(id, (assistant, access));
+                    });
+                    return;
+                }
+                Some(_) => return,
+                None => {}
             }
             let (Some(client), Some(alive_tok)) = (api_store.try_get_value(), alive.token()) else {
                 return;
             };
-            let call = match (assistant, access) {
-                (Some(assistant), access) => client.set_assistant_account(id, assistant, access),
-                (None, Some(access)) => client.set_account_access(id, access),
-                (None, None) => return,
-            };
+            let next_access = next_access.clone();
             set_busy(id, Some(BusyAction::Access));
             spawn_local(async move {
-                let res = call.await;
+                let mut choice = Some((assistant, access));
+                let mut last = None;
+                while let Some((assistant, access)) = choice {
+                    let call = match (assistant, access) {
+                        (Some(assistant), access) => {
+                            client.set_assistant_account(id, assistant, access)
+                        }
+                        (None, Some(access)) => client.set_account_access(id, access),
+                        (None, None) => break,
+                    };
+                    last = Some(call.await);
+                    choice = next_access
+                        .try_update_value(|next| next.remove(&id))
+                        .flatten();
+                }
                 let failed = |err: &ApiClientError| {
                     let _ = on_flash.try_run(FlashMessage::err(format!(
                         "Could not change what assistants may do with \"{}\": {}",
@@ -397,23 +442,28 @@ pub fn ConnectedAccountsSettingsView(
                     )));
                 };
                 if !alive_tok.load(Ordering::Acquire) {
-                    if let Err(err) = &res {
+                    if let Some(Err(err)) = &last {
                         failed(err);
                     }
                     return;
                 }
-                set_busy(id, None);
-                match res {
-                    Ok(env) => {
+                match last {
+                    Some(Ok(env)) => {
                         let _ = set_connected_accounts.try_update(|list| {
                             if let Some(slot) = list.iter_mut().find(|s| s.id == id) {
                                 *slot = env.connected_account;
                             }
                         });
                     }
-                    Err(err) if is_auth_redirect_error(&err) => on_auth_err(err),
-                    Err(err) => failed(&err),
+                    Some(Err(err)) if is_auth_redirect_error(&err) => on_auth_err(err),
+                    Some(Err(err)) => {
+                        failed(&err);
+                        // It may be saved, or a choice before it.
+                        reload();
+                    }
+                    None => {}
                 }
+                set_busy(id, None);
             });
         },
     );

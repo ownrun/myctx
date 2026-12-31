@@ -1214,6 +1214,10 @@ async fn apply_merge_documents_connected_accounts_and_identities(
     }
 
     // Reassign `ingest.connected_accounts`, with each login encrypted for its new owner, and `ingest.email_triage`.
+    sqlx::query("DELETE FROM context.agent_accounts WHERE user_id = $1")
+        .bind(src.id.as_uuid())
+        .execute(&mut **tx)
+        .await?;
     for connected_account in connected_accounts {
         let login = connected_account.open_login(keys)?;
         let moved = LoginBinding::new(
