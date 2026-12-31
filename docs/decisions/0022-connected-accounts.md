@@ -1,6 +1,6 @@
 # Let assistants work with connected accounts
 
-**Proposed.** What is marked as new below is not built.
+**Proposed.** This page says how it will work. [Building it](#building) says what is there already and what is missing.
 
 A user connects a mailbox, a Paperless server or a password manager to myctx once. From then on they work with it through their assistants, in the
 chat, and not by hand. The assistants never get the password that
@@ -31,20 +31,22 @@ For example, a user writes in the chat:
 | --- | --- | --- | --- | --- |
 | Find | Yes | Yes | Yes | No |
 | Read | Yes | Yes | - | No |
-| Pull a whole thread | New | - | - | No |
+| Pull a whole thread | Yes | - | - | No |
 | Import into myctx | Yes | Yes | - | No |
-| Archive | New | - | - | No |
-| Save a draft | New | - | - | No |
-| Upload from myctx | - | New | - | No |
-| Delete | New | New | - | Every time |
-| Send | New | - | - | Every time |
+| Hide something from the list of new items, or show it again | Yes | Yes | - | No |
+| Test the connection, or start the sync if it is on | Yes | Yes | - | No |
+| Archive | Yes | - | - | No |
+| Save a draft | Yes | - | - | No |
+| Upload from myctx | - | Yes | - | No |
+| Delete | Yes | Yes | - | Every time |
+| Send | Yes | - | - | Every time |
 | See a password or another secret | - | - | Yes | Every time, and on the phone |
 
-In the middle columns, "Yes" works today, "New" comes with [the steps](#building), and a dash means that the connector does not offer it. Another connector can
+A dash means that the connector does not offer it. Another connector can
 offer other actions, and says for each one if it asks.
 
 **The action decides if the assistant asks.** There are no sensitive folders, senders or tags to set up. There is one exception: what the user marked as
-sensitive in myctx [asks before it is read](#rules), as today. If an account is set to [Ask](#boundary), the assistant also asks once before it uses the account.
+sensitive in myctx [asks before it is read](#rules). If an account is set to [Ask](#boundary), the assistant also asks once before it uses the account.
 
 ### 1.2 What does asking mean?
 
@@ -94,7 +96,7 @@ page of the account lists these assistants, so the user sees who still has acces
 
 | | What |
 | --- | --- |
-| **Allowed at once** | Find and read everything in a mailbox or Paperless, also private mails and login codes, except what the user marked as sensitive in myctx. Find the entries of a password manager, without their secrets. Pull a thread, import, archive, save a draft, upload |
+| **Allowed at once** | Find and read everything in a mailbox or Paperless, also private mails and login codes, except what the user marked as sensitive in myctx. Find the entries of a password manager, without their secrets. Pull a thread, import, archive, save a draft, upload, and the other actions in [1.1](#11-what-a-connector-offers) that do not ask |
 | **Only if the user allows it** | Once: use an account that is set to Ask. Each time: move something to the trash, send a mail, see a secret from a password manager. For a time that the user chooses: read what is marked as sensitive |
 | **Only the user, by hand** | Enter the password of an account, change its settings, disconnect it, choose Allow, Ask or Deny |
 | **Not possible through myctx** | See the password with which myctx signs in to an account, delete for good, empty the trash of the other system, change its filters or forwarding, and all that is not in the table in [1.1](#11-what-a-connector-offers) |
@@ -199,7 +201,7 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 
 ## 6. Building it
 
-Each step is useful alone:
+Assistants can already find, read and import, hide items, test, start the sync, and ask for a secret. The rest is missing. Each step is useful alone:
 
 1. **The new words,** before version 1.0. The old names of the tools are refused, and the answer says the new ones.
 2. **Assistants see all accounts, and each account has Allow, Ask or Deny.** The two switches go away. The boundary in
