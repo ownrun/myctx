@@ -171,7 +171,6 @@ fn load(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<EmbeddingSett
         let account_id = account.context("missing MYCTX_CLOUDFLARE_ACCOUNT_ID")?;
         let provider = EmbeddingProvider::Cloudflare {
             account_id: CloudflareAccountId::try_new(account_id.into())
-                .ok()
                 .context("invalid MYCTX_CLOUDFLARE_ACCOUNT_ID")?,
             token: None,
         };
@@ -226,20 +225,29 @@ mod tests {
         assert_eq!(error.as_deref(), Some(expected));
     }
 
-    #[test]
-    fn the_path_for_cloudflare_is_absolute_too() {
-        let loaded = load(&|key| {
-            let value = match key {
-                "MYCTX_CLOUDFLARE_ACCOUNT_ID" => "0123456789abcdef0123456789abcdef",
-                "MYCTX_WORKERS_AI_TOKEN_FILE" => "token",
-                _ => return None,
-            };
-            Some(value.into())
+    #[rstest]
+    #[case(
+        "0123456789abcdef0123456789abcdef",
+        "token",
+        "MYCTX_WORKERS_AI_TOKEN_FILE must be an absolute path"
+    )]
+    #[case(
+        "boat 7341",
+        "/token",
+        "invalid MYCTX_CLOUDFLARE_ACCOUNT_ID: must have 32 characters, each 0 to 9 or a to f"
+    )]
+    fn a_wrong_setting_for_cloudflare_is_refused(
+        #[case] account: &str,
+        #[case] file: &str,
+        #[case] expected: &str,
+    ) {
+        let loaded = load(&|key| match key {
+            "MYCTX_CLOUDFLARE_ACCOUNT_ID" => Some(account.into()),
+            "MYCTX_WORKERS_AI_TOKEN_FILE" => Some(file.into()),
+            _ => None,
         });
-        assert_eq!(
-            loaded.err().map(|error| error.to_string()).as_deref(),
-            Some("MYCTX_WORKERS_AI_TOKEN_FILE must be an absolute path")
-        );
+        let error = loaded.err().map(|error| format!("{error:#}"));
+        assert_eq!(error.as_deref(), Some(expected));
     }
 
     /// It must not look as if there were no provider at all.
