@@ -14,8 +14,8 @@ use futures_util::future::{Either, select};
 use futures_util::{Stream, StreamExt as _};
 pub use myctx_file_format::CheckpointError;
 use myctx_file_format::{
-    FileKey, GenerationKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
-    LCB2_RECORD_OVERHEAD_BYTES, RecordSealer, SHA256_CHECKPOINT_BYTES,
+    FileKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
+    LCB2_RECORD_OVERHEAD_BYTES, RecordSealer, SHA256_CHECKPOINT_BYTES, VerifiedKey,
     deserialize_sha256_checkpoint, lcb2_ciphertext_len, open_lcb2_footer,
     serialize_sha256_checkpoint, unwrap_file_key, wrap_file_key,
 };
@@ -156,19 +156,15 @@ impl S3EncryptedBlobStore {
     /// Choose the blob and make its key. Save the result before [`Self::start_upload`].
     pub fn new_upload(&self, framing: &MultipartFraming) -> Result<SavedUpload, BlobError> {
         let store_id = self.keys().store_id();
-        let (gen_id, generation_key) = self.keys().key_for_writing(
+        let encryption_key = self.keys().key_for_writing(
             self.store_name(),
             self.options().encryption.recipient_policy,
         )?;
-        let gen_commitment = generation_key
-            .commitment(store_id, gen_id)
-            .map_err(anyhow::Error::from)?;
+        let gen_commitment = encryption_key.commitment().map_err(anyhow::Error::from)?;
         let blob_id = BlobId::now_v7();
 
         let wrapped_key = wrap_file_key(
-            &generation_key,
-            store_id,
-            gen_id,
+            &encryption_key,
             blob_id,
             framing.total_size_bytes,
             &FileKey::generate(),
@@ -181,7 +177,7 @@ impl S3EncryptedBlobStore {
             s3_key: self.options().location.blob_object_key(blob_id),
             s3_upload_id: None,
             chunks_per_part: framing.chunks_per_part,
-            gen_id,
+            gen_id: encryption_key.gen_id(),
             gen_commitment,
             encrypted_dek: Some(wrapped_key.to_vec()),
             total_size_bytes: framing.total_size_bytes,
@@ -212,11 +208,11 @@ impl S3EncryptedBlobStore {
         if self.options().location.blob_object_key(saved.blob_id) != saved.s3_key {
             return Err(ResumeUploadError::OtherPrefix);
         }
-        let Some(generation_key) = keys.key(saved.gen_id) else {
+        let Some(encryption_key) = keys.key(saved.gen_id) else {
             return Err(ResumeUploadError::GenerationNotLoaded);
         };
-        if !generation_key
-            .has_commitment(store_id, saved.gen_id, &saved.gen_commitment)
+        if !encryption_key
+            .has_commitment(&saved.gen_commitment)
             .map_err(|err| ResumeUploadError::Internal(err.into()))?
         {
             return Err(ResumeUploadError::OtherKey);
@@ -224,7 +220,7 @@ impl S3EncryptedBlobStore {
         Ok(ResumedUpload {
             store: Arc::clone(self),
             saved: saved.clone(),
-            generation_key: Arc::clone(generation_key),
+            encryption_key: encryption_key.clone(),
         })
     }
 }
@@ -233,7 +229,7 @@ impl S3EncryptedBlobStore {
 pub struct ResumedUpload {
     store: Arc<S3EncryptedBlobStore>,
     saved: SavedUpload,
-    generation_key: Arc<GenerationKey>,
+    encryption_key: VerifiedKey,
 }
 
 /// The expected sizes of one part.
@@ -444,20 +440,23 @@ impl ResumedUpload {
             ));
         }
 
-        let footer = match open_lcb2_footer(&footer_bytes, self.store.keys(), blob_id) {
+        let footer = match open_lcb2_footer(
+            &footer_bytes,
+            self.store.keys(),
+            blob_id,
+            expected_ct_len,
+            Some(total_size_bytes),
+            Some(expected_sha),
+        ) {
             Ok(f) => f,
             Err(e) => {
                 return FinishedUpload::Damaged(
-                    anyhow::Error::from(e).context("cannot open the footer"),
+                    anyhow::Error::from(e).context("failed checking the footer"),
                 );
             }
         };
-        if footer.header.gen_id != saved.gen_id {
+        if footer.header().gen_id != saved.gen_id {
             return FinishedUpload::Damaged(anyhow::anyhow!("footer gen_id mismatch"));
-        }
-        if let Err(err) = footer.check(expected_ct_len, Some(total_size_bytes), Some(expected_sha))
-        {
-            return FinishedUpload::Damaged(err.into());
         }
 
         FinishedUpload::Stored { etag }
@@ -493,10 +492,8 @@ impl UploadPart<'_> {
         let ResumedUpload {
             store,
             saved,
-            generation_key,
+            encryption_key,
         } = self.upload;
-        let gen_id = saved.gen_id;
-        let store_id = saved.store_id;
         let blob_id = saved.blob_id;
         let part_number = self.part_number;
         let PartSizes {
@@ -515,15 +512,8 @@ impl UploadPart<'_> {
         let cannot_prepare = |err: anyhow::Error| {
             StorePartError::Internal(err.context("failed preparing multipart session keys"))
         };
-        let file_key = unwrap_file_key(
-            generation_key,
-            store_id,
-            gen_id,
-            blob_id,
-            total_size_bytes,
-            encrypted_dek,
-        )
-        .map_err(|err| cannot_prepare(err.into()))?;
+        let file_key = unwrap_file_key(encryption_key, blob_id, total_size_bytes, encrypted_dek)
+            .map_err(|err| cannot_prepare(err.into()))?;
 
         let hasher = if part_number == 1 {
             Sha256::new()
@@ -536,8 +526,7 @@ impl UploadPart<'_> {
             deserialize_sha256_checkpoint(cp).map_err(StorePartError::CorruptCheckpoint)?
         };
         let mut sealer = RecordSealer::resume(
-            store_id,
-            gen_id,
+            encryption_key.clone(),
             blob_id,
             file_key,
             self.start_chunk_idx,
@@ -653,7 +642,7 @@ impl UploadPart<'_> {
                     )));
                 }
                 let end = sealer
-                    .finish(&pending, generation_key)
+                    .finish(&pending)
                     .map_err(|err| StorePartError::Internal(err.into()))?;
                 send(end.record.into()).await?;
                 send(Bytes::copy_from_slice(&end.footer)).await?;

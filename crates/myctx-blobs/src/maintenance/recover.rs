@@ -1,11 +1,10 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
 use myctx_file_format::{
-    KeyFileContents, MAX_KEY_FILE_BYTES, RecoveredBlobInfo, decrypt_lcb2_reader_to_writer,
+    MAX_KEY_FILE_BYTES, RecoveredBlobInfo, RecoveryKey, decrypt_lcb2_reader_to_writer,
 };
 use myctx_pinned_dir::{PinnedDir, RemoveOnDrop, sync_fd};
 use myctx_types::{BlobId, BlobRef, GenerationCommitment, StoreId};
@@ -134,11 +133,10 @@ pub fn recover_blob_from_file(
     let key_ct = fs::read(&opts.key_file)
         .with_context(|| format!("failed to read key file {}", opts.key_file.display()))?;
 
-    let (contents, generation_key) = KeyFileContents::open_for_store(
+    let key = RecoveryKey::open(
         &key_ct,
         &identities,
         opts.store_id,
-        None,
         opts.commitment.as_ref(),
     )
     .with_context(|| {
@@ -148,8 +146,6 @@ pub fn recover_blob_from_file(
             opts.store_id
         )
     })?;
-    let key_gen_id = contents.gen_id;
-    drop(contents);
     // The private keys go away before the file is read, which can take long.
     drop(identities);
 
@@ -161,22 +157,15 @@ pub fn recover_blob_from_file(
     })?;
 
     let mut out_file = NewOutputFile::create(&opts.output_path)?;
-    let info = decrypt_lcb2_reader_to_writer(
-        &mut input_file,
-        &mut out_file.file,
-        opts.store_id,
-        opts.blob_id,
-        move |footer_gen_id| {
-            if footer_gen_id != key_gen_id {
-                anyhow::bail!(
-                    "blob requires generation {footer_gen_id}, but key file {} contains generation {key_gen_id}",
+    let info =
+        decrypt_lcb2_reader_to_writer(&mut input_file, &mut out_file.file, key, opts.blob_id)
+            .with_context(|| {
+                format!(
+                    "failed recovering {} with key file {}",
+                    opts.input_path.display(),
                     opts.key_file.display()
-                );
-            }
-            // It is wiped after it opened the end of the file.
-            Ok(Arc::new(generation_key))
-        },
-    )?;
+                )
+            })?;
     out_file.commit()?;
     Ok(info)
 }

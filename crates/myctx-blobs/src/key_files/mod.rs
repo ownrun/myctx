@@ -3,12 +3,11 @@
 mod local;
 mod s3;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use myctx_age_keys::AgeIdentities;
-use myctx_file_format::{KeyFileContents, KeyFileError, StoreKeys};
+use myctx_file_format::{KeyFileError, StoreKeys, VerifiedKey};
 use myctx_pinned_dir::DirError;
 use myctx_s3::S3Error;
 use myctx_types::GenerationId;
@@ -168,10 +167,10 @@ pub async fn open_store_keys(
     identities: &AgeIdentities,
 ) -> Result<Arc<StoreKeys>, OpenStoreError> {
     let store_id = encryption.store_id;
-    let mut keys = HashMap::with_capacity(encryption.generations.len());
+    let mut keys = Vec::with_capacity(encryption.generations.len());
     for gen_cfg in &encryption.generations {
         let file = key_files.read(gen_cfg.id).await?;
-        let generation_key = KeyFileContents::open_verified(
+        let key = VerifiedKey::open(
             &file.bytes,
             identities,
             store_id,
@@ -182,7 +181,7 @@ pub async fn open_store_keys(
             location: key_files.location(gen_cfg.id),
             source: Box::new(source),
         })?;
-        keys.insert(gen_cfg.id, Arc::new(generation_key));
+        keys.push(key);
     }
 
     let keys = StoreKeys::new(store_id, encryption.active_gen, keys)
@@ -194,6 +193,7 @@ pub async fn open_store_keys(
 pub(crate) mod tests {
     use anyhow::Result;
     use myctx_age_keys::{AgeRecipient, ClassicalKeys};
+    use myctx_file_format::KeyFileContents;
     use myctx_types::StoreId;
     use secrecy::ExposeSecret as _;
 
@@ -209,8 +209,7 @@ pub(crate) mod tests {
             ClassicalKeys::Refused,
         )?;
         let store_id = StoreId::now_v7();
-        let (contents, _key, _commitment) =
-            KeyFileContents::generate(store_id, GenerationId::FIRST)?;
+        let (contents, _commitment) = KeyFileContents::generate(store_id, GenerationId::FIRST)?;
         let file = contents.seal(&[recipient], RecipientPolicy::PqRequired)?;
         Ok((identities, store_id, file))
     }

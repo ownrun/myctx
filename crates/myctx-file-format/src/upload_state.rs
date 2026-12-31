@@ -6,7 +6,7 @@ use rand::Rng as _;
 use sha2::Sha256;
 use sha2::digest::common::hazmat::{DeserializeStateError, SerializableState, SerializedState};
 
-use crate::key_file::GenerationKey;
+use crate::key_file::{GenerationKey, VerifiedKey};
 use crate::lcb2::{FileKey, LCB2_MAX_PLAINTEXT_BYTES, LCB2_NONCE_BYTES};
 
 /// 14-byte domain-separated prefix for wrapped file key AAD.
@@ -70,13 +70,11 @@ fn file_key_aad(
     aad
 }
 
-/// Wrap a 32-byte `file_key` under `generation_key` with an explicit 24-byte nonce and
+/// Wrap a 32-byte `file_key` under `key` with an explicit 24-byte nonce and
 /// 58-byte `file_key_aad`, returning `nonce[24] || ciphertext[48]` (exact 72 bytes).
 fn wrap_file_key_with_nonce(
-    generation_key: &GenerationKey,
+    key: &VerifiedKey,
     nonce: &[u8; LCB2_NONCE_BYTES],
-    store_id: StoreId,
-    gen_id: GenerationId,
     blob_id: BlobId,
     total_size_bytes: u64,
     file_key: &FileKey,
@@ -85,10 +83,9 @@ fn wrap_file_key_with_nonce(
         return Err(WrappedFileKeyError::TooLong(total_size_bytes));
     }
 
-    let aad = file_key_aad(store_id, gen_id, blob_id, total_size_bytes);
+    let aad = file_key_aad(key.store_id, key.gen_id, blob_id, total_size_bytes);
     let xnonce = XNonce::from(*nonce);
-    let wrapped = generation_key
-        .as_ref()
+    let wrapped = GenerationKey::as_ref(&key.key)
         .expose_to(|key| {
             XChaCha20Poly1305::new(key.into()).encrypt(
                 &xnonce,
@@ -106,35 +103,23 @@ fn wrap_file_key_with_nonce(
     Ok(out)
 }
 
-/// Wrap a 32-byte `file_key` under `generation_key` with a fresh 24-byte OS CSPRNG nonce and
+/// Wrap a 32-byte `file_key` under `key` with a fresh 24-byte OS CSPRNG nonce and
 /// 58-byte `file_key_aad`, returning exact 72 bytes (`nonce[24] || ciphertext[48]`).
 pub fn wrap_file_key(
-    generation_key: &GenerationKey,
-    store_id: StoreId,
-    gen_id: GenerationId,
+    key: &VerifiedKey,
     blob_id: BlobId,
     total_size_bytes: u64,
     file_key: &FileKey,
 ) -> Result<[u8; WRAPPED_FILE_KEY_BYTES], WrappedFileKeyError> {
     let mut nonce = [0u8; LCB2_NONCE_BYTES];
     rand::rng().fill_bytes(&mut nonce);
-    wrap_file_key_with_nonce(
-        generation_key,
-        &nonce,
-        store_id,
-        gen_id,
-        blob_id,
-        total_size_bytes,
-        file_key,
-    )
+    wrap_file_key_with_nonce(key, &nonce, blob_id, total_size_bytes, file_key)
 }
 
 /// Unwrap and authenticate a 72-byte `wrapped_key` (`nonce[24] || ciphertext[48]`)
-/// using `generation_key` and the 58-byte `file_key_aad`.
+/// using `key` and the 58-byte `file_key_aad`.
 pub fn unwrap_file_key(
-    generation_key: &GenerationKey,
-    store_id: StoreId,
-    gen_id: GenerationId,
+    key: &VerifiedKey,
     blob_id: BlobId,
     total_size_bytes: u64,
     wrapped_key: &[u8],
@@ -144,8 +129,8 @@ pub fn unwrap_file_key(
         .filter(|_| wrapped_key.len() == WRAPPED_FILE_KEY_BYTES)
         .ok_or(WrappedFileKeyError::Length(wrapped_key.len()))?;
 
-    let aad = file_key_aad(store_id, gen_id, blob_id, total_size_bytes);
-    generation_key.as_ref().expose_to(|key| {
+    let aad = file_key_aad(key.store_id, key.gen_id, blob_id, total_size_bytes);
+    GenerationKey::as_ref(&key.key).expose_to(|key| {
         let file_key = XChaCha20Poly1305::new(key.into())
             .decrypt(
                 &XNonce::from(*nonce),
@@ -195,6 +180,7 @@ mod tests {
     use sha2::Digest;
 
     use super::*;
+    use crate::key_file::tests::verified_key;
     use crate::lcb2::tests::{
         fixed_file_key, fixed_generation_key, fixed_nonce, generation_key_from, test_blob_id,
         test_store_id,
@@ -206,7 +192,7 @@ mod tests {
         let blob_id = test_blob_id()?;
         let gen_id = GenerationId::try_from(3)?;
         let key_bytes = [0x3Cu8; 32];
-        let generation_key = generation_key_from(key_bytes)?;
+        let key = verified_key(store_id, gen_id, generation_key_from(key_bytes)?);
         let file_key = FileKey::generate();
         let total_size_bytes = 33_554_433u64;
 
@@ -218,49 +204,32 @@ mod tests {
         assert_eq!(&aad[34..50], blob_id.as_bytes());
         assert_eq!(&aad[50..58], &total_size_bytes.to_be_bytes());
 
-        let wrapped = wrap_file_key(
-            &generation_key,
-            store_id,
-            gen_id,
-            blob_id,
-            total_size_bytes,
-            &file_key,
-        )?;
+        let wrapped = wrap_file_key(&key, blob_id, total_size_bytes, &file_key)?;
         assert_eq!(wrapped.len(), 72);
 
-        let unwrapped = unwrap_file_key(
-            &generation_key,
-            store_id,
-            gen_id,
-            blob_id,
-            total_size_bytes,
-            &wrapped,
-        )?;
+        let unwrapped = unwrap_file_key(&key, blob_id, total_size_bytes, &wrapped)?;
         assert_eq!(unwrapped.as_ref(), file_key.as_ref());
 
         // Two random wraps use distinct nonces
-        let wrapped2 = wrap_file_key(
-            &generation_key,
-            store_id,
-            gen_id,
-            blob_id,
-            total_size_bytes,
-            &file_key,
-        )?;
+        let wrapped2 = wrap_file_key(&key, blob_id, total_size_bytes, &file_key)?;
         assert_ne!(wrapped[0..24], wrapped2[0..24]);
 
         // A changed nonce, ciphertext or tag, another key and each part of the AAD
-        let open =
-            |wrapped: &[u8], generation_key: &GenerationKey, store_id, gen_id, blob_id, size| {
-                unwrap_file_key(generation_key, store_id, gen_id, blob_id, size, wrapped)
-            };
+        let open = |wrapped: &[u8], key: &VerifiedKey, blob_id, size| {
+            unwrap_file_key(key, blob_id, size, wrapped)
+        };
+        let as_key_of = |store_id, gen_id| VerifiedKey {
+            store_id,
+            gen_id,
+            ..key.clone()
+        };
         let size = total_size_bytes;
         [0usize, 23, 24, 55, 56, 71].into_iter().for_each(|idx| {
             let mut tampered = wrapped;
             tampered[idx] ^= 0x01;
             assert!(
                 matches!(
-                    open(&tampered, &generation_key, store_id, gen_id, blob_id, size),
+                    open(&tampered, &key, blob_id, size),
                     Err(WrappedFileKeyError::CannotOpen(_))
                 ),
                 "tampered byte at index {idx} must fail"
@@ -268,41 +237,23 @@ mod tests {
         });
         let mut wrong_key = key_bytes;
         wrong_key[0] ^= 0xFF;
-        let wrong_key = generation_key_from(wrong_key)?;
+        let wrong_key = verified_key(store_id, gen_id, generation_key_from(wrong_key)?);
         [
-            open(&wrapped, &wrong_key, store_id, gen_id, blob_id, size),
+            open(&wrapped, &wrong_key, blob_id, size),
             open(
                 &wrapped,
-                &generation_key,
-                StoreId::now_v7(),
-                gen_id,
+                &as_key_of(StoreId::now_v7(), gen_id),
                 blob_id,
                 size,
             ),
             open(
                 &wrapped,
-                &generation_key,
-                store_id,
-                GenerationId::try_from(4)?,
+                &as_key_of(store_id, GenerationId::try_from(4)?),
                 blob_id,
                 size,
             ),
-            open(
-                &wrapped,
-                &generation_key,
-                store_id,
-                gen_id,
-                BlobId::now_v7(),
-                size,
-            ),
-            open(
-                &wrapped,
-                &generation_key,
-                store_id,
-                gen_id,
-                blob_id,
-                size + 1,
-            ),
+            open(&wrapped, &key, BlobId::now_v7(), size),
+            open(&wrapped, &key, blob_id, size + 1),
         ]
         .into_iter()
         .enumerate()
@@ -319,7 +270,7 @@ mod tests {
             .into_iter()
             .for_each(|bytes| {
                 assert!(matches!(
-                    open(bytes, &generation_key, store_id, gen_id, blob_id, size),
+                    open(bytes, &key, blob_id, size),
                     Err(WrappedFileKeyError::Length(length)) if length == bytes.len()
                 ));
             });
@@ -331,31 +282,17 @@ mod tests {
     fn the_state_of_an_upload_keeps_its_bytes() -> Result<()> {
         let store_id = test_store_id()?;
         let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000c5d6")?;
-        let (generation_key, file_key, size) =
-            (fixed_generation_key()?, fixed_file_key()?, 5_242_980);
+        let gen_id = GenerationId::try_from(7)?;
+        let key = verified_key(store_id, gen_id, fixed_generation_key()?);
+        let (file_key, size) = (fixed_file_key()?, 5_242_980);
         let nonce = fixed_nonce(0);
-        let wrapped = wrap_file_key_with_nonce(
-            &generation_key,
-            &nonce,
-            store_id,
-            GenerationId::try_from(7)?,
-            blob_id,
-            size,
-            &file_key,
-        )?;
+        let wrapped = wrap_file_key_with_nonce(&key, &nonce, blob_id, size, &file_key)?;
         assert_eq!(
             hex::encode(wrapped),
             "51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2bb6cc4b65d730e5364a2f1edb6bf9953\
              70ad86a9998b3c833f598ffce9bcd804757aa78bb651c559bc4b91c09698b9c3"
         );
-        let opened = unwrap_file_key(
-            &generation_key,
-            store_id,
-            GenerationId::try_from(7)?,
-            blob_id,
-            size,
-            &wrapped,
-        )?;
+        let opened = unwrap_file_key(&key, blob_id, size, &wrapped)?;
         assert_eq!(opened.as_ref(), file_key.as_ref());
 
         // 100 bytes are one block of SHA-256 and a part of the next one.
@@ -380,17 +317,10 @@ mod tests {
         let store_id = test_store_id()?;
         let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000a1b2")?;
         let (gen_id, size) = (GenerationId::try_from(0x0102_0304)?, 0x01_0203_0405);
-        let (generation_key, file_key) = (fixed_generation_key()?, fixed_file_key()?);
+        let key = verified_key(store_id, gen_id, fixed_generation_key()?);
+        let file_key = fixed_file_key()?;
         let nonce = fixed_nonce(0);
-        let wrapped = wrap_file_key_with_nonce(
-            &generation_key,
-            &nonce,
-            store_id,
-            gen_id,
-            blob_id,
-            size,
-            &file_key,
-        )?;
+        let wrapped = wrap_file_key_with_nonce(&key, &nonce, blob_id, size, &file_key)?;
         assert_eq!(
             hex::encode(wrapped),
             "51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2bb6cc4b65d730e5364a2f1edb6bf9953\

@@ -13,7 +13,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::key_file::{GenerationKey, StoreKeys};
+use crate::key_file::{GenerationKey, RecoveryKey, StoreKeys, VerifiedKey};
 
 /// Fixed plaintext chunk size for `LCB2` encrypted records (`2^20` = 1 MiB).
 pub const LCB2_CHUNK_BYTES: u64 = 1_048_576;
@@ -124,6 +124,12 @@ pub enum Lcb2Error {
         gen_id: GenerationId,
         store_id: StoreId,
     },
+    /// For recovering a file with one key.
+    #[error("blob requires generation {needed}, but the key file contains generation {found}")]
+    OtherGeneration {
+        needed: GenerationId,
+        found: GenerationId,
+    },
     #[error("LCB2 EOF footer authentication failed")]
     DamagedFooter(#[source] aead::Error),
     #[error(transparent)]
@@ -167,7 +173,7 @@ pub enum RangeError {
     End { start: u64, end: u64 },
 }
 
-/// Each file has its own. The end of the file has it, encrypted with the [`GenerationKey`] of the store.
+/// Each file has its own. The end of the file has it, encrypted with a key of the store.
 #[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
 pub struct FileKey(SecretKey<32>);
 
@@ -291,12 +297,17 @@ pub struct Lcb2FooterHeader {
 /// Authenticated 160-byte `LCB2` EOF footer with unwrapped `file_key` and `plaintext_sha256`.
 #[derive(Debug)]
 pub struct AuthenticatedLcb2Footer {
-    pub header: Lcb2FooterHeader,
+    header: Lcb2FooterHeader,
     pub(crate) file_key: FileKey,
     pub(crate) plaintext_sha256: [u8; 32],
 }
 
 impl AuthenticatedLcb2Footer {
+    /// Which file this is, and its size. All of it was checked.
+    pub fn header(&self) -> &Lcb2FooterHeader {
+        &self.header
+    }
+
     pub(crate) fn plaintext_sha256_hex(&self) -> String {
         hex::encode(self.plaintext_sha256)
     }
@@ -308,7 +319,7 @@ impl AuthenticatedLcb2Footer {
     }
 
     /// Whether the encrypted file has the length that the footer says, and is the file that the caller wants.
-    pub fn check(
+    fn check(
         &self,
         total_ct_len: u64,
         expected_size: Option<u64>,
@@ -456,9 +467,7 @@ fn seal_lcb2_footer_with_nonce(
 
 /// Seal the 160-byte authenticated `LCB2` EOF footer with a fresh 192-bit OS CSPRNG nonce.
 pub fn seal_lcb2_footer(
-    generation_key: &GenerationKey,
-    store_id: StoreId,
-    gen_id: GenerationId,
+    key: &VerifiedKey,
     blob_id: BlobId,
     plaintext_len: u64,
     file_key: &FileKey,
@@ -467,11 +476,11 @@ pub fn seal_lcb2_footer(
     let mut nonce = [0u8; LCB2_NONCE_BYTES];
     rand::rng().fill_bytes(&mut nonce);
     seal_lcb2_footer_with_nonce(
-        generation_key,
+        &key.key,
         &nonce,
         Lcb2FooterHeader {
-            store_id,
-            gen_id,
+            store_id: key.store_id,
+            gen_id: key.gen_id,
             blob_id,
             plaintext_len,
         },
@@ -481,31 +490,27 @@ pub fn seal_lcb2_footer(
 }
 
 /// Open and authenticate a 160-byte `LCB2` EOF footer using a `gen_id -> generation_key` lookup closure.
-/// `E` is the error of the closure.
-fn open_lcb2_footer_with_lookup<F, E>(
+fn open_lcb2_footer_with_lookup(
     footer_bytes: &[u8],
     expected_store_id: StoreId,
     expected_blob_id: BlobId,
-    lookup_key: F,
-) -> Result<AuthenticatedLcb2Footer, E>
-where
-    F: FnOnce(GenerationId) -> Result<Arc<GenerationKey>, E>,
-    E: From<Lcb2Error>,
-{
+    lookup_key: impl FnOnce(GenerationId) -> Result<Arc<GenerationKey>, Lcb2Error>,
+    total_ct_len: u64,
+    expected_size: Option<u64>,
+    expected_sha256: Option<&Sha256Hex>,
+) -> Result<AuthenticatedLcb2Footer, Lcb2Error> {
     let header = parse_lcb2_footer_header(footer_bytes)?;
     if header.store_id != expected_store_id {
         return Err(Lcb2Error::OtherStore {
             expected: expected_store_id,
             found: header.store_id,
-        }
-        .into());
+        });
     }
     if header.blob_id != expected_blob_id {
         return Err(Lcb2Error::OtherBlob {
             expected: expected_blob_id,
             found: header.blob_id,
-        }
-        .into());
+        });
     }
 
     let generation_key = lookup_key(header.gen_id)?;
@@ -529,25 +534,45 @@ where
         Ok::<_, Lcb2Error>((file_key, plaintext_sha256))
     })?;
 
-    Ok(AuthenticatedLcb2Footer {
+    // It can be the last copy, and nobody needs it any more.
+    drop(generation_key);
+
+    let footer = AuthenticatedLcb2Footer {
         header,
         file_key,
         plaintext_sha256,
-    })
+    };
+    footer.check(total_ct_len, expected_size, expected_sha256)?;
+    Ok(footer)
 }
 
-/// Open and authenticate a 160-byte `LCB2` EOF footer against an initialized `StoreKeys`.
+/// Opens the 160 bytes at the end of the file `expected_blob_id`, and checks that they belong to it. The encrypted file
+/// has `total_ct_len` bytes, and that must be the length that they say. `expected_size` and `expected_sha256` are those
+/// of the contents, if the caller knows them.
 pub fn open_lcb2_footer(
     footer_bytes: &[u8],
     keys: &StoreKeys,
     expected_blob_id: BlobId,
+    total_ct_len: u64,
+    expected_size: Option<u64>,
+    expected_sha256: Option<&Sha256Hex>,
 ) -> Result<AuthenticatedLcb2Footer, Lcb2Error> {
-    open_lcb2_footer_with_lookup(footer_bytes, keys.store_id(), expected_blob_id, |gen_id| {
-        keys.key(gen_id).map(Arc::clone).ok_or(Lcb2Error::NoKey {
-            gen_id,
-            store_id: keys.store_id(),
-        })
-    })
+    open_lcb2_footer_with_lookup(
+        footer_bytes,
+        keys.store_id(),
+        expected_blob_id,
+        |gen_id| {
+            keys.key(gen_id)
+                .map(|key| Arc::clone(&key.key))
+                .ok_or(Lcb2Error::NoKey {
+                    gen_id,
+                    store_id: keys.store_id(),
+                })
+        },
+        total_ct_len,
+        expected_size,
+        expected_sha256,
+    )
 }
 
 /// Computed `LCB2` record-slice plan for an HTTP `Range` or full-object read.
@@ -689,8 +714,7 @@ pub fn plan_lcb2_range(
 /// that was cut off never looks complete.
 #[derive(Debug)]
 pub struct RecordSealer {
-    store_id: StoreId,
-    gen_id: GenerationId,
+    key: VerifiedKey,
     blob_id: BlobId,
     file_key: FileKey,
     stream_key: StreamKey,
@@ -707,25 +731,13 @@ pub struct SealedEnd {
 
 impl RecordSealer {
     /// Starts a file with a new key.
-    pub(crate) fn new(
-        store_id: StoreId,
-        gen_id: GenerationId,
-        blob_id: BlobId,
-    ) -> Result<Self, Lcb2Error> {
-        Self::resume(
-            store_id,
-            gen_id,
-            blob_id,
-            FileKey::generate(),
-            0,
-            Sha256::new(),
-        )
+    pub(crate) fn new(key: VerifiedKey, blob_id: BlobId) -> Result<Self, Lcb2Error> {
+        Self::resume(key, blob_id, FileKey::generate(), 0, Sha256::new())
     }
 
     /// Goes on with a file at `next_chunk`. `hasher` has read all chunks before it.
     pub fn resume(
-        store_id: StoreId,
-        gen_id: GenerationId,
+        key: VerifiedKey,
         blob_id: BlobId,
         file_key: FileKey,
         next_chunk: u32,
@@ -733,8 +745,7 @@ impl RecordSealer {
     ) -> Result<Self, Lcb2Error> {
         let stream_key = derive_lcb2_stream_key(&file_key, blob_id)?;
         Ok(Self {
-            store_id,
-            gen_id,
+            key,
             blob_id,
             file_key,
             stream_key,
@@ -763,11 +774,7 @@ impl RecordSealer {
     }
 
     /// Encrypts the last chunk. It has at least one byte, except in an empty file.
-    pub fn finish(
-        mut self,
-        chunk: &[u8],
-        generation_key: &GenerationKey,
-    ) -> Result<SealedEnd, Lcb2Error> {
+    pub fn finish(mut self, chunk: &[u8]) -> Result<SealedEnd, Lcb2Error> {
         if chunk.is_empty() && self.next_chunk > 0 {
             return Err(Lcb2Error::EmptyLastChunk);
         }
@@ -775,9 +782,7 @@ impl RecordSealer {
         let record = self.encrypt(chunk, true)?;
         let plaintext_sha256 = self.hasher.finalize().into();
         let footer = seal_lcb2_footer(
-            generation_key,
-            self.store_id,
-            self.gen_id,
+            &self.key,
             self.blob_id,
             plaintext_len,
             &self.file_key,
@@ -797,8 +802,8 @@ impl RecordSealer {
 
     fn encrypt(&mut self, chunk: &[u8], is_final: bool) -> Result<Vec<u8>, Lcb2Error> {
         let aad = build_record_aad(
-            self.store_id,
-            self.gen_id,
+            self.key.store_id,
+            self.key.gen_id,
             self.blob_id,
             self.next_chunk,
             is_final,
@@ -813,9 +818,7 @@ impl RecordSealer {
 /// Returns `(ciphertext, plaintext_sha256)`.
 pub fn encrypt_lcb2_bytes(
     plaintext: &[u8],
-    store_id: StoreId,
-    gen_id: GenerationId,
-    generation_key: &GenerationKey,
+    key: &VerifiedKey,
     blob_id: BlobId,
 ) -> Result<(Vec<u8>, [u8; 32]), Lcb2Error> {
     let plaintext_len = plaintext.len() as u64;
@@ -825,13 +828,13 @@ pub fn encrypt_lcb2_bytes(
     let last_start = plaintext.len().saturating_sub(1) / chunk_len * chunk_len;
     let (full_chunks, last) = plaintext.split_at(last_start);
 
-    let mut sealer = RecordSealer::new(store_id, gen_id, blob_id)?;
+    let mut sealer = RecordSealer::new(key.clone(), blob_id)?;
     let mut out = Vec::with_capacity(usize::try_from(expected_ct_len).unwrap_or(0));
     full_chunks.chunks(chunk_len).try_for_each(|chunk| {
         out.extend_from_slice(&sealer.seal(chunk)?);
         Ok::<_, Lcb2Error>(())
     })?;
-    let end = sealer.finish(last, generation_key)?;
+    let end = sealer.finish(last)?;
     out.extend_from_slice(&end.record);
     out.extend_from_slice(&end.footer);
     debug_assert_eq!(out.len() as u64, expected_ct_len);
@@ -937,8 +940,14 @@ pub fn decrypt_lcb2_bytes(
     }
 
     let footer_offset = ciphertext.len() - LCB2_FOOTER_BYTES as usize;
-    let footer = open_lcb2_footer(&ciphertext[footer_offset..], keys, expected_blob_id)?;
-    footer.check(total_ct_len, expected_size, expected_sha256)?;
+    let footer = open_lcb2_footer(
+        &ciphertext[footer_offset..],
+        keys,
+        expected_blob_id,
+        total_ct_len,
+        expected_size,
+        expected_sha256,
+    )?;
 
     let mut opener = RecordOpener::whole(&footer)?;
     let mut rest = &ciphertext[..footer_offset];
@@ -974,23 +983,16 @@ pub struct RecoveredBlobInfo {
 /// Seeks to the trailing 160-byte EOF footer, authenticates `store_id`, `blob_id`, `gen_id`,
 /// `plaintext_len`, and exact ciphertext length bijection, then streams records `0..num_chunks`
 /// in O(1) RAM while holding back the final record until whole-object SHA-256 matches
-/// `footer.plaintext_sha256`. Zero PostgreSQL dependency. `E` is the error of `lookup_key`.
-pub fn decrypt_lcb2_reader_to_writer<R, W, F, E>(
-    reader: &mut R,
-    writer: &mut W,
-    expected_store_id: StoreId,
+/// `footer.plaintext_sha256`. Zero PostgreSQL dependency.
+pub fn decrypt_lcb2_reader_to_writer(
+    reader: &mut (impl Read + Seek),
+    writer: &mut impl Write,
+    recovery_key: RecoveryKey,
     expected_blob_id: BlobId,
-    lookup_key: F,
-) -> Result<RecoveredBlobInfo, E>
-where
-    R: Read + Seek,
-    W: Write,
-    F: FnOnce(GenerationId) -> Result<Arc<GenerationKey>, E>,
-    E: From<Lcb2Error>,
-{
+) -> Result<RecoveredBlobInfo, Lcb2Error> {
     let total_ct_len = reader.seek(SeekFrom::End(0)).map_err(Lcb2Error::Read)?;
     if total_ct_len < LCB2_RECORD_OVERHEAD_BYTES + LCB2_FOOTER_BYTES {
-        return Err(Lcb2Error::TooShort(total_ct_len).into());
+        return Err(Lcb2Error::TooShort(total_ct_len));
     }
 
     let footer_offset = total_ct_len - LCB2_FOOTER_BYTES;
@@ -1002,9 +1004,26 @@ where
         .read_exact(&mut footer_buf)
         .map_err(Lcb2Error::Read)?;
 
-    let footer =
-        open_lcb2_footer_with_lookup(&footer_buf, expected_store_id, expected_blob_id, lookup_key)?;
-    footer.check(total_ct_len, None, None)?;
+    let RecoveryKey {
+        store_id,
+        gen_id: found,
+        key,
+    } = recovery_key;
+    // The key is wiped after it opened the end of the file.
+    let footer = open_lcb2_footer_with_lookup(
+        &footer_buf,
+        store_id,
+        expected_blob_id,
+        move |needed| {
+            if needed != found {
+                return Err(Lcb2Error::OtherGeneration { needed, found });
+            }
+            Ok(key)
+        },
+        total_ct_len,
+        None,
+        None,
+    )?;
 
     reader.seek(SeekFrom::Start(0)).map_err(Lcb2Error::Read)?;
     let mut opener = RecordOpener::whole(&footer)?;
@@ -1035,13 +1054,13 @@ where
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::collections::HashMap;
     use std::io::Cursor;
 
     use anyhow::{Context, Result};
     use rstest::rstest;
 
     use super::*;
+    use crate::key_file::tests::{store_keys, verified_key};
 
     pub(crate) fn test_store_id() -> Result<StoreId> {
         Ok(StoreId::parse("01950a1b-0000-7000-8000-000000000001")?)
@@ -1082,8 +1101,25 @@ pub(crate) mod tests {
         gen_id: GenerationId,
         generation_key: GenerationKey,
     ) -> Result<StoreKeys> {
-        let keys = HashMap::from([(gen_id, Arc::new(generation_key))]);
-        Ok(StoreKeys::new(store_id, gen_id, keys)?)
+        store_keys(&verified_key(store_id, gen_id, generation_key))
+    }
+
+    fn fixed_key() -> Result<VerifiedKey> {
+        let store_id = test_store_id()?;
+        Ok(verified_key(
+            store_id,
+            GenerationId::FIRST,
+            fixed_generation_key()?,
+        ))
+    }
+
+    /// The key of [`write_file`].
+    fn fixed_recovery_key() -> Result<RecoveryKey> {
+        Ok(RecoveryKey {
+            store_id: test_store_id()?,
+            gen_id: GenerationId::try_from(7)?,
+            key: Arc::new(fixed_generation_key()?),
+        })
     }
 
     #[test]
@@ -1268,7 +1304,13 @@ pub(crate) mod tests {
              6c2c0bdece4982970daac1e174d7a0274c7143018d6b7035b52ccd040c9ed699d1d732403242434c"
         );
         let keys = make_store_keys(store_id, gen_id, fixed_generation_key()?)?;
-        assert_eq!(open_lcb2_footer(&footer, &keys, blob_id)?.header, header);
+        let total = lcb2_ciphertext_len(header.plaintext_len).context("too long")?;
+        let opened = open_lcb2_footer(&footer, &keys, blob_id, total, None, None)?;
+        assert_eq!(opened.header, header);
+        assert!(matches!(
+            open_lcb2_footer(&footer, &keys, blob_id, total + 1, None, None),
+            Err(Lcb2Error::Length { .. })
+        ));
         Ok(())
     }
 
@@ -1283,16 +1325,11 @@ pub(crate) mod tests {
         let blob_id = test_blob_id()?;
         let gen_id = GenerationId::FIRST;
         let generation_key = [0xABu8; 32];
-        let keys = make_store_keys(store_id, gen_id, generation_key_from(generation_key)?)?;
+        let key = verified_key(store_id, gen_id, generation_key_from(generation_key)?);
+        let keys = store_keys(&key)?;
 
         let plaintext: Vec<u8> = (0..size).map(|i| ((i * 31 + 7) & 0xFF) as u8).collect();
-        let (ct, sha) = encrypt_lcb2_bytes(
-            &plaintext,
-            store_id,
-            gen_id,
-            &generation_key_from(generation_key)?,
-            blob_id,
-        )?;
+        let (ct, sha) = encrypt_lcb2_bytes(&plaintext, &key, blob_id)?;
         let expected_ct_len =
             lcb2_ciphertext_len(size as u64).context("expected_ct_len must be Some")?;
         assert_eq!(ct.len() as u64, expected_ct_len);
@@ -1314,14 +1351,12 @@ pub(crate) mod tests {
         // Standalone offline recovery reader->writer
         let mut cursor = Cursor::new(ct);
         let mut recovered = Vec::new();
-        let info =
-            decrypt_lcb2_reader_to_writer(&mut cursor, &mut recovered, store_id, blob_id, |g| {
-                if g == gen_id {
-                    Ok(Arc::new(generation_key_from(generation_key)?))
-                } else {
-                    anyhow::bail!("unexpected gen {g}")
-                }
-            })?;
+        let key = RecoveryKey {
+            store_id,
+            gen_id,
+            key: Arc::new(generation_key_from(generation_key)?),
+        };
+        let info = decrypt_lcb2_reader_to_writer(&mut cursor, &mut recovered, key, blob_id)?;
         assert_eq!(recovered, plaintext);
         assert_eq!(info.plaintext_len, size as u64);
         assert_eq!(info.plaintext_sha256_hex, sha_hex);
@@ -1334,17 +1369,12 @@ pub(crate) mod tests {
         let blob_id = test_blob_id()?;
         let gen_id = GenerationId::FIRST;
         let generation_key = [0x5Au8; 32];
-        let keys = make_store_keys(store_id, gen_id, generation_key_from(generation_key)?)?;
+        let key = verified_key(store_id, gen_id, generation_key_from(generation_key)?);
+        let keys = store_keys(&key)?;
 
         // 2.2 MiB => 3 records (0, 1, 2)
         let plaintext: Vec<u8> = (0..2_300_000usize).map(|i| (i % 251) as u8).collect();
-        let (ct, _sha) = encrypt_lcb2_bytes(
-            &plaintext,
-            store_id,
-            gen_id,
-            &generation_key_from(generation_key)?,
-            blob_id,
-        )?;
+        let (ct, _sha) = encrypt_lcb2_bytes(&plaintext, &key, blob_id)?;
 
         // 1. Bit-flip in record 0 ciphertext
         let mut flipped_rec = ct.clone();
@@ -1468,7 +1498,14 @@ pub(crate) mod tests {
         let (record, footer) = file.split_at(41);
         let (gen_id, key) = (GenerationId::try_from(7)?, fixed_generation_key()?);
         let keys = make_store_keys(test_store_id()?, gen_id, key)?;
-        let mut opener = RecordOpener::whole(&open_lcb2_footer(footer, &keys, blob_id)?)?;
+        let mut opener = RecordOpener::whole(&open_lcb2_footer(
+            footer,
+            &keys,
+            blob_id,
+            file.len() as u64,
+            None,
+            None,
+        )?)?;
 
         assert!(matches!(
             opener.open(&record[..40]),
@@ -1483,14 +1520,12 @@ pub(crate) mod tests {
     fn offline_recovery_refuses_bytes_between_the_last_chunk_and_the_footer() -> Result<()> {
         let mut file = write_file(test_blob_id()?, b"x")?;
         file.insert(41, 0);
-        let key = Arc::new(fixed_generation_key()?);
         let mut out = Vec::new();
         let recovered = decrypt_lcb2_reader_to_writer(
             &mut Cursor::new(file),
             &mut out,
-            test_store_id()?,
+            fixed_recovery_key()?,
             test_blob_id()?,
-            |_| Ok(key),
         );
         assert!(matches!(recovered, Err(Lcb2Error::Length { .. })));
         assert!(out.is_empty());
@@ -1501,13 +1536,11 @@ pub(crate) mod tests {
     fn offline_recovery_names_the_damaged_chunk() -> Result<()> {
         let mut file = write_file(test_blob_id()?, &vec![7; (2 << 20) + 1])?;
         file[LCB2_FULL_RECORD_BYTES as usize + 40] ^= 0x01;
-        let key = Arc::new(fixed_generation_key()?);
         let recovered = decrypt_lcb2_reader_to_writer(
             &mut Cursor::new(file),
             &mut Vec::new(),
-            test_store_id()?,
+            fixed_recovery_key()?,
             test_blob_id()?,
-            |_| Ok(key),
         );
         assert!(matches!(recovered, Err(Lcb2Error::Record { index: 1, .. })));
         Ok(())
@@ -1528,13 +1561,11 @@ pub(crate) mod tests {
             Err(Lcb2Error::TooShort(found)) if found == length as u64
         ));
 
-        let key = Arc::new(fixed_generation_key()?);
         let recovered = decrypt_lcb2_reader_to_writer(
             &mut Cursor::new(file),
             &mut Vec::new(),
-            test_store_id()?,
+            fixed_recovery_key()?,
             test_blob_id()?,
-            |_| Ok(key),
         );
         assert!(matches!(recovered, Err(Lcb2Error::TooShort(found)) if found == length as u64));
         Ok(())
@@ -1545,8 +1576,7 @@ pub(crate) mod tests {
     #[case::one_byte_less(1_048_575)]
     #[case::one_byte_more(1_048_577)]
     fn only_the_last_chunk_may_have_another_size(#[case] length: usize) -> Result<()> {
-        let (store_id, blob_id) = (test_store_id()?, test_blob_id()?);
-        let mut sealer = RecordSealer::new(store_id, GenerationId::FIRST, blob_id)?;
+        let mut sealer = RecordSealer::new(fixed_key()?, test_blob_id()?)?;
         assert!(matches!(
             sealer.seal(&vec![0; length]),
             Err(Lcb2Error::ChunkNotFull(found)) if found == length
@@ -1559,14 +1589,13 @@ pub(crate) mod tests {
     fn a_chunk_that_is_sealed_again_gets_another_nonce() -> Result<()> {
         let seal = || -> Result<SealedEnd> {
             let sealer = RecordSealer::resume(
-                test_store_id()?,
-                GenerationId::FIRST,
+                fixed_key()?,
                 test_blob_id()?,
                 fixed_file_key()?,
                 0,
                 Sha256::new(),
             )?;
-            Ok(sealer.finish(b"x", &fixed_generation_key()?)?)
+            Ok(sealer.finish(b"x")?)
         };
         let (first, second) = (seal()?, seal()?);
         assert_ne!(first.record[..24], second.record[..24]);
@@ -1576,13 +1605,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_file_never_ends_with_an_empty_chunk_after_others() -> Result<()> {
-        let (store_id, blob_id) = (test_store_id()?, test_blob_id()?);
-        let mut sealer = RecordSealer::new(store_id, GenerationId::FIRST, blob_id)?;
+        let mut sealer = RecordSealer::new(fixed_key()?, test_blob_id()?)?;
         sealer.seal(&vec![0; LCB2_CHUNK_BYTES as usize])?;
-        assert!(matches!(
-            sealer.finish(&[], &fixed_generation_key()?),
-            Err(Lcb2Error::EmptyLastChunk)
-        ));
+        assert!(matches!(sealer.finish(&[]), Err(Lcb2Error::EmptyLastChunk)));
         Ok(())
     }
 

@@ -6,14 +6,14 @@ use anyhow::Context as _;
 use bytes::Bytes;
 use myctx_age_keys::AgeIdentities;
 use myctx_file_format::{
-    AuthenticatedLcb2Footer, GenerationKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES,
-    LCB2_FULL_RECORD_BYTES, Lcb2RangePlan, Lcb2StreamEncryptor, StoreKeys, VerifiedBlobReport,
-    build_lcb2_decrypt_stream, encrypt_lcb2_bytes, lcb2_ciphertext_len,
-    open_and_validate_lcb2_footer, plan_lcb2_range, verify_lcb2_blob_with_footer,
+    AuthenticatedLcb2Footer, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
+    Lcb2RangePlan, Lcb2StreamEncryptor, StoreKeys, VerifiedBlobReport, VerifiedKey,
+    build_lcb2_decrypt_stream, encrypt_lcb2_bytes, lcb2_ciphertext_len, open_lcb2_footer,
+    plan_lcb2_range, verify_lcb2_blob_with_footer,
 };
 use myctx_s3::{ByteRange, CompletedPart, MAX_UPLOAD_PARTS, PutCondition, S3Client, S3Error};
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
-use myctx_types::{BlobId, GenerationId, Sha256Hex, StoreName};
+use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
@@ -140,17 +140,13 @@ impl S3EncryptedBlobStore {
         expected_sha256: Option<&Sha256Hex>,
         footer_only: bool,
     ) -> Result<VerifiedBlobReport, BlobError> {
-        let (footer, footer_etag, total_ct_len) = self
+        let (footer, footer_etag) = self
             .fetch_authenticated_footer(blob_id, expected_size, expected_sha256)
             .await?;
 
-        verify_lcb2_blob_with_footer(
-            blob_id,
-            footer,
-            total_ct_len,
-            footer_only,
-            |plan| async move { self.fetch_payload_reader(blob_id, &footer_etag, plan).await },
-        )
+        verify_lcb2_blob_with_footer(footer, footer_only, |plan| async move {
+            self.fetch_payload_reader(blob_id, &footer_etag, plan).await
+        })
         .await
     }
 
@@ -159,7 +155,7 @@ impl S3EncryptedBlobStore {
         blob_id: BlobId,
         expected_size: Option<u64>,
         expected_sha256: Option<&Sha256Hex>,
-    ) -> Result<(AuthenticatedLcb2Footer, String, u64), BlobError> {
+    ) -> Result<(AuthenticatedLcb2Footer, String), BlobError> {
         let key = self.options.location.blob_object_key(blob_id);
         let range = match expected_size {
             Some(size) => {
@@ -207,17 +203,22 @@ impl S3EncryptedBlobStore {
             )));
         }
 
-        let footer = open_and_validate_lcb2_footer(
+        let footer = open_lcb2_footer(
             &footer_bytes,
             &self.keys,
-            &self.store_name,
             blob_id,
             total_ct_len,
             expected_size,
             expected_sha256,
-        )?;
+        )
+        .with_context(|| {
+            format!(
+                "failed checking blob {blob_id} of store {}",
+                self.store_name
+            )
+        })?;
 
-        Ok((footer, footer_etag, total_ct_len))
+        Ok((footer, footer_etag))
     }
 
     async fn fetch_payload_reader(
@@ -254,10 +255,9 @@ impl S3EncryptedBlobStore {
         mut reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
     ) -> Result<BlobPutResult, BlobError> {
-        let (gen_id, generation_key) = self
+        let encryption_key = self
             .keys
             .key_for_writing(&self.store_name, self.options.encryption.recipient_policy)?;
-        let store_id = self.keys.store_id();
         let blob_id = BlobId::now_v7();
         let cutoff_usize = usize::try_from(self.options.upload_cutoff_bytes).unwrap_or(usize::MAX);
         let mut buf = Vec::new();
@@ -288,9 +288,8 @@ impl S3EncryptedBlobStore {
         if hit_eof && (buf.len() as u64) <= self.options.upload_cutoff_bytes {
             let key = self.options.location.blob_object_key(blob_id);
             let plaintext_len = buf.len() as u64;
-            let (ct, plaintext_sha256) =
-                encrypt_lcb2_bytes(&buf, store_id, gen_id, &generation_key, blob_id)
-                    .context("LCB2 encryption failed")?;
+            let (ct, plaintext_sha256) = encrypt_lcb2_bytes(&buf, &encryption_key, blob_id)
+                .context("LCB2 encryption failed")?;
             let ct_len = ct.len() as u64;
             if ct_len > self.options.provider_max_object_bytes {
                 return Err(BlobError::PayloadTooLarge(
@@ -317,7 +316,7 @@ impl S3EncryptedBlobStore {
             });
         }
 
-        self.put_multipart_streaming(reader, buf, max_bytes, blob_id, gen_id, generation_key)
+        self.put_multipart_streaming(reader, buf, max_bytes, blob_id, encryption_key)
             .await
     }
 
@@ -327,10 +326,8 @@ impl S3EncryptedBlobStore {
         mut pending: Vec<u8>,
         max_bytes: u64,
         blob_id: BlobId,
-        gen_id: GenerationId,
-        generation_key: Arc<GenerationKey>,
+        encryption_key: VerifiedKey,
     ) -> Result<BlobPutResult, BlobError> {
-        let store_id = self.keys.store_id();
         let key = self.options.location.blob_object_key(blob_id);
         let max_chunks = if max_bytes == 0 {
             1
@@ -370,8 +367,7 @@ impl S3EncryptedBlobStore {
             MultipartAbortGuard::new(self.client.clone(), key.clone(), upload_id.clone());
 
         let result: Result<BlobPutResult, BlobError> = async {
-            let mut encryptor =
-                Lcb2StreamEncryptor::new(store_id, gen_id, generation_key, blob_id, max_bytes)?;
+            let mut encryptor = Lcb2StreamEncryptor::new(encryption_key, blob_id, max_bytes)?;
             let mut part_ct = Vec::with_capacity(part_ct_target + LCB2_FULL_RECORD_BYTES as usize);
             let mut part_number = 1u32;
             let mut completed_parts: Vec<CompletedPart> = Vec::new();
@@ -508,10 +504,10 @@ impl BlobStore for S3EncryptedBlobStore {
                 );
             }
 
-            let (footer, footer_etag, _total_ct_len) = self
+            let (footer, footer_etag) = self
                 .fetch_authenticated_footer(blob_id, expected_size, Some(&expected_sha256))
                 .await?;
-            let plan = plan_lcb2_range(footer.header.plaintext_len, start, end_inclusive)
+            let plan = plan_lcb2_range(footer.header().plaintext_len, start, end_inclusive)
                 .map_err(|e| BlobError::BadRequest(format!("Invalid byte range: {e}")))?;
 
             let upstream = self
@@ -527,7 +523,7 @@ impl BlobStore for S3EncryptedBlobStore {
         Box::pin(async move {
             let blob_id = blob_ref.blob_id_in(&self.store_name)?;
             match self.fetch_authenticated_footer(blob_id, None, None).await {
-                Ok((footer, ..)) => Ok(Some(footer.header.plaintext_len)),
+                Ok((footer, ..)) => Ok(Some(footer.header().plaintext_len)),
                 Err(BlobError::NotFound(_)) => Ok(None),
                 Err(err) => Err(err),
             }

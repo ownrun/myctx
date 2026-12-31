@@ -42,7 +42,7 @@ pub enum RecipientPolicy {
     LegacyReadOnly,
 }
 
-/// Why a file with a [`GenerationKey`] cannot be written, opened or used.
+/// Why a key file cannot be written, opened or used.
 #[derive(Debug, thiserror::Error)]
 pub enum KeyFileError {
     #[error(
@@ -103,7 +103,7 @@ pub enum KeyFileError {
 
 /// Encrypts the key of each file that a store saves. Whoever has it can open all of them.
 #[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
-pub struct GenerationKey(SecretKey<32>);
+pub(crate) struct GenerationKey(SecretKey<32>);
 
 impl GenerationKey {
     pub(crate) fn generate() -> Self {
@@ -112,7 +112,7 @@ impl GenerationKey {
 
     /// The value in the settings by which this key is recognized:
     /// `SHA-256("myctx-gen-kek-v1" || store_id[16] || gen_id_be32 || key[32])`.
-    pub fn commitment(
+    fn commitment(
         &self,
         store_id: StoreId,
         gen_id: GenerationId,
@@ -130,7 +130,7 @@ impl GenerationKey {
     }
 
     /// Whether this is the key with the commitment `expected`. Compares in constant time.
-    pub fn has_commitment(
+    fn has_commitment(
         &self,
         store_id: StoreId,
         gen_id: GenerationId,
@@ -147,27 +147,32 @@ impl GenerationKey {
 #[nutype(derive(Debug, AsRef, Deserialize))]
 struct GenerationKeyText(SecretText);
 
-/// What is encrypted in the key file `<prefix>/keys/gen-<N>.age`, as JSON.
+/// What is encrypted in the key file `<prefix>/keys/gen-<N>.age`, as JSON. It has the key in it, so it stays in here.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct KeyFileContents {
+struct KeyFileJson {
     version: u32,
-    pub store_id: StoreId,
-    pub gen_id: GenerationId,
+    store_id: StoreId,
+    gen_id: GenerationId,
     algorithm: String,
     created_at: Timestamp,
     #[serde(serialize_with = "myctx_secret::expose_in_json")]
     kek_b64: GenerationKeyText,
 }
 
+/// The contents of a key file, to write it with [`Self::seal`]. It is for a new key or a [`VerifiedKey`].
+#[derive(Debug)]
+pub struct KeyFileContents(KeyFileJson);
+
+impl From<&VerifiedKey> for KeyFileContents {
+    fn from(key: &VerifiedKey) -> Self {
+        Self::new(key.store_id, key.gen_id, &key.key)
+    }
+}
+
 impl KeyFileContents {
-    /// The contents for the key `generation_key`.
-    pub fn new(
-        store_id: StoreId,
-        gen_id: GenerationId,
-        generation_key: &GenerationKey,
-    ) -> Result<Self, KeyFileError> {
-        Ok(Self {
+    fn new(store_id: StoreId, gen_id: GenerationId, generation_key: &GenerationKey) -> Self {
+        Self(KeyFileJson {
             version: KEY_FILE_VERSION,
             store_id,
             gen_id,
@@ -181,31 +186,33 @@ impl KeyFileContents {
         })
     }
 
-    /// A new random key, the contents of its key file, and its commitment.
+    /// The contents of a key file with a new random key, and the commitment of that key.
     pub fn generate(
         store_id: StoreId,
         gen_id: GenerationId,
-    ) -> Result<(Self, GenerationKey, GenerationCommitment), KeyFileError> {
+    ) -> Result<(Self, GenerationCommitment), KeyFileError> {
         let generation_key = GenerationKey::generate();
-        let contents = Self::new(store_id, gen_id, &generation_key)?;
+        let contents = Self::new(store_id, gen_id, &generation_key);
         let commitment = generation_key.commitment(store_id, gen_id)?;
-        Ok((contents, generation_key, commitment))
+        Ok((contents, commitment))
     }
 
     /// Validate metadata fields and decode the 32-byte generation key.
     fn decode_key(&self) -> Result<GenerationKey, KeyFileError> {
-        if self.version != KEY_FILE_VERSION {
-            return Err(KeyFileError::Version(self.version));
+        let json = &self.0;
+        if json.version != KEY_FILE_VERSION {
+            return Err(KeyFileError::Version(json.version));
         }
-        if self.algorithm != KEY_FILE_ALGORITHM {
+        if json.algorithm != KEY_FILE_ALGORITHM {
             return Err(KeyFileError::Algorithm);
         }
-        self.kek_b64.as_ref().expose_to(|text| {
-            let generation_key = BASE64_STANDARD
-                .decode(text.trim())
-                .map_err(|_may_repeat_the_key| KeyFileError::Key)?
-                .try_into()?;
-            Ok(GenerationKey::new(generation_key))
+        json.kek_b64.as_ref().expose_to(|text| {
+            // An error can come after most of the key is in here.
+            let mut key = Zeroizing::new(Vec::new());
+            BASE64_STANDARD
+                .decode_vec(text.trim(), &mut key)
+                .map_err(|_may_repeat_the_key| KeyFileError::Key)?;
+            Ok(GenerationKey::new(std::mem::take(&mut *key).try_into()?))
         })
     }
 
@@ -230,7 +237,8 @@ impl KeyFileContents {
             .map(AgeRecipient::to_age)
             .collect::<Result<Vec<_>, _>>()?;
 
-        let plaintext = Zeroizing::new(serde_json::to_vec(self).map_err(KeyFileError::Serialize)?);
+        let plaintext =
+            Zeroizing::new(serde_json::to_vec(&self.0).map_err(KeyFileError::Serialize)?);
         let encryptor =
             Encryptor::with_recipients(pq_recipients.iter().map(|r| r as &dyn age::Recipient))
                 .map_err(KeyFileError::Seal)?;
@@ -244,14 +252,11 @@ impl KeyFileContents {
         Ok(ciphertext)
     }
 
-    /// Opens a key file, but checks neither its store nor its commitment. Whoever can write the file
-    /// chooses the key, so this is only for `keys init --recover-existing` and `keys inspect`, which show
-    /// the values that belong into the settings.
-    pub fn open_unverified(
+    fn open(
         ciphertext: &[u8],
         identities: &AgeIdentities,
         expected_gen_id: Option<GenerationId>,
-    ) -> Result<(Self, GenerationKey, GenerationCommitment), KeyFileError> {
+    ) -> Result<(Self, GenerationKey), KeyFileError> {
         if ciphertext.is_empty() {
             return Err(KeyFileError::Empty);
         }
@@ -270,91 +275,174 @@ impl KeyFileContents {
             .read_to_end(&mut plaintext)
             .map_err(KeyFileError::Read)?;
 
-        let contents: Self =
-            serde_json::from_slice(&plaintext).map_err(|_may_repeat_the_key| KeyFileError::Json)?;
+        let contents = Self(
+            serde_json::from_slice(&plaintext).map_err(|_may_repeat_the_key| KeyFileError::Json)?,
+        );
         if let Some(expected) = expected_gen_id
-            && contents.gen_id != expected
+            && contents.0.gen_id != expected
         {
             return Err(KeyFileError::OtherGeneration {
                 expected,
-                found: contents.gen_id,
+                found: contents.0.gen_id,
             });
         }
 
         let generation_key = contents.decode_key()?;
-        let commitment = generation_key.commitment(contents.store_id, contents.gen_id)?;
-        Ok((contents, generation_key, commitment))
-    }
-
-    /// Opens a key file of the store `expected_store_id`. Without `expected_commitment`, nobody checks that
-    /// the key is the real one. This is for recovering a file without the settings of the store.
-    pub fn open_for_store(
-        ciphertext: &[u8],
-        identities: &AgeIdentities,
-        expected_store_id: StoreId,
-        expected_gen_id: Option<GenerationId>,
-        expected_commitment: Option<&GenerationCommitment>,
-    ) -> Result<(Self, GenerationKey), KeyFileError> {
-        let (contents, generation_key, _computed) =
-            Self::open_unverified(ciphertext, identities, expected_gen_id)?;
-        if contents.store_id != expected_store_id {
-            return Err(KeyFileError::OtherStore {
-                expected: expected_store_id,
-                found: contents.store_id,
-            });
-        }
-        if let Some(expected) = expected_commitment
-            && !generation_key.has_commitment(expected_store_id, contents.gen_id, expected)?
-        {
-            return Err(KeyFileError::OtherKey {
-                store_id: expected_store_id,
-                gen_id: contents.gen_id,
-            });
-        }
         Ok((contents, generation_key))
-    }
-
-    /// Opens a key file, and checks its store, its generation and its commitment.
-    pub fn open_verified(
-        ciphertext: &[u8],
-        identities: &AgeIdentities,
-        expected_store_id: StoreId,
-        expected_gen_id: GenerationId,
-        expected_commitment: &GenerationCommitment,
-    ) -> Result<GenerationKey, KeyFileError> {
-        let (_contents, generation_key) = Self::open_for_store(
-            ciphertext,
-            identities,
-            expected_store_id,
-            Some(expected_gen_id),
-            Some(expected_commitment),
-        )?;
-        Ok(generation_key)
     }
 }
 
-/// The keys of one store. The caller has opened each with [`KeyFileContents::open_verified`], because nothing checks
-/// them here again.
+/// The store and the commitment of a key file, for `keys init --recover-existing` and `keys inspect`, which show what
+/// belongs into the settings. Whoever can write the file chooses the key, so this checks neither and does not return
+/// the key.
+pub fn inspect_key_file(
+    ciphertext: &[u8],
+    identities: &AgeIdentities,
+    gen_id: GenerationId,
+) -> Result<(StoreId, GenerationCommitment), KeyFileError> {
+    let (contents, generation_key) = KeyFileContents::open(ciphertext, identities, Some(gen_id))?;
+    let store_id = contents.0.store_id;
+    Ok((store_id, generation_key.commitment(store_id, gen_id)?))
+}
+
+/// Without `expected_commitment`, nobody checks that the key is the real one.
+fn open_for_store(
+    ciphertext: &[u8],
+    identities: &AgeIdentities,
+    expected_store_id: StoreId,
+    expected_gen_id: Option<GenerationId>,
+    expected_commitment: Option<&GenerationCommitment>,
+) -> Result<(GenerationId, Arc<GenerationKey>), KeyFileError> {
+    let (contents, generation_key) =
+        KeyFileContents::open(ciphertext, identities, expected_gen_id)?;
+    let (store_id, gen_id) = (contents.0.store_id, contents.0.gen_id);
+    if store_id != expected_store_id {
+        return Err(KeyFileError::OtherStore {
+            expected: expected_store_id,
+            found: store_id,
+        });
+    }
+    if let Some(expected) = expected_commitment
+        && !generation_key.has_commitment(store_id, gen_id, expected)?
+    {
+        return Err(KeyFileError::OtherKey { store_id, gen_id });
+    }
+    Ok((gen_id, Arc::new(generation_key)))
+}
+
+/// A key that was checked: it belongs to this store and generation, and has the commitment in the settings. They stay
+/// together, so that no file says it is of another store or generation. A clone shares the key and does not copy it.
+#[derive(Debug, Clone)]
+pub struct VerifiedKey {
+    pub(crate) store_id: StoreId,
+    pub(crate) gen_id: GenerationId,
+    pub(crate) key: Arc<GenerationKey>,
+}
+
+impl VerifiedKey {
+    /// Opens a key file, and checks its store, its generation and its commitment.
+    pub fn open(
+        ciphertext: &[u8],
+        identities: &AgeIdentities,
+        store_id: StoreId,
+        gen_id: GenerationId,
+        commitment: &GenerationCommitment,
+    ) -> Result<Self, KeyFileError> {
+        let (gen_id, key) = open_for_store(
+            ciphertext,
+            identities,
+            store_id,
+            Some(gen_id),
+            Some(commitment),
+        )?;
+        Ok(Self {
+            store_id,
+            gen_id,
+            key,
+        })
+    }
+
+    pub fn gen_id(&self) -> GenerationId {
+        self.gen_id
+    }
+
+    /// The value in the settings by which this key is recognized.
+    pub fn commitment(&self) -> Result<GenerationCommitment, GenerationCommitmentError> {
+        self.key.commitment(self.store_id, self.gen_id)
+    }
+
+    /// Whether this is the key with the commitment `expected`. Compares in constant time.
+    pub fn has_commitment(
+        &self,
+        expected: &GenerationCommitment,
+    ) -> Result<bool, GenerationCommitmentError> {
+        self.key
+            .has_commitment(self.store_id, self.gen_id, expected)
+    }
+}
+
+/// The key for recovering a file without the settings of its store. Perhaps nobody checked that it is the real one, so
+/// it can only open a file, with [`decrypt_lcb2_reader_to_writer`](crate::decrypt_lcb2_reader_to_writer), and never
+/// encrypt one.
+#[derive(Debug)]
+pub struct RecoveryKey {
+    pub(crate) store_id: StoreId,
+    pub(crate) gen_id: GenerationId,
+    pub(crate) key: Arc<GenerationKey>,
+}
+
+impl RecoveryKey {
+    /// Opens a key file of any generation of the store. Without a `commitment`, somebody who can write the key file
+    /// and the encrypted file can have made up both.
+    pub fn open(
+        ciphertext: &[u8],
+        identities: &AgeIdentities,
+        store_id: StoreId,
+        commitment: Option<&GenerationCommitment>,
+    ) -> Result<Self, KeyFileError> {
+        let (gen_id, key) = open_for_store(ciphertext, identities, store_id, None, commitment)?;
+        Ok(Self {
+            store_id,
+            gen_id,
+            key,
+        })
+    }
+}
+
+/// The keys of one store, all checked.
 #[derive(Debug)]
 pub struct StoreKeys {
     store_id: StoreId,
-    active: (GenerationId, Arc<GenerationKey>),
-    keys: HashMap<GenerationId, Arc<GenerationKey>>,
+    active: VerifiedKey,
+    keys: HashMap<GenerationId, VerifiedKey>,
 }
 
 impl StoreKeys {
-    /// Refused if the key for new files, that of `active_gen`, is not among `keys`.
+    /// Refused if a key is of another store, or if the key for new files, that of `active_gen`, is missing.
     pub fn new(
         store_id: StoreId,
         active_gen: GenerationId,
-        keys: HashMap<GenerationId, Arc<GenerationKey>>,
+        keys: Vec<VerifiedKey>,
     ) -> Result<Self, KeyFileError> {
-        let active_key = keys
+        let keys = keys
+            .into_iter()
+            .map(|key| {
+                if key.store_id != store_id {
+                    return Err(KeyFileError::OtherStore {
+                        expected: store_id,
+                        found: key.store_id,
+                    });
+                }
+                Ok((key.gen_id, key))
+            })
+            .collect::<Result<HashMap<_, _>, _>>()?;
+        let active = keys
             .get(&active_gen)
+            .cloned()
             .ok_or(KeyFileError::NoActiveKey(active_gen))?;
         Ok(Self {
             store_id,
-            active: (active_gen, Arc::clone(active_key)),
+            active,
             keys,
         })
     }
@@ -363,13 +451,8 @@ impl StoreKeys {
         self.store_id
     }
 
-    /// Return `(active_gen, generation_key)` for sealing new blobs.
-    fn active_key(&self) -> (GenerationId, Arc<GenerationKey>) {
-        self.active.clone()
-    }
-
     /// The key of `gen_id`, if the settings have this generation.
-    pub fn key(&self, gen_id: GenerationId) -> Option<&Arc<GenerationKey>> {
+    pub fn key(&self, gen_id: GenerationId) -> Option<&VerifiedKey> {
         self.keys.get(&gen_id)
     }
 
@@ -378,18 +461,18 @@ impl StoreKeys {
         &self,
         store_name: &StoreName,
         policy: RecipientPolicy,
-    ) -> Result<(GenerationId, Arc<GenerationKey>), BlobError> {
+    ) -> Result<VerifiedKey, BlobError> {
         if policy == RecipientPolicy::LegacyReadOnly {
             return Err(BlobError::Forbidden(format!(
                 "Encrypted store {store_name:?} is legacy-read-only and cannot accept writes."
             )));
         }
-        Ok(self.active_key())
+        Ok(self.active.clone())
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::error::Error as _;
 
     use anyhow::Result;
@@ -399,6 +482,46 @@ mod tests {
 
     use super::*;
     use crate::lcb2::tests::{fixed_generation_key, generation_key_from, test_store_id};
+
+    pub(crate) fn verified_key(
+        store_id: StoreId,
+        gen_id: GenerationId,
+        key: GenerationKey,
+    ) -> VerifiedKey {
+        VerifiedKey {
+            store_id,
+            gen_id,
+            key: Arc::new(key),
+        }
+    }
+
+    /// The keys of a store with only this one.
+    pub(crate) fn store_keys(key: &VerifiedKey) -> Result<StoreKeys> {
+        Ok(StoreKeys::new(key.store_id, key.gen_id, vec![key.clone()])?)
+    }
+
+    #[test]
+    fn store_keys_are_all_of_one_store_and_have_the_active_one() -> Result<()> {
+        let (store_id, other) = (test_store_id()?, StoreId::now_v7());
+        let key = |store_id, gen_id| -> Result<_> {
+            let gen_id = GenerationId::try_from(gen_id)?;
+            Ok(verified_key(store_id, gen_id, GenerationKey::generate()))
+        };
+        let second = GenerationId::try_from(2)?;
+        let keys = StoreKeys::new(store_id, second, vec![key(store_id, 1)?, key(store_id, 2)?])?;
+        assert_eq!(keys.active.gen_id, second);
+        let first = keys.key(GenerationId::FIRST).map(VerifiedKey::gen_id);
+        assert_eq!(first, Some(GenerationId::FIRST));
+        assert!(matches!(
+            StoreKeys::new(store_id, second, vec![key(store_id, 2)?, key(other, 1)?]),
+            Err(KeyFileError::OtherStore { expected, found }) if expected == store_id && found == other
+        ));
+        assert!(matches!(
+            StoreKeys::new(store_id, second, vec![key(store_id, 1)?]),
+            Err(KeyFileError::NoActiveKey(missing)) if missing == second
+        ));
+        Ok(())
+    }
 
     #[test]
     fn commitment_matches_domain_separated_preimage() -> Result<()> {
@@ -446,7 +569,7 @@ mod tests {
         let recipients = (0..MAX_STORE_RECIPIENTS)
             .map(|_| AgeRecipient::try_new(age::pq::Identity::generate().to_public().to_string()))
             .collect::<Result<Vec<_>, _>>()?;
-        let (contents, _key, _commitment) =
+        let (contents, _commitment) =
             KeyFileContents::generate(test_store_id()?, GenerationId::try_from(u32::MAX)?)?;
         let file = contents.seal(&recipients, RecipientPolicy::PqRequired)?;
         assert!(file.len() <= MAX_KEY_FILE_BYTES, "{}", file.len());
@@ -461,8 +584,7 @@ mod tests {
         let r2 = AgeRecipient::try_new(id2.to_public().to_string())?;
 
         let store_id = test_store_id()?;
-        let (contents, generation_key, commitment) =
-            KeyFileContents::generate(store_id, GenerationId::FIRST)?;
+        let (contents, commitment) = KeyFileContents::generate(store_id, GenerationId::FIRST)?;
         let ct = contents.seal(&[r1.clone(), r2], RecipientPolicy::PqRequired)?;
         // Two PQ stanzas + GREASE + payload fits comfortably in 3-5 KiB
         assert!(ct.len() > 2500 && ct.len() < 8192);
@@ -476,20 +598,15 @@ mod tests {
         let parsed = AgeIdentities::parse(&id_text.as_str().into(), ClassicalKeys::Refused)?;
         assert_eq!(parsed.count(), 1);
 
-        let recovered = KeyFileContents::open_verified(
-            &ct,
-            &parsed,
-            store_id,
-            GenerationId::FIRST,
-            &commitment,
-        )?;
-        assert_eq!(recovered.as_ref(), generation_key.as_ref());
+        let recovered =
+            VerifiedKey::open(&ct, &parsed, store_id, GenerationId::FIRST, &commitment)?;
+        assert_eq!((*recovered.key).as_ref(), contents.decode_key()?.as_ref());
 
         // Wrong commitment rejected
         let wrong_commitment =
             GenerationKey::generate().commitment(store_id, GenerationId::FIRST)?;
         let open = |store_id, gen_id, commitment| {
-            KeyFileContents::open_verified(&ct, &parsed, store_id, gen_id, commitment)
+            VerifiedKey::open(&ct, &parsed, store_id, gen_id, commitment)
         };
         assert!(matches!(
             open(store_id, GenerationId::FIRST, &wrong_commitment),
@@ -548,10 +665,10 @@ mod tests {
             test_store_id()?,
             GenerationId::try_from(7)?,
             &generation_key,
-        )?;
-        written.created_at = "2026-12-10T09:00:00.123456789Z".parse()?;
-        assert_eq!(serde_json::to_string(&written)?, text);
-        let read: KeyFileContents = serde_json::from_str(text)?;
+        );
+        written.0.created_at = "2026-12-10T09:00:00.123456789Z".parse()?;
+        assert_eq!(serde_json::to_string(&written.0)?, text);
+        let read = KeyFileContents(serde_json::from_str(text)?);
         assert_eq!(read.decode_key()?.as_ref(), generation_key.as_ref());
         assert_eq!(format!("{generation_key:?}"), "GenerationKey([REDACTED])");
         let shown = format!("{read:?}");
@@ -559,7 +676,7 @@ mod tests {
             shown.contains("kek_b64: GenerationKeyText([REDACTED])"),
             "{shown}"
         );
-        assert_eq!(serde_json::to_string(&read)?, text);
+        assert_eq!(serde_json::to_string(&read.0)?, text);
         Ok(())
     }
 
@@ -581,7 +698,7 @@ mod tests {
         };
         let open = |contents: String| -> Result<_> {
             let file = age::encrypt(&identity.to_public(), contents.as_bytes())?;
-            Ok(KeyFileContents::open_unverified(&file, &identities, None))
+            Ok(inspect_key_file(&file, &identities, GenerationId::FIRST))
         };
         assert!(open(contents("3", algorithm, key))?.is_ok());
         let in_wrong_place = open(contents(&format!("\"{key}\""), algorithm, key))?;
