@@ -5,7 +5,8 @@ use anyhow::Context as _;
 use myctx_connector_api::{ConnectorError, MAX_TAGS, Settings};
 use myctx_net_guard::Host;
 use myctx_types::{
-    ImapFolder, ImapUid, ImapUidValidity, MailSettings, SenderRule, Tag, ValidationError,
+    ConnectedAccountEndpoint, ConnectorKind, ImapFolder, ImapUid, ImapUidValidity, MailSettings,
+    SenderRule, Tag, ValidationError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -21,11 +22,14 @@ pub fn settings_of(mail: &MailSettings) -> Result<Settings, ConnectorError> {
     ];
     Ok(Settings {
         saved: Settings::json(mail)?,
-        endpoint: format!(
-            "imap:{}:{}:{}",
-            mail.host.trim().to_ascii_lowercase(),
-            mail.port,
-            mail.tls_mode.as_str()
+        endpoint: ConnectedAccountEndpoint::of(
+            ConnectorKind::Imap,
+            format_args!(
+                "{}:{}:{}",
+                mail.host.trim().to_ascii_lowercase(),
+                mail.port,
+                mail.tls_mode.as_str()
+            ),
         ),
         sync_mode: mail.sync_mode,
         sync_every: mail.poll_interval,

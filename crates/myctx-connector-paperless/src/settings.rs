@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use myctx_connector_api::{ConnectorError, MAX_TAGS, Settings};
-use myctx_types::{PaperlessSettings, Tag};
+use myctx_types::{ConnectedAccountEndpoint, ConnectorKind, PaperlessSettings, Tag};
 use serde_json::Map;
 
 use crate::address::Address;
@@ -10,7 +10,10 @@ use crate::address::Address;
 pub fn settings_of(server: &PaperlessSettings) -> Result<Settings, ConnectorError> {
     Ok(Settings {
         saved: Settings::json(server)?,
-        endpoint: format!("paperless:{}", server.base_url.trim().trim_end_matches('/')),
+        endpoint: ConnectedAccountEndpoint::of(
+            ConnectorKind::Paperless,
+            server.base_url.trim().trim_end_matches('/'),
+        ),
         sync_mode: server.sync_mode,
         // It never syncs on its own.
         sync_every: Duration::from_secs(300),

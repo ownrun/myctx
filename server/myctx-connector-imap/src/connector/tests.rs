@@ -209,7 +209,10 @@ fn settings_of_an_old_version_can_be_read() -> Result<()> {
     let old =
         serde_json::json!({ "host": " IMAP.example.com", "port": 993, "tls_mode": "implicit" });
     let settings = connected_account().read_settings(old)?;
-    assert_eq!(settings.endpoint, "imap:imap.example.com:993:implicit");
+    assert_eq!(
+        settings.endpoint.to_string(),
+        "imap:imap.example.com:993:implicit"
+    );
     assert_eq!(settings.parts, [SyncPart::try_new("INBOX")?]);
     assert_eq!(
         connected_account().read_settings(settings.saved.clone())?,

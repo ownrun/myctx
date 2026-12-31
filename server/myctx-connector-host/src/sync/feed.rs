@@ -940,7 +940,7 @@ mod tests {
     use jiff::Timestamp;
     use myctx_connector_api::Settings;
     use myctx_sealing::SealedValue;
-    use myctx_types::{ConnectedAccountName, ConnectorKind, SyncMode};
+    use myctx_types::{ConnectedAccountEndpoint, ConnectedAccountName, ConnectorKind, SyncMode};
     use serde_json::json;
     use uuid::Uuid;
 
@@ -954,7 +954,7 @@ mod tests {
             kind: ConnectorKind::Imap,
             settings: Settings {
                 saved: json!({}),
-                endpoint: String::new(),
+                endpoint: ConnectedAccountEndpoint::of(ConnectorKind::Imap, "imap.example.com"),
                 sync_mode: SyncMode::Manual,
                 sync_every: Duration::ZERO,
                 parts: Vec::new(),

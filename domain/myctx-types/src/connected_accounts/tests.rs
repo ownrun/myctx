@@ -4,6 +4,22 @@ use super::*;
 use crate::error::ValidationError;
 use crate::macros::assert_enum_roundtrip;
 
+/// Saved logins open only with these texts.
+#[test]
+fn an_endpoint_starts_with_the_kind_of_its_connector() {
+    let texts = ConnectorKind::VARIANTS
+        .iter()
+        .map(|kind| ConnectedAccountEndpoint::of(*kind, "https://example.com").to_string());
+    assert_eq!(
+        texts.collect::<Vec<_>>(),
+        [
+            "imap:https://example.com",
+            "paperless:https://example.com",
+            "bitwarden:https://example.com"
+        ]
+    );
+}
+
 #[test]
 fn connected_account_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> {
     assert_enum_roundtrip(ConnectorKind::VARIANTS)?;

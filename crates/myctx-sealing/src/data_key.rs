@@ -5,7 +5,9 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::{Hkdf, InvalidLength};
 use hmac::{Hmac, Mac as _};
 use myctx_secret::{SecretBytes, SecretKey};
-use myctx_types::{ConnectedAccountUuid, RecordText, RecordUuid, UserId, VersionUuid};
+use myctx_types::{
+    ConnectedAccountEndpoint, ConnectedAccountUuid, RecordText, RecordUuid, UserId, VersionUuid,
+};
 use nutype::nutype;
 use sha2::Sha256;
 
@@ -65,8 +67,7 @@ impl fmt::Debug for KeyId {
 pub struct LoginPlace<'a> {
     pub connected_account: ConnectedAccountUuid,
     pub owner: UserId,
-    /// The one of the settings of the connected account. It must start with the kind of the connected account, such as `imap:`.
-    pub endpoint: &'a str,
+    pub endpoint: &'a ConnectedAccountEndpoint,
     /// What else it is that belongs to the connected account, such as its list of passwords. Missing for the login itself.
     pub part: Option<&'a str>,
 }
@@ -243,8 +244,8 @@ fn upload_place(file: VersionUuid) -> Vec<u8> {
     format!("myctx:upload:{file}").into_bytes()
 }
 
-/// Two places never look the same as long as each address starts with the kind of its connected account, such as `imap:`, and no
-/// name of a part has that in it. The connectors write the addresses, and `myctx-connector-host` the names of the parts.
+/// Two places never look the same as long as no name of a part has the name of a connector with a colon in it, such as `imap:`,
+/// because each address starts with one. `myctx-connector-host` writes the names of the parts.
 ///
 /// The length of the owner is always the same. It stays, because saved logins only open with it.
 fn login_place(place: &LoginPlace<'_>) -> Vec<u8> {
@@ -265,8 +266,17 @@ fn login_place(place: &LoginPlace<'_>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
+    use myctx_types::ConnectorKind;
 
     use super::*;
+
+    fn mailbox() -> ConnectedAccountEndpoint {
+        ConnectedAccountEndpoint::of(ConnectorKind::Imap, "imap.example.com:993:implicit")
+    }
+
+    fn vault() -> ConnectedAccountEndpoint {
+        ConnectedAccountEndpoint::of(ConnectorKind::Bitwarden, "https://vault.example.com")
+    }
 
     fn record(last: char) -> Result<RecordUuid> {
         Ok(RecordUuid::parse(&format!(
@@ -371,7 +381,7 @@ mod tests {
         let place = LoginPlace {
             connected_account: ConnectedAccountUuid::parse("01a2d000-0000-7000-8000-000000000051")?,
             owner: UserId::parse("01a2d000-0000-7000-8000-000000000001")?,
-            endpoint: "imap:imap.example.com:993:implicit",
+            endpoint: &mailbox(),
             part: None,
         };
         let sealed = key.seal_login(&place, &SecretBytes::from(b"secret".to_vec()))?;
@@ -388,7 +398,10 @@ mod tests {
                 ..place
             },
             LoginPlace {
-                endpoint: "imap:imap.example.org:993:implicit",
+                endpoint: &ConnectedAccountEndpoint::of(
+                    ConnectorKind::Imap,
+                    "imap.example.org:993:implicit",
+                ),
                 ..place
             },
         ]
@@ -416,7 +429,7 @@ mod tests {
         let place = LoginPlace {
             connected_account: ConnectedAccountUuid::parse("01a2d000-0000-7000-8000-000000000051")?,
             owner: UserId::parse("01a2d000-0000-7000-8000-000000000001")?,
-            endpoint: "imap:imap.example.com:993:implicit",
+            endpoint: &mailbox(),
             part: None,
         };
         assert_eq!(
@@ -443,7 +456,7 @@ mod tests {
         .into_iter()
         .try_for_each(|(part, expected)| {
             let place = LoginPlace {
-                endpoint: "bitwarden:https://vault.example.com",
+                endpoint: &vault(),
                 part: Some(part),
                 ..place
             };
@@ -456,13 +469,14 @@ mod tests {
     #[test]
     fn a_part_of_a_connected_account_opens_only_as_itself() -> Result<()> {
         let key = data_key(7)?;
+        let vault = vault();
         let at = |part| -> Result<LoginPlace<'_>> {
             Ok(LoginPlace {
                 connected_account: ConnectedAccountUuid::parse(
                     "01a2d000-0000-7000-8000-000000000051",
                 )?,
                 owner: UserId::parse("01a2d000-0000-7000-8000-000000000001")?,
-                endpoint: "bitwarden:https://vault.example.com",
+                endpoint: &vault,
                 part,
             })
         };

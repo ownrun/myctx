@@ -278,10 +278,11 @@ fn reseal_login(
     let endpoint = connected_accounts
         .read_settings(old.kind.parse()?, old.config.clone())?
         .endpoint;
+    let old_endpoint = endpoint.to_string();
     let login = OpenOldLogin {
         source,
         owner: &old.aad_owner,
-        endpoint: &endpoint,
+        endpoint: &old_endpoint,
         version: old.key_version,
         ciphertext: &old.credentials_enc,
         nonce: &old.credentials_nonce,
