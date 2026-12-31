@@ -12,14 +12,18 @@ use myctx_blobs::uploads::{
     SavedUpload, StorePartError,
 };
 use myctx_blobs::{BlobStore as _, S3EncryptedBlobStore};
-use myctx_test_stores::{MockS3Server, TestS3Fixture};
+use myctx_test_stores::{
+    MockS3Server, TestS3Fixture, test_encryption_options, test_s3_connection, test_s3_store_options,
+};
 use myctx_types::blob::{BlobError, lcb2_ciphertext_len};
 use myctx_types::{BlobRef, Sha256Hex, StoreId};
+use rstest::rstest;
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
 
 const PART: usize = 5 * 1024 * 1024;
 const MAX_PROXIED_CHUNKS: u32 = 64;
+const MIB: u64 = 1024 * 1024;
 
 struct Uploads {
     mock: MockS3Server,
@@ -131,6 +135,71 @@ fn chunks(contents: &[u8]) -> Contents<'_> {
 
 fn payload(size: usize) -> Vec<u8> {
     (0..size).map(|i| ((i * 31 + 7) & 0xFF) as u8).collect()
+}
+
+fn options_with_chunks(chunks_per_part: u32) -> Result<S3StoreOptions> {
+    let connection = test_s3_connection("https://s3.example", "bucket", "prod")?;
+    let encryption = test_encryption_options(StoreId::now_v7(), &[], &[]);
+    Ok(S3StoreOptions {
+        chunks_per_part,
+        ..test_s3_store_options(connection, encryption)
+    })
+}
+
+#[rstest]
+#[case::one_byte(16, 1, 16, 1)]
+#[case::one_full_part(16, 16 * MIB, 16, 1)]
+#[case::one_byte_in_the_third_part(16, 32 * MIB + 1, 16, 3)]
+#[case::never_less_than_5_chunks(1, 5 * MIB + 1, 5, 2)]
+#[case::last_with_the_chosen_parts(5, 50_000 * MIB, 5, 10_000)]
+#[case::first_with_larger_parts(5, 50_000 * MIB + 1, 6, 8_334)]
+#[case::larger_parts(16, 200 * 1024 * MIB, 21, 9_753)]
+#[case::largest_file(16, 640_000 * MIB, 64, 10_000)]
+fn a_file_gets_the_smallest_parts_that_fit(
+    #[case] configured_chunks: u32,
+    #[case] size: u64,
+    #[case] chunks_per_part: u32,
+    #[case] total_parts: u32,
+) -> Result<()> {
+    let options = options_with_chunks(configured_chunks)?;
+    let framing = MultipartFraming::compute(size, MAX_PROXIED_CHUNKS, &options)?;
+    let expected = MultipartFraming {
+        total_size_bytes: size,
+        chunks_per_part,
+        part_size_bytes: u64::from(chunks_per_part) * MIB,
+        total_parts,
+    };
+    assert_eq!(framing, expected);
+    Ok(())
+}
+
+#[test]
+fn a_file_that_cannot_be_uploaded_in_parts_is_refused() -> Result<()> {
+    let compute = |size, options: &S3StoreOptions| {
+        MultipartFraming::compute(size, MAX_PROXIED_CHUNKS, options)
+    };
+    let is_too_large = |size, options: &S3StoreOptions| {
+        matches!(compute(size, options), Err(BlobError::PayloadTooLarge(_)))
+    };
+    let options = options_with_chunks(5)?;
+    assert!(matches!(
+        compute(0, &options),
+        Err(BlobError::BadRequest(_))
+    ));
+    assert!(is_too_large(640_000 * MIB + 1, &options));
+
+    let mut few_chunks = options.clone();
+    few_chunks.provider_max_chunks_per_part = 5;
+    compute(MIB, &few_chunks)?;
+    few_chunks.provider_max_chunks_per_part = 4;
+    assert!(is_too_large(MIB, &few_chunks));
+
+    let mut small_objects = options;
+    small_objects.provider_max_object_bytes = lcb2_ciphertext_len(MIB).context("too large")?;
+    compute(MIB, &small_objects)?;
+    small_objects.provider_max_object_bytes -= 1;
+    assert!(is_too_large(MIB, &small_objects));
+    Ok(())
 }
 
 #[tokio::test]
@@ -459,7 +528,16 @@ async fn lost_answer_to_finish_is_settled_by_the_footer() -> Result<()> {
     assert!(
         uploads
             .mock
+            .mutate_object_bytes(&saved.s3_key, true, |bytes| bytes.push(0))
+    );
+    let longer = uploads.finish(&saved, &parts).await?;
+    assert!(matches!(longer, FinishedUpload::Damaged(_)));
+
+    assert!(
+        uploads
+            .mock
             .mutate_object_bytes(&saved.s3_key, true, |bytes| {
+                bytes.pop();
                 if let Some(last) = bytes.last_mut() {
                     *last ^= 1;
                 }
