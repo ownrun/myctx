@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use myctx_access::check_access_once;
+use myctx_access::users::list_enabled_users;
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
@@ -209,7 +210,7 @@ impl Extractor {
             }
             let mut busy = false;
             let mut failed = false;
-            match pools.list_enabled_users().await {
+            match list_enabled_users(&pools).await {
                 Ok(users) => {
                     let mut current = HashMap::new();
                     for u in users {

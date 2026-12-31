@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use myctx_access::users::EnabledUser;
 use myctx_config::Config;
 use myctx_config::search::search_options;
 use myctx_config::stores;
@@ -55,9 +56,7 @@ where
         .context("timed out waiting for database startup")
 }
 
-pub(crate) async fn connect_database(
-    options: &PoolOptions,
-) -> Result<(DbPools, Vec<myctx_db::db::DbUser>)> {
+pub(crate) async fn connect_database(options: &PoolOptions) -> Result<(DbPools, Vec<EnabledUser>)> {
     let pools = DbPools::connect(options).await?;
     myctx_schema::check_version(pools.system()).await?;
     let enabled_users = boot_self_check(&pools).await?;
@@ -68,7 +67,7 @@ pub(crate) async fn connect_database(
 struct Runtime {
     config: Arc<Config>,
     pools: DbPools,
-    enabled_users: Vec<myctx_db::db::DbUser>,
+    enabled_users: Vec<EnabledUser>,
     oauth: Arc<OAuthState>,
     files: Arc<FilesState>,
     sync: Option<Arc<ConnectedAccountSyncEngine>>,

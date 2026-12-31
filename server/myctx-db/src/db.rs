@@ -4,33 +4,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_types::{BoxFuture, DbRole, DisplayName, UserId};
-use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};
-use sqlx::{Executor, PgExecutor, PgPool, Row};
+use myctx_types::BoxFuture;
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions};
+use sqlx::{Executor, PgExecutor, PgPool};
 use tokio::sync::{Notify, watch};
-use uuid::Uuid;
 
 use self::tx::{SystemTx, UserTx};
-use crate::RowTimestamp;
 use crate::error::from_sqlx;
 use crate::keys::Keys;
 use crate::options::{PoolOptions, QuotaOptions};
 
 const READ_ONLY: &str = "BEGIN TRANSACTION READ ONLY";
 const READ_WRITE: &str = "BEGIN TRANSACTION READ WRITE";
-
-/// Validated flat peer user record loaded from PostgreSQL `mcp.users_ro`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DbUser {
-    pub user_id: UserId,
-    pub username: DbRole,
-    pub display_name: DisplayName,
-    pub enabled: bool,
-    pub tokens_valid_after: Option<Timestamp>,
-    pub merged_into_user_id: Option<UserId>,
-}
 
 /// Clear the role, all settings and locks before a connection returns to the pool. `RESET ALL`
 /// leaves the role. `DISCARD ALL` would also drop the prepared statements that sqlx remembers.
@@ -331,108 +317,10 @@ impl DbPools {
         run(tx, f).await
     }
 
-    /// Look up an enabled user in `mcp.users_ro` by immutable `user_id` UUID.
-    pub async fn lookup_user_by_id(&self, user_id: UserId) -> Result<Option<DbUser>, ServiceError> {
-        let row = sqlx::query(
-            "SELECT
-               user_id,
-               username,
-               display_name,
-               enabled,
-               NULLIF(tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after,
-               merged_into_user_id
-             FROM mcp.users_ro
-             WHERE user_id = $1 AND enabled = TRUE",
-        )
-        .bind(user_id.as_uuid())
-        .fetch_optional(&self.main)
-        .await
-        .map_err(from_sqlx)?;
-
-        row.map(parse_db_user_row).transpose()
-    }
-
-    /// Look up an enabled user in `mcp.users_ro` by current `username`.
-    pub async fn lookup_user_by_username(
-        &self,
-        username: &str,
-    ) -> Result<Option<DbUser>, ServiceError> {
-        let row = sqlx::query(
-            "SELECT
-               user_id,
-               username,
-               display_name,
-               enabled,
-               NULLIF(tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after,
-               merged_into_user_id
-             FROM mcp.users_ro
-             WHERE username = $1 AND enabled = TRUE",
-        )
-        .bind(username)
-        .fetch_optional(&self.main)
-        .await
-        .map_err(from_sqlx)?;
-
-        row.map(parse_db_user_row).transpose()
-    }
-
-    /// List all enabled users from `mcp.users_ro`, validating every `user_id` and `username`.
-    pub async fn list_enabled_users(&self) -> Result<Vec<DbUser>, ServiceError> {
-        let rows = sqlx::query(
-            "SELECT
-               user_id,
-               username,
-               display_name,
-               enabled,
-               NULLIF(tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after,
-               merged_into_user_id
-             FROM mcp.users_ro
-             WHERE enabled = TRUE
-             ORDER BY username ASC",
-        )
-        .fetch_all(&self.main)
-        .await
-        .map_err(from_sqlx)?;
-
-        rows.into_iter().map(parse_db_user_row).collect()
-    }
-
     pub async fn close(&self) {
         self.main.close().await;
         self.file.close().await;
     }
-}
-
-/// Parse a row that selects every `mcp.users_ro` column of `DbUser`.
-pub fn parse_db_user_row(row: PgRow) -> Result<DbUser, ServiceError> {
-    let raw_user_id: Uuid = row.get("user_id");
-    let user_id = UserId::from_non_nil(raw_user_id).map_err(|err| {
-        tracing::error!(user_id = %raw_user_id, "invalid user_id stored in mcp.users_ro");
-        ServiceError::Internal(err.into())
-    })?;
-    let raw_username: String = row.get("username");
-    let username = DbRole::parse(&raw_username).map_err(|err| {
-        tracing::error!(username = %raw_username, "invalid username stored in mcp.users_ro");
-        ServiceError::Internal(err.into())
-    })?;
-    let raw_merged: Option<Uuid> = row.get("merged_into_user_id");
-    let merged_into_user_id = raw_merged
-        .map(|u| UserId::from_non_nil(u).map_err(|err| ServiceError::Internal(err.into())))
-        .transpose()?;
-    let display_name =
-        DisplayName::try_new(row.get::<String, _>("display_name")).map_err(|err| {
-            ServiceError::Internal(anyhow::anyhow!(
-                "invalid display_name stored in mcp.users_ro: {err}"
-            ))
-        })?;
-    Ok(DbUser {
-        user_id,
-        username,
-        display_name,
-        enabled: row.get("enabled"),
-        tokens_valid_after: row.opt_timestamp("tokens_valid_after"),
-        merged_into_user_id,
-    })
 }
 
 async fn run<T, E, F>(mut tx: UserTx, f: F) -> Result<T, E>

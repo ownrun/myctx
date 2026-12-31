@@ -2,6 +2,7 @@ use std::io::Read;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use myctx_access::users::{find_enabled_user, find_enabled_user_by_name};
 use myctx_caller::Caller;
 use myctx_config::stores;
 use myctx_config::{Config, DbRole};
@@ -68,14 +69,11 @@ pub async fn sync_connected_accounts(
     let user_filter = match user {
         Some(raw) => {
             let db_user = if let Ok(uid) = UserId::parse(raw) {
-                pools
-                    .lookup_user_by_id(uid)
+                find_enabled_user(&pools, uid)
                     .await
                     .map_err(|e| anyhow::anyhow!("{e}"))?
             } else {
-                let role = DbRole::parse(raw)?;
-                pools
-                    .lookup_user_by_username(role.as_str())
+                find_enabled_user_by_name(&pools, &DbRole::parse(raw)?)
                     .await
                     .map_err(|e| anyhow::anyhow!("{e}"))?
             };

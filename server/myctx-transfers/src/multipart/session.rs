@@ -3,6 +3,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
+use myctx_access::users::find_enabled_user;
 use myctx_blobs::S3EncryptedBlobStore;
 use myctx_blobs::uploads::{CompletedPart, FinishedUpload, ResumedUpload};
 use myctx_caller::{Caller, ServiceError};
@@ -83,17 +84,12 @@ impl FileTransfers {
 
         let created_at: Timestamp = row.timestamp("created_at");
         let user_id: UserId = row.entity_uuid("user_id")?;
-        let Some(db_user) = self.pools.lookup_user_by_id(user_id).await? else {
+        let Some(user) = find_enabled_user(&self.pools, user_id).await? else {
             return Err(ServiceError::NotAllowed(
                 "User account is disabled.".to_string(),
             ));
         };
-        if !db_user.enabled {
-            return Err(ServiceError::NotAllowed(
-                "User account is disabled.".to_string(),
-            ));
-        }
-        if let Some(cutoff) = db_user.tokens_valid_after
+        if let Some(cutoff) = user.tokens_valid_after
             && created_at < cutoff
         {
             return Err(ServiceError::Ended(
@@ -117,14 +113,14 @@ impl FileTransfers {
             reason = "the upload session holds who asks"
         )]
         let caller = Caller::new(
-            db_user.user_id,
+            user.user_id,
             cap_scopes.with_agent(agent_id),
             row.get::<String, _>("actor"),
         )
         .with_secret_client(link.and_then(|link| link.caller.secret_client().cloned()));
         Ok(MultipartCaller {
             caller,
-            username: db_user.username,
+            username: user.username,
             capability_token_hash: Some(provided_hash),
         })
     }
