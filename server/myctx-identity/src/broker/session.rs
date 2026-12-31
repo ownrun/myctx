@@ -6,23 +6,30 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
+use myctx_database::Database;
+use myctx_database::auth::audit::AuthAuditAction;
+use myctx_database::auth::backchannel_logout::prune_expired_logout_token_jtis;
+use myctx_database::auth::identities::{find_enabled_identity, unlink_my_oidc_identity};
+use myctx_database::auth::sessions::{
+    find_active_web_session, list_my_web_sessions, prune_expired_web_sessions, revoke_my_sessions,
+    revoke_my_web_session, touch_web_session,
+};
+use myctx_database::auth::sign_ins::{
+    NewSignIn, PkceVerifier, ReturnTo, SignInNonce, create_sign_in, prune_expired_sign_ins,
+};
 use myctx_secret::SecretText;
 use myctx_types::{
     AUDIT_ACTOR_UI, AuthTransactionPurpose, AuthTxUuid, DbRole, EffectiveScopes, OidcProviderId,
     OidcSubject, ProviderRegistrationMode, SessionUuid, StoredOidcIssuer, TokenHash, UserId,
     Username,
 };
+use sha2::{Digest as _, Sha256};
 use url::Url;
 
-use crate::SignIns;
-use crate::audit::AuthAuditAction;
 use crate::broker::OAuthState;
 use crate::broker::oidc::{OidcProviderRuntime, discover_oidc_provider};
-use crate::db::{self, NewAuthTransaction};
 use crate::options::ProviderOptions;
-use crate::tokens::{
-    AuthTxToken, CsrfToken, OidcState, PkceVerifier, ReturnTo, SessionToken, SignInNonce,
-};
+use crate::tokens::{AuthTxToken, CsrfToken, OidcState, SessionToken};
 
 pub const AUTH_TX_TTL: Duration = Duration::from_secs(300);
 const SESSION_SLIDING_DEBOUNCE: SignedDuration = SignedDuration::from_secs(300);
@@ -75,13 +82,8 @@ pub struct WebSessionUser {
     pub display_name: myctx_types::DisplayName,
     pub provider_id: Option<OidcProviderId>,
     pub oidc_issuer: StoredOidcIssuer,
-    pub subject: OidcSubject,
     pub csrf_token: CsrfToken,
     pub authenticated_at: Timestamp,
-    pub eligibility_checked_at: Timestamp,
-    pub last_seen_at: Timestamp,
-    pub idle_expires_at: Timestamp,
-    pub absolute_expires_at: Timestamp,
 }
 
 impl WebSessionUser {
@@ -140,21 +142,21 @@ pub async fn begin_oidc_browser_tx(
     let auth_tx_ttl = SignedDuration::try_from(AUTH_TX_TTL).unwrap_or(SignedDuration::MAX);
     let expires_at = Timestamp::now() + auth_tx_ttl;
 
-    let new_tx = NewAuthTransaction {
+    let new_tx = NewSignIn {
         id: AuthTxUuid::now_v7(),
         tx_hash: tx_token.hash(),
         purpose,
         provider_id: provider.options.id.clone(),
         state_hash: upstream_state.hash(),
-        nonce: SignInNonce::new(SecretText::generate()),
-        pkce_verifier: PkceVerifier::new(SecretText::generate()),
+        nonce: SignInNonce::generate(),
+        pkce_verifier: PkceVerifier::generate(),
         return_to,
         invite_token_hash,
         link_user_id,
         require_fresh_auth,
         expires_at,
     };
-    db::create_auth_transaction(&state.pools, &new_tx)
+    create_sign_in(&state.pools, &new_tx)
         .await
         .context("failed creating mcp.auth_transactions row")?;
 
@@ -165,13 +167,18 @@ pub async fn begin_oidc_browser_tx(
         &doc.authorization_endpoint,
         upstream_state.as_ref().expose(),
         new_tx.nonce.as_ref().expose(),
-        &new_tx.pkce_verifier.challenge(),
+        &pkce_challenge(new_tx.pkce_verifier.as_ref()),
         max_age,
     )?;
     Ok(SignInStart {
         authorize_url: url.into(),
         tx_token,
     })
+}
+
+/// The hash of the verifier that the provider gets first, for the method `S256`.
+fn pkce_challenge(verifier: &SecretText) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.expose()))
 }
 
 fn build_oidc_authorize_url(
@@ -269,7 +276,7 @@ impl OAuthState {
             tracing::error!(error = %format!("{err:#}"), "web session lookup failed");
             ConsoleSessionError::Unauthorized
         };
-        let Some(session) = db::lookup_web_session_by_hash(&self.pools, &token_hash)
+        let Some(session) = find_active_web_session(&self.pools, &token_hash)
             .await
             .context("failed looking up mcp.web_sessions row")
             .map_err(lookup_failed)?
@@ -278,14 +285,7 @@ impl OAuthState {
         };
 
         let now = Timestamp::now();
-        if session.revoked_at.is_some()
-            || session.idle_expires_at <= now
-            || session.absolute_expires_at <= now
-        {
-            return Err(ConsoleSessionError::Unauthorized);
-        }
-
-        let Some(identity) = db::lookup_user_identity(
+        let Some(identity) = find_enabled_identity(
             &self.pools,
             session.user_id,
             &session.identity_issuer,
@@ -326,21 +326,17 @@ impl OAuthState {
         }
 
         // Debounced 5-minute sliding extension (NEVER touches authenticated_at or eligibility_checked_at).
-        let mut last_seen_at = session.last_seen_at;
-        let mut idle_expires_at = session.idle_expires_at;
         if now.duration_since(session.last_seen_at) >= SESSION_SLIDING_DEBOUNCE {
             let idle_ttl =
                 SignedDuration::try_from(self.sessions.idle_ttl).unwrap_or(SignedDuration::MAX);
-            let next_idle = (now + idle_ttl).min(session.absolute_expires_at);
-            if let Err(err) = db::touch_web_session(&self.pools, session.id, now, next_idle).await {
+            if let Err(err) = touch_web_session(&self.pools, session.id, now, now + idle_ttl).await
+            {
                 tracing::warn!(
                     error = %err,
                     session_id = %session.id,
                     "failed sliding mcp.web_sessions expiry"
                 );
             }
-            last_seen_at = now;
-            idle_expires_at = next_idle;
         }
 
         Ok(WebSessionUser {
@@ -350,30 +346,19 @@ impl OAuthState {
             display_name: identity.user.display_name,
             provider_id,
             oidc_issuer: session.identity_issuer,
-            subject: session.identity_subject,
-            csrf_token: session.csrf_secret.token(),
+            csrf_token: CsrfToken::of(&session.csrf_secret),
             authenticated_at: session.authenticated_at,
-            eligibility_checked_at: session.eligibility_checked_at,
-            last_seen_at,
-            idle_expires_at,
-            absolute_expires_at: session.absolute_expires_at,
         })
     }
 
     /// Revoke the current browser session, record `SessionLogout` audit, and optionally return an
     /// RP-Initiated Logout redirect URL if the session's provider enables `rp_initiated_logout`.
-    pub async fn logout_web_session(&self, token: &SessionToken) -> Result<Option<String>> {
-        let token_hash = token.hash();
-        let Some(session) = db::lookup_web_session_by_hash(&self.pools, &token_hash)
-            .await
-            .context("failed looking up mcp.web_sessions row")?
-        else {
-            return Ok(None);
-        };
-        let _ = db::revoke_web_session_by_id(&self.pools, session.id)
+    pub async fn logout_web_session(&self, session: &WebSessionUser) -> Result<Option<String>> {
+        // `false` means that somebody else ended it since the check, which is as good.
+        revoke_my_web_session(&self.pools, &session.caller(), session.session_id)
             .await
             .context("failed revoking web session")?;
-        let provider = self.resolve_provider_by_issuer(&session.identity_issuer);
+        let provider = self.resolve_provider_by_issuer(&session.oidc_issuer);
         let provider_id = provider.as_ref().map(|p| p.options.id.as_str());
 
         self.record_auth_audit(
@@ -381,7 +366,7 @@ impl OAuthState {
             AuthAuditAction::SessionLogout,
             "console-ui",
             provider_id,
-            Some(session.id),
+            Some(session.session_id),
             serde_json::json!({}),
         )
         .await;
@@ -412,11 +397,11 @@ impl OAuthState {
             .with_credential_id(Some(session.session_id.to_string()))
             .with_reason("user requested logout-all");
 
-        let count = db::list_user_web_sessions(&SignIns::new(self.pools.clone()), session.user_id)
+        let count = list_my_web_sessions(&Database::new(self.pools.clone()), &caller)
             .await
             .map(|v| v.len() as u64)
             .unwrap_or(0);
-        let cutoff = db::revoke_my_sessions(&self.pools, &caller)
+        let cutoff = revoke_my_sessions(&self.pools, &caller)
             .await
             .context("failed executing context.revoke_my_sessions()")?;
 
@@ -439,7 +424,7 @@ impl OAuthState {
         session: &WebSessionUser,
         target_session_id: SessionUuid,
     ) -> Result<bool> {
-        let revoked = db::revoke_web_session(&self.pools, target_session_id, session.user_id)
+        let revoked = revoke_my_web_session(&self.pools, &session.caller(), target_session_id)
             .await
             .context("failed revoking owned web session")?;
         if revoked {
@@ -467,7 +452,7 @@ impl OAuthState {
                 "Invalid identity identifier.".to_string(),
             ));
         };
-        db::unlink_oidc_identity(&self.pools, session.user_id, &issuer, &subject).await?;
+        unlink_my_oidc_identity(&self.pools, &session.caller(), &issuer, &subject).await?;
         let provider_id = self
             .resolve_provider_by_issuer(&issuer)
             .map(|p| p.options.id.as_str().to_string());
@@ -490,21 +475,21 @@ impl OAuthState {
         let mut counts = AuthPruneCounts::default();
         let mut errors: Vec<String> = Vec::new();
 
-        match db::prune_expired_web_sessions(&self.pools).await {
+        match prune_expired_web_sessions(&self.pools).await {
             Ok(n) => counts.web_sessions = n,
             Err(e) => {
                 tracing::warn!(error = %e, "failed to prune expired mcp.web_sessions");
                 errors.push(format!("mcp.web_sessions: {e}"));
             }
         }
-        match db::prune_expired_auth_transactions(&self.pools).await {
+        match prune_expired_sign_ins(&self.pools).await {
             Ok(n) => counts.auth_transactions = n,
             Err(e) => {
                 tracing::warn!(error = %e, "failed to prune expired mcp.auth_transactions");
                 errors.push(format!("mcp.auth_transactions: {e}"));
             }
         }
-        match db::prune_expired_logout_token_jtis(&self.pools).await {
+        match prune_expired_logout_token_jtis(&self.pools).await {
             Ok(n) => counts.logout_token_jtis = n,
             Err(e) => {
                 tracing::warn!(error = %e, "failed to prune expired mcp.logout_token_jtis");
@@ -538,17 +523,20 @@ mod tests {
             display_name: myctx_types::DisplayName::try_new("Alice")?,
             provider_id: None,
             oidc_issuer: StoredOidcIssuer::try_new("https://auth.example.com")?,
-            subject: OidcSubject::try_new("alice")?,
             csrf_token: CsrfToken::from_request("secret").context("a token")?,
             authenticated_at: now,
-            eligibility_checked_at: now,
-            last_seen_at: now,
-            idle_expires_at: now,
-            absolute_expires_at: now,
         };
         let text = format!("{session:?}");
         assert!(!text.contains("secret"), "{text}");
         Ok(())
+    }
+
+    #[test]
+    fn the_challenge_of_a_verifier_is_the_one_in_rfc_7636() {
+        assert_eq!(
+            pkce_challenge(&"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into()),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
     }
 
     #[test]

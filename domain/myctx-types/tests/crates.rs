@@ -47,14 +47,20 @@ const DATABASE: [&str; 17] = [
 ];
 
 /// They have the database, but routes and tools hold them, so they must not hand it out.
-const SERVICES: [&str; 6] = [
+const SERVICES: [&str; 7] = [
     "myctx-access",
     "myctx-connector-host",
+    "myctx-database",
     "myctx-identity",
     "myctx-records",
     "myctx-search",
     "myctx-transfers",
 ];
+
+/// Here `myctx-database` starts the transactions that it lends to the crates with queries of their own. Its topics, and
+/// the `Database` that web addresses have, must not hand one out.
+// The last step of decision 0021 makes transactions private and removes this list.
+const LENDS_TRANSACTIONS: [&str; 2] = ["myctx-database/src/db.rs", "myctx-database/src/tx.rs"];
 
 /// All Rust files below a folder, without the ones for tests, such as `tests.rs` and `test_support.rs`.
 fn files_in(folder: &Path) -> Result<Vec<PathBuf>> {
@@ -141,6 +147,10 @@ fn gives_database(code: &str) -> Vec<String> {
                 open == 0 && line.ends_with(ends)
             })?;
             let item = lines[start..=start + length].join(" ");
+            let names = |text: &str, wanted: &dyn Fn(&str) -> bool| {
+                text.split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(wanted)
+            };
             let given = if is_function {
                 // A closure among the parameters gets what it takes.
                 let given = [item.find("->"), item.find("Fn")]
@@ -158,9 +168,9 @@ fn gives_database(code: &str) -> Vec<String> {
                     gives.trim_end_matches("BlobStore")
                 }
             } else if item.starts_with("pub use ")
-                && ["myctx_blobs", "myctx_sealing", "myctx_database", "sqlx"]
-                    .iter()
-                    .any(|all| item.contains(all))
+                && names(&item, &|word| {
+                    ["myctx_blobs", "myctx_sealing", "myctx_database", "sqlx"].contains(&word)
+                })
             {
                 return Some(item);
             } else if item.starts_with("pub struct ") {
@@ -168,10 +178,10 @@ fn gives_database(code: &str) -> Vec<String> {
             } else {
                 &item[..]
             };
-            given
-                .split(|c: char| !c.is_alphanumeric() && c != '_')
-                .any(|word| DATABASE.contains(&word) || word.ends_with("BlobStore"))
-                .then_some(item)
+            names(given, &|word| {
+                DATABASE.contains(&word) || word.ends_with("BlobStore")
+            })
+            .then_some(item)
         })
         .collect()
 }
@@ -279,7 +289,9 @@ fn problems(found: &[FoundCrate]) -> Vec<String> {
 
 fn database_problems(found: &FoundCrate) -> impl Iterator<Item = String> {
     let is_service = SERVICES.contains(&found.name.as_str());
-    let given = found.gives_database.iter().filter(move |_| is_service);
+    let given = found.gives_database.iter().filter(move |(_, file)| {
+        is_service && !LENDS_TRANSACTIONS.iter().any(|lends| file.ends_with(lends))
+    });
     given.map(|(item, file)| {
         format!(
             "{} gives the database or its keys to routes and tools in {}: {item}. Keep it private.",
@@ -330,7 +342,7 @@ fn connector_problem(found: &FoundCrate) -> Option<String> {
 fn crates_keep_their_promises() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let output = Command::new(env!("CARGO"))
-        .current_dir(root)
+        .current_dir(&root)
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .output()
         .context("running cargo metadata")?;
@@ -347,6 +359,15 @@ fn crates_keep_their_promises() -> Result<()> {
     assert!(missing.is_empty(), "SERVICES has old names: {missing:?}");
     let problems = problems(&found);
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+    LENDS_TRANSACTIONS.iter().try_for_each(|file| {
+        let code = fs::read_to_string(root.join("crates").join(file))
+            .with_context(|| format!("LENDS_TRANSACTIONS has an old name: {file}"))?;
+        anyhow::ensure!(
+            !code.contains("Database"),
+            "{file} names `Database`. Put that elsewhere, because this test does not check what this file hands out."
+        );
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -432,9 +453,29 @@ fn example(name: &str) -> FoundCrate {
 #[case::other_crate_gives_database(
     FoundCrate {
         gives_database: vec![("pub pools: DbPools,".to_owned(), "lib.rs".into())],
+        ..example("myctx-test-server")
+    },
+    None
+)]
+#[case::transactions_for_other_crates(
+    FoundCrate {
+        gives_database: vec![(
+            "pub async fn begin_system_tx(&self) -> Result<SystemTx, ServiceError> {".to_owned(),
+            "/a/crates/myctx-database/src/db.rs".into(),
+        )],
         ..example("myctx-database")
     },
     None
+)]
+#[case::topic_gives_a_transaction(
+    FoundCrate {
+        gives_database: vec![(
+            "pub async fn begin() -> SystemTx {".to_owned(),
+            "/a/crates/myctx-database/src/auth/users.rs".into(),
+        )],
+        ..example("myctx-database")
+    },
+    Some("myctx-database gives the database or its keys to routes and tools in /a/crates/myctx-database/src/auth/users.rs")
 )]
 #[case::broad_exception(
     FoundCrate { broad_exceptions: vec!["links.rs".into()], ..example("files") },
@@ -557,6 +598,7 @@ fn tests_are_left_out(#[case] code: &str, #[case] expected: &str) {
 #[case::keys_of_a_store("pub keys: Arc<StoreKeys>,", true)]
 #[case::whole_crate("pub use sqlx;", true)]
 #[case::glob("pub use myctx_database::*;", true)]
+#[case::part_of_a_crate_name("pub use error::from_sqlx;", false)]
 #[case::glob_of_keys("pub use myctx_sealing::*;", true)]
 #[case::module("pub use myctx_database::db;", true)]
 #[case::as_ref("impl AsRef<DbPools> for Records {", true)]

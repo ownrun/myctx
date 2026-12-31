@@ -2,12 +2,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_access::users::EnabledUser;
 use myctx_age_keys::AgeIdentities;
 use myctx_config::Config;
 use myctx_config::search::search_options;
 use myctx_config::stores;
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
+use myctx_database::auth::users::EnabledUser;
 use myctx_database::db::DbPools;
 use myctx_database::options::PoolOptions;
 use myctx_identity::OAuthState;
@@ -58,7 +58,7 @@ where
         .context("timed out waiting for database startup")
 }
 
-pub(crate) struct Database {
+pub(crate) struct ConnectedDatabase {
     pub pools: DbPools,
     pub keys: Keys,
     pub enabled_users: Vec<EnabledUser>,
@@ -68,12 +68,12 @@ pub(crate) struct Database {
 pub(crate) async fn connect_database(
     options: &PoolOptions,
     main_key: Option<&AgeIdentities>,
-) -> Result<Database> {
+) -> Result<ConnectedDatabase> {
     let pools = DbPools::connect(options).await?;
     let keys = open_keys(&pools, main_key).await?;
     myctx_schema::check_version(pools.system()).await?;
     let enabled_users = boot_self_check(&pools).await?;
-    Ok(Database {
+    Ok(ConnectedDatabase {
         pools,
         keys,
         enabled_users,
@@ -104,7 +104,7 @@ impl Runtime {
         // Before the wait, because a wrong setting does not become right.
         let options = pool_options(&config)?;
         let main_key = config.secrets.main_key.as_ref();
-        let Database {
+        let ConnectedDatabase {
             pools,
             keys,
             enabled_users,

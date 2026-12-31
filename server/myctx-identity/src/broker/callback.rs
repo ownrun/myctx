@@ -2,6 +2,14 @@ use anyhow::Context as _;
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
+use myctx_database::auth::audit::AuthAuditAction;
+use myctx_database::auth::identities::{
+    IdentityStatus, ProvisionOidcUserParams, find_identity, link_oidc_identity,
+    provision_oidc_user, touch_identity_login,
+};
+use myctx_database::auth::invites::redeem_invite;
+use myctx_database::auth::sessions::{CsrfSecret, NewWebSession, create_web_session};
+use myctx_database::auth::sign_ins::{ReturnTo, StartedSignIn, consume_sign_in};
 use myctx_types::{
     AuthTransactionPurpose, OidcEmail, ProviderRegistrationMode, SessionUuid, UserId,
 };
@@ -9,7 +17,6 @@ use reqwest::header;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use crate::audit::AuthAuditAction;
 use crate::broker::OAuthState;
 use crate::broker::oidc::{
     JWT_CLOCK_SKEW, OidcDiscoveryDoc, OidcIdTokenClaims, OidcProviderRuntime, OidcTokenResponse,
@@ -17,10 +24,7 @@ use crate::broker::oidc::{
     discover_oidc_provider, extract_groups_from_claims, read_bounded_json, verified_email,
     verify_oidc_id_token,
 };
-use crate::db::{
-    self, AuthTransactionRecord, IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams,
-};
-use crate::tokens::{AuthTxToken, CsrfSecret, OidcCode, OidcState, ReturnTo, SessionToken};
+use crate::tokens::{AuthTxToken, OidcCode, OidcState, SessionToken};
 
 const MAX_USER_AGENT_CHARS: usize = 256;
 
@@ -79,7 +83,7 @@ pub struct CallbackQuery {
 }
 
 struct VerifiedCallbackTx<'a> {
-    tx: AuthTransactionRecord,
+    tx: StartedSignIn,
     provider: &'a OidcProviderRuntime,
     discovery: OidcDiscoveryDoc,
     upstream_code: OidcCode,
@@ -152,7 +156,7 @@ async fn consume_and_validate_callback_tx<'a>(
     };
 
     let state_hash = upstream_state.hash();
-    let tx = match db::consume_auth_transaction(&state.pools, &tx_token.hash(), &state_hash)
+    let tx = match consume_sign_in(&state.pools, &tx_token.hash(), &state_hash)
         .await
         .context("failed consuming mcp.auth_transactions row")
     {
@@ -382,7 +386,7 @@ async fn exchange_callback_code_for_claims(
 
 async fn complete_identity_link_callback(
     state: &OAuthState,
-    tx: &AuthTransactionRecord,
+    tx: &StartedSignIn,
     provider: &OidcProviderRuntime,
     canonical_issuer: &str,
     verified: &VerifiedCallbackId,
@@ -394,13 +398,12 @@ async fn complete_identity_link_callback(
         ));
     };
     let email = verified.verified_email()?;
-    if let Err(err) = db::link_oidc_identity(
+    if let Err(err) = link_oidc_identity(
         &state.pools,
         link_user_id,
         canonical_issuer,
         &verified.claims.sub,
-        email.as_ref().map_or("", OidcEmail::as_str),
-        email.is_some(),
+        email.as_ref(),
     )
     .await
     {
@@ -446,7 +449,7 @@ fn enforce_callback_group_gate(
 
 async fn resolve_callback_user(
     state: &OAuthState,
-    tx: &AuthTransactionRecord,
+    tx: &StartedSignIn,
     provider: &OidcProviderRuntime,
     canonical_issuer: &str,
     verified: &VerifiedCallbackId,
@@ -459,24 +462,23 @@ async fn resolve_callback_user(
             ));
         };
         let email = verified.verified_email()?;
-        let redeemed = match db::redeem_invite(
+        let user_id = match redeem_invite(
             &state.pools,
             &invite_hash,
             canonical_issuer,
             &verified.claims.sub,
-            email.as_ref().map_or("", OidcEmail::as_str),
-            email.is_some(),
+            email.as_ref(),
         )
         .await
         {
-            Ok(u) => u,
+            Ok(user_id) => user_id,
             Err(err) => {
                 return Err(CallbackError::Account("Invite could not be accepted", err));
             }
         };
         state
             .record_auth_audit(
-                Some(redeemed.user_id),
+                Some(user_id),
                 AuthAuditAction::InviteRedeemed,
                 "console-ui",
                 Some(provider.options.id.as_str()),
@@ -484,14 +486,14 @@ async fn resolve_callback_user(
                 serde_json::json!({ "oidc_kid": verified.oidc_kid }),
             )
             .await;
-        return Ok((redeemed.user_id, "invite"));
+        return Ok((user_id, "invite"));
     }
 
-    match db::lookup_identity_status(&state.pools, canonical_issuer, &verified.claims.sub)
+    match find_identity(&state.pools, canonical_issuer, &verified.claims.sub)
         .await
         .context("failed querying mcp.user_identities")
     {
-        Ok(IdentityLookupStatus::Enabled(identity)) => {
+        Ok(IdentityStatus::Enabled(identity)) => {
             // A sign-in started before a revocation must not mint a session after it.
             if identity
                 .effective_tokens_valid_after()
@@ -503,17 +505,17 @@ async fn resolve_callback_user(
                 ));
             }
             if let Err(err) =
-                db::touch_identity_login(&state.pools, &identity.issuer, &identity.subject).await
+                touch_identity_login(&state.pools, &identity.issuer, &identity.subject).await
             {
                 tracing::warn!(error = %err, "failed updating mcp.user_identities.last_login_at");
             }
             Ok((identity.user.user_id, "login"))
         }
-        Ok(IdentityLookupStatus::Disabled) => Err(CallbackError::Denied(
+        Ok(IdentityStatus::Disabled) => Err(CallbackError::Denied(
             "Account disabled",
             "This myctx account is disabled.",
         )),
-        Ok(IdentityLookupStatus::NotFound) => {
+        Ok(IdentityStatus::NotFound) => {
             if !provider.options.registration.allows_jit_provisioning() {
                 return Err(CallbackError::Denied(
                     "Account not registered",
@@ -534,11 +536,9 @@ async fn resolve_callback_user(
                 subject: &verified.claims.sub,
                 preferred_username: &preferred,
                 display_name: &display,
-                email: email.as_ref().map_or("", OidcEmail::as_str),
-                email_verified: email.is_some(),
-                starter_circles: &[],
+                verified_email: email.as_ref(),
             };
-            match db::provision_oidc_user(&state.pools, &params).await {
+            match provision_oidc_user(&state.pools, &params).await {
                 Ok(provisioned) => {
                     if provisioned.created {
                         state
@@ -624,7 +624,7 @@ async fn mint_callback_web_session(
         absolute_expires_at,
         user_agent,
     };
-    if let Err(err) = db::create_web_session(&state.pools, &new_session)
+    if let Err(err) = create_web_session(&state.pools, &new_session)
         .await
         .context("failed creating mcp.web_sessions row")
     {

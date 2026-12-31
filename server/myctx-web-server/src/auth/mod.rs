@@ -15,11 +15,11 @@ use myctx_console_api::auth::{
     UserIdentityView, WebSessionView,
 };
 use myctx_console_api::endpoints;
-use myctx_identity::audit::{AuthAuditRow, list_user_auth_audit_log};
-use myctx_identity::db::{
-    ActiveWebSession, OidcIdentityRecord, list_user_identities, list_user_web_sessions,
-};
-use myctx_identity::{ConsoleSessionError, ReturnTo, WebSessionUser, encode_identity_id};
+use myctx_database::auth::audit::{AuthAuditEvent, list_my_auth_audit_events};
+use myctx_database::auth::identities::{LinkedIdentity, list_my_identities};
+use myctx_database::auth::sessions::{WebSessionSummary, list_my_web_sessions};
+use myctx_database::auth::sign_ins::ReturnTo;
+use myctx_identity::{ConsoleSessionError, WebSessionUser, encode_identity_id};
 use myctx_secret::SecretText;
 use myctx_types::{AgentId, ConnectedAccountUuid, RecordUuid, SessionUuid, SpaceName};
 use serde::Deserialize;
@@ -57,7 +57,7 @@ pub fn public_routes() -> ConsoleRouter {
 }
 
 fn web_session_view(
-    rec: ActiveWebSession,
+    rec: WebSessionSummary,
     current_session_id: SessionUuid,
     options: &HttpOptions,
 ) -> WebSessionView {
@@ -77,7 +77,7 @@ fn web_session_view(
     }
 }
 
-fn user_identity_view(rec: OidcIdentityRecord, options: &HttpOptions) -> UserIdentityView {
+fn user_identity_view(rec: LinkedIdentity, options: &HttpOptions) -> UserIdentityView {
     let id = encode_identity_id(&rec.issuer, &rec.subject);
     let provider_id = options
         .provider_by_issuer(&rec.issuer)
@@ -94,7 +94,7 @@ fn user_identity_view(rec: OidcIdentityRecord, options: &HttpOptions) -> UserIde
     }
 }
 
-fn auth_audit_entry_view(mut r: AuthAuditRow) -> AuthAuditEntryView {
+fn auth_audit_entry_view(mut r: AuthAuditEvent) -> AuthAuditEntryView {
     // Present older events with today's keys without rewriting audit history.
     let (old, new): (&[_], _) = match r.action.as_str() {
         "agent.access" => (&["items", "documents"], "records"),
@@ -125,7 +125,7 @@ async fn load_activity(
     state: &ConsoleState,
     session: &WebSessionUser,
 ) -> Result<Vec<AuthAuditEntryView>, ServiceError> {
-    let mut entries: Vec<_> = list_user_auth_audit_log(&state.sign_ins, session.user_id, 50)
+    let mut entries: Vec<_> = list_my_auth_audit_events(&state.database, &session.caller(), 50)
         .await?
         .into_iter()
         .map(auth_audit_entry_view)
@@ -298,7 +298,7 @@ async fn get_api_auth(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
-    let raw_sessions = list_user_web_sessions(&state.sign_ins, session.user_id)
+    let raw_sessions = list_my_web_sessions(&state.database, &session.caller())
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user web sessions");
@@ -308,7 +308,7 @@ async fn get_api_auth(
             )
         })?;
 
-    let raw_identities = list_user_identities(&state.sign_ins, session.user_id)
+    let raw_identities = list_my_identities(&state.database, &session.caller())
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user OIDC identities");
@@ -462,7 +462,7 @@ async fn post_api_logout(State(state): State<Arc<ConsoleState>>, headers: Header
                 "Session security token expired or invalid. Please reload and retry.",
             );
         }
-        match state.oauth.logout_web_session(&token).await {
+        match state.oauth.logout_web_session(&session).await {
             Ok(url) => logout_url = url,
             Err(err) => {
                 tracing::warn!(error = %err, session_id = %session.session_id, "error revoking web session on logout");

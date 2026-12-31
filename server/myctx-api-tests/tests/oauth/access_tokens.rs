@@ -15,9 +15,10 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use myctx_access::Access;
 use myctx_caller::AuthUser;
 use myctx_connector_host::Connections;
-use myctx_identity::audit::AuthAuditAction;
+use myctx_database::Database;
+use myctx_database::auth::audit::AuthAuditAction;
+use myctx_identity::OAuthState;
 use myctx_identity::options::{IntrospectionClientSecret, OAuthOptions};
-use myctx_identity::{OAuthState, SignIns};
 use myctx_records::Records;
 use myctx_records::changes::Changes;
 use myctx_search::Search;
@@ -166,7 +167,7 @@ fn protected(env: &TestServer, options: OAuthOptions) -> Result<Router> {
             env.config.server.trash_days,
         ),
         search: Search::new(Arc::default(), pools.clone(), env.keys.clone()),
-        sign_ins: SignIns::new(pools.clone()),
+        database: Database::new(pools.clone()),
         connections: Connections::new(pools.clone(), env.keys.clone(), mock_connectors()),
         oauth: Arc::new(OAuthState::new(options, pools)?),
         files: env.files.clone(),

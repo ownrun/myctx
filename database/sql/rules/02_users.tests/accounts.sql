@@ -39,6 +39,7 @@ DECLARE
   v_tok_expired      BYTEA := sha256('u7-invite-expired'::bytea);
   v_tok_revoke       BYTEA := sha256('u7-invite-revoke'::bytea);
   v_tok_disabled_c   BYTEA := sha256('u7-invite-disabled-creator'::bytea);
+  v_tok_disabled     BYTEA := sha256('u7-invite-disabled-account'::bytea);
   v_tok_pinned       BYTEA := sha256('u7-invite-pinned'::bytea);
   v_who_uid          UUID;
   v_who_user         TEXT;
@@ -540,7 +541,8 @@ BEGIN
     (v_tok_1,          v_newbie_uid,  v_owner1_uid,     ARRAY['u7_circle_b', 'u7_circle_a'], now() + interval '1 hour'),
     (v_tok_conflict,   v_vaulted_uid, v_owner1_uid,     '{}',                                now() + interval '1 hour'),
     (v_tok_expired,    v_vaulted_uid, v_owner1_uid,     '{}',                                now() - interval '1 minute'),
-    (v_tok_disabled_c, v_vaulted_uid, v_disabled_c_uid, ARRAY['u7_circle_a'],                now() + interval '1 hour');
+    (v_tok_disabled_c, v_vaulted_uid, v_disabled_c_uid, ARRAY['u7_circle_a'],                now() + interval '1 hour'),
+    (v_tok_disabled,   v_disabled_c_uid, v_owner1_uid,  '{}',                                now() + interval '1 hour');
 
   INSERT INTO mcp.user_invites (
     token_hash, user_id, created_by, starter_circles, expires_at,
@@ -591,6 +593,17 @@ BEGIN
   END;
   IF v_sqlstate IS DISTINCT FROM '23514' OR v_detail IS DISTINCT FROM 'invite_invalid_or_expired' THEN
     RAISE EXCEPTION 'FAIL: expired invite expected 23514/invite_invalid_or_expired, got %/%', v_sqlstate, v_detail;
+  END IF;
+
+  -- The account of the invite is disabled -> 42501/user_disabled
+  v_sqlstate := NULL; v_detail := NULL;
+  BEGIN
+    PERFORM * FROM mcp.redeem_invite(v_tok_disabled, 'https://id.example.com', 'sub-disabled', 'disabled@example.com', TRUE);
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
+  END;
+  IF v_sqlstate IS DISTINCT FROM '42501' OR v_detail IS DISTINCT FROM 'user_disabled' THEN
+    RAISE EXCEPTION 'FAIL: invite of a disabled account expected 42501/user_disabled, got %/%', v_sqlstate, v_detail;
   END IF;
 
   -- allowed_issuer mismatch -> 42501/invite_issuer_mismatch

@@ -1,31 +1,49 @@
-//! With whose rights does this run?
+//! What does the server read and change in its database?
 //!
-//! Never knows: What our records say, or which web addresses and tools there are. Of our tables, it only knows whether an
-//! account is enabled, and the names of the rules with which PostgreSQL refuses something.
+//! Never knows: Which web addresses and tools there are, or what happens in the other systems that the server talks to.
 //!
-//! The type of a transaction says it: a [`UserTx`](tx::UserTx) has the rights of one person or assistant, and a
-//! [`SystemTx`](tx::SystemTx) has no person. The caller chooses the right one, and whether it only reads. It must also
-//! commit: a transaction that is dropped is undone.
+//! Each topic is a module, so far only [`auth`]. Crates that still have queries of their own open a transaction with
+//! [`DbPools`](db::DbPools). Its type says whose rights it has: a [`UserTx`](tx::UserTx) has the rights of one person or
+//! assistant, and a [`SystemTx`](tx::SystemTx) has no person. The caller must commit: a transaction that is dropped is
+//! undone.
 //!
-//! It also turns the rows and errors of PostgreSQL into our types, because starting a transaction needs the same.
-//! `myctx-admin` uses only this part.
+//! There are two values to call the functions of the topics with. Web addresses have a [`Database`], whose
+//! functions check everything themselves. Only what `myctx-server` starts has [`DbPools`](db::DbPools), because those
+//! functions trust their caller.
 //!
-//! It talks to PostgreSQL, because only a connection can have these rights. It logs what the answer of [`from_sqlx`]
-//! leaves out: that the database is down, which column cannot be read, or an error that has no answer of its own. It
-//! also logs a failure to undo.
+//! It also turns the rows and errors of PostgreSQL into our types. `myctx-admin` uses only this part.
+//!
+//! It logs what the answer of [`from_sqlx`] leaves out: that the database is down, which column cannot be read, or an
+//! error that has no answer of its own. It also logs a failure to undo, and each entry of the log of sign-ins.
 //!
 //! It promises that a disabled account gets no transaction, and that the next user of a connection has none of the
 //! rights of the last one.
 
+pub mod auth;
 pub mod db;
 mod error;
 pub mod options;
 mod row;
+pub mod self_check;
 mod time;
 pub mod tx;
 mod uuids;
 
+use db::DbPools;
 pub use error::{answer_for_constraint, from_sqlx};
 pub use row::RowValidated;
 pub use time::RowTimestamp;
 pub use uuids::{RowEntityUuid, collect_entity_uuids, to_raw_uuids};
+
+/// What web addresses have of the database. They cannot reach the connection in it, so they can only call the
+/// functions that take it.
+#[derive(Clone)]
+pub struct Database {
+    pools: DbPools,
+}
+
+impl Database {
+    pub fn new(pools: DbPools) -> Self {
+        Self { pools }
+    }
+}

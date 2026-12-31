@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::time::Duration as StdDuration;
 
 use anyhow::{Context, Result};
+use myctx_database::auth::audit::{AuthAuditAction, NewAuthAuditEvent, insert_auth_audit_event};
 use myctx_database::db::DbPools;
 use myctx_types::{SessionUuid, UserId};
 use tokio::sync::{Mutex, RwLock};
@@ -24,7 +25,6 @@ pub use self::session::{
     AUTH_TX_TTL, AuthPruneCounts, ConsoleSessionError, SignInStart, WebSessionUser,
     decode_identity_id, encode_identity_id,
 };
-use crate::audit::{AuthAuditAction, NewAuthAuditEvent, insert_auth_audit_event};
 use crate::options::{ExternalAsOptions, OAuthOptions, SessionOptions};
 
 /// Shared external-AS Resource Server, OIDC RP BFF, Back-Channel Logout, and Invite state.
