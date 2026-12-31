@@ -197,5 +197,44 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
     fs::remove_file(&output)?;
     done(&config, &[(STORE_KEYS, &new)], &recover)?;
     assert_eq!(fs::read(&output)?, b"DEMO");
+    fs::remove_file(&output)?;
+
+    // Without the store and its settings, `--commitment` says which key is the real one.
+    let setting = |name: &str| {
+        let (_, rest) = config.split_once(&format!("{name} = \""))?;
+        rest.split('"').next()
+    };
+    let store_id = setting("store_id").context("store_id")?;
+    let commitment = setting("commitment").context("commitment")?;
+    let (hh, jj) = blob_id.shard_components();
+    let key_file = dir.join("store/keys/gen-1.age");
+    let input = dir.join("store/blobs").join(hh).join(jj).join(&id);
+    let offline = [
+        "recover-blob",
+        "--key-file",
+        key_file.to_str().context("path")?,
+        "--identity",
+        &new,
+        "--store-id",
+        store_id,
+        "--blob-id",
+        &id,
+        "--input",
+        input.to_str().context("path")?,
+        "--output",
+        to,
+    ];
+    let other_key = "0".repeat(64);
+    let offline_with = |commitment| [&offline[..], &["--commitment", commitment]].concat();
+    refused(
+        "",
+        &[],
+        &offline_with(&other_key),
+        ["commitment mismatch", "gen-1.age"],
+    )?;
+    assert!(!output.exists());
+    done("", &[], &offline_with(commitment))?;
+    assert_eq!(fs::read(&output)?, b"DEMO");
+    refused("", &[], &offline, ["--commitment", "already exists"])?;
     Ok(())
 }

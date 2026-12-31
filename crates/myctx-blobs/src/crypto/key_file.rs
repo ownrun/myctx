@@ -276,15 +276,16 @@ impl KeyFileContents {
         Ok((contents, generation_key, commitment))
     }
 
-    /// Opens a key file of the store `expected_store_id`, but does not check its commitment. This is for
-    /// recovering a file without the settings of the store.
+    /// Opens a key file of the store `expected_store_id`. Without `expected_commitment`, nobody checks that
+    /// the key is the real one. This is for recovering a file without the settings of the store.
     pub fn open_for_store(
         ciphertext: &[u8],
         identities: &AgeIdentities,
         expected_store_id: StoreId,
         expected_gen_id: Option<GenerationId>,
-    ) -> Result<(Self, GenerationKey, GenerationCommitment), KeyFileError> {
-        let (contents, generation_key, commitment) =
+        expected_commitment: Option<&GenerationCommitment>,
+    ) -> Result<(Self, GenerationKey), KeyFileError> {
+        let (contents, generation_key, _computed) =
             Self::open_unverified(ciphertext, identities, expected_gen_id)?;
         if contents.store_id != expected_store_id {
             return Err(KeyFileError::OtherStore {
@@ -292,7 +293,15 @@ impl KeyFileContents {
                 found: contents.store_id,
             });
         }
-        Ok((contents, generation_key, commitment))
+        if let Some(expected) = expected_commitment
+            && !generation_key.has_commitment(expected_store_id, contents.gen_id, expected)?
+        {
+            return Err(KeyFileError::OtherKey {
+                store_id: expected_store_id,
+                gen_id: contents.gen_id,
+            });
+        }
+        Ok((contents, generation_key))
     }
 
     /// Opens a key file, and checks its store, its generation and its commitment.
@@ -303,22 +312,13 @@ impl KeyFileContents {
         expected_gen_id: GenerationId,
         expected_commitment: &GenerationCommitment,
     ) -> Result<GenerationKey, KeyFileError> {
-        let (_contents, generation_key, _computed) = Self::open_for_store(
+        let (_contents, generation_key) = Self::open_for_store(
             ciphertext,
             identities,
             expected_store_id,
             Some(expected_gen_id),
+            Some(expected_commitment),
         )?;
-        if !generation_key.has_commitment(
-            expected_store_id,
-            expected_gen_id,
-            expected_commitment,
-        )? {
-            return Err(KeyFileError::OtherKey {
-                store_id: expected_store_id,
-                gen_id: expected_gen_id,
-            });
-        }
         Ok(generation_key)
     }
 }

@@ -1108,6 +1108,7 @@ recipients = [{recipients_toml}]
         &RecoverBlobFromFileOptions {
             key_file,
             store_id: init_outcome.store_id,
+            commitment: None,
             blob_id: large_blob_id,
             input_path: raw_ct_file,
             output_path: recovered_file.clone(),

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
-use myctx_types::{BlobId, BlobRef, StoreId};
+use myctx_types::{BlobId, BlobRef, GenerationCommitment, StoreId};
 use tokio::io::AsyncWriteExt as _;
 use uuid::Uuid;
 
@@ -101,6 +101,9 @@ impl NewOutputFile {
 pub struct RecoverBlobFromFileOptions {
     pub key_file: PathBuf,
     pub store_id: StoreId,
+    /// From the settings of the store. Without it, somebody who can write the key file and the encrypted
+    /// file can have made up both.
+    pub commitment: Option<GenerationCommitment>,
     pub blob_id: BlobId,
     pub input_path: PathBuf,
     pub output_path: PathBuf,
@@ -131,16 +134,20 @@ pub fn recover_blob_from_file(
     let key_ct = fs::read(&opts.key_file)
         .with_context(|| format!("failed to read key file {}", opts.key_file.display()))?;
 
-    let (contents, generation_key, _commitment) =
-        KeyFileContents::open_for_store(&key_ct, &identities, opts.store_id, None).with_context(
-            || {
-                format!(
-                    "failed decrypting generation key file {} for store_id {}",
-                    opts.key_file.display(),
-                    opts.store_id
-                )
-            },
-        )?;
+    let (contents, generation_key) = KeyFileContents::open_for_store(
+        &key_ct,
+        &identities,
+        opts.store_id,
+        None,
+        opts.commitment.as_ref(),
+    )
+    .with_context(|| {
+        format!(
+            "failed to open generation key file {} for store_id {}",
+            opts.key_file.display(),
+            opts.store_id
+        )
+    })?;
     let key_gen_id = contents.gen_id;
     drop(contents);
     // The private keys go away before the file is read, which can take long.
