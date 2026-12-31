@@ -135,14 +135,16 @@ pub struct SavedUpload {
 /// Why a saved upload cannot go on in this store.
 #[derive(Debug, thiserror::Error)]
 pub enum ResumeUploadError {
-    #[error("Upload store_id no longer matches live store configuration.")]
+    #[error("Upload store_id no longer matches live store configuration. Start the upload again.")]
     OtherStore,
     /// A finished file is read from the prefix of the settings, so nobody could open this one.
-    #[error("Upload began under another prefix than the store has now.")]
+    #[error("Upload began under another prefix than the store has now. Start the upload again.")]
     OtherPrefix,
-    #[error("Upload encryption generation has been revoked.")]
+    #[error("Upload encryption generation has been revoked. Start the upload again.")]
     GenerationNotLoaded,
-    #[error("Upload encryption generation commitment no longer matches the keys of the store.")]
+    #[error(
+        "Upload encryption generation commitment no longer matches the keys of the store. Start the upload again."
+    )]
     OtherKey,
     #[error(transparent)]
     Internal(anyhow::Error),
