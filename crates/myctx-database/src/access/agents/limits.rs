@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{AgentId, CircleName, NewLimits, RecordLevel, RecordUuid};
 
-use super::{AgentDirectoryEntry, AgentLimits};
+use crate::access::agents::{AgentDirectoryEntry, AgentLimits};
 use crate::access::readers::all;
 use crate::tx::UserTx;
 use crate::{from_sqlx, to_raw_uuids};
