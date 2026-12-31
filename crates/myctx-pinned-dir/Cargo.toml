@@ -3,7 +3,7 @@ name = "myctx-pinned-dir"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "Changes files of myctx in a folder, so that no link leads out of it"
+description = "Saves files in a folder, so that each one is complete or not there, and no link leads out of it"
 
 [dependencies]
 rustix = { workspace = true }

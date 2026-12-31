@@ -95,11 +95,18 @@ fn open_dir_for_overlap(name: &StoreName, path: &Path) -> Result<Option<PinnedDi
     }
 }
 
-/// Canonicalize `nearest` (an existing ancestor of a not-yet-created store root) and collect
-/// `(st_dev, st_ino)` for it and every ancestor up to the filesystem root.
-fn canonical_ancestor_identities(nearest: &Path) -> Result<HashSet<DirIdentity>, DirError> {
-    fs::canonicalize(nearest)
-        .map_err(|err| DirError::io("resolving ancestor", nearest, err))?
+/// The folders above the opened folder `dir`, up to the root of the disk.
+fn identities_above(dir: &PinnedDir) -> Result<HashSet<DirIdentity>, DirError> {
+    let above = canonical_ancestor_identities(&dir.path().join(".."))?;
+    // Otherwise these are the folders above another one, which somebody put at the same path.
+    dir.verify_mount_identity()?;
+    Ok(above)
+}
+
+/// The existing folder `path` and all folders above it, up to the root of the disk.
+fn canonical_ancestor_identities(path: &Path) -> Result<HashSet<DirIdentity>, DirError> {
+    fs::canonicalize(path)
+        .map_err(|err| DirError::io("resolving ancestor", path, err))?
         .ancestors()
         .map(|anc| {
             fs::metadata(anc)
@@ -115,7 +122,7 @@ fn refuse_overlap_of_pair(
     a_ancestors: &HashSet<DirIdentity>,
     b_name: &StoreName,
     b_dir: &PinnedDir,
-    b_ancestors: &[DirIdentity],
+    b_ancestors: &HashSet<DirIdentity>,
 ) -> Result<(), OverlapError> {
     let a = || StoreFolder::new(a_name, a_dir.path());
     let b = || StoreFolder::new(b_name, b_dir.path());
@@ -148,15 +155,13 @@ pub fn refuse_overlapping_stores(stores: &[(StoreName, PathBuf)]) -> Result<(), 
         return Ok(());
     }
 
-    let mut opened: Vec<(&StoreName, PinnedDir, Vec<DirIdentity>)> =
+    let mut opened: Vec<(&StoreName, PinnedDir, HashSet<DirIdentity>)> =
         Vec::with_capacity(stores.len());
     stores.iter().try_for_each(|(name, path)| {
         let Some(dir) = open_dir_for_overlap(name, path)? else {
             return Ok(());
         };
-        let ancestors = dir
-            .ancestor_identities()
-            .map_err(check_failed(name, path))?;
+        let ancestors = identities_above(&dir).map_err(check_failed(name, path))?;
         opened.push((name, dir, ancestors));
         Ok(())
     })?;
@@ -256,11 +261,8 @@ pub fn refuse_overlap_of_opened(
     sibling_roots: &[(StoreName, PathBuf)],
 ) -> Result<(), OverlapError> {
     let target_id = target_dir.identity();
-    let target_ancestors = target_dir
-        .ancestor_identities()
-        .map_err(check_failed(target_store, target_dir.path()))?
-        .into_iter()
-        .collect();
+    let target_ancestors =
+        identities_above(target_dir).map_err(check_failed(target_store, target_dir.path()))?;
 
     sibling_roots
         .iter()
@@ -270,8 +272,7 @@ pub fn refuse_overlap_of_opened(
             }
             match open_dir_for_overlap(other_name, other_path)? {
                 Some(other_dir) => {
-                    let other_ancestors = other_dir
-                        .ancestor_identities()
+                    let other_ancestors = identities_above(&other_dir)
                         .map_err(check_failed(other_name, other_path))?;
                     refuse_overlap_of_pair(
                         target_store,
@@ -304,10 +305,9 @@ pub fn refuse_overlap_of_opened(
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use anyhow::Result;
-    use myctx_pinned_dir::create_root_dir_0700_and_sync_parent;
     use myctx_test_basics::TestTempDir;
 
     use super::*;
@@ -318,9 +318,9 @@ mod tests {
         let dir_a = base.join("a");
         let dir_nested = dir_a.join("sub");
         let dir_b = base.join("b");
-        let _ = create_root_dir_0700_and_sync_parent(&dir_a)?;
-        let _ = create_root_dir_0700_and_sync_parent(&dir_nested)?;
-        let _ = create_root_dir_0700_and_sync_parent(&dir_b)?;
+        let _ = PinnedDir::open_or_create_root(&dir_a)?;
+        let _ = PinnedDir::open_or_create_root(&dir_nested)?;
+        let _ = PinnedDir::open_or_create_root(&dir_b)?;
 
         let name_a = StoreName::try_new("store_a")?;
         let name_b = StoreName::try_new("store_b")?;
@@ -377,6 +377,45 @@ mod tests {
         Ok(())
     }
 
+    /// The server may pass through a folder of the system, but not list it.
+    #[test]
+    fn stores_can_lie_in_a_folder_that_the_server_cannot_read() -> Result<()> {
+        let base = TestTempDir::new("overlap-unreadable")?;
+        let parent = base.join("parent");
+        let stores = ["a", "b"]
+            .into_iter()
+            .map(|name| Ok((StoreName::try_new(name)?, parent.join(name))))
+            .collect::<Result<Vec<_>>>()?;
+        stores
+            .iter()
+            .try_for_each(|(_, path)| PinnedDir::open_or_create_root(path).map(drop))?;
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o300))?;
+        let checked = refuse_overlapping_stores(&stores);
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700))?;
+        checked?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_that_was_moved_into_another_store_is_refused() -> Result<()> {
+        let base = TestTempDir::new("overlap-moved")?;
+        let (path, other) = (base.join("new"), base.join("other"));
+        let opened = PinnedDir::open_or_create_root(&path)?;
+        PinnedDir::open_or_create_root(&other)?;
+        let others = [(StoreName::try_new("other")?, other.clone())];
+        let check = || {
+            refuse_overlap_of_opened(&StoreName::try_new("new")?, &opened, &others)
+                .map_err(anyhow::Error::from)
+        };
+        check()?;
+
+        fs::rename(&path, other.join("moved"))?;
+        assert!(check().is_err());
+        fs::create_dir(&path)?;
+        assert!(check().is_err());
+        Ok(())
+    }
+
     #[test]
     fn stage2_post_open_overlap_validates_target_and_siblings() -> Result<()> {
         let base = TestTempDir::uncreated("overlap-post-open-overlap");
@@ -384,10 +423,10 @@ mod tests {
         let dir_sibling = base.join("sibling");
         let dir_inside_target = dir_target.join("child");
         let dir_inside_sibling = dir_sibling.join("nested");
-        let target_safe = create_root_dir_0700_and_sync_parent(&dir_target)?;
-        let _ = create_root_dir_0700_and_sync_parent(&dir_sibling)?;
-        let _ = create_root_dir_0700_and_sync_parent(&dir_inside_target)?;
-        let nested_safe = create_root_dir_0700_and_sync_parent(&dir_inside_sibling)?;
+        let target_safe = PinnedDir::open_or_create_root(&dir_target)?;
+        let _ = PinnedDir::open_or_create_root(&dir_sibling)?;
+        let _ = PinnedDir::open_or_create_root(&dir_inside_target)?;
+        let nested_safe = PinnedDir::open_or_create_root(&dir_inside_sibling)?;
 
         let target_name = StoreName::try_new("local_enc")?;
         let sib_name = StoreName::try_new("local")?;
@@ -468,7 +507,7 @@ mod tests {
     -> Result<()> {
         let base = TestTempDir::new("overlap-precreate")?;
         let sib_root = base.join("sibling");
-        let _ = create_root_dir_0700_and_sync_parent(&sib_root)?;
+        let _ = PinnedDir::open_or_create_root(&sib_root)?;
         let link_to_sib = base.join("link_to_sib");
         symlink(&sib_root, &link_to_sib)?;
 

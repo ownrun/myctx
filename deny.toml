@@ -16,7 +16,7 @@ deny = [
   { crate = "myctx-file-encryption", reason = "only the file stores encrypt files and have their keys", wrappers = [
     "myctx-blobs",
   ] },
-  { crate = "myctx-pinned-dir", reason = "only the file stores work in folders that somebody could replace", wrappers = [
+  { crate = "myctx-pinned-dir", reason = "only the file stores have folders of their own on a disk", wrappers = [
     "myctx-blobs",
   ] },
   { crate = "myctx-s3", reason = "only the file stores talk to S3", wrappers = [
