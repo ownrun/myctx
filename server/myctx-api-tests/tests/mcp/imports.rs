@@ -1044,16 +1044,19 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
     // The other mailbox still has its hits.
     let found = json!({ "in": ["mail"], "query": "weekly" });
     let found = env.tool_ok(&jwt, "search", found).await?;
-    for group in json_arr(&found, "groups")? {
-        let failed = group["account_id"] == *id;
-        assert_eq!(
-            group["state"],
-            if failed { "failed" } else { "ok" },
-            "{found}"
-        );
-        assert_eq!(group["error"].is_string(), failed, "{found}");
-        assert_eq!(json_arr(group, "hits")?.is_empty(), failed, "{found}");
-    }
+    json_arr(&found, "groups")?
+        .iter()
+        .try_for_each(|group| -> Result<()> {
+            let failed = group["account_id"] == *id;
+            assert_eq!(
+                group["state"],
+                if failed { "failed" } else { "ok" },
+                "{found}"
+            );
+            assert_eq!(group["error"].is_string(), failed, "{found}");
+            assert_eq!(json_arr(group, "hits")?.is_empty(), failed, "{found}");
+            Ok(())
+        })?;
     // A cursor goes on with its own mailbox and asks no other.
     let next = json!({ "in": ["mail"], "query": "weekly", "cursor": cursor });
     let next = env.tool_ok(&jwt, "search", next).await?;
@@ -1352,10 +1355,13 @@ pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
         let both = json!({ "in": ["mail", "connected_files"], "status": status });
         let found = env.tool_ok(&jwt, "search", both).await?;
         let mut places = Vec::new();
-        for group in json_arr(&found, "groups")? {
-            assert_eq!(group["state"], "ok", "{found}");
-            places.extend(json_arr(group, "hits")?.iter().map(|_| group["in"].clone()));
-        }
+        json_arr(&found, "groups")?
+            .iter()
+            .try_for_each(|group| -> Result<()> {
+                assert_eq!(group["state"], "ok", "{found}");
+                places.extend(json_arr(group, "hits")?.iter().map(|_| group["in"].clone()));
+                Ok(())
+            })?;
         Ok(places)
     };
     let saved = async |item: &str| -> Result<Value> {
