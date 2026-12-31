@@ -808,8 +808,9 @@ Row rules decide this.
 
 | Entry | Who | From when |
 | --- | --- | --- |
-| Changes to a record, its shares and circle links, and that its contents were missing | Everyone who may read the record. An assistant not for a sensitive one, also with an approval | Since access started |
+| Changes to a record, its shares and circle links | Everyone who may read the record. An assistant not for a sensitive one, also with an approval | Since access started |
 | Links between records | Who may read both records | Since access to both started |
+| That the contents of a file were missing | Owners, only in the console | Since access started |
 | Who opened a record | Owners, and each person their own, only in the console | Since access started |
 | That a record was removed for good | The people who were its owners then, only in the console | All |
 | Circles and their members | Members, with `context:read`. A limited assistant only for its selected circles | All |

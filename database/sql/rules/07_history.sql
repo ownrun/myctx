@@ -43,7 +43,8 @@ GRANT SELECT (
   changed_fields, old_data, new_data
 ) ON context.audit_log TO myctx_user;
 -- The log of a record belongs to the text, because a reason can hold something private. People see what
--- happened since they got access. Only owners see who else opened it, and only in the console.
+-- happened since they got access. Only owners see who else opened it and that contents are missing, and only in the
+-- console: the entry can name a version that others cannot see.
 CREATE POLICY read ON context.audit_log FOR SELECT
 USING (CASE
   WHEN table_name IN ('context.circles', 'context.circle_members')
@@ -59,7 +60,7 @@ USING (CASE
     context.may_read(record_id)
     AND changed_at >= context.my_record_added_at(record_id)
     AND (
-      action <> 'READ' OR (SELECT context.is_console())
+      action NOT IN ('READ', 'MISSING') OR (SELECT context.is_console())
       AND (changed_by = context.acting_user_id() OR context.my_record_access(record_id) = 3)
     )
     AND (
