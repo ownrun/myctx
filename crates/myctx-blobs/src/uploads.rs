@@ -25,7 +25,7 @@ use crate::crypto::{
     open_lcb2_footer, serialize_sha256_checkpoint, unwrap_file_key, wrap_file_key,
 };
 use crate::options::{RecipientPolicy, S3StoreOptions};
-use crate::s3::MAX_UPLOAD_PARTS;
+use crate::s3::{ByteRange, MAX_UPLOAD_PARTS};
 pub use crate::s3::{CompletedPart, S3Error};
 use crate::s3_encrypted_store::S3EncryptedBlobStore;
 
@@ -418,47 +418,20 @@ impl ResumedUpload {
             return FinishedUpload::Damaged(anyhow::anyhow!("ciphertext length overflow"));
         };
 
-        let range = format!(
-            "bytes={}-{}",
-            expected_ct_len - LCB2_FOOTER_BYTES,
-            expected_ct_len - 1
-        );
-        let resp = match self
-            .store
-            .s3_client()
-            .get_object(&saved.s3_key, Some(&range), None)
-            .await
-        {
-            Ok(r) => r,
+        let range = ByteRange::Span {
+            first: expected_ct_len - LCB2_FOOTER_BYTES,
+            last: expected_ct_len - 1,
+            total: expected_ct_len,
+        };
+        let client = self.store.s3_client();
+        let resp = match client.get_range(&saved.s3_key, range, None).await {
+            Ok((resp, _)) => resp,
             Err(S3Error::NotFound { .. }) => return FinishedUpload::Absent,
-            Err(S3Error::RangeNotSatisfiable { message, .. }) => {
-                return FinishedUpload::Damaged(anyhow::anyhow!(
-                    "S3 416 Range Not Satisfiable on EOF footer fetch: {message}"
-                ));
+            Err(err @ (S3Error::RangeNotSatisfiable { .. } | S3Error::OtherRange { .. })) => {
+                return FinishedUpload::Damaged(err.into());
             }
             Err(err) => return FinishedUpload::Unchecked(err),
         };
-
-        let Some(cr) = resp.content_range else {
-            return FinishedUpload::Damaged(anyhow::anyhow!(
-                "missing Content-Range header on EOF footer fetch"
-            ));
-        };
-        if cr.total != expected_ct_len
-            || cr.start != expected_ct_len - LCB2_FOOTER_BYTES
-            || cr.end_inclusive != expected_ct_len - 1
-        {
-            return FinishedUpload::Damaged(anyhow::anyhow!(
-                "EOF footer Content-Range mismatch: got {cr:?}, expected total {expected_ct_len}"
-            ));
-        }
-        if let Some(cl) = resp.content_length
-            && cl != LCB2_FOOTER_BYTES
-        {
-            return FinishedUpload::Damaged(anyhow::anyhow!(
-                "EOF footer Content-Length {cl} != {LCB2_FOOTER_BYTES}"
-            ));
-        }
         let etag = resp.etag.clone();
         let footer_bytes = match resp.into_bytes_bounded(LCB2_FOOTER_BYTES as usize).await {
             Ok(b) => b,

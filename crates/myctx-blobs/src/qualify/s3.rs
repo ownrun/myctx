@@ -1,10 +1,9 @@
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
-use http::StatusCode;
 use myctx_types::blob::LCB2_FULL_RECORD_BYTES;
 
 use crate::options::{S3Connection, S3Credentials};
-use crate::s3::{PutCondition, S3Client};
+use crate::s3::{ByteRange, PutCondition, S3Client};
 
 /// Result of [`qualify_s3_store`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,19 +137,15 @@ pub async fn qualify_s3_store(
         };
 
         // 5. GetObject Range + live If-Match -> 206 Partial Content
-        let got_range = client
-            .get_object(&cas_key, Some("bytes=2-5"), Some(&put2.etag))
+        let digits = |first, last| ByteRange::Span {
+            first,
+            last,
+            total: 16,
+        };
+        let (got_range, _) = client
+            .get_range(&cas_key, digits(2, 5), Some(&put2.etag))
             .await
             .context("qualification: GetObject Range + If-Match failed")?;
-        if got_range.status != StatusCode::PARTIAL_CONTENT {
-            anyhow::bail!("qualification: expected 206, got {}", got_range.status);
-        }
-        let cr = got_range
-            .content_range
-            .context("qualification: Range GET missing Content-Range")?;
-        if cr.start != 2 || cr.end_inclusive != 5 || cr.total != 16 {
-            anyhow::bail!("qualification: unexpected Content-Range {cr:?}");
-        }
         let slice = got_range
             .into_bytes_bounded(64)
             .await
@@ -161,7 +156,7 @@ pub async fn qualify_s3_store(
 
         // 6. GetObject Range + stale If-Match -> 412
         let get_stale = client
-            .get_object(&cas_key, Some("bytes=0-3"), Some(stale_etag))
+            .get_range(&cas_key, digits(0, 3), Some(stale_etag))
             .await
             .err()
             .context("qualification: provider ignored stale If-Match on GetObject!")?;
@@ -171,7 +166,7 @@ pub async fn qualify_s3_store(
 
         // 7. GetObject out-of-bounds Range -> 416
         let get_oob = client
-            .get_object(&cas_key, Some("bytes=100-200"), None)
+            .get_range(&cas_key, digits(100, 200), None)
             .await
             .err()
             .context("qualification: provider did not return 416 for OOB range!")?;
