@@ -4,12 +4,12 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
 use myctx_caller::{Caller, SecretClient, ServiceError};
-use myctx_db::db::DbPools;
-use myctx_db::from_sqlx;
-use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowEntityUuid, RowValidated, StoredText};
 use myctx_records::files::place::UploadPlace;
 use myctx_secret::SecretText;
+use myctx_transactions::db::DbPools;
+use myctx_transactions::from_sqlx;
+use myctx_transactions::tx::UserTx;
+use myctx_transactions::{Keys, RowEntityUuid, RowValidated, StoredText};
 use myctx_types::{
     AgentId, AuditReason, AuthScope, DbRole, EffectiveScopes, FileLinkKind, RecordText, RecordUuid,
     TokenHash, UploadOutcome, UserId, VersionUuid,

@@ -9,6 +9,7 @@ members = [
   "crates/myctx-net-guard",
   "crates/myctx-sealing",
   "crates/myctx-secret",
+  "crates/myctx-transactions",
   "database/myctx-schema",
   "database/myctx-schema-tests",
   "domain/myctx-console-api",
@@ -24,7 +25,6 @@ members = [
   "server/myctx-connector-bitwarden",
   "server/myctx-connector-host",
   "server/myctx-connector-imap",
-  "server/myctx-db",
   "server/myctx-identity",
   "server/myctx-mcp",
   "server/myctx-records",
@@ -102,7 +102,6 @@ myctx-connector-imap = { path = "server/myctx-connector-imap" }
 myctx-connector-paperless = { path = "crates/myctx-connector-paperless" }
 myctx-console-api = { path = "domain/myctx-console-api" }
 myctx-console-tests = { path = "webapp/myctx-console-tests" }
-myctx-db = { path = "server/myctx-db" }
 myctx-email = { path = "crates/myctx-email" }
 myctx-hidden-text = { path = "crates/myctx-hidden-text" }
 myctx-identity = { path = "server/myctx-identity" }
@@ -119,6 +118,7 @@ myctx-server = { path = "server/myctx-server" }
 myctx-test-basics = { path = "server/myctx-test-basics" }
 myctx-test-server = { path = "server/myctx-test-server" }
 myctx-test-stores = { path = "server/myctx-test-stores" }
+myctx-transactions = { path = "crates/myctx-transactions" }
 myctx-transfers = { path = "server/myctx-transfers" }
 myctx-types = { path = "domain/myctx-types" }
 myctx-web-server = { path = "server/myctx-web-server" }

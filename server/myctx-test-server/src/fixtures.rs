@@ -17,10 +17,6 @@ use myctx_caller::Caller;
 use myctx_config::stores::open_registry;
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
 use myctx_connector_host::ConnectedAccountSyncEngine;
-use myctx_db::Keys;
-use myctx_db::db::DbPools;
-use myctx_db::options::DatabaseUrl;
-use myctx_db::tx::UserTx;
 use myctx_identity::db::{NewWebSession, create_web_session};
 use myctx_identity::{CsrfSecret, OAuthState, SessionToken};
 use myctx_records::signals::Signals;
@@ -30,6 +26,10 @@ use myctx_schema_tests::{
 use myctx_server::options::{file_options, oauth_options, pool_options, sync_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_basics::TestTempDir;
+use myctx_transactions::Keys;
+use myctx_transactions::db::DbPools;
+use myctx_transactions::options::DatabaseUrl;
+use myctx_transactions::tx::UserTx;
 use myctx_transfers::FilesState;
 use myctx_types::{
     BlobPutResult, BlobRef, EffectiveScopes, EmbeddingProfile, FILE_EXTRACTOR_VERSION, RecordUuid,

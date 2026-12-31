@@ -17,7 +17,7 @@ use crate::from_sqlx;
 /// The types do not mix:
 ///
 /// ```compile_fail,E0308
-/// use myctx_db::tx::{SystemTx, UserTx};
+/// use myctx_transactions::tx::{SystemTx, UserTx};
 ///
 /// async fn save(_tx: &mut UserTx) {}
 ///

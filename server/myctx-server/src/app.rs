@@ -7,13 +7,13 @@ use myctx_access::Access;
 use myctx_config::Config;
 use myctx_config::search::search_options;
 use myctx_connector_host::{ConnectedAccountsHandle, Connections};
-use myctx_db::db::DbPools;
 use myctx_identity::{OAuthState, SignIns};
 use myctx_mcp::ToolDeps;
 use myctx_records::Records;
 use myctx_records::changes::Changes;
 use myctx_records::signals::Signals;
 use myctx_search::Search;
+use myctx_transactions::db::DbPools;
 use myctx_transfers::{FileTransfers, FilesState};
 use myctx_web_server::{Readiness, WebServer};
 
@@ -120,8 +120,8 @@ mod tests {
     use axum::routing::get;
     use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_config::{Config, RuntimeSecrets};
-    use myctx_db::db::DbPools;
     use myctx_identity::OAuthState;
+    use myctx_transactions::db::DbPools;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt as _;
 

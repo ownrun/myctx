@@ -1,7 +1,7 @@
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};
-use myctx_db::db::DbPools;
-use myctx_db::from_sqlx;
+use myctx_transactions::db::DbPools;
+use myctx_transactions::from_sqlx;
 use myctx_types::{ConnectedAccountUuid, SyncPart};
 use serde_json::Value;
 

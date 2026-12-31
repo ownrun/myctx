@@ -3,11 +3,11 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_caller::{Caller, ServiceError};
-use myctx_db::db::DbPools;
-use myctx_db::tx::UserTx;
-use myctx_db::{RowEntityUuid, collect_entity_uuids, from_sqlx};
 use myctx_records::quotas;
 use myctx_records::signals::Signals;
+use myctx_transactions::db::DbPools;
+use myctx_transactions::tx::UserTx;
+use myctx_transactions::{RowEntityUuid, collect_entity_uuids, from_sqlx};
 use myctx_types::{
     EffectiveScopes, EmbeddingModelKey, EmbeddingProfile, RecordUuid, UserId, VersionUuid,
 };

@@ -3,9 +3,9 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_access::users::EnabledUser;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_db::db::DbPools;
-use myctx_db::{RowEntityUuid, RowTimestamp, from_sqlx};
 use myctx_secret::KeyLengthError;
+use myctx_transactions::db::DbPools;
+use myctx_transactions::{RowEntityUuid, RowTimestamp, from_sqlx};
 use myctx_types::{
     AuthTransactionPurpose, AuthTxUuid, CircleName, DbRole, DisplayName, OidcProviderId,
     OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId,

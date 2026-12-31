@@ -9,8 +9,8 @@ use myctx_blobs::{
 };
 use myctx_config::stores::s3_connection;
 use myctx_config::{Config, FilesConfig, StoreConfig};
-use myctx_db::RowEntityUuid;
-use myctx_db::options::DatabaseUrl;
+use myctx_transactions::RowEntityUuid;
+use myctx_transactions::options::DatabaseUrl;
 use myctx_types::{BlobId, BlobRef, StoreId, StoreKind, StoreName};
 use serde::Serialize;
 use sqlx::Row as _;

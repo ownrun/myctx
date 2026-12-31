@@ -23,7 +23,7 @@ use myctx_connector_api::{Connector, Items};
 pub use myctx_connector_api::{
     DocumentDetails, Login, PasswordItemKind, Preview, RevealedSecret, Settings,
 };
-use myctx_db::db::DbPools;
+use myctx_transactions::db::DbPools;
 use myctx_types::ConnectorKind;
 use serde_json::Value;
 pub use store::{

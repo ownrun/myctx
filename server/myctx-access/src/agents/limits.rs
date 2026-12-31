@@ -2,8 +2,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_db::tx::UserTx;
-use myctx_db::{from_sqlx, to_raw_uuids};
+use myctx_transactions::tx::UserTx;
+use myctx_transactions::{from_sqlx, to_raw_uuids};
 use myctx_types::{
     AgentId, CircleName, NewLimits, RecordLevel, RecordUuid, USE_CONNECTED_ACCOUNTS_ALLOWS,
     USE_PASSWORDS_ALLOWS,

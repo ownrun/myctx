@@ -10,9 +10,9 @@ use myctx_access::readers::ChangedRecord;
 use myctx_access::rights::{RecordChange, RecordsToChange};
 use myctx_access::sharing::FileLeftOut;
 use myctx_caller::{Caller, ServiceError};
-use myctx_db::db::DbPools;
-use myctx_db::tx::UserTx;
-use myctx_db::{Keys, from_sqlx};
+use myctx_transactions::db::DbPools;
+use myctx_transactions::tx::UserTx;
+use myctx_transactions::{Keys, from_sqlx};
 use myctx_types::{AssistantAction, Sha256Hex};
 
 pub use self::asked::{Request, answer_request, ask_action, open_request};

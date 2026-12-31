@@ -1,6 +1,6 @@
 //! The only code that has the rights of the person because an assistant asked. It tries the change and undoes it.
 use myctx_caller::{Caller, ServiceError};
-use myctx_db::from_sqlx;
+use myctx_transactions::from_sqlx;
 use myctx_types::{AUDIT_ACTOR_UI, AssistantAction, EffectiveScopes};
 
 use super::Changes;

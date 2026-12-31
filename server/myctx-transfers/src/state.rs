@@ -3,11 +3,11 @@ use std::time::Duration;
 
 use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_caller::ServiceError;
-use myctx_db::db::DbPools;
-use myctx_db::from_sqlx;
 use myctx_records::files::contents::{NewContents, UploadedFileResult};
 use myctx_records::signals::Signals;
 use myctx_secret::SecretText;
+use myctx_transactions::db::DbPools;
+use myctx_transactions::from_sqlx;
 use myctx_types::RecordText;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

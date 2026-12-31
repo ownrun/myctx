@@ -17,8 +17,8 @@ use myctx_connector_host::{
 use myctx_connector_imap::{
     ImapTransport as _, LiveImapTransport, check_login, settings_of, validate_and_normalize,
 };
-use myctx_db::db::DbPools;
 use myctx_records::signals::Signals;
+use myctx_transactions::db::DbPools;
 use myctx_transfers::FileStore;
 use myctx_types::{
     ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, EffectiveScopes, ImapTlsMode,

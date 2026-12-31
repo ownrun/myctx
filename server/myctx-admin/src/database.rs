@@ -6,13 +6,13 @@ use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use myctx_config::{OldSourcesKey, load_old_secrets_key, load_old_sources_key};
 use myctx_connector_host::{Connectors, LoginBinding};
-pub use myctx_db::options::DatabaseUrl;
 use myctx_schema::{
     MIGRATOR, OldLogin, SETUP_SQL, SecretField, Secrets, applied_migrations, check_access,
     check_version, up_migrations,
 };
 use myctx_sealing::{DataKey, SealedValue};
 use myctx_secret::SecretText;
+pub use myctx_transactions::options::DatabaseUrl;
 use myctx_types::{ConnectedAccountUuid, UserId};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};

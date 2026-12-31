@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use jiff::Timestamp;
 use myctx_access::{MyCircleRow, check_access_once, load_my_circles, load_whoami};
 use myctx_caller::{Caller, ServiceError};
-use myctx_db::tx::UserTx;
-use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_transactions::tx::UserTx;
+use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SpaceName};
 use sqlx::Row;
 

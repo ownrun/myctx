@@ -6,12 +6,12 @@ use anyhow::{Context, Result};
 use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
 use myctx_blobs::LocalPlaintextBlobStore;
-use myctx_db::tx::UserTx;
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_server::fixtures::{
     NewFile, TestServer, WebClient, assert_no_store_headers, header_str, json_arr, json_str,
     json_uuid,
 };
+use myctx_transactions::tx::UserTx;
 use myctx_transfers::FilesState;
 use myctx_types::RecordUuid;
 use serde_json::{Value, json};
@@ -1570,7 +1570,7 @@ async fn verify_preview_disabled_connected_accounts_and_triage_check(
     let console_pool = sqlx::postgres::PgPoolOptions::new().connect_lazy(&env.proxy_url)?;
     let disabled_app = build_app(ServerComponents {
         config: env.config.clone(),
-        pools: myctx_db::db::DbPools::from_pools(
+        pools: myctx_transactions::db::DbPools::from_pools(
             console_pool.clone(),
             console_pool.clone(),
             env.config.server.db_statement_timeout.into_inner(),

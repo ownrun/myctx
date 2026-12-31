@@ -49,7 +49,7 @@ flowchart TB
         IDN["myctx-identity"] --> ACC
     end
     subgraph P2["2 Database"]
-        DB["myctx-db"]
+        DB["myctx-transactions"]
         SCH["myctx-schema"]
     end
     subgraph P1["1 Engines: no database, no settings"]
@@ -133,17 +133,17 @@ Each promise needs only the crates in the last column, not the whole code.
 
 | Promise | Why it holds | Read |
 | --- | --- | --- |
-| The server never works as the owner of the database | Only `myctx-admin` can, and `myctx-server` cannot use that crate | `myctx-admin`, `myctx-db` |
+| The server never works as the owner of the database | Only `myctx-admin` can, and `myctx-server` cannot use that crate | `myctx-admin`, `myctx-transactions` |
 | All that shares a record or moves it to another space is in one place | Only one service does it. PostgreSQL decides what that allows | `myctx-access`, `database/sql/rules/` |
 | All that takes a record out of sight or brings it back is in one place | Only one service archives, deletes and restores. PostgreSQL decides who sees it then | `myctx-records`, `database/sql/rules/` |
 | The server makes a change for an assistant with the rights of the person only if the person allowed that change | One private function has these rights. It is alone in its file, and it always undoes what it tries. The click of the person makes the change, in the transaction that answers the request. PostgreSQL lets only the console answer. A file that makes a `Caller` needs an exception from Clippy, and a test refuses one that covers more than one function or statement | `changes/attempt.rs` in `myctx-records`, `context.answer_request` in `10_approvals.sql`, a search for `clippy::disallowed_methods` |
-| Routes and tools cannot open a transaction | They cannot use `myctx-db`. They only know `myctx-caller` and the services | `deny.toml` |
+| Routes and tools cannot open a transaction | They cannot use `myctx-transactions`. They only know `myctx-caller` and the services | `deny.toml` |
 | An address that a person enters cannot reach our own network | Connectors open every connection through one crate | `myctx-net-guard` |
 | All tools for assistants are in one place | One crate, without SQL | `myctx-mcp` |
 | Routes and tools cannot open a stored file without a check of who asks | They have no access to the file stores. They save new bytes and get files through one service, which asks PostgreSQL first | `myctx-transfers`, `database/sql/rules/` |
 | The code for documents cannot touch stored bytes | It has no access to the file store | `myctx-records` |
 | A file link does only what it was made for | All that works with a file link, also without sign-in, is in one crate | `myctx-transfers` |
-| A web address or a tool cannot use a key | Only services get the opened keys | `myctx-sealing`, `myctx-db` |
+| A web address or a tool cannot use a key | Only services get the opened keys | `myctx-sealing`, `myctx-transactions` |
 | A connector sees neither our records nor another login | It has no way to the database. It gets one login for one call | The crate of that connector |
 | Text from others cannot run code in the console | One crate turns it into plain parts and drops unsafe links. The console never inserts HTML | `myctx-markdown` |
 | A text that somebody saves shows a person the same as an assistant reads | The shared types refuse the rest, and an import marks it | `myctx-hidden-text`, `myctx-types` |

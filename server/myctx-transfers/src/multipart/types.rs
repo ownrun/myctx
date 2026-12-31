@@ -3,10 +3,10 @@ use jiff::Timestamp;
 use myctx_blobs::options::S3StoreOptions;
 use myctx_blobs::uploads::{CompletedPart, MultipartFraming, SavedUpload};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_db::db::DbPools;
-use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, StoredText, from_sqlx};
 use myctx_records::files::place::UploadPlace;
 use myctx_secret::SecretText;
+use myctx_transactions::db::DbPools;
+use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, StoredText, from_sqlx};
 use myctx_types::{
     GenerationId, MultipartUploadStatus, RecordUuid, Sha256Hex, StoreName, TokenHash, UploadUuid,
     UserId, Username, VersionUuid,
