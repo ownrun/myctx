@@ -16,10 +16,10 @@ use chacha20poly1305::aead::{Aead as _, KeyInit as _, Payload};
 use futures_util::stream;
 use hkdf::Hkdf;
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
-use myctx_blobs::options::{EncryptionOptions, PinnedGeneration};
-use myctx_blobs::uploads::{
+use myctx_blobs::multipart_uploads::{
     CompletedPart, FinishUploadOutcome, MultipartUploadStore, RunningHash, SavedUpload,
 };
+use myctx_blobs::options::{EncryptionOptions, PinnedGeneration};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, S3EncryptedBlobStore};
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{
@@ -233,8 +233,9 @@ async fn a_local_store_opens_saved_files() -> Result<()> {
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
 
+    use myctx_blobs::LocalEncryptedBlobStore;
+    use myctx_blobs::maintenance::local_store_backup_paths;
     use myctx_blobs::options::LocalEncryptedOptions;
-    use myctx_blobs::{LocalEncryptedBlobStore, local_store_backup_paths};
 
     let dir = TestTempDir::new("saved-store")?;
     let set_mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));

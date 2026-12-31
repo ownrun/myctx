@@ -10,43 +10,31 @@
 //!   numbered keys, called generations. Each is in a file `keys/gen-<N>.age`, encrypted for the `age` keys in the
 //!   options. In a folder, the file `.myctx-store` says which store it is.
 //!
-//! [`uploads`] saves a large file in parts, also after a restart. [`maintenance`] makes and replaces keys, and gets
+//! [`multipart_uploads`] saves a large file in parts, also after a restart. [`maintenance`] makes and replaces keys, and gets
 //! files back without a server.
 //!
 //! Keeping files is the task of this crate, so it uses the disk, and S3 through `myctx-s3`. It logs only what it
 //! does not return, such as a cleanup that failed.
 
-mod backup;
 mod blob_store;
 mod encrypted_store;
-mod file_age;
-mod key_files;
-mod layout;
-mod local_encrypted_store;
+mod local_folder;
 mod local_plaintext_store;
 pub mod maintenance;
 pub mod options;
-mod overlap;
-mod qualify;
-mod registry;
-mod s3_encrypted_store;
-pub mod uploads;
+mod store_registry;
 
-pub use backup::local_store_backup_paths;
 pub use blob_store::{
     BlobDeleteBatchResult, BlobListEntry, BlobListPage, BlobRangeStream, BlobStore, BlobStoreGc,
 };
-pub use encrypted_store::EncryptedStore;
-pub use key_files::OpenStoreError;
-pub use layout::LocalStoreError;
-pub use local_encrypted_store::{LocalEncryptedBlobStore, LocalEncryptedGcStore, TmpSweepStats};
+pub use encrypted_store::key_files::OpenStoreError;
+pub use encrypted_store::local::{LocalEncryptedBlobStore, LocalEncryptedGcStore, TmpSweepStats};
+pub use encrypted_store::s3::{S3EncryptedBlobStore, S3EncryptedGcStore, UploadCleanupError};
+pub use encrypted_store::{EncryptedStore, multipart_uploads};
+pub use local_folder::layout::LocalStoreError;
+pub use local_folder::overlap::{OverlapError, refuse_overlapping_stores};
 pub use local_plaintext_store::LocalPlaintextBlobStore;
 pub use myctx_file_encryption::{
     LCB2_CHUNK_BYTES, LCB2_FULL_RECORD_BYTES, VerifiedBlobReport, lcb2_ciphertext_len,
 };
-pub use overlap::{OverlapError, refuse_overlapping_stores};
-pub use qualify::{
-    LocalQualifyCheck, LocalQualifyReport, S3QualifyReport, qualify_local_store, qualify_s3_store,
-};
-pub use registry::{OpenRegistryError, StoreRegistry};
-pub use s3_encrypted_store::{S3EncryptedBlobStore, S3EncryptedGcStore, UploadCleanupError};
+pub use store_registry::{OpenRegistryError, StoreRegistry};

@@ -4,7 +4,7 @@ use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_access::users::find_enabled_user;
-use myctx_blobs::uploads::{
+use myctx_blobs::multipart_uploads::{
     CompletedPart, FinishUploadOutcome, MultipartUploadStore, ResumedUpload,
 };
 use myctx_caller::{BrokenRule, Caller, ServiceError};

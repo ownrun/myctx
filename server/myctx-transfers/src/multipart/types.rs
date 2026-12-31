@@ -1,6 +1,8 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
-use myctx_blobs::uploads::{CompletedPart, MultipartUploadPlan, MultipartUploadStore, SavedUpload};
+use myctx_blobs::multipart_uploads::{
+    CompletedPart, MultipartUploadPlan, MultipartUploadStore, SavedUpload,
+};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_records::files::place::UploadPlace;
 use myctx_records::texts::StoredText;

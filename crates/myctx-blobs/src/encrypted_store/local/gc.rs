@@ -1,3 +1,5 @@
+//! Lists and deletes encrypted files in a folder, without the keys. The caller decides which.
+
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -11,9 +13,9 @@ use serde::Serialize;
 
 use crate::blob_store::BlobStoreGc;
 use crate::blob_store::{BlobDeleteBatchResult, BlobListEntry, BlobListPage};
-use crate::file_age::checked_stat_effective_timestamp;
-use crate::layout::{LocalStoreError, is_shard_name};
-use crate::local_encrypted_store::marker::{open_store_folder, open_verified_local_root};
+use crate::encrypted_store::local::marker::{open_store_folder, open_verified_local_root};
+use crate::local_folder::last_changed::checked_stat_effective_timestamp;
+use crate::local_folder::layout::{LocalStoreError, is_shard_name};
 
 /// Summary returned by [`LocalEncryptedGcStore::sweep_tmp_orphans`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]

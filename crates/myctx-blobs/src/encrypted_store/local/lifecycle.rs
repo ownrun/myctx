@@ -1,3 +1,5 @@
+//! Creates the folder of a store, finishes that if it was interrupted, and opens its key files.
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -7,16 +9,16 @@ use myctx_file_encryption::inspect_key_file;
 use myctx_pinned_dir::{PinnedDir, open_or_create_root_dir_and_sync_parent};
 use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
 
-use crate::key_files::{KeyFileVersion, KeyFiles, LocalKeyFiles};
-use crate::layout::{
-    LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LOCAL_STORE_MARKER_FILE, LocalStoreError,
-    refuse_plaintext_store,
-};
-use crate::local_encrypted_store::marker::{
+use crate::encrypted_store::key_files::{KeyFileVersion, KeyFiles, LocalKeyFiles};
+use crate::encrypted_store::local::marker::{
     LocalStoreMarker, open_store_folder, open_verified_local_root, read_marker_from_dir,
     write_marker_exclusive,
 };
-use crate::overlap::refuse_overlap_of_opened;
+use crate::local_folder::layout::{
+    LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LOCAL_STORE_MARKER_FILE, LocalStoreError,
+    refuse_plaintext_store,
+};
+use crate::local_folder::overlap::refuse_overlap_of_opened;
 
 /// Result of [`recover_existing_local_encrypted_store`] (`keys init --recover-existing`).
 #[derive(Debug)]
@@ -295,7 +297,7 @@ mod tests {
     use sha2::{Digest as _, Sha256};
 
     use super::*;
-    use crate::key_files::tests::new_key;
+    use crate::encrypted_store::key_files::tests::new_key;
 
     #[tokio::test]
     async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()> {

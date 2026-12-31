@@ -1,3 +1,5 @@
+//! Gets one file back with its key, without the server.
+
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 

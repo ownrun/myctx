@@ -26,8 +26,8 @@ use myctx_types::blob::BlobError;
 use myctx_types::{BlobId, GenerationCommitment, GenerationId, Sha256Hex, StoreId, StoreName};
 use sha2::{Digest as _, Sha256};
 
+use crate::encrypted_store::s3::{S3EncryptedBlobStore, UploadCleanupError};
 use crate::options::{RecipientPolicy, S3StoreOptions};
-use crate::s3_encrypted_store::{S3EncryptedBlobStore, UploadCleanupError};
 
 /// How a file is divided into parts. Each part has whole chunks, only the last one can end earlier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

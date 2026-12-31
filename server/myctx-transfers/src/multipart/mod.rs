@@ -60,7 +60,7 @@ mod upload;
 
 use std::sync::{Arc, Weak};
 
-use myctx_blobs::uploads::{MultipartUploadStore, ResumeUploadError, ResumedUpload};
+use myctx_blobs::multipart_uploads::{MultipartUploadStore, ResumeUploadError, ResumedUpload};
 use myctx_types::UploadUuid;
 use tokio::sync::OwnedMutexGuard;
 

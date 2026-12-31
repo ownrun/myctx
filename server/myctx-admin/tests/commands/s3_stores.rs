@@ -15,11 +15,12 @@ use myctx_admin::blobs::{
 };
 use myctx_admin::database::DatabaseUrl;
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
+use myctx_blobs::maintenance::qualify_s3_store;
 use myctx_blobs::maintenance::{
     RecoverBlobFromStoreOptions, add_generation, init_keys, recover_blob_from_store,
 };
-use myctx_blobs::uploads::MultipartUploadStore;
-use myctx_blobs::{BlobStore as _, EncryptedStore, S3EncryptedBlobStore, qualify_s3_store};
+use myctx_blobs::multipart_uploads::MultipartUploadStore;
+use myctx_blobs::{BlobStore as _, EncryptedStore, S3EncryptedBlobStore};
 use myctx_config::stores;
 use myctx_config::{Config, RuntimeSecrets, StoreSecrets};
 use myctx_test_basics::TestTempDir;

@@ -1,3 +1,5 @@
+//! No store may lie in the folder of another one.
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;

@@ -8,11 +8,11 @@ use bytes::Bytes;
 use futures_util::{StreamExt as _, stream};
 use http::StatusCode;
 use myctx_age_keys::AgeIdentities;
-use myctx_blobs::options::{RecipientPolicy, S3Credentials, S3Limits, S3StoreOptions};
-use myctx_blobs::uploads::{
+use myctx_blobs::multipart_uploads::{
     CompletedPart, FinishUploadOutcome, MultipartUploadPlan, MultipartUploadStore,
     ResumeUploadError, RunningHash, S3Error, SavedUpload, StorePartError,
 };
+use myctx_blobs::options::{RecipientPolicy, S3Credentials, S3Limits, S3StoreOptions};
 use myctx_blobs::{BlobStore as _, S3EncryptedBlobStore, UploadCleanupError, lcb2_ciphertext_len};
 use myctx_test_stores::{
     MockS3Server, TestS3Fixture, test_encryption_options, test_s3_location, test_s3_store_options,

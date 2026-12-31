@@ -1,3 +1,5 @@
+//! Encrypted files in S3.
+
 use std::io::Cursor;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
@@ -18,9 +20,9 @@ use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
-use crate::key_files::{OpenStoreError, S3KeyFiles, open_store_keys};
+use crate::encrypted_store::key_files::{OpenStoreError, S3KeyFiles, open_store_keys};
+use crate::encrypted_store::s3::gc::S3EncryptedGcStore;
 use crate::options::{S3Credentials, S3StoreOptions};
-use crate::s3_encrypted_store::gc::S3EncryptedGcStore;
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) S3-compatible blob store.
 #[derive(Clone, Debug)]
