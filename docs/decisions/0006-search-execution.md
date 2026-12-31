@@ -379,14 +379,15 @@ can take minutes:
 | --- | --- | --- | --- |
 | Words of title, tags and prefix | The save, in its transaction | - | By title, at once |
 | Words of the text, in parts, and the map for excerpts | The save, in its transaction | - | By every word, at once |
-| Delete vectors of the old text, and put a job in the queue | The save, in its transaction | - | No longer by the old meaning |
-| **Vectors of texts, descriptions and pages** | **Worker, from the queue** | A job in `embedding_work` | By meaning |
-| Text out of text files | Worker, without a queue | A regular look for files that have no saved text. A new one wakes it | By words on a page. It also puts a job in the queue |
+| Delete vectors of the old text, and add a job | The save, in its transaction | - | No longer by the old meaning |
+| **Vectors of texts, descriptions and pages** | **Worker, from a queue** | A job in `embedding_work` | By meaning |
+| **Text out of text files** | **Worker, from a queue** | A job in `file_text_work` | By words on a page. It also adds a job for the vectors |
 | Words of a page | Whoever saves the page: the worker, or an import from Paperless | - | At once |
 
-The queue holds only this one kind of work. It exists only while somebody is
-enrolled, and it stores the ID of the record, the model and a time, never a
-text.
+A queue is a table in PostgreSQL. The transaction that makes the work also adds
+the job, so neither exists without the other. A job has IDs and times,
+never a text, and people cannot read these tables. Jobs for vectors exist only while somebody is enrolled. The worker
+[looks for jobs every two seconds](0007-stateless-server.md#23-how-does-indexing-recover).
 
 ```mermaid
 sequenceDiagram
@@ -427,11 +428,29 @@ step. Other records get their turn between two steps.
 same transaction. PostgreSQL keeps one pending job per record and
 model profile, however often somebody saves. Tags, dates and a new prefix
 change no vector, except the tag `no-embed`, which deletes them. Indexing survives a restart, because the queue is a table.
-A wakeup after commit only reduces the wait until the next poll. See
-[Decision 0007](0007-stateless-server.md#23-how-does-indexing-recover)
+See [Decision 0007](0007-stateless-server.md#23-how-does-indexing-recover)
 for recovery rules.
 
-**Whose budget applies?** Each claim uses one enrolled writer, preferring
+**Which files get a job for their text?** A file of a text type or JSON, up to 2 MB, whose contents myctx stores. It is
+not in the archive or the trash and not sensitive. Every other file, such as a PDF, gets none.
+A new version adds the job. So does a file that comes back from the archive or
+the trash, becomes ordinary, moves to another space, or loses the tag `no-embed`.
+
+**For whom does the worker read it?** Each claim chooses one person who may edit the file, and the worker
+checks the access again when it saves the text. The saved text is not encrypted. So the contents of an
+encrypted store are read only for semantic search, for somebody who enrolled with files, and not with the tag `no-embed`.
+
+- **Nobody may have it read now:** the job is due again within a day. A grant, a new circle of the record, or removing
+  `no-embed` makes it due at once. So does enrollment, and for those who are enrolled a new member of a circle or an
+  account that is enabled again. Everything else waits for the day.
+- **The contents are missing or no text:** the job waits a day.
+- **Any other error,** for example a store that cannot be reached: the worker waits a minute, and leaves the other
+  jobs alone.
+- **The text is saved already,** for example by a worker of the old version: the claim deletes the job.
+- **A worker starts:** it adds the missing jobs, for example after an upgrade. Those that wait go on waiting, so a
+  restart does not read all unreadable files again.
+
+**Whose budget applies?** Only vectors cost something. Each claim of a job for vectors uses one enrolled writer, preferring
 one who can index files. The account that added the record pays for indexing,
 step by step, so
 trying another writer cannot resolve a quota refusal. Defer the job and
