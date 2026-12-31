@@ -2118,7 +2118,9 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
     let err = load_shared_only(true)
         .err()
         .context("a missing shared identity file must fail")?;
-    assert!(format!("{err:#}").contains(missing_id), "{err:#}");
+    let err = format!("{err:#}");
+    assert!(err.contains("MYCTX_BLOBS_IDENTITIES_FILE names"), "{err}");
+    assert!(!err.contains(missing_id), "{err}");
     assert_eq!(lookups.get(), 1);
 
     // Unified strict CLI loader for S3Encrypted (single-S3 fallback still works!)
@@ -2804,7 +2806,10 @@ fn a_secret_that_others_can_read_is_refused_at_the_start(
         .err()
         .context("a file that others can read was used")?;
     let shown = format!("{error:#}");
-    assert!(shown.contains(variable) && shown.contains(&path), "{shown}");
+    assert!(
+        shown.contains(variable) && !shown.contains(&path),
+        "{shown}"
+    );
     assert!(shown.contains("0444") && shown.contains("0600"), "{shown}");
     assert!(!shown.contains(secret), "{shown}");
     Ok(())
@@ -2883,7 +2888,7 @@ fn a_main_key_that_a_person_sets_counts_before_the_file() -> Result<()> {
     .into_iter()
     .try_for_each(|(value, file, public, is_missing)| {
         let lookup = settings(value, file);
-        let found = missing_main_key_file_with(&lookup);
+        let found = missing_main_key_file_with(&lookup)?;
         assert_eq!(found, is_missing.then(|| PathBuf::from(file)));
         let key = find_main_key(&lookup);
         match public {
@@ -2893,6 +2898,27 @@ fn a_main_key_that_a_person_sets_counts_before_the_file() -> Result<()> {
             }
             None => assert!(key.is_err()),
         }
+        anyhow::Ok(())
+    })
+}
+
+/// `myctx db migrate` shows the path of a missing file or makes it, so it must not get the key itself.
+#[test]
+fn a_main_key_in_place_of_its_file_is_not_shown() -> Result<()> {
+    let (key, _) = new_identity()?;
+    let key = key.as_ref().expose();
+    let lookup = |name: &str| (name == "MYCTX_MAIN_KEY_FILE").then(|| key.to_owned());
+    let errors = [
+        missing_main_key_file_with(&lookup).err(),
+        find_main_key(&lookup).err(),
+    ];
+    errors.into_iter().try_for_each(|err| {
+        let err = format!("{:#}", err.context("it took the key for a path")?);
+        assert!(
+            err.contains("MYCTX_MAIN_KEY_FILE"),
+            "the setting is not named"
+        );
+        assert!(!err.contains(key), "the error shows the key");
         anyhow::Ok(())
     })
 }

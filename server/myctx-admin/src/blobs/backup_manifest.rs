@@ -130,7 +130,8 @@ fn normalize_abs_path_strict(raw: &str, label: &str) -> Result<PathBuf> {
         anyhow::bail!("{label} must not contain newlines or NUL bytes");
     }
     if !raw.starts_with('/') {
-        anyhow::bail!("{label} must be an absolute path: {raw}");
+        // Without the value, because somebody may have put the key itself where its path belongs.
+        anyhow::bail!("{label} must be an absolute path");
     }
     let mut parts = Vec::new();
     raw.split('/').try_for_each(|seg| {

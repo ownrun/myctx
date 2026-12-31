@@ -249,7 +249,7 @@ impl FileTransfers {
         let Some(upload_store) = self.default_multipart_upload_store() else {
             return Err(UploadError::coded(
                 UploadErrorCode::MultipartUnsupportedStore,
-                "Resumable multipart upload requires an encrypted S3 default_store.",
+                "This server does not take uploads in parts. Send the file in one request.",
             ));
         };
 

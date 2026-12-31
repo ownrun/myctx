@@ -92,7 +92,7 @@ pub async fn init_local_encrypted_store(
     if root_dir.child_exists_lstat(LOCAL_STORE_MARKER_FILE)? {
         anyhow::bail!(
             "encrypted local store {:?} at {} is already initialized ({} exists); \
-             never overwriting existing store (use `keys --store {} inspect` to view config snippet)",
+             never overwriting existing store (run `myctx keys --store {} inspect --identity <path>` to see its lines for config.toml)",
             store_name,
             root.display(),
             LOCAL_STORE_MARKER_FILE,

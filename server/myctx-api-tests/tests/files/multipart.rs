@@ -3614,6 +3614,8 @@ async fn finish_under_another_prefix(env: &TestServer, fixture: UploadFixture) -
     move_key(away).await?;
     let refused = alice.complete(upload, StatusCode::CONFLICT).await?;
     assert_eq!(refused["error"]["code"], "GENERATION_REVOKED", "{refused}");
+    let message = "The storage settings of the server changed, so this upload cannot go on. Start it again, or ask your administrator.";
+    assert_eq!(refused["error"]["message"], message);
     let is_published: bool = sqlx::query_scalar(
         "SELECT mcp.check_file_published(file_id) FROM mcp.blob_uploads WHERE id = $1",
     )

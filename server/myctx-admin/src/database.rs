@@ -133,9 +133,10 @@ pub(super) fn resolve_owner_database_url(explicit: Option<&SecretText>) -> Resul
     if let Ok(path) = std::env::var("DATABASE_URL_FILE")
         && !path.trim().is_empty()
     {
+        // Without the value, because somebody may have put the address with its password here.
         let contents = fs::read_to_string(path.trim())
             .map(Zeroizing::new)
-            .with_context(|| format!("failed to read DATABASE_URL_FILE at {}", path.trim()))?;
+            .context("failed to read the file that DATABASE_URL_FILE names")?;
         let trimmed = contents.trim();
         if trimmed.is_empty() {
             anyhow::bail!("DATABASE_URL_FILE at {} is empty", path.trim());
