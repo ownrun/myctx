@@ -27,7 +27,7 @@ pub struct EmbeddingSettings {
 
 impl EmbeddingSettings {
     /// Reads the file with the token, if the provider has one.
-    pub fn with_token(&self) -> Result<EmbeddingProvider> {
+    pub fn load_provider(&self) -> Result<EmbeddingProvider> {
         let provider = self.provider.clone();
         Ok(match &self.token_file {
             Some(path) => provider.with_token(read_token(path)?),
@@ -52,7 +52,7 @@ pub(crate) fn embedding_profiles(
     }
     settings
         .into_iter()
-        .map(|(name, settings)| Ok((name, settings.with_token()?)))
+        .map(|(name, settings)| Ok((name, settings.load_provider()?)))
         .collect()
 }
 
@@ -83,16 +83,10 @@ fn embedding_settings(
 }
 
 fn read_token(path: &Path) -> Result<EmbeddingToken> {
-    let token = read_secret_file(path)
-        .with_context(|| format!("failed to read the embedding token at {}", path.display()))?;
-    EmbeddingToken::try_new(token.expose().trim().into())
-        .ok()
-        .with_context(|| {
-            format!(
-                "the embedding token at {} is empty or has a character that no token can have, such as a line break",
-                path.display()
-            )
-        })
+    read_secret_file(path)
+        .map_err(anyhow::Error::from)
+        .and_then(|token| Ok(EmbeddingToken::try_new(token.expose().trim().into())?))
+        .with_context(|| format!("failed to read the embedding token at {}", path.display()))
 }
 
 fn token_file(setting: &str, path: String) -> Result<PathBuf> {
@@ -230,6 +224,22 @@ mod tests {
     fn a_wrong_setting_is_refused(#[case] settings: &[(&str, &str)], #[case] expected: &str) {
         let error = own(settings).err().map(|error| format!("{error:#}"));
         assert_eq!(error.as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn the_path_for_cloudflare_is_absolute_too() {
+        let loaded = load(&|key| {
+            let value = match key {
+                "MYCTX_CLOUDFLARE_ACCOUNT_ID" => "0123456789abcdef0123456789abcdef",
+                "MYCTX_WORKERS_AI_TOKEN_FILE" => "token",
+                _ => return None,
+            };
+            Some(value.into())
+        });
+        assert_eq!(
+            loaded.err().map(|error| error.to_string()).as_deref(),
+            Some("MYCTX_WORKERS_AI_TOKEN_FILE must be an absolute path")
+        );
     }
 
     /// It must not look as if there were no provider at all.

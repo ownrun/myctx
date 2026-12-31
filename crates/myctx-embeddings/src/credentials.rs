@@ -2,14 +2,30 @@
 
 use myctx_secret::SecretText;
 use nutype::nutype;
-use reqwest::header::HeaderValue;
+use reqwest::header::{HeaderValue, InvalidHeaderValue};
 
-/// It goes out in a header, so what a header refuses, such as a line break, is no token.
+/// It goes out in a header.
 #[nutype(
-    validate(predicate = |token| !token.expose().is_empty() && HeaderValue::from_str(token.expose()).is_ok()),
+    validate(with = check_token, error = EmbeddingTokenError),
     derive(Debug, Clone, AsRef)
 )]
 pub struct EmbeddingToken(SecretText);
+
+#[derive(Debug, thiserror::Error)]
+pub enum EmbeddingTokenError {
+    #[error("it is empty")]
+    Empty,
+    #[error("it has a character that cannot be sent, such as a line break")]
+    NotForAHeader(#[from] InvalidHeaderValue),
+}
+
+fn check_token(token: &SecretText) -> Result<(), EmbeddingTokenError> {
+    if token.expose().is_empty() {
+        return Err(EmbeddingTokenError::Empty);
+    }
+    HeaderValue::from_str(token.expose())?;
+    Ok(())
+}
 
 /// It is part of the address of Workers AI. It opens nothing, but it should not be in a log.
 #[nutype(

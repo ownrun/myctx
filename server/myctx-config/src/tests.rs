@@ -2955,7 +2955,7 @@ fn a_wrong_private_key_is_refused_at_the_start(
 #[rstest]
 #[case("DEMO-token\n", 0o600, None)]
 #[case("DEMO-token\n", 0o644, Some("0644"))]
-#[case(" \n", 0o600, Some("is empty"))]
+#[case(" \n", 0o600, Some(": it is empty"))]
 #[case("DEMO-token\nDEMO-other\n", 0o600, Some("such as a line break"))]
 fn a_wrong_token_is_refused_only_with_embeddings_on(
     #[case] token: &str,
