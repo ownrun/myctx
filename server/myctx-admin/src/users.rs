@@ -800,7 +800,7 @@ async fn preflight_merge_collisions(
     .fetch_all(&mut **tx)
     .await?;
 
-    let dst_plugin_names: Vec<String> = sqlx::query_scalar(
+    let dst_connected_account_names: Vec<String> = sqlx::query_scalar(
         "SELECT lower(name) FROM ingest.connected_accounts WHERE owner_user_id = $1",
     )
     .bind(dst.id.as_uuid())
@@ -823,7 +823,7 @@ async fn preflight_merge_collisions(
     let connected_account_name_collisions: Vec<&str> = connected_accounts
         .iter()
         .map(|connected_account| connected_account.name.as_str())
-        .filter(|name| dst_plugin_names.contains(&name.to_lowercase()))
+        .filter(|name| dst_connected_account_names.contains(&name.to_lowercase()))
         .collect();
     if !connected_account_name_collisions.is_empty() {
         anyhow::bail!(

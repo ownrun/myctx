@@ -335,7 +335,8 @@ FOR EACH ROW WHEN (new.external_key ~ '^(email|thread|paperless):[0-9a-f]{32}:')
 EXECUTE FUNCTION context.trg_records_remember_key();
 
 -- Remember the mails or the scan of an import that has just saved a document, and which of its files came with which
--- one. A file is named by its contents, because it can be there already. All keys belong to a connected account of the caller.
+-- one. A file is named by its contents, because it can be there already. All keys belong to a connected account of the
+-- caller.
 CREATE FUNCTION context.remember_import(
   p_id uuid, p_keys text[], p_senders text[], p_sealed bytea[], p_sent timestamptz[],
   p_contents text[], p_file_keys text[]

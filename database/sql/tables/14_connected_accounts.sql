@@ -76,7 +76,8 @@ CREATE TABLE ingest.email_triage (
   )
 );
 CREATE INDEX idx_ingest_email_triage_owner_key ON ingest.email_triage (owner_user_id, external_key);
-CREATE INDEX idx_ingest_email_triage_owner_connected_account ON ingest.email_triage (owner_user_id, connected_account_id);
+CREATE INDEX idx_ingest_email_triage_owner_connected_account
+ON ingest.email_triage (owner_user_id, connected_account_id);
 ALTER TABLE ingest.email_triage ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.email_triage IS
 'Per-user hash-only triage state (dismissed/skipped feed items). Stores only connected-account-bound email:<connected_account32>:<hash24> or paperless:<connected_account32>:<doc_id> keys (zero subject, sender, title, or body). Row rules limit access to the owner.';

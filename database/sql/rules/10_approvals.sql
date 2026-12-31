@@ -67,8 +67,8 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 -- Whether the person allowed the assistant to get this secret of a password manager, and it did not get it yet. Any
--- change of what the assistant may do ends that, and so does deleting the connected account. It has only the rights of the caller,
--- like request_open.
+-- change of what the assistant may do ends that, and so does deleting the connected account. It has only the rights of the
+-- caller, like request_open.
 CREATE FUNCTION context.password_allowed(q context.action_requests) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT q.action ->> 'do' = 'show_password' AND q.done_at IS NOT NULL AND q.answer_until > clock_timestamp() AND EXISTS (
