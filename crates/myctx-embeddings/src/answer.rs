@@ -107,7 +107,11 @@ mod tests {
             assert!(decode_cloudflare(&bytes, 2, 4).is_err());
             anyhow::Ok(())
         })?;
-        assert!(decode_cloudflare(br#"{"success":false}"#, 1, 4).is_err());
+        let refused = br#"{"success":false,"result":{"data":[[1,1,1,1]]}}"#;
+        assert!(matches!(
+            decode_cloudflare(refused, 1, 4),
+            Err(EmbeddingError::Incomplete)
+        ));
         Ok(())
     }
 }
