@@ -170,7 +170,7 @@ pub(super) fn AgentLevels(
             </div>
             <p>"Each level includes the one before it. Below Edit, it asks you before it reads or edits more, and it cannot add, archive or share anything."</p>
             {connectors_enabled.then(|| view! {
-                <p>"Which of your connected accounts it may use is on the page of each account."</p>
+                <p>"Which of your connected accounts it may use is on the page of each account. An app that cannot be identified, or that is limited to a selection, can use none."</p>
             })}
         </section>
     }

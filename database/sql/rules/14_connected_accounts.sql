@@ -53,6 +53,9 @@ DECLARE uid uuid := context._acting_enabled_user_id();
 BEGIN
   IF NOT context.is_console() OR p_access IS NULL THEN RETURN false; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
+  -- Nothing to do, and nothing for the log.
+  IF EXISTS (SELECT FROM ingest.connected_accounts WHERE id = account AND owner_user_id = uid AND assistant_access = p_access)
+    THEN RETURN true; END IF;
   UPDATE ingest.connected_accounts SET assistant_access = p_access WHERE id = account AND owner_user_id = uid;
   IF NOT FOUND THEN RETURN false; END IF;
   PERFORM context._end_account_requests(uid,account);

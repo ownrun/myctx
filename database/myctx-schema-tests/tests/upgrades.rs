@@ -1582,7 +1582,7 @@ async fn the_switches_become_a_setting_of_each_account() -> Result<()> {
                FROM context.agents, (VALUES ('{\"level\":\"read\"}'), ('{\"level\":\"read\",\"use_passwords\":true}'),
                  ('{\"use_connected_accounts\":true}')) v (l) WHERE default_name = 'a';
              INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records, denied_at, done_at)
-               SELECT user_id, agent_id, 0, '{\"do\":\"set_assistant_access\",\"limits\":{\"level\":\"find\",\"use_passwords\":true}}', '{}',
+               SELECT user_id, agent_id, 0, '{\"do\":\"set_assistant_access\",\"limits\":{\"use_passwords\":true}}', '{}',
                  CASE WHEN denied THEN now() END, CASE WHEN NOT denied THEN now() END
                FROM context.agents, (VALUES (true), (false)) v (denied) WHERE default_name = 'b'",
         )
@@ -1610,7 +1610,7 @@ async fn the_switches_become_a_setting_of_each_account() -> Result<()> {
                           CASE WHEN done_at IS NOT NULL THEN 'done' END), ', ' ORDER BY agent_id, denied_at) FROM context.action_requests";
         assert_eq!(
             text(requests).await?,
-            r#"{"level": "read"}, {"level": "find"} denied, {"level": "find"} done"#
+            r#"{"level": "read"}, {} denied, {} done"#
         );
         // The older server opens all accounts of a kind or none, so one account with Ask closes them all.
         sqlx::raw_sql(

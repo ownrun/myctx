@@ -26,6 +26,7 @@ pub use self::model::*;
 use self::paperless_form::PaperlessConnectedAccountEditor;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::ShellContext;
+use crate::pages::access::question::count_open;
 use crate::routes::{
     ConnectedAccountRouteTarget, FlashMessage, SettingsRoute, is_auth_redirect_error,
 };
@@ -58,6 +59,8 @@ pub fn ConnectedAccountsSettingsView(
     api: ConsoleApi,
     connected_accounts: ReadSignal<Vec<ConnectedAccountView>>,
     set_connected_accounts: WriteSignal<Vec<ConnectedAccountView>>,
+    account_work: AccountWork,
+    on_pending_count: Callback<usize>,
     defaults: ConnectedAccountDefaultsView,
     target_space: SpaceName,
     pending_draft: ReadSignal<Option<BoundConnectedAccountDraft>>,
@@ -78,8 +81,10 @@ pub fn ConnectedAccountsSettingsView(
     let (add_kind, set_add_kind) = signal(Option::<ConnectorKindWire>::None);
     let (focus_secret_target, set_focus_secret_target) =
         signal(Option::<ConnectedAccountUuid>::None);
-    let (busy_by_connected_account, set_busy_by_connected_account) =
-        signal(HashMap::<ConnectedAccountUuid, BusyAction>::new());
+    let AccountWork {
+        busy: busy_by_connected_account,
+        next_access,
+    } = account_work;
     // The folders or tags that a test found.
     let (discovered, set_discovered) = signal(HashMap::<ConnectedAccountUuid, Vec<String>>::new());
     let (confirm_delete, set_confirm_delete) = signal(Option::<ConnectedAccountView>::None);
@@ -133,7 +138,7 @@ pub fn ConnectedAccountsSettingsView(
     });
 
     let set_busy = move |id: ConnectedAccountUuid, action: Option<BusyAction>| {
-        let _ = set_busy_by_connected_account.try_update(|map| match action {
+        let _ = busy_by_connected_account.try_update(|map| match action {
             Some(act) => {
                 map.insert(id, act);
             }
@@ -159,10 +164,10 @@ pub fn ConnectedAccountsSettingsView(
         set_busy(id, Some(BusyAction::Test));
         spawn_local(async move {
             let res = client.test_connected_account(id).await;
+            set_busy(id, None);
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
-            set_busy(id, None);
             match res {
                 Ok(test_res) => {
                     let found = if has_items {
@@ -204,10 +209,10 @@ pub fn ConnectedAccountsSettingsView(
         set_busy(id, Some(BusyAction::Sync));
         spawn_local(async move {
             let res = client.sync_connected_account(id).await;
+            set_busy(id, None);
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
-            set_busy(id, None);
             match res {
                 Ok(sync_res) => {
                     let updated = sync_res.connected_account;
@@ -273,6 +278,7 @@ pub fn ConnectedAccountsSettingsView(
         set_busy(id, Some(BusyAction::Toggle));
         spawn_local(async move {
             let res = client.toggle_connected_account(id).await;
+            set_busy(id, None);
             if !alive_tok.load(Ordering::Acquire) {
                 if let Err(err) = res {
                     let _ = on_flash.try_run(FlashMessage::err(format!(
@@ -282,7 +288,6 @@ pub fn ConnectedAccountsSettingsView(
                 }
                 return;
             }
-            set_busy(id, None);
             match res {
                 Ok(toggle_res) => {
                     let _ = set_connected_accounts.try_update(|list| {
@@ -328,6 +333,7 @@ pub fn ConnectedAccountsSettingsView(
         set_busy(id, Some(BusyAction::Delete));
         spawn_local(async move {
             let res = client.delete_connected_account(id).await;
+            set_busy(id, None);
             if !alive_tok.load(Ordering::Acquire) {
                 if let Err(err) = res {
                     let _ = on_flash.try_run(FlashMessage::err(format!(
@@ -337,7 +343,6 @@ pub fn ConnectedAccountsSettingsView(
                 }
                 return;
             }
-            set_busy(id, None);
             let _ = set_confirm_delete.try_set(None);
             match res {
                 Ok(_) => {
@@ -354,6 +359,7 @@ pub fn ConnectedAccountsSettingsView(
                         let _ = on_select_route.try_run(SettingsRoute::connected_accounts(None));
                     }
                     let _ = on_flash.try_run(FlashMessage::ok(format!("Deleted \"{name}\".")));
+                    count_open(&client, on_pending_count).await;
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
@@ -377,16 +383,17 @@ pub fn ConnectedAccountsSettingsView(
         let before = connected_accounts.get_untracked();
         spawn_local(async move {
             let res = client.list_connected_accounts().await;
-            // A change of the person since then is newer than this list.
-            if !alive_tok.load(Ordering::Acquire)
-                || !busy_by_connected_account.with_untracked(HashMap::is_empty)
-                || connected_accounts.with_untracked(|now| *now != before)
-            {
+            if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
             match res {
                 Ok(list) => {
-                    let _ = set_connected_accounts.try_set(list.connected_accounts);
+                    let is_busy = |id| {
+                        busy_by_connected_account.with_untracked(|busy| busy.contains_key(&id))
+                    };
+                    let _ = set_connected_accounts.try_update(|now| {
+                        *now = reloaded(&before, now, list.connected_accounts, is_busy);
+                    });
                 }
                 Err(err) if is_auth_redirect_error(&err) => on_auth_err(err),
                 res => crate::ui::report_browser_error(res, "load the connected accounts"),
@@ -395,8 +402,6 @@ pub fn ConnectedAccountsSettingsView(
     };
     reload();
 
-    // The last choice while another one is saved. It is saved too if the person leaves the page before.
-    let next_access = ArcStoredValue::new(HashMap::new());
     let pick_access = Callback::new(
         move |(src, assistant, access): (
             ConnectedAccountView,
@@ -406,22 +411,20 @@ pub fn ConnectedAccountsSettingsView(
             let id = src.id;
             match busy_by_connected_account.with_untracked(|busy| busy.get(&id).copied()) {
                 Some(BusyAction::Access) => {
-                    next_access.update_value(|next| {
-                        next.insert(id, (assistant, access));
-                    });
+                    let _ =
+                        next_access.try_update_value(|next| next.insert(id, (assistant, access)));
                     return;
                 }
                 Some(_) => return,
                 None => {}
             }
-            let (Some(client), Some(alive_tok)) = (api_store.try_get_value(), alive.token()) else {
+            let Some(client) = api_store.try_get_value() else {
                 return;
             };
-            let next_access = next_access.clone();
             set_busy(id, Some(BusyAction::Access));
             spawn_local(async move {
                 let mut choice = Some((assistant, access));
-                let mut last = None;
+                let mut failed = None;
                 while let Some((assistant, access)) = choice {
                     let call = match (assistant, access) {
                         (Some(assistant), access) => {
@@ -430,40 +433,34 @@ pub fn ConnectedAccountsSettingsView(
                         (None, Some(access)) => client.set_account_access(id, access),
                         (None, None) => break,
                     };
-                    last = Some(call.await);
+                    failed = match call.await {
+                        Ok(env) => {
+                            let _ = set_connected_accounts.try_update(|list| {
+                                if let Some(slot) = list.iter_mut().find(|s| s.id == id) {
+                                    *slot = env.connected_account;
+                                }
+                            });
+                            None
+                        }
+                        Err(err) => Some(err),
+                    };
                     choice = next_access
                         .try_update_value(|next| next.remove(&id))
                         .flatten();
                 }
-                let failed = |err: &ApiClientError| {
-                    let _ = on_flash.try_run(FlashMessage::err(format!(
-                        "Could not change what assistants may do with \"{}\": {}",
-                        src.name, err.message
-                    )));
-                };
-                if !alive_tok.load(Ordering::Acquire) {
-                    if let Some(Err(err)) = &last {
-                        failed(err);
-                    }
-                    return;
-                }
-                match last {
-                    Some(Ok(env)) => {
-                        let _ = set_connected_accounts.try_update(|list| {
-                            if let Some(slot) = list.iter_mut().find(|s| s.id == id) {
-                                *slot = env.connected_account;
-                            }
-                        });
-                    }
-                    Some(Err(err)) if is_auth_redirect_error(&err) => on_auth_err(err),
-                    Some(Err(err)) => {
-                        failed(&err);
-                        // It may be saved, or a choice before it.
+                set_busy(id, None);
+                match failed {
+                    None => count_open(&client, on_pending_count).await,
+                    Some(err) if is_auth_redirect_error(&err) => on_auth_err(err),
+                    Some(err) => {
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
+                            "Could not change what assistants may do with \"{}\": {}",
+                            src.name, err.message
+                        )));
+                        // It may be saved all the same.
                         reload();
                     }
-                    None => {}
                 }
-                set_busy(id, None);
             });
         },
     );
@@ -851,7 +848,7 @@ pub fn ConnectedAccountsSettingsView(
                                 on_dismiss_draft=Callback::new(move |()| set_pending_draft.set(None))
                                 on_unsaved=on_unsaved
                             >
-                                <NewAccountAccess kind access=new_access saving />
+                                <NewAccountAccess kind access=new_access saving on_unsaved />
                             </PaperlessConnectedAccountEditor>
                         }.into_any(),
                         ConnectorKindWire::Bitwarden => api_store.try_get_value().map(|client| view! {
@@ -872,7 +869,7 @@ pub fn ConnectedAccountsSettingsView(
                                 on_unsaved=on_unsaved
                                 on_auth_err=Callback::new(on_auth_err)
                             >
-                                <NewAccountAccess kind access=new_access saving />
+                                <NewAccountAccess kind access=new_access saving on_unsaved />
                             </BitwardenConnectedAccountEditor>
                         }).into_any(),
                         ConnectorKindWire::Imap => view! {
@@ -898,7 +895,7 @@ pub fn ConnectedAccountsSettingsView(
                                 on_dismiss_draft=Callback::new(move |()| set_pending_draft.set(None))
                                 on_unsaved=on_unsaved
                             >
-                                <NewAccountAccess kind access=new_access saving />
+                                <NewAccountAccess kind access=new_access saving on_unsaved />
                             </ImapConnectedAccountEditor>
                         }.into_any(),
                     }

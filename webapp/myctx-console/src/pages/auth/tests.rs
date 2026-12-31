@@ -301,8 +301,8 @@ fn activity_says_what_happened_to_a_record_and_hides_what_is_gone() -> anyhow::R
         ),
         (
             "account.access",
-            serde_json::json!({"access": "deny"}),
-            "Set a connected account to Deny for assistants",
+            serde_json::json!({"access": "deny", "account_name": "Family mail"}),
+            "Set \"Family mail\" to Deny for assistants",
         ),
         (
             "agent.account",

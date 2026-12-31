@@ -21,7 +21,7 @@ use myctx_identity::db::{
 };
 use myctx_identity::{ConsoleSessionError, ReturnTo, WebSessionUser, encode_identity_id};
 use myctx_secret::SecretText;
-use myctx_types::{AgentId, RecordUuid, SessionUuid, SpaceName};
+use myctx_types::{AgentId, ConnectedAccountUuid, RecordUuid, SessionUuid, SpaceName};
 use serde::Deserialize;
 
 use crate::ConsoleState;
@@ -120,7 +120,7 @@ fn auth_audit_entry_view(mut r: AuthAuditRow) -> AuthAuditEntryView {
 }
 
 /// The last events of the person. The log has only IDs, so `details` gets `title` for `record_id` and `agent_name` for
-/// `agent_id`, as far as the person can still see them.
+/// `agent_id` and `account_name` for `connected_account_id`, as far as the person can still see them.
 async fn load_activity(
     state: &ConsoleState,
     session: &WebSessionUser,
@@ -145,19 +145,28 @@ async fn load_activity(
         .into_iter()
         .filter_map(|id| AgentId::try_new(id).ok())
         .collect();
-    let names = activity_names(&state.access, &session.caller(), &records, &agents).await?;
+    let accounts: Vec<ConnectedAccountUuid> = ids("connected_account_id")
+        .iter()
+        .filter_map(|id| id.parse().ok())
+        .collect();
+    let caller = session.caller();
+    let names = activity_names(&state.access, &caller, &records, &agents, &accounts).await?;
     entries
         .iter_mut()
         .filter_map(|entry| entry.details.as_object_mut())
         .for_each(|details| {
-            [("record_id", "title"), ("agent_id", "agent_name")]
-                .into_iter()
-                .for_each(|(id, name)| {
-                    let found = details.get(id).and_then(|id| names.get(id.as_str()?));
-                    if let Some(found) = found.cloned() {
-                        details.insert(name.to_owned(), found.into());
-                    }
-                });
+            [
+                ("record_id", "title"),
+                ("agent_id", "agent_name"),
+                ("connected_account_id", "account_name"),
+            ]
+            .into_iter()
+            .for_each(|(id, name)| {
+                let found = details.get(id).and_then(|id| names.get(id.as_str()?));
+                if let Some(found) = found.cloned() {
+                    details.insert(name.to_owned(), found.into());
+                }
+            });
         });
     Ok(entries)
 }

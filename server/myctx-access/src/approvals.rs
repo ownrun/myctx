@@ -9,8 +9,9 @@ use myctx_transactions::{
 };
 use myctx_types::{
     AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, CircleName,
-    ConnectedAccountName, QuestionUuid, RecordKind, RecordLevel, RecordPrefix, RecordText,
-    RecordUuid, Sha256Hex, SpaceName, StoredOidcIssuer, Username, VersionUuid,
+    ConnectedAccountName, ConnectedAccountUuid, QuestionUuid, RecordKind, RecordLevel,
+    RecordPrefix, RecordText, RecordUuid, Sha256Hex, SpaceName, StoredOidcIssuer, Username,
+    VersionUuid,
 };
 use serde::Deserialize;
 use sqlx::Row;
@@ -725,16 +726,19 @@ pub async fn activity_names(
     caller: &Caller,
     records: &[RecordUuid],
     agents: &[AgentId],
+    accounts: &[ConnectedAccountUuid],
 ) -> Result<HashMap<String, String>, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
     let agents: Vec<&str> = agents.iter().map(AgentId::as_str).collect();
     Ok(sqlx::query_as(
         "SELECT id::text, title::text FROM context.records WHERE id = ANY($1)
          UNION ALL SELECT agent_id::text, coalesce(custom_name, default_name)::text FROM context.agents
-         WHERE agent_id = ANY($2) AND default_name IS NOT NULL",
+         WHERE agent_id = ANY($2) AND default_name IS NOT NULL
+         UNION ALL SELECT id::text, name::text FROM ingest.connected_accounts WHERE id = ANY($3)",
     )
     .bind(to_raw_uuids(records))
     .bind(agents)
+    .bind(to_raw_uuids(accounts))
     .fetch_all(&mut **tx)
     .await
     .map_err(from_sqlx)?

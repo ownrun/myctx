@@ -800,12 +800,16 @@ async fn a_choice_for_assistants_is_saved_also_after_leaving_the_page() -> Resul
         access: None,
         selected: false,
     }];
-    page.route_json(
-        "**/api/connected-accounts",
-        ConnectedAccountsListEnvelope {
-            connected_accounts: vec![fresh.clone()],
-        },
-    )
+    let fresh = Arc::new(Mutex::new(fresh));
+    let listed = Arc::clone(&fresh);
+    page.route("**/api/connected-accounts", move |_| {
+        let listed = Arc::clone(&listed);
+        async move {
+            RouteAction::json(ConnectedAccountsListEnvelope {
+                connected_accounts: vec![listed.lock().await.clone()],
+            })
+        }
+    })
     .await?;
     let saved = Arc::new(Mutex::new(Vec::new()));
     let saves = Arc::clone(&saved);
@@ -815,7 +819,7 @@ async fn a_choice_for_assistants_is_saved_also_after_leaving_the_page() -> Resul
         format!("**/api/connected-accounts/{id}/access"),
         move |req| {
             let (saves, answers) = (Arc::clone(&saves), Arc::clone(&answers));
-            let mut account = fresh.clone();
+            let account = Arc::clone(&fresh);
             async move {
                 let Ok(new) = req.post_data_as::<AccountAccessRequest>() else {
                     return RouteAction::json_status(400, api_error("Invalid setting"));
@@ -824,9 +828,10 @@ async fn a_choice_for_assistants_is_saved_also_after_leaving_the_page() -> Resul
                 if let Ok(permit) = answers.acquire().await {
                     permit.forget();
                 }
+                let mut account = account.lock().await;
                 account.assistant_access = new.access;
                 RouteAction::json(ConnectedAccountEnvelope {
-                    connected_account: account,
+                    connected_account: account.clone(),
                 })
             }
         },
@@ -868,6 +873,13 @@ async fn a_choice_for_assistants_is_saved_also_after_leaving_the_page() -> Resul
         .filter_has_text("Family mail")
         .wait_for()
         .await?;
+    page.locator(".rail-nav-item")
+        .filter_has_text("Circles")
+        .click()
+        .await?;
+    page.locator(".connected-account-row-trigger")
+        .wait_for_detached()
+        .await?;
     answer.add_permits(2);
     tokio::time::timeout(Duration::from_secs(10), async {
         while saved.lock().await.len() < 3 {
@@ -883,5 +895,19 @@ async fn a_choice_for_assistants_is_saved_also_after_leaving_the_page() -> Resul
             AccountAccess::Deny
         ]
     );
+    // The console knows the new setting on every page.
+    page.locator(".rail-nav-item")
+        .filter_has_text("Connected accounts")
+        .click()
+        .await?;
+    page.locator(".connected-account-row-trigger")
+        .filter_has_text("Family mail")
+        .click()
+        .await?;
+    access
+        .locator("label:has(input:checked)")
+        .filter_has_text("Deny")
+        .wait_for()
+        .await?;
     page.close().await
 }

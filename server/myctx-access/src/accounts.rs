@@ -87,8 +87,9 @@ pub async fn assistant_settings(
         "SELECT g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS name, g.selected_only,
            (SELECT coalesce(jsonb_object_agg(o.connected_account_id, o.access), '{}') FROM context.agent_accounts o
             WHERE o.user_id = g.user_id AND o.agent_id = g.agent_id) AS own
-         FROM context.agents g WHERE g.last_seen IS NOT NULL AND g.client_id IS DISTINCT FROM 'external-as'
-         ORDER BY g.last_seen DESC, g.agent_id",
+         FROM context.agents g WHERE g.client_id IS DISTINCT FROM 'external-as' AND (g.last_seen IS NOT NULL
+           OR EXISTS (SELECT FROM context.agent_accounts o WHERE o.user_id = g.user_id AND o.agent_id = g.agent_id))
+         ORDER BY g.last_seen DESC NULLS LAST, g.agent_id",
     )
     .fetch_all(&mut *pools.begin_read_tx(caller).await?)
     .await

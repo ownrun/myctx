@@ -21,7 +21,7 @@ use crate::api::transfers::upload::clear_stored_sessions;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::pages::records::trash::TrashDays;
 use crate::pages::settings::connected_accounts::{
-    BoundConnectedAccountDraft, bind_connected_account_draft,
+    AccountWork, BoundConnectedAccountDraft, bind_connected_account_draft,
 };
 use crate::routes::{
     ConsoleRoute, FlashKind, FlashMessage, SettingsRoute, SettingsTab, ThemeMode,
@@ -156,6 +156,7 @@ pub(super) struct AppState {
     pub set_editor_unsaved: WriteSignal<bool>,
     pub connected_accounts: ReadSignal<Vec<ConnectedAccountView>>,
     pub set_connected_accounts: WriteSignal<Vec<ConnectedAccountView>>,
+    pub account_work: AccountWork,
     pub pending_draft_token: ReadSignal<Option<String>>,
     pub set_pending_draft_token: WriteSignal<Option<String>>,
     pub pending_draft: ReadSignal<Option<BoundConnectedAccountDraft>>,
@@ -285,6 +286,7 @@ impl AppState {
             set_editor_unsaved,
             connected_accounts,
             set_connected_accounts,
+            account_work: AccountWork::new(),
             pending_draft_token,
             set_pending_draft_token,
             pending_draft,

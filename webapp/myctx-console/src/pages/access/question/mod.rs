@@ -20,7 +20,7 @@ use crate::ui::{
     AliveGuard, EmptyState, FlashError, RadioLine, format_day_time, format_day_time_ts, try_focus,
 };
 
-const CLOSED: &str = "This question is no longer open. The assistant can ask again.";
+const CLOSED: &str = "This question is no longer open.";
 const THEN_THE_PHONE: &str =
     "Your phone has to allow it too. After that, go back to your assistant to continue.";
 
@@ -285,7 +285,7 @@ fn AboutApp(app: AppNames) -> impl IntoView {
     }
 }
 
-async fn count_open(client: &ConsoleApi, on_pending_count: Callback<usize>) {
+pub async fn count_open(client: &ConsoleApi, on_pending_count: Callback<usize>) {
     match client.open_questions().await {
         Ok(open) => {
             let _ = on_pending_count.try_run(open.len());

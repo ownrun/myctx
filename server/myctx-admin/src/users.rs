@@ -687,6 +687,12 @@ async fn lock_merge_users_pair(
         );
     }
 
+    // What the person sets for assistants is changed under this lock, and needs the row of the user after it.
+    sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock(hashtextextended($1::text, 507))")
+        .bind(src_pre.id.as_uuid())
+        .execute(&mut **tx)
+        .await?;
+
     // Lock both user rows in canonical UUID ascending order to prevent deadlocks.
     let (first_id, second_id) = if src_pre.id.as_uuid() < dst_pre.id.as_uuid() {
         (src_pre.id.as_uuid(), dst_pre.id.as_uuid())

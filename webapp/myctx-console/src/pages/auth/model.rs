@@ -183,6 +183,7 @@ fn format_agent_activity(action: &str, details: &serde_json::Value) -> Option<St
     } else {
         "read"
     };
+    let account = account_named(details);
     let access = || {
         text("access")
             .and_then(|access| access.parse().ok())
@@ -212,11 +213,11 @@ fn format_agent_activity(action: &str, details: &serde_json::Value) -> Option<St
         ),
         "secret.read" => format!("{agent} read {record}"),
         "agent.access" => format!("Changed the access of {agent}"),
-        "account.access" => format!("Set a connected account to {} for assistants", access()),
+        "account.access" => format!("Set {account} to {} for assistants", access()),
         "agent.account" if text("access").is_none() => {
-            format!("Let the setting of a connected account count for {agent}")
+            format!("Let the setting of {account} count for {agent}")
         }
-        "agent.account" => format!("Set a connected account to {} for {agent}", access()),
+        "agent.account" => format!("Set {account} to {} for {agent}", access()),
         "agent.default" => match details
             .get("selected_only")
             .and_then(serde_json::Value::as_bool)
@@ -231,6 +232,16 @@ fn format_agent_activity(action: &str, details: &serde_json::Value) -> Option<St
         Some(rest) => format!("An assistant{rest}"),
         None => sentence,
     })
+}
+
+fn account_named(details: &serde_json::Value) -> String {
+    details
+        .get("account_name")
+        .and_then(serde_json::Value::as_str)
+        .map_or_else(
+            || "a connected account".to_string(),
+            |name| format!("\"{name}\""),
+        )
 }
 
 /// The log does not name the item.
@@ -274,7 +285,7 @@ fn request_verb(details: &serde_json::Value, record: &str) -> String {
         "list_reads" => format!("see who opened {what}"),
         "list_sign_ins" => "see your sign-ins".to_string(),
         "show_password" => format!("see {}", asked_secret(details)),
-        "use_account" => "use a connected account".to_string(),
+        "use_account" => format!("use {}", account_named(details)),
         _ => format!("change who can use {what}"),
     }
 }

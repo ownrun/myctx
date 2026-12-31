@@ -143,7 +143,7 @@ BEGIN
   -- A sync that runs goes on.
   PERFORM context.set_account_access(mail, 'deny');
   revision := (SELECT updated_at::text FROM ingest.connected_accounts WHERE id = mail);
-  PERFORM context.set_account_access(mail, 'ask'), context.set_agent_account(aid, mail, NULL);
+  PERFORM context.set_account_access(mail, 'ask'), context.set_account_access(mail, 'ask'), context.set_agent_account(aid, mail, NULL);
   PERFORM pg_temp.same('the revision for the sync', (SELECT updated_at::text FROM ingest.connected_accounts WHERE id = mail), revision);
   UPDATE ingest.connected_accounts SET enabled = false WHERE id = mail;
   PERFORM pg_temp.same('another revision', (SELECT updated_at::text <> revision FROM ingest.connected_accounts WHERE id = mail)::text, 'true');

@@ -409,3 +409,41 @@ fn formats_paperless_and_imap_connected_account_subtitles() -> anyhow::Result<()
     assert_eq!(subtitle(&vault), "alice@example.com \u{00B7} Paused");
     Ok(())
 }
+
+#[test]
+fn a_reload_keeps_what_the_person_changed_since() -> anyhow::Result<()> {
+    let view = |n: u8, name: &str| -> anyhow::Result<ConnectedAccountView> {
+        let id = ConnectedAccountUuid::parse(&format!("01950000-0000-7000-8000-0000000000{n:02}"))?;
+        let settings = paperless("https://paperless.example.com", false);
+        Ok(ConnectedAccountView {
+            name: name.to_string(),
+            ..connected(id, settings)
+        })
+    };
+    let before = [
+        view(1, "Old")?,
+        view(2, "Changed")?,
+        view(3, "Busy")?,
+        view(4, "Deleted")?,
+    ];
+    let now = [
+        view(1, "Old")?,
+        view(2, "Now")?,
+        view(3, "Busy")?,
+        view(5, "Added")?,
+    ];
+    let fresh = vec![
+        view(1, "New")?,
+        view(2, "Changed")?,
+        view(3, "New")?,
+        view(4, "Deleted")?,
+        view(6, "Elsewhere")?,
+    ];
+    let busy = view(3, "Busy")?.id;
+    let names: Vec<String> = reloaded(&before, &now, fresh, |id| id == busy)
+        .iter()
+        .map(|one| one.name.clone())
+        .collect();
+    assert_eq!(names, ["New", "Now", "Busy", "Elsewhere", "Added"]);
+    Ok(())
+}

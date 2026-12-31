@@ -44,6 +44,7 @@ pub(super) fn NewAccountAccess(
     kind: ConnectorKind,
     access: RwSignal<AccountAccess>,
     saving: ReadSignal<bool>,
+    on_unsaved: Callback<bool>,
 ) -> impl IntoView {
     view! {
         <section class="section-block" aria-label="What assistants may do">
@@ -54,7 +55,10 @@ pub(super) fn NewAccountAccess(
                 options=labels()
                 value=access
                 disabled=saving
-                on_pick=Callback::new(move |choice| access.set(choice))
+                on_pick=Callback::new(move |choice| {
+                    access.set(choice);
+                    let _ = on_unsaved.try_run(true);
+                })
             />
             <AccessHint kind />
         </section>
@@ -97,6 +101,10 @@ where
                 saving.get() || busy.get().is_some() && !sent.get()
             })
             on_pick=Callback::new(move |choice| {
+                // Something else is saved, and the page does not show it yet.
+                if busy.get_untracked().is_some() && !sent.get_untracked() {
+                    return;
+                }
                 shown.set(choice);
                 sent.set(true);
                 let _ = on_pick.try_run(choice);
