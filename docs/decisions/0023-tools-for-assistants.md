@@ -1,6 +1,6 @@
 # Give assistants one search, and say what is slow
 
-**Accepted.** Nothing of this is built.
+**Accepted.** Only the [first step](#building) is built.
 
 [Decision](#decision) | [Risks](#risks) | [Alternatives](#alternatives) | [Building it](#building)
 
@@ -76,7 +76,7 @@ so no crate has to know both. The pull request that builds `search` changes that
 
 Each step is a pull request of its own:
 
-1. The setting for each account, which is step 2 of [decision 0022](0022-connected-accounts.md#building). `manage_assistant` can then ask for one account.
+1. The setting for each account, which is step 2 of [decision 0022](0022-connected-accounts.md#building). This is built, and `manage_assistant` can ask for one account.
 2. `search`, `search_in` in `orient`, and the new names.
 3. `get_connected_item` with `thread`.
 4. `manage_mail` with `archive` and `unarchive`, and `save_mail_draft`.

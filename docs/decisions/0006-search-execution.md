@@ -36,8 +36,8 @@ as the main search, limited to files, and adds filters such as the type of
 file. So `repo review` finds `repo-review.pdf` in both. An assistant that may
 only find files gets their names, and no hit from their description or pages.
 
-**Live search** sends the query to a connected system. An assistant needs
-[Use connected accounts](../permissions.md#use-connected-accounts). Agents restricted to selected documents or circles cannot
+**Live search** sends the query to a connected system. An assistant can
+search only accounts that are set to [Allow](../permissions.md#use-connected-accounts) for it. Agents restricted to selected documents or circles cannot
 use it. IMAP searches mailbox text with optional folder, sender
 and date filters. Paperless evaluates its own query. Live search
 leaves records in the source system. Searching an imported copy uses
