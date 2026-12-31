@@ -97,8 +97,10 @@ pub struct NotSearched {
 pub struct GetConnectedItemInput {
     /// From a search.
     pub item: String,
-    /// 100..=40000 (default 8000).
+    /// 100..=40000 in all (default 8000, for a thread 40000).
     pub max_text_chars: Option<u32>,
+    /// Only for a mail: its whole conversation, also from the inbox, sent mails and archive.
+    pub thread: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -126,6 +128,37 @@ pub struct GetConnectedItemOutput {
     pub existing_space: Option<String>,
     #[serde(flatten)]
     pub details: ItemDetails,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GetThreadOutput {
+    pub account_id: ConnectedAccountUuid,
+    pub account_name: ConnectedAccountName,
+    pub kind: ConnectorKind,
+    /// Oldest first.
+    pub messages: Vec<ThreadMessage>,
+    /// Those that can only be opened one by one.
+    pub without_text: Vec<ThreadMessageWithoutText>,
+    pub complete: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ThreadMessage {
+    pub item: ConnectedAccountItem,
+    pub text: String,
+    pub text_truncated: bool,
+    pub import_status: EmailImportStatus,
+    #[serde(flatten)]
+    pub mail: MailItem,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ThreadMessageWithoutText {
+    pub item: ConnectedAccountItem,
+    pub from: String,
+    pub subject: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<Timestamp>,
 }
 
 /// What only a mail or only a scan has.

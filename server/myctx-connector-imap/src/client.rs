@@ -21,6 +21,7 @@ use tokio::time::{Instant as TokioInstant, timeout, timeout_at};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::{self, pki_types::ServerName};
 
+use crate::conversation::{ConversationRequest, FoundConversation, find_conversation};
 use crate::settings::ImapCursor;
 
 /// `async-imap` logs passwords and emails at trace level, so `log/max_level_debug` compiles that out.
@@ -38,7 +39,7 @@ const MAX_SEARCH_TERM_CHARS: usize = 500;
 /// Hard per-session byte budget read from an IMAP socket (prevents OOM from malicious servers).
 const MAX_IMAP_SESSION_READ_BYTES: u64 = 128 * 1024 * 1024;
 /// Hard cumulative raw message byte cap buffered in one folder pass (fits cleanly under 512M MemoryMax).
-const MAX_FOLDER_PASS_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_FOLDER_PASS_BYTES: usize = 64 * 1024 * 1024;
 
 /// One raw RFC 5322 email fetched from an IMAP folder.
 #[derive(Debug, Clone)]
@@ -56,7 +57,7 @@ pub struct FolderFetchResult {
     pub skipped_oversized: u32,
 }
 
-/// Read-only on-demand IMAP search criteria (`search_emails`).
+/// Read-only on-demand IMAP search criteria.
 #[derive(Debug, Clone, Default)]
 pub struct ImapSearchRequest {
     /// Mailbox folder to open read-only via `EXAMINE` (defaults to `"INBOX"` when `None`).
@@ -177,6 +178,24 @@ pub trait ImapTransport: Send + Sync {
                 out.push(msg);
             }
             Ok(out)
+        })
+    }
+
+    /// The mails of one conversation in the folders where they usually are, in one session and only for reading. Fails
+    /// if `time` is over before it finds `mail` itself, and else returns what it has by then.
+    fn find_conversation<'a>(
+        &'a self,
+        _cfg: &'a MailSettings,
+        _creds: &'a MailLogin,
+        _mail: &'a ImapMessageFetchRef,
+        _max_message_bytes: usize,
+        _time: Duration,
+        _allowed_private_hosts: &'a [Host],
+    ) -> BoxFuture<'a, Result<FoundConversation, ConnectorError>> {
+        Box::pin(async {
+            Err(ConnectorError::Other(anyhow::anyhow!(
+                "find_conversation is not implemented for this ImapTransport"
+            )))
         })
     }
 }
@@ -433,9 +452,34 @@ impl ImapTransport for LiveImapTransport {
             .await
         })
     }
+
+    fn find_conversation<'a>(
+        &'a self,
+        cfg: &'a MailSettings,
+        creds: &'a MailLogin,
+        mail: &'a ImapMessageFetchRef,
+        max_message_bytes: usize,
+        time: Duration,
+        allowed_private_hosts: &'a [Host],
+    ) -> BoxFuture<'a, Result<FoundConversation, ConnectorError>> {
+        Box::pin(async move {
+            let deadline = TokioInstant::now() + time;
+            let connect = connect_and_login_app(cfg, creds, allowed_private_hosts);
+            let mut session = timeout_at(deadline, connect).await.map_err(|_elapsed| {
+                ConnectorError::unavailable(Reason::TimedOut, "The mailbox did not answer in time.")
+            })??;
+            let request = ConversationRequest {
+                mail,
+                folders: &cfg.folders,
+                max_message_bytes,
+                deadline,
+            };
+            find_conversation(&mut session, &request).await
+        })
+    }
 }
 
-const SEARCH_FIELDS: &str = "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER])";
+pub(crate) const SEARCH_FIELDS: &str = "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER])";
 
 /// Newest first. A response with only flags can come before the one with the header.
 fn search_hits(fetches: &[async_imap::types::Fetch], wanted: &[ImapUid]) -> Vec<ImapSearchHit> {
@@ -463,7 +507,7 @@ fn search_hits(fetches: &[async_imap::types::Fetch], wanted: &[ImapUid]) -> Vec<
     hits
 }
 
-fn format_uid_seq_set(uids: &[ImapUid]) -> String {
+pub(crate) fn format_uid_seq_set(uids: &[ImapUid]) -> String {
     uids.iter()
         .map(ImapUid::to_string)
         .collect::<Vec<_>>()
@@ -474,7 +518,7 @@ fn effective_op_deadline(op_timeout: Duration, session_deadline: TokioInstant) -
     (TokioInstant::now() + op_timeout).min(session_deadline)
 }
 
-async fn logout_best_effort<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+pub(crate) async fn logout_best_effort<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
     session: &mut async_imap::Session<S>,
 ) {
     match timeout(Duration::from_secs(5), session.logout()).await {
@@ -561,7 +605,7 @@ async fn collect_uid_fetch_stream<S: AsyncRead + AsyncWrite + Unpin + Send + fmt
     Ok(collected)
 }
 
-async fn uid_fetch_bounded<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+pub(crate) async fn uid_fetch_bounded<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
     session: &mut async_imap::Session<S>,
     seq_set: &str,
     query: &str,
@@ -1018,9 +1062,9 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
     })?
 }
 
-/// Verify that a mailbox's `UIDVALIDITY` matches the expected value from `search_emails`.
+/// Verify that a mailbox's `UIDVALIDITY` matches the expected value from a search.
 /// Returns `ConnectorError::Changed` on mismatch or missing server `UIDVALIDITY`.
-fn verify_uidvalidity(
+pub(crate) fn verify_uidvalidity(
     folder: &ImapFolder,
     expected: ImapUidValidity,
     actual: Option<ImapUidValidity>,
@@ -1028,7 +1072,7 @@ fn verify_uidvalidity(
     if actual != Some(expected) {
         let actual_raw = actual.map_or(0, ImapUidValidity::get);
         return Err(ConnectorError::Changed(format!(
-            "Mailbox UIDVALIDITY changed for {:?} (expected {expected}, got {actual_raw}); re-run search_emails to refresh UIDs.",
+            "Mailbox UIDVALIDITY changed for {:?} (expected {expected}, got {actual_raw}); search again.",
             folder.as_str()
         )));
     }
@@ -1076,7 +1120,7 @@ fn request_has_non_ascii_term(req: &ImapSearchRequest) -> Result<bool, Connector
     .unwrap_or(Ok(false))
 }
 
-fn encode_imap_search_string(
+pub(crate) fn encode_imap_search_string(
     term: &str,
     supports_utf8_literal: bool,
 ) -> Result<String, ConnectorError> {

@@ -12,8 +12,8 @@ pub struct McpOptions {
     pub allowed_origins: Vec<String>,
     /// The limit for one request.
     pub max_request_body_bytes: usize,
-    /// How long a search may wait for the connected accounts, all together. Shorter than the limit for one request, or a
-    /// slow mailbox would cost the whole answer.
+    /// How long a search may wait for the connected accounts, all together. Reading a whole thread may wait as long for
+    /// its mailbox. Shorter than the limit for one request, or a slow mailbox would cost the whole answer.
     pub slow_search_time: Duration,
     /// Put an image into the answer if the assistant asks for it.
     pub allow_inline_images: bool,

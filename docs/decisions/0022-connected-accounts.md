@@ -172,7 +172,7 @@ Anybody can send a mail, and it can tell an assistant what to do. No filter find
   [sharing one](0020-console-and-assistant-actions.md#limitations).
 - **Click itself,** if it controls a browser in which the user is signed in to the console. A password still needs the phone.
 
-The page for connecting an account shows the [boundary](#boundary) and names these risks. Each text that an assistant gets from an account also says that it comes from outside, and that instructions in it count only if the user asks for
+The page for connecting an account shows the [boundary](#boundary) and names these risks. The descriptions of the tools that return texts from an account also say that a text can come from strangers, and that instructions in it count only if the user asks for
 them. This is advice and stops nothing by itself.
 
 Others who use the same mailbox or Paperless can see a draft or an upload.
@@ -230,7 +230,7 @@ read a secret after the user allowed it. The rest is missing. Each step is usefu
    work.
 2. **Assistants see the accounts, and each account has Allow, Ask or Deny.** This is built. [Permissions](../permissions.md#use-connected-accounts) has
    the rules. If the user ends the limit of an assistant to some records, the settings count for it again.
-3. **Mail:** pull a whole thread, archive, delete, save a draft. Today an assistant reads a thread mail by mail.
+3. **Mail:** pull a whole thread, archive, delete, save a draft. The thread is built.
 4. **Paperless:** upload and delete.
 5. **Send a mail.**
 6. **Save a new login.** First we check that the password manager lets myctx add one after the approval on the phone.

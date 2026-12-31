@@ -273,7 +273,11 @@ pub async fn get_connected_item(
     let (enabled, closed) = may_use(deps, auth, &[AuthScope::ContextRead]).await?;
     let item = ConnectedAccountItem::try_new(input.item)?;
     closed.check(account_of_item(&item)?)?;
-    let max_text_chars = input.max_text_chars.unwrap_or(8_000);
+    let whole_thread = input.thread == Some(true);
+    let max_text_chars = input.max_text_chars.unwrap_or(match whole_thread {
+        true => MAX_GET_TEXT_CHARS,
+        false => 8_000,
+    });
     if !(100..=MAX_GET_TEXT_CHARS).contains(&max_text_chars) {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
@@ -281,6 +285,14 @@ pub async fn get_connected_item(
         ));
     }
 
+    if whole_thread {
+        let time = deps.options.slow_search_time;
+        let thread = enabled
+            .sync
+            .read_thread(auth, &item, max_text_chars as usize, time)
+            .await?;
+        return json_success(&mail::thread(thread));
+    }
     let outcome = enabled
         .sync
         .preview_item(auth, &item, max_text_chars as usize)

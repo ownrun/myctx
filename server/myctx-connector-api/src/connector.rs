@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::{
-    ConnectorError, Draft, ItemRef, Login, News, Page, Passwords, Preview, Query, Settings,
+    ConnectorError, Draft, ItemRef, Login, News, Page, Passwords, Preview, Query, Settings, Thread,
 };
 
 /// A sync gives up on a connector that needs longer for one part.
@@ -51,6 +51,11 @@ pub trait Connector: Send + Sync {
 
     /// If it is a password manager.
     fn passwords(&self) -> Option<&dyn Passwords> {
+        None
+    }
+
+    /// If its items can belong to a conversation that somebody can read as a whole.
+    fn threads(&self) -> Option<&dyn Threads> {
         None
     }
 
@@ -95,6 +100,17 @@ pub trait Items: Send + Sync {
         connected_account: ConnectedAccountUuid,
         item: &ItemRef,
     ) -> Result<Option<ExternalKey>, ConnectorError>;
+}
+
+pub trait Threads: Send + Sync {
+    /// The conversation of a message, wherever its messages are. Fails if `time` is over before it finds the message
+    /// itself, and else returns what it has by then.
+    fn thread<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        item: &'a ItemRef,
+        time: Duration,
+    ) -> BoxFuture<'a, Result<Thread, ConnectorError>>;
 }
 
 pub trait Usernames {

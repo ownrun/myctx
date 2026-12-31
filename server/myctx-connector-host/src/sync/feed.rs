@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use jiff::civil::Date;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_connector_api::{Conversation, ListedItem, Page, Query};
+use myctx_connector_api::{ConnectorError, Conversation, ListedItem, Page, Query};
 use myctx_database::{RowEntityUuid as _, RowValidated as _, from_sqlx};
 use myctx_types::{
     AuthScope, ConnectedAccountItem, ConnectedAccountUuid, ExternalKey, RecordUuid, SpaceName,
@@ -308,6 +308,9 @@ impl ConnectedAccountSyncEngine {
         // ALWAYS annotate fresh status from Postgres (1 transaction + 1 `ingest.email_triage`)
         let unique_keys = lookup_keys(payload.hits.iter().map(|hit| &hit.item));
         let statuses = resolve_email_statuses(self, auth, &unique_keys).await?;
+        let shown = payload.connected_accounts.iter();
+        let shown: Vec<_> = shown.map(|one| one.connected_account_id).collect();
+        self.require_accounts(auth, &shown).await?;
         let mut hits = payload.hits;
         // One deleted mail hides its whole conversation.
         hits.retain(|hit| {
@@ -617,10 +620,12 @@ impl ConnectedAccountSyncEngine {
             })
     }
 
-    /// Ask for an approval before an assistant sees the original of a sensitive record.
+    /// Ask for an approval before an assistant sees the original of a sensitive record. Call it after the other system
+    /// answered.
     pub(super) async fn require_original(
         &self,
         auth: &AuthUser,
+        connected_account_id: ConnectedAccountUuid,
         saved_keys: Vec<String>,
         files: bool,
     ) -> Result<(), ServiceError> {
@@ -634,7 +639,26 @@ impl ConnectedAccountSyncEngine {
                     require_original_in_tx(tx, &saved_keys, files, None).await
                 })
             })
-            .await
+            .await?;
+        self.require_accounts(auth, &[connected_account_id]).await
+    }
+
+    /// PostgreSQL finds the records of an account only for an assistant that may use it now. So this comes after each
+    /// question about them, and not before.
+    async fn require_accounts(
+        &self,
+        auth: &AuthUser,
+        connected_account_ids: &[ConnectedAccountUuid],
+    ) -> Result<(), ServiceError> {
+        if auth.caller.scopes().is_console_full() {
+            return Ok(());
+        }
+        let usable = list_user_connected_accounts(&self.connections, &auth.caller).await?;
+        let is_usable = |id: &ConnectedAccountUuid| usable.iter().any(|one| one.id == *id);
+        match connected_account_ids.iter().all(is_usable) {
+            true => Ok(()),
+            false => Err(service_error(ConnectorError::NotFound)),
+        }
     }
 
     /// Show one item before anybody imports it. Writes only the log of an approved read.
@@ -654,7 +678,7 @@ impl ConnectedAccountSyncEngine {
             .map_err(service_error)?;
 
         let saved_keys = std::mem::take(&mut preview.saved_keys);
-        self.require_original(auth, saved_keys, preview.text_of_file)
+        self.require_original(auth, connected_account_id, saved_keys, preview.text_of_file)
             .await?;
         let keys = [preview.key.as_str().to_owned()];
         let statuses = resolve_email_statuses(self, auth, &keys).await?;

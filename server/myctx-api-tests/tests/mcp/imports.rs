@@ -1,6 +1,7 @@
 //! Mail and Paperless documents become records, and their attachments become files in the same place.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -13,7 +14,7 @@ use myctx_records::texts::RowSealed as _;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,
 };
-use myctx_test_server::mocks::SLOW_MAIL_SERVER;
+use myctx_test_server::mocks::{MAIL_WAITS, SLOW_MAIL_SERVER, WAITING_MAIL, WAITING_MAIL_SERVER};
 use myctx_types::{
     ApprovalTime, ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, RecordUuid,
 };
@@ -1137,6 +1138,168 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
         refused.contains(short) && !refused.contains("LOGIN"),
         "{refused}"
     );
+    Ok(())
+}
+
+/// What is sensitive or in the trash counts for all mails of the thread, also for one without its text.
+pub async fn a_whole_thread(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let mailbox = mail_connected_account(&alice, "manual").await?;
+    let read = "get_connected_item";
+    let thread = |uid: u32| json!({ "item": mail(&mailbox, uid), "thread": true });
+
+    let whole = env.tool_ok(&jwt, read, thread(203)).await?;
+    let messages = json_arr(&whole, "messages")?;
+    let texts: Vec<_> = messages.iter().map(|one| &one["text"]).collect();
+    let expected = [
+        "Your Form I-485 receipt notice is attached.",
+        "Confirming receipt saved to family records.",
+        "REPLY-204",
+        "PRIVATE-REPLY-205",
+        "PRIVATE-REPLY-206",
+    ];
+    assert_eq!(texts, expected);
+    let first = &messages[0];
+    assert_eq!(first["attachments"][0]["filename"], "receipt-i485.pdf");
+    assert_eq!(
+        (&first["folder"], &first["import_status"]),
+        (&json!("INBOX"), &json!("new"))
+    );
+    // 208 is too big.
+    let without_text = json_arr(&whole, "without_text")?;
+    assert_eq!(without_text.len(), 1);
+    assert_eq!(without_text[0]["from"], "Lee <lee@law.example>");
+    assert!(without_text[0].get("text").is_none());
+    assert_eq!(whole["complete"], false);
+    let alone = env.tool_ok(&jwt, read, thread(207)).await?;
+    assert_eq!(
+        (json_arr(&alone, "messages")?.len(), &alone["complete"]),
+        (1, &json!(true))
+    );
+
+    // The texts share the limit, and the short one stays whole.
+    let short = json!({ "item": mail(&mailbox, 203), "thread": true, "max_text_chars": 100 });
+    let short = env.tool_ok(&jwt, read, short).await?;
+    let short = json_arr(&short, "messages")?;
+    let lengths = short
+        .iter()
+        .map(|one| one["text"].as_str().map_or(0, str::len));
+    assert_eq!(lengths.sum::<usize>(), 100);
+    assert_eq!(
+        (&short[2]["text"], &short[2]["text_truncated"]),
+        (&json!("REPLY-204"), &json!(false))
+    );
+    assert_eq!(short[0]["text_truncated"], true);
+
+    // The mail that the assistant asks for is never the one that is saved.
+    let one = json!({ "item": mail(&mailbox, 203) });
+    for uid in [205, 208] {
+        let import = json!({ "items": [mail(&mailbox, uid)], "reason": "test" });
+        let saved = env.tool_ok(&jwt, "import_connected_items", import).await?;
+        let id = json_str(&saved, "id")?;
+        env.tool_ok(&jwt, read, thread(203)).await?;
+
+        alice.set_sensitive(id, true).await?;
+        env.tool_ok(&jwt, read, one.clone()).await?;
+        let refused = env
+            .tool_err(&jwt, read, thread(203), "APPROVAL_REQUIRED")
+            .await?
+            .to_string();
+        assert!(
+            refused.contains(id) && !refused.contains("REPLY"),
+            "{refused}"
+        );
+        let ask = json!({ "read_ids": [id], "reason": "read the thread" });
+        let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
+        alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+        env.tool_ok(&jwt, read, thread(203)).await?;
+        alice.set_sensitive(id, false).await?;
+
+        delete(&alice, &record(&alice, &json!(id)).await?).await?;
+        env.tool_ok(&jwt, read, one.clone()).await?;
+        let missing = env
+            .tool_err(
+                &jwt,
+                read,
+                json!({ "item": mail(&mailbox, 299) }),
+                "NOT_FOUND",
+            )
+            .await?;
+        let deleted = env.tool_err(&jwt, read, thread(203), "NOT_FOUND").await?;
+        assert_eq!(deleted, missing);
+        let restore = format!("/api/trash/{id}/restore");
+        alice.post_json(&restore, json!({}), StatusCode::OK).await?;
+    }
+
+    let scans = paperless_payload(env, "Scans");
+    let scans = alice
+        .post_json("/api/connected-accounts", scans, StatusCode::CREATED)
+        .await?;
+    let scan = lease(json_str(&scans["connected_account"], "id")?);
+    let scan = json!({ "item": scan, "thread": true });
+    env.tool_err(&jwt, read, scan, "INVALID_INPUT").await?;
+    env.tool_err(&env.bob_jwt()?, read, thread(203), "NOT_FOUND")
+        .await?;
+    Ok(())
+}
+
+/// And not only when the assistant asks.
+pub async fn settings_count_when_the_mailbox_answers(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let mut payload = mail_payload("Waits", "super-secret-app-pw", "manual");
+    payload["system"]["imap"]["settings"]["host"] = json!(WAITING_MAIL_SERVER);
+    let created = alice
+        .post_json("/api/connected-accounts", payload, StatusCode::CREATED)
+        .await?;
+    let mailbox = json_str(&created["connected_account"], "id")?;
+    let page = format!("/api/connected-accounts/{mailbox}/access");
+    let set = async |access: &str| {
+        alice
+            .put_status(&page, json!({ "access": access }), StatusCode::OK)
+            .await
+    };
+    let import = json!({ "items": [mail(mailbox, 202)], "reason": "test" });
+    let saved = env.tool_ok(&jwt, "import_connected_items", import).await?;
+    let id = json_str(&saved, "id")?;
+
+    let read = "get_connected_item";
+    let one = json!({ "item": mail(mailbox, 202) });
+    let thread = json!({ "item": mail(mailbox, 203), "thread": true });
+    let missing = json!({ "item": mail(mailbox, 299) });
+    let missing = env.tool_err(&jwt, read, missing, "NOT_FOUND").await?;
+    for in_trash in [false, true] {
+        match in_trash {
+            false => alice.set_sensitive(id, true).await?,
+            true => delete(&alice, &record(&alice, &json!(id)).await?).await?,
+        };
+        for access in ["deny", "ask"] {
+            for call in [&one, &thread] {
+                MAIL_WAITS.store(true, Ordering::Relaxed);
+                let (refused, changed) =
+                    tokio::join!(env.tool_err(&jwt, read, call.clone(), "NOT_FOUND"), async {
+                        WAITING_MAIL.0.notified().await;
+                        let changed = set(access).await;
+                        WAITING_MAIL.1.notify_one();
+                        changed
+                    });
+                changed?;
+                assert_eq!(refused?, missing, "{access} {call}");
+                set("allow").await?;
+            }
+            let list = json!({ "account_id": mailbox });
+            MAIL_WAITS.store(true, Ordering::Relaxed);
+            let (found, changed) = tokio::join!(env.tool_ok(&jwt, "search", list), async {
+                WAITING_MAIL.0.notified().await;
+                let changed = set(access).await;
+                WAITING_MAIL.1.notify_one();
+                changed
+            });
+            changed?;
+            let found = found?.to_string();
+            assert!(!found.contains("I-485"), "{access}: {found}");
+            set("allow").await?;
+        }
+    }
     Ok(())
 }
 

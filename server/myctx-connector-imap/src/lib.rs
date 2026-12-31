@@ -7,6 +7,7 @@
 
 mod client;
 mod connector;
+mod conversation;
 mod email;
 mod explain;
 mod group;
@@ -18,5 +19,6 @@ pub use client::{
     ImapSearchResult, ImapTransport, LiveImapTransport,
 };
 pub use connector::MailConnector;
+pub use conversation::{FoundConversation, FoundMail};
 pub use login::validate as check_login;
 pub use settings::{ImapCursor, settings_of, validate_and_normalize};
