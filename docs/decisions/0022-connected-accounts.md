@@ -145,7 +145,7 @@ there is a document in myctx, and the travel assistant can read it, unless the u
   ask for a secret of an entry for which the password manager wants the master password again. The list of entries is saved encrypted in myctx, without
   secrets. The user loads and updates it with their phone.
 - **Archive means the archive folder of the mailbox,** or "All Mail" in Gmail. The mail server has to say which folder that is, because myctx does
-  not guess it from a name. If it does not say, the assistant cannot archive there and tells the user why.
+  not guess it from a name. If it does not say, the assistant cannot archive there and tells the user why. We do not know yet how many servers that concerns.
 - **Delete means the trash of the other system.** If it has none, nothing asks, and the user deletes the item there by hand. The assistant gives them
   a link to it. A mail has no link, so there it names the folder, sender, subject and date.
 - **The automatic sync** stays as it is: off for a new account, and it can be turned on. It then imports mails by itself.

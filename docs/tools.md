@@ -3,7 +3,8 @@
 Every tool that myctx gives to assistants over MCP: what it takes, what it returns and what it needs. For how to connect an assistant, see [Connect my agent](connect-assistant.md).
 
 - **Built:** it works as described.
-- **Changes:** it works, but the name or description will change.
+- **Changes:** it works, but its name, arguments or description will change.
+- **Goes away:** it works, but another tool will do the same.
 - **Planned:** it does not exist yet. [Decision 0023](decisions/0023-tools-for-assistants.md) proposes it and says why.
 
 [Overview](#overview) | [Start](#start) | [Find](#find) | [Open](#open) | [Change what is in myctx](#change-records) | [Change a mailbox](#change-a-mailbox) | [Connected accounts](#connected-accounts) | [Share and ask](#share-and-ask) | [Later](#later)
@@ -16,8 +17,8 @@ Every tool that myctx gives to assistants over MCP: what it takes, what it retur
 | --- | --- |
 | Start | `orient` |
 | Find | `search`, `search_records` |
-| Open | `get_record`, `get_mail`, `get_connected_file`, `get_password` |
-| Change what is in myctx | `save_record`, `manage_record`, `manage_record_links`, `upload_file`, `create_upload_link` |
+| Open | `get_record`, `get_connected_item`, `get_password` |
+| Change what is in myctx | `save_record`, `manage_record`, `manage_record_links`, `upload_file` |
 | Change a mailbox | `manage_mail`, `save_mail_draft` |
 | Work with connected accounts | `import_connected_items`, `manage_connected_account` |
 | Share and ask | `manage_record_access`, `manage_circle`, `create_approval_link`, `manage_assistant` |
@@ -28,7 +29,8 @@ Every tool that myctx gives to assistants over MCP: what it takes, what it retur
 | --- | --- |
 | `search_account_items` | `search` with `in: [mail]` or `in: [files]` |
 | `search_passwords` | `search` with `in: [passwords]` |
-| `get_account_item` | `get_mail` or `get_connected_file` |
+| `get_account_item` | `get_connected_item` |
+| `create_upload_link` | `upload_file` without contents |
 | `import_account_items` | `import_connected_items` |
 
 The lines about rights are short. [Permissions](permissions.md#63-what-each-tool-needs) has the details, and [the list of actions](actions.md) says who confirms what. A write scope always needs its read scope too.
@@ -87,7 +89,7 @@ The `reason` is saved with each change.
 - `groups`: one for each place, with `place` (`myctx`, or the name of the account), `account_id`, `state`, `hits`, `next_cursor` and `error`. Results of different places are
   never mixed, because their order cannot be compared.
 - `state` is `ok`, `slow`, `failed` or `not_allowed`. The other groups still have their hits. `error` says what went wrong, and how to ask for access if the assistant may ask.
-- A hit has what opens it: `id` for `get_record`, `item` for `get_mail` and `get_connected_file`, or `account_id`, `item_id` and `secrets` for `get_password`.
+- A hit has what opens it: `id` for `get_record`, `item` for `get_connected_item`, or `account_id`, `item_id` and `secrets` for `get_password`.
 - `not_searched`: the connected accounts that were left out, with their `name` and the value for `in`. So an assistant can say "it may be in Gmail" and look there. An account that
   the assistant may not see is in neither list.
 
@@ -139,19 +141,19 @@ The `reason` is saved with each change.
 
 **Rights:** `context:read` for a document, `vault:read` for what is in a file. What is sensitive needs an approval.
 
-### `get_mail`
+### `get_connected_item`
 
-**Planned.** Opens one mail or its whole thread. With `get_connected_file` it will replace `get_account_item`.
+**Changes.** Opens a mail, its whole thread or a document of Paperless. Today it is called `get_account_item` and does not have `thread`.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
 | `item` | Yes | text | From a search. |
 | `max_text_chars` | - | number | 100..=40000 in all (default 8000, thread 40000). |
-| `thread` | - | yes or no | The whole thread. |
+| `thread` | - | yes or no | Only for a mail: its whole thread. |
 
-**Rights:** `context:read` and **Use connected accounts**. If a mail of the thread is saved in myctx as something sensitive, it needs an approval.
+**Rights:** `context:read` and **Use connected accounts**. If the item, or a mail of the thread, is saved in myctx as something sensitive, it needs an approval.
 
-**The answer:** for one mail as today. With `thread`:
+**The answer:** for one mail or document as today. With `thread`:
 
 - `messages`: the oldest first. Each has `item`, `from`, `to`, `subject`, `date`, `folder`, `text`, `text_truncated`, `attachments` and `import_status`.
 - `without_text`: `item`, `from`, `subject` and `date` of the mails that did not fit.
@@ -159,17 +161,6 @@ The `reason` is saved with each change.
 
 **Limits:** up to 100 mails, with the text of the newest 25. It does not look in the trash, spam or drafts. A mail whose record is in the trash of myctx is missing without a
 word. Mails belong together by the IDs in their headers, and the same subject alone is not enough. Reading does not mark a mail as read.
-
-### `get_connected_file`
-
-**Planned.** Opens a document of Paperless, with its text. The answer is as today.
-
-| Argument | Needed | Type or values | Details |
-| --- | --- | --- | --- |
-| `item` | Yes | text | From a search. |
-| `max_text_chars` | - | number | 100..=40000 (default 8000). |
-
-**Rights:** `context:read` and **Use connected accounts**. If it is saved in myctx as something sensitive, it needs an approval.
 
 ### `get_password`
 
@@ -245,7 +236,7 @@ word. Mails belong together by the IDs in their headers, and the same subject al
 
 ### `upload_file`
 
-**Built.** Stores a small file.
+**Changes.** Stores a small file. Later, it returns an upload link if there are no contents, for a large file or for the phone of the person. `filename` is then not needed.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
@@ -271,25 +262,7 @@ word. Mails belong together by the IDs in their headers, and the same subject al
 
 ### `create_upload_link`
 
-**Built.** Gets a link to upload a large file, or for the phone of the person.
-
-| Argument | Needed | Type or values | Details |
-| --- | --- | --- | --- |
-| `reason` | Yes | text | Why. |
-| `document_id` | - | text | Attach to it. Sensitive if it is. |
-| `ends_on` | - | text | As `starts_on`, such as when a passport expires. |
-| `expected_revision` | - | number | The revision that was read. If somebody changed the record since, the call is refused. |
-| `prefix` | - | text | Like `Travel/2026`. |
-| `replace_file_id` | - | text | Add a version (needs `expected_revision`). |
-| `search_aliases` | - | list of texts | Other words to find it by. No secrets. |
-| `sensitive` | - | yes or no | New file only. Later reads need approval. |
-| `space` | - | text | The personal space or a circle. |
-| `starts_on` | - | text | `YYYY-MM-DD` or RFC 3339. |
-| `tags` | - | list of texts | Tags to set. |
-| `text` | - | text | The description of a new file. |
-| `title` | - | text | Without it, the file name. |
-
-**Rights:** `vault:write`. For a file on a document also `context:write`.
+**Goes away.** Returns the upload link today. It takes the arguments of `upload_file` without `filename`, `content_text`, `content_base64` and `mime_type`, and needs the same rights.
 
 <a name="change-a-mailbox"></a>
 
