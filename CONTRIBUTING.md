@@ -32,7 +32,7 @@ All our crates belong in `crates/`, each in a folder with its name. Some still h
 - **A topic has [the same name](docs/decisions/0021-crate-layering.md#25-one-name-for-a-topic-everywhere) in every crate.** A page with several topics has the name that a person sees.
 - **Write a crate without I/O and logs, unless it needs them.** I/O is the network, files and the database. Let the caller read and write, and give the crate the values. Return an error with its cause, and let the caller log it. If the crate needs one of them, the top of its `lib.rs` says which and why, and one that logs is in the list for `tracing` in `deny.toml`. `myctx-net-guard`, for example, connects, but does not log.
 
-Everything else is in the folder that its name says, such as `docs/`, `demo/` and `self-hosting/`. Only SQL needs a second look: change access rules in `database/sql/rules/`, and tables and data with a new file in `database/sql/migrations/`. `database/sql/tables/` shows the tables as they are now, so change it together with a migration.
+Everything else is in the folder that its name says, such as `docs/`, `demo/` and `self-hosting/`. Only SQL needs a second look: change access rules in `crates/myctx-schema/sql/rules/`, and tables and data with a new file in `crates/myctx-schema/sql/migrations/`. `crates/myctx-schema/sql/tables/` shows the tables as they are now, so change it together with a migration.
 
 <a name="rules"></a>
 
@@ -79,7 +79,7 @@ Read what [permissions](docs/permissions.md) and the [decisions](docs/decisions/
 
 - **Access rules are not in migrations,** because a migration cannot use them ([decision 0013](docs/decisions/0013-sql-layout.md)). These are functions, policies, triggers, views and grants. Change their tests with them.
 - **A migration can be undone.** A test runs it up, down and up again. If data cannot be restored, the test expects that the way down fails with `ERRCODE = '0A000'`. Never change a merged migration. A pull request adds one at most, unless it says why it needs more. While it is open, edit that one.
-- **A text column with a rule has a type with a name,** not a `CHECK` of its own. The Rust type with the same name accepts the same values, so change both together. A list stays `text[]`. Add no column to [`unnamed-columns.txt`](database/unnamed-columns.txt), which has the old ones without such a type.
+- **A text column with a rule has a type with a name,** not a `CHECK` of its own. The Rust type with the same name accepts the same values, so change both together. A list stays `text[]`. Add no column to [`unnamed-columns.txt`](crates/myctx-schema/unnamed-columns.txt), which has the old ones without such a type.
 - **Locks have [one order](docs/decisions/0018-locking.md#order-of-locks).** Nobody waits for a network while holding one.
 
 ### Rules for routes and tools

@@ -1,6 +1,6 @@
 use anyhow::{Context as _, Result};
 use myctx_database::self_check::refuse_unknown_caller;
-use myctx_schema_tests::isolated;
+use myctx_test_database::isolated;
 use sqlx::Executor as _;
 
 use crate::connect;

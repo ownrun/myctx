@@ -26,14 +26,14 @@ jobs:
           persist-credentials: false
 
       - name: Check SQL format and style
-        run: pipx run sqlfluff==4.6.1 lint --processes 0 database/sql
+        run: pipx run sqlfluff==4.6.1 lint --processes 0 crates/myctx-schema/sql
 
       - name: Compare SQL types with the Rust types of the same name
         uses: ownrun/dbtype-lint@b2ca5db598e914c0ef0bca680a9dd6c3587bcce7 # v0.4.0
         with:
-          sql: database/sql/tables
+          sql: crates/myctx-schema/sql/tables
           rust: domain/myctx-types crates/myctx-sealing
-          known: database/unnamed-columns.txt
+          known: crates/myctx-schema/unnamed-columns.txt
 
   test:
     name: Access rules and migrations
@@ -75,4 +75,4 @@ jobs:
       - name: Test access rules, migrations and upgrades
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: cargo test --locked -p myctx-schema-tests -- --include-ignored --nocapture
+        run: cargo test --locked -p myctx-schema -- --include-ignored --nocapture

@@ -70,7 +70,7 @@ sequenceDiagram
 2. **Bind.** Each service function takes a [`Caller`](../server/myctx-caller/src/lib.rs) and decides whether it only reads. [`with_read_tx` or `with_write_tx`](../crates/myctx-database/src/db.rs) gives it a [`UserTx`](../crates/myctx-database/src/tx.rs) and sets the transaction-local user ID, scopes, assistant ID or background label, and `actor_app` (the name recorded in history).
 3. **Enforce.** The pool connects as `myctx_mcp`, which has no `USAGE` on the `context` schema. The transaction switches to `myctx_user`; role and session state reset before reuse. No identity or no scopes means no access. An assistant without its ID is refused.
 
-Roles: [`database/sql/setup.sql`](../database/sql/setup.sql). Policies and grants: [`database/sql/rules/`](../database/sql/rules/), starting with [who is asking](../database/sql/rules/01_access.sql).
+Roles: [`crates/myctx-schema/sql/setup.sql`](../crates/myctx-schema/sql/setup.sql). Policies and grants: [`crates/myctx-schema/sql/rules/`](../crates/myctx-schema/sql/rules/), starting with [who is asking](../crates/myctx-schema/sql/rules/01_access.sql).
 
 <a name="oauth-scopes"></a>
 
@@ -224,7 +224,7 @@ and the [search quality research](research/search-quality.md).
 
 ### 5.4 Where data lives
 
-[`database/sql/tables/`](../database/sql/tables/) shows the tables of each schema:
+[`crates/myctx-schema/sql/tables/`](../crates/myctx-schema/sql/tables/) shows the tables of each schema:
 
 - **`context`**: users, circles, [records](decisions/0019-standalone-files.md#27-tables) (documents and files) with their versions, extracted text, sharing, links, the words and vectors for search, the queue of the worker, assistants with their approvals, and the change log.
 - **`mcp`**: identities, invites, sessions, auth audit.

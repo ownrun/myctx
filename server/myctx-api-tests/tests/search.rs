@@ -12,11 +12,11 @@ use myctx_api_tests::{with_configured_server, with_server};
 use myctx_config::EmbeddingDimensions;
 use myctx_config::search::search_options;
 use myctx_database::db::DbPools;
-use myctx_schema_tests::enroll_embeddings;
 use myctx_search::embeddings::{model_identity, run_indexer};
 use myctx_search::options::{EmbeddingBackend, EncoderPlace, SearchOptions};
 use myctx_search::text::{Extractor, queue_missing};
 use myctx_server::options::pool_options;
+use myctx_test_database::enroll_embeddings;
 use myctx_test_server::fixtures::{NewFile, TestServer, json_arr, json_str, json_uuid};
 use myctx_types::{ApprovalTime, EmbeddingProfile, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use rstest::rstest;
@@ -939,12 +939,12 @@ async fn an_idle_extractor_finds_a_new_file() -> Result<()> {
 async fn unreadable_files(env: &TestServer) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     let mut tx = env.begin_user_tx(env.alice_id).await?;
-    let utf16 = myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, b"a\0b").await?;
-    let latin1 = myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, b"caf\xe9").await?;
+    let utf16 = myctx_test_database::store_blob(&env.ephemeral_admin_pool, b"a\0b").await?;
+    let latin1 = myctx_test_database::store_blob(&env.ephemeral_admin_pool, b"caf\xe9").await?;
     // The mark for the hidden character is longer than the character.
     let mut full = vec![b'x'; 2 * 1024 * 1024];
     full[0] = 1;
-    let full = myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, full).await?;
+    let full = myctx_test_database::store_blob(&env.ephemeral_admin_pool, full).await?;
     let lost = env.blobs.put(Box::pin("lost".as_bytes()), 1024).await?;
     sqlx::query("INSERT INTO context.blobs (sha256, size_bytes, uri) VALUES ($1, 4, $2)")
         .bind(lost.sha256_hex.as_str())
@@ -990,7 +990,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
 async fn readable_text_files(env: &TestServer) -> Result<()> {
     let admin = &env.ephemeral_admin_pool;
     let store = env.files.transfers.store();
-    let database = myctx_schema_tests::store_blob(admin, "in the database").await?;
+    let database = myctx_test_database::store_blob(admin, "in the database").await?;
     let folder = env
         .blobs
         .put(Box::pin("in the folder".as_bytes()), 1024)

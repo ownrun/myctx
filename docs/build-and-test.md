@@ -36,8 +36,8 @@ Crates that the server and the console share, such as `myctx-types`, count as bo
 Some checks run differently on your machine:
 
 - To fix formatting instead of only checking it, leave out `-- --check`.
-- To fix SQL formatting, run `uvx sqlfluff@4.6.1 format database/sql`. Use `lint` instead of `format` to only check it. It does not check code inside `$$` function bodies.
-- To compare SQL types with Rust types, install the tool with `cargo install --locked --git https://github.com/ownrun/dbtype-lint`. Then run `dbtype-lint --sql database/sql/tables --rust <folder of myctx-types> <folder of myctx-sealing> --known database/unnamed-columns.txt`.
+- To fix SQL formatting, run `uvx sqlfluff@4.6.1 format crates/myctx-schema/sql`. Use `lint` instead of `format` to only check it. It does not check code inside `$$` function bodies.
+- To compare SQL types with Rust types, install the tool with `cargo install --locked --git https://github.com/ownrun/dbtype-lint`. Then run `dbtype-lint --sql crates/myctx-schema/sql/tables --rust <folder of myctx-types> <folder of myctx-sealing> --known crates/myctx-schema/unnamed-columns.txt`.
 - Before the `cargo dylint` commands, run `export DYLINT_RUSTFLAGS=-Fprefer-functional-iteration`. Without it, explicit loops only cause a warning.
 - To see which changes of your code [no test notices](../CONTRIBUTING.md#review-the-change), commit them, install the tool with `cargo install --locked cargo-mutants` and run `git diff origin/main... > target/change.diff && cargo mutants --workspace --in-diff target/change.diff -o target`. CI does not run it. It runs only the tests of the crate that a change is in, so for code that is tested from another crate or needs PostgreSQL, it also lists what those tests notice.
 - To format YAML files, run `biome format --write .`.
@@ -49,12 +49,12 @@ The database tests create databases and change cluster roles, so use a [disposab
 
 ```sh
 export MYCTX_TEST_ADMIN_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres
-cargo test --locked -p myctx-schema-tests -p myctx-api-tests -p myctx-database -p myctx-transfers -p myctx-search -p myctx-connector-host --test '*' -- --include-ignored
+cargo test --locked -p myctx-schema -p myctx-api-tests -p myctx-database -p myctx-transfers -p myctx-search -p myctx-connector-host --test '*' -- --include-ignored
 ```
 
 - A few tests of private code need it too: `cargo test --locked -p myctx-web-server -p myctx-connector-host --lib -- --ignored`.
-- To run the SQL tests of one topic, add part of its name: `cargo test --locked -p myctx-schema-tests --test postgres 05_sharing`.
-- The upgrade and vector tests need pgvector. Without it, run `cargo test --locked -p myctx-schema-tests --test postgres`.
+- To run the SQL tests of one topic, add part of its name: `cargo test --locked -p myctx-schema --test postgres 05_sharing`.
+- The upgrade and vector tests need pgvector. Without it, run `cargo test --locked -p myctx-schema --test postgres`.
 - The browser test with a real server also needs Google Chrome and [the console built first](#web-console). Run `cargo test --locked -p myctx-browser-tests --test e2e`.
 - To test administration commands such as `myctx db bootstrap`, run `cargo test --locked -p myctx -p myctx-admin --test ops --test commands -- --ignored`. The cluster must ask for passwords, as the project's image does. The backup and restore test also needs `restic`, `flock`, `pg_dump` 18 and `MYCTX_TEST_POSTGRES_CONTAINER`, set to the cluster's container ID.
 - To compare search speed, see `benches/README.md` in `myctx-api-tests`.

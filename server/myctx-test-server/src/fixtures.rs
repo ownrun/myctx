@@ -22,13 +22,13 @@ use myctx_database::db::DbPools;
 use myctx_database::options::DatabaseUrl;
 use myctx_database::tx::UserTx;
 use myctx_identity::{OAuthState, SessionToken};
-use myctx_schema_tests::{
-    TestDatabase, begin_role_tx, enroll_embeddings, isolated, new_data_key, store_blob,
-};
 use myctx_sealing::Keys;
 use myctx_server::options::{file_options, oauth_options, pool_options, sync_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_basics::TestTempDir;
+use myctx_test_database::{
+    TestDatabase, begin_role_tx, enroll_embeddings, isolated, new_data_key, store_blob,
+};
 use myctx_transfers::FilesState;
 use myctx_types::{
     BlobPutResult, BlobRef, EffectiveScopes, EmbeddingProfile, FILE_EXTRACTOR_VERSION, RecordUuid,

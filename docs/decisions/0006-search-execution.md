@@ -31,7 +31,7 @@ and which permissions apply. Only document search uses embeddings.
 
 ### 1.2 How specialized searches differ
 
-**File search** uses the [same function](../../database/sql/rules/11_search.sql)
+**File search** uses the [same function](../../crates/myctx-schema/sql/rules/11_search.sql)
 as the main search, limited to files, and adds filters such as the type of
 file. So `repo review` finds `repo-review.pdf` in both. An assistant that may
 only find files gets their names, and no hit from their description or pages.
@@ -93,12 +93,12 @@ PostgreSQL derives all of it from the records:
 
 | Table | Holds | Used by |
 | --- | --- | --- |
-| [`record_titles`](../../database/sql/tables/11_search.sql) | Words of title, tags and prefix | Everybody who can find the record |
-| [`record_words`](../../database/sql/tables/11_search.sql) | The same words, aliases and all words of the text, [in parts](#213-how-a-long-text-is-cut) | Readers |
-| [`preview_passages`](../../database/sql/tables/11_search.sql) | Which words are in which block at the start of a text, to find the excerpt | Readers |
-| [`search_vocab`](../../database/sql/tables/11_search.sql) | Every word of the texts that are not sensitive, for typing errors | Only the search function. It suggests a word only if a text that the caller can read has it |
-| [`record_pages`](../../database/sql/tables/08_files.sql) | Text of a file with its words | Readers of the file |
-| [`record_chunks`](../../database/sql/tables/12_embeddings.sql) | Vectors, with the place in the text | Readers who are enrolled |
+| [`record_titles`](../../crates/myctx-schema/sql/tables/11_search.sql) | Words of title, tags and prefix | Everybody who can find the record |
+| [`record_words`](../../crates/myctx-schema/sql/tables/11_search.sql) | The same words, aliases and all words of the text, [in parts](#213-how-a-long-text-is-cut) | Readers |
+| [`preview_passages`](../../crates/myctx-schema/sql/tables/11_search.sql) | Which words are in which block at the start of a text, to find the excerpt | Readers |
+| [`search_vocab`](../../crates/myctx-schema/sql/tables/11_search.sql) | Every word of the texts that are not sensitive, for typing errors | Only the search function. It suggests a word only if a text that the caller can read has it |
+| [`record_pages`](../../crates/myctx-schema/sql/tables/08_files.sql) | Text of a file with its words | Readers of the file |
+| [`record_chunks`](../../crates/myctx-schema/sql/tables/12_embeddings.sql) | Vectors, with the place in the text | Readers who are enrolled |
 
 #### 2.1.1 Query syntax and filters
 
@@ -174,7 +174,7 @@ flowchart TD
 | Overlap | At least the longest search, so every phrase is whole in one part | None. The search takes the blocks on both sides too | A little, so a sentence at the border is not lost |
 | Title and tags | Only in the first part | - | The title goes to the model with each chunk |
 | Made by | The save | The save | The [queued worker](#25-when-changes-become-searchable) |
-| Sizes | [`index_text`](../../database/sql/rules/11_search.sql) | [`make_preview_passages`](../../database/sql/rules/11_search.sql) | [Indexer](../../server/myctx-search/src/embeddings/index.rs) |
+| Sizes | [`index_text`](../../crates/myctx-schema/sql/rules/11_search.sql) | [`make_preview_passages`](../../crates/myctx-schema/sql/rules/11_search.sql) | [Indexer](../../server/myctx-search/src/embeddings/index.rs) |
 
 **All parts together are one result.** Most texts have one part, and rank as
 if there were no parts.
@@ -501,7 +501,7 @@ candidate list.
 
 The full-text index spans all accounts. For a common term, PostgreSQL
 can visit many index entries even when the agent can read very few
-documents. The [keyword benchmark](../../database/sql/benchmarks/keyword_ranking.sql)
+documents. The [keyword benchmark](../../crates/myctx-schema/sql/benchmarks/keyword_ranking.sql)
 compares an owner with an agent restricted to selected shared documents.
 
 After ranking, row-level security (RLS) checks the selected records again
@@ -606,7 +606,7 @@ every page but keeps the page embeddings.
 
 PostgreSQL stores long word lists outside the table and ignores the cost
 of loading them, so a scan of every page or part looks cheaper than the index.
-The lookup [declares a read cost](../../database/sql/rules/11_search.sql)
+The lookup [declares a read cost](../../crates/myctx-schema/sql/rules/11_search.sql)
 to correct the estimate.
 
 The physical indexes cover all texts and pages, except sensitive ones.

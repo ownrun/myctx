@@ -50,7 +50,7 @@ jobs:
           cargo clippy -p myctx-blobs --locked -- -D warnings
 
       - name: Test the server without a database
-        run: cargo test --workspace --exclude myctx-markdown --exclude myctx-console --exclude myctx-browser-tests --exclude myctx-console-tests --exclude myctx-api-tests --exclude myctx-schema-tests --exclude myctx-e2e-tests --locked -- --nocapture
+        run: cargo test --workspace --exclude myctx-markdown --exclude myctx-console --exclude myctx-browser-tests --exclude myctx-console-tests --exclude myctx-api-tests --exclude myctx-schema --exclude myctx-e2e-tests --locked -- --nocapture
 
   api:
     name: ${{ matrix.name }}

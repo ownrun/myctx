@@ -4,8 +4,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result};
-use myctx_schema_tests::exclusive;
 use myctx_test_basics::TestTempDir;
+use myctx_test_database::exclusive;
 use sqlx::Executor as _;
 
 use crate::cli::cli_with;

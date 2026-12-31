@@ -27,7 +27,7 @@ use myctx_database::auth::users::{
     find_enabled_user, find_enabled_user_by_name, list_enabled_users,
 };
 use myctx_database::db::DbPools;
-use myctx_schema_tests::{TestDatabase, isolated};
+use myctx_test_database::{TestDatabase, isolated};
 use myctx_types::{
     AgentId, AuthScope, AuthTransactionPurpose, AuthTxUuid, EffectiveScopes, OidcProviderId,
     OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId,

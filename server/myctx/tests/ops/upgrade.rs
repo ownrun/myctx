@@ -7,9 +7,9 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context, Result};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
-use myctx_schema_tests::{describe, isolated};
 use myctx_sealing::{DataKey, LoginPlace, OpenError, SealedKey, SealedValue};
 use myctx_test_basics::TestTempDir;
+use myctx_test_database::{describe, isolated};
 use myctx_types::{
     ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, RecordUuid, UserId, VersionUuid,
 };

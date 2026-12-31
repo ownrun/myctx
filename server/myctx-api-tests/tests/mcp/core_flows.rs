@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use http::{Method, StatusCode, header};
 use myctx_console_api::endpoints;
-use myctx_schema_tests::begin_role_tx;
+use myctx_test_database::begin_role_tx;
 use myctx_test_server::fixtures::{
     TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str, shown,
 };
@@ -919,7 +919,7 @@ async fn seed_flow5_inline_files(
         ("xss.svg", "Inline SVG", "image/svg+xml", inline_svg_bytes),
         ("tiny.png", "Tiny PNG", "image/png", TINY_PNG),
     ] {
-        let checksum = myctx_schema_tests::store_blob(pool, data).await?;
+        let checksum = myctx_test_database::store_blob(pool, data).await?;
         let id: Uuid = sqlx::query_scalar(
             "SELECT context.add_record('file', context.acting_user(), $2, $3, p_mime => $4,
                                        p_checksum => $5, p_attach_to => $1)",

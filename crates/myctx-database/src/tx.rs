@@ -54,8 +54,8 @@ macro_rules! transaction {
             }
 
             /// Wait for the lock with this name, and keep it until the transaction ends. The same name with another
-            /// `seed` is another lock. So a topic has a seed that nothing else uses, also not in `database/sql/rules/`,
-            /// or names that nothing else can have. SQL takes the same lock with
+            /// `seed` is another lock. So a topic has a seed that nothing else uses, also not in the access rules of
+            /// `myctx-schema`, or names that nothing else can have. SQL takes the same lock with
             /// `pg_advisory_xact_lock(hashtextextended(name, seed))`.
             pub async fn lock(&mut self, name: &str, seed: i64) -> Result<(), ServiceError> {
                 sqlx::query(

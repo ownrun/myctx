@@ -60,7 +60,7 @@ jobs:
               - .github/workflows/package.yml
               - .github/workflows/release.yml
               - .github/release/**
-              - database/sql/migrations/**
+              - crates/myctx-schema/sql/migrations/**
               - e2e/**
               - demo/**
               - self-hosting/**

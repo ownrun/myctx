@@ -79,9 +79,6 @@ ARG TARGETARCH
 # Copy workspace manifests and crates required to build the unified myctx binary.
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-COPY database/sql/setup.sql database/sql/check.sql ./database/sql/
-COPY database/sql/migrations ./database/sql/migrations
-COPY database/sql/rules ./database/sql/rules
 COPY domain ./domain
 COPY --parents e2e/Cargo.toml e2e/src/lib.rs ./
 COPY server ./server
@@ -92,7 +89,7 @@ COPY --from=web-dist / ./webapp/myctx-console/dist
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=myctx-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=myctx-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
-    find crates domain server webapp database -type f -exec touch {} + && \
+    find crates domain server webapp -type f -exec touch {} + && \
     CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked -p myctx --bin myctx && \
     install -D -m 0755 target/release/myctx /out/bin/myctx && \
     ln -s /usr/local/bin/myctx /out/bin/myctx-mcp && \

@@ -53,7 +53,7 @@ myctx needs its own PostgreSQL 18 database and three logins. Only the last one b
 
 | Login | Used for | What it must have | What checks it |
 | --- | --- | --- | --- |
-| Administrator, such as `postgres` | [`setup.sql`](../database/sql/setup.sql) or `myctx db bootstrap`, once | Superuser. Or it owns the empty database and has `CREATEROLE` and `CREATEDB` | The setup, before it changes anything |
+| Administrator, such as `postgres` | [`setup.sql`](../crates/myctx-schema/sql/setup.sql) or `myctx db bootstrap`, once | Superuser. Or it owns the empty database and has `CREATEROLE` and `CREATEDB` | The setup, before it changes anything |
 | `context` | `myctx db` and other administration commands, through `DATABASE_URL` | Owns the database. The setup arranges this. You set how it logs in | Each command |
 | `myctx_mcp` | The server, through `MYCTX_DB_URL` | Only what the setup and `myctx db migrate` grant. You set how it logs in | The server, at every start |
 
@@ -112,7 +112,7 @@ myctx db bootstrap --host postgres
 
 With the image entrypoint, use `command: ["db", "bootstrap", "--host", "postgres"]`. Use the database service's private DNS name and container port on a shared network. From a host, use its reachable hostname and published port with `--port`. The job does not use `DATABASE_URL` or the server's runtime URL. For TLS with server verification, mount the issuing CA certificate, set `PGSSLROOTCERT` to its path and pass `--ssl-mode verify-full` with the hostname on the certificate. See [PostgreSQL certificate verification](https://www.postgresql.org/docs/18/libpq-ssl.html).
 
-**Wait for success.** The job first tries to log in as `context`. If that is refused, it connects as the administrator, installs the [roles](../database/sql/setup.sql) and extensions and hands the database over to `context`, all in one transaction. It then tests both logins and migrates and checks the database as `context`. Later runs never connect as the administrator, so you can remove `POSTGRES_PASSWORD` from the job after the first success. The server can start before the job is done if you run it with `--wait-for-db-secs`. Give it only the runtime connection as `myctx_mcp` using the [configuration guide](../self-hosting/config.toml).
+**Wait for success.** The job first tries to log in as `context`. If that is refused, it connects as the administrator, installs the [roles](../crates/myctx-schema/sql/setup.sql) and extensions and hands the database over to `context`, all in one transaction. It then tests both logins and migrates and checks the database as `context`. Later runs never connect as the administrator, so you can remove `POSTGRES_PASSWORD` from the job after the first success. The server can start before the job is done if you run it with `--wait-for-db-secs`. Give it only the runtime connection as `myctx_mcp` using the [configuration guide](../self-hosting/config.toml).
 
 If the connection times out, check the network and listener from the job's network. If authentication fails, check the role named in the error and its saved secret. Fix the cause and rerun the job. It sets up only an empty database. It never changes a password or enables a login that is disabled. Follow the [upgrade runbook](operations.md#upgrade) for later releases.
 
@@ -306,7 +306,7 @@ sudo useradd --system --user-group --no-create-home myctx_mcp
 
 The database needs a UTF-8 character type (`LC_CTYPE` other than `C` or `POSIX`; `psql -l` shows it). With `LC_CTYPE` `C`, `pg_trgm` extracts no trigrams from non-ASCII text and typo-tolerant search finds nothing for it. The builtin `C.UTF-8` locale provider does not change this on its own; set `LC_CTYPE` as well.
 
-[`setup.sql`](../database/sql/setup.sql) creates the roles and extensions and makes `context` the owner. It checks first that the [administrator](#database-connections) has enough rights and changes nothing if something is missing:
+[`setup.sql`](../crates/myctx-schema/sql/setup.sql) creates the roles and extensions and makes `context` the owner. It checks first that the [administrator](#database-connections) has enough rights and changes nothing if something is missing:
 
 ```sh
 sudo -u postgres createdb context

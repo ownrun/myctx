@@ -8,7 +8,6 @@ use axum::{Json, Router, http::StatusCode, routing::post};
 use myctx_caller::Caller;
 use myctx_database::db::DbPools;
 use myctx_database::options::{DatabaseUrl, PoolOptions};
-use myctx_schema_tests::enroll_embeddings;
 use myctx_sealing::Keys;
 use myctx_search::Search;
 use myctx_search::documents::{
@@ -18,6 +17,7 @@ use myctx_search::documents::{
 use myctx_search::embeddings::{model_identity, run_indexer};
 use myctx_search::lists::RecordFilter;
 use myctx_search::options::{EmbeddingBackend, EmbeddingMode, EncoderPlace, SearchOptions};
+use myctx_test_database::enroll_embeddings;
 use myctx_types::{
     AgentId, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber,
 };

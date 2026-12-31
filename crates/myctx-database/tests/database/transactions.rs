@@ -6,7 +6,7 @@ use myctx_database::db::DbPools;
 use myctx_database::options::{DatabaseUrl, PoolOptions};
 use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid as _, RowValidated as _};
-use myctx_schema_tests::isolated;
+use myctx_test_database::isolated;
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, SpaceName, UserId};
 use sqlx::postgres::PgPoolOptions;
 

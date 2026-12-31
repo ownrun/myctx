@@ -27,12 +27,12 @@ mod imports;
 mod names;
 
 /// Roles, extensions and owner of the database.
-pub const SETUP_SQL: &str = include_str!("../../../database/sql/setup.sql");
+pub const SETUP_SQL: &str = include_str!("../sql/setup.sql");
 
-pub static MIGRATOR: Migrator = sqlx::migrate!("../../database/sql/migrations");
+pub static MIGRATOR: Migrator = sqlx::migrate!("sql/migrations");
 
-/// All of `database/sql/rules/` in the order of the numbers. The first file removes the loaded rules.
-static RULES: Migrator = sqlx::migrate!("../../database/sql/rules");
+/// All of `sql/rules/` in the order of the numbers. The first file removes the loaded rules.
+static RULES: Migrator = sqlx::migrate!("sql/rules");
 
 // shortcut: only one installation is older than the baseline. Remove this once it is upgraded.
 const BASELINE: i64 = 20261227000001;
@@ -206,7 +206,7 @@ pub async fn check_version(db: impl PgExecutor<'_> + Copy) -> Result<()> {
 }
 
 async fn access_problems(db: impl PgExecutor<'_>) -> Result<Vec<String>> {
-    sqlx::query_scalar(include_str!("../../../database/sql/check.sql"))
+    sqlx::query_scalar(include_str!("../sql/check.sql"))
         .fetch_all(db)
         .await
         .context("failed to check the roles and rights in the database")

@@ -32,8 +32,8 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-myctx-schema-tests = { workspace = true }
 myctx-test-basics = { workspace = true }
+myctx-test-database = { workspace = true }
 myctx-test-stores = { workspace = true }
 rstest = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

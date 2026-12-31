@@ -2,7 +2,7 @@ use std::env;
 use std::process::Command;
 
 use anyhow::{Context, Result};
-use myctx_schema_tests::{TestDatabase, exclusive, irreversible};
+use myctx_test_database::{TestDatabase, exclusive, irreversible};
 use sqlx::Executor;
 
 fn cli(db: &TestDatabase, args: &[&str], error: Option<&str>) -> Result<String> {

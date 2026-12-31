@@ -167,7 +167,7 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
 
     let inline_pdf_bytes: &'static [u8] = b"%PDF-1.4\n%Legacy inline preview bytes\n%%EOF\n";
     let inline =
-        myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, inline_pdf_bytes).await?;
+        myctx_test_database::store_blob(&env.ephemeral_admin_pool, inline_pdf_bytes).await?;
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     let mut attached = Vec::with_capacity(2);
     for (name, checksum, uri) in [
@@ -872,7 +872,7 @@ async fn verify_preview_files_and_inline(
             ("notes.txt", "text/plain", big_text_bytes.as_slice()),
             ("binary.txt", "text/plain", b"hello\x00world".as_slice()),
         ] {
-            let checksum = myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, data).await?;
+            let checksum = myctx_test_database::store_blob(&env.ephemeral_admin_pool, data).await?;
             seeded.push(
                 attach(
                     &mut tx,

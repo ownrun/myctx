@@ -6,10 +6,10 @@ use myctx_admin::database::{
 use myctx_connector_host::Connectors;
 use myctx_hidden_text::mark_hidden;
 use myctx_schema::{MIGRATOR, Secrets, check_version};
-use myctx_schema_tests::{
+use myctx_sealing::SealedValue;
+use myctx_test_database::{
     TestDatabase, begin_role_tx, describe, exclusive, isolated, new_data_key,
 };
-use myctx_sealing::SealedValue;
 use myctx_types::RecordUuid;
 use sqlx::types::Uuid;
 use sqlx::{Connection, Executor, PgConnection, PgPool};
@@ -1909,7 +1909,7 @@ async fn load(conn: &mut PgConnection, folder: &str) -> Result<()> {
     Ok(())
 }
 
-// database/sql/tables/ is what people read. The migrations are what an installation runs.
+// crates/myctx-schema/sql/tables/ is what people read. The migrations are what an installation runs.
 #[tokio::test]
 async fn migrations_build_the_tables_that_the_files_show() -> Result<()> {
     for pgvector in [false, true] {
@@ -1925,8 +1925,8 @@ async fn migrations_build_the_tables_that_the_files_show() -> Result<()> {
                         declared.admin.execute("CREATE EXTENSION vector").await?;
                     }
                     let mut conn = PgConnection::connect(&declared.owner_url).await?;
-                    load(&mut conn, "../../database/sql/tables").await?;
-                    load(&mut conn, "../../database/sql/rules").await?;
+                    load(&mut conn, "sql/tables").await?;
+                    load(&mut conn, "sql/rules").await?;
                     conn.execute("SELECT context.enable_native_embeddings()")
                         .await?;
                     let expected = describe(&declared.admin).await?;
@@ -1951,7 +1951,7 @@ async fn migrations_build_the_tables_that_the_files_show() -> Result<()> {
                     };
                     anyhow::ensure!(
                         actual == expected,
-                        "database/sql/tables/ and database/sql/migrations/ differ (pgvector: {pgvector}).\nOnly in tables/:\n{}\nOnly in migrations/:\n{}",
+                        "crates/myctx-schema/sql/tables/ and crates/myctx-schema/sql/migrations/ differ (pgvector: {pgvector}).\nOnly in tables/:\n{}\nOnly in migrations/:\n{}",
                         missing(&expected, &actual),
                         missing(&actual, &expected)
                     );

@@ -8,8 +8,8 @@ use std::process::Command;
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
 use myctx_schema::{OldLogin, OpenField, SecretField, Secrets};
-use myctx_schema_tests::{TestDatabase, describe, exclusive, new_data_key};
 use myctx_sealing::{DataKey, LoginPlace, SealedKey, SealedValue};
+use myctx_test_database::{TestDatabase, describe, exclusive, new_data_key};
 use myctx_types::{
     ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, RecordUuid, UserId,
 };
@@ -299,7 +299,7 @@ async fn the_upgrade_can_be_undone_while_the_old_tables_can_hold_everything(
         // A failed migration can leave a lock on its connection.
         let mut admin = db.admin.acquire().await?.detach();
         let mut tx = admin.begin().await?;
-        tx.execute(include_str!("../../../database/sql/rules/00_reset.sql")).await?;
+        tx.execute(include_str!("../sql/rules/00_reset.sql")).await?;
         for change in [
             "INSERT INTO context.audit_log (table_name, action, space, record_id) VALUES ('context.records', 'UPDATE', 'mom', uuidv7())",
             "UPDATE context.agents SET level = 'read'",

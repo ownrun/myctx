@@ -5,8 +5,8 @@ use http::{Method, StatusCode, header};
 use myctx_caller::{Caller, ErrorCode};
 use myctx_records::files::contents::NewContents;
 use myctx_records::files::place::UploadPlace;
-use myctx_schema_tests::enroll_embeddings;
 use myctx_search::text::Extractor;
+use myctx_test_database::enroll_embeddings;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, build_multipart_body, count_disk_blobs,
     json_str, protect, shown,
@@ -633,7 +633,7 @@ pub async fn download_links_stop(env: &TestServer) -> Result<()> {
 
     // Contents in a store, and contents that an old version kept in the database.
     let passport = sensitive_file(env, "passport.txt", "number 1").await?;
-    let old = myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, "number 2").await?;
+    let old = myctx_test_database::store_blob(&env.ephemeral_admin_pool, "number 2").await?;
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     let visa = RecordUuid::now_v7();
     let (_, sealed) = protect(&env.keys, visa, "", true)?;

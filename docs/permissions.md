@@ -161,7 +161,7 @@ Assistant tokens issued before the merge work on the new account. An assistant o
 
 People are not database roles. Each person is a row in `context.users`, and the server passes that person's ID to PostgreSQL with every request. Adding a person never creates a role.
 
-There are three roles. The PostgreSQL administrator creates them once, with [`setup.sql`](../database/sql/setup.sql). None of them can create another role.
+There are three roles. The PostgreSQL administrator creates them once, with [`setup.sql`](../crates/myctx-schema/sql/setup.sql). None of them can create another role.
 
 ```mermaid
 flowchart TD
@@ -195,12 +195,12 @@ flowchart LR
 | `myctx_user` | No | Rows the row rules allow | Rows the row rules allow | No |
 
 - `context` owns the tables, so the row rules do not apply to it. The same is true inside the functions it owns. Those functions must check access themselves.
-- Documents and files need different scopes. [A test](../database/sql/rules/01_access.tests/notes_only.sql) checks every table and function for what a token without file scopes gets.
+- Documents and files need different scopes. [A test](../crates/myctx-schema/sql/rules/01_access.tests/notes_only.sql) checks every table and function for what a token without file scopes gets.
 - `myctx_user` can change only the space, the import key and the archive date of a record directly. Everything else goes through functions that check the caller, the revision and the archive state, and write the version and the log.
 - No server role can delete a document, a file or a version for good. [The trash](#trash) says how that works. Circles can only be archived.
 - A transaction without a person or without scopes finds no documents, files, circles or connected accounts and cannot write. A few helper functions still answer, for example whether a username exists.
 - A transaction with scopes must also have an assistant ID, the console scope or the label for [background work](#73-work-without-a-request). Otherwise PostgreSQL stops it with an error when it reads or changes a record or connected account. Registering an assistant at sign-in is the exception, because that creates its ID.
-- At startup the server checks the roles and rights in the database and refuses to run if they are wrong. `myctx db check` does [the same check](../database/sql/check.sql). The server also [tries](../crates/myctx-database/src/self_check.rs) to read and write without a person.
+- At startup the server checks the roles and rights in the database and refuses to run if they are wrong. `myctx db check` does [the same check](../crates/myctx-schema/sql/check.sql). The server also [tries](../crates/myctx-database/src/self_check.rs) to read and write without a person.
 
 Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records and connected accounts, including sensitive ones. Sensitive texts and the logins of connected accounts are [encrypted](operations/secrets.md#what-is-encrypted), so they also need the main key to read those. The database owner can read everything else too. Protect both passwords like the data itself.
 
@@ -221,7 +221,7 @@ A server role that can reach these tables sees everyone's rows. The server filte
 
 File links, setup links, quotas, enrolment, both indexing queues and the claims of syncs have no grants at all. The server reaches them only through functions.
 
-See the [role definitions](../database/sql/setup.sql) and the [rules](../database/sql/rules/) for the exact grants and policies.
+See the [role definitions](../crates/myctx-schema/sql/setup.sql) and the [rules](../crates/myctx-schema/sql/rules/) for the exact grants and policies.
 
 <a name="documents-circles-and-sharing"></a>
 <a name="4-documents-circles-and-sharing"></a>
@@ -253,7 +253,7 @@ flowchart TD
 - The space a record lives in gives no access by itself. It decides where `external_key` applies and whether the record can be indexed for semantic search. Creating a record in a circle or moving it there also links it to that circle.
 - **Attaching a file to a document gives nobody access to the file.** Each of the two has its own shares.
 
-One function answers this for a single record, `context.my_record_access`. Lists and search use a second copy of the same rules, `context.my_records`, which works on all records at once. A change to one must be made in both. [A test](../database/sql/rules/01_access.tests/layers.sql) compares them.
+One function answers this for a single record, `context.my_record_access`. Lists and search use a second copy of the same rules, `context.my_records`, which works on all records at once. A change to one must be made in both. [A test](../crates/myctx-schema/sql/rules/01_access.tests/layers.sql) compares them.
 
 <a name="find-and-read"></a>
 

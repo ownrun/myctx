@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_database::tx::UserTx;
-use myctx_schema_tests::enroll_embeddings;
+use myctx_test_database::enroll_embeddings;
 use myctx_types::FILE_EXTRACTOR_VERSION;
 use sqlx::{Executor as _, PgPool};
 use uuid::Uuid;

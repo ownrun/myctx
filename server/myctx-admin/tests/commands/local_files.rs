@@ -7,7 +7,7 @@ use myctx_admin::blobs::{
 };
 use myctx_admin::database::DatabaseUrl;
 use myctx_config::stores;
-use myctx_schema_tests::store_blob;
+use myctx_test_database::store_blob;
 use myctx_test_server::fixtures::{TestServer, json_arr, json_str};
 use myctx_types::StoreName;
 use serde_json::json;

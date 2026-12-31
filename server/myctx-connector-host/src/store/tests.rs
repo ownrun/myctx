@@ -1,6 +1,6 @@
 use myctx_connector_api::Login;
-use myctx_schema_tests::new_data_key;
 use myctx_sealing::Keys;
+use myctx_test_database::new_data_key;
 use myctx_types::{ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, UserId};
 use uuid::Uuid;
 
@@ -42,7 +42,7 @@ fn compute_error_backoff_cases(
 
 #[test]
 fn paperless_triage_table_defines_both_connected_account_bound_check_patterns() {
-    let sql = include_str!("../../../../database/sql/tables/14_connected_accounts.sql");
+    let sql = include_str!("../../../../crates/myctx-schema/sql/tables/14_connected_accounts.sql");
     assert!(sql.contains("kind context.connector_kind"));
     assert!(sql.contains("chk_ingest_triage_external_key"));
     assert!(sql.contains("^email:[0-9a-f]{32}:[0-9a-f]{24}$"));
