@@ -49,6 +49,15 @@ BEGIN
     PERFORM pg_temp.take_jobs(ARRAY[shared]);
     INSERT INTO context.embedding_circles(circle,include_files) VALUES ('queue_other',true);
     PERFORM pg_temp.take_jobs(ARRAY[other_doc]);
+    -- To archive or restore a document, or to keep it out of the index or not any more, is work.
+    UPDATE context.records SET archived_at=now() WHERE id=personal;
+    PERFORM pg_temp.take_jobs(ARRAY[personal]);
+    UPDATE context.records SET archived_at=NULL WHERE id=personal;
+    PERFORM pg_temp.take_jobs(ARRAY[personal]);
+    UPDATE context.records SET tags='{no-embed}' WHERE id=personal;
+    PERFORM pg_temp.take_jobs(ARRAY[personal]);
+    UPDATE context.records SET tags='{}' WHERE id=personal;
+    PERFORM pg_temp.take_jobs(ARRAY[personal]);
     INSERT INTO context.embedding_queue_state(profile,model,protected,extractors) VALUES ('default','v1',false,ARRAY[1]);
     SET LOCAL ROLE myctx_user;
     INSERT INTO context.circle_members(circle,user_id,role) VALUES ('queue_link',other_id,'write');
