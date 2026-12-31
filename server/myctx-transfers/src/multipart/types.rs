@@ -1,5 +1,6 @@
 use std::ops::DerefMut;
 
+use anyhow::Context as _;
 use jiff::Timestamp;
 use myctx_blobs::options::S3StoreOptions;
 use myctx_blobs::uploads::{CompletedPart, MultipartFraming, ResumedUpload, SavedUpload};
@@ -277,7 +278,7 @@ pub struct UploadSessionRow {
     pub declared_mime_type: Option<String>,
     pub resolved_mime_type: Option<String>,
     pub reason: String,
-    pub next_part_number: i32,
+    pub next_part_number: u32,
     pub in_flight_part: Option<i32>,
     pub expected_sha256: Option<Sha256Hex>,
     pub status: MultipartUploadStatus,
@@ -290,21 +291,14 @@ pub struct UploadSessionRow {
 }
 
 impl UploadSessionRow {
-    pub fn next_part_u32(&self) -> Result<u32, ServiceError> {
-        u32::try_from(self.next_part_number).map_err(|_out_of_range| {
-            ServiceError::Internal(anyhow::anyhow!("invalid next_part_number in DB row"))
-        })
-    }
-
     pub fn uploaded_bytes(&self) -> u64 {
-        let total_size = self.upload.total_size_bytes.max(0) as u64;
-        let part_size = self.upload.part_size_bytes.max(0) as u64;
-        let total_parts = self.upload.total_parts.max(1) as u64;
-        let next_part = self.next_part_number.max(1) as u64;
-        if next_part > total_parts {
+        let total_size = self.upload.total_size_bytes;
+        if self.next_part_number > self.upload.total_parts {
             total_size
         } else {
-            (next_part - 1).saturating_mul(part_size).min(total_size)
+            u64::from(self.next_part_number.saturating_sub(1))
+                .saturating_mul(self.upload.part_size_bytes)
+                .min(total_size)
         }
     }
 }
@@ -321,6 +315,9 @@ pub enum CompletePhaseAction {
 }
 
 pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow, ServiceError> {
+    // The table refuses numbers below 0.
+    let int = |column| u32::try_from(row.get::<i32, _>(column)).context(column);
+    let bigint = |column| u64::try_from(row.get::<i64, _>(column)).context(column);
     Ok(UploadSessionRow {
         id: row.entity_uuid("id")?,
         file_id: row.entity_uuid("file_id")?,
@@ -338,13 +335,13 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
             blob_id: row.entity_uuid("blob_id")?,
             s3_key: row.get("s3_key"),
             s3_upload_id: row.get("s3_upload_id"),
-            chunks_per_part: row.get("chunks_per_part"),
-            gen_id: row.get("gen_id"),
-            gen_commitment: row.get("gen_commitment"),
+            chunks_per_part: int("chunks_per_part")?,
+            gen_id: u32::try_from(row.get::<i64, _>("gen_id")).context("gen_id")?,
+            gen_commitment: row.validated("gen_commitment")?,
             encrypted_dek: row.get("encrypted_dek"),
-            total_size_bytes: row.get("total_size_bytes"),
-            part_size_bytes: row.get("part_size_bytes"),
-            total_parts: row.get("total_parts"),
+            total_size_bytes: bigint("total_size_bytes")?,
+            part_size_bytes: bigint("part_size_bytes")?,
+            total_parts: int("total_parts")?,
             sha256_checkpoint: row.get("sha256_checkpoint"),
             computed_sha256: row.opt_validated("computed_sha256")?,
         },
@@ -354,7 +351,7 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
         declared_mime_type: row.get("declared_mime_type"),
         resolved_mime_type: row.get("resolved_mime_type"),
         reason: row.get("reason"),
-        next_part_number: row.get("next_part_number"),
+        next_part_number: int("next_part_number")?,
         in_flight_part: row.get("in_flight_part"),
         expected_sha256: row.opt_validated("expected_sha256")?,
         status: row.validated("status")?,

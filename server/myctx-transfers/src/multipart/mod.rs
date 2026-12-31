@@ -123,9 +123,7 @@ impl FileTransfers {
             .map_err(|err| match err {
                 ResumeUploadError::Internal(err) => err.into(),
                 ResumeUploadError::OtherStore
-                | ResumeUploadError::InvalidGeneration
                 | ResumeUploadError::GenerationNotLoaded
-                | ResumeUploadError::InvalidCommitment
                 | ResumeUploadError::OtherKey => {
                     UploadError::coded(UploadErrorCode::GenerationRevoked, err.to_string())
                 }
