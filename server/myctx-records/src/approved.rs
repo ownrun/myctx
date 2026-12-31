@@ -8,7 +8,7 @@ use crate::Records;
 
 /// Read a record with an approval that is in force, and log it.
 pub async fn open_approved(
-    Records { pools }: &Records,
+    Records { pools, .. }: &Records,
     caller: &Caller,
     id: RecordUuid,
     version: Option<i32>,

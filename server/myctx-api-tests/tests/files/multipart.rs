@@ -19,6 +19,7 @@ use myctx_db::{RowValidated as _, StoredText};
 use myctx_identity::OAuthState;
 use myctx_records::files::contents::NewContents;
 use myctx_records::files::place::UploadPlace;
+use myctx_records::signals::Signals;
 use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_server::fixtures::{
@@ -190,12 +191,14 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let files = Arc::new(FilesState::with_registry(
         Arc::new(file_options(&config)),
         env.pools.clone(),
+        env.signals.clone(),
         registry.clone(),
     ));
     let transfers = files.transfers.clone();
     let app = build_app(ServerComponents {
         config: config.clone(),
         pools: env.pools.clone(),
+        signals: env.signals.clone(),
         oauth,
         files,
         connected_accounts: None,
@@ -1807,6 +1810,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         .with_reason("late publisher race test");
     let late_res = commit_multipart_upload(
         &env.pools,
+        &env.signals,
         &caller,
         NewContents {
             place: UploadPlace::New {
@@ -3181,8 +3185,12 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
     let timeout = Duration::from_secs(10);
     let pools =
         DbPools::from_pools(one.clone(), one, timeout, timeout).with_keys(env.pools.keys().clone());
-    let files =
-        FilesState::with_registry(srv.transfers.options().clone(), pools, srv.registry.clone());
+    let files = FilesState::with_registry(
+        srv.transfers.options().clone(),
+        pools,
+        Signals::default(),
+        srv.registry.clone(),
+    );
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     let caller = MultipartCaller {
         caller: Caller::new(env.alice_id, EffectiveScopes::console_full(), "claude-mcp"),
@@ -3202,8 +3210,12 @@ async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<
     options.multipart_session_ttl = Duration::from_hours(3);
     options.max_open_uploads_per_user = 2;
     options.multipart_strict_mime_allowlist = true;
-    let files =
-        FilesState::with_registry(Arc::new(options), env.pools.clone(), srv.registry.clone());
+    let files = FilesState::with_registry(
+        Arc::new(options),
+        env.pools.clone(),
+        env.signals.clone(),
+        srv.registry.clone(),
+    );
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     let caller = MultipartCaller {
         caller: Caller::new(env.alice_id, EffectiveScopes::console_full(), "console"),

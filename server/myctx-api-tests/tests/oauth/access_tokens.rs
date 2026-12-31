@@ -159,8 +159,12 @@ fn protected(env: &TestServer, options: OAuthOptions) -> Result<Router> {
     router(WebServer {
         options: Arc::new(web),
         access: Access::new(pools.clone()),
-        records: Records::new(pools.clone()),
-        changes: Changes::new(pools.clone(), env.config.server.trash_days),
+        records: Records::new(pools.clone(), env.signals.clone()),
+        changes: Changes::new(
+            pools.clone(),
+            env.signals.clone(),
+            env.config.server.trash_days,
+        ),
         search: Search::new(Arc::default(), pools.clone()),
         sign_ins: SignIns::new(pools.clone()),
         connections: Connections::new(pools.clone(), mock_connectors()),

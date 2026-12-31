@@ -178,6 +178,7 @@ pub async fn sync_after_deleting(env: &TestServer) -> Result<()> {
         Ok((outcome.imported_documents, outcome.attached_files))
     };
     assert_eq!(sync().await?, (1, 1));
+    env.check_indexing_wakeups(true, true)?;
     let overview = alice.get_json("/api/content/records?kind=document").await?;
     let id = &json_arr(&overview, "records")?[0]["id"];
     let document = record(&alice, id).await?;

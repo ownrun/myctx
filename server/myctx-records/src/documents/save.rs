@@ -4,7 +4,6 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_access::{MemberOrder, load_document_acl_rows};
 use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
-use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, StoredText, from_sqlx};
 use myctx_hidden_text::{first_hidden, without_noise};
@@ -19,6 +18,7 @@ use uuid::Uuid;
 
 use super::archive::{check_edit, lock_record};
 use crate::Records;
+use crate::signals::Signals;
 
 /// Fields a save under a key may leave out. An omitted field keeps its stored value.
 #[derive(Debug, Default)]
@@ -107,13 +107,13 @@ struct SavedRow {
 }
 
 /// Wake the indexers after the commit.
-fn finish_save(pools: &DbPools, saved: SavedRow) -> SavedDocument {
+fn finish_save(signals: &Signals, saved: SavedRow) -> SavedDocument {
     let excluded = |tags: &[String]| tags.iter().any(|tag| tag == "no-embed");
     if !excluded(&saved.document.tags) {
         if excluded(&saved.tags_before) {
-            pools.wake_file_indexing();
+            signals.wake_file_indexing();
         } else if saved.text_changed {
-            pools.wake_embeddings();
+            signals.wake_embeddings();
         }
     }
     saved.document
@@ -260,7 +260,7 @@ async fn set_document_key(
 
 /// Update an active document or file at the revision that the caller has seen.
 pub async fn update_document(
-    Records { pools }: &Records,
+    Records { pools, signals }: &Records,
     caller: &Caller,
     params: UpdateDocumentParams,
 ) -> Result<SavedDocument, VersionedMutationError> {
@@ -310,7 +310,7 @@ pub async fn update_document(
         .await
         .map_err(VersionedMutationError::from_tx_error)?;
 
-    Ok(finish_save(pools, out))
+    Ok(finish_save(signals, out))
 }
 
 /// Whether this sets another import key, or removes the one that the document has.
@@ -417,7 +417,7 @@ async fn document_to_update(
 
 /// Create a document, or update the active one that `external_key` already names in the space.
 pub async fn upsert_document(
-    Records { pools }: &Records,
+    Records { pools, signals }: &Records,
     caller: &Caller,
     params: UpsertDocumentParams,
 ) -> Result<SavedDocument, ServiceError> {
@@ -504,7 +504,7 @@ pub async fn upsert_document(
         })
         .await?;
 
-    Ok(finish_save(pools, out))
+    Ok(finish_save(signals, out))
 }
 
 /// Aliases are phrases, independent of the catalog tag syntax.

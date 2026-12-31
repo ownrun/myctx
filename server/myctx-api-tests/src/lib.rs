@@ -22,6 +22,7 @@ pub fn app_with(env: &TestServer, config: Arc<Config>) -> Result<Router> {
     build_app(ServerComponents {
         config,
         pools: env.pools.clone(),
+        signals: env.signals.clone(),
         oauth: env.oauth.clone(),
         files: env.files.clone(),
         connected_accounts: Some(ConnectedAccountsHandle {

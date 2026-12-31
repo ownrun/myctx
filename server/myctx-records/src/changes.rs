@@ -19,6 +19,7 @@ pub use self::asked::{Request, answer_request, ask_action, open_request};
 pub use self::run::{AccessChanged, Change};
 use self::run::{Ran, run};
 use crate::sensitive::set_sensitive_in_tx;
+use crate::signals::Signals;
 
 /// The database, and what a change of records needs to know from the settings.
 ///
@@ -26,13 +27,18 @@ use crate::sensitive::set_sensitive_in_tx;
 #[derive(Clone)]
 pub struct Changes {
     pools: DbPools,
+    signals: Signals,
     /// How long what is deleted stays in the trash.
     trash_days: u16,
 }
 
 impl Changes {
-    pub fn new(pools: DbPools, trash_days: u16) -> Self {
-        Self { pools, trash_days }
+    pub fn new(pools: DbPools, signals: Signals, trash_days: u16) -> Self {
+        Self {
+            pools,
+            signals,
+            trash_days,
+        }
     }
 }
 
@@ -113,13 +119,12 @@ async fn commit(
     (tx, ran): (UserTx, Ran),
 ) -> Result<AccessChanged, ServiceError> {
     tx.commit().await.map_err(from_sqlx)?;
-    let pools = &changes.pools;
     let ordinary = matches!(action, AssistantAction::MarkOrdinary { .. });
     if ordinary || matches!(action, AssistantAction::Move { .. }) {
-        pools.wake_file_indexing();
+        changes.signals.wake_file_indexing();
     }
     if ordinary {
-        pools.wake_embeddings();
+        changes.signals.wake_embeddings();
     }
     Ok(ran.done)
 }

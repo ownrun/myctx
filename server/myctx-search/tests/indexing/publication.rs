@@ -55,6 +55,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
     let worker = run_indexer(
         [("default".parse()?, backend)].into(),
         env.pools.clone(),
+        env.signals.clone(),
         stop,
     );
     let race = async {
@@ -176,6 +177,7 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
     let worker = run_indexer(
         [("default".parse()?, backend)].into(),
         env.pools.clone(),
+        env.signals.clone(),
         stop,
     );
     let finished = async {
@@ -273,6 +275,7 @@ pub async fn long_text(env: &StoreFixture) -> Result<()> {
         anyhow::Ok(run_indexer(
             [("default".parse()?, backend.clone())].into(),
             env.pools.clone(),
+            env.signals.clone(),
             stop.clone(),
         ))
     };

@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
+use myctx_records::signals::Signals;
 use myctx_transfers::security::resolve_and_enforce_upload_policy;
 use myctx_types::{AUDIT_ACTOR_UI, BlobRef, EffectiveScopes, Sha256Hex};
 use tokio::io::AsyncReadExt as _;
@@ -731,6 +732,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     let failing = FileTransfers::new(
         Arc::new(test_file_options()),
         failing_pools,
+        Signals::default(),
         FileStore::new(blobs.clone()),
     );
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]

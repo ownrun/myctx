@@ -6,6 +6,7 @@ use myctx_caller::ServiceError;
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
 use myctx_records::files::contents::{NewContents, UploadedFileResult};
+use myctx_records::signals::Signals;
 use myctx_secret::SecretText;
 use myctx_types::RecordText;
 use serde::{Deserialize, Serialize};
@@ -31,10 +32,16 @@ impl FilesState {
         self.transfers.links()
     }
 
-    pub fn new(options: Arc<FileOptions>, pools: DbPools, blobs: Arc<dyn BlobStore>) -> Self {
+    pub fn new(
+        options: Arc<FileOptions>,
+        pools: DbPools,
+        signals: Signals,
+        blobs: Arc<dyn BlobStore>,
+    ) -> Self {
         let transfers = Arc::new(FileTransfers::new(
             options,
             pools.clone(),
+            signals,
             FileStore::new(blobs),
         ));
         Self { pools, transfers }
@@ -46,11 +53,13 @@ impl FilesState {
     pub fn with_registry(
         options: Arc<FileOptions>,
         pools: DbPools,
+        signals: Signals,
         registry: Arc<StoreRegistry>,
     ) -> Self {
         let transfers = Arc::new(FileTransfers::with_registry(
             options,
             pools.clone(),
+            signals,
             registry,
         ));
         Self { pools, transfers }
@@ -314,6 +323,7 @@ impl ReservedUpload<'_> {
         let cap = &self.cap;
         let result = crate::upload::commit_upload(
             &state.pools,
+            &state.transfers.signals,
             &cap.caller.with_reason(cap.reason_or(default_reason)),
             NewContents {
                 place: cap.place.clone(),

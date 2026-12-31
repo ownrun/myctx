@@ -23,6 +23,7 @@ use myctx_db::options::DatabaseUrl;
 use myctx_db::tx::UserTx;
 use myctx_identity::db::{NewWebSession, create_web_session};
 use myctx_identity::{CsrfSecret, OAuthState, SessionToken};
+use myctx_records::signals::Signals;
 use myctx_schema_tests::{
     TestDatabase, begin_role_tx, enroll_embeddings, isolated, new_data_key, store_blob,
 };
@@ -246,6 +247,7 @@ pub struct TestServer {
     pub base_url: String,
     pub config: Arc<Config>,
     pub pools: DbPools,
+    pub signals: Signals,
     pub sync_engine: Arc<ConnectedAccountSyncEngine>,
     embedding_work: Mutex<tokio::sync::watch::Receiver<()>>,
     pub oauth: Arc<OAuthState>,
@@ -380,14 +382,17 @@ allowed_private_hosts = ["127.0.0.1"]
         let registry = Arc::new(open_registry(&config).await?);
         let blobs: Arc<dyn BlobStore> = registry.clone();
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
+        let signals = Signals::default();
         let files = Arc::new(FilesState::with_registry(
             Arc::new(file_options(&config)),
             pools.clone(),
+            signals.clone(),
             registry,
         ));
         let sync_engine = Arc::new(ConnectedAccountSyncEngine::new(
             sync_options(&config),
             pools.clone(),
+            signals.clone(),
             files.transfers.store().clone(),
             mock_connectors(),
         ));
@@ -413,8 +418,9 @@ allowed_private_hosts = ["127.0.0.1"]
                 base_url,
                 config,
                 sync_engine,
-                embedding_work: Mutex::new(pools.subscribe_embedding_work()),
+                embedding_work: Mutex::new(signals.subscribe_embedding_work()),
                 pools,
+                signals,
                 oauth,
                 rauthy,
                 paperless_url,
@@ -462,7 +468,7 @@ allowed_private_hosts = ["127.0.0.1"]
             "expected embedding wakeup: {embeddings}"
         );
         anyhow::ensure!(
-            self.pools
+            self.signals
                 .wait_for_extraction_work()
                 .now_or_never()
                 .is_some()
@@ -708,10 +714,12 @@ allowed_private_hosts = ["127.0.0.1"]
             files: Arc::new(FilesState::new(
                 Arc::new(file_options(&config)),
                 self.pools.clone(),
+                self.signals.clone(),
                 self.blobs.clone(),
             )),
             config,
             pools: self.pools.clone(),
+            signals: self.signals.clone(),
             oauth,
             connected_accounts: None,
         })

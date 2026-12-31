@@ -14,9 +14,12 @@ pub mod files;
 pub mod imports;
 pub mod quotas;
 pub mod sensitive;
+pub mod signals;
 pub mod trash;
 
 use myctx_db::db::DbPools;
+
+use self::signals::Signals;
 
 /// The documents and files.
 ///
@@ -24,10 +27,11 @@ use myctx_db::db::DbPools;
 #[derive(Clone)]
 pub struct Records {
     pools: DbPools,
+    signals: Signals,
 }
 
 impl Records {
-    pub fn new(pools: DbPools) -> Self {
-        Self { pools }
+    pub fn new(pools: DbPools, signals: Signals) -> Self {
+        Self { pools, signals }
     }
 }

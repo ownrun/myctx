@@ -1566,6 +1566,7 @@ async fn verify_preview_disabled_connected_accounts_and_triage_check(
     let files = Arc::new(FilesState::new(
         env.files.transfers.options().clone(),
         env.pools.clone(),
+        env.signals.clone(),
         blobs,
     ));
     // Session verification uses the normal OAuth pool. A lazy console pool lets
@@ -1580,6 +1581,7 @@ async fn verify_preview_disabled_connected_accounts_and_triage_check(
             env.config.server.db_statement_timeout.into_inner(),
             env.config.server.db_file_statement_timeout.into_inner(),
         ),
+        signals: env.signals.clone(),
         oauth: env.oauth.clone(),
         files,
         connected_accounts: None,

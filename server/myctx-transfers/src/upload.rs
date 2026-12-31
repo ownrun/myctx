@@ -6,6 +6,7 @@ use myctx_db::tx::UserTx;
 use myctx_records::files::contents::{NewContents, UploadedFileResult, add_contents};
 use myctx_records::files::place::PlaceRequest;
 use myctx_records::quotas::check_upload;
+use myctx_records::signals::Signals;
 use myctx_types::{AuditReason, BlobPutResult, RecordText, UploadFilename, VersionUuid};
 use uuid::Uuid;
 
@@ -32,16 +33,17 @@ pub struct DirectUploadRequest {
 /// An upload in parts has reserved the ID of the version (`reserved`). Its lock keeps the sweeper from deleting the
 /// contents while they are published.
 pub async fn commit_direct_upload(
-    FileTransfers { pools, .. }: &FileTransfers,
+    FileTransfers { pools, signals, .. }: &FileTransfers,
     caller: &Caller,
     new: NewContents,
     staged: Staged,
 ) -> Result<UploadedFileResult, ServiceError> {
-    commit_upload(pools, caller, new, staged, UploadOrigin::Direct).await
+    commit_upload(pools, signals, caller, new, staged, UploadOrigin::Direct).await
 }
 
 pub async fn commit_multipart_upload(
     pools: &DbPools,
+    signals: &Signals,
     caller: &Caller,
     new: NewContents,
     staged: BlobPutResult,
@@ -55,7 +57,7 @@ pub async fn commit_multipart_upload(
             Box::pin(async move { publish_multipart_upload(tx, new, staged, version, &keys).await })
         })
         .await?;
-    pools.wake_file_indexing();
+    signals.wake_file_indexing();
     Ok(published)
 }
 
@@ -66,6 +68,7 @@ pub(crate) enum UploadOrigin {
 
 pub(crate) async fn commit_upload(
     pools: &DbPools,
+    signals: &Signals,
     caller: &Caller,
     new: NewContents,
     staged: Staged,
@@ -79,7 +82,7 @@ pub(crate) async fn commit_upload(
             Box::pin(async move { publish_upload(tx, new, staged, origin, &keys).await })
         })
         .await?;
-    pools.wake_file_indexing();
+    signals.wake_file_indexing();
     Ok(published)
 }
 
@@ -277,7 +280,12 @@ mod tests {
             ),
             db_role: DbRole::parse("alice")?,
         };
-        let transfers = FileTransfers::new(Arc::new(options), pools, FileStore::new(blobs.clone()));
+        let transfers = FileTransfers::new(
+            Arc::new(options),
+            pools,
+            Signals::default(),
+            FileStore::new(blobs.clone()),
+        );
         Ok((transfers, blobs, auth, root))
     }
 

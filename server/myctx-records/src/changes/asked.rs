@@ -152,7 +152,7 @@ pub async fn answer_request(
 ) -> Result<bool, ServiceError> {
     let pools = &changes.pools;
     let (user, keys, allow) = (caller.user_id(), pools.keys().clone(), seen.is_some());
-    let changes = changes.clone();
+    let attempt = changes.clone();
     let answered = pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
@@ -162,7 +162,7 @@ pub async fn answer_request(
                 let Some(seen) = seen else {
                     return Ok(true);
                 };
-                let now = run_if_possible(&changes, tx, user, id, &action).await?.ok();
+                let now = run_if_possible(&attempt, tx, user, id, &action).await?.ok();
                 let digest = now.as_ref().map(|(change, _)| change.digest()).transpose()?;
                 let Some((change, outcome)) = now.filter(|_| digest == Some(seen)) else {
                     // This also undoes the change and the answer.
@@ -186,8 +186,8 @@ pub async fn answer_request(
         })
         .await?;
     if answered && allow {
-        pools.wake_file_indexing();
-        pools.wake_embeddings();
+        changes.signals.wake_file_indexing();
+        changes.signals.wake_embeddings();
     }
     Ok(answered)
 }

@@ -8,7 +8,6 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_types::BoxFuture;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions};
 use sqlx::{Executor, PgExecutor, PgPool};
-use tokio::sync::{Notify, watch};
 
 use self::tx::{SystemTx, UserTx};
 use crate::error::from_sqlx;
@@ -35,8 +34,6 @@ async fn reset(conn: &mut PgConnection) -> sqlx::Result<bool> {
 pub struct DbPools {
     main: PgPool,
     file: PgPool,
-    embedding_work: watch::Sender<()>,
-    extraction_work: Arc<Notify>,
     quota_policy: Arc<str>,
     limit_embeddings: bool,
     limit_files: bool,
@@ -82,8 +79,6 @@ impl DbPools {
         Ok(Self {
             main,
             file,
-            embedding_work: watch::channel(()).0,
-            extraction_work: Arc::default(),
             quota_policy: Arc::from(policy.as_str()),
             limit_embeddings: *limits_embeddings,
             limit_files: *limits_files,
@@ -103,8 +98,6 @@ impl DbPools {
         Self {
             main,
             file,
-            embedding_work: watch::channel(()).0,
-            extraction_work: Arc::default(),
             quota_policy: Arc::from(""),
             limit_embeddings: false,
             limit_files: false,
@@ -121,26 +114,6 @@ impl DbPools {
 
     pub fn keys(&self) -> &Keys {
         &self.keys
-    }
-
-    /// Every profile observes its own pending change, including commits
-    /// during a scan. Bursts coalesce and the work itself lives in Postgres.
-    pub fn wake_embeddings(&self) {
-        self.embedding_work.send_replace(());
-    }
-
-    /// A published file has a searchable name before its pages are extracted.
-    pub fn wake_file_indexing(&self) {
-        self.extraction_work.notify_one();
-        self.wake_embeddings();
-    }
-
-    pub fn subscribe_embedding_work(&self) -> watch::Receiver<()> {
-        self.embedding_work.subscribe()
-    }
-
-    pub async fn wait_for_extraction_work(&self) {
-        self.extraction_work.notified().await;
     }
 
     /// Runs single statements of the server without a person. The database allows them the same as a [`SystemTx`]. It

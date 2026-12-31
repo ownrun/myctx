@@ -186,7 +186,7 @@ async fn check_link_rights(
 
 /// Create or update an explicit typed directional link in `context.record_links`.
 pub async fn upsert_document_link(
-    Records { pools }: &Records,
+    Records { pools, .. }: &Records,
     caller: &Caller,
     from_id: RecordUuid,
     to_id: RecordUuid,
@@ -257,7 +257,7 @@ pub async fn upsert_document_link(
 
 /// Remove an explicit typed directional link from `context.record_links`.
 pub async fn delete_document_link(
-    Records { pools }: &Records,
+    Records { pools, .. }: &Records,
     caller: &Caller,
     from_id: RecordUuid,
     to_id: RecordUuid,

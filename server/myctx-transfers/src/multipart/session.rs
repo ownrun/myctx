@@ -1178,6 +1178,7 @@ impl FileTransfers {
             .open(|sealed| self.pools.keys().open_upload(session.file_id, sealed))?;
         let commit_res = commit_multipart_upload(
             &self.pools,
+            &self.signals,
             &publisher,
             NewContents {
                 place: session.place.clone(),

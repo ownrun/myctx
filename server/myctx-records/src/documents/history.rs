@@ -67,7 +67,7 @@ impl VersionContents {
 const MAX_VERSIONS_LIST_LIMIT: usize = 100;
 
 pub async fn list(
-    Records { pools }: &Records,
+    Records { pools, .. }: &Records,
     caller: &Caller,
     document_id: RecordUuid,
 ) -> Result<Option<DocumentHistory>, ServiceError> {
