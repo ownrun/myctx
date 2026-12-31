@@ -42,6 +42,7 @@ For example, a user writes in the chat:
 | Delete | Yes | Yes | - | Every time |
 | Send | Yes | - | - | Every time |
 | Read a secret, such as a password | - | - | Yes | Every time, and on the phone |
+| Save a new login with its password | - | - | Yes | Every time, and on the phone |
 
 A dash means that the connector does not offer it. Another connector can
 offer other actions, and says for each one if it asks.
@@ -57,6 +58,8 @@ The assistant returns a link. It opens a page of the console, the web pages of m
 - **To send:** one mail, with its receivers and the whole text.
 - **To read a secret:** which one, and for which assistant. After the click, the user also approves it on their phone, because only the phone can unlock the
   password manager. Then the assistant gets this one secret, once. myctx does not keep it, but it can stay in the chat. Each secret asks alone.
+- **To save a new login:** its name, website and username, and the password if the user wants to see it. The user also approves it on their phone. Until then
+  myctx keeps the password encrypted, and deletes it after the answer or after one day. It only adds a login, and never changes one that exists.
 
 ```mermaid
 flowchart TB
@@ -99,7 +102,7 @@ page of the account lists these assistants, so the user sees who still has acces
 | | What |
 | --- | --- |
 | **Allowed at once** | Find and read everything in a mailbox or Paperless, also private mails and login codes, except what the user marked as sensitive in myctx. Find the entries of a password manager, without their secrets. Pull a thread, import, archive, save a draft, upload, and the other actions in [1.1](#11-what-a-connector-offers) that do not ask |
-| **Only if the user allows it** | Once: use an account that is set to Ask. Each time: move something to the trash, send a mail, read a secret from a password manager. For a time that the user chooses: read what is marked as sensitive |
+| **Only if the user allows it** | Once: use an account that is set to Ask. Each time: move something to the trash, send a mail, read a secret from a password manager, save a new login there. For a time that the user chooses: read what is marked as sensitive |
 | **Only the user, by hand** | Enter the password of an account, change its settings, disconnect it, choose Allow, Ask or Deny |
 | **Not possible through myctx** | See the password with which myctx signs in to an account, delete for good, empty the trash of the other system, change its filters or forwarding, and all that is not in the table in [1.1](#11-what-a-connector-offers) |
 
@@ -148,7 +151,7 @@ still read what is imported into myctx, also by an automatic sync, if it is not 
 
 Anybody can send a mail, and it can tell an assistant what to do. No filter finds every such text, so we assume that some assistant follows it.
 
-**It cannot** send or delete a mail or see a password without a click in the console. Normally only the user can do that, but see the last point below.
+**It cannot** send or delete a mail, or read or save a password, without a click in the console. Normally only the user can do that, but see the last point below.
 
 **It can still:**
 
@@ -169,7 +172,7 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 | Decision | Rule until now | New rule |
 | --- | --- | --- |
 | [0020, 1 and 4](0020-console-and-assistant-actions.md#plugins) | "Use plugins" and "Use passwords" each open all accounts of their kind to an assistant, and are off at first | Each account has a setting of its own: Allow, Ask or Deny. Each assistant sees all accounts |
-| [0020, 1](0020-console-and-assistant-actions.md#decision) | Nothing else asks than what the five rules name | Sending a mail asks too |
+| [0020, 1](0020-console-and-assistant-actions.md#decision) | Nothing else asks than what the five rules name | Sending a mail and saving a login ask too |
 | [0020, 2.5](0020-console-and-assistant-actions.md#actions-list) | Each entry in the list leads to where it can be undone | A mail that was sent cannot be taken back |
 | [0020, 3](0020-console-and-assistant-actions.md#one-click) | For most changes, the page shows what the server tried, and all of it happens or nothing | A change in another system cannot be tried, and each item has its own result |
 | [0021, 2.3](0021-crate-layering.md#23-what-a-person-can-check) | A plugin never sees our records | It gets the one text or file that goes to the other system |
@@ -211,10 +214,11 @@ Assistants can already find, read and import, hide items, test, start the sync, 
 3. **Mail:** pull a whole thread, archive, delete, save a draft. Today an assistant reads a thread mail by mail.
 4. **Paperless:** upload and delete.
 5. **Send a mail.**
+6. **Save a new login.** First we check that the password manager lets myctx add one after the approval on the phone.
 
 Tests will check each row of the table in [1.1](#11-what-a-connector-offers). In step 2 we also send mails with instructions to several assistants, to see which
 of them follow.
 
-**Not part of this:** saving passwords, Gmail without IMAP, photos in Immich, files that stay in the other system, the original `.eml` of a mail, and
+**Not part of this:** changing a login that exists, Gmail without IMAP, photos in Immich, files that stay in the other system, the original `.eml` of a mail, and
 imported threads that get new replies by themselves. Each needs a decision of its own. Older plans are in the history of
 [#356](https://github.com/ownrun/myctx/pull/356).
