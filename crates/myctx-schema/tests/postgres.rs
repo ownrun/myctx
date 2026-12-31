@@ -1767,7 +1767,7 @@ async fn migration_reversibility() -> Result<()> {
     .await
 }
 
-/// Between the steps of an upgrade, the way back would take the rules away, and the upgrade would not load them again.
+/// Otherwise it could take the rules away between two steps of the upgrade, which then fails because it calls one of them.
 #[tokio::test]
 async fn the_way_back_waits_for_an_upgrade() -> Result<()> {
     isolated(async |db| {

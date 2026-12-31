@@ -1,4 +1,4 @@
-//! In a file of its own: next to a test that waits for all databases, the second one here would wait behind it forever.
+//! In a file of its own: next to a test that waits for all databases, the second one here would wait behind it until the time is over.
 
 use std::time::Duration;
 

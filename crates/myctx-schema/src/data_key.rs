@@ -8,7 +8,7 @@ use sqlx::{Executor as _, PgConnection, PgExecutor};
 /// Open the key that the database holds. A database without one gives an empty set. One of another version can fail here,
 /// so ask [`check_version`](crate::check_version) first.
 pub async fn open_data_key(
-    db: impl PgExecutor<'_> + Copy,
+    db: impl PgExecutor<'_>,
     main_key: Option<&AgeIdentities>,
 ) -> Result<Keys> {
     let row: Option<(Vec<u8>, Vec<u8>)> =
