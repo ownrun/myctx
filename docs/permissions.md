@@ -612,7 +612,7 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | | Cannot see or use connected accounts. When the person ends the selection, the [setting of each account](#use-connected-accounts) counts again | Row rule and function |
 | | Cannot create documents or circles. It can add a file only to a document in its selection. The new file joins the selection | Row rule and function |
 | Changing the level, limits or the name | Only the person, in the console. An assistant can [ask for](#requests) a new level and limits of its own, not for a name | Grant, row rule and function |
-| Forgetting an assistant | Only the person, and only if it has no limits, open questions, denials, approvals or valid tokens left. An empty selection does not count while **Limit new assistants** is on | Function |
+| Forgetting an assistant | Only the person, and only if it has no limits, open questions, denials, approvals or valid tokens left. An empty selection does not count while **Limit new assistants** is on. A setting of its own for a [connected account](#use-connected-accounts) counts if it allows less than the one of the account | Function |
 
 - The files of a selected document are not selected with it. The console reminds you to select them too.
 - Within its selection, a limited assistant can still read, edit, link, archive, restore and make sensitive with the person's role. That is the person's strongest role, also when it comes from a circle that is not selected.
