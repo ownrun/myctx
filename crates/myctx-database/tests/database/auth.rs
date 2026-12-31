@@ -426,11 +426,11 @@ async fn a_sign_in_or_sign_out_happens_only_with_its_entry() -> Result<()> {
         let notice = BackchannelLogout {
             provider_id: "rauthy",
             issuer: ISSUER,
-            jti: "phone",
+            jti: "one",
             issued_at: Timestamp::now(),
             expires_at: in_minutes(5),
             sid: Some("sid-phone"),
-            subject: None,
+            subject: Some("alice"),
         };
         let sign_in = async || start_session(&pools, user_id, "alice", "new", in_minutes(60)).await;
         let sign_out_everywhere =
@@ -439,6 +439,7 @@ async fn a_sign_in_or_sign_out_happens_only_with_its_entry() -> Result<()> {
             let sql = "SELECT jsonb_build_object(
                 'sessions', (SELECT jsonb_agg(s ORDER BY s.id) FROM mcp.web_sessions s),
                 'users', (SELECT jsonb_agg(u ORDER BY u.id) FROM context.users u),
+                'identities', (SELECT jsonb_agg(i ORDER BY i.subject) FROM mcp.user_identities i),
                 'notices', (SELECT jsonb_agg(n) FROM mcp.logout_token_jtis n),
                 'log', (SELECT jsonb_agg(l ORDER BY l.id) FROM mcp.auth_audit_log l))";
             Ok(sqlx::query_scalar(sql).fetch_one(&db.admin).await?)
