@@ -1,0 +1,26 @@
+//! How do we talk to S3?
+//!
+//! Never knows: What an object is for, or which file it belongs to.
+//!
+//! [`S3Client`] signs each request and sends it to one bucket. The caller names an object by its full key. A request that
+//! failed for a moment is sent again. A part that comes as a stream, and the request that completes an upload, are sent
+//! only once. A write with a condition is not sent again if S3 may have done it already. The caller then has to look
+//! what happened, or try again. An answer that S3 may not give, such as another range than the one asked for, is an
+//! error.
+//!
+//! It uses the network, but no files. It logs a request that it sends again, and an error of S3 that it cannot read. The
+//! types of a login never show their value, and the header with the signature is marked as sensitive. The message of an
+//! error is the one of the server.
+
+mod client;
+mod connection;
+mod types;
+mod xml;
+
+pub use client::S3Client;
+pub use connection::{
+    S3AccessKeyId, S3Connection, S3Credentials, S3SecretAccessKey, S3SessionToken, S3SseMode,
+};
+pub use types::{
+    ByteRange, CompletedPart, MAX_DELETE_OBJECTS_BATCH, MAX_UPLOAD_PARTS, PutCondition, S3Error,
+};

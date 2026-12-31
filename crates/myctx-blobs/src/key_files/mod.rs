@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use myctx_age_keys::AgeIdentities;
+use myctx_s3::S3Error;
 use myctx_types::GenerationId;
 use myctx_types::blob::BoxFuture;
 use tokio::task::JoinError;
@@ -18,7 +19,6 @@ use crate::crypto::{KeyFileContents, KeyFileError, StoreKeys};
 use crate::layout::LocalStoreError;
 use crate::options::EncryptionOptions;
 use crate::pinned_dir::DirError;
-use crate::s3::S3Error;
 
 /// The version of a key file. With it, a file that changed in the meantime is not replaced.
 #[derive(Debug, Clone, PartialEq, Eq)]

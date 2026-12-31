@@ -56,6 +56,7 @@ flowchart TB
         PIM["myctx-connector-imap"] --> EML["myctx-email"]
         PIM & PPA["myctx-connector-paperless"] & PBW["myctx-connector-bitwarden"] --> PAPI["myctx-connector-api"]
         BLOBS["myctx-blobs"] --> AGE["myctx-age-keys"]
+        BLOBS --> S3["myctx-s3"]
         SEAL["myctx-sealing"] --> AGE
         PIM & PPA & PBW & PAPI --> GUARD["myctx-net-guard"]
         CALLER["myctx-caller"]
@@ -94,7 +95,7 @@ flowchart TB
     class ROU,MCP,WEB,MD surface
     class PLG,TRA,REC,ACC,SEA,IDN service
     class DB,SCH database
-    class PIM,PPA,PBW,PAPI,EML,BLOBS,AGE,SEAL,GUARD,CALLER engine
+    class PIM,PPA,PBW,PAPI,EML,BLOBS,S3,AGE,SEAL,GUARD,CALLER engine
     class API,TYPES,SECRET,HID shared
 ```
 
@@ -123,6 +124,7 @@ Some pairs are easy to confuse:
 | `myctx-connector-imap` and `myctx-email` | Gets the bytes of a message | Reads these bytes |
 | `myctx-transfers` and `myctx-records` | An upload while it runs: its parts, its link, who has it open | The file once it exists: name, space, versions |
 | `myctx-transfers` and `myctx-blobs` | Knows which upload or file of which person the bytes are | Encrypts and stores bytes |
+| `myctx-blobs` and `myctx-s3` | What is in a store, and where: files, keys, uploads | One request to S3 and its answer. It never knows what an object is for |
 
 `myctx-mcp` does not use `myctx-console-api`. Its tools have schemas of their own, written for
 assistants.

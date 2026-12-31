@@ -19,7 +19,7 @@ fn connection_and_login(
 ) -> Result<(S3Connection, S3Credentials)> {
     let connection = S3Connection {
         sse,
-        ..test_s3_connection(&mock.endpoint(), mock.bucket(), "prod")?
+        ..test_s3_connection(&mock.endpoint(), mock.bucket())?
     };
     let credentials = S3Credentials {
         session_token: session_token.map(|t| S3SessionToken::new(t.into())),

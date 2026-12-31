@@ -1,0 +1,38 @@
+[package]
+name = "myctx-s3"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Sends the requests of myctx to S3"
+
+[dependencies]
+anyhow = { workspace = true }
+aws-credential-types = { workspace = true }
+aws-sigv4 = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+futures-util = { workspace = true }
+http = { workspace = true }
+jiff = { workspace = true }
+md-5 = { workspace = true }
+myctx-secret = { workspace = true }
+myctx-types = { workspace = true }
+nutype = { workspace = true }
+percent-encoding = { workspace = true }
+quick-xml = { workspace = true }
+rand = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+myctx-test-stores = { workspace = true }
+rstest = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "net"] }
+
+[lints]
+workspace = true

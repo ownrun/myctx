@@ -12,6 +12,8 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures_util::future::{Either, select};
 use futures_util::{Stream, StreamExt as _};
+use myctx_s3::{ByteRange, MAX_UPLOAD_PARTS};
+pub use myctx_s3::{CompletedPart, S3Error};
 use myctx_types::blob::BlobError;
 use myctx_types::{BlobId, GenerationCommitment, GenerationId, Sha256Hex, StoreId};
 use sha2::{Digest as _, Sha256};
@@ -24,8 +26,6 @@ use crate::crypto::{
     serialize_sha256_checkpoint, unwrap_file_key, wrap_file_key,
 };
 use crate::options::{MIN_CHUNKS_PER_PART, RecipientPolicy, S3StoreOptions};
-use crate::s3::{ByteRange, MAX_UPLOAD_PARTS};
-pub use crate::s3::{CompletedPart, S3Error};
 use crate::s3_encrypted_store::S3EncryptedBlobStore;
 
 /// How a file is divided into parts. Each part has whole chunks, only the last one can end earlier.
@@ -178,7 +178,7 @@ impl S3EncryptedBlobStore {
         Ok(SavedUpload {
             store_id,
             blob_id,
-            s3_key: self.options().connection.blob_object_key(blob_id),
+            s3_key: self.options().location.blob_object_key(blob_id),
             s3_upload_id: None,
             chunks_per_part: framing.chunks_per_part,
             gen_id,
@@ -209,7 +209,7 @@ impl S3EncryptedBlobStore {
         if store_id != saved.store_id {
             return Err(ResumeUploadError::OtherStore);
         }
-        if self.options().connection.blob_object_key(saved.blob_id) != saved.s3_key {
+        if self.options().location.blob_object_key(saved.blob_id) != saved.s3_key {
             return Err(ResumeUploadError::OtherPrefix);
         }
         let Some(generation_key) = keys.key(saved.gen_id) else {
@@ -550,14 +550,13 @@ impl UploadPart<'_> {
         let outbound_stream = futures_util::stream::unfold(rx_ct, |mut rx| async move {
             rx.recv().await.map(|chunk| (chunk, rx))
         });
-        let s3_body = reqwest::Body::wrap_stream(outbound_stream);
 
         let s3_upload_fut = store.s3_client().upload_part_stream(
             &saved.s3_key,
             self.s3_upload_id,
             part_number,
             expected_ct_len,
-            s3_body,
+            outbound_stream,
         );
 
         let producer_fut = async move {

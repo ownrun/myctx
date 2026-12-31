@@ -21,8 +21,8 @@ use myctx_blobs::uploads::{CompletedPart, FinishedUpload, PartHash, SavedUpload}
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, S3EncryptedBlobStore};
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{
-    DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server, test_encryption_options, test_s3_connection,
-    test_s3_credentials, test_s3_store_options,
+    DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server, test_encryption_options, test_s3_credentials,
+    test_s3_location, test_s3_store_options,
 };
 use myctx_types::{
     BlobId, BlobRef, GenerationCommitment, GenerationId, Sha256Hex, StoreId, StoreName,
@@ -145,10 +145,10 @@ async fn open_s3_store(prefix: &str) -> Result<(MockS3Server, S3EncryptedBlobSto
     saved_files()?.into_iter().for_each(|file| {
         mock.put_raw_object(&format!("{folder}{}", file.path), file.encrypted);
     });
-    let connection = test_s3_connection(&mock.endpoint(), mock.bucket(), prefix)?;
+    let location = test_s3_location(&mock.endpoint(), mock.bucket(), prefix)?;
     let store = S3EncryptedBlobStore::open(
         StoreName::try_new("photos")?,
-        test_s3_store_options(connection, encryption()?),
+        test_s3_store_options(location, encryption()?),
         &test_s3_credentials("AKIA_TEST", "SECRET_TEST"),
         &identities()?,
     )

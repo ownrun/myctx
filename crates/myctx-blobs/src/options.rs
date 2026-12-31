@@ -1,15 +1,12 @@
 //! What a store needs to know. The caller reads its settings, checks them and fills in these types.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use myctx_age_keys::{AgeIdentities, AgeRecipient};
-use myctx_secret::SecretText;
-use myctx_types::{
-    BlobId, GenerationCommitment, GenerationId, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
+pub use myctx_s3::{
+    S3AccessKeyId, S3Connection, S3Credentials, S3SecretAccessKey, S3SessionToken, S3SseMode,
 };
-use nutype::nutype;
-use url::Url;
+use myctx_types::{BlobId, GenerationCommitment, GenerationId, S3Prefix, StoreId, StoreName};
 
 /// Maximum number of `age` public recipients of one encrypted store.
 pub const MAX_STORE_RECIPIENTS: usize = 16;
@@ -58,27 +55,15 @@ pub struct LocalEncryptedOptions {
     pub max_bytes_in_memory: u64,
 }
 
-/// Whether S3 is asked to encrypt the objects again on its side.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum S3SseMode {
-    None,
-    Aes256,
-}
-
-/// Where the objects of an S3 store are, and how to reach them.
+/// Where an S3 store keeps its objects.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct S3Connection {
-    pub endpoint: Url,
-    pub region: S3Region,
-    pub bucket: S3Bucket,
+pub struct S3Location {
+    pub connection: S3Connection,
+    /// Before the name of each object.
     pub prefix: S3Prefix,
-    pub path_style: bool,
-    pub sse: S3SseMode,
-    pub request_timeout: Duration,
-    pub connect_timeout: Duration,
 }
 
-impl S3Connection {
+impl S3Location {
     /// `<prefix>/blobs/<hh>/<jj>/<uuidv7>`, spread over folders by the random last bytes of the ID.
     pub fn blob_object_key(&self, blob_id: BlobId) -> String {
         let (hh, jj) = blob_id.shard_components();
@@ -92,29 +77,12 @@ impl S3Connection {
     }
 }
 
-#[nutype(derive(Debug, Clone, AsRef))]
-pub struct S3AccessKeyId(SecretText);
-
-#[nutype(derive(Debug, Clone, AsRef))]
-pub struct S3SecretAccessKey(SecretText);
-
-/// Only a login that ends by itself has one.
-#[nutype(derive(Debug, Clone, AsRef))]
-pub struct S3SessionToken(SecretText);
-
-#[derive(Debug, Clone)]
-pub struct S3Credentials {
-    pub access_key_id: S3AccessKeyId,
-    pub secret_access_key: S3SecretAccessKey,
-    pub session_token: Option<S3SessionToken>,
-}
-
 /// S3 wants at least 5 MiB in each part of a file, except the last one.
 pub const MIN_CHUNKS_PER_PART: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct S3StoreOptions {
-    pub connection: S3Connection,
+    pub location: S3Location,
     pub encryption: EncryptionOptions,
     /// Files up to this size are sent in one request. A read without a range is also one, if the caller knows the size.
     pub upload_cutoff_bytes: u64,
@@ -170,7 +138,7 @@ pub enum KeyLocation {
         blob_dir: PathBuf,
     },
     S3 {
-        connection: Box<S3Connection>,
+        location: Box<S3Location>,
         credentials: S3Credentials,
     },
 }
@@ -189,47 +157,27 @@ pub struct KeySetupOptions {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use anyhow::Result;
+    use myctx_test_stores::test_s3_connection;
 
     use super::*;
 
     #[test]
     fn object_keys_start_with_the_prefix_and_spread_blobs_over_folders() -> Result<()> {
-        let (connection, _creds) =
-            test_s3_connection_and_creds("https://s3.example.com".to_string(), "myctx-blobs", 120)?;
+        let location = S3Location {
+            connection: test_s3_connection("https://s3.example.com", "myctx-blobs")?,
+            prefix: "prod".parse()?,
+        };
         assert_eq!(
-            connection.gen_key_object_key(GenerationId::FIRST),
+            location.gen_key_object_key(GenerationId::FIRST),
             "prod/keys/gen-1.age"
         );
         let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000abef")?;
         assert_eq!(
-            connection.blob_object_key(blob_id),
+            location.blob_object_key(blob_id),
             "prod/blobs/ab/ef/01950a1b-0000-7000-8000-00000000abef"
         );
         Ok(())
-    }
-
-    pub(crate) fn test_s3_connection_and_creds(
-        endpoint: String,
-        bucket: &str,
-        request_timeout_secs: u64,
-    ) -> Result<(S3Connection, S3Credentials)> {
-        let connection = S3Connection {
-            endpoint: endpoint.parse()?,
-            region: S3Region::try_new("us-east-1")?,
-            bucket: S3Bucket::try_new(bucket)?,
-            prefix: S3Prefix::try_new("prod")?,
-            path_style: true,
-            sse: S3SseMode::None,
-            request_timeout: Duration::from_secs(request_timeout_secs),
-            connect_timeout: Duration::from_secs(10),
-        };
-        let credentials = S3Credentials {
-            access_key_id: S3AccessKeyId::new("AKIA".into()),
-            secret_access_key: S3SecretAccessKey::new("SECRET".into()),
-            session_token: None,
-        };
-        Ok((connection, credentials))
     }
 }

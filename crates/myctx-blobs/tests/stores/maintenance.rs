@@ -16,8 +16,8 @@ use myctx_blobs::options::{
 use myctx_blobs::{BlobStore as _, EncryptedStore};
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{
-    MockS3Server, TestLocalEncFixture, test_encryption_options, test_s3_connection,
-    test_s3_credentials, test_s3_store_options,
+    MockS3Server, TestLocalEncFixture, test_encryption_options, test_s3_credentials,
+    test_s3_location, test_s3_store_options,
 };
 use myctx_types::{BlobId, BlobRef, GenerationCommitment, GenerationId, StoreId, StoreName};
 use secrecy::ExposeSecret as _;
@@ -56,7 +56,7 @@ fn new_store(
 
 fn new_s3_store(mock: &MockS3Server, key: &AgeRecipient) -> Result<KeySetupOptions> {
     let location = KeyLocation::S3 {
-        connection: Box::new(test_s3_connection(&mock.endpoint(), mock.bucket(), "prod")?),
+        location: Box::new(test_s3_location(&mock.endpoint(), mock.bucket(), "prod")?),
         credentials: test_s3_credentials("AKIAUNIT", "secretunit"),
     };
     new_store("myb2", location, key)
@@ -68,11 +68,11 @@ fn new_local_store(blob_dir: &Path, key: &AgeRecipient) -> Result<KeySetupOption
 }
 
 fn s3_store(mock: &MockS3Server, encryption: EncryptionOptions) -> Result<MaintenanceOptions> {
-    let connection = test_s3_connection(&mock.endpoint(), mock.bucket(), "prod")?;
+    let location = test_s3_location(&mock.endpoint(), mock.bucket(), "prod")?;
     Ok(MaintenanceOptions {
         store_name: StoreName::parse_strict("myb2")?,
         store: EncryptedStoreOptions::S3 {
-            store: Box::new(test_s3_store_options(connection, encryption)),
+            store: Box::new(test_s3_store_options(location, encryption)),
             credentials: test_s3_credentials("AKIAUNIT", "secretunit"),
         },
     })

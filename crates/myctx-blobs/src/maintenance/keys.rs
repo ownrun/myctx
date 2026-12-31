@@ -2,6 +2,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
+use myctx_s3::S3Client;
 use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
 use serde::Serialize;
 
@@ -13,10 +14,9 @@ use crate::local_encrypted_store::{
 };
 use crate::options::{
     EncryptedStoreOptions, KeyLocation, KeySetupOptions, MaintenanceOptions, RecipientPolicy,
-    S3Connection, S3Credentials,
+    S3Credentials, S3Location,
 };
 use crate::overlap::refuse_overlap_before_create;
-use crate::s3::S3Client;
 
 fn open_key_files(options: &MaintenanceOptions, store_id: StoreId) -> Result<Box<dyn KeyFiles>> {
     match &options.store {
@@ -25,7 +25,7 @@ fn open_key_files(options: &MaintenanceOptions, store_id: StoreId) -> Result<Box
             Ok(Box::new(key_files))
         }
         EncryptedStoreOptions::S3 { store, credentials } => {
-            let key_files = open_s3_key_files(&options.store_name, &store.connection, credentials)?;
+            let key_files = open_s3_key_files(&options.store_name, &store.location, credentials)?;
             Ok(Box::new(key_files))
         }
     }
@@ -33,12 +33,12 @@ fn open_key_files(options: &MaintenanceOptions, store_id: StoreId) -> Result<Box
 
 fn open_s3_key_files(
     store_name: &StoreName,
-    connection: &S3Connection,
+    location: &S3Location,
     credentials: &S3Credentials,
 ) -> Result<S3KeyFiles> {
-    let client = S3Client::new(connection, credentials)
+    let client = S3Client::new(&location.connection, credentials)
         .with_context(|| format!("failed initializing S3 client for store {store_name:?}"))?;
-    Ok(S3KeyFiles::new(client, connection.clone()))
+    Ok(S3KeyFiles::new(client, location.clone()))
 }
 
 /// Refuses to make a store inside another one, or around it.
@@ -137,11 +137,11 @@ pub async fn init_keys(
             (location, version.as_str().to_string())
         }
         KeyLocation::S3 {
-            connection,
+            location,
             credentials,
         } => {
-            let key = connection.gen_key_object_key(gen_id);
-            let key_files = open_s3_key_files(&options.store_name, connection, credentials)?;
+            let key = location.gen_key_object_key(gen_id);
+            let key_files = open_s3_key_files(&options.store_name, location, credentials)?;
             let ver = key_files
                 .create(gen_id, &ciphertext)
                 .await
@@ -250,10 +250,10 @@ pub async fn inspect_key(
             }
         }
         KeyLocation::S3 {
-            connection,
+            location,
             credentials,
         } => {
-            let key_files = open_s3_key_files(&options.store_name, connection, credentials)?;
+            let key_files = open_s3_key_files(&options.store_name, location, credentials)?;
             let versioned = key_files.read(gen_id).await?;
             let (contents, generation_key, commitment) =
                 KeyFileContents::open_unverified(&versioned.bytes, identities, Some(gen_id))
@@ -350,7 +350,7 @@ pub async fn rewrap_keys(
     let mut rewrapped = Vec::with_capacity(targets.len());
     for g in &targets {
         let loc = match &options.store {
-            EncryptedStoreOptions::S3 { store, .. } => store.connection.gen_key_object_key(g.id),
+            EncryptedStoreOptions::S3 { store, .. } => store.location.gen_key_object_key(g.id),
             EncryptedStoreOptions::Local(_) => key_files.location(g.id),
         };
         let current = key_files
@@ -508,7 +508,7 @@ pub async fn add_generation(
     };
 
     let location = match &options.store {
-        EncryptedStoreOptions::S3 { store, .. } => store.connection.gen_key_object_key(next_id),
+        EncryptedStoreOptions::S3 { store, .. } => store.location.gen_key_object_key(next_id),
         EncryptedStoreOptions::Local(_) => key_files.location(next_id),
     };
     let key_file_bytes = ciphertext.len();

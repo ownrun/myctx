@@ -338,7 +338,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let (b2_boot_store, b2_boot_creds) = b2_boot.target.clone().into_s3(&myb2_name)?;
         let probe_prefix = b2_boot_store.prefix.join_key("_qualify");
         qualify_s3_store(
-            &stores::s3_connection(&b2_boot_store),
+            &stores::s3_location(&b2_boot_store).connection,
             &b2_boot_creds,
             &probe_prefix,
         )
@@ -442,7 +442,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             },
         )?;
         let (b2_g12_store_cfg, b2_g12_creds) = b2_cli_g12_enc.target.clone().into_s3(&myb2_name)?;
-        let b2_connection = stores::s3_connection(&b2_g12_store_cfg);
+        let b2_location = stores::s3_location(&b2_g12_store_cfg);
         let s3_b2_g12 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
             stores::s3_store(&b2_g12_store_cfg, &b2_cli_g12_enc.files)?,
@@ -573,7 +573,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let pub_up_key = b2_connection.blob_object_key(pub_up_blob_id);
+        let pub_up_key = b2_location.blob_object_key(pub_up_blob_id);
         let committed_upload_id = insert_blob_upload_row(
             &context_pool,
             UploadRow {
@@ -610,7 +610,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let unpub_up_key = b2_connection.blob_object_key(unpub_up_blob_id);
+        let unpub_up_key = b2_location.blob_object_key(unpub_up_blob_id);
         let unpub_committed_upload_id = insert_blob_upload_row(
             &context_pool,
             UploadRow {
@@ -658,7 +658,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let comp_pub_key = b2_connection.blob_object_key(comp_pub_blob_id);
+        let comp_pub_key = b2_location.blob_object_key(comp_pub_blob_id);
         let comp_pub_upload_id = insert_blob_upload_row(
             &context_pool,
             UploadRow {
@@ -888,7 +888,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         };
         assert!(
             mock_b2
-                .get_raw_object(&b2_connection.blob_object_key(old_g1_active_id))
+                .get_raw_object(&b2_location.blob_object_key(old_g1_active_id))
                 .is_some(),
             "rotate-gen must never delete superseded gen-1 S3 objects"
         );
@@ -1196,7 +1196,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     };
     assert!(
         mock_b2
-            .get_raw_object(&s3_b2_g23.options().connection.blob_object_key(m1_b2_id))
+            .get_raw_object(&s3_b2_g23.options().location.blob_object_key(m1_b2_id))
             .is_some(),
         "migrate-blobs must never delete source blobs"
     );
@@ -1250,7 +1250,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     else {
         anyhow::bail!("expected StoreV1");
     };
-    let damaged_key = s3_b2_g23.options().connection.blob_object_key(*damaged);
+    let damaged_key = s3_b2_g23.options().location.blob_object_key(*damaged);
     let flip_last = |bytes: &mut Vec<u8>| {
         if let Some(last) = bytes.last_mut() {
             *last ^= 1;
@@ -1476,7 +1476,7 @@ recipients = ["{pub_srv}"]
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let gc_open_key = gc_s3.options().connection.blob_object_key(gc_open_blob_id);
+        let gc_open_key = gc_s3.options().location.blob_object_key(gc_open_blob_id);
         insert_blob_upload_row(
             &context_pool,
             UploadRow {
@@ -1511,7 +1511,7 @@ recipients = ["{pub_srv}"]
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let gc_comm_key = gc_s3.options().connection.blob_object_key(gc_comm_blob_id);
+        let gc_comm_key = gc_s3.options().location.blob_object_key(gc_comm_blob_id);
         insert_blob_upload_row(
             &context_pool,
             UploadRow {
@@ -1551,7 +1551,7 @@ recipients = ["{pub_srv}"]
             else {
                 anyhow::bail!("expected StoreV1");
             };
-            let u_key = gc_s3.options().connection.blob_object_key(u_blob_id);
+            let u_key = gc_s3.options().location.blob_object_key(u_blob_id);
             insert_blob_upload_row(
                 &context_pool,
                 UploadRow {
@@ -1588,7 +1588,7 @@ recipients = ["{pub_srv}"]
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let gc_fresh_key = gc_s3.options().connection.blob_object_key(gc_fresh_id);
+        let gc_fresh_key = gc_s3.options().location.blob_object_key(gc_fresh_id);
 
         // 7. Expired orphan (backdated > 24h)
         let put_gc_expired = gc_s3
@@ -1604,20 +1604,20 @@ recipients = ["{pub_srv}"]
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let gc_expired_key = gc_s3.options().connection.blob_object_key(gc_expired_id);
+        let gc_expired_key = gc_s3.options().location.blob_object_key(gc_expired_id);
         let now = SystemTime::now();
         // Backdate every referenced object too to prove references (not mtime) protect them!
         [
             gc_s3
                 .options()
-                .connection
+                .location
                 .blob_object_key(match put_gc_active.blob_ref {
                     BlobRef::StoreV1 { blob_id, .. } => blob_id,
                     BlobRef::LocalSha256(_) => anyhow::bail!("expected StoreV1"),
                 }),
             gc_s3
                 .options()
-                .connection
+                .location
                 .blob_object_key(match put_gc_arch.blob_ref {
                     BlobRef::StoreV1 { blob_id, .. } => blob_id,
                     BlobRef::LocalSha256(_) => anyhow::bail!("expected StoreV1"),

@@ -7,7 +7,7 @@ use myctx_blobs::{
     BlobListEntry, BlobStoreGc, LocalEncryptedGcStore, LocalPlaintextBlobStore, S3EncryptedGcStore,
     TmpSweepStats, refuse_overlapping_stores,
 };
-use myctx_config::stores::s3_connection;
+use myctx_config::stores::s3_location;
 use myctx_config::{Config, FilesConfig, StoreConfig};
 use myctx_transactions::RowEntityUuid;
 use myctx_transactions::options::DatabaseUrl;
@@ -291,7 +291,7 @@ pub async fn run_gc_blobs_with_options(
                     })?;
                     // S3EncryptedGcStore requires ONLY S3 credentials -- zero `age` private decryption identities.
                     let gc_store =
-                        S3EncryptedGcStore::open(store_name.clone(), s3_connection(s3_cfg), creds)
+                        S3EncryptedGcStore::open(store_name.clone(), s3_location(s3_cfg), creds)
                             .with_context(|| {
                                 format!(
                                     "gc-blobs failed initializing S3 GC handle for {store_name:?}"
@@ -902,10 +902,10 @@ mod tests {
             anyhow::bail!("expected StoreV1");
         };
 
-        let connection = options.connection;
-        let old_key = connection.blob_object_key(old_id);
-        let fresh_key = connection.blob_object_key(fresh_id);
-        let skew_key = connection.blob_object_key(skew_id);
+        let location = options.location;
+        let old_key = location.blob_object_key(old_id);
+        let fresh_key = location.blob_object_key(fresh_id);
+        let skew_key = location.blob_object_key(skew_id);
 
         assert!(
             mock.set_object_last_modified(
@@ -918,7 +918,7 @@ mod tests {
         assert!(mock.set_object_last_modified(&skew_key, now + Duration::from_secs(3600)));
 
         // Open S3EncryptedGcStore with S3 credentials ONLY (no age private identities!).
-        let gc_store = S3EncryptedGcStore::open(store_name, connection, &credentials)?;
+        let gc_store = S3EncryptedGcStore::open(store_name, location, &credentials)?;
         let mut referenced = HashSet::new();
         referenced.insert(referenced_blob.blob_ref.clone());
 
@@ -1017,14 +1017,14 @@ mod tests {
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let connection = options.connection;
-        let ok_key = connection.blob_object_key(ok_id);
-        let err_key = connection.blob_object_key(err_id);
+        let location = options.location;
+        let ok_key = location.blob_object_key(ok_id);
+        let err_key = location.blob_object_key(err_id);
 
         // Inject `<DeleteResult><Error>` for `err_key` only.
         mock.set_delete_error_keys([err_key.clone()]);
 
-        let gc_store = S3EncryptedGcStore::open(store_name, connection, &credentials)?;
+        let gc_store = S3EncryptedGcStore::open(store_name, location, &credentials)?;
         let future_now = SystemTime::now() + GC_GRACE_PERIOD + Duration::from_secs(60);
         let stats = sweep_unreferenced_blobs_with_options(
             &gc_store,

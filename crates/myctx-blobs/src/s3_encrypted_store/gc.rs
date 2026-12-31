@@ -1,20 +1,30 @@
 use std::collections::HashMap;
 
 use anyhow::Context as _;
+use myctx_s3::{MAX_DELETE_OBJECTS_BATCH, S3Client, S3Error};
 use myctx_types::blob::{BlobError, BlobRef, BoxFuture};
 use myctx_types::{BlobId, StoreName};
 
 use crate::blob_store::BlobStoreGc;
 use crate::blob_store::{BlobDeleteBatchResult, BlobListEntry, BlobListPage};
-use crate::options::{S3Connection, S3Credentials};
-use crate::s3::{MAX_DELETE_OBJECTS_BATCH, S3Client, S3Error};
+use crate::options::{S3Credentials, S3Location};
+
+/// Why what is left of an upload was not deleted.
+#[derive(Debug, thiserror::Error)]
+pub enum UploadCleanupError {
+    /// Nothing was sent to S3.
+    #[error("S3 key {key} does not belong to a file of this store")]
+    OtherKey { key: String },
+    #[error(transparent)]
+    S3(#[from] S3Error),
+}
 
 /// Lists and deletes files of a store in S3. It has no key of the store, and never touches the key files in
 /// `<prefix>/keys/`.
 #[derive(Clone, Debug)]
 pub struct S3EncryptedGcStore {
     store_name: StoreName,
-    connection: S3Connection,
+    location: S3Location,
     client: S3Client,
 }
 
@@ -22,13 +32,13 @@ impl S3EncryptedGcStore {
     /// Needs no private key.
     pub fn open(
         store_name: StoreName,
-        connection: S3Connection,
+        location: S3Location,
         credentials: &S3Credentials,
     ) -> Result<Self, S3Error> {
-        let client = S3Client::new(&connection, credentials)?;
+        let client = S3Client::new(&location.connection, credentials)?;
         Ok(Self {
             store_name,
-            connection,
+            location,
             client,
         })
     }
@@ -36,12 +46,12 @@ impl S3EncryptedGcStore {
     /// Construct a GC handle from an already-initialized [`S3Client`].
     pub(super) fn from_client(
         store_name: StoreName,
-        connection: S3Connection,
+        location: S3Location,
         client: S3Client,
     ) -> Self {
         Self {
             store_name,
-            connection,
+            location,
             client,
         }
     }
@@ -49,14 +59,14 @@ impl S3EncryptedGcStore {
     /// The file that `key` belongs to. `None` for all other keys, such as those in `<prefix>/keys/`.
     fn blob_id_of_key(&self, key: &str) -> Option<BlobId> {
         let blob_id = BlobId::parse_canonical(key.rsplit('/').next()?).ok()?;
-        (self.connection.blob_object_key(blob_id) == key).then_some(blob_id)
+        (self.location.blob_object_key(blob_id) == key).then_some(blob_id)
     }
 
     /// `key`, if it is the key of a file of this store.
-    fn file_key<'a>(&self, key: &'a str) -> Result<&'a str, S3Error> {
+    fn file_key<'a>(&self, key: &'a str) -> Result<&'a str, UploadCleanupError> {
         self.blob_id_of_key(key)
             .map(|_own| key)
-            .ok_or_else(|| S3Error::OtherKey {
+            .ok_or_else(|| UploadCleanupError::OtherKey {
                 key: key.to_string(),
             })
     }
@@ -65,15 +75,21 @@ impl S3EncryptedGcStore {
 /// Cleaning up needs no key of the store. Both refuse an `s3_key` that is not of a file of this store.
 impl S3EncryptedGcStore {
     /// Drop an unfinished upload and its parts. Succeeds if S3 no longer knows it.
-    pub async fn abort_upload(&self, s3_key: &str, s3_upload_id: &str) -> Result<(), S3Error> {
-        self.client
-            .abort_multipart_upload(self.file_key(s3_key)?, s3_upload_id)
-            .await
+    pub async fn abort_upload(
+        &self,
+        s3_key: &str,
+        s3_upload_id: &str,
+    ) -> Result<(), UploadCleanupError> {
+        let key = self.file_key(s3_key)?;
+        Ok(self
+            .client
+            .abort_multipart_upload(key, s3_upload_id)
+            .await?)
     }
 
     /// Delete the object of an upload. The caller must know that nothing refers to it.
-    pub async fn delete_uploaded_object(&self, s3_key: &str) -> Result<(), S3Error> {
-        self.client.delete_object(self.file_key(s3_key)?).await
+    pub async fn delete_uploaded_object(&self, s3_key: &str) -> Result<(), UploadCleanupError> {
+        Ok(self.client.delete_object(self.file_key(s3_key)?).await?)
     }
 }
 
@@ -86,7 +102,7 @@ impl BlobStoreGc for S3EncryptedGcStore {
         let cursor = cursor.map(str::to_string);
         Box::pin(async move {
             // Never lists `<prefix>/keys/`.
-            let prefix = format!("{}/", self.connection.prefix.join_key("blobs"));
+            let prefix = format!("{}/", self.location.prefix.join_key("blobs"));
             let page = self
                 .client
                 .list_objects_v2(&prefix, cursor.as_deref(), limit)
@@ -124,7 +140,7 @@ impl BlobStoreGc for S3EncryptedGcStore {
             let mut keys: Vec<String> = Vec::with_capacity(blobs.len());
             blobs.iter().try_for_each(|b| {
                 let blob_id = b.blob_id_in(&self.store_name)?;
-                let key = self.connection.blob_object_key(blob_id);
+                let key = self.location.blob_object_key(blob_id);
                 if key_to_ref.insert(key.clone(), b.clone()).is_none() {
                     keys.push(key);
                 }

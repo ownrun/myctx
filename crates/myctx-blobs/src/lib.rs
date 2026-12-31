@@ -15,8 +15,8 @@
 //! [`uploads`] saves a large file in parts, also after a restart. [`maintenance`] makes and replaces keys, and gets
 //! files back without a server.
 //!
-//! Keeping files is the task of this crate, so it uses the disk and the network itself. It logs only what it does not
-//! return, such as a cleanup that failed or a request that it sends again.
+//! Keeping files is the task of this crate, so it uses the disk itself, and S3 through `myctx-s3`. It logs only what it
+//! does not return, such as a cleanup that failed.
 
 mod backup;
 mod blob_store;
@@ -32,7 +32,6 @@ mod overlap;
 mod pinned_dir;
 mod qualify;
 mod registry;
-mod s3;
 mod s3_encrypted_store;
 pub mod uploads;
 
@@ -54,4 +53,4 @@ pub use qualify::{
     LocalQualifyCheck, LocalQualifyReport, S3QualifyReport, qualify_local_store, qualify_s3_store,
 };
 pub use registry::{OpenRegistryError, StoreRegistry};
-pub use s3_encrypted_store::{S3EncryptedBlobStore, S3EncryptedGcStore};
+pub use s3_encrypted_store::{S3EncryptedBlobStore, S3EncryptedGcStore, UploadCleanupError};

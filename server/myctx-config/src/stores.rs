@@ -9,8 +9,8 @@ use anyhow::{Context as _, Result};
 use myctx_age_keys::AgeIdentities;
 use myctx_blobs::options::{
     EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
-    MaintenanceOptions, PinnedGeneration, RecipientPolicy, S3Connection, S3Credentials, S3SseMode,
-    S3StoreOptions, StoreOptions,
+    MaintenanceOptions, PinnedGeneration, RecipientPolicy, S3Connection, S3Credentials, S3Location,
+    S3SseMode, S3StoreOptions, StoreOptions,
 };
 use myctx_blobs::{EncryptedStore, StoreRegistry};
 use myctx_types::StoreName;
@@ -127,7 +127,7 @@ pub fn key_setup(bundle: &EncryptedStoreBootstrapConfig) -> KeySetupOptions {
                 blob_dir: local.blob_dir.clone(),
             },
             EncryptedStoreCliTarget::S3 { store, credentials } => KeyLocation::S3 {
-                connection: Box::new(s3_connection(store)),
+                location: Box::new(s3_location(store)),
                 credentials: S3Credentials::clone(credentials),
             },
         },
@@ -168,7 +168,7 @@ fn local_store(local: &LocalEncryptedConfig, files: &FilesConfig) -> Result<Loca
 /// A store without limits of its own for uploads takes those of `files`.
 pub fn s3_store(store: &S3StoreConfig, files: &FilesConfig) -> Result<S3StoreOptions> {
     Ok(S3StoreOptions {
-        connection: s3_connection(store),
+        location: s3_location(store),
         encryption: encryption(&store.encryption)?,
         upload_cutoff_bytes: store.effective_upload_cutoff_bytes(files),
         chunks_per_part: store.effective_chunks_per_part(files),
@@ -177,19 +177,21 @@ pub fn s3_store(store: &S3StoreConfig, files: &FilesConfig) -> Result<S3StoreOpt
     })
 }
 
-pub fn s3_connection(store: &S3StoreConfig) -> S3Connection {
-    S3Connection {
-        endpoint: store.endpoint.clone(),
-        region: store.region.clone(),
-        bucket: store.bucket.clone(),
-        prefix: store.prefix.clone(),
-        path_style: store.path_style,
-        sse: match store.sse {
-            crate::S3SseMode::None => S3SseMode::None,
-            crate::S3SseMode::Aes256 => S3SseMode::Aes256,
+pub fn s3_location(store: &S3StoreConfig) -> S3Location {
+    S3Location {
+        connection: S3Connection {
+            endpoint: store.endpoint.clone(),
+            region: store.region.clone(),
+            bucket: store.bucket.clone(),
+            path_style: store.path_style,
+            sse: match store.sse {
+                crate::S3SseMode::None => S3SseMode::None,
+                crate::S3SseMode::Aes256 => S3SseMode::Aes256,
+            },
+            request_timeout: store.request_timeout.into_inner(),
+            connect_timeout: store.connect_timeout.into_inner(),
         },
-        request_timeout: store.request_timeout.into_inner(),
-        connect_timeout: store.connect_timeout.into_inner(),
+        prefix: store.prefix.clone(),
     }
 }
 
@@ -388,15 +390,17 @@ recipients = ["{recipient}"]
         assert_eq!(
             *store,
             S3StoreOptions {
-                connection: S3Connection {
-                    endpoint: "https://s3.example.com".parse()?,
-                    region: myctx_types::S3Region::try_new("eu-1")?,
-                    bucket: myctx_types::S3Bucket::try_new("myctx-blobs")?,
+                location: S3Location {
+                    connection: S3Connection {
+                        endpoint: "https://s3.example.com".parse()?,
+                        region: myctx_types::S3Region::try_new("eu-1")?,
+                        bucket: myctx_types::S3Bucket::try_new("myctx-blobs")?,
+                        path_style: false,
+                        sse: S3SseMode::Aes256,
+                        request_timeout: Duration::from_secs(90),
+                        connect_timeout: Duration::from_secs(4),
+                    },
                     prefix: myctx_types::S3Prefix::try_new("prod")?,
-                    path_style: false,
-                    sse: S3SseMode::Aes256,
-                    request_timeout: Duration::from_secs(90),
-                    connect_timeout: Duration::from_secs(4),
                 },
                 encryption: EncryptionOptions {
                     store_id: StoreId::parse(S3_ID)?,
