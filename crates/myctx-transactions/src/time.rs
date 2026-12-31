@@ -1,4 +1,4 @@
-//! Timestamps in PostgreSQL rows and responses.
+//! Read timestamps from PostgreSQL rows.
 use jiff::Timestamp;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -18,9 +18,4 @@ impl RowTimestamp for PgRow {
         self.get::<Option<jiff_sqlx::Timestamp>, _>(column)
             .map(|ts| ts.to_jiff())
     }
-}
-
-/// RFC 3339 in UTC without fractional seconds, such as `2026-12-10T09:00:00Z`.
-pub fn format_ts(ts: Timestamp) -> String {
-    format!("{ts:.0}")
 }

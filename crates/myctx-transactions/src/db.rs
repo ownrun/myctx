@@ -1,5 +1,4 @@
 mod session_lock;
-pub mod tx;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,9 +9,9 @@ use myctx_types::BoxFuture;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions};
 use sqlx::{Executor, PgExecutor, PgPool};
 
-use self::tx::{SystemTx, UserTx};
 use crate::error::from_sqlx;
 use crate::options::PoolOptions;
+use crate::tx::{self, SystemTx, UserTx};
 
 const READ_ONLY: &str = "BEGIN TRANSACTION READ ONLY";
 const READ_WRITE: &str = "BEGIN TRANSACTION READ WRITE";
@@ -20,16 +19,14 @@ const READ_WRITE: &str = "BEGIN TRANSACTION READ WRITE";
 /// Clear the role, all settings and locks before a connection returns to the pool. `RESET ALL`
 /// leaves the role. `DISCARD ALL` would also drop the prepared statements that sqlx remembers.
 async fn reset(conn: &mut PgConnection) -> sqlx::Result<bool> {
-    Ok(conn
-        .execute("RESET ROLE; RESET ALL; SELECT pg_catalog.pg_advisory_unlock_all()")
-        .await
-        .is_ok())
+    // After an error, sqlx logs it and closes the connection.
+    conn.execute("RESET ROLE; RESET ALL; SELECT pg_catalog.pg_advisory_unlock_all()")
+        .await?;
+    Ok(true)
 }
 
-/// Dual PostgreSQL connection pools:
-/// - `main`: metadata, text queries, `mcp.*` sessions/transactions/audit, and `blob_dir` commits.
-/// - `file`: dedicated pool for old files that are still in PostgreSQL (`BYTEA`), so that large wire
-///   buffers are freed promptly without bloating normal MCP query connections.
+/// The connections to PostgreSQL. Old files that are still in the database have a pool of their own. A connection keeps
+/// the memory for the largest contents that it read, so that pool soon closes its idle ones.
 #[derive(Debug, Clone)]
 pub struct DbPools {
     main: PgPool,
@@ -63,7 +60,7 @@ impl DbPools {
             .after_release(|conn, _meta| Box::pin(reset(conn)))
             .connect_with(connect_opts)
             .await
-            .context("failed to connect legacy BYTEA PostgreSQL pool")?;
+            .context("failed to connect the PostgreSQL pool for old files")?;
 
         Ok(Self {
             main,
@@ -74,7 +71,7 @@ impl DbPools {
         })
     }
 
-    /// Construct from pre-built pools (convenient for integration tests).
+    /// Only for tests, which bring pools with other logins or limits.
     pub fn from_pools(
         main: PgPool,
         file: PgPool,
@@ -174,9 +171,9 @@ impl DbPools {
         let timeout_str = format!("{}ms", self.statement_timeout.as_millis());
         let scopes_guc = caller.scopes().to_guc_value();
 
-        // Atomically verify `mcp.users_ro.enabled = TRUE` and bind the static capability
-        // PG role for this operation plus transaction-local `myctx.{user_id,scopes,credential_id,actor,reason}` GUCs in 1 RTT.
-        // RLS inflates plan costs enough to trigger JIT, which can take longer to compile than these short queries take to run.
+        // One statement checks the account and sets the rights, so nobody gets them without the check. They end with
+        // the transaction. The access rules make the plans look expensive. Then PostgreSQL would compile the short
+        // queries first, which can take longer than to run them.
         let refused = match sqlx::query(
             "SELECT
                pg_catalog.set_config('role', 'myctx_user', true),
@@ -252,7 +249,7 @@ where
             Ok(val)
         }
         Err(err) => {
-            tx.roll_back().await;
+            tx.undo_or_log().await;
             Err(err)
         }
     }

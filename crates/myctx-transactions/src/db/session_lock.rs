@@ -1,7 +1,7 @@
 use sqlx::Postgres;
 use sqlx::pool::PoolConnection;
 
-use super::DbPools;
+use crate::db::DbPools;
 
 /// A lock for work with several transactions. It keeps a connection of its own. If it is dropped before
 /// [`release`](Self::release), the pool unlocks the connection when it returns.

@@ -14,7 +14,7 @@ myctx-transactions = { workspace = true }
 myctx-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sqlx = { workspace = true, features = ["uuid", "json"] }
+sqlx = { workspace = true, features = ["macros", "uuid", "json"] }
 uuid = { workspace = true }
 
 [lints]

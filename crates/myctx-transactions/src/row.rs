@@ -60,8 +60,7 @@ impl RowValidated for PgRow {
     }
 }
 
-/// Convert a `Vec<String>` returned by PostgreSQL into validated domain newtypes or enums.
-pub fn collect_validated<T>(raw: Vec<String>) -> Result<Vec<T>, ServiceError>
+fn collect_validated<T>(raw: Vec<String>) -> Result<Vec<T>, ServiceError>
 where
     T: FromStr,
     T::Err: std::error::Error + Send + Sync + 'static,
@@ -77,9 +76,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use myctx_types::{
-        AclRole, CircleName, DocumentTitle, ExternalKey, RecordLevel, SpaceName, Tag, Username,
-    };
+    use myctx_types::{AclRole, CircleName, RecordLevel, SpaceName, Tag};
 
     use super::*;
 
@@ -109,21 +106,5 @@ mod tests {
 
         let enum_err = collect_validated::<AclRole>(vec!["admin".into()]);
         assert!(matches!(enum_err, Err(ServiceError::Internal(_))));
-    }
-
-    #[test]
-    fn pg_row_satisfies_row_validated_bounds() {
-        fn check_pg_row_calls(row: &PgRow) -> Result<(), ServiceError> {
-            let _space: SpaceName = row.validated("space")?;
-            let _member: Username = row.validated("member")?;
-            let _title: DocumentTitle = row.validated("title")?;
-            let _role: AclRole = row.validated("role")?;
-            let _level: RecordLevel = row.validated("level")?;
-            let _ext: Option<ExternalKey> = row.opt_validated("external_key")?;
-            let _tags: Vec<Tag> = row.validated_vec("tags")?;
-            let _circles: Vec<CircleName> = row.validated_vec("circles")?;
-            Ok(())
-        }
-        let _: fn(&PgRow) -> Result<(), ServiceError> = check_pg_row_calls;
     }
 }

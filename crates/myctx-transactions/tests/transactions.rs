@@ -26,7 +26,7 @@ async fn seen(tx: &mut UserTx) -> Result<Vec<String>> {
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
-async fn a_transaction_knows_who_asks_and_a_read_changes_nothing() -> Result<()> {
+async fn a_transaction_has_the_rights_of_who_asks_and_no_others() -> Result<()> {
     isolated(async |db| {
         // One connection, so that the next caller gets the one that the assistant used.
         let pool = PgPoolOptions::new()
@@ -151,6 +151,21 @@ async fn a_transaction_knows_who_asks_and_a_read_changes_nothing() -> Result<()>
             })
             .await?;
         assert_eq!(count().await?, 1);
+
+        sqlx::query("UPDATE context.users SET enabled = false WHERE id = $1")
+            .bind(alice.as_uuid())
+            .execute(&db.admin)
+            .await?;
+        for refused in [
+            pools.begin_read_tx(&person).await,
+            pools.begin_write_tx(&person).await,
+            pools.begin_file_read_tx(&worker).await,
+        ] {
+            assert!(
+                matches!(refused, Err(ServiceError::NotAllowed(_))),
+                "{refused:?}"
+            );
+        }
         pools.close().await;
         Ok(())
     })

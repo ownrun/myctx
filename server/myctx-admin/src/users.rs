@@ -11,7 +11,7 @@ use myctx_connector_host::store::{ConnectedAccountRecord, parse_connected_accoun
 use myctx_connector_host::{Connectors, LoginBinding};
 use myctx_sealing::Keys;
 use myctx_secret::SecretText;
-use myctx_transactions::{RowTimestamp, RowValidated, format_ts};
+use myctx_transactions::{RowTimestamp, RowValidated};
 use myctx_types::{CircleName, DisplayName, OidcIssuer, OidcSubject, RecordKind, UserId, Username};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
@@ -1859,7 +1859,7 @@ pub async fn run_users_cmd(args: UsersArgs, systems: &Connectors) -> Result<()> 
             if !inv.starter_circles.is_empty() {
                 println!("Starter circles:      {}", inv.starter_circles.join(", "));
             }
-            println!("Expires at:           {}", format_ts(inv.expires_at));
+            println!("Expires at:           {:.0}", inv.expires_at);
             println!("One-time invite URL:  {}", inv.invite_url.as_ref().expose());
             Ok(())
         }

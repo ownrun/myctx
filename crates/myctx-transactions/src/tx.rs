@@ -12,7 +12,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use crate::from_sqlx;
 
 /// A transaction with the rights of one person or assistant. The access rules apply. Only
-/// [`DbPools`](super::DbPools) starts one, after it checked that the account is enabled.
+/// [`DbPools`](crate::db::DbPools) starts one, after it checked that the account is enabled.
 ///
 /// The types do not mix:
 ///
@@ -35,7 +35,7 @@ pub struct UserTx(Transaction<'static, Postgres>);
 #[must_use = "it is undone unless it is committed"]
 pub struct SystemTx(Transaction<'static, Postgres>);
 
-pub(super) async fn undo(tx: Transaction<'static, Postgres>) {
+pub(crate) async fn undo(tx: Transaction<'static, Postgres>) {
     if let Err(err) = tx.rollback().await {
         tracing::warn!(error = %err, "transaction rollback failed");
     }
@@ -44,7 +44,7 @@ pub(super) async fn undo(tx: Transaction<'static, Postgres>) {
 macro_rules! transaction {
     ($name:ident) => {
         impl $name {
-            pub(super) fn new(tx: Transaction<'static, Postgres>) -> Self {
+            pub(crate) fn new(tx: Transaction<'static, Postgres>) -> Self {
                 Self(tx)
             }
 
@@ -71,9 +71,8 @@ macro_rules! transaction {
                 self.0.rollback().await
             }
 
-            /// Undo everything, and only log a failure, so that it does not replace the result of the caller. Dropping
-            /// the connection also undoes it.
-            pub async fn roll_back(self) {
+            /// Like [`Self::rollback`], but only log a failure, so that it does not replace the result of the caller.
+            pub async fn undo_or_log(self) {
                 undo(self.0).await;
             }
         }
