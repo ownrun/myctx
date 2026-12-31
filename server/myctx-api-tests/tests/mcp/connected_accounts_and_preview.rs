@@ -310,7 +310,7 @@ pub async fn connected_accounts_ui_and_sync(
         "expected CSRF rejection error, got {bad_csrf_body}"
     );
 
-    // Alice connects a new IMAP connected mailbox via POST /api/connected-accounts
+    // Alice connects a new mailbox via POST /api/connected-accounts
     let create_resp = alice_web
         .post_status(
             "/api/connected-accounts",

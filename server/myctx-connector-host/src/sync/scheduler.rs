@@ -81,7 +81,7 @@ impl ConnectedAccountSyncEngine {
         let tick = self.options.poll_tick;
         tracing::info!(
             poll_tick_secs = tick.as_secs(),
-            "connected mailboxes background sync loop started"
+            "connected accounts background sync loop started"
         );
 
         loop {
@@ -93,7 +93,7 @@ impl ConnectedAccountSyncEngine {
                 .sync_due_connected_accounts_with_shutdown(Some(&shutdown))
                 .await
             {
-                tracing::warn!(error = %format!("{err:#}"), "background connected mailboxes sweep encountered an error");
+                tracing::warn!(error = %format!("{err:#}"), "background connected accounts sweep encountered an error");
             }
 
             if *shutdown.borrow() {
@@ -111,7 +111,7 @@ impl ConnectedAccountSyncEngine {
             }
         }
 
-        tracing::info!("connected mailboxes background sync loop stopped");
+        tracing::info!("connected accounts background sync loop stopped");
     }
 
     /// Sync all enabled connected accounts whose `poll_interval_secs` has elapsed.
@@ -125,7 +125,7 @@ impl ConnectedAccountSyncEngine {
     ) -> Result<Vec<SyncOutcome>> {
         let targets = list_connected_accounts_to_sync(&self.pools)
             .await
-            .context("failed listing due connected mailboxes")?;
+            .context("failed listing due connected accounts")?;
         // A connected account that changed since it was listed may no longer be due.
         let (due, _failed) = self
             .load_connected_accounts(
@@ -167,7 +167,7 @@ impl ConnectedAccountSyncEngine {
                             connected_account_id = %connected_account.id,
                             owner_user_id = %connected_account.owner_user_id,
                             error = %format!("{err:#}"),
-                            "scheduled connected mailbox sync failed"
+                            "scheduled connected account sync failed"
                         );
                         None
                     }
@@ -176,7 +176,7 @@ impl ConnectedAccountSyncEngine {
                             connected_account_id = %connected_account.id,
                             owner_user_id = %connected_account.owner_user_id,
                             deadline_secs = PER_CONNECTED_ACCOUNT_DEADLINE.as_secs(),
-                            "scheduled connected mailbox sync timed out"
+                            "scheduled connected account sync timed out"
                         );
                         // The dropped future never reached its own error arm.
                         let recorded = async {
@@ -209,7 +209,7 @@ impl ConnectedAccountSyncEngine {
     ) -> Result<(Vec<(ConnectedAccountRecord, Result<SyncOutcome>)>, usize)> {
         let targets = list_connected_accounts_to_sync(&self.pools)
             .await
-            .context("failed listing enabled connected mailboxes")?;
+            .context("failed listing enabled connected accounts")?;
         let (connected_accounts, failed) = self
             .load_connected_accounts(
                 targets
@@ -481,7 +481,7 @@ impl ConnectedAccountSyncEngine {
                 tracing::info!(
                     connected_account_id = %connected_account.id,
                     folder = %part,
-                    "stopping connected mailbox sync early between folders due to shutdown"
+                    "stopping connected account sync early between folders due to shutdown"
                 );
                 interrupted = true;
                 break;
@@ -501,7 +501,7 @@ impl ConnectedAccountSyncEngine {
                     tracing::info!(
                         connected_account_id = %connected_account.id,
                         item = %item.name,
-                        "stopping connected mailbox sync early mid-folder due to shutdown"
+                        "stopping connected account sync early mid-folder due to shutdown"
                     );
                     interrupted = true;
                     break;
@@ -558,7 +558,7 @@ impl ConnectedAccountSyncEngine {
             skipped_filtered = outcome.skipped_filtered,
             skipped_oversized = outcome.skipped_oversized,
             interrupted,
-            "completed connected mailbox sync"
+            "completed connected account sync"
         );
 
         Ok((outcome, !interrupted))

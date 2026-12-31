@@ -28,7 +28,7 @@ pub struct SyncAuditContext<'a> {
     pub session_jti: Option<&'a str>,
 }
 
-/// Summary returned after syncing one connected mailbox.
+/// Summary returned after syncing one connected account.
 #[derive(Debug, Clone)]
 pub struct SyncOutcome {
     pub connected_account_id: ConnectedAccountUuid,
