@@ -36,7 +36,7 @@ const DATABASE: [&str; 14] = [
     "PgPool",
     "Pool",
     "PoolConnection",
-    "StoreKeyRuntime",
+    "StoreKeys",
     "StoreRegistry",
     "SystemTx",
     "Transaction",
@@ -547,7 +547,7 @@ fn tests_are_left_out(#[case] code: &str, #[case] expected: &str) {
 #[case::all_of_the_stores("pub use myctx_blobs::*;", true)]
 #[case::own_store("impl BlobStore for DatabaseContents {", false)]
 #[case::as_ref_of_a_store("impl AsRef<dyn BlobStore> for Files {", true)]
-#[case::keys_of_a_store("pub keys: Arc<StoreKeyRuntime>,", true)]
+#[case::keys_of_a_store("pub keys: Arc<StoreKeys>,", true)]
 #[case::whole_crate("pub use sqlx;", true)]
 #[case::glob("pub use myctx_db::*;", true)]
 #[case::module("pub use myctx_db::db;", true)]

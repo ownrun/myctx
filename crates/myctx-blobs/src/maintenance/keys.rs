@@ -5,14 +5,11 @@ use myctx_age_keys::AgeIdentities;
 use myctx_types::{GenerationCommitment, StoreId, StoreName};
 use serde::Serialize;
 
-use crate::crypto::{
-    GenKekEnvelope, decrypt_gen_kek_envelope, decrypt_gen_kek_envelope_bootstrap,
-    encrypt_gen_kek_envelope,
-};
-use crate::key_files::{KeyEnvelopeBackend, S3KeyEnvelopeBackend};
+use crate::crypto::KeyFileContents;
+use crate::key_files::{KeyFiles, S3KeyFiles};
 use crate::local_encrypted_store::{
-    init_local_encrypted_store, inspect_local_encrypted_store,
-    open_local_key_envelope_backend_for_maintenance, recover_existing_local_encrypted_store,
+    init_local_encrypted_store, inspect_local_encrypted_store, open_local_key_files,
+    recover_existing_local_encrypted_store,
 };
 use crate::options::{
     EncryptedStoreOptions, KeyLocation, KeySetupOptions, MaintenanceOptions, RecipientPolicy,
@@ -21,22 +18,15 @@ use crate::options::{
 use crate::overlap::validate_pre_create_local_store_dirfd_overlaps;
 use crate::s3::S3Client;
 
-fn open_key_envelope_backend_for_maintenance(
-    bundle: &MaintenanceOptions,
-    store_id: StoreId,
-) -> Result<Box<dyn KeyEnvelopeBackend>> {
+fn open_key_files(bundle: &MaintenanceOptions, store_id: StoreId) -> Result<Box<dyn KeyFiles>> {
     match &bundle.store {
         EncryptedStoreOptions::Local(local) => {
-            let backend = open_local_key_envelope_backend_for_maintenance(
-                &local.blob_dir,
-                &bundle.store_name,
-                store_id,
-            )?;
-            Ok(Box::new(backend))
+            let key_files = open_local_key_files(&local.blob_dir, &bundle.store_name, store_id)?;
+            Ok(Box::new(key_files))
         }
         EncryptedStoreOptions::S3 { store, credentials } => {
-            let backend = open_s3_key_files(&bundle.store_name, &store.connection, credentials)?;
-            Ok(Box::new(backend))
+            let key_files = open_s3_key_files(&bundle.store_name, &store.connection, credentials)?;
+            Ok(Box::new(key_files))
         }
     }
 }
@@ -45,10 +35,10 @@ fn open_s3_key_files(
     store_name: &StoreName,
     connection: &S3Connection,
     credentials: &S3Credentials,
-) -> Result<S3KeyEnvelopeBackend> {
+) -> Result<S3KeyFiles> {
     let client = S3Client::new(connection, credentials)
         .with_context(|| format!("failed initializing S3 client for store {store_name:?}"))?;
-    Ok(S3KeyEnvelopeBackend::new(client, connection.clone()))
+    Ok(S3KeyFiles::new(client, connection.clone()))
 }
 
 /// Refuses to make a store inside another one, or around it.
@@ -86,8 +76,8 @@ pub struct KeysInitOutcome {
 ///   unless `force == true`.
 /// - For `LocalEncrypted`, NEVER overwrites an existing `.myctx-store` or `keys/gen-1.age`
 ///   (even with `force == true`) and fails closed if `sha256` exists.
-/// - Mints a fresh immutable `StoreId` (UUIDv7) and random 32-byte `gen_kek`.
-/// - Encrypts `GenKekEnvelope` strictly to configured PQ recipients (`recipient_policy = "pq-required"`).
+/// - Mints a fresh immutable `StoreId` (UUIDv7) and random 32-byte `generation_key`.
+/// - Encrypts `KeyFileContents` strictly to configured PQ recipients (`recipient_policy = "pq-required"`).
 /// - If `verify_identities` is supplied, verifies round-trip decryption & commitment match BEFORE commit.
 pub async fn run_keys_init_encrypted(
     bundle: &KeySetupOptions,
@@ -117,16 +107,16 @@ pub async fn run_keys_init_encrypted(
     let gen_id = 1u32;
     let min_next_gen = 2u32;
 
-    let (envelope, kek, commitment) = GenKekEnvelope::generate(store_id, gen_id)?;
-    let ciphertext =
-        encrypt_gen_kek_envelope(&envelope, &bundle.recipients, bundle.recipient_policy)
-            .context("failed encrypting generation 1 KEK envelope")?;
-    drop(envelope);
-    drop(kek);
+    let (contents, generation_key, commitment) = KeyFileContents::generate(store_id, gen_id)?;
+    let ciphertext = contents
+        .seal(&bundle.recipients, bundle.recipient_policy)
+        .context("failed encrypting the key file of generation 1")?;
+    drop(contents);
+    drop(generation_key);
 
     let roundtrip_verified = if let Some(identities) = verify_identities {
         let recovered =
-            decrypt_gen_kek_envelope(&ciphertext, identities, store_id, gen_id, &commitment)
+            KeyFileContents::open_verified(&ciphertext, identities, store_id, gen_id, &commitment)
                 .context(
                     "keys init round-trip decryption failed: configured identity cannot decrypt configured recipients",
                 )?;
@@ -155,9 +145,9 @@ pub async fn run_keys_init_encrypted(
             credentials,
         } => {
             let key = connection.gen_key_object_key(gen_id);
-            let backend = open_s3_key_files(&bundle.store_name, connection, credentials)?;
-            let ver = backend
-                .create_envelope_exclusive(gen_id, &ciphertext)
+            let key_files = open_s3_key_files(&bundle.store_name, connection, credentials)?;
+            let ver = key_files
+                .create(gen_id, &ciphertext)
                 .await
                 .with_context(|| {
                     format!(
@@ -221,9 +211,9 @@ pub async fn run_keys_init_recover_existing(
 
     Ok(KeysRecoverExistingOutcome {
         store_name: bundle.store_name.clone(),
-        store_id: recovered.envelope.store_id,
-        gen_id: recovered.envelope.gen_id,
-        min_next_gen: recovered.envelope.gen_id.saturating_add(1),
+        store_id: recovered.contents.store_id,
+        gen_id: recovered.contents.gen_id,
+        min_next_gen: recovered.contents.gen_id.saturating_add(1),
         commitment: recovered.commitment,
         initial_store_name: recovered.marker.initial_store_name,
         marker_created: recovered.marker_created,
@@ -238,7 +228,7 @@ pub struct KeysInspectOutcome {
     pub gen_id: u32,
     pub min_next_gen: u32,
     pub commitment: GenerationCommitment,
-    pub envelope_location: String,
+    pub location: String,
     pub marker_initial_store_name: Option<StoreName>,
 }
 
@@ -258,11 +248,11 @@ pub async fn run_keys_inspect(
             let res = inspect_local_encrypted_store(blob_dir, gen_id, identities).await?;
             KeysInspectOutcome {
                 store_name: bundle.store_name.clone(),
-                store_id: res.envelope.store_id,
-                gen_id: res.envelope.gen_id,
-                min_next_gen: res.envelope.gen_id.saturating_add(1),
+                store_id: res.contents.store_id,
+                gen_id: res.contents.gen_id,
+                min_next_gen: res.contents.gen_id.saturating_add(1),
                 commitment: res.commitment,
-                envelope_location: res.location,
+                location: res.location,
                 marker_initial_store_name: res.marker.map(|m| m.initial_store_name),
             }
         }
@@ -270,24 +260,24 @@ pub async fn run_keys_inspect(
             connection,
             credentials,
         } => {
-            let backend = open_s3_key_files(&bundle.store_name, connection, credentials)?;
-            let versioned = backend.read_envelope(gen_id).await?;
-            let (envelope, kek, commitment) =
-                decrypt_gen_kek_envelope_bootstrap(&versioned.bytes, identities, Some(gen_id))
+            let key_files = open_s3_key_files(&bundle.store_name, connection, credentials)?;
+            let versioned = key_files.read(gen_id).await?;
+            let (contents, generation_key, commitment) =
+                KeyFileContents::open_unverified(&versioned.bytes, identities, Some(gen_id))
                     .with_context(|| {
                         format!(
-                            "failed decrypting generation {gen_id} envelope at {}",
-                            backend.envelope_location(gen_id)
+                            "failed decrypting the key file of generation {gen_id} at {}",
+                            key_files.location(gen_id)
                         )
                     })?;
-            drop(kek);
+            drop(generation_key);
             KeysInspectOutcome {
                 store_name: bundle.store_name.clone(),
-                store_id: envelope.store_id,
-                gen_id: envelope.gen_id,
-                min_next_gen: envelope.gen_id.saturating_add(1),
+                store_id: contents.store_id,
+                gen_id: contents.gen_id,
+                min_next_gen: contents.gen_id.saturating_add(1),
                 commitment,
-                envelope_location: backend.envelope_location(gen_id),
+                location: key_files.location(gen_id),
                 marker_initial_store_name: None,
             }
         }
@@ -326,7 +316,7 @@ pub enum NewKeyCheck<'a> {
 /// (`LocalEncrypted` or `S3Encrypted`) to the store's current PQ `recipients`, using strict CAS
 /// (`If-Match` on S3; a temp file that only one command can create + SHA-256 CAS + atomic `renameat` on local).
 ///
-/// `decrypt_identities` open the present envelopes.
+/// `decrypt_identities` open the present key files.
 pub async fn run_keys_rewrap_encrypted(
     bundle: &MaintenanceOptions,
     target_gen: Option<u32>,
@@ -362,21 +352,21 @@ pub async fn run_keys_rewrap_encrypted(
         );
     }
 
-    let backend = open_key_envelope_backend_for_maintenance(bundle, store_id)?;
+    let key_files = open_key_files(bundle, store_id)?;
 
     let mut rewrapped = Vec::with_capacity(targets.len());
     for g in &targets {
         let loc = match &bundle.store {
             EncryptedStoreOptions::S3 { store, .. } => store.connection.gen_key_object_key(g.id),
-            EncryptedStoreOptions::Local(_) => backend.envelope_location(g.id),
+            EncryptedStoreOptions::Local(_) => key_files.location(g.id),
         };
-        let current = backend
-            .read_envelope(g.id)
+        let current = key_files
+            .read(g.id)
             .await
             .with_context(|| format!("failed reading generation key {loc:?}"))?;
         let old_etag = current.version.as_str().to_string();
 
-        let kek = decrypt_gen_kek_envelope(
+        let generation_key = KeyFileContents::open_verified(
             &current.bytes,
             decrypt_identities,
             store_id,
@@ -390,17 +380,17 @@ pub async fn run_keys_rewrap_encrypted(
             )
         })?;
 
-        let new_env = GenKekEnvelope::new(store_id, g.id, &kek)?;
-        let new_ct =
-            encrypt_gen_kek_envelope(&new_env, &enc.recipients, RecipientPolicy::PqRequired)
-                .with_context(|| {
-                    format!(
-                        "failed re-encrypting generation {} to current recipients",
-                        g.id
-                    )
-                })?;
-        drop(new_env);
-        drop(kek);
+        let new_contents = KeyFileContents::new(store_id, g.id, &generation_key)?;
+        let new_ct = new_contents
+            .seal(&enc.recipients, RecipientPolicy::PqRequired)
+            .with_context(|| {
+                format!(
+                    "failed re-encrypting generation {} to current recipients",
+                    g.id
+                )
+            })?;
+        drop(new_contents);
+        drop(generation_key);
 
         let must_open = match check {
             NewKeyCheck::SameIdentities => Some((
@@ -414,20 +404,20 @@ pub async fn run_keys_rewrap_encrypted(
                 identities,
                 format!(
                     "independent --verify-identity check failed for rewrapped generation {}: \
-                     --verify-identity cannot decrypt the newly re-encrypted envelope on its own",
+                     --verify-identity cannot decrypt the new key file on its own",
                     g.id
                 ),
             )),
             NewKeyCheck::Skip => None,
         };
         if let Some((identities, failed)) = must_open {
-            decrypt_gen_kek_envelope(&new_ct, identities, store_id, g.id, &g.commitment)
+            KeyFileContents::open_verified(&new_ct, identities, store_id, g.id, &g.commitment)
                 .context(failed)?;
         }
 
         let envelope_bytes = new_ct.len();
-        let new_version = backend
-            .replace_envelope_cas(g.id, &current.version, &new_ct)
+        let new_version = key_files
+            .replace_if_unchanged(g.id, &current.version, &new_ct)
             .await
             .with_context(|| {
                 format!(
@@ -478,8 +468,8 @@ pub async fn run_keys_rotate_gen_init_encrypted(
 
     let store_id = enc.store_id;
 
-    let backend = open_key_envelope_backend_for_maintenance(bundle, store_id)?;
-    let listed = backend.list_generations().await?;
+    let key_files = open_key_files(bundle, store_id)?;
+    let listed = key_files.list_generations().await?;
     if !listed.non_canonical.is_empty() {
         anyhow::bail!(
             "non-canonical generation key filename(s) {:?} in store {:?}; refusing to compute next generation ID",
@@ -489,13 +479,13 @@ pub async fn run_keys_rotate_gen_init_encrypted(
     }
     let max_existing_gen = listed.canonical.iter().copied().max();
 
-    let backend_next = match max_existing_gen {
+    let next_in_store = match max_existing_gen {
         Some(m) => m
             .checked_add(1)
             .context("generation ID overflow: u32::MAX exhausted")?,
         None => 1u32,
     };
-    let next_id = enc.min_next_gen.max(backend_next);
+    let next_id = enc.min_next_gen.max(next_in_store);
     if enc.generation(next_id).is_some() {
         anyhow::bail!(
             "computed next generation ID {next_id} already exists in [files.stores.{}.encryption].generations; raise min_next_gen above max configured generation",
@@ -506,16 +496,16 @@ pub async fn run_keys_rotate_gen_init_encrypted(
         .checked_add(1)
         .context("min_next_gen overflow: u32::MAX exhausted")?;
 
-    let (envelope, kek, commitment) = GenKekEnvelope::generate(store_id, next_id)?;
-    let ciphertext =
-        encrypt_gen_kek_envelope(&envelope, &enc.recipients, RecipientPolicy::PqRequired)
-            .with_context(|| format!("failed encrypting generation {next_id} KEK envelope"))?;
-    drop(envelope);
-    drop(kek);
+    let (contents, generation_key, commitment) = KeyFileContents::generate(store_id, next_id)?;
+    let ciphertext = contents
+        .seal(&enc.recipients, RecipientPolicy::PqRequired)
+        .with_context(|| format!("failed encrypting the key file of generation {next_id}"))?;
+    drop(contents);
+    drop(generation_key);
 
     let roundtrip_verified = if let Some(identities) = verify_identities {
         let recovered =
-            decrypt_gen_kek_envelope(&ciphertext, identities, store_id, next_id, &commitment)
+            KeyFileContents::open_verified(&ciphertext, identities, store_id, next_id, &commitment)
                 .context(
                     "rotate-gen --init-only round-trip decryption failed: loaded identity cannot decrypt configured recipients",
                 )?;
@@ -527,11 +517,11 @@ pub async fn run_keys_rotate_gen_init_encrypted(
 
     let object_key = match &bundle.store {
         EncryptedStoreOptions::S3 { store, .. } => store.connection.gen_key_object_key(next_id),
-        EncryptedStoreOptions::Local(_) => backend.envelope_location(next_id),
+        EncryptedStoreOptions::Local(_) => key_files.location(next_id),
     };
     let envelope_bytes = ciphertext.len();
-    let version = backend
-        .create_envelope_exclusive(next_id, &ciphertext)
+    let version = key_files
+        .create(next_id, &ciphertext)
         .await
         .with_context(|| {
             format!(

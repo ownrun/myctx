@@ -269,8 +269,8 @@ async fn backup_manifest_json_null_and_fail_closed_cases() -> Result<()> {
         anyhow::bail!("oversize pinned keys/gen-1.age must fail closed");
     };
     assert!(
-        format!("{oversize_err:#}").contains("exceeds maximum envelope size"),
-        "expected oversize envelope diagnostic, got: {oversize_err:#}"
+        format!("{oversize_err:#}").contains("exceeds the maximum key file size"),
+        "expected an error about the size of the key file, got: {oversize_err:#}"
     );
     fs::write(&gen1_path, &gen1_backup)?;
     fs::set_permissions(&gen1_path, fs::Permissions::from_mode(0o600))?;

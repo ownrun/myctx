@@ -1043,7 +1043,7 @@ mod tests {
         let Err(err) = client
             .put_object(
                 "prod/keys/gen-1.age",
-                Bytes::from_static(b"envelope"),
+                Bytes::from_static(b"key file"),
                 PutCondition::IfNoneMatchStar,
             )
             .await

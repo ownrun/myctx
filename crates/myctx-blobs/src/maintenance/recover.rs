@@ -10,8 +10,7 @@ use uuid::Uuid;
 
 use crate::blob_store::BlobStore as _;
 use crate::crypto::{
-    MAX_GEN_ENVELOPE_BYTES, RecoveredBlobInfo, decrypt_gen_kek_envelope_unpinned,
-    decrypt_lcb2_reader_to_writer,
+    KeyFileContents, MAX_KEY_FILE_BYTES, RecoveredBlobInfo, decrypt_lcb2_reader_to_writer,
 };
 use crate::encrypted_store::EncryptedStore;
 use crate::options::MaintenanceOptions;
@@ -123,17 +122,17 @@ pub fn run_recover_blob_offline(
 
     let key_meta = fs::metadata(&opts.key_file)
         .with_context(|| format!("failed to stat key file {}", opts.key_file.display()))?;
-    if key_meta.len() as usize > MAX_GEN_ENVELOPE_BYTES {
+    if key_meta.len() as usize > MAX_KEY_FILE_BYTES {
         anyhow::bail!(
-            "key file {} exceeds maximum size of {MAX_GEN_ENVELOPE_BYTES} bytes",
+            "key file {} exceeds maximum size of {MAX_KEY_FILE_BYTES} bytes",
             opts.key_file.display()
         );
     }
     let key_ct = fs::read(&opts.key_file)
         .with_context(|| format!("failed to read key file {}", opts.key_file.display()))?;
 
-    let (env, kek, _commitment) =
-        decrypt_gen_kek_envelope_unpinned(&key_ct, &identities, opts.store_id, None).with_context(
+    let (contents, generation_key, _commitment) =
+        KeyFileContents::open_for_store(&key_ct, &identities, opts.store_id, None).with_context(
             || {
                 format!(
                     "failed decrypting generation key file {} for store_id {}",
@@ -142,8 +141,8 @@ pub fn run_recover_blob_offline(
                 )
             },
         )?;
-    let key_gen_id = env.gen_id;
-    drop(env);
+    let key_gen_id = contents.gen_id;
+    drop(contents);
     // The private keys go away before the file is read, which can take long.
     drop(identities);
 
@@ -168,7 +167,7 @@ pub fn run_recover_blob_offline(
                 );
             }
             // It is wiped after it opened the end of the file.
-            Ok(Arc::new(kek))
+            Ok(Arc::new(generation_key))
         },
     )?;
     out_file.commit()?;

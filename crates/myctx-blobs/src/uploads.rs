@@ -19,10 +19,9 @@ use sha2::{Digest as _, Sha256};
 
 pub use crate::crypto::CheckpointError;
 use crate::crypto::{
-    FileKey, GenerationKey, SHA256_CHECKPOINT_BYTES, build_record_aad, compute_gen_kek_commitment,
-    derive_lcb2_stream_key, deserialize_sha256_checkpoint, encrypt_lcb2_record, open_lcb2_footer,
-    seal_lcb2_footer, serialize_sha256_checkpoint, unwrap_session_dek, verify_gen_kek_commitment,
-    wrap_session_dek,
+    FileKey, GenerationKey, SHA256_CHECKPOINT_BYTES, build_record_aad, derive_lcb2_stream_key,
+    deserialize_sha256_checkpoint, encrypt_lcb2_record, open_lcb2_footer, seal_lcb2_footer,
+    serialize_sha256_checkpoint, unwrap_file_key, wrap_file_key,
 };
 use crate::options::{RecipientPolicy, S3StoreOptions};
 use crate::s3::MAX_UPLOAD_PARTS;
@@ -166,7 +165,7 @@ pub enum ResumeUploadError {
     GenerationNotLoaded,
     #[error("Upload generation commitment is invalid.")]
     InvalidCommitment,
-    #[error("Upload encryption generation commitment no longer matches live runtime.")]
+    #[error("Upload encryption generation commitment no longer matches the keys of the store.")]
     OtherKey,
     #[error("{0}")]
     Internal(#[source] anyhow::Error),
@@ -180,18 +179,19 @@ impl S3EncryptedBlobStore {
 
     /// Choose the blob and make its key. Save the result before [`Self::start_upload`].
     pub fn new_upload(&self, framing: &MultipartFraming) -> Result<SavedUpload, BlobError> {
-        let store_id = self.key_runtime().store_id();
-        let (gen_id, gen_kek) = self.key_runtime().key_for_writing(
+        let store_id = self.keys().store_id();
+        let (gen_id, generation_key) = self.keys().key_for_writing(
             self.store_name(),
             self.options().encryption.recipient_policy,
             None,
         )?;
-        let gen_commitment =
-            compute_gen_kek_commitment(store_id, gen_id, &gen_kek).map_err(anyhow::Error::from)?;
+        let gen_commitment = generation_key
+            .commitment(store_id, gen_id)
+            .map_err(anyhow::Error::from)?;
         let blob_id = BlobId::now_v7();
 
-        let wrapped_dek = wrap_session_dek(
-            &gen_kek,
+        let wrapped_key = wrap_file_key(
+            &generation_key,
             store_id,
             gen_id,
             blob_id,
@@ -210,7 +210,7 @@ impl S3EncryptedBlobStore {
             })?,
             gen_id: i64::from(gen_id),
             gen_commitment: gen_commitment.as_hex().to_string(),
-            encrypted_dek: Some(wrapped_dek.to_vec()),
+            encrypted_dek: Some(wrapped_key.to_vec()),
             total_size_bytes: i64::try_from(framing.total_size_bytes).map_err(|_out_of_range| {
                 BlobError::PayloadTooLarge("File size exceeds BIGINT maximum.".to_string())
             })?,
@@ -237,19 +237,20 @@ impl S3EncryptedBlobStore {
         self: &Arc<Self>,
         saved: &SavedUpload,
     ) -> Result<PartUpload, ResumeUploadError> {
-        let runtime = self.key_runtime();
-        let store_id = runtime.store_id();
+        let keys = self.keys();
+        let store_id = keys.store_id();
         if store_id != saved.store_id {
             return Err(ResumeUploadError::OtherStore);
         }
         let gen_id = u32::try_from(saved.gen_id)
             .map_err(|_out_of_range| ResumeUploadError::InvalidGeneration)?;
-        let Some(gen_kek) = runtime.gen_kek(gen_id) else {
+        let Some(generation_key) = keys.key(gen_id) else {
             return Err(ResumeUploadError::GenerationNotLoaded);
         };
         let expected_commitment = GenerationCommitment::try_new(&saved.gen_commitment)
             .map_err(|_invalid| ResumeUploadError::InvalidCommitment)?;
-        if !verify_gen_kek_commitment(store_id, gen_id, gen_kek, &expected_commitment)
+        if !generation_key
+            .has_commitment(store_id, gen_id, &expected_commitment)
             .map_err(|err| ResumeUploadError::Internal(err.into()))?
         {
             return Err(ResumeUploadError::OtherKey);
@@ -258,7 +259,7 @@ impl S3EncryptedBlobStore {
             store: Arc::clone(self),
             saved: saved.clone(),
             gen_id,
-            gen_kek: Arc::clone(gen_kek),
+            generation_key: Arc::clone(generation_key),
         })
     }
 }
@@ -268,7 +269,7 @@ pub struct PartUpload {
     store: Arc<S3EncryptedBlobStore>,
     saved: SavedUpload,
     gen_id: u32,
-    gen_kek: Arc<GenerationKey>,
+    generation_key: Arc<GenerationKey>,
 }
 
 /// The expected sizes of one part.
@@ -501,7 +502,7 @@ impl PartUpload {
             ));
         }
 
-        let footer = match open_lcb2_footer(&footer_bytes, self.store.key_runtime(), blob_id) {
+        let footer = match open_lcb2_footer(&footer_bytes, self.store.keys(), blob_id) {
             Ok(f) => f,
             Err(e) => return FinishedUpload::Damaged(format!("AEAD open failed: {e}")),
         };
@@ -554,7 +555,7 @@ impl UploadPart<'_> {
             store,
             saved,
             gen_id,
-            gen_kek,
+            generation_key,
         } = self.upload;
         let gen_id = *gen_id;
         let store_id = saved.store_id;
@@ -574,8 +575,8 @@ impl UploadPart<'_> {
                 "open multipart upload missing encrypted_dek"
             )));
         };
-        let (per_blob_dek, stream_key) = unwrap_session_dek(
-            gen_kek,
+        let (file_key, stream_key) = unwrap_file_key(
+            generation_key,
             store_id,
             gen_id,
             blob_id,
@@ -583,9 +584,9 @@ impl UploadPart<'_> {
             encrypted_dek,
         )
         .map_err(anyhow::Error::from)
-        .and_then(|dek| {
-            let key = derive_lcb2_stream_key(&dek, blob_id)?;
-            Ok((dek, key))
+        .and_then(|file_key| {
+            let key = derive_lcb2_stream_key(&file_key, blob_id)?;
+            Ok((file_key, key))
         })
         .map_err(|err| {
             StorePartError::Internal(err.context("failed preparing multipart session keys"))
@@ -773,12 +774,12 @@ impl UploadPart<'_> {
             let outcome = if is_final_part {
                 let digest: [u8; 32] = hasher.finalize().into();
                 let footer = match seal_lcb2_footer(
-                    gen_kek,
+                    generation_key,
                     store_id,
                     gen_id,
                     blob_id,
                     total_size_bytes,
-                    &per_blob_dek,
+                    &file_key,
                     &digest,
                 ) {
                     Ok(f) => f,
