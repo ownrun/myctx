@@ -43,7 +43,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH known AS (
     SELECT r.kind, r.sensitive, r.created_at, r.deleted_at, i.external_key
     FROM context.record_imports i JOIN context.records r ON r.id = i.record_id
-    WHERE context.may_use_plugins() AND i.external_key = ANY(p_keys)
+    WHERE context.may_use_connected_accounts() AND i.external_key = ANY(p_keys)
       AND (r.kind = 'document' OR i.external_key LIKE 'paperless:%')
       AND context._account_record_access(r.id, context._acting_enabled_user_id()) >= 1)
   SELECT DISTINCT k.external_key FROM known k
@@ -60,7 +60,7 @@ GRANT EXECUTE ON FUNCTION context.deleted_imports(text[]) TO myctx_user;
 -- new reply appears beside them.
 CREATE FUNCTION context.mail_is_known(p_keys text[]) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT NOT context.is_assistant() AND context.may_use_plugins() AND (EXISTS (
+  SELECT NOT context.is_assistant() AND context.may_use_connected_accounts() AND (EXISTS (
     SELECT FROM context.record_imports i JOIN context.records r ON r.id = i.record_id
     WHERE i.external_key = ANY(p_keys) AND i.external_key LIKE 'email:%' AND r.kind = 'document'
       AND context._account_record_access(r.id, context._acting_enabled_user_id()) >= 1)
@@ -79,7 +79,7 @@ CREATE FUNCTION context.sensitive_imports(p_keys text[], p_files boolean, p_chec
 RETURNS TABLE (record_id uuid, deleted boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT s.id, s.deleted_at IS NOT NULL FROM context._sensitive_with_keys(p_keys, p_files) s
-  WHERE context.is_assistant() AND context.may_use_plugins() AND (s.purge_at IS NULL OR s.purge_at > clock_timestamp())
+  WHERE context.is_assistant() AND context.may_use_connected_accounts() AND (s.purge_at IS NULL OR s.purge_at > clock_timestamp())
     AND s.id IS DISTINCT FROM p_checked AND NOT EXISTS (
       SELECT FROM context.record_links l WHERE l.from_id = p_checked AND l.to_id = s.id AND l.relation = 'attachment')
   ORDER BY s.id
@@ -142,7 +142,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.connected_accounts TO myctx_user;
 CREATE POLICY covered_kinds ON ingest.connected_accounts AS RESTRICTIVE
 USING (
   context.is_console()
-  OR kind IN ('imap', 'paperless') AND (SELECT context.may_use_plugins())
+  OR kind IN ('imap', 'paperless') AND (SELECT context.may_use_connected_accounts())
   OR kind = 'bitwarden' AND (SELECT context.may_use_passwords())
 );
 CREATE POLICY own_read ON ingest.connected_accounts FOR SELECT
@@ -292,11 +292,11 @@ context.end_password_sign_in(uuid, bytea, text) TO myctx_user;
 -- ingest.email_triage
 GRANT SELECT, INSERT, DELETE ON ingest.email_triage TO myctx_user;
 CREATE POLICY own_read ON ingest.email_triage FOR SELECT
-USING (owner_user_id = context.acting_user_id() AND (SELECT context.may_use_plugins()));
+USING (owner_user_id = context.acting_user_id() AND (SELECT context.may_use_connected_accounts()));
 CREATE POLICY own_insert ON ingest.email_triage FOR INSERT
 WITH CHECK (
   owner_user_id = context.acting_user_id()
-  AND context.has_scope('context:write') AND (SELECT context.may_use_plugins())
+  AND context.has_scope('context:write') AND (SELECT context.may_use_connected_accounts())
   AND EXISTS (
     SELECT FROM ingest.connected_accounts s
     WHERE s.id = email_triage.connected_account_id
@@ -305,7 +305,7 @@ WITH CHECK (
 CREATE POLICY own_delete ON ingest.email_triage FOR DELETE
 USING (
   owner_user_id = context.acting_user_id() AND context.has_scope('context:write')
-  AND (SELECT context.may_use_plugins())
+  AND (SELECT context.may_use_connected_accounts())
 );
 
 -- ingest.audit_log
@@ -313,7 +313,7 @@ GRANT INSERT ON ingest.audit_log TO myctx_user;
 CREATE POLICY own_insert ON ingest.audit_log FOR INSERT
 WITH CHECK (
   owner_user_id = context.acting_user_id() AND context.has_scope('context:write')
-  AND (SELECT context.may_use_plugins())
+  AND (SELECT context.may_use_connected_accounts())
 );
 
 -- updated_at is the revision observed by both sync and the header cache.

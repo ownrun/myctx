@@ -102,7 +102,7 @@ async fn put_agent_access(
         level: req.level,
         records: req.records,
         circles: req.circles,
-        use_plugins: req.use_plugins,
+        use_connected_accounts: req.use_connected_accounts,
         use_passwords: req.use_passwords,
     };
     agents::save(&state.access, &caller, agent, limits).await?;

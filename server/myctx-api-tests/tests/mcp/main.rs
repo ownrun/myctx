@@ -255,7 +255,7 @@ async fn uploads_downloads_and_inline_files() -> Result<()> {
 async fn connected_account_sync_and_preview() -> Result<()> {
     with_server(async |env| {
         let (alice, bob) = (env.alice_jwt()?, env.bob_jwt()?);
-        env.use_plugins(&[&alice, &bob]).await?;
+        env.use_connected_accounts(&[&alice, &bob]).await?;
         connected_accounts_and_preview::connected_accounts_ui_and_sync(env, alice, &bob).await
     })
     .await
@@ -327,7 +327,7 @@ async fn on_demand_imports() -> Result<()> {
         let alice = env.alice_jwt()?;
         let (dossier, exhibit) = circles_and_links::family_documents(env, &alice).await?;
         let bob = env.bob_jwt()?;
-        env.use_plugins(&[&alice, &bob]).await?;
+        env.use_connected_accounts(&[&alice, &bob]).await?;
         email_and_archive::on_demand_email(env, &alice, &bob, &dossier, &exhibit).await
     })
     .await

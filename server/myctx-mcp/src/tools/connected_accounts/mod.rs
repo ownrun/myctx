@@ -71,8 +71,8 @@ pub(super) fn connected_accounts_refused(why: NoConnectedAccounts, switch: Switc
             "The person has not turned on \"Use passwords\" for you. If you need to find a login, ask with `manage_assistant` and `use_passwords: true`.",
         ),
         NoConnectedAccounts::Off => (
-            ErrorCode::PluginsOff,
-            "The person has not turned on \"Use connected accounts\" for you. If you need mail or Paperless, ask with `manage_assistant` and `use_plugins: true`.",
+            ErrorCode::ConnectedAccountsOff,
+            "The person has not turned on \"Use connected accounts\" for you. If you need mail or Paperless, ask with `manage_assistant` and `use_connected_accounts: true`.",
         ),
         NoConnectedAccounts::Selected => (
             ErrorCode::WriteAccessDenied,

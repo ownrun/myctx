@@ -350,7 +350,7 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
 /// New messages of a known conversation go to its document, wherever that is now.
 pub async fn known_conversations(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    env.use_plugins(&[&jwt]).await?;
+    env.use_connected_accounts(&[&jwt]).await?;
     let connected_account = mail_connected_account(&alice, "manual").await?;
     let import = json!({ "items": mails(&connected_account, &[203, 204]), "prefix": "Visa/2026" });
     let first = alice.post_json(IMPORT, import, StatusCode::OK).await?;
@@ -442,7 +442,7 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
 /// A person took the import key and a file away. Replies still find the document, and bring only what is new.
 pub async fn replies_to_changed_conversations(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    env.use_plugins(&[&jwt]).await?;
+    env.use_connected_accounts(&[&jwt]).await?;
     let connected_account = mail_connected_account(&alice, "manual").await?;
     let save = "import_account_items";
     let import =
@@ -505,7 +505,7 @@ pub async fn replies_to_changed_conversations(env: &TestServer) -> Result<()> {
 /// The level of an assistant also limits what it imports, and nothing is left out without a word.
 pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    env.use_plugins(&[&jwt]).await?;
+    env.use_connected_accounts(&[&jwt]).await?;
     let mailbox = mail_connected_account(&alice, "manual").await?;
     let paperless = paperless_payload(env, "Scans");
     let paperless = alice
@@ -646,14 +646,14 @@ pub async fn the_switch_use_connected_accounts(env: &TestServer) -> Result<()> {
     };
 
     // It starts off, and the old scopes do not replace it. What the sync saved is an ordinary record.
-    all_refused(&jwt, "PLUGINS_OFF").await?;
+    all_refused(&jwt, "CONNECTED_ACCOUNTS_OFF").await?;
     let old = sign_in(
         "old",
         &format!("{FULL_MCP_SCOPES} sources:read sources:write"),
     )?;
-    all_refused(&old, "PLUGINS_OFF").await?;
+    all_refused(&old, "CONNECTED_ACCOUNTS_OFF").await?;
     let start = env.tool_ok(&jwt, "orient", json!({})).await?;
-    assert_eq!(start["use_plugins"], false);
+    assert_eq!(start["use_connected_accounts"], false);
     assert!(start.get("connected_accounts").is_none(), "{start}");
     let saved = env
         .tool_ok(&jwt, "search_records", json!({ "kind": "document" }))
@@ -662,11 +662,11 @@ pub async fn the_switch_use_connected_accounts(env: &TestServer) -> Result<()> {
     env.tool_ok(&jwt, "get_record", saved).await?;
 
     // One click turns it on, and the page says what that means.
-    let on = json!({ "use_plugins": true, "reason": "find the ticket" });
+    let on = json!({ "use_connected_accounts": true, "reason": "find the ticket" });
     let asked = env
         .tool_err(&jwt, "manage_assistant", on.clone(), "PERSON_REQUIRED")
         .await?;
-    all_refused(&jwt, "PLUGINS_OFF").await?;
+    all_refused(&jwt, "CONNECTED_ACCOUNTS_OFF").await?;
     let change = alice.answer_change(&asked, true).await?;
     let effects = change["effects"].to_string();
     [
@@ -680,10 +680,10 @@ pub async fn the_switch_use_connected_accounts(env: &TestServer) -> Result<()> {
     env.tool_ok(&jwt, "search_account_items", search.clone())
         .await?;
     let start = env.tool_ok(&jwt, "orient", json!({})).await?;
-    assert_eq!(start["use_plugins"], true);
+    assert_eq!(start["use_connected_accounts"], true);
     assert_eq!(start["connected_accounts"][0]["id"], json!(mailbox));
     // Another assistant of the same person still has to ask.
-    all_refused(&old, "PLUGINS_OFF").await?;
+    all_refused(&old, "CONNECTED_ACCOUNTS_OFF").await?;
 
     let agents = alice.get_json("/api/agents").await?;
     let agent = agents
@@ -692,7 +692,7 @@ pub async fn the_switch_use_connected_accounts(env: &TestServer) -> Result<()> {
         .flatten()
         .find(|agent| agent["client"] == "app")
         .context("the assistant")?;
-    assert_eq!(agent["use_plugins"], true);
+    assert_eq!(agent["use_connected_accounts"], true);
     let path = format!("/api/agents/{}", json_str(agent, "id")?);
     let set = async |limits: Value| {
         let mut limits = limits;
@@ -701,9 +701,9 @@ pub async fn the_switch_use_connected_accounts(env: &TestServer) -> Result<()> {
         alice.put_status(&path, limits, StatusCode::OK).await
     };
     // Off works from the next call on.
-    set(json!({ "selected": false, "use_plugins": false })).await?;
-    all_refused(&jwt, "PLUGINS_OFF").await?;
-    set(json!({ "selected": false, "use_plugins": true })).await?;
+    set(json!({ "selected": false, "use_connected_accounts": false })).await?;
+    all_refused(&jwt, "CONNECTED_ACCOUNTS_OFF").await?;
+    set(json!({ "selected": false, "use_connected_accounts": true })).await?;
     // The level alone leaves it on. A selection turns it off, and then asking for it alone does not help.
     set(json!({ "selected": false })).await?;
     env.tool_ok(&jwt, "search_account_items", search).await?;
@@ -722,7 +722,7 @@ pub async fn the_switch_use_connected_accounts(env: &TestServer) -> Result<()> {
     let asked = env.tool_err(&jwt, manage, both, "PERSON_REQUIRED").await?;
     alice.answer_change(&asked, true).await?;
     let start = env.tool_ok(&jwt, "orient", json!({})).await?;
-    assert_eq!(start["use_plugins"], true);
+    assert_eq!(start["use_connected_accounts"], true);
 
     // The sign-in still counts.
     let reads = sign_in("app", "context:read vault:read")?;
@@ -750,7 +750,7 @@ pub async fn the_switch_use_connected_accounts(env: &TestServer) -> Result<()> {
 /// Paging through a mailbox, choosing attachments and testing a connection.
 pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    env.use_plugins(&[&jwt]).await?;
+    env.use_connected_accounts(&[&jwt]).await?;
     let connected_account = mail_connected_account(&alice, "manual").await?;
     let search = async |inputs: Value| env.tool_ok(&jwt, "search_account_items", inputs).await;
     let first = search(json!({ "query": "weekly", "limit": 2 })).await?;
@@ -771,7 +771,7 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
     }
     // Somebody else hears about it what they hear about a connected account that does not exist.
     let bob = env.bob_jwt()?;
-    env.use_plugins(&[&bob]).await?;
+    env.use_connected_accounts(&[&bob]).await?;
     let nowhere = "01950000-0000-7000-8000-00000000c404";
     let of_alice =
         search(json!({ "account_id": connected_account, "query": "weekly", "limit": 2 })).await?;
@@ -892,7 +892,7 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
 /// The approval for a sensitive record also counts for the mail or Paperless document that it came from.
 pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    env.use_plugins(&[&jwt]).await?;
+    env.use_connected_accounts(&[&jwt]).await?;
     let mailbox = mail_connected_account(&alice, "manual").await?;
     let paperless = paperless_payload(env, "Scans");
     let paperless = alice
@@ -1157,7 +1157,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
 /// For an assistant, what is in the trash was never in the mailbox or in Paperless. A person still sees it there.
 pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    env.use_plugins(&[&jwt]).await?;
+    env.use_connected_accounts(&[&jwt]).await?;
     let mailbox = mail_connected_account(&alice, "manual").await?;
     let paperless = paperless_payload(env, "Scans");
     let paperless = alice
@@ -1337,7 +1337,7 @@ pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
 
     // The items of somebody else are not there either.
     let bob = env.bob_jwt()?;
-    env.use_plugins(&[&bob]).await?;
+    env.use_connected_accounts(&[&bob]).await?;
     for (tool, args) in [
         ("get_account_item", json!({ "item": receipt })),
         ("import_account_items", import(&[&receipt])),

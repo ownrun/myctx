@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::access::{AgentLimitsRequest, AgentView, RecordKind, RecordLevel};
-use myctx_types::{AgentId, AuthScope, USE_PASSWORDS_ALLOWS, USE_PLUGINS_ALLOWS};
+use myctx_types::{AgentId, AuthScope, USE_CONNECTED_ACCOUNTS_ALLOWS, USE_PASSWORDS_ALLOWS};
 
 use super::model::{active_agent_scopes, allowed_level, is_agent_connected};
 use crate::api::{ApiClientError, ConsoleApi};
@@ -42,7 +42,7 @@ pub(super) fn AgentLevels(
     let show_saved = move || {
         if let Some(agent) = agents.with_untracked(find) {
             wanted.set(agent.level);
-            connected_accounts.set(agent.use_plugins);
+            connected_accounts.set(agent.use_connected_accounts);
             passwords.set(agent.use_passwords);
         }
     };
@@ -55,7 +55,7 @@ pub(super) fn AgentLevels(
 
     // A switch only if the person changed it, so that a new level never brings back an old one.
     let save = move |level: RecordLevel,
-                     mut use_plugins: Option<bool>,
+                     mut use_connected_accounts: Option<bool>,
                      mut use_passwords: Option<bool>| {
         // With the arrow keys one choice follows another. The save that runs takes the last one too.
         if saving_level.get_untracked() {
@@ -66,7 +66,7 @@ pub(super) fn AgentLevels(
             return;
         }
         wanted.set(level);
-        if let Some(on) = use_plugins {
+        if let Some(on) = use_connected_accounts {
             connected_accounts.set(on);
         }
         if let Some(on) = use_passwords {
@@ -88,7 +88,7 @@ pub(super) fn AgentLevels(
                     break Ok(());
                 };
                 if now.level == level
-                    && use_plugins.is_none_or(|on| on == now.use_plugins)
+                    && use_connected_accounts.is_none_or(|on| on == now.use_connected_accounts)
                     && use_passwords.is_none_or(|on| on == now.use_passwords)
                 {
                     break Ok(());
@@ -99,7 +99,7 @@ pub(super) fn AgentLevels(
                     level,
                     records: None,
                     circles: None,
-                    use_plugins,
+                    use_connected_accounts,
                     use_passwords,
                 };
                 let saved = client.update_agent_access(&now.id, &limits).await;
@@ -116,7 +116,8 @@ pub(super) fn AgentLevels(
                             let _ = set_agents.try_update(|list| {
                                 if let Some(agent) = list.iter_mut().find(|a| a.id == now.id) {
                                     agent.level = level;
-                                    agent.use_plugins = use_plugins.unwrap_or(agent.use_plugins);
+                                    agent.use_connected_accounts = use_connected_accounts
+                                        .unwrap_or(agent.use_connected_accounts);
                                     agent.use_passwords =
                                         use_passwords.unwrap_or(agent.use_passwords);
                                 }
@@ -134,7 +135,7 @@ pub(super) fn AgentLevels(
                 if wanted.get_untracked() == level {
                     break Ok(());
                 }
-                use_plugins = None;
+                use_connected_accounts = None;
                 use_passwords = None;
             };
             set_saving.set(false);
@@ -231,7 +232,7 @@ pub(super) fn AgentLevels(
             {connectors_enabled.then(|| view! {
                 {toggle(
                     "Use connected accounts",
-                    USE_PLUGINS_ALLOWS,
+                    USE_CONNECTED_ACCOUNTS_ALLOWS,
                     connected_accounts,
                     Callback::new(move |()| save(wanted.get_untracked(), Some(!connected_accounts.get_untracked()), None)),
                 )}

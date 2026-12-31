@@ -629,7 +629,7 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | --- | --- |
 | It is off at first for each assistant. Only the person turns it on, in the console or with one click when the assistant asks. | Function |
 | It is always off with a selection and for an app that cannot be identified. | Function and a check of the table |
-| While it is off, the tools for connected accounts answer `PLUGINS_OFF`, or `WRITE_ACCESS_DENIED` where it is always off. Turning it off counts from the next call on. | Server and row rules |
+| While it is off, the tools for connected accounts answer `CONNECTED_ACCOUNTS_OFF`, or `WRITE_ACCESS_DENIED` where it is always off. Turning it off counts from the next call on. | Server and row rules |
 | It covers only mail and Paperless. A password manager needs [**Use passwords**](#use-passwords). | Row rule |
 | It does not change what the sync does for the person. Every assistant that can read documents can read what the sync saved. | - |
 

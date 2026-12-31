@@ -214,7 +214,7 @@ BEGIN
         context.set_agent_access(aid, revision, item.limited, 'read', NULL, NULL, item.connected_accounts)::text, item.saved::text);
     END IF;
     PERFORM pg_temp.assistant(uid, 'reader');
-    PERFORM pg_temp.same(item.what, context.may_use_plugins()::text, CASE item.now WHEN 't' THEN 'true' ELSE 'false' END);
+    PERFORM pg_temp.same(item.what, context.may_use_connected_accounts()::text, CASE item.now WHEN 't' THEN 'true' ELSE 'false' END);
   END LOOP;
   PERFORM pg_temp.same('"Use passwords" with it', context.may_use_passwords()::text, 'false');
   PERFORM pg_temp.same('an assistant turns it on itself',
@@ -241,19 +241,19 @@ BEGIN
       context.set_agent_access(aid, item.rev, item.limited, 'read', NULL, NULL, NULL, item.passwords)::text, item.saved::text);
     PERFORM pg_temp.assistant(uid, 'finder');
     PERFORM pg_temp.same('passwords ' || item.what, context.may_use_passwords()::text, item.now);
-    PERFORM pg_temp.same('connected accounts with passwords ' || item.what, context.may_use_plugins()::text, 'false');
+    PERFORM pg_temp.same('connected accounts with passwords ' || item.what, context.may_use_connected_accounts()::text, 'false');
   END LOOP;
   PERFORM set_config('myctx.scopes', 'vault:read,vault:write', true);
   PERFORM pg_temp.same('passwords with a sign-in for files', context.may_use_passwords()::text, 'false');
 
   -- The person, the sync, and a caller without a scope for documents.
   PERFORM pg_temp.console(uid);
-  PERFORM pg_temp.same('the person', context.may_use_plugins()::text, 'true');
+  PERFORM pg_temp.same('the person', context.may_use_connected_accounts()::text, 'true');
   PERFORM set_config('myctx.scopes', 'context:read,context:write,vault:read,vault:write', true), set_config('myctx.caller', 'background', true);
-  PERFORM pg_temp.same('the sync', context.may_use_plugins()::text, 'true');
+  PERFORM pg_temp.same('the sync', context.may_use_connected_accounts()::text, 'true');
   PERFORM pg_temp.same('the sync and passwords', context.may_use_passwords()::text, 'false');
   PERFORM set_config('myctx.scopes', 'vault:read', true);
-  PERFORM pg_temp.same('a scope for files', context.may_use_plugins()::text, 'false');
+  PERFORM pg_temp.same('a scope for files', context.may_use_connected_accounts()::text, 'false');
 END;
 $$;
 ROLLBACK;

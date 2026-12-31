@@ -16,7 +16,7 @@ fn sample_agent(selected: bool) -> anyhow::Result<AgentView> {
         revision: 2,
         selected,
         level: RecordLevel::Edit,
-        use_plugins: false,
+        use_connected_accounts: false,
         use_passwords: false,
         records: Vec::new(),
         circles: Vec::new(),

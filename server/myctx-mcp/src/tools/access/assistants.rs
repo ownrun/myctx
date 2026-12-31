@@ -28,9 +28,9 @@ pub async fn manage_assistant(
             && input.selected_only.is_none()
             && input.circles.is_none()
             && input.record_ids.is_none()
-            && input.use_plugins.is_none()
+            && input.use_connected_accounts.is_none()
             && input.use_passwords.is_none(),
-        "Name one of `level`, `selected_only`, `circles`, `record_ids`, `use_plugins` and `use_passwords`.",
+        "Name one of `level`, `selected_only`, `circles`, `record_ids`, `use_connected_accounts` and `use_passwords`.",
     )?;
     reject_if(
         input.selected_only == Some(false)
@@ -45,7 +45,7 @@ pub async fn manage_assistant(
         format!("Name up to {MAX_BULK_ARCHIVE_IDS} circles."),
     )?;
     let wanted = [
-        (input.use_plugins, Switch::ConnectedAccounts),
+        (input.use_connected_accounts, Switch::ConnectedAccounts),
         (input.use_passwords, Switch::Passwords),
     ];
     for (_, switch) in wanted.into_iter().filter(|(on, _)| *on == Some(true)) {
@@ -84,7 +84,7 @@ pub async fn manage_assistant(
                 Some(ids) if ids.is_empty() => Some(Vec::new()),
                 ids => ids.map(|ids| parse_ids(&ids)).transpose()?,
             },
-            use_plugins: input.use_plugins,
+            use_connected_accounts: input.use_connected_accounts,
             use_passwords: input.use_passwords,
         },
     };

@@ -106,6 +106,11 @@ const INPUTS: &[OldName] = &[
     ("manage_connected_account", "plugin_id", "`account_id`"),
     ("manage_connected_account", "external_key", ITEMS),
     ("get_password", "plugin_id", "`account_id`"),
+    (
+        "manage_assistant",
+        "use_plugins",
+        "`use_connected_accounts`",
+    ),
 ];
 
 /// What is wrong with a call that uses an old name.
@@ -150,6 +155,7 @@ mod tests {
     #[case::plugin_tool("manage_plugin", json!({ "action": "sync" }), "`manage_connected_account`")]
     #[case::source_tool("search_sources", json!({ "query": "x" }), "`search_account_items`")]
     #[case::plugin("get_password", json!({ "plugin_id": "1" }), "`account_id`")]
+    #[case::switch("manage_assistant", json!({ "use_plugins": true }), "`use_connected_accounts`")]
     #[case::action("manage_record", json!({ "action": "move_space" }), "`action: move`")]
     #[case::input("manage_record_access", json!({ "action": "share", "access": "read" }), "`role`")]
     #[case::text("save_record", json!({ "body": "x" }), "`text`")]

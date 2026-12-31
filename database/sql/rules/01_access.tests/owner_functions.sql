@@ -28,7 +28,7 @@ INSERT INTO allowed VALUES
   ('context.may_search_chunks(uuid)'),
   ('context.may_share(uuid)'),
   ('context.may_use_passwords()'),
-  ('context.may_use_plugins()'),
+  ('context.may_use_connected_accounts()'),
   ('context.my_circle_access(text)'),
   ('context.my_circle_access_any(text)'),
   ('context.my_circle_member_exists(text)'),

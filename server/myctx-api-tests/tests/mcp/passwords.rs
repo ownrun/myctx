@@ -132,7 +132,7 @@ pub async fn the_list_of_a_password_manager(env: &TestServer) -> Result<()> {
             .await?;
     }
     let jwt = env.mint_jwt_with_scopes("rauthy-sub-alice", FULL_MCP_SCOPES)?;
-    env.use_plugins(&[&jwt]).await?;
+    env.use_connected_accounts(&[&jwt]).await?;
     let find = json!({ "query": "shop" });
     env.tool_err(&jwt, "search_passwords", find, "PASSWORDS_OFF")
         .await?;
@@ -371,12 +371,12 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
 
     // It sees the connected account, but mail and Paperless stay closed, and it cannot make the server use the vault.
     let start = env.tool_ok(&jwt, "orient", json!({})).await?;
-    assert_eq!(start["use_plugins"], false);
+    assert_eq!(start["use_connected_accounts"], false);
     assert_eq!(start["connected_accounts"][0]["id"], *connected_account);
     let mail = json!({ "query": "shop" });
-    env.tool_err(&jwt, "search_account_items", mail, "PLUGINS_OFF")
+    env.tool_err(&jwt, "search_account_items", mail, "CONNECTED_ACCOUNTS_OFF")
         .await?;
-    env.use_plugins(&[&jwt]).await?;
+    env.use_connected_accounts(&[&jwt]).await?;
     for action in ["sync", "test", "setup_link"] {
         let args = json!({ "action": action, "account_id": connected_account });
         env.tool_err(&jwt, "manage_connected_account", args, "INVALID_INPUT")

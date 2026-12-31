@@ -47,7 +47,7 @@ INSERT INTO open VALUES
   ('context.my_circle_access_any(text)'), ('context.my_circle_member_exists(text)'), ('context.my_circles()'),
   ('context.circle_has_sensitive(text)'), ('context.may_link(uuid,uuid,text)'), ('context.may_open_circles()'),
   ('context.circle_opens_record(text,uuid)'), ('context.files_to_share(uuid,uuid,text)'),
-  ('context.my_is_enabled()'), ('context.may_use_plugins()'), ('context.may_use_passwords()'),
+  ('context.my_is_enabled()'), ('context.may_use_connected_accounts()'), ('context.may_use_passwords()'),
   ('context.agent_level()'),
   ('context.my_level(text)'),
   ('context.my_record_access(uuid)'),

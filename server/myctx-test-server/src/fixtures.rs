@@ -436,13 +436,13 @@ allowed_private_hosts = ["127.0.0.1"]
     }
 
     /// Turn on "Use connected accounts" for the assistants of these tokens.
-    pub async fn use_plugins(&self, tokens: &[&str]) -> Result<()> {
+    pub async fn use_connected_accounts(&self, tokens: &[&str]) -> Result<()> {
         for jwt in tokens {
             // The first call makes the assistant known.
             self.tool_ok(jwt, "orient", json!({})).await?;
         }
         sqlx::query(
-            "UPDATE context.agents SET use_plugins = true WHERE client_id <> 'external-as'",
+            "UPDATE context.agents SET use_connected_accounts = true WHERE client_id <> 'external-as'",
         )
         .execute(&self.ephemeral_admin_pool)
         .await?;
