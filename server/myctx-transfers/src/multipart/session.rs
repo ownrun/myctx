@@ -39,6 +39,13 @@ use crate::multipart::types::{
 use crate::security::extract_and_validate_filename;
 use crate::upload::commit_multipart_upload;
 
+/// The answer to the person does not depend on it, and the sweeper looks at the upload again.
+fn log_unsaved(upload_id: UploadUuid, saved: Result<u64, sqlx::Error>) {
+    if let Err(err) = saved {
+        tracing::warn!(%upload_id, error = %err, "failed to record upload state; sweeper will reconcile");
+    }
+}
+
 impl FileTransfers {
     /// Authenticate a `/u/{tok}/multipart/{upload_id}/*` request after `init`:
     /// hashes `tok` with SHA-256, compares constant-time against `capability_token_hash`,
@@ -126,7 +133,7 @@ impl FileTransfers {
         })
     }
 
-    async fn load_session_access(
+    pub(super) async fn load_session_access(
         &self,
         caller: &MultipartCaller,
         upload_id: UploadUuid,
@@ -165,32 +172,12 @@ impl FileTransfers {
             is_published: row.get("is_published"),
         };
 
-        if access.user_id != caller.caller.user_id() {
-            return Err(ServiceError::NotFound(
-                "Upload session not found.".to_string(),
-            ));
-        }
-        if let Some(caller_hash) = caller.capability_token_hash {
-            if access.capability_token_hash != Some(caller_hash) {
-                return Err(ServiceError::NotFound(
-                    "Upload session not found.".to_string(),
-                ));
-            }
-            if access.is_expired {
-                return Err(ServiceError::Ended(
-                    "Upload session has expired.".to_string(),
-                ));
-            }
-        }
+        caller.check_owns(
+            access.user_id,
+            access.capability_token_hash,
+            access.is_expired,
+        )?;
         Ok(access)
-    }
-
-    async fn verify_live_write_authz(
-        &self,
-        caller: &MultipartCaller,
-        place: &UploadPlace,
-    ) -> Result<(), ServiceError> {
-        place.preflight(&self.records, &caller.caller).await
     }
 
     /// A lost init response leaves the holder with only their original link.
@@ -291,7 +278,7 @@ impl FileTransfers {
         let plan = plan_multipart_upload(input.total_size_bytes, &self.options, &upload_store)?;
 
         // Live preflight RLS, write permission, vault USAGE, and optional replace_file_id check.
-        self.verify_live_write_authz(caller, &input.place).await?;
+        input.place.preflight(&self.records, &caller.caller).await?;
         check_upload(
             &self.records,
             &caller.caller,
@@ -627,7 +614,10 @@ impl FileTransfers {
         let access = self.load_session_access(caller, upload_id).await?;
         // The person who made the upload sees how it ended, whatever happened to the place.
         if !access.status.is_terminal() && !access.is_published {
-            self.verify_live_write_authz(caller, &access.place).await?;
+            access
+                .place
+                .preflight(&self.records, &caller.caller)
+                .await?;
         }
 
         let row = sqlx::query(session_select_sql!("WHERE id = $1"))
@@ -641,16 +631,11 @@ impl FileTransfers {
             ));
         };
         let session = parse_session_row(&row)?;
-        if session.user_id != caller.caller.user_id() {
-            return Err(ServiceError::NotFound(
-                "Upload session not found.".to_string(),
-            ));
-        }
-        if caller.is_capability_link() && session.is_expired {
-            return Err(ServiceError::Ended(
-                "Upload session has expired.".to_string(),
-            ));
-        }
+        caller.check_owns(
+            session.user_id,
+            session.capability_token_hash,
+            session.is_expired,
+        )?;
 
         let total_size_bytes = session.upload.total_size_bytes;
         let part_size_bytes = session.upload.part_size_bytes;
@@ -700,7 +685,10 @@ impl FileTransfers {
     ) -> Result<(UploadCompletion, UploadedFileResult), UploadError> {
         let access = self.load_session_access(caller, upload_id).await?;
         if !access.is_published {
-            self.verify_live_write_authz(caller, &access.place).await?;
+            access
+                .place
+                .preflight(&self.records, &caller.caller)
+                .await?;
         }
 
         // Brief FOR UPDATE transition step. `claim` makes the upload `completing` when it is committed.
@@ -715,21 +703,11 @@ impl FileTransfers {
                 return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
             };
             let mut session = parse_session_row(&row)?;
-            if session.user_id != caller.caller.user_id() {
-                return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
-            }
-            if let Some(caller_hash) = caller.capability_token_hash {
-                if session.capability_token_hash != Some(caller_hash) {
-                    return Err(
-                        ServiceError::NotFound("Upload session not found.".to_string()).into(),
-                    );
-                }
-                if session.is_expired {
-                    return Err(
-                        ServiceError::Ended("Upload session has expired.".to_string()).into(),
-                    );
-                }
-            }
+            caller.check_owns(
+                session.user_id,
+                session.capability_token_hash,
+                session.is_expired,
+            )?;
 
             match session.status {
                 MultipartUploadStatus::Published => {
@@ -905,66 +883,27 @@ impl FileTransfers {
         upload: &ResumedUpload,
         parts: &[CompletedPart],
     ) -> Result<(), UploadError> {
-        match upload.finish(parts).await {
+        let (outcome, saved) = self.finish_in_s3(session, upload, parts).await;
+        match outcome {
             FinishUploadOutcome::NotStarted => Err(ServiceError::Internal(anyhow::anyhow!(
                 "completing session missing s3_upload_id"
             ))
             .into()),
-            FinishUploadOutcome::Stored { etag } => {
-                let res = sqlx::query(
-                    "UPDATE mcp.blob_uploads
-                     SET status = 'object_committed',
-                         s3_etag = COALESCE($2, s3_etag),
-                         updated_at = now()
-                     WHERE id = $1 AND status = 'completing'",
-                )
-                .bind(session.id.as_uuid())
-                .bind(etag.as_deref())
-                .execute(self.pools.system())
-                .await
-                .map_err(from_sqlx)?;
-                if res.rows_affected() == 0 {
+            FinishUploadOutcome::Stored { .. } => {
+                if saved.map_err(from_sqlx)? == 0 {
                     return self.verify_concurrent_complete_transition(session.id).await;
                 }
                 Ok(())
             }
             FinishUploadOutcome::Absent => {
-                sqlx::query(
-                    "UPDATE mcp.blob_uploads
-                     SET status = 'abort_requested',
-                         updated_at = now()
-                     WHERE id = $1 AND status = 'completing'",
-                )
-                .bind(session.id.as_uuid())
-                .execute(self.pools.system())
-                .await
-                .map_err(from_sqlx)?;
+                saved.map_err(from_sqlx)?;
                 Err(UploadError::coded(
                     UploadErrorCode::UploadAborted,
                     "Multipart upload no longer exists in object storage.",
                 ))
             }
-            FinishUploadOutcome::Damaged(reason) => {
-                tracing::error!(
-                    upload_id = %session.id,
-                    blob_id = %session.upload.blob_id,
-                    s3_key = %session.upload.s3_key,
-                    reason = %format!("{reason:#}"),
-                    "CRITICAL: the check of a completed S3 object failed; copy the object to inspect it, because gc-blobs deletes it after the grace period"
-                );
-                if let Err(err) = sqlx::query(
-                    "UPDATE mcp.blob_uploads
-                     SET status = 'aborted',
-                         encrypted_dek = NULL,
-                         updated_at = now()
-                     WHERE id = $1 AND status = 'completing'",
-                )
-                .bind(session.id.as_uuid())
-                .execute(self.pools.system())
-                .await
-                {
-                    tracing::warn!(upload_id = %session.id, error = %err, "failed to record upload state; sweeper will reconcile");
-                }
+            FinishUploadOutcome::Damaged(_) => {
+                log_unsaved(session.id, saved);
                 Err(ServiceError::Internal(anyhow::anyhow!(
                     "authenticated LCB2 EOF footer verification failed during completion reconciliation"
                 ))
@@ -999,20 +938,9 @@ impl FileTransfers {
                 tracing::warn!(
                     upload_id = %session.id,
                     error = %format!("{:#}", anyhow::Error::from(s3_err)),
-                    "S3 can never join these parts; transitioning to abort_requested"
+                    "S3 can never join these parts, so the upload ends"
                 );
-                if let Err(err) = sqlx::query(
-                    "UPDATE mcp.blob_uploads
-                     SET status = 'abort_requested',
-                         updated_at = now()
-                     WHERE id = $1 AND status = 'completing'",
-                )
-                .bind(session.id.as_uuid())
-                .execute(self.pools.system())
-                .await
-                {
-                    tracing::warn!(upload_id = %session.id, error = %err, "failed to record upload state; sweeper will reconcile");
-                }
+                log_unsaved(session.id, saved);
                 Err(UploadError::coded(
                     UploadErrorCode::UploadConflict,
                     "Object storage rejected multipart completion.",
@@ -1371,26 +1299,12 @@ impl FileTransfers {
             let Some(row) = row else {
                 return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
             };
-            let row_user_id: UserId = row.entity_uuid("user_id")?;
-            if row_user_id != caller.caller.user_id() {
-                return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
-            }
-            if let Some(caller_hash) = caller.capability_token_hash {
-                let stored: Option<TokenHash> = row
-                    .try_get::<Option<[u8; 32]>, _>("capability_token_hash")?
-                    .map(TokenHash::from);
-                if stored != Some(caller_hash) {
-                    return Err(
-                        ServiceError::NotFound("Upload session not found.".to_string()).into(),
-                    );
-                }
-                let is_expired: bool = row.get("is_expired");
-                if is_expired {
-                    return Err(
-                        ServiceError::Ended("Upload session has expired.".to_string()).into(),
-                    );
-                }
-            }
+            caller.check_owns(
+                row.entity_uuid("user_id")?,
+                row.try_get::<Option<[u8; 32]>, _>("capability_token_hash")?
+                    .map(TokenHash::from),
+                row.get("is_expired"),
+            )?;
 
             let status: MultipartUploadStatus = row.validated("status")?;
             match status {
@@ -1443,7 +1357,13 @@ impl FileTransfers {
                     if let Some(ref registry) = self.registry
                         && let Some(upload_store) = registry.multipart_upload_store(&store_name)
                     {
-                        upload_store.abort_upload(&s3_key, uid).await.is_ok()
+                        match upload_store.abort_upload(&s3_key, uid).await {
+                            Ok(()) => true,
+                            Err(err) => {
+                                tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "S3 did not cancel the upload; the sweeper tries again");
+                                false
+                            }
+                        }
                     } else {
                         false
                     }
@@ -1468,20 +1388,4 @@ impl FileTransfers {
 
         Ok(())
     }
-}
-
-pub async fn load_session_access(
-    service: &FileTransfers,
-    caller: &MultipartCaller,
-    upload_id: UploadUuid,
-) -> Result<SessionAccessRow, ServiceError> {
-    service.load_session_access(caller, upload_id).await
-}
-
-pub async fn verify_live_write_authz(
-    service: &FileTransfers,
-    caller: &MultipartCaller,
-    place: &UploadPlace,
-) -> Result<(), ServiceError> {
-    service.verify_live_write_authz(caller, place).await
 }

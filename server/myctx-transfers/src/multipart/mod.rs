@@ -51,6 +51,7 @@ macro_rules! session_select_sql {
     };
 }
 
+mod lease;
 mod part;
 mod session;
 mod sweeper;
@@ -60,17 +61,19 @@ mod types;
 
 use std::sync::{Arc, Weak};
 
-use myctx_blobs::multipart_uploads::{MultipartUploadStore, ResumeUploadError, ResumedUpload};
-use myctx_types::UploadUuid;
+use myctx_blobs::multipart_uploads::{
+    CompletedPart, FinishUploadOutcome, MultipartUploadStore, ResumeUploadError, ResumedUpload,
+};
+use myctx_types::{MultipartUploadStatus, UploadUuid};
 use tokio::sync::OwnedMutexGuard;
 
-use self::types::UploadSessionRow;
-pub use self::types::{
+use crate::FileTransfers;
+use crate::error::{UploadError, UploadErrorCode};
+use crate::multipart::types::UploadSessionRow;
+pub use crate::multipart::types::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,
     MultipartStatusResponse, MultipartSweepStats, upload_lock,
 };
-use crate::FileTransfers;
-use crate::error::{UploadError, UploadErrorCode};
 
 impl FileTransfers {
     /// Returns `true` when the active `default_store` is a writable S3 store capable of
@@ -129,6 +132,55 @@ impl FileTransfers {
             })
     }
 
+    /// Lets S3 join the parts of a `completing` upload, and saves what its answer means if it is final.
+    ///
+    /// The number of changed rows is 0 for any other answer, and if another attempt was faster.
+    async fn finish_in_s3(
+        &self,
+        session: &UploadSessionRow,
+        upload: &ResumedUpload,
+        parts: &[CompletedPart],
+    ) -> (FinishUploadOutcome, Result<u64, sqlx::Error>) {
+        let outcome = upload.finish(parts).await;
+        let (status, etag) = match &outcome {
+            FinishUploadOutcome::Stored { etag } => {
+                (MultipartUploadStatus::ObjectCommitted, etag.as_deref())
+            }
+            FinishUploadOutcome::Absent | FinishUploadOutcome::Rejected(_) => {
+                (MultipartUploadStatus::AbortRequested, None)
+            }
+            FinishUploadOutcome::Damaged(reason) => {
+                tracing::error!(
+                    upload_id = %session.id,
+                    blob_id = %session.upload.blob_id,
+                    s3_key = %session.upload.s3_key,
+                    reason = %format!("{reason:#}"),
+                    "CRITICAL: the check of a completed S3 object failed; copy the object to inspect it, because gc-blobs deletes it after the grace period"
+                );
+                (MultipartUploadStatus::Aborted, None)
+            }
+            FinishUploadOutcome::NotStarted
+            | FinishUploadOutcome::Unchecked(_)
+            | FinishUploadOutcome::NotFinished(_)
+            | FinishUploadOutcome::Uncertain(_) => return (outcome, Ok(0)),
+        };
+        let saved = sqlx::query(
+            "UPDATE mcp.blob_uploads
+             SET status = $2,
+                 s3_etag = COALESCE($3, s3_etag),
+                 encrypted_dek = CASE WHEN $2 = 'aborted' THEN NULL ELSE encrypted_dek END,
+                 updated_at = now()
+             WHERE id = $1 AND status = 'completing'",
+        )
+        .bind(session.id.as_uuid())
+        .bind(status.as_str())
+        .bind(etag)
+        .execute(self.pools.system())
+        .await
+        .map(|done| done.rows_affected());
+        (outcome, saved)
+    }
+
     fn try_acquire_in_process_lock(&self, upload_id: UploadUuid) -> Option<OwnedMutexGuard<()>> {
         let lock_arc = {
             let mut map = match self.in_process_locks.lock() {
@@ -147,15 +199,6 @@ impl FileTransfers {
             }
         };
         lock_arc.try_lock_owned().ok()
-    }
-
-    async fn release_fenced_lease(
-        &self,
-        upload_id: UploadUuid,
-        attempt_id: uuid::Uuid,
-        lease_epoch: i64,
-    ) {
-        types::release_fenced_lease(&self.pools, upload_id, attempt_id, lease_epoch).await;
     }
 }
 

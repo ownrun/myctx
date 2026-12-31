@@ -2,12 +2,12 @@ use anyhow::{Context as _, Result};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_records::files::place::UploadPlace;
 use myctx_test_stores::TestS3Fixture;
-use myctx_types::{EffectiveScopes, RecordLevel, RecordUuid, UserId, Username};
+use myctx_types::{EffectiveScopes, RecordLevel, RecordUuid, TokenHash, UserId, Username};
 use uuid::Uuid;
 
-use super::types::{is_definite_business_rejection, plan_multipart_upload};
 use super::*;
 use crate::error::{UploadError, UploadErrorCode};
+use crate::multipart::types::{is_definite_business_rejection, plan_multipart_upload};
 use crate::options::FileOptions;
 use crate::test_support::test_options;
 
@@ -156,5 +156,40 @@ fn upload_status_from_str_accepts_all_sql_states_and_rejects_unknown() -> Result
         })?;
     assert!("cancelled".parse::<MultipartUploadStatus>().is_err());
     assert!("".parse::<MultipartUploadStatus>().is_err());
+    Ok(())
+}
+
+#[test]
+fn an_upload_belongs_to_one_person_and_one_link() -> Result<()> {
+    let owner = UserId::from_non_nil(Uuid::now_v7())?;
+    let link = TokenHash::from([1; 32]);
+    let of = |capability_token_hash| -> Result<MultipartCaller> {
+        #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+        let caller = Caller::new(owner, EffectiveScopes::console_full(), "test");
+        Ok(MultipartCaller {
+            caller,
+            username: Username::parse("u_alice")?,
+            capability_token_hash,
+        })
+    };
+    let (person, by_link) = (of(None)?, of(Some(link))?);
+    let not_found = |answer| matches!(answer, Err(ServiceError::NotFound(_)));
+
+    // Also an upload that a link started, and one that has expired.
+    person.check_owns(owner, Some(link), true)?;
+    by_link.check_owns(owner, Some(link), false)?;
+    assert!(matches!(
+        by_link.check_owns(owner, Some(link), true),
+        Err(ServiceError::Ended(_))
+    ));
+    assert!(not_found(by_link.check_owns(
+        owner,
+        Some(TokenHash::from([2; 32])),
+        true
+    )));
+    assert!(not_found(by_link.check_owns(owner, None, false)));
+    let other = UserId::from_non_nil(Uuid::now_v7())?;
+    assert!(not_found(person.check_owns(other, None, false)));
+    assert!(not_found(by_link.check_owns(other, Some(link), false)));
     Ok(())
 }

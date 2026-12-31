@@ -7,7 +7,6 @@ use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_records::files::place::UploadPlace;
 use myctx_records::texts::StoredText;
 use myctx_secret::SecretText;
-use myctx_transactions::db::DbPools;
 use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     GenerationId, MultipartUploadStatus, RecordUuid, Sha256Hex, StoreName, TokenHash, UploadUuid,
@@ -15,115 +14,10 @@ use myctx_types::{
 };
 use sqlx::Row as _;
 use sqlx::types::Json;
-use uuid::Uuid;
 
 use crate::error::{UploadError, UploadErrorCode};
 use crate::options::FileOptions;
 use crate::security::format_bytes;
-
-/// Maximum number of candidate rows processed per sweeper category in a single pass.
-pub const SWEEPER_BATCH_LIMIT: i64 = 100;
-
-/// Plaintext byte interval between fenced lease heartbeat extensions during streaming part uploads.
-pub const LEASE_HEARTBEAT_INTERVAL_BYTES: u64 = 4 * 1024 * 1024;
-
-/// RAII guard ensuring an active fenced part lease is released even if the HTTP handler future
-/// is cancelled or dropped mid-stream (e.g. client disconnect or timeout).
-pub struct LeaseGuard {
-    pools: DbPools,
-    upload_id: UploadUuid,
-    attempt_id: Uuid,
-    lease_epoch: i64,
-    active: bool,
-}
-
-impl LeaseGuard {
-    pub fn new(pools: DbPools, upload_id: UploadUuid, attempt_id: Uuid, lease_epoch: i64) -> Self {
-        Self {
-            pools,
-            upload_id,
-            attempt_id,
-            lease_epoch,
-            active: true,
-        }
-    }
-
-    pub fn disarm(&mut self) {
-        self.active = false;
-    }
-}
-
-impl Drop for LeaseGuard {
-    fn drop(&mut self) {
-        if !self.active {
-            return;
-        }
-        let pools = self.pools.clone();
-        let upload_id = self.upload_id;
-        let attempt_id = self.attempt_id;
-        let lease_epoch = self.lease_epoch;
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                release_fenced_lease(&pools, upload_id, attempt_id, lease_epoch).await;
-            });
-        }
-    }
-}
-
-pub async fn release_fenced_lease(
-    pools: &DbPools,
-    upload_id: UploadUuid,
-    attempt_id: Uuid,
-    lease_epoch: i64,
-) {
-    if let Err(err) = sqlx::query(
-        "UPDATE mcp.blob_uploads
-         SET in_flight_part = NULL,
-             in_flight_attempt_id = NULL,
-             in_flight_until = NULL,
-             updated_at = now()
-         WHERE id = $1
-           AND status = 'open'
-           AND in_flight_attempt_id = $2
-           AND in_flight_lease_epoch = $3",
-    )
-    .bind(upload_id.as_uuid())
-    .bind(attempt_id)
-    .bind(lease_epoch)
-    .execute(pools.system())
-    .await
-    {
-        tracing::warn!(
-            upload_id = %upload_id,
-            error = %err,
-            "failed releasing fenced multipart upload lease"
-        );
-    }
-}
-
-pub async fn extend_fenced_lease(
-    pools: &DbPools,
-    upload_id: UploadUuid,
-    attempt_id: Uuid,
-    lease_epoch: i64,
-) -> Result<bool, sqlx::Error> {
-    let res = sqlx::query(
-        "UPDATE mcp.blob_uploads
-         SET in_flight_until = now() + interval '5 minutes',
-             updated_at = now()
-         WHERE id = $1
-           AND status = 'open'
-           AND in_flight_attempt_id = $2
-           AND in_flight_lease_epoch = $3
-           AND in_flight_until > now()",
-    )
-    .bind(upload_id.as_uuid())
-    .bind(attempt_id)
-    .bind(lease_epoch)
-    .execute(pools.system())
-    .await?;
-    Ok(res.rows_affected() > 0)
-}
 
 /// Authenticated caller identity for resumable multipart upload operations.
 ///
@@ -140,6 +34,29 @@ impl MultipartCaller {
     /// Returns `true` when this request is authenticated via a `/u/{tok}` capability link.
     pub fn is_capability_link(&self) -> bool {
         self.capability_token_hash.is_some()
+    }
+
+    /// Refuses the upload of another person or link. A link also ends with its upload, but a signed-in person can
+    /// still see or cancel one that has expired.
+    pub(crate) fn check_owns(
+        &self,
+        user_id: UserId,
+        link: Option<TokenHash>,
+        is_expired: bool,
+    ) -> Result<(), ServiceError> {
+        if user_id != self.caller.user_id()
+            || (self.is_capability_link() && link != self.capability_token_hash)
+        {
+            return Err(ServiceError::NotFound(
+                "Upload session not found.".to_string(),
+            ));
+        }
+        if self.is_capability_link() && is_expired {
+            return Err(ServiceError::Ended(
+                "Upload session has expired.".to_string(),
+            ));
+        }
+        Ok(())
     }
 }
 
