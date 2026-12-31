@@ -236,7 +236,7 @@ work, the decision belongs in PostgreSQL.
 | --- | --- |
 | Sign-in transactions, web sessions, logout replay records, grants, audit, source schedules and cursors | Already in PostgreSQL. Keep the existing authorities. |
 | [OIDC metadata and public keys](../../server/myctx-identity/src/broker/oidc.rs) | Refresh locally with bounded lifetimes. A cold start reloads public data. Continue verifying each token. |
-| [Upload locks](../../server/myctx-transfers/src/multipart/upload.rs) | Local guards reject redundant work early. Database claims or advisory locks coordinate processes. Local guards cannot be required for correctness. |
+| [Upload locks](../../server/myctx-transfers/src/multipart/part.rs) | Local guards reject redundant work early. Database claims or advisory locks coordinate processes. Local guards cannot be required for correctness. |
 | [Multipart cleanup](../../server/myctx-transfers/src/multipart/sweeper.rs) and [auth pruning](../../server/myctx-identity/src/broker/session.rs) | Each worker may schedule cleanup. Coordinate destructive operations in PostgreSQL and tolerate repeated cleanup. |
 | Pools, HTTP clients, stream buffers, transfer slots and inference limits | Recreate on restart. Each process protects its own resources. |
 | [Blob storage](../operations/storage.md) | Use shared S3 across hosts. Local stores require a common persistent root on one host. Never put local encrypted stores on a network share. |

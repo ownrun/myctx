@@ -51,12 +51,12 @@ macro_rules! session_select_sql {
     };
 }
 
+mod part;
 mod session;
 mod sweeper;
 #[cfg(test)]
 mod tests;
 mod types;
-mod upload;
 
 use std::sync::{Arc, Weak};
 
