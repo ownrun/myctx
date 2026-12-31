@@ -6,7 +6,8 @@
 //! wrong: a key file that is cut in half opens nothing.
 //!
 //! - **Complete or not there:** a [`NewFile`] has only a temporary name until it is published. Then it is safe from a
-//!   power cut and never replaces another file. If anything fails before, it is removed.
+//!   power cut and never replaces another file. If anything fails before, it is removed. Only after a kill or a power
+//!   cut, a temporary file can stay.
 //! - **Never somewhere else:** a [`PinnedDir`] is an open folder. Each file in it is opened by a single name, starting
 //!   from the open folder and not from its path, and never through a symbolic link.
 //!
@@ -206,8 +207,10 @@ impl PinnedDir {
         Self::from_opened_dir_fd(fd, path.to_path_buf(), require_mode_0700)
     }
 
-    /// Open the folder, or create it with mode `0700`. Missing folders above it are created too, with the usual mode,
-    /// and all of them are safe from a power cut.
+    /// Open the folder, or create it with mode `0700`. Missing folders above it are created too, with the usual mode.
+    ///
+    /// What this call creates is safe from a power cut when it returns. It does not sync folders that were there: if an
+    /// earlier call was killed before its sync, nobody makes up for it.
     ///
     /// A folder that was there keeps its mode, so that the caller can check it first. Then call
     /// [`Self::ensure_mode_0700`].
@@ -221,6 +224,8 @@ impl PinnedDir {
         {
             return Err(DirError::DotComponents(path.to_path_buf()));
         }
+        // Without a slash at the end. With it, macOS follows a link and creates the folder where it leads.
+        let path: PathBuf = path.components().collect();
         let mut missing: Vec<&Path> = path
             .ancestors()
             .take_while(|dir| {
@@ -232,7 +237,7 @@ impl PinnedDir {
             let mode = if *dir == path { 0o700 } else { 0o777 };
             let above = dir.parent().unwrap_or(dir);
             let syncing = |err| DirError::io("syncing directory", above, err);
-            // Before the folder exists. Otherwise the next try would find it, and nobody would sync it.
+            // Before the folder exists. If this fails, the next call would find the folder and not sync it.
             let opened = File::open(above).map_err(syncing)?;
             match DirBuilder::new().mode(mode).create(dir) {
                 Err(err) if err.kind() != ErrorKind::AlreadyExists => {
@@ -243,7 +248,7 @@ impl PinnedDir {
             // Also if somebody else was faster, who may not have synced it yet.
             sync_fd(&opened).map_err(syncing)
         })?;
-        Self::open_root(path, false)
+        Self::open_root(&path, false)
     }
 
     fn from_opened_dir_fd(
@@ -559,8 +564,11 @@ impl NewFile {
             .map_err(|err| DirError::io("writing staging file", self.staging.path(), err))
     }
 
-    /// Give the complete file its name in `dir`. It is safe from a power cut when this returns. An existing file is
+    /// Give the complete file its name in `dir`. It is safe from a power cut when this returns `Ok`. An existing file is
     /// never replaced.
+    ///
+    /// After an error, the file can have its name already: always with [`DirError::Unsynced`] and
+    /// [`DirError::StagingLeft`], and if the folder of the temporary name cannot be synced at the end.
     pub fn publish(self, dir: &PinnedDir, name: &str) -> Result<(), DirError> {
         let mut staging = self.synced()?;
         if staging.link_or_move(dir, name)? {
@@ -778,6 +786,14 @@ mod tests {
             PinnedDir::open_root(&root_link, false),
             Err(DirError::Io { .. })
         ));
+
+        // Also with a slash at the end, and if it leads nowhere yet
+        let leads_to = base.join("not-there");
+        let dangling = base.join("dangling");
+        symlink(&leads_to, &dangling)?;
+        assert!(PinnedDir::open_or_create_root(&dangling.join("")).is_err());
+        assert!(PinnedDir::open_or_create_root(&root_link.join("")).is_err());
+        assert!(!leads_to.exists());
 
         // Neither as a folder, nor as the name of a new file
         symlink(&outside, root.join("taken"))?;

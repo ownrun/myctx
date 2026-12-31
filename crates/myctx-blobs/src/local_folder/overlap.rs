@@ -95,9 +95,12 @@ fn open_dir_for_overlap(name: &StoreName, path: &Path) -> Result<Option<PinnedDi
     }
 }
 
-/// The folders above `dir`, up to the root of the disk.
+/// The folders above the opened folder `dir`, up to the root of the disk.
 fn identities_above(dir: &PinnedDir) -> Result<HashSet<DirIdentity>, DirError> {
-    canonical_ancestor_identities(&dir.path().join(".."))
+    let above = canonical_ancestor_identities(&dir.path().join(".."))?;
+    // Otherwise these are the folders above another one, which somebody put at the same path.
+    dir.verify_mount_identity()?;
+    Ok(above)
 }
 
 /// The existing folder `path` and all folders above it, up to the root of the disk.
@@ -390,6 +393,26 @@ mod tests {
         let checked = refuse_overlapping_stores(&stores);
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o700))?;
         checked?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_that_was_moved_into_another_store_is_refused() -> Result<()> {
+        let base = TestTempDir::new("overlap-moved")?;
+        let (path, other) = (base.join("new"), base.join("other"));
+        let opened = PinnedDir::open_or_create_root(&path)?;
+        PinnedDir::open_or_create_root(&other)?;
+        let others = [(StoreName::try_new("other")?, other.clone())];
+        let check = || {
+            refuse_overlap_of_opened(&StoreName::try_new("new")?, &opened, &others)
+                .map_err(anyhow::Error::from)
+        };
+        check()?;
+
+        fs::rename(&path, other.join("moved"))?;
+        assert!(check().is_err());
+        fs::create_dir(&path)?;
+        assert!(check().is_err());
         Ok(())
     }
 

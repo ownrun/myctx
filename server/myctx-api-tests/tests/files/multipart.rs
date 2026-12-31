@@ -3525,6 +3525,11 @@ async fn finish_after_a_final_answer_of_s3(env: &TestServer, fixture: UploadFixt
         saved(cancelled).await?.get::<String, _>("status"),
         "abort_requested"
     );
+    srv.transfers.run_sweeper_once().await?;
+    assert_eq!(
+        saved(cancelled).await?.get::<String, _>("status"),
+        "aborted"
+    );
     Ok(())
 }
 
@@ -3561,6 +3566,12 @@ async fn finish_after_the_page_is_closed(env: &TestServer, fixture: UploadFixtur
     };
     let closed = finish_and_close(false).await?;
     reaches(closed, "published").await?;
+    let has_etag: bool =
+        sqlx::query_scalar("SELECT s3_etag <> '' FROM mcp.blob_uploads WHERE id = $1")
+            .bind(closed)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    assert!(has_etag);
     let file = alice.complete(closed, StatusCode::OK).await?;
     let id = file["file_id"].as_str().context("file_id")?;
     assert!(alice.contents(id).await?.1 == contents);

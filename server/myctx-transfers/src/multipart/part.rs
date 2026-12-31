@@ -317,7 +317,8 @@ impl FileTransfers {
         })
     }
 
-    /// Ends the upload, because sending the part again would not help. This also ends its lease.
+    /// Ends the upload, because sending the part again would not help. This also ends its lease. If it cannot be saved,
+    /// the client can send the part again at once.
     async fn refuse_upload(&self, upload_id: UploadUuid, lease: PartLease) {
         if let Err(err) = sqlx::query(
             "UPDATE mcp.blob_uploads
@@ -338,6 +339,8 @@ impl FileTransfers {
         .await
         {
             tracing::warn!(%upload_id, error = %err, "failed to record upload state; sweeper will reconcile");
+            lease.release().await;
+            return;
         }
         lease.forget();
     }
