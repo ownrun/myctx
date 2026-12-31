@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc};
 use crate::layout::{LocalStoreError, check_local_plaintext_no_encrypted_artifacts, is_shard_name};
-use crate::safe_fs::{
+use crate::pinned_dir::{
     DirError, SafeDir, checked_metadata_effective_timestamp, invalid_timestamp_sentinel,
 };
 

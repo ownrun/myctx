@@ -15,9 +15,8 @@ use crate::local_encrypted_store::marker::{
     LocalStoreMarker, open_store_folder, open_verified_local_root, read_marker_from_dir,
     write_marker_exclusive,
 };
-use crate::safe_fs::{
-    SafeDir, open_or_create_root_dir_and_sync_parent, validate_opened_local_store_dirfd_overlaps,
-};
+use crate::overlap::validate_opened_local_store_dirfd_overlaps;
+use crate::pinned_dir::{SafeDir, open_or_create_root_dir_and_sync_parent};
 
 /// Result of [`recover_existing_local_encrypted_store`] (`keys init --recover-existing`).
 #[derive(Debug)]

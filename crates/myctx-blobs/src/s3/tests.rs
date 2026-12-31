@@ -12,10 +12,9 @@ use tokio::net::TcpListener;
 
 use super::*;
 use crate::options::{S3AccessKeyId, S3Connection, S3Credentials, S3SecretAccessKey, S3SseMode};
-use crate::s3::client::normalize_etag;
 use crate::s3::types::{
     ContentRangeHeader, MAX_STREAM_DOWNLOAD_TIMEOUT, MIN_STREAM_DOWNLOAD_TIMEOUT,
-    compute_stream_download_timeout,
+    compute_stream_download_timeout, normalize_etag,
 };
 use crate::s3::xml::{
     build_complete_multipart_xml, build_delete_objects_xml, parse_delete_objects_xml,

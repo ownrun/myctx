@@ -13,7 +13,7 @@ use serde::Serialize;
 use crate::blob_store::BlobStoreGc;
 use crate::layout::{LocalStoreError, is_shard_name};
 use crate::local_encrypted_store::marker::{open_store_folder, open_verified_local_root};
-use crate::safe_fs::{SafeDir, checked_stat_effective_timestamp, invalid_timestamp_sentinel};
+use crate::pinned_dir::{SafeDir, checked_stat_effective_timestamp, invalid_timestamp_sentinel};
 
 /// Summary returned by [`LocalEncryptedGcStore::sweep_tmp_orphans`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]

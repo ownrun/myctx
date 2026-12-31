@@ -18,8 +18,8 @@ use crate::options::{
     EncryptedStoreOptions, KeyLocation, KeySetupOptions, MaintenanceOptions, RecipientPolicy,
     S3Connection, S3Credentials,
 };
+use crate::overlap::validate_pre_create_local_store_dirfd_overlaps;
 use crate::s3::S3Client;
-use crate::safe_fs::validate_pre_create_local_store_dirfd_overlaps;
 
 fn open_key_envelope_backend_for_maintenance(
     bundle: &MaintenanceOptions,

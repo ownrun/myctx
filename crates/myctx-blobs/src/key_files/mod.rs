@@ -16,8 +16,8 @@ pub use self::s3::S3KeyEnvelopeBackend;
 use crate::crypto::{KeyFileError, StoreKeyRuntime, decrypt_gen_kek_envelope};
 use crate::layout::LocalStoreError;
 use crate::options::EncryptionOptions;
+use crate::pinned_dir::DirError;
 use crate::s3::S3Error;
-use crate::safe_fs::DirError;
 
 /// Backend-specific optimistic concurrency version token for a `keys/gen-<N>.age` envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]

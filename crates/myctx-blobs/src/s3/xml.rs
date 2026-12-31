@@ -4,10 +4,9 @@ use bytes::Bytes;
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 
-use super::client::normalize_etag;
-use super::types::{
+use crate::s3::types::{
     CompletedPart, DeleteObjectError, DeleteObjectsOutput, ListObjectsV2Output, S3Error,
-    S3ListedObject,
+    S3ListedObject, normalize_etag,
 };
 
 #[derive(Serialize)]

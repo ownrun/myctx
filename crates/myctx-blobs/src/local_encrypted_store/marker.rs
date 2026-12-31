@@ -9,7 +9,7 @@ use crate::layout::{
     LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LOCAL_STORE_MARKER_FILE, LocalStoreError,
     check_local_encrypted_no_cas_artifacts,
 };
-use crate::safe_fs::SafeDir;
+use crate::pinned_dir::SafeDir;
 
 /// Maximum accepted byte size of `.myctx-store` JSON marker (`16 KiB`).
 const MAX_MARKER_BYTES: usize = 16 * 1024;

@@ -27,11 +27,12 @@ mod local_encrypted_store;
 mod local_plaintext_store;
 pub mod maintenance;
 pub mod options;
+mod overlap;
+mod pinned_dir;
 mod qualify;
 mod registry;
 mod s3;
 mod s3_encrypted_store;
-mod safe_fs;
 pub mod uploads;
 
 pub use backup::local_store_backup_paths;
@@ -42,10 +43,10 @@ pub use key_files::OpenStoreError;
 pub use layout::LocalStoreError;
 pub use local_encrypted_store::{LocalEncryptedBlobStore, LocalEncryptedGcStore, TmpSweepStats};
 pub use local_plaintext_store::LocalPlaintextBlobStore;
+pub use overlap::{OverlapError, validate_local_store_dirfd_overlaps};
 pub use qualify::{
     LocalQualifyCheck, LocalQualifyReport, S3QualificationReport,
     run_local_filesystem_qualification, run_s3_provider_qualification,
 };
 pub use registry::{OpenRegistryError, StoreRegistry};
 pub use s3_encrypted_store::{S3EncryptedBlobStore, S3EncryptedGcStore};
-pub use safe_fs::{OverlapError, validate_local_store_dirfd_overlaps};

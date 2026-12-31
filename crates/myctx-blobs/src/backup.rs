@@ -11,7 +11,7 @@ use crate::layout::{
 };
 use crate::local_encrypted_store::read_and_validate_marker;
 use crate::options::EncryptionOptions;
-use crate::safe_fs::{DirError, SafeDir};
+use crate::pinned_dir::{DirError, SafeDir};
 
 /// Check a local store without changing it, and return what a backup must contain. A plaintext store
 /// has no `encryption`.
