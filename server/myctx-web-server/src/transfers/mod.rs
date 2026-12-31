@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use axum::routing::get;
 use myctx_caller::ServiceError;
-use myctx_records::quotas::UploadBudget;
+use myctx_database::records::quotas::UploadBudget;
 use myctx_types::QuotaResource;
 
 pub(crate) use self::files::text_of_contents;
@@ -48,7 +48,7 @@ pub(crate) fn upload_stream_error(
 #[cfg(test)]
 mod tests {
     use myctx_caller::{ErrorCode, ServiceError};
-    use myctx_records::quotas::UploadBudget;
+    use myctx_database::records::quotas::UploadBudget;
 
     use super::upload_stream_error;
 

@@ -13,7 +13,6 @@ jiff = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-connector-host = { workspace = true }
 myctx-database = { workspace = true }
-myctx-records = { workspace = true }
 myctx-search = { workspace = true }
 myctx-secret = { workspace = true }
 myctx-transfers = { workspace = true }

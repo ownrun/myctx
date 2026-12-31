@@ -6,10 +6,10 @@ use jiff::Timestamp;
 use myctx_caller::{Caller, SecretClient, ServiceError};
 use myctx_database::db::DbPools;
 use myctx_database::from_sqlx;
+use myctx_database::records::files::place::UploadPlace;
+use myctx_database::records::texts::StoredText;
 use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid, RowValidated};
-use myctx_records::files::place::UploadPlace;
-use myctx_records::texts::StoredText;
 use myctx_sealing::Keys;
 use myctx_secret::SecretText;
 use myctx_types::{

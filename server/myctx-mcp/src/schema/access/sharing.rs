@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_database::access::requests::RequestedRecord;
 use myctx_database::access::sharing::{CannotSee, FileLeftOut};
-use myctx_records::changes::AccessChanged;
+use myctx_database::changes::AccessChanged;
 use myctx_types::{AclRole, CircleName, MAX_BULK_ARCHIVE_IDS, RecordUuid, Username};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

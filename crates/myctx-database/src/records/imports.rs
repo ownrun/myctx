@@ -2,8 +2,6 @@
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_database::tx::UserTx;
-use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_sealing::Keys;
 use myctx_types::{
     ExternalKey, IMPORTED_OCR_VERSION, LinkRelation, RecordPrefix, RecordText, RecordUuid,
@@ -12,7 +10,9 @@ use myctx_types::{
 use sqlx::Row;
 use sqlx::types::Uuid;
 
-use crate::texts::{StoredText, stored_text, text};
+use crate::records::texts::{StoredText, stored_text, text};
+use crate::tx::UserTx;
+use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 /// A document that has the key already.
 pub struct SavedImport {

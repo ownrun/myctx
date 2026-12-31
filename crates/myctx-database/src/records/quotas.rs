@@ -1,11 +1,11 @@
 //! What a person may still add: an upload is refused before its bytes arrive, and embeddings before they are made.
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_database::db::DbPools;
-use myctx_database::from_sqlx;
 use myctx_types::{QuotaResource, RecordTitle, RecordUuid};
 
-use crate::Records;
-use crate::files::place::UploadPlace;
+use crate::db::DbPools;
+use crate::from_sqlx;
+use crate::records::Records;
+use crate::records::files::place::UploadPlace;
 
 /// What an upload will publish.
 #[derive(Clone, Copy)]

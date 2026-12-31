@@ -47,11 +47,10 @@ const DATABASE: [&str; 17] = [
 ];
 
 /// They have the database, but routes and tools hold them, so they must not hand it out.
-const SERVICES: [&str; 6] = [
+const SERVICES: [&str; 5] = [
     "myctx-connector-host",
     "myctx-database",
     "myctx-identity",
-    "myctx-records",
     "myctx-search",
     "myctx-transfers",
 ];
@@ -526,7 +525,7 @@ fn example(name: &str) -> FoundCrate {
 }
 
 #[rstest]
-#[case::nothing(example("myctx-records"), None)]
+#[case::nothing(example("myctx-search"), None)]
 #[case::feature(
     FoundCrate { features: vec!["test-util".to_owned()], ..example("files") },
     Some("files has Cargo features: test-util.")
@@ -534,9 +533,9 @@ fn example(name: &str) -> FoundCrate {
 #[case::service_gives_database(
     FoundCrate {
         gives_database: vec![("pub pools: DbPools,".to_owned(), "lib.rs".into())],
-        ..example("myctx-records")
+        ..example("myctx-search")
     },
-    Some("myctx-records gives the database or its keys to routes and tools in lib.rs: pub pools: DbPools,")
+    Some("myctx-search gives the database or its keys to routes and tools in lib.rs: pub pools: DbPools,")
 )]
 #[case::other_crate_gives_database(
     FoundCrate {

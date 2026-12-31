@@ -1,6 +1,6 @@
 //! What upload endpoints of the console and of upload links return.
 use myctx_console_api::transfers as wire;
-use myctx_records::files::contents::UploadedFileResult;
+use myctx_database::records::files::contents::UploadedFileResult;
 use myctx_transfers::{MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse};
 use myctx_types::FileStorageKind;
 

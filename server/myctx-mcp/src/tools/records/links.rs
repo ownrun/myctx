@@ -1,5 +1,5 @@
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_records::documents::links::{delete_document_link, upsert_document_link};
+use myctx_database::records::documents::links::{delete_document_link, upsert_document_link};
 use myctx_types::{AuditReason, AuthScope, LinkRelation, ShortDescription};
 use rmcp::model::CallToolResult;
 

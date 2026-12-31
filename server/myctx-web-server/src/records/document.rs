@@ -14,12 +14,12 @@ use myctx_console_api::records::{
     UpdateContentDocumentRequest, VersionChangeView,
 };
 use myctx_database::access::MemberOrder;
-use myctx_records::documents as documents_domain;
-use myctx_records::documents::save::{
+use myctx_database::records::documents as documents_domain;
+use myctx_database::records::documents::save::{
     RecordPatch, VersionedMutationError, normalize_search_aliases,
 };
-use myctx_records::documents::{DocumentLookup, GetDocumentParams, OpenedRecord};
-use myctx_records::trash::restorable_until;
+use myctx_database::records::documents::{DocumentLookup, GetDocumentParams, OpenedRecord};
+use myctx_database::records::trash::restorable_until;
 use myctx_types::{
     AuditReason, RecordKind, RecordPrefix, RecordText, RecordTitle, RecordUuid, Tag, TextOf,
 };

@@ -6,7 +6,7 @@ pub use myctx_console_api::connected_accounts::ConnectedAccountPayload;
 use myctx_console_api::connected_accounts::{
     ConnectedAccountForm, ItemImportPayload, ItemSearchPayload,
 };
-use myctx_records::imports::ImportLink;
+use myctx_database::records::imports::ImportLink;
 use myctx_types::{AuditReason, ConnectorKind, ImapFolder, Tag};
 
 use crate::options::ConnectedAccountDefaults;

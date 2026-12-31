@@ -14,7 +14,7 @@ use myctx_connector_host::{
     EmailFeedOutcome, EmailFeedRequest, SyncAuditContext,
 };
 use myctx_database::access::accounts::{MyAccount, SeesNoAccounts, my_accounts};
-use myctx_records::imports::ImportLink;
+use myctx_database::records::imports::ImportLink;
 use myctx_types::{
     AccountAccess, AuditReason, AuthScope, ConnectedAccountItem, ConnectedAccountName,
     ConnectedAccountStatusFilter, ConnectedAccountUuid, ConnectorKind, DocumentTitle, ImapFolder,

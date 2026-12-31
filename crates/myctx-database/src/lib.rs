@@ -2,7 +2,7 @@
 //!
 //! Never knows: Which web addresses and tools there are, or what happens in the other systems that the server talks to.
 //!
-//! Each topic is a module, so far [`auth`] and [`access`]. Crates that still have queries of their own open a
+//! Each topic is a module, so far [`auth`], [`access`], [`records`] and [`changes`]. Crates that still have queries of their own open a
 //! transaction with [`DbPools`](db::DbPools). Its type says whose rights it has: a [`UserTx`](tx::UserTx) has the
 //! rights of one person or assistant, and a [`SystemTx`](tx::SystemTx) has no person. The caller must commit: a
 //! transaction that is dropped is undone.
@@ -11,7 +11,8 @@
 //! functions check everything themselves. Only what `myctx-server` starts has [`DbPools`](db::DbPools), because those
 //! functions trust their caller.
 //!
-//! It also turns the rows and errors of PostgreSQL into our types. `myctx-admin` uses only this part.
+//! It also turns the rows and errors of PostgreSQL into our types. `myctx-admin` uses only this part, and how
+//! [`records::texts`] reads encrypted columns.
 //!
 //! It logs what the answer of [`from_sqlx`] leaves out: that the database is down, which column cannot be read, or an
 //! error that has no answer of its own. It also logs a failure to undo, and each entry of the log of sign-ins.
@@ -21,9 +22,11 @@
 
 pub mod access;
 pub mod auth;
+pub mod changes;
 pub mod db;
 mod error;
 pub mod options;
+pub mod records;
 mod row;
 mod rule;
 pub mod self_check;

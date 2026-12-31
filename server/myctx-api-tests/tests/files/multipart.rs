@@ -17,10 +17,10 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_config::stores;
 use myctx_config::{Config, S3StoreCliConfig, StoreSecrets};
 use myctx_database::db::DbPools;
+use myctx_database::records::files::contents::NewContents;
+use myctx_database::records::files::place::UploadPlace;
+use myctx_database::records::texts::{RowSealed as _, StoredText};
 use myctx_identity::OAuthState;
-use myctx_records::files::contents::NewContents;
-use myctx_records::files::place::UploadPlace;
-use myctx_records::texts::{RowSealed as _, StoredText};
 use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_server::fixtures::{

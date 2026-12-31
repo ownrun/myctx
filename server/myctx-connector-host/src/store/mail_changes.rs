@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use myctx_caller::{Caller, ServiceError};
 use myctx_connector_api::ItemRef;
+use myctx_database::records::texts::{RowSealed as _, key_error};
 use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid, RowValidated, from_sqlx};
-use myctx_records::texts::{RowSealed as _, key_error};
 use myctx_sealing::{Keys, SealedValue};
 use myctx_types::{
     CallUuid, ConnectedAccountUuid, ExternalKey, MailAction, MailChangeState, MailChangeUuid,

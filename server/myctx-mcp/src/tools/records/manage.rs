@@ -2,10 +2,10 @@
 //! versions.
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_database::access::rights::RecordsToChange;
-use myctx_records::documents::archive::archive_records;
-use myctx_records::files::restore_version;
-use myctx_records::sensitive::set_sensitive;
-use myctx_records::trash::check_ask_to_delete;
+use myctx_database::records::documents::archive::archive_records;
+use myctx_database::records::files::restore_version;
+use myctx_database::records::sensitive::set_sensitive;
+use myctx_database::records::trash::check_ask_to_delete;
 use myctx_types::{AssistantAction, AuditReason, AuthScope};
 use rmcp::model::CallToolResult;
 

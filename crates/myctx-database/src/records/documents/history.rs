@@ -1,12 +1,12 @@
 //! Version list metadata. Historical bodies are read separately.
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{RecordKind, RecordUuid, Sha256Hex, VersionUuid};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
-use crate::Records;
+use crate::records::Records;
+use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 #[derive(Debug)]
 pub struct DocumentHistory {

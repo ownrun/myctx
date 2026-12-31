@@ -7,7 +7,7 @@ use myctx_connector_host::sync::{MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS, account
 use myctx_database::access::accounts::{MyAccount, my_accounts};
 use myctx_database::access::circles::{KnownUser, list_circles, list_known_users};
 use myctx_database::access::{MemberOrder, my_level};
-use myctx_records::files::FileContents;
+use myctx_database::records::files::FileContents;
 use myctx_search::documents::DocumentListRow;
 use myctx_search::lists::{ListQuery, RecordFilter, SharedWith, list_records};
 use myctx_search::orientation::orientation;

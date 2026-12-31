@@ -6,8 +6,8 @@ use myctx_caller::ServiceError;
 use myctx_console_api::endpoints;
 use myctx_console_api::records::AttachedRecordView;
 use myctx_database::access::readers::who_reads_versions;
-use myctx_records::documents::history;
-use myctx_records::files::own_attached;
+use myctx_database::records::documents::history;
+use myctx_database::records::files::own_attached;
 
 use super::views::history_view;
 use crate::ConsoleState;

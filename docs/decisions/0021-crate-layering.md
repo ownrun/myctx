@@ -417,11 +417,12 @@ This is the place after the move. [Section 5](#5-what-is-not-built-yet) says wha
 
 ## 5. What is not built yet
 
-The topics `auth` and `access` have moved. `myctx-records`, `myctx-caller` and the other queries in the workflows still
-are as before. Until a topic moves, new code for it goes to the crate that has it now. Each step is a pull request of
+The topics `auth`, `access`, `records` and `changes` have moved. `myctx-caller` and the queries in the workflows still are
+as before. Until a topic moves, new code for it goes to the crate that has it now. Each step is a pull request of
 its own:
 
-1. `records` moves, one module after the other.
+1. `Records` and `Changes` go away, and `Database` gets the keys and the days in the trash. The two topics moved in one
+   step, because their modules use each other, and in several steps private functions would have been public for a while.
 2. The queries of uploads, connected accounts and search move. `records` gets the function that notes where the bytes of
    a file are, and `connected_accounts` the settings of assistants for each account and the clean-up of its own links.
 3. Each workflow gets an error of its own, and `ServiceError` loses what only they need. Then `Caller` and the errors

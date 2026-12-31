@@ -497,7 +497,7 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
 #[test]
 fn the_upload_page_names_who_can_open_the_file() -> anyhow::Result<()> {
     let readers = |others| {
-        anyhow::Ok(myctx_records::files::place::UploadReaders {
+        anyhow::Ok(myctx_database::records::files::place::UploadReaders {
             space: SpaceName::try_new("family")?,
             sensitive: others == 1,
             people: vec![Username::try_new("alice")?, Username::try_new("bob")?],

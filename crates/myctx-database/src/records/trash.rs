@@ -2,19 +2,17 @@
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_database::access::circles::require_document_owner;
-use myctx_database::access::readers::who_can_open_in_tx;
-use myctx_database::access::rights::{
-    RecordsToChange, check_assistant_all, check_seen, read_owned,
-};
-use myctx_database::access::sharing::{FileLeftOut, RecordName};
-use myctx_database::tx::UserTx;
-use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::Records;
+use crate::access::circles::require_document_owner;
+use crate::access::readers::who_can_open_in_tx;
+use crate::access::rights::{RecordsToChange, check_assistant_all, check_seen, read_owned};
+use crate::access::sharing::{FileLeftOut, RecordName};
+use crate::records::Records;
+use crate::tx::UserTx;
+use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 
 #[derive(Debug, Clone)]
 pub struct TrashEntry {

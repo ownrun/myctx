@@ -9,8 +9,8 @@ use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_console_api::access::{ChangeAccessRequest, LeaveRecordsRequest, MoveRecordsRequest};
 use myctx_console_api::endpoints;
 use myctx_database::access::rights::RecordsToChange;
+use myctx_database::changes::{AccessChanged, ConsoleAnswer, change_in_console};
 use myctx_identity::WebSessionUser;
-use myctx_records::changes::{AccessChanged, ConsoleAnswer, change_in_console};
 use myctx_types::{
     AclRole, AssistantAction, AuditReason, CircleAccess, MAX_BULK_ARCHIVE_IDS, RecordUuid,
     Sha256Hex, ShareWith,

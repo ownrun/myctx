@@ -32,7 +32,6 @@ myctx-blobs = { workspace = true }
 myctx-connector-api = { workspace = true }
 myctx-console-api = { workspace = true }
 myctx-identity = { workspace = true }
-myctx-records = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-search = { workspace = true }

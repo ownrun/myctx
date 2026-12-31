@@ -5,7 +5,7 @@
 //! A circle is a group of people who share records. PostgreSQL decides who may open and change what. This module changes
 //! who gets access, and says why something was refused. Whoever changes records asks [`rights`] first.
 //!
-//! It also keeps what assistants ask the person for, and the answers. `myctx-records` makes the change.
+//! It also keeps what assistants ask the person for, and the answers. `changes` makes the change.
 
 pub mod accounts;
 pub mod actions;

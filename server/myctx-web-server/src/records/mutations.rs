@@ -13,11 +13,11 @@ use myctx_console_api::records::{
     VersionMutationRequest,
 };
 use myctx_database::access::rights::{ChangedRecords, RecordsToChange};
+use myctx_database::records::documents::archive::archive_records;
+use myctx_database::records::documents::links::{delete_document_link, upsert_document_link};
+use myctx_database::records::files::restore_version;
+use myctx_database::records::sensitive::set_sensitive;
 use myctx_identity::WebSessionUser;
-use myctx_records::documents::archive::archive_records;
-use myctx_records::documents::links::{delete_document_link, upsert_document_link};
-use myctx_records::files::restore_version;
-use myctx_records::sensitive::set_sensitive;
 use myctx_types::{AssistantAction, AuditReason, RecordUuid};
 
 use super::document::reload_first;

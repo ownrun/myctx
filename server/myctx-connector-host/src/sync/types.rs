@@ -3,7 +3,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_connector_api::{DocumentDetails, Preview};
-use myctx_records::imports::ImportLink;
+use myctx_database::records::imports::ImportLink;
 use myctx_types::{
     AuditReason, ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind,
     DocumentTitle, ExternalKey, RecordPrefix, RecordUuid, SpaceName, SyncPart, UserId, Username,

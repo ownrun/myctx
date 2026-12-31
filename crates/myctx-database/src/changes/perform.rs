@@ -1,18 +1,18 @@
 //! Make the change: every action asks the service that has it.
 use jiff::Timestamp;
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_database::access::accounts::set_assistant_account_in_tx;
-use myctx_database::access::agents;
-use myctx_database::access::agents::limits::{assistant_now, merged};
-use myctx_database::access::circles::{self, InviteCircleMemberParams};
-use myctx_database::access::rights::{RecordsToChange, lock_owned};
-use myctx_database::access::sharing::{AccessChange, FileLeftOut, change_access_in_tx};
-use myctx_database::tx::UserTx;
 use myctx_types::{
     AccountAccess, AssistantAction, RecordUuid, ShareWith, ShortDescription, UnshareWith, UserId,
 };
 
-use crate::trash::{attached_in_tx, delete_in_tx, delete_version_in_tx};
+use crate::access::accounts::set_assistant_account_in_tx;
+use crate::access::agents;
+use crate::access::agents::limits::{assistant_now, merged};
+use crate::access::circles::{self, InviteCircleMemberParams};
+use crate::access::rights::{RecordsToChange, lock_owned};
+use crate::access::sharing::{AccessChange, FileLeftOut, change_access_in_tx};
+use crate::records::trash::{attached_in_tx, delete_in_tx, delete_version_in_tx};
+use crate::tx::UserTx;
 
 /// What the assistant learns about the change, beside the records.
 #[derive(Debug, Default)]

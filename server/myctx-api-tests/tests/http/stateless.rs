@@ -10,7 +10,7 @@ use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_caller::Caller;
 use myctx_config::{DbRole, PoolConnections};
 use myctx_database::db::DbPools;
-use myctx_records::files::place::UploadPlace;
+use myctx_database::records::files::place::UploadPlace;
 use myctx_sealing::Keys;
 use myctx_server::options::pool_options;
 use myctx_server::{ServerComponents, build_app};

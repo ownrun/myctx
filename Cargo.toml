@@ -30,7 +30,6 @@ members = [
   "server/myctx-connector-imap",
   "server/myctx-identity",
   "server/myctx-mcp",
-  "server/myctx-records",
   "server/myctx-search",
   "server/myctx-server",
   "server/myctx-test-basics",
@@ -112,7 +111,6 @@ myctx-markdown = { path = "crates/myctx-markdown" }
 myctx-mcp = { path = "server/myctx-mcp" }
 myctx-net-guard = { path = "crates/myctx-net-guard" }
 myctx-pinned-dir = { path = "crates/myctx-pinned-dir" }
-myctx-records = { path = "server/myctx-records" }
 myctx-s3 = { path = "crates/myctx-s3" }
 myctx-schema = { path = "crates/myctx-schema" }
 myctx-sealing = { path = "crates/myctx-sealing" }
