@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 use anyhow::Result;
+pub use feed::account_of_cursor;
 pub use import::query_connected_account_import_stats;
 pub use item::account_of_item;
 pub use management::TestFailure;

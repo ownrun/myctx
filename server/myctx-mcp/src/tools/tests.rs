@@ -23,7 +23,7 @@ use crate::schema::records::links::{ManageRecordLinksAction, ManageRecordLinksIn
 use crate::schema::records::manage::{ManageRecordAction, ManageRecordInput};
 use crate::schema::records::read::GetRecordInput;
 use crate::schema::records::save::SaveRecordInput;
-use crate::schema::search::{OrientInput, SearchRecordsInput};
+use crate::schema::search::{OrientInput, SearchInput};
 use crate::schema::transfers::{CreateUploadLinkInput, UploadFileInput};
 
 fn test_file_options() -> FileOptions {
@@ -179,7 +179,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     let vault_read = auth_with_scopes(&[AuthScope::VaultRead])?;
     let nothing = auth_with_scopes(&[])?;
 
-    // 1. get_record requires context:read, orient that or vault:read, and some filters of search_records too
+    // 1. get_record requires context:read, orient that or vault:read, and some filters of search too
     let err = orient(&deps, &nothing, OrientInput::default())
         .await
         .err()
@@ -189,27 +189,27 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     // Without the right to find documents, an empty list would look like a document without files.
     let document = Some(Uuid::now_v7().to_string());
     for input in [
-        SearchRecordsInput {
+        SearchInput {
             kind: Some(RecordKind::Document),
-            ..SearchRecordsInput::default()
+            ..SearchInput::default()
         },
-        SearchRecordsInput {
+        SearchInput {
             document_id: document,
-            ..SearchRecordsInput::default()
+            ..SearchInput::default()
         },
-        SearchRecordsInput {
+        SearchInput {
             attached: Some(false),
-            ..SearchRecordsInput::default()
+            ..SearchInput::default()
         },
-        SearchRecordsInput {
+        SearchInput {
             shared_with: Some("bob".into()),
-            ..SearchRecordsInput::default()
+            ..SearchInput::default()
         },
     ] {
-        let err = search_records(&deps, &vault_read, input)
+        let err = search(&deps, &vault_read, input)
             .await
             .err()
-            .context("search_records must not hide that the right is missing")?;
+            .context("search must not hide that the right is missing")?;
         assert_insufficient_scope(err, &["context:read"])?;
     }
 
@@ -409,10 +409,10 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("get_record must reject a token without a scope")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
-    let err = search_records(&deps, &nothing, SearchRecordsInput::default())
+    let err = search(&deps, &nothing, SearchInput::default())
         .await
         .err()
-        .context("search_records must reject a token without a scope")?;
+        .context("search must reject a token without a scope")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
     let upload_link = |document_id: Option<String>| CreateUploadLinkInput {

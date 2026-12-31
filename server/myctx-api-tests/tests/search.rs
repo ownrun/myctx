@@ -110,9 +110,7 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
 
     // A name is searchable before extraction. A replaced file keeps its name.
     for (query, expected) in [("one", vec![&file["id"]]), ("renamed", vec![])] {
-        let hits = env
-            .tool_ok(&jwt, "search_records", json!({"query":query}))
-            .await?;
+        let hits = env.search_records(&jwt, json!({"query":query})).await?;
         let found: Vec<_> = json_arr(&hits, "records")?
             .iter()
             .map(|hit| &hit["id"])
@@ -138,9 +136,7 @@ pub async fn titles(env: &TestServer) -> Result<()> {
     tx.commit().await?;
 
     let args = json!({"query":"REVIEW repo"});
-    let result = env
-        .tool_ok(&env.alice_jwt()?, "search_records", args.clone())
-        .await?;
+    let result = env.search_records(&env.alice_jwt()?, args.clone()).await?;
     let titles = result["records"]
         .as_array()
         .context("title matches")?
@@ -156,7 +152,7 @@ pub async fn titles(env: &TestServer) -> Result<()> {
             "Message"
         ]
     );
-    let bob = env.tool_ok(&env.bob_jwt()?, "search_records", args).await?;
+    let bob = env.search_records(&env.bob_jwt()?, args).await?;
     assert_eq!(bob["records"], json!([]));
 
     let alice = env.alice_web().await?;
@@ -287,11 +283,7 @@ async fn check_parallel_search(env: &TestServer, jwt: &str) -> Result<()> {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    let search = env.tool_ok(
-        jwt,
-        "search_records",
-        json!({"query":"review repo","limit":1}),
-    );
+    let search = env.search_records(jwt, json!({"query":"review repo","limit":1}));
     let (_, result) = tokio::try_join!(
         async {
             tokio::time::timeout(Duration::from_secs(5), wait_for_both)
@@ -381,11 +373,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
     check_parallel_search(env, &jwt).await?;
     for limit in [1, 10, 30] {
         let result = env
-            .tool_ok(
-                &jwt,
-                "search_records",
-                json!({"query":"review repo","limit":limit}),
-            )
+            .search_records(&jwt, json!({"query":"review repo","limit":limit}))
             .await?;
         let first = &result["records"][0];
         assert_eq!(first["id"], article.to_string());
@@ -408,11 +396,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
     assert_eq!(console["records"][0]["title"], "Message 40");
     for limit in [1, 10, 30] {
         let result = env
-            .tool_ok(
-                &jwt,
-                "search_records",
-                json!({"query":"changes","limit":limit}),
-            )
+            .search_records(&jwt, json!({"query":"changes","limit":limit}))
             .await?;
         let hits = result["records"].as_array().context("MCP hits")?;
         assert_eq!(hits.len(), limit);
@@ -430,11 +414,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
     }
     assert_eq!(take_inputs(inputs).await, ["changes"; 4]);
     let unavailable = env
-        .tool_ok(
-            &jwt,
-            "search_records",
-            json!({"query":"repo changes","limit":1}),
-        )
+        .search_records(&jwt, json!({"query":"repo changes","limit":1}))
         .await?;
     assert_eq!(unavailable["records"].as_array().context("hits")?.len(), 1);
     assert_eq!(unavailable["records"][0]["match_type"], "fts");
@@ -446,7 +426,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
         json!({"query":"\"review repo\""}),
         json!({"query":"review repo","tags":["absent"]}),
     ] {
-        let result = env.tool_ok(&jwt, "search_records", args).await?;
+        let result = env.search_records(&jwt, args).await?;
         assert!(
             result["records"]
                 .as_array()
@@ -469,11 +449,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
         )
         .await?;
     let mcp = env
-        .tool_ok(
-            &jwt,
-            "search_records",
-            json!({"query":"REVIEW repo","limit":1}),
-        )
+        .search_records(&jwt, json!({"query":"REVIEW repo","limit":1}))
         .await?;
     let web = alice
         .get_json("/api/content/records?kind=document&query=REVIEW%20repo&limit=1")
@@ -625,7 +601,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     let alice = env.alice_web().await?;
     let jwt = env.alice_jwt()?;
     let limited = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read")?;
-    let search = |query: &str| env.tool_ok(&jwt, "search_records", json!({"query":query}));
+    let search = |query: &str| env.search_records(&jwt, json!({"query":query}));
     let literal = search("receipt").await?;
     assert_eq!(literal["records"][0]["id"], json!(public));
     assert!(
@@ -637,11 +613,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     assert_eq!(prefix["records"][0]["id"], doc.to_string());
     assert!(inputs.lock().await.is_empty());
     let filtered = env
-        .tool_ok(
-            &jwt,
-            "search_records",
-            json!({"query":"expenses","tags":["unrelated"]}),
-        )
+        .search_records(&jwt, json!({"query":"expenses","tags":["unrelated"]}))
         .await?;
     assert_eq!(filtered["records"], json!([]));
     assert!(inputs.lock().await.is_empty(), "nothing in scope to rank");
@@ -664,7 +636,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     assert_eq!(console("kind=file&").await?, found);
     assert_eq!(console("kind=document&").await?, json!([]));
     let limited_result = env
-        .tool_ok(&limited, "search_records", json!({"query":"expenses"}))
+        .search_records(&limited, json!({"query":"expenses"}))
         .await?;
     assert_eq!(limited_result["records"], json!([]));
 
@@ -695,7 +667,7 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
         .await
     };
     let jwt = env.alice_jwt()?;
-    let search = || env.tool_ok(&jwt, "search_records", json!({"query":"expenses"}));
+    let search = || env.search_records(&jwt, json!({"query":"expenses"}));
     let (_shutdown, stop) = watch::channel(false);
     let workers = || {
         run_indexer(
@@ -748,7 +720,7 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
         ["green expenses", "green expenses"]
     );
     // Nothing is close to this query. A wider cutoff applies to one model.
-    let unrelated = || env.tool_ok(&jwt, "search_records", json!({"query":"airfare"}));
+    let unrelated = || env.search_records(&jwt, json!({"query":"airfare"}));
     let cutoff = async |name: &str, distance: f64| {
         manage(ModelAction::Cutoff {
             name: name.parse()?,
@@ -901,12 +873,10 @@ pub async fn filtered_search(env: &TestServer) -> Result<()> {
         assert_eq!(page["records"][0]["id"], id.to_string(), "{filter}");
     }
     let args = json!({"query":"repo review","limit":1,"expiring_within_days":3});
-    let found = env
-        .tool_ok(&env.alice_jwt()?, "search_records", args.clone())
-        .await?;
+    let found = env.search_records(&env.alice_jwt()?, args.clone()).await?;
     assert_eq!(found["records"][0]["id"], id.to_string());
     assert!(found.get("next_cursor").is_none(), "{found}");
-    let hidden = env.tool_ok(&env.bob_jwt()?, "search_records", args).await?;
+    let hidden = env.search_records(&env.bob_jwt()?, args).await?;
     assert_eq!(hidden["records"], json!([]));
     sorted_pages(env).await
 }

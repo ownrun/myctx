@@ -1,13 +1,15 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AccountAccess, AclRole, ArchivedFilter, CircleName, ConnectedAccountName, ConnectedAccountUuid,
-    ConnectorKind, FileKind, PageNumber, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
-    SyncMode, SyncPart, Username,
+    AccountAccess, AclRole, ArchivedFilter, CircleName, ConnectedAccountName,
+    ConnectedAccountStatusFilter, ConnectedAccountUuid, ConnectorKind, FileKind, PageNumber,
+    RecordKind, RecordLevel, RecordPrefix, RecordUuid, SyncMode, SyncPart, Username,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use strum::IntoStaticStr;
 
 use super::access::sharing::CircleSummary;
+use super::connected_accounts::ConnectedAccountSearchHit;
 use super::records::files::AttachedDocument;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -16,12 +18,46 @@ pub struct OrientInput {
     pub space: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, IntoStaticStr)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+#[schemars(inline)]
+pub enum SearchPlace {
+    Myctx,
+    ConnectedFiles,
+    Mail,
+}
+
+impl SearchPlace {
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+}
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SearchRecordsInput {
-    /// Omit to browse, last changed first.
+pub struct SearchInput {
+    /// Omit for the newest.
     pub query: Option<String>,
-    /// Default both.
+    /// Default `myctx`.
+    #[serde(rename = "in")]
+    pub places: Option<Vec<SearchPlace>>,
+    /// Only this connected account, without `in`.
+    pub account_id: Option<String>,
+    /// `next_cursor` of one group, with the same inputs. Continues only that group.
+    pub cursor: Option<String>,
+    /// For each place, 1..=30 (default 10).
+    pub limit: Option<u32>,
+    /// Only `mail`, like the next three.
+    pub from: Option<String>,
+    /// `YYYY-MM-DD`, inclusive.
+    pub since: Option<String>,
+    /// Exclusive.
+    pub before: Option<String>,
+    pub folder: Option<String>,
+    /// Only `mail` and `connected_files`: the copy in myctx.
+    pub status: Option<ConnectedAccountStatusFilter>,
+    /// Only `myctx`, like all that follow.
     pub kind: Option<RecordKind>,
     pub space: Option<String>,
     /// This prefix and below.
@@ -40,10 +76,6 @@ pub struct SearchRecordsInput {
     pub attached: Option<bool>,
     /// Person or circle: what they can open. Your own name: what others share with you. Only with `limit`, `cursor`, `archived`.
     pub shared_with: Option<String>,
-    /// 1..=30 (default 10).
-    pub limit: Option<u32>,
-    /// `next_cursor`, with the same inputs.
-    pub cursor: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -104,7 +136,7 @@ pub struct OrientConnectedAccountSummary {
 
 #[derive(Debug, Serialize)]
 pub struct OrientAccountDetails {
-    /// Those that `search_account_items` can take, if it can filter this connected account.
+    /// Those that `search` can take, if it can filter this connected account.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folders: Option<Vec<SyncPart>>,
     pub sync_mode: SyncMode,
@@ -173,6 +205,8 @@ pub struct OrientOutput {
     pub recent_records: Vec<RecentRecordSummary>,
     pub expiring_soon: Vec<ExpiringDocumentSummary>,
     pub expiring_has_more: bool,
+    /// What `search` can reach for this person.
+    pub search_in: Vec<PlaceToSearch>,
     /// All of the person. Missing if there are none, or if the assistant may not see them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connected_accounts: Option<Vec<OrientConnectedAccountSummary>>,
@@ -230,16 +264,110 @@ pub struct FileHit {
     pub attached_to: Vec<AttachedDocument>,
 }
 
+/// A place and, if it is not myctx, the names of the connected accounts there.
 #[derive(Debug, Serialize)]
-pub struct SearchRecordsOutput {
-    pub records: Vec<SearchHit>,
+pub struct PlaceToSearch {
+    #[serde(rename = "in")]
+    pub place: SearchPlace,
+    pub speed: Speed,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<ConnectedAccountName>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Speed {
+    Fast,
+    Slow,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchOutput {
+    /// One for myctx and one for each connected account. Their results cannot be put into one order.
+    pub groups: Vec<SearchGroup>,
+    /// The slow places that the person has and that this search left out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_searched: Vec<PlaceToSearch>,
+    /// Places from `in` without a connected account.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_connected: Vec<SearchPlace>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchGroup {
+    #[serde(rename = "in")]
+    pub place: SearchPlace,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub account: Option<SearchedAccount>,
+    pub state: SearchState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Can be empty although there is a next page, because of `status`.
+    pub hits: SearchHits,
     /// Missing at the end.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// Filters that this place does not have.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<&'static str>,
     /// The search ended at its limit, so there may be more. Only a narrower one finds them.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub narrow_search: bool,
     /// `file_type` left out files that need approval.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub needs_approval_left_out: bool,
+}
+
+impl SearchGroup {
+    pub fn of(place: SearchPlace, account: Option<SearchedAccount>) -> Self {
+        Self {
+            place,
+            account,
+            state: SearchState::Ok,
+            error: None,
+            hits: SearchHits::Items(Vec::new()),
+            next_cursor: None,
+            ignored: Vec::new(),
+            narrow_search: false,
+            needs_approval_left_out: false,
+        }
+    }
+
+    pub fn without_hits(
+        place: SearchPlace,
+        account: SearchedAccount,
+        state: SearchState,
+        error: String,
+    ) -> Self {
+        Self {
+            state,
+            error: Some(error),
+            ..Self::of(place, Some(account))
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchedAccount {
+    pub account_id: ConnectedAccountUuid,
+    pub account_name: ConnectedAccountName,
+    /// The folder of a mailbox that was searched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<SyncPart>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchState {
+    Ok,
+    TimedOut,
+    Failed,
+    NotAllowed,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum SearchHits {
+    Records(Vec<SearchHit>),
+    Items(Vec<ConnectedAccountSearchHit>),
 }

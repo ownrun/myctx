@@ -60,7 +60,7 @@ What confirms an action depends on what can go wrong:
 | Action | Console | Assistant: ordinary | Assistant: sensitive | MCP | Server |
 | --- | --- | --- | --- | --- | --- |
 | Overview, tags and prefixes | At once | At once | At once | `orient` | `GET /api/content/overview` |
-| Search and browse, also what somebody shares | At once | At once | At once, by title, tags and prefix only | `search_records` | `GET /api/content/records` |
+| Search and browse, also what somebody shares | At once | At once | At once, by title, tags and prefix only | `search` | `GET /api/content/records` |
 | Open a document or the text of a file | At once | At once | Approval | `get_record` | `GET /api/content/records/{id}` |
 | Open a file | At once | At once | Approval | `get_record`, for links with `file_as: download` | `GET /api/content/files/{id}` |
 | See links and attached files | At once | At once | At once | `get_record` | `GET /api/content/records/{id}/relations`, `GET /api/content/records/{id}/attached` |
@@ -131,10 +131,10 @@ hides it from everybody. Only its owners still see it, in the trash.
 | MCP tool | Archived record | Deleted record |
 | --- | --- | --- |
 | `orient` | Hidden. Archived circles are shown by name | Hidden |
-| `search_records` | Hidden. `archived` adds it to the others or shows nothing else. With `shared_with` it is shown for another person or a circle, and hidden for the person's own name | Hidden |
+| `search` in `myctx` | Hidden. `archived` adds it to the others or shows nothing else. With `shared_with` it is shown for another person or a circle, and hidden for the person's own name | Hidden |
 | `get_record` | Opens by ID, a document also by `external_key`, and is shown on other records | `NOT_FOUND` |
-| `search_account_items` | Marked as `archived` | Left out. After the clean-up it is `dismissed` |
-| `import_account_items` | Changes nothing: `archived_skip`. A single mail of a sensitive conversation without an approval: `APPROVAL_REQUIRED` | `NOT_FOUND`. After the clean-up it imports it again |
+| `search` in `mail` and `connected_files` | Marked as `archived` | Left out. After the clean-up it is `dismissed` |
+| `import_connected_items` | Changes nothing: `archived_skip`. A single mail of a sensitive conversation without an approval: `APPROVAL_REQUIRED` | `NOT_FOUND`. After the clean-up it imports it again |
 
 <details>
 <summary><b>Details and exceptions</b></summary>
@@ -175,9 +175,9 @@ For all but the first and **Add a connected account**, the account has to be [se
 | Action | Console | Assistant | MCP | Server |
 | --- | --- | --- | --- | --- |
 | See the connected accounts | At once | At once | `orient` | `GET /api/connected-accounts` |
-| Browse and search | At once | At once | `search_account_items` | `POST /api/connected-accounts/items/search` |
-| Look at one message or document | At once | At once. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `get_account_item` | `POST /api/connected-accounts/items/preview` |
-| Import | At once | At once. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `import_account_items` | `POST /api/connected-accounts/items/import` |
+| Browse and search | At once | At once | `search` | `POST /api/connected-accounts/items/search` |
+| Look at one message or document | At once | At once. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `get_connected_item` | `POST /api/connected-accounts/items/preview` |
+| Import | At once | At once. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `import_connected_items` | `POST /api/connected-accounts/items/import` |
 | Add a connected account | The person enters the password | It prepares a link, and the person enters the password there | `manage_connected_account: setup_link` | `POST /api/connected-accounts`, `GET /api/connected-accounts/draft/{tok}` |
 | Change the name, or turn it or its sync on or off | At once | It gives a link to the page | `orient` | `PUT /api/connected-accounts/{id}`, `POST /api/connected-accounts/{id}/toggle` |
 | Change the server, login, folders or rules | At once | It gives a link to the page | `orient` | `PUT /api/connected-accounts/{id}` |

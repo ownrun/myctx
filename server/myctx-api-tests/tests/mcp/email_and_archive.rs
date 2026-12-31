@@ -74,19 +74,24 @@ pub async fn on_demand_email(
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
 
-    // 13.1 `search_account_items` returns matching header with `import_status: "new"` and ZERO DB writes
+    // 13.1 `search` returns matching header with `import_status: "new"` and ZERO DB writes
     let searched = env
         .tool_ok(
             alice_jwt,
-            "search_account_items",
+            "search",
             json!({ "account_id": manual_connected_account_id, "query": "I-485" }),
         )
         .await?;
-    let hit0 = &searched["items"][0];
-    assert_eq!(json_arr(&searched, "items")?.len(), 1);
-    assert!(searched.get("next_cursor").is_none(), "{searched}");
-    assert_eq!(hit0["account_id"], manual_connected_account_id);
-    assert_eq!(hit0["kind"], "imap");
+    assert_eq!(json_arr(&searched, "groups")?.len(), 1);
+    let group = &searched["groups"][0];
+    let hit0 = &group["hits"][0];
+    assert_eq!(json_arr(group, "hits")?.len(), 1);
+    assert!(group.get("next_cursor").is_none(), "{searched}");
+    assert_eq!(group["account_id"], manual_connected_account_id);
+    assert_eq!(
+        (&group["in"], &group["state"]),
+        (&json!("mail"), &json!("ok"))
+    );
     assert_eq!(hit0["subject"], "I-485 Receipt Notice");
     assert_eq!(hit0["has_attachments"], true);
     assert_eq!(hit0["import_status"], "new");
@@ -96,13 +101,7 @@ pub async fn on_demand_email(
         .into_iter()
         .for_each(|inside| assert!(hit0.get(inside).is_none(), "{hit0}"));
     let listed = json_str(hit0, "item")?.to_string();
-    assert_eq!(
-        searched["connected_accounts"][0]["account_id"],
-        manual_connected_account_id
-    );
-    assert_eq!(searched["connected_accounts"][0]["folder"], "INBOX");
-    assert_eq!(searched["connected_accounts"][0]["hit_count"], 1);
-    assert_eq!(searched["connected_accounts"][0]["new_count"], 1);
+    assert_eq!(group["folder"], "INBOX");
 
     // 13.1b `manage_connected_account(dismiss / undismiss)` on IMAP email + cross-user NOT_FOUND
     env.tool_err(
@@ -141,7 +140,7 @@ pub async fn on_demand_email(
 
     // 13.2 `get_account_item` reads full body + attachment summary with ZERO DB writes
     let got_email = env
-        .tool_ok(alice_jwt, "get_account_item", json!({ "item": listed }))
+        .tool_ok(alice_jwt, "get_connected_item", json!({ "item": listed }))
         .await?;
     assert_eq!(got_email["kind"], "imap");
     assert_eq!(got_email["folder"], "INBOX");
@@ -161,14 +160,14 @@ pub async fn on_demand_email(
             .await?;
     assert_eq!(
         documents_after_preview, documents_before_search,
-        "search_account_items and get_account_item must be strictly read-only"
+        "search and get_connected_item must be strictly read-only"
     );
 
     // 13.3 `import_account_items` imports email + PDF attachment + links `evidence_for` -> `dossier_id`
     let imp1 = env
         .tool_ok(
             alice_jwt,
-            "import_account_items",
+            "import_connected_items",
             json!({
                 "items": [listed],
                 "tags": ["uscis"],
@@ -212,7 +211,7 @@ pub async fn on_demand_email(
     let imp_thread = env
         .tool_ok(
             alice_jwt,
-            "import_account_items",
+            "import_connected_items",
             json!({
                 "items": mails(&manual_connected_account_id, &[202, 203]),
                 "tags": ["thread-test"],
@@ -240,7 +239,7 @@ pub async fn on_demand_email(
     let reply = env
         .tool_ok(
             alice_jwt,
-            "import_account_items",
+            "import_connected_items",
             json!({
                 "items": mails(&manual_connected_account_id, &[202, 203, 204]),
                 "reason": "import the reply"
@@ -261,21 +260,19 @@ pub async fn on_demand_email(
     let searched2 = env
         .tool_ok(
             alice_jwt,
-            "search_account_items",
+            "search",
             json!({ "account_id": manual_connected_account_id, "query": "I-485" }),
         )
         .await?;
-    assert_eq!(searched2["items"][0]["import_status"], "imported");
-    assert_eq!(
-        searched2["items"][0]["existing_document_id"],
-        imported_email_document_id
-    );
-    assert_eq!(searched2["items"][0]["existing_space"], env.alice_space);
+    let again = &searched2["groups"][0]["hits"][0];
+    assert_eq!(again["import_status"], "imported");
+    assert_eq!(again["existing_document_id"], imported_email_document_id);
+    assert_eq!(again["existing_space"], env.alice_space);
 
     let imp2 = env
         .tool_ok(
             alice_jwt,
-            "import_account_items",
+            "import_connected_items",
             json!({
                 "items": [listed],
                 "link_to_id": exhibit_id,
@@ -350,16 +347,19 @@ pub async fn on_demand_email(
     let searched_arch = env
         .tool_ok(
             alice_jwt,
-            "search_account_items",
+            "search",
             json!({ "account_id": manual_connected_account_id, "query": "I-485" }),
         )
         .await?;
-    assert_eq!(searched_arch["items"][0]["import_status"], "archived");
+    assert_eq!(
+        searched_arch["groups"][0]["hits"][0]["import_status"],
+        "archived"
+    );
 
     let imp_arch = env
         .tool_ok(
             alice_jwt,
-            "import_account_items",
+            "import_connected_items",
             json!({
                 "items": [listed],
                 "reason": "archived email must not zombie re-import"
@@ -374,7 +374,7 @@ pub async fn on_demand_email(
     let bad_uv_get = env
         .tool_err(
             alice_jwt,
-            "get_account_item",
+            "get_connected_item",
             json!({ "item": old_mail(&manual_connected_account_id, 202) }),
             "EXTERNAL_KEY_CONFLICT",
         )
@@ -383,7 +383,7 @@ pub async fn on_demand_email(
 
     env.tool_err(
         alice_jwt,
-        "import_account_items",
+        "import_connected_items",
         json!({
             "items": [old_mail(&manual_connected_account_id, 202)],
             "reason": "mismatched uidvalidity must fail"
@@ -395,21 +395,21 @@ pub async fn on_demand_email(
     // 13.7 Cross-user isolation: Bob gets NOT_FOUND on Alice's connected account across all 3 tools
     env.tool_err(
         bob_jwt,
-        "search_account_items",
+        "search",
         json!({ "account_id": manual_connected_account_id, "query": "I-485" }),
         "NOT_FOUND",
     )
     .await?;
     env.tool_err(
         bob_jwt,
-        "get_account_item",
+        "get_connected_item",
         json!({ "item": listed }),
         "NOT_FOUND",
     )
     .await?;
     env.tool_err(
         bob_jwt,
-        "import_account_items",
+        "import_connected_items",
         json!({
             "items": [listed],
             "reason": "cross-user import must fail"
@@ -450,54 +450,60 @@ pub async fn on_demand_email(
 
     env.tool_err(
         alice_jwt,
-        "search_account_items",
-        json!({ "kind": "paperless", "folder": "INBOX" }),
+        "search",
+        json!({ "in": ["connected_files"], "folder": "INBOX" }),
         "INVALID_INPUT",
     )
     .await?;
-    // Without a kind, only the connected accounts that can filter are asked.
+    // Paperless has no folders and senders. It says so and gives all that it finds.
     let filtered = env
         .tool_ok(
             alice_jwt,
-            "search_account_items",
-            json!({ "folder": "inbox", "from": "uscis" }),
+            "search",
+            json!({ "in": ["mail", "connected_files"], "folder": "inbox", "from": "uscis" }),
         )
         .await?;
-    let asked = json_arr(&filtered, "connected_accounts")?;
-    assert_eq!(asked.len(), 1);
-    assert_eq!(
-        (&asked[0]["kind"], &asked[0]["folder"]),
-        (&json!("imap"), &json!("INBOX"))
-    );
+    let asked = json_arr(&filtered, "groups")?;
+    assert_eq!(asked.len(), 2, "{filtered}");
+    let of = |place: &str| {
+        asked
+            .iter()
+            .find(|group| group["in"] == place)
+            .context("group")
+    };
+    let (mailbox, scans) = (of("mail")?, of("connected_files")?);
+    assert_eq!(mailbox["folder"], "INBOX");
+    assert!(mailbox.get("ignored").is_none(), "{mailbox}");
+    assert_eq!(scans["ignored"], json!(["from", "folder"]));
+    assert_eq!(json_arr(scans, "hits")?.len(), 1);
     let nobody = env
         .tool_ok(
             alice_jwt,
-            "search_account_items",
-            json!({ "folder": "School", "from": "nobody@example.com" }),
+            "search",
+            json!({ "in": ["mail"], "folder": "School", "from": "nobody@example.com" }),
         )
         .await?;
-    let asked = json_arr(&nobody, "connected_accounts")?;
+    let nothing = &nobody["groups"][0];
     assert_eq!(
-        (&asked[0]["ok"], &asked[0]["folder"]),
-        (&json!(true), &json!("School"))
+        (&nothing["state"], &nothing["folder"], &nothing["hits"]),
+        (&json!("ok"), &json!("School"), &json!([]))
     );
-    assert!(json_arr(&nobody, "items")?.is_empty());
 
     let pl_searched = env
         .tool_ok(
             alice_jwt,
-            "search_account_items",
-            json!({ "kind": "paperless", "query": "Lease" }),
+            "search",
+            json!({ "in": ["connected_files"], "query": "Lease" }),
         )
         .await?;
-    assert_eq!(json_arr(&pl_searched, "items")?.len(), 1);
-    let pl_hit = &pl_searched["items"][0];
-    assert_eq!(pl_hit["kind"], "paperless");
+    let pl_group = &pl_searched["groups"][0];
+    assert_eq!(json_arr(pl_group, "hits")?.len(), 1);
+    let pl_hit = &pl_group["hits"][0];
     assert_eq!(pl_hit["title"], "2026 Lease Agreement");
     assert_eq!(pl_hit["correspondent"], "Oakwood Realty");
     assert_eq!(pl_hit["import_status"], "new");
     let scan = json_str(pl_hit, "item")?.to_string();
-    let sync = json!({ "action": "sync", "account_id": pl_hit["account_id"] });
+    let sync = json!({ "action": "sync", "account_id": pl_group["account_id"] });
     let refused = env
         .tool_err(alice_jwt, "manage_connected_account", sync, "INVALID_INPUT")
         .await?;
@@ -528,7 +534,7 @@ pub async fn on_demand_email(
     );
 
     let pl_preview = env
-        .tool_ok(alice_jwt, "get_account_item", json!({ "item": scan }))
+        .tool_ok(alice_jwt, "get_connected_item", json!({ "item": scan }))
         .await?;
     assert_eq!(pl_preview["kind"], "paperless");
     assert_eq!(pl_preview["title"], "2026 Lease Agreement");
@@ -542,7 +548,7 @@ pub async fn on_demand_email(
     let pl_imp = env
         .tool_ok(
             alice_jwt,
-            "import_account_items",
+            "import_connected_items",
             json!({
                 "items": [scan],
                 "tags": ["lease"],
@@ -573,7 +579,7 @@ pub async fn on_demand_email(
     let reference = env
         .tool_ok(
             alice_jwt,
-            "import_account_items",
+            "import_connected_items",
             json!({
                 "items": [lease(links_only_id)],
                 "reason": "keep a link to the lease"
@@ -803,56 +809,54 @@ pub async fn on_demand_email(
     assert_eq!(feed_first["messages"][0]["import_status"], "new");
     let feed_ext_key = json_str(&feed_first["messages"][0], "external_key")?.to_string();
 
-    // Cross-mailbox MCP `search_account_items` with `connected_account_id` omitted
+    // Cross-mailbox MCP `search` without `account_id`
     let unified_all = env
         .tool_ok(
             alice_jwt,
-            "search_account_items",
-            json!({ "query": "I-485" }),
+            "search",
+            json!({ "in": ["mail"], "query": "I-485" }),
         )
         .await?;
-    assert_eq!(json_arr(&unified_all, "items")?.len(), 2);
-    let unified_connected_accounts = json_arr(&unified_all, "connected_accounts")?;
+    let unified_connected_accounts = json_arr(&unified_all, "groups")?;
     assert_eq!(unified_connected_accounts.len(), 2);
     let unified_manual_src = unified_connected_accounts
         .iter()
         .find(|s| s["account_id"] == manual_connected_account_id)
         .context("manual_connected_account_id must appear in unified connected accounts")?;
-    assert_eq!(unified_manual_src["ok"], true);
-    assert_eq!(unified_manual_src["hit_count"], 1);
-    assert_eq!(unified_manual_src["new_count"], 0);
+    assert_eq!(unified_manual_src["state"], "ok");
+    assert_eq!(json_arr(unified_manual_src, "hits")?.len(), 1);
+    assert_ne!(unified_manual_src["hits"][0]["import_status"], "new");
     let unified_console_src = unified_connected_accounts
         .iter()
         .find(|s| s["account_id"] == console_connected_account_id)
         .context("console_connected_account_id must appear in unified connected accounts")?;
-    assert_eq!(unified_console_src["ok"], true);
-    assert_eq!(unified_console_src["hit_count"], 1);
-    assert_eq!(unified_console_src["new_count"], 1);
-    json_arr(&unified_all, "items")?.iter().for_each(|hit| {
-        assert!(hit["account_id"].is_string());
-        assert!(hit["account_name"].is_string());
-        assert!(hit["item"].is_string());
-    });
+    assert_eq!(unified_console_src["state"], "ok");
+    assert_eq!(json_arr(unified_console_src, "hits")?.len(), 1);
+    assert_eq!(unified_console_src["hits"][0]["import_status"], "new");
+    assert!(unified_console_src["account_name"].is_string());
 
     let unified_new = env
         .tool_ok(
             alice_jwt,
-            "search_account_items",
-            json!({ "query": "I-485", "status": "new" }),
+            "search",
+            json!({ "in": ["mail"], "query": "I-485", "status": "new" }),
         )
         .await?;
-    assert_eq!(json_arr(&unified_new, "items")?.len(), 1);
-    let new_hit = &unified_new["items"][0];
-    assert_eq!(new_hit["account_id"], console_connected_account_id);
-    assert_eq!(new_hit["import_status"], "new");
-    assert_eq!(json_arr(&unified_new, "connected_accounts")?.len(), 2);
+    let new_groups = json_arr(&unified_new, "groups")?;
+    assert_eq!(new_groups.len(), 2);
+    let with_hits: Vec<_> = new_groups
+        .iter()
+        .filter(|group| group["hits"][0].is_object())
+        .map(|group| &group["account_id"])
+        .collect();
+    assert_eq!(with_hits, [&json!(console_connected_account_id)]);
 
     let bad_status = env
         .mcp_call(
             alice_jwt,
             "tools/call",
             json!({
-                "name": "search_account_items",
+                "name": "search",
                 "arguments": { "status": "unknown_status" }
             }),
         )
@@ -1093,7 +1097,7 @@ pub async fn on_demand_email(
     let merged = env
         .tool_ok(
             alice_jwt,
-            "import_account_items",
+            "import_connected_items",
             json!({
                 "items": mails(&manual_connected_account_id, &[202, 203, 204]),
                 "reason": "merge a reply into a private thread"
@@ -1109,7 +1113,7 @@ pub async fn on_demand_email(
     let partial = env
         .tool_err(
             alice_jwt,
-            "import_account_items",
+            "import_connected_items",
             json!({
                 "items": mails(&manual_connected_account_id, &[204, 205]),
                 "reason": "only the newest replies are in the feed"
@@ -1145,7 +1149,7 @@ pub async fn on_demand_email(
             commit_once_blocked,
             env.tool_err(
                 alice_jwt,
-                "import_account_items",
+                "import_connected_items",
                 json!({
                     "items": mails(&manual_connected_account_id, &[202, 203, 204, 205]),
                     "reason": "add a reply while the record is edited"
@@ -1181,7 +1185,7 @@ pub async fn on_demand_email(
     let partial = env
         .tool_err(
             alice_jwt,
-            "import_account_items",
+            "import_connected_items",
             json!({
                 "items": mails(&manual_connected_account_id, &[202, 205]),
                 "reason": "the older replies must stay"
@@ -1204,7 +1208,7 @@ pub async fn on_demand_email(
     let unknown = env
         .tool_err(
             alice_jwt,
-            "import_account_items",
+            "import_connected_items",
             json!({
                 "items": mails(&manual_connected_account_id, &[202, 203, 204, 205]),
                 "reason": "add a reply to a conversation of an older version"
@@ -1238,7 +1242,7 @@ pub async fn on_demand_email(
     let refused = env
         .tool_err(
             alice_jwt,
-            "import_account_items",
+            "import_connected_items",
             json!({
                 "items": mails(&manual_connected_account_id, &[202, 203, 204, 205]),
                 "reason": "bob could read a reply meant for the personal space"
@@ -1276,7 +1280,7 @@ pub async fn on_demand_email(
     // The family circle link is a reader outside the personal space, so the default destination is refused.
     env.tool_err(
         alice_jwt,
-        "import_account_items",
+        "import_connected_items",
         json!({
             "items": mails(&manual_connected_account_id, &[202, 203, 204, 205]),
             "reason": "family could read a reply meant for the personal space"
@@ -1287,7 +1291,7 @@ pub async fn on_demand_email(
     let merged_family = env
         .tool_ok(
             alice_jwt,
-            "import_account_items",
+            "import_connected_items",
             json!({
                 "items": mails(&manual_connected_account_id, &[202, 203, 204, 205]),
                 "space": "family",

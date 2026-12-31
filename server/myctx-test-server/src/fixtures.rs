@@ -761,6 +761,15 @@ allowed_private_hosts = ["127.0.0.1"]
         Ok(payload)
     }
 
+    /// The group of myctx in the answer of `search`, with its hits as `records`, like in the answer of the console.
+    pub async fn search_records(&self, jwt: &str, arguments: Value) -> Result<Value> {
+        let mut found = self.tool_ok(jwt, "search", arguments).await?;
+        let mut group = found["groups"][0].take();
+        assert_eq!(group["in"], "myctx", "{group}");
+        group["records"] = group["hits"].take();
+        Ok(group)
+    }
+
     pub async fn tool_err(
         &self,
         jwt: &str,

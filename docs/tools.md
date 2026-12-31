@@ -23,16 +23,7 @@ Every tool that myctx gives to assistants over MCP: what it takes, what it retur
 | Work with connected accounts | `import_connected_items`, `manage_connected_account` |
 | Share and ask | `manage_record_access`, `manage_circle`, `create_approval_link`, `manage_assistant` |
 
-**Until the planned tools are built,** these exist instead:
-
-| Today | Later |
-| --- | --- |
-| `search_records` | `search` |
-| `search_account_items` | `search` with `in: [mail]` or `in: [connected_files]` |
-| `get_account_item` | `get_connected_item` |
-| `create_upload_link` | `upload_file` without contents |
-| `import_account_items` | `import_connected_items` |
-
+`create_upload_link` still exists too. Later, `upload_file` without contents does the same.
 The lines about rights are short. [Permissions](permissions.md#63-what-each-tool-needs) has the details, and [the list of actions](actions.md) says who confirms what. A write scope always needs its read scope too.
 The `reason` is saved with the change.
 For connected accounts, the person [sets each one](permissions.md#use-connected-accounts) to **Allow**, **Ask** or **Deny**. A tool uses only those that are set to Allow for the assistant.
@@ -43,8 +34,8 @@ For connected accounts, the person [sets each one](permissions.md#use-connected-
 
 ### `orient`
 
-**Changes.** The first call. It lists the spaces, circles, prefixes, tags, recent records and all connected accounts with their setting in `access`. An assistant with a selection and an app that cannot be identified get no accounts. Later, `search_in` says what `search` can reach for this
-person, and if it is fast or slow. For example, without a mailbox there is no `mail` in it.
+**Built.** The first call. It lists the spaces, circles, prefixes, tags, recent records and all connected accounts with their setting in `access`. An assistant with a selection and an app that cannot be identified get no accounts. `search_in` says which places of `search` this
+person has, with the names of the accounts, and if they are fast or slow. Without a mailbox there is no `mail` in it.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
@@ -58,7 +49,7 @@ person, and if it is fast or slow. For example, without a mailbox there is no `m
 
 ### `search`
 
-**Planned.** Finds documents, files and mail. It will replace `search_records` and `search_account_items`.
+**Built.** Finds documents, files and mail.
 
 | `in` | Where | Speed |
 | --- | --- | --- |
@@ -66,13 +57,14 @@ person, and if it is fast or slow. For example, without a mailbox there is no `m
 | `connected_files` | Document servers, such as Paperless | Slow |
 | `mail` | Mailboxes, such as Gmail | Slow |
 
-The slow ones are asked live, and only if the assistant names them.
+The slow ones are asked live, and only if the assistant names them. All places get the same `query`, but `"phrase"`, `OR` and `-exclude` are for `myctx`. A mail server
+looks for the words as they are, and Paperless has rules of its own.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
 | `query` | - | text | Without it, the newest. |
 | `in` | - | list of `myctx`, `connected_files`, `mail` | Default `myctx`. |
-| `account_id` | - | text | Only this account. `in` is then not needed. |
+| `account_id` | - | text | Only this account. Leave out `in`. |
 | `cursor` | - | text | `next_cursor` of one group, with the same inputs. Continues only that group. |
 | `limit` | - | number | For each place, 1..=30 (default 10). |
 | `from` | - | text | Only `mail`. |
@@ -94,30 +86,23 @@ The slow ones are asked live, and only if the assistant names them.
 The arguments from `kind` on are only for `myctx`. A filter limits only the places that have it, and the groups of the others name it in `ignored`. A call is refused if none of the places in `in` has it.
 
 **Rights:** for `myctx`, `context:read` or `vault:read`. With only `vault:read` it finds only files, and refuses the filters about documents and sharing. For the others, `context:read` and
-permission to use the account.
+the account set to [Allow](permissions.md#use-connected-accounts).
 
 **The answer:**
 
-- `groups`: one for each place, with `place` (`myctx`, or the name of the account), `account_id`, `state`, `hits`, `next_cursor` and `ignored`. Results of different places are never mixed, because their order
-  cannot be compared. The group of `myctx` also says if a narrower search is needed, as today.
+- `groups`: one for `myctx` and one for each account, with `in`, `account_id`, `account_name`, `state`, `hits`, `next_cursor` and `ignored`. Results of different places are never mixed, because their
+  order cannot be compared. The group of `myctx` also says if a narrower search is needed.
 - `state`: `ok`, `timed_out`, `failed` or `not_allowed`. The other groups still have their hits. `error` says why, and with `not_allowed` if the assistant can ask with `manage_assistant`.
 - An assistant that may see no accounts gets no such groups. If it names a slow place or an `account_id`, the call is refused with the same text, whether the person has accounts or not.
-- `folder`: the folder of a mailbox that was searched. Without `folder` this is the first one that the person chose for the account.
+- `folder`: the folder of a mailbox that was searched. Without the argument `folder` this is the first one that the person chose for the account.
 - A group can have no hits and still a `next_cursor`. Then there is more to search.
 - A hit has what opens it: `id` for `get_record`, or `item` for `get_connected_item`.
-- `not_searched`: the slow places that this person has, that the assistant may see and that were left out. So an assistant can say "it may be in Gmail" and look there.
+- `not_searched`: the slow places that this person has, that the assistant may see and that were left out, with the names of their accounts. So an assistant can say "it may be in Gmail" and look there.
+- `not_connected`: places from `in` where the person has no account.
 
-**Limits:** all places together have one time limit, shorter than the one of the whole call. A place that is late is `timed_out`, and the others still answer.
-If a record is in the trash of myctx, its mail or document is not shown, and one deleted mail hides its whole conversation.
-
-### `search_records`
-
-**Goes away.** Finds and lists what is in myctx today. It has the arguments of `search` that are for `myctx`, without `in`.
-
-### `search_account_items`
-
-**Goes away.** Finds mails and documents of Paperless today. It has the arguments of `search` for those, and `kind` (`imap` or `paperless`) instead of `in`. `limit` is 15 by
-default and counts for all accounts together, with one `cursor`.
+**Limits:** the slow places together may take two thirds of the time for the whole call. What is late is `timed_out`, and the others still answer. An answer has up to 60 hits. With many accounts each
+gives fewer, but at least one. If the search in `myctx` fails, the whole call fails.
+If a record is in the trash of myctx, its mail or document is not shown, and one deleted mail hides its whole conversation. Repeating a search is safe, because it changes nothing.
 
 ### `search_passwords`
 
@@ -154,23 +139,23 @@ not a part of `search`: an app that always allows `search` must not list all log
 
 ### `get_connected_item`
 
-**Changes.** Opens a mail, its whole thread or a document of Paperless. Today it is called `get_account_item` and does not have `thread`.
+**Changes.** Opens a mail or a document of Paperless. Later also the whole thread of a mail.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
 | `item` | Yes | text | From a search. |
-| `max_text_chars` | - | number | 100..=40000 in all (default 8000, thread 40000). |
-| `thread` | - | yes or no | Only for a mail: its whole thread. |
+| `max_text_chars` | - | number | 100..=40000 in all (default 8000). Later 40000 for a thread. |
+| `thread` | - | yes or no | **Planned.** Only for a mail: its whole thread. |
 
 **Rights:** `context:read`, and the account set to [Allow](permissions.md#use-connected-accounts). If the item, or a mail of the thread, is saved in myctx as something sensitive, it needs an approval.
 
-**The answer:** for one mail or document as today. With `thread`:
+**The answer with `thread`,** also planned:
 
 - `messages`: the oldest first. Each has `item`, `from`, `to`, `subject`, `date`, `folder`, `text`, `text_truncated`, `attachments` and `import_status`.
 - `without_text`: `item`, `from`, `subject` and `date` of the mails that did not fit.
 - `complete`: `false` if something was left out, a folder could not be searched or the time was over.
 
-**Limits:** up to 100 mails, with the text of the newest 25. It does not look in the trash, spam or drafts. If a mail of the conversation is in the trash of myctx, the whole
+**Limits with `thread`:** up to 100 mails, with the text of the newest 25. It does not look in the trash, spam or drafts. If a mail of the conversation is in the trash of myctx, the whole
 thread is not found, as today. myctx checks this, and what is sensitive, for all mails that it found before it returns any text. If it cannot, the call fails. Mails belong together by the IDs in their headers, and the same subject alone is not enough. Reading does not mark a mail as read.
 
 ### `get_password`
@@ -333,7 +318,7 @@ The rules for reading count here and for `save_mail_draft` too: a mail that is i
 
 ### `import_connected_items`
 
-**Changes.** Today it is called `import_account_items`. Copies a mail, a thread or a document of Paperless into myctx, where it is a record like any other.
+**Built.** Copies a mail, a thread or a document of Paperless into myctx, where it is a record like any other.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |

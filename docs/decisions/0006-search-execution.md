@@ -1,6 +1,6 @@
 # Unified, permission-aware search
 
-**Proposed.** [Decision 0023](0023-tools-for-assistants.md) replaces `search_records` by one `search` for assistants, also over connected accounts. That is not built yet.
+**Proposed.** [Decision 0023](0023-tools-for-assistants.md) added connected accounts to the search of assistants, as places that they have to name.
 
 ## 1. Context
 
@@ -23,10 +23,10 @@ and which permissions apply. Only document search uses embeddings.
 
 | Intent | Entry point | What comes back |
 | --- | --- | --- |
-| Find saved information across sources | Main search or `search_records` | Documents and files, each as a result of its own, with the page that matched |
+| Find saved information across sources | Main search or `search` | Documents and files, each as a result of its own, with the page that matched |
 | Browse saved records without text | Lists or the same tool with filters only | Records the caller can find, including an expiry view when requested |
-| Browse files | Files library or `search_records` with `kind: file` | Files only, last changed first |
-| Check a connected system | Live feed or `search_account_items` | Mails, by thread, or documents of Paperless, with import status |
+| Browse files | Files library or `search` with `kind: file` | Files only, last changed first |
+| Check a connected system | Live feed or `search` with `in: [mail]` or `in: [connected_files]` | Mails, by thread, or documents of Paperless, with import status |
 | Review who has access | Agents and approvals | Agents, records in scope or approvals |
 
 ### 1.2 How specialized searches differ

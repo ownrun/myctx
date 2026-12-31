@@ -9,6 +9,7 @@ pub fn mcp_options(config: &Config) -> Result<McpOptions> {
         allowed_host: server.public_host()?,
         allowed_origins: server.rmcp_allowed_origins()?,
         max_request_body_bytes: server.mcp_max_request_body_bytes,
+        slow_search_time: server.mcp_request_timeout * 2 / 3,
         allow_inline_images: config.files.allow_inline_images,
         max_inline_image_bytes: config.files.max_inline_image_bytes,
     })
@@ -16,6 +17,8 @@ pub fn mcp_options(config: &Config) -> Result<McpOptions> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use myctx_config::RuntimeSecrets;
 
     use super::*;
@@ -25,6 +28,7 @@ mod tests {
 [server]
 public_base_url = "https://ctx.example.com:8443/"
 mcp_max_request_body_bytes = 3000001
+mcp_request_timeout = "42s"
 
 [server.origins]
 base = "none"
@@ -56,6 +60,7 @@ allow_inline_images = false
             allowed_host,
             allowed_origins,
             max_request_body_bytes,
+            slow_search_time,
             allow_inline_images,
             max_inline_image_bytes,
         } = mcp_options(&config)?;
@@ -66,6 +71,7 @@ allow_inline_images = false
             ["https://chat.example.com:443", "http://127.0.0.1:3000"]
         );
         assert_eq!(max_request_body_bytes, 3_000_001);
+        assert_eq!(slow_search_time, Duration::from_secs(28));
         assert!(!allow_inline_images);
         assert_eq!(max_inline_image_bytes, 1_000_004);
         Ok(())

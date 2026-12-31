@@ -187,10 +187,8 @@ async fn save(agent: &Agent) -> Result<(String, String)> {
 }
 
 async fn check(agent: &Agent, note: &str, file: &str) -> Result<()> {
-    let found = agent
-        .call("search_records", json!({"query": "safe"}))
-        .await?;
-    assert_eq!(found["records"][0]["id"], note);
+    let found = agent.call("search", json!({"query": "safe"})).await?;
+    assert_eq!(found["groups"][0]["hits"][0]["id"], note);
     let console = sign_in_to_console(ALICE).await?;
     let get = async |path: String| {
         let request = console.get(format!("{CONSOLE_URL}/api/{path}"));

@@ -104,7 +104,7 @@ fn record_summary(mut row: DocumentListRow) -> ContentDocumentSummary {
     }
 }
 
-/// The one list of documents and files, and the search in it, as `search_records` for assistants.
+/// The one list of documents and files, and the search in it, as `search` for assistants.
 async fn get_records(
     State(state): State<Arc<ConsoleState>>,
     query: Result<Query<RecordsQuery>, QueryRejection>,

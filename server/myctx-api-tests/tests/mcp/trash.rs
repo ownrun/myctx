@@ -105,7 +105,7 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
         for jwt in [&alice_jwt, &bob_jwt] {
             env.tool_err(jwt, tool, open.clone(), "NOT_FOUND").await?;
             let search = json!({ "query": title, "archived": "include" });
-            let found = env.tool_ok(jwt, "search_records", search).await?;
+            let found = env.search_records(jwt, search).await?;
             assert!(!found.to_string().contains(&id.to_string()), "{found}");
             let args = json!({
                 "action": "restore", "ids": [id], "reason": "test"
@@ -767,7 +767,7 @@ pub async fn an_assistant_cannot_tell(env: &TestServer) -> Result<()> {
     let calls = [
         ("get_record", json!({ "id": "ID" })),
         ("get_record", json!({ "id": "ID", "file_as": "download" })),
-        ("search_records", json!({ "document_id": "ID" })),
+        ("search", json!({ "document_id": "ID" })),
         (
             "save_record",
             json!({ "id": "ID", "expected_revision": 1, "title": "New", "reason": "test" }),

@@ -1,6 +1,6 @@
 # Give assistants one search, and say what is slow
 
-**Accepted.** Only the [first step](#building) is built.
+**Accepted.** The [first two steps](#building) are built.
 
 [Decision](#decision) | [Risks](#risks) | [Alternatives](#alternatives) | [Building it](#building)
 
@@ -30,12 +30,12 @@ mail and Paperless, and one for passwords. So an assistant has to guess the plac
 [Assistant tools](../tools.md) lists every tool with its arguments, answer and rights, also the planned ones.
 
 **Five tools go away or get a new name:** `search_records`, `create_upload_link`, `search_account_items`, `get_account_item` and `import_account_items`. Only `create_upload_link` was in a release. A call with an
-old name is refused, and the answer says the new one. With the new actions for mail there are 18 tools, as many as today.
+old name is refused, and the answer says the new one. With the new actions for mail there are 18 tools, as many as before.
 
-**It changes [decision 0006](0006-search-execution.md),** where assistants use `search_records` to find something.
+**It changes [decision 0006](0006-search-execution.md),** where assistants used `search_records` to find something.
 
-**The tool calls two services,** `myctx-search` and `myctx-connector-host`, and puts their groups beside each other. [Contributing](../../CONTRIBUTING.md) allows only one. Here nothing has to happen together,
-so no crate has to know both. The pull request that builds `search` changes that rule.
+**The tool calls two services,** `myctx-search` and `myctx-connector-host`, and puts their groups beside each other. Nothing has to happen together
+here, so no crate has to know both. [Contributing](../../CONTRIBUTING.md) allows that since then.
 
 <a name="risks"></a>
 
@@ -77,7 +77,7 @@ so no crate has to know both. The pull request that builds `search` changes that
 Each step is a pull request of its own:
 
 1. The setting for each account, which is step 2 of [decision 0022](0022-connected-accounts.md#building). This is built, and `manage_assistant` can ask for one account.
-2. `search`, `search_in` in `orient`, and the new names.
+2. `search`, `search_in` in `orient`, and the new names. This is built.
 3. `get_connected_item` with `thread`.
 4. `manage_mail` with `archive` and `unarchive`, and `save_mail_draft`.
 5. `manage_mail` with `delete`.
@@ -86,5 +86,5 @@ Finding a card by its kind, and `upload_file` with the link, are pull requests a
 
 Each of them also decides the limits, the errors and what a repeated call does, and adds that to [Assistant tools](../tools.md).
 
-Each new tool gets tests for its rights, for what asks, and for a place that is slow or fails. The first of them also adds a test that compares the arguments in
-[Assistant tools](../tools.md) with the code, for all tools that exist.
+Each new tool gets tests for its rights, for what asks, and for a place that is slow or fails. A test compares the arguments in
+[Assistant tools](../tools.md) with the code.

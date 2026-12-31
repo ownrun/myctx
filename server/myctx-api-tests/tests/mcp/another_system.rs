@@ -62,6 +62,8 @@ struct Note {
 /// notebooks borrow those of a mailbox.
 const KIND: ConnectorKind = ConnectorKind::Imap;
 const SCHOOL: &str = "school.example.com";
+/// It never lists anything.
+const SLOW: &str = "slow.example.com";
 
 fn note_key(
     connected_account: ConnectedAccountUuid,
@@ -198,6 +200,9 @@ impl Items for Notebooks {
     ) -> BoxFuture<'a, Result<Page, ConnectorError>> {
         Box::pin(async move {
             let (settings, written) = self.open(connection)?;
+            if settings.address == SLOW {
+                std::future::pending::<()>().await;
+            }
             if settings.address == SCHOOL && self.school_is_closed.load(Ordering::SeqCst) {
                 return Err(anyhow::anyhow!("the school is closed").into());
             }
@@ -582,5 +587,30 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
         anyhow::ensure!(pages < 10, "the pages do not end");
     }
     assert_eq!(found, notes(&connected_account, &[3, 2, 1]));
+
+    // Each on its own: one that never answers and one that fails cost only their own part.
+    let slow = connect(&engine, &connections, auth, ("Slow", SLOW)).await?;
+    let requests = [slow.id, school.id, connected_account.id].map(|id| EmailFeedRequest {
+        connected_account_id: Some(id),
+        limit: 2,
+        ..EmailFeedRequest::default()
+    });
+    let found = engine
+        .search_each(auth, requests.to_vec(), Duration::from_secs(2))
+        .await?;
+    let found = found.into_iter().map(|found| {
+        found.map(|found| {
+            (
+                found.connected_accounts[0].ok,
+                found.messages.len(),
+                found.next_cursor.is_some(),
+            )
+        })
+    });
+    let found: Vec<_> = found.collect();
+    assert_eq!(
+        found,
+        [None, Some((false, 0, false)), Some((true, 2, true))]
+    );
     Ok(())
 }

@@ -84,7 +84,7 @@ Read what [permissions](docs/permissions.md) and the [decisions](docs/decisions/
 
 ### Rules for routes and tools
 
-- **They only translate:** the input into a call of one function of a service, and its result into an answer. They open no transaction, contain no SQL and do not decide who may do what.
+- **They only translate:** the input into a call of one function of a service, and its result into an answer. A tool may call two services only if nothing has to happen together. They open no transaction, contain no SQL and do not decide who may do what.
 - **Look at the ones next to yours first.** Use the same names, fields, limits and errors. See whether one of them can do it already.
 - **Think of both the console and assistants.** Decide for each new action how both do it and who confirms it.
 - **Nothing that others call disappears silently.** The old name is refused, and the answer says what to use now.

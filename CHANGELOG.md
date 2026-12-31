@@ -45,7 +45,10 @@
 - **A text file that cannot be read is tried again after a day**, and no longer at each restart of the worker. If a file is damaged or the file store cannot be reached, it is tried again after an hour.
 - **An assistant can read the text of a file**: of text files, and of scans that came from Paperless with their text. Other PDFs are still only links. Reading a file needs the same rights and approvals as before.
 - It can share up to 100 documents and files in one call, stop sharing them, or mark them as sensitive, all or none. It can also move, archive or restore up to 100 of them in one call. Documents and files are in one list, whether they are attached or not.
-- **An assistant has one search for documents and files.** It now also finds files by their type, on one document or on none, and only what is archived. Without a filter it lists files too. It lists what one person or circle can open of what you can open, or what others share with you. An app that may only read files can search and open them too, and finds nothing else. For such apps, [the server must not require `context:read`](docs/server-installation.md#register-the-oidc-client) at sign-in.
+- **An assistant finds documents, files and mail with one search.** `search` looks in myctx, which is fast. Your mailboxes and Paperless are slow, so the assistant has to name them. Each answer says what it did not search, such as Gmail, so that the assistant can look there next. If one mailbox is slow or fails, you still get what the other places found. See [assistant tools](docs/tools.md#find).
+
+  **If you always allowed the search in your app,** it probably asks you once more, because the tool has a new name. If you always allow `search`, that also covers mail and Paperless. To keep an account out of it, [set it to Ask or Deny](docs/permissions.md#use-connected-accounts).
+- **The search in myctx finds documents and files.** It now also finds files by their type, on one document or on none, and only what is archived. Without a filter it lists files too. It lists what one person or circle can open of what you can open, or what others share with you. An app that may only read files can search and open them too, and finds nothing else. For such apps, [the server must not require `context:read`](docs/server-installation.md#register-the-oidc-client) at sign-in.
 - **The console has one list for documents and files**, under **All records**. Under **Filter** you choose documents or files, types of files, files on no document, and what is sensitive or archived. The counts of tags and **Expiring soon** now include files. Titles in the list are links, so you can open them in a new tab. Old links to the lists still work, but a link to the list of documents now shows files too.
 - **A file has the same page as a document in the console**, with the same buttons, the same history that compares two versions, and an editor that saves while you type. Who has access, and the documents that the file is on, open with the buttons at the top. The history of a document now also says what each version changed.
 - **The console now shows and changes the search aliases of a document or file.** They are under **Other words to find it by** when you edit it. Before, only an assistant could change them.
@@ -246,15 +249,15 @@ Everything here is about apps that call the MCP tools, and about saved prompts. 
 
 | MCP tool before | Now |
 | --- | --- |
-| `search_documents`, `search_files` | `search_records`. `kind` is `document` or `file` |
+| `search_documents`, `search_files` | `search`. `kind` is `document` or `file` |
 | `get_document`, `get_file` | `get_record` |
 | `save_document` | `save_record` |
 | `manage_document` | `manage_record`. For `move_space` see below |
 | `manage_document_access` | `manage_record_access` |
 | `manage_document_links` | `manage_record_links` |
-| `search_sources` | `search_account_items` |
-| `get_source_document` | `get_account_item` |
-| `import_source_document` | `import_account_items` |
+| `search_sources` | `search`, with `mail` or `connected_files` in `in`, or with `account_id` |
+| `get_source_document` | `get_connected_item` |
+| `import_source_document` | `import_connected_items` |
 | `manage_source` | `manage_connected_account` |
 
 New are the tools `manage_assistant`, `search_passwords` and `get_password`, the actions `mark_sensitive`, `mark_ordinary`, `restore_version` and `delete` in `manage_record`, and `test` in `manage_connected_account`.
@@ -286,7 +289,7 @@ New are the tools `manage_assistant`, `search_passwords` and `get_password`, the
 | No `reason` in `create_upload_link` | `reason` is required |
 | `auto_co_own`, `include_archived` in `manage_circle` | `joint_ownership`, gone |
 | `source_id` | `account_id` where the connected account itself is meant |
-| `source_id` with `folder`, `uid` and `uidvalidity`, `paperless_document_id`, `thread_messages`, or `external_key` of a mail | `item` in `get_account_item`, `items` in `import_account_items`, `dismiss` and `undismiss`. `search_account_items` gives each mail and Paperless document this text to copy |
+| `source_id` with `folder`, `uid` and `uidvalidity`, `paperless_document_id`, `thread_messages`, or `external_key` of a mail | `item` in `get_connected_item`, `items` in `import_connected_items`, `dismiss` and `undismiss`. `search` gives each mail and Paperless document this text to copy |
 | `save_attachments` | `save_files` |
 | `source_id` with other settings in `manage_source`: `setup_link` | Only `account_id`. The person changes the settings on the page |
 
@@ -295,11 +298,11 @@ New are the tools `manage_assistant`, `search_passwords` and `get_password`, the
 | `db_user`, `catalog`, `catalog_truncated`, `recent_documents` in `orient` | `username`, `tags`, `tags_truncated`, `recent_records` for documents and files |
 | `documents` and `files` in `orient`, one level for each | `level` |
 | `sources`, `sources_console_url` in `orient` | `connected_accounts`, `console_pages` |
-| `documents` of `search_documents`, `files` of `search_files` | `records` |
+| `documents` of `search_documents`, `files` of `search_files`, `documents` and `sources` of `search_sources` | `groups`: one for `myctx` and one for each connected account, with `hits` and a `next_cursor` of its own |
 | `returned`, `has_more` | Gone. Send `next_cursor` as `cursor` with the same inputs. Without it, it is the end |
 | `file_id` of `search_files`, `filename` of `search_files` and `get_file` | `id`, `title` |
 | `body`, `body_total_chars`, `next_body_offset` | `text`, `text_total_chars`, `next_text_offset` |
-| `body_truncated` | Gone. Without `next_text_offset`, it is the end. `get_account_item` has `text_truncated` |
+| `body_truncated` | Gone. Without `next_text_offset`, it is the end. `get_connected_item` has `text_truncated` |
 | `description`, `mime_type`, `size_bytes` and the like of `get_file` | The same names in `contents`. If `description_truncated` is there, `text_of: description` returns all of it as `text` |
 | `inline_image_skipped_reason` of `get_file` | `image_skipped_reason` |
 | `attached_to` of `get_file` | `links`, under `incoming` |
@@ -307,14 +310,14 @@ New are the tools `manage_assistant`, `search_passwords` and `get_password`, the
 | All answers of `manage_document` and `manage_document_access` | `records`, `effects`, `kept` and `files_left_out` |
 | `detached_document_count`, `detached_file_count` of `manage_circle` | Gone |
 | `accepted_types` of `create_upload_link` | Gone. The link takes every type of file |
-| `source_id`, `source_name`, and `documents` and `sources` of `search_sources` | `items` and `connected_accounts`. Each entry has its `account_id` and `account_name` |
+| `source_id` and `source_name` of `search_sources` | `account_id` and `account_name` of the group |
 | `import_status` of `dismiss` and `undismiss` | `import_statuses`, in the order of `items` |
 | `auto_co_own` of a circle | `joint_ownership` |
 | `document_id` of `import_source_document` | `id` |
 | `default_save_pdf` of `get_source_document` | `default_save_files` |
 
 - **For a file, `text` is what the file says,** or its description if there is no such text. `text_of` tells which one it is, and as an input it chooses one.
-- `search_records` answers `narrow_search` if there may be more than it lists, and `needs_approval_left_out` if it left out files that the assistant may not read, because it may not know their type.
+- In the group of `myctx`, `search` answers `narrow_search` if there may be more than it lists, and `needs_approval_left_out` if it left out files that the assistant may not read, because it may not know their type.
 - `files_left_out` has the first 100 attached files that a call left out, and `more_files_left_out` says how many more there are.
 - `known_users` in `orient` has a `member` and maybe a `name` for each person. Before, it was a list of usernames. It starts with the people from your circles, and `people_truncated` says that there are more.
 - `orient` also works with only `vault:read`, and then returns the level and the addresses of the pages. `get_record` returns `log_url`, the page where the owner sees who opened something sensitive.

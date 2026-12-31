@@ -493,7 +493,7 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
     // What the assistant can do with the document and the file: find, read or edit. Search and reading agree.
     let can = async || -> Result<[&str; 2]> {
         let found = env
-            .tool_ok(&jwt, "search_records", json!({ "query": "boiler" }))
+            .search_records(&jwt, json!({ "query": "boiler" }))
             .await?;
         assert_eq!(json_arr(&found, "records")?.len(), 2, "{found}");
         let edit = ask(env, &jwt, &[], &[document, file]).await?;
@@ -1160,7 +1160,7 @@ pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
             "manage_circle",
             json!({ "action": "leave", "circle": "family", "reason": "test" }),
         ),
-        ("search_account_items", json!({ "query": "train" })),
+        ("search", json!({ "in": ["mail"], "query": "train" })),
     ] {
         env.tool_err(&jwt, tool, args, "WRITE_ACCESS_DENIED")
             .await?;
@@ -1478,7 +1478,7 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
     let open = json!({ "id": file });
     let search = async || -> Result<Vec<Value>> {
         let args = json!({ "query": "boiler" });
-        let found = env.tool_ok(&jwt, "search_records", args).await?;
+        let found = env.search_records(&jwt, args).await?;
         Ok(json_arr(&found, "records")?.clone())
     };
     assert_eq!(search().await?.len(), 2);
@@ -1641,7 +1641,7 @@ pub async fn new_agents_start_limited(env: &TestServer) -> Result<()> {
     .await?;
     let found = async |token: &str| -> Result<usize> {
         let args = json!({ "query": "boiler" });
-        let res = env.tool_ok(token, "search_records", args).await?;
+        let res = env.search_records(token, args).await?;
         Ok(json_arr(&res, "records")?.len())
     };
     let path = "/api/agent-defaults";
