@@ -1,24 +1,14 @@
 use anyhow::Result;
+use myctx_search::options::EmbeddingMode;
 
 use crate::Config;
 use crate::auth::ClientAuthMethod;
-use crate::search::read_token_file;
 
 impl Config {
     pub fn verify_runtime_prereqs(&self) -> Result<()> {
-        if self.embeddings.mode != crate::EmbeddingMode::Off {
-            if self.secrets.embedding_profiles.is_empty() {
-                anyhow::bail!("embeddings require a provider in the service environment");
-            }
-            self.secrets
-                .embedding_profiles
-                .values()
-                .try_for_each(|backend| {
-                    if let Some(file) = backend.token_file() {
-                        read_token_file(file)?;
-                    }
-                    anyhow::Ok(())
-                })?;
+        if self.embeddings.mode != EmbeddingMode::Off && self.secrets.embedding_profiles.is_empty()
+        {
+            anyhow::bail!("embeddings require a provider in the service environment");
         }
         self.auth.providers.iter().try_for_each(|provider| {
             if provider.client_auth != ClientAuthMethod::None {

@@ -7,24 +7,18 @@ description = "Search and lists of myctx, with optional embeddings"
 
 [dependencies]
 anyhow = { workspace = true }
-hex = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
 myctx-access = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-database = { workspace = true }
+myctx-embeddings = { workspace = true }
 myctx-records = { workspace = true }
 myctx-sealing = { workspace = true }
-myctx-secret = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
-nutype = { workspace = true }
-reqwest = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
-sha2 = { workspace = true }
 sqlx = { workspace = true, features = ["uuid", "json"] }
-thiserror = { workspace = true }
 tokio = { workspace = true, features = ["time", "sync"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
@@ -33,6 +27,7 @@ uuid = { workspace = true }
 axum = { workspace = true }
 myctx-test-database = { workspace = true }
 rstest = { workspace = true }
+serde_json = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }

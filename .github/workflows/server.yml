@@ -41,13 +41,14 @@ jobs:
       - name: Lint the server
         run: cargo clippy --workspace --exclude myctx-browser-tests --exclude myctx-console-tests --exclude myctx-markdown --exclude myctx-console --all-targets --locked -- -D warnings
 
-      - name: Lint each crate of the file stores on its own
+      - name: Lint the file stores and the embeddings, each crate on its own
         # Without other crates or tests, which could enable a dependency feature it forgot to declare.
         run: |
           cargo clippy -p myctx-file-encryption --locked -- -D warnings
           cargo clippy -p myctx-pinned-dir --locked -- -D warnings
           cargo clippy -p myctx-s3 --locked -- -D warnings
           cargo clippy -p myctx-blobs --locked -- -D warnings
+          cargo clippy -p myctx-embeddings --locked -- -D warnings
 
       - name: Test the server without a database
         run: cargo test --workspace --exclude myctx-markdown --exclude myctx-console --exclude myctx-browser-tests --exclude myctx-console-tests --exclude myctx-api-tests --exclude myctx-schema --exclude myctx-e2e-tests --locked -- --nocapture

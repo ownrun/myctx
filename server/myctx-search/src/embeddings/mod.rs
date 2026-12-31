@@ -1,7 +1,5 @@
 //! Optional hosted encoding with local retrieval. No HTTP inside PostgreSQL transactions.
 mod index;
-mod provider;
-mod vector;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -10,14 +8,13 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_database::db::DbPools;
 use myctx_database::from_sqlx;
 use myctx_database::tx::UserTx;
+use myctx_embeddings::{EmbeddingError, EmbeddingProvider};
 use myctx_records::quotas;
 use myctx_types::{EmbeddingModelKey, RecordKind, RecordPrefix};
 use sqlx::Row;
 use tokio::sync::Semaphore;
 
 pub use self::index::run_indexer;
-use self::provider::EmbeddingProvider;
-pub use self::provider::{ProviderCheck, check_provider, model_identity};
 use crate::documents::{
     DocumentListRow, SearchDocumentsQuery, SearchPreview, map_document_list_row, shown_page,
 };
@@ -185,26 +182,21 @@ async fn try_search(
         return None;
     }
     let started = Instant::now();
-    let encoded =
-        tokio::time::timeout(QUERY_TIMEOUT, provider.encode(&[query], QUERY_TIMEOUT)).await;
+    let encoded = provider.embed(&[query], QUERY_TIMEOUT).await;
     times.encode = Some(started.elapsed());
     drop(permit);
-    // The HTTP client and the outer deadline can expire on the same poll.
-    let encoded = encoded.ok().filter(|result| {
-        !result.as_ref().is_err_and(|e| {
-            e.downcast_ref::<reqwest::Error>()
-                .is_some_and(reqwest::Error::is_timeout)
-        })
-    });
     times.outcome = Some("timeout");
-    let Some(encoded) = encoded else {
+    if let Err(EmbeddingError::Timeout) = encoded {
         let error = format!("no reply within {} ms", QUERY_TIMEOUT.as_millis());
         unavailable("encoder", Some(&name), &error);
         return None;
-    };
+    }
     times.outcome = Some("encoder_error");
     let vector = encoded
-        .map_err(|e| unavailable("encoder", Some(&name), &format_args!("{e:#}")))
+        .map_err(|e| {
+            let error = anyhow::Error::from(e);
+            unavailable("encoder", Some(&name), &format_args!("{error:#}"));
+        })
         .ok()?
         .pop()?;
     times.outcome = Some("scoring_error");

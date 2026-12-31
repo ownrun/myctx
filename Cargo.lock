@@ -2913,10 +2913,10 @@ dependencies = [
  "myctx-config",
  "myctx-connector-host",
  "myctx-database",
+ "myctx-embeddings",
  "myctx-records",
  "myctx-schema",
  "myctx-sealing",
- "myctx-search",
  "myctx-secret",
  "myctx-test-basics",
  "myctx-test-database",
@@ -2978,6 +2978,7 @@ dependencies = [
  "myctx-connector-host",
  "myctx-console-api",
  "myctx-database",
+ "myctx-embeddings",
  "myctx-identity",
  "myctx-records",
  "myctx-schema",
@@ -3079,6 +3080,7 @@ dependencies = [
  "jiff",
  "myctx-age-keys",
  "myctx-blobs",
+ "myctx-embeddings",
  "myctx-net-guard",
  "myctx-search",
  "myctx-secret",
@@ -3343,6 +3345,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "myctx-embeddings"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "hex",
+ "myctx-secret",
+ "myctx-types",
+ "nutype",
+ "reqwest",
+ "rstest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "strum",
+ "thiserror 2.0.24",
+ "tokio",
+]
+
+[[package]]
 name = "myctx-file-encryption"
 version = "0.2.0"
 dependencies = [
@@ -3598,27 +3620,22 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
- "hex",
  "jiff",
  "jiff-sqlx",
  "myctx-access",
  "myctx-caller",
  "myctx-database",
+ "myctx-embeddings",
  "myctx-records",
  "myctx-sealing",
- "myctx-secret",
  "myctx-test-database",
  "myctx-transfers",
  "myctx-types",
- "nutype",
- "reqwest",
  "rstest",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "sqlx",
  "tempfile",
- "thiserror 2.0.24",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -3731,6 +3748,7 @@ dependencies = [
  "myctx-connector-imap",
  "myctx-connector-paperless",
  "myctx-database",
+ "myctx-embeddings",
  "myctx-identity",
  "myctx-net-guard",
  "myctx-schema",

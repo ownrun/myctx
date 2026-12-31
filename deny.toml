@@ -22,6 +22,13 @@ deny = [
   { crate = "myctx-s3", reason = "only the file stores talk to S3", wrappers = [
     "myctx-blobs",
   ] },
+  { crate = "myctx-embeddings", reason = "only search sends texts to an embedding provider. the settings choose it, and an owner command checks it with fixed texts", wrappers = [
+    "myctx-admin",
+    "myctx-api-tests",
+    "myctx-config",
+    "myctx-search",
+    "myctx-test-server",
+  ] },
   { crate = "myctx-sealing", reason = "only services get the opened keys", wrappers = [
     "myctx-admin",
     "myctx-connector-host",
@@ -46,6 +53,19 @@ deny = [
     "myctx-test-server",
     "myctx-test-stores",
     "myctx-web-server",
+  ] },
+  { crate = "reqwest", reason = "it makes HTTP requests, so each crate that talks to another system is visible here", wrappers = [
+    "myctx-connector-bitwarden",
+    "myctx-connector-paperless",
+    "myctx-e2e-tests",
+    "myctx-embeddings",
+    "myctx-identity",
+    "myctx-net-guard",
+    "myctx-s3",
+    "myctx-server",
+    "myctx-test-server",
+    # Not ours. Only the end-to-end tests use this part of it.
+    "rmcp",
   ] },
   { crate = "sqlx", reason = "only services and the crates below them know the database, not web addresses and tools", wrappers = [
     "jiff-sqlx",

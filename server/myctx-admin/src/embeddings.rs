@@ -1,13 +1,11 @@
 use anyhow::Result;
 use clap::{Args, Subcommand};
-use myctx_config::EmbeddingBackend;
-use myctx_config::search::embedding_profiles;
+use myctx_config::embedding_settings_from_env;
 use myctx_schema::check_version;
-use myctx_search::embeddings::check_provider;
 use sqlx::PgPool;
 
-use super::database::{DatabaseUrlArg, with_owner_pool};
-use super::embedding_models::{self, ModelAction};
+use crate::database::{DatabaseUrlArg, with_owner_pool};
+use crate::embedding_models::{self, ModelAction};
 use crate::owner::OwnerTx;
 use crate::owner::assert_owner;
 
@@ -50,11 +48,12 @@ struct Target {
 }
 
 async fn check() -> Result<()> {
-    let profiles = embedding_profiles(&EmbeddingBackend::profiles_from_env()?);
+    let profiles = embedding_settings_from_env()?;
     anyhow::ensure!(!profiles.is_empty(), "no embedding provider is configured");
     let mut failed = 0;
-    for (name, backend) in &profiles {
-        match check_provider(backend).await {
+    for (name, settings) in &profiles {
+        let checked = async { anyhow::Ok(settings.read_token()?.check().await?) };
+        match checked.await {
             Ok(check) => {
                 let (status, note) = match check.same_model {
                     Some(true) => ("ok", ", vectors match BGE-M3"),
@@ -64,8 +63,8 @@ async fn check() -> Result<()> {
                 failed += usize::from(check.same_model == Some(false));
                 println!(
                     "{name} {status} provider={} model={} query_ms={}{note}",
-                    check.provider,
-                    check.model,
+                    settings.provider.name(),
+                    settings.provider.model(),
                     check.query_duration.as_millis()
                 );
             }

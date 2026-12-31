@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use axum::Router;
-use myctx_config::{Config, EmbeddingBackend};
+use myctx_config::Config;
 use myctx_connector_host::ConnectedAccountsHandle;
+use myctx_embeddings::EmbeddingProvider;
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_server::fixtures::{TestServer, with_fixture};
 use myctx_types::EmbeddingProfile;
@@ -37,7 +38,7 @@ pub async fn with_server(run: impl AsyncFnOnce(&TestServer) -> Result<()>) -> Re
 
 pub async fn with_configured_server(
     config: &str,
-    profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
+    profiles: BTreeMap<EmbeddingProfile, EmbeddingProvider>,
     run: impl AsyncFnOnce(&TestServer) -> Result<()>,
 ) -> Result<()> {
     with_fixture(config, profiles, Some(app), run).await

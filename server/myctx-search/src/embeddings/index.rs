@@ -1,11 +1,12 @@
 use std::ops::ControlFlow;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use myctx_caller::{Caller, ServiceError};
 use myctx_database::db::DbPools;
 use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid, collect_entity_uuids, from_sqlx};
+use myctx_embeddings::{BATCH_SIZE, Embedding, EmbeddingProvider};
 use myctx_records::quotas;
 use myctx_types::{
     EffectiveScopes, EmbeddingModelKey, EmbeddingProfile, RecordUuid, UserId, VersionUuid,
@@ -14,9 +15,7 @@ use sqlx::Row;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::embeddings::provider::{BATCH_SIZE, EmbeddingProvider, describe};
-use crate::embeddings::vector::Embedding;
-use crate::options::{EmbeddingBackend, SearchOptions};
+use crate::options::SearchOptions;
 
 const WINDOW: usize = 1600;
 const OVERLAP: usize = 160;
@@ -27,7 +26,7 @@ const STEP: usize = 8 * BATCH_SIZE;
 struct Worker {
     name: EmbeddingProfile,
     model: EmbeddingModelKey,
-    provider: EmbeddingBackend,
+    provider: EmbeddingProvider,
     limits_embeddings: bool,
 }
 
@@ -65,6 +64,9 @@ struct Chunk {
 }
 
 /// The next step of a text that has chunks up to the character `indexed_to`.
+///
+/// The saved vectors belong to exactly these inputs. Whoever changes how they are made, also [`WINDOW`] or [`OVERLAP`],
+/// has to raise the versions in `EmbeddingProvider::model_key`. Then everything is indexed again.
 fn chunks(title: &str, body: &str, indexed_to: usize) -> Vec<Chunk> {
     // Postgres substring offsets count Unicode characters, not UTF-8 bytes.
     let chars: Vec<_> = body.chars().collect();
@@ -110,6 +112,7 @@ async fn encode_parts(
         return Ok(ControlFlow::Break(Progress::Deferred));
     }
     let mut vectors = Vec::with_capacity(parts.len());
+    let mut waited = Duration::ZERO;
     for batch in parts.chunks(BATCH_SIZE) {
         // Retirement can occur between users or batches in a long pass.
         // PostgreSQL also fences publication of an already in-flight batch.
@@ -121,12 +124,14 @@ async fn encode_parts(
             return Ok(ControlFlow::Break(Progress::Indexed));
         }
         let texts: Vec<_> = batch.iter().map(|p| p.input.as_str()).collect();
+        let started = Instant::now();
         vectors.extend(
             worker
                 .provider
-                .encode(&texts, Duration::from_secs(15))
+                .embed(&texts, Duration::from_secs(15))
                 .await?,
         );
+        waited += started.elapsed();
     }
     anyhow::ensure!(parts.len() == vectors.len(), "incomplete passage set");
     tracing::debug!(
@@ -134,6 +139,7 @@ async fn encode_parts(
         profile = %worker.name,
         record_id = %id,
         passages = parts.len(),
+        encode_us = waited.as_micros() as u64,
         "encoded passages"
     );
     Ok(ControlFlow::Continue(vectors))
@@ -318,7 +324,7 @@ pub async fn run_indexer(
 
 async fn run_profile(
     name: EmbeddingProfile,
-    provider: EmbeddingBackend,
+    provider: EmbeddingProvider,
     limits_embeddings: bool,
     pools: DbPools,
     poll_interval: Duration,
@@ -338,7 +344,7 @@ async fn run_profile(
         provider,
         limits_embeddings,
     };
-    let (provider, model) = describe(&worker.provider);
+    let (provider, model) = (worker.provider.name(), worker.provider.model());
     tracing::info!(profile = %worker.name, provider, model, protected, "embedding worker started");
     let mut paused = false;
     loop {
@@ -455,6 +461,27 @@ mod tests {
                 assert_eq!(parts.last().map(|p| p.end), Some(body.len() as i32));
                 assert!(parts[0].end > indexed_to as i32, "no progress");
             });
+    }
+
+    // Written down here, and not made with the constants above, so that it notices when they change.
+    #[test]
+    fn the_inputs_belong_to_the_version_in_the_model_key() {
+        let lines = |numbers: std::ops::Range<u32>| -> String {
+            numbers.map(|n| format!("{n:09}\n")).collect()
+        };
+        let inputs: Vec<_> = chunks("Diary", &lines(0..170), 0)
+            .into_iter()
+            .map(|chunk| chunk.input)
+            .collect();
+        assert_eq!(
+            inputs,
+            [
+                format!("Diary\n{}", lines(0..160)),
+                format!("Diary\n{}", lines(144..170))
+            ],
+            "the model gets other texts than before, so the saved vectors are not valid any more: \
+             raise the versions in EmbeddingProvider::model_key in myctx-embeddings"
+        );
     }
 
     #[test]

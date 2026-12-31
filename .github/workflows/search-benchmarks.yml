@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/search-benchmarks.yml"
+      - "crates/myctx-embeddings/**"
       - "crates/myctx-schema/sql/rules/01_access.sql"
       - "crates/myctx-schema/sql/rules/04_records.sql"
       - "crates/myctx-schema/sql/rules/06_links.sql"

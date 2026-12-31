@@ -9,11 +9,11 @@ use http::StatusCode;
 use myctx_admin::database::connect;
 use myctx_admin::embedding_models::{ModelAction, run_models};
 use myctx_api_tests::{with_configured_server, with_server};
-use myctx_config::EmbeddingDimensions;
 use myctx_config::search::search_options;
 use myctx_database::db::DbPools;
-use myctx_search::embeddings::{model_identity, run_indexer};
-use myctx_search::options::{EmbeddingBackend, EncoderPlace, SearchOptions};
+use myctx_embeddings::{EmbeddingDimensions, EmbeddingProvider, Endpoint, ModelName};
+use myctx_search::embeddings::run_indexer;
+use myctx_search::options::SearchOptions;
 use myctx_search::text::{Extractor, queue_missing};
 use myctx_server::options::pool_options;
 use myctx_test_database::enroll_embeddings;
@@ -135,25 +135,19 @@ fn vector(text: &str) -> [i32; 4] {
 
 pub async fn run(hybrid: bool) -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let backend = myctx_config::EmbeddingBackend::OpenAiCompatible {
-        endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
-        trusted_local: true,
-        model: "fixture".into(),
+    let url: url::Url = format!("http://{}/embeddings", listener.local_addr()?).parse()?;
+    let provider = EmbeddingProvider::OpenAiCompatible {
+        endpoint: Endpoint::trusted_local(url.clone())?,
+        model: ModelName::try_new("fixture")?,
         dimensions: EmbeddingDimensions::try_new(4)?,
-        token_file: None,
+        token: None,
     };
-    let mut candidate = backend.clone();
-    if let myctx_config::EmbeddingBackend::OpenAiCompatible {
-        trusted_local,
-        model,
-        dimensions,
-        ..
-    } = &mut candidate
-    {
-        *trusted_local = false;
-        *model = "green".into();
-        *dimensions = EmbeddingDimensions::try_new(5)?;
-    }
+    let candidate = EmbeddingProvider::OpenAiCompatible {
+        endpoint: Endpoint::new(url)?,
+        model: ModelName::try_new("green")?,
+        dimensions: EmbeddingDimensions::try_new(5)?,
+        token: None,
+    };
     let inputs = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = inputs.clone();
     let app = Router::new().route(
@@ -195,7 +189,11 @@ pub async fn run(hybrid: bool) -> Result<()> {
         } else {
             "[embeddings]\nmode='fallback'"
         },
-        [("default".parse()?, backend), ("green".parse()?, candidate)].into(),
+        [
+            ("default".parse()?, provider),
+            ("green".parse()?, candidate),
+        ]
+        .into(),
         async |env| {
             if hybrid {
                 exercise_hybrid(env, &inputs).await
@@ -412,9 +410,9 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
 
 // The extractor signalled only its own process. Abandon committed claims
 // on a second connection, then let a fresh indexer discover the work by polling.
-async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result<()> {
+async fn recover_indexing(env: &TestServer, provider: EmbeddingProvider) -> Result<()> {
     let mut worker = PgConnection::connect(&env.proxy_url).await?;
-    let (model, _) = model_identity(&backend)?;
+    let model = provider.model_key()?;
     let claim = || {
         sqlx::query_scalar::<_, Uuid>(
             "SELECT ticket FROM mcp.claim_embedding_work('default',$1,false,false,$2)",
@@ -449,7 +447,7 @@ async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result
         env,
         run_indexer(
             SearchOptions {
-                profiles: [("default".parse()?, backend)].into(),
+                profiles: [("default".parse()?, provider)].into(),
                 ..Default::default()
             },
             replacement.clone(),
@@ -506,19 +504,23 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     .await?;
 
     // No service gets sensitive inputs, trusted or not.
-    let trusted = search_options(&env.config)
-        .profiles
-        .remove("default")
-        .context("encoder")?;
+    let mut profiles = search_options(&env.config).profiles;
+    let trusted = profiles.remove("default").context("encoder")?;
     let mut ordinary = trusted.clone();
-    if let EmbeddingBackend::OpenAiCompatible { place, .. } = &mut ordinary {
-        *place = EncoderPlace::Local;
+    if let EmbeddingProvider::OpenAiCompatible { endpoint, .. } = &mut ordinary
+        && let Some(EmbeddingProvider::OpenAiCompatible {
+            endpoint: untrusted,
+            ..
+        }) = profiles.remove("green")
+    {
+        *endpoint = untrusted;
     }
+    assert!(!ordinary.accepts_protected_inputs());
     let profile: EmbeddingProfile = "default".parse()?;
-    let index = |backend| {
+    let index = |provider| {
         run_indexer(
             SearchOptions {
-                profiles: [(profile.clone(), backend)].into(),
+                profiles: [(profile.clone(), provider)].into(),
                 ..Default::default()
             },
             env.pools.clone(),

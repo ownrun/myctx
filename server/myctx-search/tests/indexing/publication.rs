@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
-use myctx_search::embeddings::{model_identity, run_indexer};
-use myctx_search::options::{EmbeddingBackend, EncoderPlace, SearchOptions};
+use myctx_embeddings::{EmbeddingDimensions, EmbeddingProvider, Endpoint, ModelName};
+use myctx_search::embeddings::run_indexer;
+use myctx_search::options::SearchOptions;
 use myctx_test_database::enroll_embeddings;
 use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, UserId};
 use serde_json::{Value, json};
@@ -21,14 +22,15 @@ use crate::{StoreFixture, begin_as, protect};
 pub async fn publication(env: &StoreFixture) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let backend = EmbeddingBackend::OpenAiCompatible {
-        endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
-        place: EncoderPlace::TrustedLocal,
-        model: "fixture".into(),
-        dimensions: 3,
-        token_file: None,
+    let provider = EmbeddingProvider::OpenAiCompatible {
+        endpoint: Endpoint::trusted_local(
+            format!("http://{}/embeddings", listener.local_addr()?).parse()?,
+        )?,
+        model: ModelName::try_new("fixture")?,
+        dimensions: EmbeddingDimensions::try_new(3)?,
+        token: None,
     };
-    let (model, _) = model_identity(&backend)?;
+    let model = provider.model_key()?;
     let started = Arc::new(Notify::new());
     let resume = Arc::new(Notify::new());
     let app = Router::new().route(
@@ -54,7 +56,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
     let (_shutdown, stop) = watch::channel(false);
     let worker = run_indexer(
         SearchOptions {
-            profiles: [("default".parse()?, backend)].into(),
+            profiles: [("default".parse()?, provider)].into(),
             ..Default::default()
         },
         env.pools.clone(),
@@ -132,16 +134,16 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
     let db = &env.ephemeral_admin_pool;
     enroll_embeddings(db, env.alice_id.as_uuid()).await?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let backend = EmbeddingBackend::OpenAiCompatible {
-        endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
-        place: if local {
-            EncoderPlace::TrustedLocal
+    let url = format!("http://{}/embeddings", listener.local_addr()?).parse()?;
+    let provider = EmbeddingProvider::OpenAiCompatible {
+        endpoint: if local {
+            Endpoint::trusted_local(url)?
         } else {
-            EncoderPlace::Local
+            Endpoint::new(url)?
         },
-        model: "fixture".into(),
-        dimensions: 3,
-        token_file: None,
+        model: ModelName::try_new("fixture")?,
+        dimensions: EmbeddingDimensions::try_new(3)?,
+        token: None,
     };
     env.add_document("Diary", "hidden").await?;
     env.add_file("diary.pdf", &["hidden page"]).await?;
@@ -179,7 +181,7 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
     let (_shutdown, stop) = watch::channel(false);
     let worker = run_indexer(
         SearchOptions {
-            profiles: [("default".parse()?, backend)].into(),
+            profiles: [("default".parse()?, provider)].into(),
             ..Default::default()
         },
         env.pools.clone(),
@@ -234,12 +236,13 @@ pub async fn long_text(env: &StoreFixture) -> Result<()> {
     let db = &env.ephemeral_admin_pool;
     enroll_embeddings(db, env.alice_id.as_uuid()).await?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let backend = EmbeddingBackend::OpenAiCompatible {
-        endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
-        place: EncoderPlace::TrustedLocal,
-        model: "fixture".into(),
-        dimensions: 3,
-        token_file: None,
+    let provider = EmbeddingProvider::OpenAiCompatible {
+        endpoint: Endpoint::trusted_local(
+            format!("http://{}/embeddings", listener.local_addr()?).parse()?,
+        )?,
+        model: ModelName::try_new("fixture")?,
+        dimensions: EmbeddingDimensions::try_new(3)?,
+        token: None,
     };
     // Every chunk is different, and the last one has 1,600 characters too.
     let body: String = (0..(CHUNKS * 1440 + 160) / 10)
@@ -280,7 +283,7 @@ pub async fn long_text(env: &StoreFixture) -> Result<()> {
     let run = || {
         anyhow::Ok(run_indexer(
             SearchOptions {
-                profiles: [("default".parse()?, backend.clone())].into(),
+                profiles: [("default".parse()?, provider.clone())].into(),
                 ..Default::default()
             },
             env.pools.clone(),

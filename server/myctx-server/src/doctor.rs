@@ -875,7 +875,7 @@ enabled = {enabled}
 
         // 3. What only the start of the server checks -> FAIL
         let mut no_provider = make_cfg(false, None)?;
-        no_provider.embeddings.mode = myctx_config::EmbeddingMode::Hybrid;
+        no_provider.embeddings.mode = myctx_search::options::EmbeddingMode::Hybrid;
         let c_no_provider = check_config_and_secrets(&no_provider);
         assert!(!c_no_provider.passed);
         assert!(
