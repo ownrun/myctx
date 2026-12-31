@@ -28,8 +28,8 @@ use super::FileTransfers;
 use super::UploadCompletion;
 use super::types::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartStatusResponse,
-    SessionAccessRow, UploadSessionRow, acquire_upload_advisory_lock, compute_multipart_framing,
-    is_definite_business_rejection, load_completed_parts, parse_place, parse_session_row,
+    SessionAccessRow, UploadSessionRow, compute_multipart_framing, is_definite_business_rejection,
+    load_completed_parts, parse_place, parse_session_row, upload_lock,
 };
 use crate::capability::UploadToken;
 use crate::error::{UploadError, UploadErrorCode};
@@ -316,15 +316,15 @@ impl FileTransfers {
 
         // Serialize per-user quota check + `initializing` row insert BEFORE calling S3.
         let mut init_tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
-        sqlx::query(
-            "SELECT pg_advisory_xact_lock(
-               hashtextextended('myctx:blob_uploads_quota:' || $1::text, 0)
-             )",
-        )
-        .bind(caller.caller.user_id().as_uuid().to_string())
-        .execute(&mut *init_tx)
-        .await
-        .map_err(from_sqlx)?;
+        init_tx
+            .lock(
+                &format!(
+                    "myctx:blob_uploads_quota:{}",
+                    caller.caller.user_id().as_uuid()
+                ),
+                0,
+            )
+            .await?;
 
         // Reclaim any stale `initializing` row (> 60s) holding this capability token hash so a
         // dropped/crashed `init` never deadlocks `/u/{tok}` with 23505 until the hourly sweeper.
@@ -1095,7 +1095,7 @@ impl FileTransfers {
         // Check under advisory lock whether a prior attempt already committed `context.record_versions`.
         {
             let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
-            acquire_upload_advisory_lock(&mut tx, session.file_id).await?;
+            tx.lock(&upload_lock(session.file_id), 0).await?;
 
             let current_status =
                 sqlx::query("SELECT status FROM mcp.blob_uploads WHERE id = $1 FOR UPDATE")
@@ -1248,7 +1248,7 @@ impl FileTransfers {
                     // Preserve the publish outcome even if recording it requires a later retry.
                     let recorded = async {
                         let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
-                        acquire_upload_advisory_lock(&mut tx, session.file_id).await?;
+                        tx.lock(&upload_lock(session.file_id), 0).await?;
                         is_pub =
                             sqlx::query_scalar::<_, bool>("SELECT mcp.check_file_published($1)")
                                 .bind(session.file_id.as_uuid())

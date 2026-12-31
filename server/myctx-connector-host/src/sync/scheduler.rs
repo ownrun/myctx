@@ -18,7 +18,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use super::import::add_file_contents;
-use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
+use super::locks::{InFlightGuard, advisory_lock_key};
 use super::types::{SyncAuditContext, SyncOutcome};
 use super::{ConnectedAccountSyncEngine, SYNC_ACTOR};
 use crate::store::{
@@ -305,8 +305,11 @@ impl ConnectedAccountSyncEngine {
                 connected_account.name
             ));
         };
-        let Some(pg_lock) =
-            PgAdvisoryLockGuard::try_acquire(&self.pools, connected_account.id).await?
+        let Some(pg_lock) = self
+            .pools
+            .try_session_lock(advisory_lock_key(connected_account.id))
+            .await
+            .context("failed to take the lock for the sync of the connected account")?
         else {
             if scheduled {
                 return Ok(None);

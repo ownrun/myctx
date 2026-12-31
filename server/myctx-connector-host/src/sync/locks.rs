@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-use anyhow::{Context, Result};
-use myctx_db::db::DbPools;
 use myctx_types::ConnectedAccountUuid;
 use sha2::{Digest as _, Sha256};
 
@@ -35,48 +33,8 @@ impl Drop for InFlightGuard<'_> {
     }
 }
 
-/// Cross-process PostgreSQL session advisory lock guard preventing races between
-/// `myctx serve`, `myctx worker` and `myctx sync-connected-accounts` for the same connected account.
-/// If it is dropped before `release()`, the pool unlocks the connection when it returns.
-pub struct PgAdvisoryLockGuard {
-    conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
-    key: i64,
-}
-
-impl PgAdvisoryLockGuard {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the sync lock is a session lock and reads no tables"
-    )]
-    pub async fn try_acquire(
-        pools: &DbPools,
-        connected_account_id: ConnectedAccountUuid,
-    ) -> Result<Option<Self>> {
-        let key = advisory_lock_key(connected_account_id);
-        let mut conn =
-            pools.main_pool().acquire().await.context(
-                "failed acquiring DB connection for connected account sync advisory lock",
-            )?;
-        let acquired: bool = sqlx::query_scalar("SELECT pg_catalog.pg_try_advisory_lock($1)")
-            .bind(key)
-            .fetch_one(&mut *conn)
-            .await
-            .context("failed executing pg_try_advisory_lock")?;
-        Ok(acquired.then_some(Self { conn, key }))
-    }
-
-    /// Unlock before the caller goes on, so that the next sync can start at once.
-    pub async fn release(mut self) {
-        if let Err(error) = sqlx::query("SELECT pg_catalog.pg_advisory_unlock($1)")
-            .bind(self.key)
-            .execute(&mut *self.conn)
-            .await
-        {
-            tracing::warn!(%error, "failed to release the connected account sync lock");
-        }
-    }
-}
-
+/// The session lock that keeps `myctx serve`, `myctx worker` and `myctx sync-connected-accounts` from syncing the same
+/// connected account at once.
 pub fn advisory_lock_key(connected_account_id: ConnectedAccountUuid) -> i64 {
     let mut hasher = Sha256::new();
     hasher.update(b"myctx:connected_account_sync:");

@@ -10,7 +10,7 @@ use sqlx::Row as _;
 use super::FileTransfers;
 use super::types::{
     MultipartSweepStats, SWEEPER_BATCH_LIMIT, UploadSessionRow, load_completed_parts,
-    parse_session_row,
+    parse_session_row, upload_lock,
 };
 
 /// A failed update leaves the row as it was, so a later sweep retries it.
@@ -278,15 +278,7 @@ impl FileTransfers {
             let session = parse_session_row(row)?;
             let reconcile_res: Result<(), ServiceError> = async {
                 let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
-                sqlx::query(
-                    "SELECT pg_advisory_xact_lock(
-                       hashtextextended('myctx:blob_upload:' || $1::text, 0)
-                     )",
-                )
-                .bind(session.file_id.to_string())
-                .execute(&mut *tx)
-                .await
-                .map_err(from_sqlx)?;
+                tx.lock(&upload_lock(session.file_id), 0).await?;
 
                 let locked = sqlx::query(
                     "SELECT status, (expires_at < now()) AS is_expired
@@ -443,15 +435,7 @@ impl FileTransfers {
         if may_have_assembled {
             let check_res: Result<Option<bool>, ServiceError> = async {
                 let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
-                sqlx::query(
-                    "SELECT pg_advisory_xact_lock(
-                       hashtextextended('myctx:blob_upload:' || $1::text, 0)
-                     )",
-                )
-                .bind(session.file_id.to_string())
-                .execute(&mut *tx)
-                .await
-                .map_err(from_sqlx)?;
+                tx.lock(&upload_lock(session.file_id), 0).await?;
 
                 let cur_status =
                     sqlx::query("SELECT status FROM mcp.blob_uploads WHERE id = $1 FOR UPDATE")

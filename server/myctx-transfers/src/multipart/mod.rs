@@ -66,7 +66,7 @@ use myctx_types::UploadUuid;
 use tokio::sync::OwnedMutexGuard;
 
 use self::types::UploadSessionRow;
-pub(crate) use self::types::acquire_upload_advisory_lock;
+pub(crate) use self::types::upload_lock;
 pub use self::types::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,
     MultipartStatusResponse, MultipartSweepStats,

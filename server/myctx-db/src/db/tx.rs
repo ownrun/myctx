@@ -6,7 +6,10 @@
 
 use std::ops::{Deref, DerefMut};
 
+use myctx_caller::ServiceError;
 use sqlx::{PgConnection, Postgres, Transaction};
+
+use crate::from_sqlx;
 
 /// A transaction with the rights of one person or assistant. The access rules apply. Only
 /// [`DbPools`](super::DbPools) starts one, after it checked that the account is enabled.
@@ -47,6 +50,20 @@ macro_rules! transaction {
 
             pub async fn commit(self) -> sqlx::Result<()> {
                 self.0.commit().await
+            }
+
+            /// Wait for the lock with this name, and keep it until the transaction ends. The names of each `seed` are
+            /// their own. SQL takes the same lock with `pg_advisory_xact_lock(hashtextextended(name, seed))`.
+            pub async fn lock(&mut self, name: &str, seed: i64) -> Result<(), ServiceError> {
+                sqlx::query(
+                    "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, $2))",
+                )
+                .bind(name)
+                .bind(seed)
+                .execute(&mut *self.0)
+                .await
+                .map_err(from_sqlx)?;
+                Ok(())
             }
 
             /// Undo everything. Dropping it does the same later.
