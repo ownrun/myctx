@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **From a version before v0.2.0, upgrade to v0.2.0 first, then to this version.** `myctx db migrate` and the setup job refuse an older database and change nothing. An empty database and one of v0.2.0 work as before. See [how to go through v0.2.0](docs/operations/secrets.md#secret-fields).
+
+  **An older backup goes through v0.2.0 too, with its two old keys.** So do not delete `MYCTX_SECRETS_KEY` and `MYCTX_SOURCES_KEY` while you keep a backup from before v0.2.0. This version does not read them any more, and `--secrets-key-file` and `--sources-key-file` are gone.
 - **Two changes that wait for each other no longer give an internal error.** PostgreSQL then stops one of them. The answer is now to try again, with the code `lock_timeout`. Nothing of the stopped change is saved, as before.
 - **If an account is disabled while a request or an upload runs, the code is now `user_disabled`.** Before, it was `space_access_denied`. If your app looks for that code, look for the new one.
 - **`db_statement_timeout` and `db_file_statement_timeout` can be at most `24h`.** With a longer time the server does not start now, and says so. Before, PostgreSQL refused more than 24 days, so the server started, but then requests failed: with `db_statement_timeout` every request of a person, with `db_file_statement_timeout` uploads and the reading of files. If you want no limit, set `0s`.
@@ -516,10 +519,10 @@ If the space runs out, the migration fails and nothing is changed. PostgreSQL it
 
 `myctx gc-blobs` of v0.1.10 or earlier stops with an error on the upgraded database and deletes nothing. Remove old jobs that run it.
 
-**5. Migrate.** If your server has secret fields or connected sources, `myctx db migrate` or the setup job needs their old keys this one time, besides the new ones. See [give the keys to the upgrade](docs/operations/secrets.md#give-the-key-to-the-upgrade). If the key for secret fields is lost, [delete the fields first](docs/operations/secrets.md#if-the-key-is-lost), while the database is still the old one. If the command stops, it has changed nothing:
+**5. Migrate.** If your server has secret fields or connected sources, `myctx db migrate` or the setup job needs their old keys this one time, besides the new ones. See [give the keys to the upgrade](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/secrets.md#give-the-key-to-the-upgrade). If the key for secret fields is lost, [delete the fields first](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/secrets.md#if-the-key-is-lost), while the database is still the old one. If the command stops, it has changed nothing:
 
 - A text has more than 250,000 characters, or would have with its secret fields: shorten it with the old version, or move a part of it to another document. After the upgrade there is no limit.
-- A value or its key cannot be read: see [if the upgrade stops](docs/operations/secrets.md#if-the-server-does-not-start).
+- A value or its key cannot be read: see [if the upgrade stops](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/secrets.md#if-the-server-does-not-start).
 - Secret values are not encrypted: [encrypt them](#encrypt-existing-secrets) with v0.1.10.
 - A file has no valid checksum, or a text breaks a rule: correct what the message names and run it again.
 

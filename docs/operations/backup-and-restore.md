@@ -65,7 +65,7 @@ A backup holds ordinary notes in [readable form](secrets.md#what-is-encrypted), 
    ```
 
 3. Mirror S3 prefixes append-only (never deletions) with dated `keys/` snapshots, or use a versioned repository.
-4. Store separately: private `age` identities (offline restore key included), the [main key](secrets.md#keys), the [old keys](secrets.md#back-up-the-key) while you keep a backup from before their removal, IdP/S3 credentials, and each encrypted store's highest issued generation ID.
+4. Store separately: private `age` identities (offline restore key included), the [main key](secrets.md#keys), the [two old keys](secrets.md#back-up-the-key) while you keep a backup from before v0.2.0, IdP/S3 credentials, and each encrypted store's highest issued generation ID.
 
    Also save the files there that hold passwords or tell myctx which keys to use:
 

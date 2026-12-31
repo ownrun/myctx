@@ -818,7 +818,7 @@ The tables, the two layers and the upgrade work with made-up data. These details
 - On Railway the clean-up empties only the trash. The files stay on the volume until someone
   [deletes them by hand](../../self-hosting/installer/providers/railway/README.md#1-how-the-native-template-works).
 - If the key for the secret fields is lost, the owner of the database can
-  [delete the fields](../operations/secrets.md#if-the-key-is-lost) before the upgrade.
+  [delete the fields](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/secrets.md#if-the-key-is-lost) before the upgrade.
 
 ## 8. Encryption of sensitive texts
 
