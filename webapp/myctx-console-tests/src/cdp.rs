@@ -320,9 +320,12 @@ fn spawn_exit_watchdog(chrome_pid: u32, profile_dir: &std::path::Path) -> Option
     child.stdin.take()
 }
 
+/// The first start of Chrome on a new CI machine sometimes takes more than 20 seconds.
+const CHROME_START: Duration = Duration::from_secs(60);
+
 async fn read_devtools_ws_url(stderr: tokio::process::ChildStderr) -> Result<String> {
     let mut lines = BufReader::new(stderr).lines();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + CHROME_START;
     let mut captured = Vec::new();
     loop {
         let now = tokio::time::Instant::now();
@@ -354,7 +357,7 @@ async fn read_devtools_ws_url(stderr: tokio::process::ChildStderr) -> Result<Str
         }
     }
     anyhow::bail!(
-        "Chrome did not emit DevTools WebSocket URL within 20s. stderr:\n{}",
+        "Chrome did not emit DevTools WebSocket URL within {CHROME_START:?}. stderr:\n{}",
         captured.join("\n")
     )
 }
