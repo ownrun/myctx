@@ -5,14 +5,14 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
-use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture, LCB2_FOOTER_BYTES};
+use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
 use crate::crypto::{
-    AuthenticatedLcb2Footer, StoreKeys, VerifiedBlobReport, build_lcb2_decrypt_stream,
-    decrypt_small_lcb2_to_range_stream, encrypt_lcb2_stream_to_writer,
+    AuthenticatedLcb2Footer, LCB2_FOOTER_BYTES, StoreKeys, VerifiedBlobReport,
+    build_lcb2_decrypt_stream, decrypt_small_lcb2_to_range_stream, encrypt_lcb2_stream_to_writer,
     open_and_validate_lcb2_footer, plan_lcb2_range, verify_lcb2_blob_with_footer,
 };
 use crate::key_files::{LocalKeyFiles, OpenStoreError, open_store_keys};

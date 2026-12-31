@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use jiff::fmt::friendly::SpanPrinter;
-use myctx_types::blob::{LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES};
+use myctx_blobs::options::MIN_CHUNKS_PER_PART;
+use myctx_blobs::{LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES};
 use nutype::nutype;
 
 use crate::duration::deserialize_duration;
@@ -78,7 +79,7 @@ pub struct UploadCutoff(u64);
 /// S3 wants parts of 5 MiB to 5 GiB. The column `chunks_per_part` has the same limit.
 #[nutype(
     const_fn,
-    validate(with = u32_within::<MIN_CHUNKS_PER_PART, 5119>, error = NumberOutsideLimit),
+    validate(with = u32_within::<{ MIN_CHUNKS_PER_PART as u64 }, 5119>, error = NumberOutsideLimit),
     derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)
 )]
 pub struct ChunksPerPart(u32);
@@ -86,7 +87,7 @@ pub struct ChunksPerPart(u32);
 /// The largest part that a provider takes. The fewest chunks of a part must fit into it.
 #[nutype(
     const_fn,
-    validate(with = u64_within::<{ MIN_CHUNKS_PER_PART * LCB2_FULL_RECORD_BYTES + LCB2_FOOTER_BYTES }, NO_MAX>, error = NumberOutsideLimit),
+    validate(with = u64_within::<{ MIN_CHUNKS_PER_PART as u64 * LCB2_FULL_RECORD_BYTES + LCB2_FOOTER_BYTES }, NO_MAX>, error = NumberOutsideLimit),
     derive(Debug, Clone, Copy, PartialEq, Eq)
 )]
 pub struct ProviderPartBytes(u64);
@@ -183,7 +184,6 @@ const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
 const NO_MAX: u64 = u64::MAX;
-const MIN_CHUNKS_PER_PART: u64 = 5;
 
 // The texts end with a full stop, because `nutype` puts another sentence after them.
 #[derive(Debug, thiserror::Error)]

@@ -1,8 +1,8 @@
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
-use myctx_types::blob::LCB2_FULL_RECORD_BYTES;
 
-use crate::options::{S3Connection, S3Credentials};
+use crate::crypto::LCB2_FULL_RECORD_BYTES;
+use crate::options::{MIN_CHUNKS_PER_PART, S3Connection, S3Credentials};
 use crate::s3::{ByteRange, PutCondition, S3Client};
 
 /// Result of [`qualify_s3_store`].
@@ -196,7 +196,7 @@ pub async fn qualify_s3_store(
         }
 
         // 9. Equal-size non-final multipart upload (K = 5 LCB2 records = 5_243_080 B >= 5 MiB)
-        let non_final_len = (5 * LCB2_FULL_RECORD_BYTES) as usize;
+        let non_final_len = (u64::from(MIN_CHUNKS_PER_PART) * LCB2_FULL_RECORD_BYTES) as usize;
         let p1_bytes = Bytes::from(vec![0xAAu8; non_final_len]);
         let p2_bytes = Bytes::from(vec![0xBBu8; non_final_len]);
         let p3_bytes = Bytes::from(vec![0xCCu8; 256]);

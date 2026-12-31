@@ -1,12 +1,11 @@
 use std::collections::HashMap;
 
 use anyhow::Context as _;
-use myctx_types::blob::{
-    BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobRef, BoxFuture,
-};
+use myctx_types::blob::{BlobError, BlobRef, BoxFuture};
 use myctx_types::{BlobId, StoreName};
 
 use crate::blob_store::BlobStoreGc;
+use crate::blob_store::{BlobDeleteBatchResult, BlobListEntry, BlobListPage};
 use crate::options::{S3Connection, S3Credentials};
 use crate::s3::{MAX_DELETE_OBJECTS_BATCH, S3Client, S3Error};
 

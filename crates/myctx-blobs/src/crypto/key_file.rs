@@ -8,7 +8,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use jiff::Timestamp;
 use myctx_age_keys::{AgeIdentities, AgeRecipient, AgeRecipientError};
 use myctx_secret::{KeyLengthError, SecretKey, SecretText};
-use myctx_types::blob::{BlobError, MAX_STORE_RECIPIENTS};
+use myctx_types::blob::BlobError;
 use myctx_types::{
     GenerationCommitment, GenerationCommitmentError, GenerationId, StoreId, StoreName,
 };
@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+use crate::options::MAX_STORE_RECIPIENTS;
 use crate::options::RecipientPolicy;
 
 /// Current JSON key file schema version.

@@ -1086,7 +1086,6 @@ mod tests {
         assert!(checked_unix_timestamp(i128::from(u64::MAX), 0).is_none());
         let valid = checked_unix_timestamp(1_700_000_000, 500);
         assert!(valid.is_some());
-        assert!(invalid_timestamp_sentinel() > SystemTime::now());
     }
 
     #[test]

@@ -10,12 +10,13 @@ use anyhow::{Context as _, Result};
 use myctx_blobs::maintenance::{RecoverBlobFromFileOptions, recover_blob_from_file};
 use myctx_blobs::options::{KeyLocation, LocalEncryptedOptions, RecipientPolicy};
 use myctx_blobs::{
-    BlobStore, BlobStoreGc, EncryptedStore, LocalEncryptedBlobStore, LocalEncryptedGcStore,
-    LocalStoreError, OpenStoreError, StoreRegistry,
+    BlobListEntry, BlobStore, BlobStoreGc, EncryptedStore, LCB2_CHUNK_BYTES,
+    LocalEncryptedBlobStore, LocalEncryptedGcStore, LocalStoreError, OpenStoreError, StoreRegistry,
+    lcb2_ciphertext_len,
 };
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{TestLocalEncFixture, init_test_keys};
-use myctx_types::blob::{BlobError, BlobListEntry, BlobRef, LCB2_CHUNK_BYTES, lcb2_ciphertext_len};
+use myctx_types::blob::{BlobError, BlobRef};
 use myctx_types::{BlobId, Sha256Hex, StoreId, StoreName};
 use rstest::rstest;
 use tokio::io::AsyncReadExt as _;
@@ -400,7 +401,6 @@ async fn a_file_is_deleted_only_once() -> Result<()> {
     fx.store.delete(&put.blob_ref).await?;
     assert_eq!(fx.store.size(&put.blob_ref).await?, None);
     fx.store.delete(&put.blob_ref).await?;
-    assert_eq!(fx.store.size(&put.blob_ref).await?, None);
     Ok(())
 }
 

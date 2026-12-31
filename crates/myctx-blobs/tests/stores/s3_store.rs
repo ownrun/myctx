@@ -10,10 +10,10 @@ use myctx_blobs::options::{
 };
 use myctx_blobs::{
     BlobStore as _, BlobStoreGc as _, EncryptedStore, OpenStoreError, S3EncryptedBlobStore,
-    S3EncryptedGcStore,
+    S3EncryptedGcStore, lcb2_ciphertext_len,
 };
 use myctx_test_stores::{MockS3Server, TestS3Fixture, test_s3_connection, test_s3_credentials};
-use myctx_types::blob::{BlobError, lcb2_ciphertext_len};
+use myctx_types::blob::BlobError;
 use myctx_types::{BlobRef, GenerationId, StoreName};
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};

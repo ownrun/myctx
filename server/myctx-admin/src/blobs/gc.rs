@@ -4,14 +4,14 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use myctx_blobs::{
-    BlobStoreGc, LocalEncryptedGcStore, LocalPlaintextBlobStore, S3EncryptedGcStore, TmpSweepStats,
-    refuse_overlapping_stores,
+    BlobListEntry, BlobStoreGc, LocalEncryptedGcStore, LocalPlaintextBlobStore, S3EncryptedGcStore,
+    TmpSweepStats, refuse_overlapping_stores,
 };
 use myctx_config::stores::s3_connection;
 use myctx_config::{Config, FilesConfig, StoreConfig};
 use myctx_db::RowEntityUuid;
 use myctx_db::options::DatabaseUrl;
-use myctx_types::{BlobId, BlobListEntry, BlobRef, StoreId, StoreKind, StoreName};
+use myctx_types::{BlobId, BlobRef, StoreId, StoreKind, StoreName};
 use serde::Serialize;
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
@@ -754,12 +754,10 @@ mod tests {
     use myctx_age_keys::AgeRecipient;
     use myctx_blobs::BlobStore;
     use myctx_blobs::options::RecipientPolicy;
+    use myctx_blobs::{BlobDeleteBatchResult, BlobListPage};
     use myctx_config::{RuntimeSecrets, StoreConfig};
     use myctx_test_stores::{DEFAULT_MOCK_MIN_PART_BYTES, TestS3Fixture};
-    use myctx_types::{
-        BlobDeleteBatchResult, BlobError, BlobListPage, BoxFuture, GenerationCommitment, StoreId,
-        StoreName,
-    };
+    use myctx_types::{BlobError, BoxFuture, GenerationCommitment, StoreId, StoreName};
 
     use super::*;
     use crate::blobs::tests::test_s3_store_cfg;

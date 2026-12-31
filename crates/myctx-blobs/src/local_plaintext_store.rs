@@ -8,17 +8,16 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Context as _;
 use myctx_types::Sha256Hex;
-use myctx_types::blob::{
-    BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobPutResult, BlobRef,
-    BoxFuture,
-};
+use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use rustix::fs::OFlags;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, ReadBuf};
 use uuid::Uuid;
 
-use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc};
+use crate::blob_store::{
+    BlobDeleteBatchResult, BlobListEntry, BlobListPage, BlobRangeStream, BlobStore, BlobStoreGc,
+};
 use crate::layout::{LocalStoreError, is_shard_name, refuse_encrypted_store};
 use crate::pinned_dir::{DirError, PinnedDir, checked_metadata_effective_timestamp};
 

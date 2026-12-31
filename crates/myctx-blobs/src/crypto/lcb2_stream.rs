@@ -6,9 +6,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use bytes::Bytes;
 use futures_util::{TryStreamExt as _, stream};
-use myctx_types::blob::{
-    BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len,
-};
+use myctx_types::blob::BlobError;
 use myctx_types::{BlobId, GenerationId, Sha256Hex, StoreId, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_util::io::StreamReader;
@@ -16,8 +14,9 @@ use tokio_util::io::StreamReader;
 use crate::blob_store::BlobRangeStream;
 use crate::crypto::key_file::{GenerationKey, StoreKeys};
 use crate::crypto::lcb2::{
-    AuthenticatedLcb2Footer, Lcb2RangePlan, NextRecord, RecordOpener, RecordSealer,
-    decrypt_lcb2_bytes, open_lcb2_footer, plan_lcb2_range,
+    AuthenticatedLcb2Footer, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
+    Lcb2RangePlan, NextRecord, RecordOpener, RecordSealer, decrypt_lcb2_bytes, lcb2_ciphertext_len,
+    open_lcb2_footer, plan_lcb2_range,
 };
 
 /// Read buffer size for streaming `LCB2` encryption (`64 KiB` keeps RAM O(1)).
@@ -416,12 +415,12 @@ mod tests {
     use std::io::Cursor;
 
     use anyhow::Result;
-    use myctx_types::blob::LCB2_CHUNK_BYTES;
     use rstest::rstest;
 
     use super::*;
     use crate::crypto::lcb2::{
-        Lcb2Error, decrypt_lcb2_reader_to_writer, encrypt_lcb2_bytes, seal_lcb2_footer,
+        LCB2_CHUNK_BYTES, Lcb2Error, decrypt_lcb2_reader_to_writer, encrypt_lcb2_bytes,
+        seal_lcb2_footer,
     };
 
     fn make_store_keys(

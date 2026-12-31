@@ -11,11 +11,11 @@ use myctx_blobs::uploads::{
     CompletedPart, FinishedUpload, MultipartFraming, PartHash, ResumeUploadError, S3Error,
     SavedUpload, StorePartError,
 };
-use myctx_blobs::{BlobStore as _, S3EncryptedBlobStore};
+use myctx_blobs::{BlobStore as _, S3EncryptedBlobStore, lcb2_ciphertext_len};
 use myctx_test_stores::{
     MockS3Server, TestS3Fixture, test_encryption_options, test_s3_connection, test_s3_store_options,
 };
-use myctx_types::blob::{BlobError, lcb2_ciphertext_len};
+use myctx_types::blob::BlobError;
 use myctx_types::{BlobRef, GenerationCommitment, GenerationId, Sha256Hex, StoreId};
 use rstest::rstest;
 use sha2::{Digest as _, Sha256};

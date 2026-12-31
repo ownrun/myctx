@@ -3,14 +3,13 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Context as _;
-use myctx_types::blob::{
-    BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobRef, BoxFuture,
-};
+use myctx_types::blob::{BlobError, BlobRef, BoxFuture};
 use myctx_types::{BlobId, StoreId, StoreName};
 use rustix::fs::FileType;
 use serde::Serialize;
 
 use crate::blob_store::BlobStoreGc;
+use crate::blob_store::{BlobDeleteBatchResult, BlobListEntry, BlobListPage};
 use crate::layout::{LocalStoreError, is_shard_name};
 use crate::local_encrypted_store::marker::{open_store_folder, open_verified_local_root};
 use crate::pinned_dir::{PinnedDir, checked_stat_effective_timestamp};

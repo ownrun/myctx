@@ -10,6 +10,7 @@ use myctx_admin::blobs::{VerifyBlobsOptions, run_keys_drain_uploads, run_verify_
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::StoreRegistry;
 use myctx_blobs::maintenance::init_keys;
+use myctx_blobs::{LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
 use myctx_caller::{Caller, ServiceError};
 use myctx_config::stores;
 use myctx_config::{Config, S3StoreCliConfig, StoreSecrets};
@@ -31,8 +32,8 @@ use myctx_transfers::{
     commit_multipart_upload,
 };
 use myctx_types::{
-    BlobPutResult, BlobRef, EffectiveScopes, LCB2_FULL_RECORD_BYTES, RecordPrefix, RecordUuid,
-    StoreName, TokenHash, VersionUuid, lcb2_ciphertext_len,
+    BlobPutResult, BlobRef, EffectiveScopes, RecordPrefix, RecordUuid, StoreName, TokenHash,
+    VersionUuid,
 };
 use rstest::rstest;
 use serde_json::{Value, json};

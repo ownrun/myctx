@@ -2,7 +2,6 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr;
-use std::time::SystemTime;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
@@ -63,42 +62,6 @@ impl FileStorageKind {
     pub fn as_str(self) -> &'static str {
         self.into()
     }
-}
-
-/// Fixed plaintext chunk size for `LCB2` encrypted records (`2^20` = 1 MiB).
-pub const LCB2_CHUNK_BYTES: u64 = 1_048_576;
-
-/// Per-record AEAD overhead for `LCB2` (`24` B nonce + `16` B Poly1305 tag).
-pub const LCB2_RECORD_OVERHEAD_BYTES: u64 = 40;
-
-/// Full encrypted record byte length for `LCB2` (`LCB2_CHUNK_BYTES + LCB2_RECORD_OVERHEAD_BYTES`).
-pub const LCB2_FULL_RECORD_BYTES: u64 = LCB2_CHUNK_BYTES + LCB2_RECORD_OVERHEAD_BYTES;
-
-/// Fixed authenticated EOF footer length for `LCB2` (`160` bytes).
-pub const LCB2_FOOTER_BYTES: u64 = 160;
-
-/// Maximum number of `LCB2` records (`u32::MAX`, `chunk_idx` in `0..num_chunks`).
-pub const LCB2_MAX_CHUNKS: u64 = u32::MAX as u64;
-
-/// Maximum plaintext byte length representable in `LCB2` (`(2^32 - 1) * 1 MiB`).
-pub const LCB2_MAX_PLAINTEXT_BYTES: u64 = LCB2_MAX_CHUNKS * LCB2_CHUNK_BYTES;
-
-/// Maximum number of `age` public recipients of one encrypted store.
-pub const MAX_STORE_RECIPIENTS: usize = 16;
-
-/// Compute exact total `LCB2` ciphertext object length `L_c` for a plaintext byte length `L_p`.
-/// Returns `None` if `plaintext_len` exceeds `LCB2_MAX_PLAINTEXT_BYTES` or overflows `u64`.
-pub fn lcb2_ciphertext_len(plaintext_len: u64) -> Option<u64> {
-    if plaintext_len == 0 {
-        return Some(LCB2_RECORD_OVERHEAD_BYTES + LCB2_FOOTER_BYTES);
-    }
-    if plaintext_len > LCB2_MAX_PLAINTEXT_BYTES {
-        return None;
-    }
-    let num_chunks = ((plaintext_len - 1) / LCB2_CHUNK_BYTES) + 1;
-    plaintext_len
-        .checked_add(num_chunks.checked_mul(LCB2_RECORD_OVERHEAD_BYTES)?)?
-        .checked_add(LCB2_FOOTER_BYTES)
 }
 
 /// Typed reference to a server-managed blob across local filesystem and named remote stores.
@@ -200,17 +163,6 @@ impl<'de> Deserialize<'de> for BlobRef {
     }
 }
 
-/// Returns `true` when `uri` is a server-managed blob URI (`blob:sha256/...` or `store:.../v1/...`).
-pub fn is_managed_blob_uri(uri: &str) -> bool {
-    BlobRef::parse(uri).is_some()
-}
-
-/// Strictly validate and extract the 64 lowercase hex digest from `blob:sha256/<64-hex>`.
-pub fn parse_blob_sha256_uri(uri: &str) -> Option<&str> {
-    let hex = uri.strip_prefix("blob:sha256/")?;
-    Sha256Hex::validate(hex).is_ok().then_some(hex)
-}
-
 /// Result of writing a blob to the active default store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobPutResult {
@@ -221,32 +173,6 @@ pub struct BlobPutResult {
     /// Backend stored/ciphertext byte size when tracked (e.g. `L_c` for `LCB2` S3 objects,
     /// or `None` for local filesystem blobs).
     pub stored_size_bytes: Option<u64>,
-}
-
-/// Single entry returned by paginated `BlobStoreGc::list_page` enumeration.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlobListEntry {
-    pub blob_ref: BlobRef,
-    /// Backend-specific object key (e.g. `<prefix>/blobs/hh/jj/<uuidv7>` or `sha256/hh/jj/<hex>`).
-    pub key: String,
-    pub size_bytes: u64,
-    /// When it was stored. `None` if the disk has no usable date. Then nobody knows its age, so it is never deleted.
-    pub modified_at: Option<SystemTime>,
-}
-
-/// Single page returned by `BlobStoreGc::list_page`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlobListPage {
-    pub entries: Vec<BlobListEntry>,
-    /// Opaque continuation token for the next `list_page` call, or `None` when complete.
-    pub next_cursor: Option<String>,
-}
-
-/// Batch deletion report returned by `BlobStoreGc::delete_batch`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct BlobDeleteBatchResult {
-    pub deleted: Vec<BlobRef>,
-    pub failed: Vec<(BlobRef, String)>,
 }
 
 #[cfg(test)]
@@ -269,7 +195,11 @@ mod tests {
     #[case::rejects_other_scheme("paperless:doc/142".to_string(), None)]
     #[case::rejects_short_literal("blob:sha256/abc".to_string(), None)]
     fn blob_uri_parser_cases(#[case] uri: String, #[case] expected: Option<String>) {
-        assert_eq!(parse_blob_sha256_uri(&uri), expected.as_deref());
+        let parsed = match BlobRef::parse(&uri) {
+            Some(BlobRef::LocalSha256(sha256)) => Some(sha256.to_string()),
+            _ => None,
+        };
+        assert_eq!(parsed, expected);
     }
 
     #[rstest]
@@ -303,7 +233,6 @@ mod tests {
             BlobRef::parse(&local_uri).ok_or_else(|| anyhow::anyhow!("local URI must parse"))?;
         assert_eq!(local_ref.to_uri(), local_uri);
         assert_eq!(local_ref.store_name(), None);
-        assert!(is_managed_blob_uri(&local_uri));
         assert_eq!(local_uri.parse::<BlobRef>()?, local_ref);
 
         let bid = BlobId::now_v7();
@@ -312,7 +241,6 @@ mod tests {
             .ok_or_else(|| anyhow::anyhow!("store URI must parse"))?;
         assert_eq!(store_ref.to_uri(), store_uri);
         assert_eq!(store_ref.store_name().map(StoreName::as_str), Some("my_r2"));
-        assert!(is_managed_blob_uri(&store_uri));
         assert_eq!(store_uri.parse::<BlobRef>()?, store_ref);
 
         // Serde roundtrip
@@ -345,21 +273,7 @@ mod tests {
         .into_iter()
         .for_each(|bad| {
             assert_eq!(BlobRef::parse(bad), None, "must reject {bad}");
-            assert!(!is_managed_blob_uri(bad));
         });
         Ok(())
-    }
-
-    #[rstest]
-    #[case::empty(0, Some(200))]
-    #[case::one_byte(1, Some(201))]
-    #[case::exact_1mib(1_048_576, Some(1_048_776))]
-    #[case::one_mib_plus_one(1_048_577, Some(1_048_817))]
-    #[case::two_point_five_mb(2_500_000, Some(2_500_280))]
-    #[case::ten_mib(10_485_760, Some(10_486_320))]
-    #[case::max_plaintext(LCB2_MAX_PLAINTEXT_BYTES, Some(LCB2_MAX_PLAINTEXT_BYTES + LCB2_MAX_CHUNKS * 40 + 160))]
-    #[case::above_max_plaintext(LCB2_MAX_PLAINTEXT_BYTES + 1, None)]
-    fn lcb2_ciphertext_len_matches_rfc_vectors(#[case] pt: u64, #[case] expected: Option<u64>) {
-        assert_eq!(lcb2_ciphertext_len(pt), expected);
     }
 }

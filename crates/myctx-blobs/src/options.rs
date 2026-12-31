@@ -11,6 +11,9 @@ use myctx_types::{
 use nutype::nutype;
 use url::Url;
 
+/// Maximum number of `age` public recipients of one encrypted store.
+pub const MAX_STORE_RECIPIENTS: usize = 16;
+
 /// Which keys may open an encrypted store, and whether it takes new files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecipientPolicy {
@@ -105,6 +108,9 @@ pub struct S3Credentials {
     pub secret_access_key: S3SecretAccessKey,
     pub session_token: Option<S3SessionToken>,
 }
+
+/// S3 wants at least 5 MiB in each part of a file, except the last one.
+pub const MIN_CHUNKS_PER_PART: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct S3StoreOptions {
