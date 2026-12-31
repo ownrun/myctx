@@ -1362,6 +1362,16 @@ mod tests {
             ConsoleRoute::Settings(SettingsRoute::agents(Some(AgentId::try_new(AGENT_DIGEST)?)))
         );
 
+        let mailbox = ConnectedAccountUuid::now_v7();
+        ["connected_account", "plugin", "source"]
+            .into_iter()
+            .for_each(|name| {
+                assert_eq!(
+                    ConsoleRoute::from_search(&format!("?tab=feed&{name}={mailbox}")).to_href(),
+                    format!("/?tab=feed&connected_account={mailbox}")
+                );
+            });
+
         let id = QuestionUuid::now_v7();
         [
             "?tab=connected-accounts&connected_account=new",
