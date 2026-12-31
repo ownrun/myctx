@@ -38,23 +38,33 @@ async fn disabling_user_revokes_existing_token() -> Result<()> {
 async fn only_enabled_accounts_are_found() -> Result<()> {
     with_server(async |env| {
         let pools = &env.pools;
-        let bob = find_enabled_user(pools, env.bob_id)
+        let mut bob = find_enabled_user(pools, env.bob_id)
             .await?
             .context("an enabled account is found")?;
         assert_eq!(bob.username.as_str(), env.bob_role);
         assert_eq!(bob.tokens_valid_after, None, "never signed out everywhere");
+
+        sqlx::query(
+            "UPDATE context.users SET tokens_valid_after = '2026-12-01T09:00:00Z' WHERE id = $1",
+        )
+        .bind(env.bob_id.as_uuid())
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+        bob.tokens_valid_after = Some("2026-12-01T09:00:00Z".parse()?);
+        assert_eq!(
+            find_enabled_user(pools, env.bob_id).await?,
+            Some(bob.clone())
+        );
         assert_eq!(
             find_enabled_user_by_name(pools, &bob.username).await?,
             Some(bob.clone())
         );
         assert!(list_enabled_users(pools).await?.contains(&bob));
 
-        sqlx::query(
-            "UPDATE context.users SET enabled = FALSE, tokens_valid_after = now() WHERE id = $1",
-        )
-        .bind(env.bob_id.as_uuid())
-        .execute(&env.ephemeral_admin_pool)
-        .await?;
+        sqlx::query("UPDATE context.users SET enabled = FALSE WHERE id = $1")
+            .bind(env.bob_id.as_uuid())
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
         assert_eq!(find_enabled_user(pools, env.bob_id).await?, None);
         assert_eq!(find_enabled_user_by_name(pools, &bob.username).await?, None);
         assert!(
