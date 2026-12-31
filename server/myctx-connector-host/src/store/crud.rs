@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};
 use myctx_connector_api::{Connector, Login};
@@ -18,14 +17,14 @@ use myctx_types::{
 use serde_json::{Map, Value};
 use sqlx::Row;
 
-use super::audit::{
-    AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditMeta, insert_audit_event_in_tx,
-};
-use super::types::{
-    ConnectedAccountChange, ConnectedAccountOwner, ConnectedAccountRecord, LoginChange,
-};
 use crate::crypto::LoginBinding;
 use crate::error::service_error;
+use crate::store::audit::{
+    AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditMeta, insert_audit_event_in_tx,
+};
+use crate::store::types::{
+    ConnectedAccountChange, ConnectedAccountOwner, ConnectedAccountRecord, LoginChange,
+};
 use crate::{Connections, Connectors};
 
 pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
@@ -110,38 +109,28 @@ pub async fn get_user_connected_account(
         .transpose()
 }
 
-/// An enabled connected account of an enabled person. `due` is false for connected accounts that only sync on request.
+/// An enabled connected account of an enabled person.
 #[derive(Debug, Clone, Copy)]
-pub struct SyncTarget {
-    pub connected_account_id: ConnectedAccountUuid,
-    pub owner_user_id: UserId,
-    pub revision: Timestamp,
-    pub due: bool,
-}
-
-impl SyncTarget {
-    /// Whether `connected_account`, loaded later, is still the revision that was listed.
-    pub fn is_current(&self, connected_account: &ConnectedAccountRecord) -> bool {
-        connected_account.enabled && connected_account.updated_at == self.revision
-    }
+pub(crate) struct SyncTarget {
+    pub(crate) connected_account_id: ConnectedAccountUuid,
+    pub(crate) owner_user_id: UserId,
 }
 
 /// Connected accounts of all people, the longest overdue first.
-pub async fn list_connected_accounts_to_sync(
+pub(crate) async fn list_connected_accounts_to_sync(
     pools: &DbPools,
 ) -> Result<Vec<SyncTarget>, ServiceError> {
-    let rows =
-        sqlx::query("SELECT connected_account_id, owner_user_id, revision, due FROM ingest.connected_accounts_to_sync()")
-            .fetch_all(pools.system())
-            .await
-            .map_err(from_sqlx)?;
+    let rows = sqlx::query(
+        "SELECT connected_account_id, owner_user_id FROM ingest.connected_accounts_to_sync()",
+    )
+    .fetch_all(pools.system())
+    .await
+    .map_err(from_sqlx)?;
     rows.into_iter()
         .map(|row| {
             Ok(SyncTarget {
                 connected_account_id: row.entity_uuid("connected_account_id")?,
                 owner_user_id: row.entity_uuid("owner_user_id")?,
-                revision: row.timestamp("revision"),
-                due: row.get("due"),
             })
         })
         .collect()

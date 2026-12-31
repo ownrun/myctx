@@ -184,20 +184,53 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.sensitive_imports(text[], boolean, uuid) TO myctx_user;
 
--- The scheduler has to find work before it knows the person. It gets no names, settings or
--- passwords. The revision shows it whether a connected account changed before it was loaded.
-CREATE FUNCTION ingest.connected_accounts_to_sync() RETURNS TABLE (
-  connected_account_id uuid, owner_user_id uuid, revision timestamp with time zone, due boolean
-)
+-- The server has to find a connected account before it knows the person. It gets no names, settings or passwords.
+CREATE FUNCTION ingest.connected_accounts_to_sync() RETURNS TABLE (connected_account_id uuid, owner_user_id uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT s.id, s.owner_user_id, s.updated_at,
-    s.kind = 'imap' AND coalesce(s.config->>'sync_mode', 'auto') <> 'manual'
-      AND (s.next_sync_at IS NULL OR s.next_sync_at <= now())
+  SELECT s.id, s.owner_user_id
   FROM ingest.connected_accounts s JOIN context.users u ON u.id = s.owner_user_id AND u.enabled
   WHERE s.enabled
   ORDER BY s.next_sync_at NULLS FIRST, s.created_at;
 $$;
 GRANT EXECUTE ON FUNCTION ingest.connected_accounts_to_sync() TO myctx_mcp;
+
+-- The right to sync this connected account, or without p_account the next one whose turn it is. No row if somebody
+-- else has it or nothing is due. It is for longer than a sync may take, so it only runs out if nobody gave it back.
+-- It changes the revision, which each save of a sync compares, so a worker that lost its claim saves nothing.
+CREATE FUNCTION ingest.claim_sync(p_seconds integer, p_account uuid DEFAULT null)
+RETURNS TABLE (ticket uuid, connected_account_id uuid, owner_user_id uuid, revision timestamptz)
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  WITH claimed AS (
+    INSERT INTO ingest.sync_claims AS c (connected_account_id, ticket, expires_at)
+    SELECT s.id, gen_random_uuid(), clock_timestamp() + make_interval(secs => p_seconds)
+    FROM ingest.connected_accounts s JOIN context.users u ON u.id = s.owner_user_id AND u.enabled
+    WHERE CASE WHEN p_account IS NOT NULL THEN s.id = p_account ELSE
+        s.enabled AND s.kind = 'imap' AND coalesce(s.config->>'sync_mode', 'auto') <> 'manual'
+        AND (s.next_sync_at IS NULL OR s.next_sync_at <= now()) END
+      AND NOT EXISTS (
+        SELECT FROM ingest.sync_claims o WHERE o.connected_account_id = s.id AND o.expires_at > clock_timestamp())
+    ORDER BY s.next_sync_at NULLS FIRST, s.created_at LIMIT 1
+    FOR NO KEY UPDATE OF s SKIP LOCKED
+    -- Somebody else was faster.
+    ON CONFLICT (connected_account_id) DO UPDATE SET ticket = excluded.ticket, expires_at = excluded.expires_at
+      WHERE c.expires_at <= clock_timestamp()
+    RETURNING c.ticket, c.connected_account_id
+  )
+  UPDATE ingest.connected_accounts s SET updated_at = clock_timestamp()
+  FROM claimed c WHERE s.id = c.connected_account_id
+  RETURNING c.ticket, s.id, s.owner_user_id, s.updated_at;
+$$;
+GRANT EXECUTE ON FUNCTION ingest.claim_sync(integer, uuid) TO myctx_mcp;
+
+-- With p_again_in, the next turn of the connected account is only after so many seconds.
+CREATE FUNCTION ingest.release_sync(p_ticket uuid, p_again_in integer DEFAULT null) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  UPDATE ingest.connected_accounts SET next_sync_at = clock_timestamp() + make_interval(secs => p_again_in)
+  WHERE p_again_in IS NOT NULL
+    AND id = (SELECT connected_account_id FROM ingest.sync_claims WHERE ticket = p_ticket);
+  DELETE FROM ingest.sync_claims WHERE ticket = p_ticket;
+$$;
+GRANT EXECUTE ON FUNCTION ingest.release_sync(uuid, integer) TO myctx_mcp;
 
 -- What an assistant filled in for a new connected account. The person finishes it in the console.
 CREATE FUNCTION mcp.issue_setup_draft(

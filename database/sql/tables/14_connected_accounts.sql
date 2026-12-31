@@ -51,6 +51,14 @@ ALTER TABLE ingest.sync_places ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.sync_places IS
 'How far the sync came in each part of a connected account, such as a folder. Only the crate of its system reads the place.';
 
+-- Who syncs a connected account, and until when.
+CREATE TABLE ingest.sync_claims (
+  connected_account_id uuid PRIMARY KEY REFERENCES ingest.connected_accounts (id) ON DELETE CASCADE,
+  ticket uuid NOT NULL,
+  expires_at timestamptz NOT NULL
+);
+ALTER TABLE ingest.sync_claims ENABLE ROW LEVEL SECURITY;
+
 CREATE TABLE ingest.password_lists (
   connected_account_id uuid PRIMARY KEY REFERENCES ingest.connected_accounts (id) ON DELETE CASCADE,
   -- Encrypted for this connected account, its owner and its server, like the login.

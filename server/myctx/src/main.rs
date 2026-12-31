@@ -285,7 +285,8 @@ async fn cmd_sync_connected_accounts(args: SyncConnectedAccountsArgs) -> Result<
 
     let mut failed = 0usize;
     if let Some(connected_account_id) = args.connected_account {
-        let outcome = myctx_server::sync_connected_account(connected_account_id).await?;
+        let outcome =
+            myctx_server::sync_connected_account(connected_account_id, shutdown_signal()).await?;
         println!(
             "Synced {} ({}): {} imported, {} attachment(s), {} fetched, {} filtered",
             outcome.connected_account_name,
@@ -297,7 +298,7 @@ async fn cmd_sync_connected_accounts(args: SyncConnectedAccountsArgs) -> Result<
         );
     } else {
         let (results, not_loaded) =
-            myctx_server::sync_connected_accounts(args.user.as_deref()).await?;
+            myctx_server::sync_connected_accounts(args.user.as_deref(), shutdown_signal()).await?;
         failed += not_loaded;
         if not_loaded > 0 {
             writeln!(

@@ -5,8 +5,8 @@ use myctx_transactions::from_sqlx;
 use myctx_types::{ConnectedAccountUuid, SyncPart};
 use serde_json::Value;
 
-use super::crud::require_current_connected_account;
-use super::types::ConnectedAccountRecord;
+use crate::store::crud::require_current_connected_account;
+use crate::store::types::ConnectedAccountRecord;
 
 /// How far the sync came in one part of a connected account. Only its system reads the place.
 pub async fn get_place(
@@ -28,8 +28,8 @@ pub async fn get_place(
     Ok(place)
 }
 
-/// Serialize against connected account edits, including resets that delete all places.
-/// A worker with a lost advisory lock must still know the place that is saved.
+/// Serialize against connected account edits, including resets that delete all places. A new claim changes the revision
+/// too, so a worker that lost its claim saves nothing.
 pub async fn save_place(
     pools: &DbPools,
     caller: &Caller,

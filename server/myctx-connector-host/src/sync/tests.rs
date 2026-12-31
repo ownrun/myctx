@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
@@ -12,83 +11,14 @@ use myctx_types::{
 };
 use uuid::Uuid;
 
-use super::cache::{
+use super::*;
+use crate::sync::cache::{
     CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, FeedHeaderCache, FeedItem,
 };
-use super::feed::{
+use crate::sync::feed::{
     annotate_feed_payload, classify_email_status, listed_folder, truncate_preview_body,
 };
-use super::item::open_item;
-use super::locks::{InFlightGuard, advisory_lock_key};
-use super::*;
-
-#[test]
-fn in_flight_guard_enforces_single_flight_and_releases_on_error() -> anyhow::Result<()> {
-    let set = Mutex::new(HashSet::new());
-    let id = ConnectedAccountUuid::now_v7();
-
-    // 1. Acquire blocks concurrent re-entry, drop releases cleanly
-    {
-        let _guard = InFlightGuard::try_acquire(&set, id).context("initial acquire succeeds")?;
-        assert!(
-            InFlightGuard::try_acquire(&set, id).is_none(),
-            "second acquire while held must fail"
-        );
-    }
-    assert!(
-        InFlightGuard::try_acquire(&set, id).is_some(),
-        "acquire after drop must succeed"
-    );
-
-    // Propagate a specific error through the guard's scope so a failed
-    // acquisition cannot accidentally satisfy the assertion.
-    let run = || -> Result<()> {
-        let _guard = InFlightGuard::try_acquire(&set, id).context("acquire before failure")?;
-        Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into())
-    };
-    let Err(error) = run() else {
-        anyhow::bail!("expected the sync to fail");
-    };
-    let cause = error.downcast::<std::io::Error>()?;
-    assert_eq!(cause.kind(), std::io::ErrorKind::TimedOut);
-    InFlightGuard::try_acquire(&set, id).context("acquire after error")?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn in_flight_guard_releases_on_async_cancellation_and_timeout() -> anyhow::Result<()> {
-    let set = Arc::new(Mutex::new(HashSet::new()));
-    let id = ConnectedAccountUuid::now_v7();
-
-    let set_clone = set.clone();
-    let timed_out = tokio::time::timeout(Duration::from_millis(20), async move {
-        let _guard = InFlightGuard::try_acquire(&set_clone, id)
-            .context("acquire inside cancellable future")?;
-        assert!(InFlightGuard::try_acquire(&set_clone, id).is_none());
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        Ok::<(), anyhow::Error>(())
-    })
-    .await;
-    if let Ok(inner) = timed_out {
-        inner?;
-        anyhow::bail!("future should time out and be dropped");
-    }
-
-    // Guard must have been dropped synchronously on cancellation.
-    assert!(
-        InFlightGuard::try_acquire(&set, id).is_some(),
-        "connected account must not remain wedged after timeout/cancellation"
-    );
-    Ok(())
-}
-
-#[test]
-fn advisory_lock_key_is_deterministic_and_distinct_for_close_uuidv7s() {
-    let a = ConnectedAccountUuid::now_v7();
-    let b = ConnectedAccountUuid::now_v7();
-    assert_eq!(advisory_lock_key(a), advisory_lock_key(a));
-    assert_ne!(advisory_lock_key(a), advisory_lock_key(b));
-}
+use crate::sync::item::open_item;
 
 #[test]
 fn preview_body_truncation_and_search_folder_selection_work() -> anyhow::Result<()> {

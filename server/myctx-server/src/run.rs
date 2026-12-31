@@ -281,7 +281,7 @@ pub async fn serve(
         keys,
         oauth,
         files,
-        connected_accounts: sync.map(|sync| ConnectedAccountsHandle { sync }),
+        connected_accounts: sync.clone().map(|sync| ConnectedAccountsHandle { sync }),
     })?;
 
     let bind_addr = config.server.bind_addr;
@@ -312,6 +312,9 @@ pub async fn serve(
 
     shutdown_tx.send_replace(true);
     finish_jobs(jobs).await;
+    if let Some(sync) = sync {
+        sync.give_back_claims().await;
+    }
 
     tracing::info!("draining database pools");
     pools.close().await;

@@ -311,6 +311,9 @@ fn connects() {
     tracing::debug!(target: "mock::connection", "connected");
 }
 
+/// A sync of this folder never ends.
+pub const NO_ANSWER: &str = "No answer";
+
 pub struct MockImapTransport;
 
 fn check_mock_imap_creds(creds: &MailLogin) -> Result<(), ConnectorError> {
@@ -508,13 +511,16 @@ impl ImapTransport for MockImapTransport {
         &'a self,
         _cfg: &'a MailSettings,
         creds: &'a MailLogin,
-        _folder: &'a ImapFolder,
+        folder: &'a ImapFolder,
         cursor: Option<&'a ImapCursor>,
         _max_message_bytes: usize,
         _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<FolderFetchResult, ConnectorError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
+            if folder.as_str() == NO_ANSWER {
+                std::future::pending::<()>().await;
+            }
             let uidvalidity = ImapUidValidity::try_new(9001).map_err(ValidationError::from)?;
             let uid_101 = ImapUid::try_new(101).map_err(ValidationError::from)?;
             let already_synced = cursor

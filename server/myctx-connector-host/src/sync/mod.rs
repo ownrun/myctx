@@ -1,8 +1,8 @@
 mod cache;
+mod claim;
 mod feed;
 mod import;
 mod item;
-mod locks;
 mod management;
 mod passwords;
 mod scheduler;
@@ -10,7 +10,6 @@ mod scheduler;
 mod tests;
 mod types;
 
-use std::collections::HashSet;
 use std::sync::Mutex;
 
 use anyhow::Result;
@@ -36,14 +35,15 @@ pub use types::{
     ImportOutcome, ImportRequest, Original, PreviewOutcome, SyncAuditContext, SyncOutcome,
 };
 
-use self::cache::{
-    FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
-};
 use crate::options::SyncOptions;
 use crate::store::{
     AuditEvent, ConnectedAccountAuditAction, ConnectedAccountRecord, get_user_connected_account,
     insert_audit_event, undismiss_triage_key,
 };
+use crate::sync::cache::{
+    FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
+};
+use crate::sync::claim::SyncClaims;
 use crate::{Connections, Connectors, service_error};
 
 /// The app that the history shows for a sync.
@@ -68,8 +68,8 @@ pub struct ConnectedAccountSyncEngine {
     records: Records,
     store: FileStore,
     limits: Limits,
-    in_flight: Mutex<HashSet<ConnectedAccountUuid>>,
     feed_cache: Mutex<FeedHeaderCache>,
+    claims: SyncClaims,
 }
 
 impl ConnectedAccountSyncEngine {
@@ -89,10 +89,10 @@ impl ConnectedAccountSyncEngine {
             options,
             connections: Connections::new(pools.clone(), keys.clone(), systems),
             records: Records::new(pools.clone(), keys.clone()),
+            claims: SyncClaims::new(pools.clone()),
             pools,
             keys,
             store,
-            in_flight: Mutex::new(HashSet::new()),
             feed_cache: Mutex::new(FeedHeaderCache::new(
                 FEED_CACHE_TTL,
                 FEED_CACHE_MAX_GLOBAL,
