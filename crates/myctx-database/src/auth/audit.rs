@@ -102,7 +102,7 @@ pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<
 /// The latest entries about the caller, newest first. Only for the person, because it
 /// reads them with the rights of the server.
 pub async fn list_my_auth_audit_events(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     limit: i64,
 ) -> Result<Vec<AuthAuditEvent>, ServiceError> {

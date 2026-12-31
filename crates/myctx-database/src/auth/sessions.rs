@@ -172,7 +172,7 @@ pub async fn touch_web_session(
 /// The active sessions of the caller, the last used first. Only for the person, because it reads them
 /// with the rights of the server.
 pub async fn list_my_web_sessions(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
 ) -> Result<Vec<WebSessionSummary>, ServiceError> {
     let system = pools.system_for_person(caller)?;

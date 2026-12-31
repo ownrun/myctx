@@ -46,7 +46,7 @@ pub struct AskedRecord {
 
 /// Ask the person for up to 20 records. One question covers all that are not answered yet.
 pub async fn ask_access(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     read: &[RecordUuid],
     edit: &[RecordUuid],
@@ -256,7 +256,7 @@ pub struct RecordRead {
 
 /// Who opened a sensitive record, for its owners in the console.
 pub async fn record_reads(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     record: RecordUuid,
 ) -> Result<Vec<RecordRead>, ServiceError> {
@@ -326,7 +326,7 @@ pub struct OpenQuestion {
 
 /// All questions that wait for the person, the newest first.
 pub async fn open_questions(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
 ) -> Result<Vec<OpenQuestion>, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
@@ -364,7 +364,7 @@ pub async fn open_questions(
 /// A question that waits for the person, with the records that they can still see. `None` once it is answered, its
 /// time is over, or it belongs to somebody else.
 pub async fn question(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     id: QuestionUuid,
 ) -> Result<Option<Question>, ServiceError> {
@@ -429,7 +429,7 @@ pub async fn question(
 /// Allow some records of a question and deny the others for a day. Returns those that were allowed, or `None` if the
 /// question is no longer open.
 pub async fn answer_question(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     id: QuestionUuid,
     allow: Vec<(RecordUuid, RecordLevel, ApprovalTime)>,
@@ -498,7 +498,7 @@ pub struct DeniedRequest {
 
 /// What the person decided about an assistant and still holds, last used first. `limit` cuts only the approvals.
 pub async fn approvals(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     agent: &AgentId,
     limit: Option<u32>,
@@ -584,7 +584,7 @@ pub async fn approvals(
 
 /// End what the person allowed an assistant, for one record or for all. Returns how many approvals there were.
 pub async fn end_approvals(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     agent: AgentId,
     record: Option<RecordUuid>,
@@ -609,7 +609,7 @@ pub async fn end_approvals(
 
 /// Let an assistant ask again for everything that the person denied. Returns how many denials there were.
 pub async fn end_denials(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     agent: AgentId,
 ) -> Result<i32, ServiceError> {
@@ -642,7 +642,7 @@ pub struct RecordAgent {
 /// Which of the person's assistants can read or edit a record now, for the console. `None` if the person cannot see
 /// the record.
 pub async fn record_agents(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     record: RecordUuid,
 ) -> Result<Option<Vec<RecordAgent>>, ServiceError> {
@@ -700,7 +700,7 @@ pub async fn record_agents(
 /// The titles of records and the names of assistants by ID, for the activity list of the person in the console.
 /// What the person cannot see is missing.
 pub async fn activity_names(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     records: &[RecordUuid],
     agents: &[AgentId],
@@ -727,7 +727,7 @@ pub async fn activity_names(
 /// A display hint from initialize may be used on another replica. The
 /// database scopes it to the authenticated caller, independently of grants.
 pub async fn remember_client_name(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     name: &str,
 ) -> Result<(), ServiceError> {
@@ -766,7 +766,7 @@ pub struct InactiveAgent {
 
 /// Show retained names independently of the active access directory.
 pub async fn inactive_agents(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
 ) -> Result<Vec<InactiveAgent>, ServiceError> {
     pools.with_read_tx(caller, |tx| Box::pin(async move {
@@ -780,7 +780,7 @@ pub async fn inactive_agents(
 }
 
 pub async fn forget_agent(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     agent: AgentId,
 ) -> Result<(), ServiceError> {
@@ -808,7 +808,7 @@ const AGENTS_LOCK: i64 = 507;
 
 /// Only the name is editable. The registration key and grants stay unchanged.
 pub async fn name_agent(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     agent: AgentId,
     name: AgentName,

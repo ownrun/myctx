@@ -64,7 +64,7 @@ pub struct ActionEffect {
 
 /// One page, the latest call first, and if there are more. The database gives them only to the person in the console.
 pub async fn list(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     filter: ActionsFilter,
 ) -> Result<(Vec<Action>, bool), ServiceError> {

@@ -144,7 +144,7 @@ pub async fn load_my_level(tx: &mut UserTx) -> Result<RecordLevel, ServiceError>
 
 /// [`load_my_level`] on its own.
 pub async fn my_level(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
 ) -> Result<RecordLevel, ServiceError> {
     load_my_level(&mut pools.begin_read_tx(caller).await?).await
@@ -152,7 +152,7 @@ pub async fn my_level(
 
 /// Whether the person lets this assistant use only a selection of records and circles.
 pub async fn only_selected(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
 ) -> Result<bool, ServiceError> {
     only_selected_in_tx(&mut pools.begin_read_tx(caller).await?).await

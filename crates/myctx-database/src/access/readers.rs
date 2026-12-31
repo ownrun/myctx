@@ -253,7 +253,7 @@ pub struct VersionReaders {
 /// Who can open a record, and who could read an earlier version only after somebody restores it. Nothing if the caller
 /// cannot open the record.
 pub async fn who_reads_versions(
-    Database { pools }: &Database,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     id: RecordUuid,
 ) -> Result<Option<VersionReaders>, ServiceError> {
