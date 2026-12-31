@@ -28,10 +28,6 @@ impl AuthTransactionPurpose {
     pub fn as_str(self) -> &'static str {
         self.into()
     }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        raw.parse().ok()
-    }
 }
 
 /// Explicit provider-level registration policy for unknown OIDC / external-AS identities.

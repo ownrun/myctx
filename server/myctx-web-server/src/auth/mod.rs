@@ -462,7 +462,7 @@ async fn post_api_logout(State(state): State<Arc<ConsoleState>>, headers: Header
                 "Session security token expired or invalid. Please reload and retry.",
             );
         }
-        match state.oauth.logout_web_session(&token).await {
+        match state.oauth.logout_web_session(&session).await {
             Ok(url) => logout_url = url,
             Err(err) => {
                 tracing::warn!(error = %err, session_id = %session.session_id, "error revoking web session on logout");

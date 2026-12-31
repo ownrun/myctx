@@ -43,7 +43,6 @@ impl AuthAuditAction {
 pub struct AuthAuditEvent {
     pub id: i64,
     pub occurred_at: Timestamp,
-    pub user_id: Option<UserId>,
     pub action: AuditAction,
     pub actor: String,
     pub provider_id: Option<String>,
@@ -60,18 +59,13 @@ pub struct NewAuthAuditEvent<'a> {
     pub actor: &'a str,
     pub provider_id: Option<&'a str>,
     pub session_id: Option<SessionUuid>,
+    /// The table only takes a JSON object.
     pub details: serde_json::Value,
 }
 
 /// Emit structured tracing and append a row to always-on `mcp.auth_audit_log`.
 /// Never fails an auth flow on DB write error (logs a warning instead).
 pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<'_>) {
-    // The table only takes a JSON object.
-    let details = if event.details.is_object() {
-        event.details.clone()
-    } else {
-        serde_json::json!({})
-    };
     tracing::info!(
         audit = true,
         action = event.action.as_str(),
@@ -79,7 +73,7 @@ pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<
         user_id = ?event.user_id,
         provider_id = ?event.provider_id,
         session_id = ?event.session_id,
-        details = %details,
+        details = %event.details,
         "auth audit event"
     );
 
@@ -92,7 +86,7 @@ pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<
     .bind(event.actor)
     .bind(event.provider_id)
     .bind(event.session_id.map(SessionUuid::into_uuid))
-    .bind(details)
+    .bind(&event.details)
     .execute(pools.system())
     .await
     {
@@ -111,9 +105,8 @@ pub async fn list_my_auth_audit_events(
     caller: &Caller,
     limit: i64,
 ) -> Result<Vec<AuthAuditEvent>, ServiceError> {
-    let clamped = limit.clamp(1, 100);
     let rows = sqlx::query(
-        "SELECT id, occurred_at, user_id,
+        "SELECT id, occurred_at,
                 CASE WHEN c.event_id IS NULL THEN action ELSE 'secret.invalidate' END AS action,
                 CASE WHEN c.event_id IS NULL THEN actor ELSE 'system' END AS actor,
                 provider_id, session_id, details
@@ -123,7 +116,7 @@ pub async fn list_my_auth_audit_events(
          LIMIT $2",
     )
     .bind(caller.user_id().as_uuid())
-    .bind(clamped)
+    .bind(limit)
     .fetch_all(pools.system())
     .await
     .map_err(from_sqlx)?;
@@ -133,7 +126,6 @@ pub async fn list_my_auth_audit_events(
             Ok(AuthAuditEvent {
                 id: row.get("id"),
                 occurred_at: row.timestamp("occurred_at"),
-                user_id: row.opt_entity_uuid("user_id")?,
                 action: row.validated("action")?,
                 actor: row.get("actor"),
                 provider_id: row.get("provider_id"),

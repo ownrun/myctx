@@ -71,14 +71,8 @@ pub struct StartedSignIn {
 
 impl StartedSignIn {
     fn from_row(row: PgRow) -> Result<Self, ServiceError> {
-        let raw_purpose: String = row.get("purpose");
-        let purpose = AuthTransactionPurpose::parse(&raw_purpose).ok_or_else(|| {
-            ServiceError::Internal(anyhow::anyhow!(
-                "invalid mcp.auth_transactions.purpose: {raw_purpose:?}"
-            ))
-        })?;
         Ok(Self {
-            purpose,
+            purpose: row.validated("purpose")?,
             provider_id: row.validated("provider_id")?,
             nonce: SignInNonce::new(row.get::<String, _>("nonce").into()),
             pkce_verifier: PkceVerifier::new(row.get::<String, _>("pkce_verifier").into()),

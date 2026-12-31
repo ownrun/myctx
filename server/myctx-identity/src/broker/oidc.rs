@@ -466,12 +466,11 @@ pub async fn verify_access_token_detailed(
 
             let email = verified_email(claims.email.as_deref(), claims.email_verified.as_ref())
                 .map_err(|err| AccessTokenVerifyError::InvalidToken(err.into()))?;
-            let email = email.as_ref().map(OidcEmail::as_str);
             let (preferred, display) = derive_jit_username_and_display(
                 issuer_no_slash,
                 sub,
                 claims.preferred_username.as_deref(),
-                email,
+                email.as_ref().map(OidcEmail::as_str),
                 claims.name.as_deref(),
             )
             .map_err(|err| AccessTokenVerifyError::InvalidToken(err.into()))?;
@@ -480,9 +479,7 @@ pub async fn verify_access_token_detailed(
                 subject: sub,
                 preferred_username: &preferred,
                 display_name: &display,
-                email: email.unwrap_or_default(),
-                email_verified: email.is_some(),
-                starter_circles: &[],
+                verified_email: email.as_ref(),
             };
             let provisioned = match provision_oidc_user(&state.pools, &params).await {
                 Ok(p) => p,

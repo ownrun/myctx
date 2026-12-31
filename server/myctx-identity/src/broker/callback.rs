@@ -403,8 +403,7 @@ async fn complete_identity_link_callback(
         link_user_id,
         canonical_issuer,
         &verified.claims.sub,
-        email.as_ref().map_or("", OidcEmail::as_str),
-        email.is_some(),
+        email.as_ref(),
     )
     .await
     {
@@ -463,24 +462,23 @@ async fn resolve_callback_user(
             ));
         };
         let email = verified.verified_email()?;
-        let redeemed = match redeem_invite(
+        let user_id = match redeem_invite(
             &state.pools,
             &invite_hash,
             canonical_issuer,
             &verified.claims.sub,
-            email.as_ref().map_or("", OidcEmail::as_str),
-            email.is_some(),
+            email.as_ref(),
         )
         .await
         {
-            Ok(u) => u,
+            Ok(user_id) => user_id,
             Err(err) => {
                 return Err(CallbackError::Account("Invite could not be accepted", err));
             }
         };
         state
             .record_auth_audit(
-                Some(redeemed.user_id),
+                Some(user_id),
                 AuthAuditAction::InviteRedeemed,
                 "console-ui",
                 Some(provider.options.id.as_str()),
@@ -488,7 +486,7 @@ async fn resolve_callback_user(
                 serde_json::json!({ "oidc_kid": verified.oidc_kid }),
             )
             .await;
-        return Ok((redeemed.user_id, "invite"));
+        return Ok((user_id, "invite"));
     }
 
     match find_identity(&state.pools, canonical_issuer, &verified.claims.sub)
@@ -538,9 +536,7 @@ async fn resolve_callback_user(
                 subject: &verified.claims.sub,
                 preferred_username: &preferred,
                 display_name: &display,
-                email: email.as_ref().map_or("", OidcEmail::as_str),
-                email_verified: email.is_some(),
-                starter_circles: &[],
+                verified_email: email.as_ref(),
             };
             match provision_oidc_user(&state.pools, &params).await {
                 Ok(provisioned) => {

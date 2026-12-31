@@ -42,8 +42,8 @@ async fn signed_in(
     name: &str,
 ) -> Result<(Caller, SessionUuid)> {
     let user_id = UserId::from_non_nil(db.create_user(name).await?)?;
-    link_oidc_identity(pools, user_id, ISSUER, name, "", false).await?;
-    link_oidc_identity(pools, user_id, ISSUER, &format!("{name}-2"), "", false).await?;
+    link_oidc_identity(pools, user_id, ISSUER, name, None).await?;
+    link_oidc_identity(pools, user_id, ISSUER, &format!("{name}-2"), None).await?;
     let now = Timestamp::now();
     let later = now + SignedDuration::from_hours(1);
     let session = NewWebSession {
@@ -94,11 +94,8 @@ async fn a_person_sees_and_ends_only_their_own_sign_ins() -> Result<()> {
         assert_eq!(sessions(&alice).await?, [alices_session]);
         assert_eq!(subjects(&alice).await?, ["alice", "alice-2"]);
         let log = list_my_auth_audit_events(&database, &alice, 50).await?;
-        assert!(log.iter().any(|entry| entry.actor == "alice"));
-        assert!(
-            log.iter()
-                .all(|entry| entry.user_id == Some(alice.user_id()))
-        );
+        assert!(!log.is_empty());
+        assert!(log.iter().all(|entry| entry.actor == "alice"));
 
         assert!(!revoke_my_web_session(&pools, &alice, bobs_session).await?);
         assert_eq!(sessions(&bob).await?, [bobs_session]);

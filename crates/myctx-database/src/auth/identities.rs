@@ -2,52 +2,27 @@
 
 use jiff::Timestamp;
 use myctx_caller::{BrokenRule, Caller, ServiceError};
-use myctx_types::{CircleName, DisplayName, OidcSubject, StoredOidcIssuer, UserId};
+use myctx_types::{OidcEmail, OidcSubject, StoredOidcIssuer, UserId};
 use sqlx::Row;
-use sqlx::postgres::PgRow;
 
 use crate::auth::users::EnabledUser;
 use crate::db::DbPools;
-use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use crate::{Database, RowTimestamp, RowValidated, from_sqlx};
 
 /// Validated external OIDC identity joined with `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnabledIdentity {
     pub issuer: StoredOidcIssuer,
     pub subject: OidcSubject,
-    pub email: String,
-    pub email_verified: bool,
-    pub tokens_valid_after: Option<Timestamp>,
+    tokens_valid_after: Option<Timestamp>,
     pub user: EnabledUser,
 }
 
 impl EnabledIdentity {
     /// Effective token cutoff considering both user-wide and identity-specific revocations.
     pub fn effective_tokens_valid_after(&self) -> Option<Timestamp> {
-        match (self.user.tokens_valid_after, self.tokens_valid_after) {
-            (Some(u), Some(i)) => Some(u.max(i)),
-            (Some(u), None) => Some(u),
-            (None, Some(i)) => Some(i),
-            (None, None) => None,
-        }
-    }
-
-    fn from_row(row: PgRow) -> Result<Self, ServiceError> {
-        let issuer = row.validated("issuer")?;
-        let subject = row.validated("subject")?;
-        let email = row.get::<Option<String>, _>("email").unwrap_or_default();
-        let email_verified: bool = row.get("email_verified");
-        let tokens_valid_after: Option<Timestamp> =
-            row.opt_timestamp("identity_tokens_valid_after");
-        let user = EnabledUser::from_row(&row)?;
-        Ok(Self {
-            issuer,
-            subject,
-            email,
-            email_verified,
-            tokens_valid_after,
-            user,
-        })
+        // `None` is less than any time.
+        self.user.tokens_valid_after.max(self.tokens_valid_after)
     }
 }
 
@@ -68,9 +43,7 @@ pub struct ProvisionOidcUserParams<'a> {
     pub subject: &'a str,
     pub preferred_username: &'a str,
     pub display_name: &'a str,
-    pub email: &'a str,
-    pub email_verified: bool,
-    pub starter_circles: &'a [CircleName],
+    pub verified_email: Option<&'a OidcEmail>,
 }
 
 /// Result of `provision_oidc_user`: the active `EnabledIdentity` and whether the user was newly created.
@@ -102,8 +75,6 @@ pub async fn find_identity(
         "SELECT
            ui.issuer,
            ui.subject,
-           ui.email,
-           ui.email_verified,
            NULLIF(ui.tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS identity_tokens_valid_after,
            u.user_id,
            u.username,
@@ -128,9 +99,12 @@ pub async fn find_identity(
     if !enabled {
         return Ok(IdentityStatus::Disabled);
     }
-    Ok(IdentityStatus::Enabled(Box::new(
-        EnabledIdentity::from_row(row)?,
-    )))
+    Ok(IdentityStatus::Enabled(Box::new(EnabledIdentity {
+        issuer: row.validated("issuer")?,
+        subject: row.validated("subject")?,
+        tokens_valid_after: row.opt_timestamp("identity_tokens_valid_after"),
+        user: EnabledUser::from_row(&row)?,
+    })))
 }
 
 /// Look up an enabled user identity matching exact `(user_id, issuer, subject)`.
@@ -140,32 +114,10 @@ pub async fn find_enabled_identity(
     issuer: &str,
     subject: &str,
 ) -> Result<Option<EnabledIdentity>, ServiceError> {
-    let row = sqlx::query(
-        "SELECT
-           ui.issuer,
-           ui.subject,
-           ui.email,
-           ui.email_verified,
-           NULLIF(ui.tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS identity_tokens_valid_after,
-           u.user_id,
-           u.username,
-           u.display_name,
-           NULLIF(u.tokens_valid_after, '-infinity'::TIMESTAMPTZ) AS tokens_valid_after
-         FROM mcp.user_identities ui
-         JOIN mcp.users_ro u ON u.user_id = ui.user_id
-         WHERE u.user_id = $1
-           AND ui.issuer = $2
-           AND ui.subject = $3
-           AND u.enabled = TRUE",
-    )
-    .bind(user_id.as_uuid())
-    .bind(issuer)
-    .bind(subject)
-    .fetch_optional(pools.system())
-    .await
-    .map_err(from_sqlx)?;
-
-    row.map(EnabledIdentity::from_row).transpose()
+    Ok(match find_identity(pools, issuer, subject).await? {
+        IdentityStatus::Enabled(identity) if identity.user.user_id == user_id => Some(*identity),
+        _ => None,
+    })
 }
 
 /// All identities of the caller, the oldest first. It reads them with the rights of the server.
@@ -199,93 +151,34 @@ pub async fn list_my_identities(
 }
 
 /// Atomically look up or auto-provision a flat peer OIDC user via `mcp.provision_oidc_user(...)`.
-/// Enforces verified-email duplicate protection atomically inside PostgreSQL advisory locks,
-/// joins existing active `starter_circles` as `write`, and fails closed with
-/// `ErrorCode::UserDisabled` if `(issuer, subject)` belongs to a disabled user.
+/// Enforces verified-email duplicate protection atomically inside PostgreSQL advisory locks, and fails closed
+/// with `ErrorCode::UserDisabled` if `(issuer, subject)` belongs to a disabled user.
 pub async fn provision_oidc_user(
     pools: &DbPools,
     params: &ProvisionOidcUserParams<'_>,
 ) -> Result<ProvisionedUser, ServiceError> {
-    let starter_circles: Vec<&str> = params
-        .starter_circles
-        .iter()
-        .map(CircleName::as_str)
-        .collect();
+    let created: bool =
+        sqlx::query_scalar("SELECT created FROM mcp.provision_oidc_user($1, $2, $3, $4, $5, $6)")
+            .bind(params.issuer)
+            .bind(params.subject)
+            .bind(params.preferred_username)
+            .bind(params.display_name)
+            .bind(params.verified_email.map(OidcEmail::as_str))
+            .bind(params.verified_email.is_some())
+            .fetch_one(pools.system())
+            .await
+            .map_err(from_sqlx)?;
 
-    let row = sqlx::query(
-        "SELECT user_id, username, display_name, created
-         FROM mcp.provision_oidc_user($1, $2, $3, $4, $5, $6, $7)",
-    )
-    .bind(params.issuer)
-    .bind(params.subject)
-    .bind(params.preferred_username)
-    .bind(params.display_name)
-    .bind(params.email)
-    .bind(params.email_verified)
-    .bind(&starter_circles)
-    .fetch_one(pools.system())
-    .await
-    .map_err(from_sqlx)?;
-
-    let created: bool = row.get("created");
-    let user_id = row.entity_uuid("user_id")?;
-    let username = row.validated("username")?;
-    let issuer = StoredOidcIssuer::try_new(params.issuer).map_err(|err| {
-        ServiceError::Internal(anyhow::anyhow!(
-            "invalid issuer passed to mcp.provision_oidc_user: {err}"
-        ))
-    })?;
-    let subject = OidcSubject::try_new(params.subject).map_err(|err| {
-        ServiceError::Internal(anyhow::anyhow!(
-            "invalid subject passed to mcp.provision_oidc_user: {err}"
-        ))
-    })?;
-
-    if !created {
-        match find_identity(pools, issuer.as_str(), subject.as_str()).await? {
-            IdentityStatus::Enabled(identity) => {
-                return Ok(ProvisionedUser {
-                    identity: *identity,
-                    created: false,
-                });
-            }
-            IdentityStatus::Disabled => {
-                return Err(BrokenRule::UserDisabled.answer());
-            }
-            IdentityStatus::NotFound => {}
-        }
+    match find_identity(pools, params.issuer, params.subject).await? {
+        IdentityStatus::Enabled(identity) => Ok(ProvisionedUser {
+            identity: *identity,
+            created,
+        }),
+        IdentityStatus::Disabled => Err(BrokenRule::UserDisabled.answer()),
+        IdentityStatus::NotFound => Err(ServiceError::Internal(anyhow::anyhow!(
+            "the identity was removed while its account was made"
+        ))),
     }
-
-    let stored_email = if params.email_verified {
-        params.email.trim().to_string()
-    } else {
-        String::new()
-    };
-    let email_verified = params.email_verified && !stored_email.is_empty();
-    let display_name =
-        DisplayName::try_new(row.get::<String, _>("display_name")).map_err(|err| {
-            ServiceError::Internal(anyhow::anyhow!(
-                "invalid display_name returned by mcp.provision_oidc_user: {err}"
-            ))
-        })?;
-
-    let user = EnabledUser {
-        user_id,
-        username,
-        display_name,
-        tokens_valid_after: None,
-    };
-    Ok(ProvisionedUser {
-        identity: EnabledIdentity {
-            issuer,
-            subject,
-            email: stored_email,
-            email_verified,
-            tokens_valid_after: None,
-            user,
-        },
-        created,
-    })
 }
 
 /// Atomically link an additional OIDC identity to an enabled user via `mcp.link_oidc_identity(...)`.
@@ -294,15 +187,14 @@ pub async fn link_oidc_identity(
     user_id: UserId,
     issuer: &str,
     subject: &str,
-    email: &str,
-    email_verified: bool,
+    verified_email: Option<&OidcEmail>,
 ) -> Result<(), ServiceError> {
     sqlx::query("SELECT mcp.link_oidc_identity($1, $2, $3, $4, $5)")
         .bind(user_id.as_uuid())
         .bind(issuer)
         .bind(subject)
-        .bind(email)
-        .bind(email_verified)
+        .bind(verified_email.map(OidcEmail::as_str))
+        .bind(verified_email.is_some())
         .execute(pools.system())
         .await
         .map_err(from_sqlx)?;

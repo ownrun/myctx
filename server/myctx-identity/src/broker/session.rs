@@ -11,8 +11,8 @@ use myctx_database::auth::audit::AuthAuditAction;
 use myctx_database::auth::backchannel_logout::prune_expired_logout_token_jtis;
 use myctx_database::auth::identities::{find_enabled_identity, unlink_my_oidc_identity};
 use myctx_database::auth::sessions::{
-    find_web_session, list_my_web_sessions, prune_expired_web_sessions, revoke_my_sessions,
-    revoke_my_web_session, revoke_web_session, touch_web_session,
+    find_active_web_session, list_my_web_sessions, prune_expired_web_sessions, revoke_my_sessions,
+    revoke_my_web_session, touch_web_session,
 };
 use myctx_database::auth::sign_ins::{
     NewSignIn, PkceVerifier, ReturnTo, SignInNonce, create_sign_in, prune_expired_sign_ins,
@@ -82,13 +82,8 @@ pub struct WebSessionUser {
     pub display_name: myctx_types::DisplayName,
     pub provider_id: Option<OidcProviderId>,
     pub oidc_issuer: StoredOidcIssuer,
-    pub subject: OidcSubject,
     pub csrf_token: CsrfToken,
     pub authenticated_at: Timestamp,
-    pub eligibility_checked_at: Timestamp,
-    pub last_seen_at: Timestamp,
-    pub idle_expires_at: Timestamp,
-    pub absolute_expires_at: Timestamp,
 }
 
 impl WebSessionUser {
@@ -281,7 +276,7 @@ impl OAuthState {
             tracing::error!(error = %format!("{err:#}"), "web session lookup failed");
             ConsoleSessionError::Unauthorized
         };
-        let Some(session) = find_web_session(&self.pools, &token_hash)
+        let Some(session) = find_active_web_session(&self.pools, &token_hash)
             .await
             .context("failed looking up mcp.web_sessions row")
             .map_err(lookup_failed)?
@@ -290,13 +285,6 @@ impl OAuthState {
         };
 
         let now = Timestamp::now();
-        if session.revoked_at.is_some()
-            || session.idle_expires_at <= now
-            || session.absolute_expires_at <= now
-        {
-            return Err(ConsoleSessionError::Unauthorized);
-        }
-
         let Some(identity) = find_enabled_identity(
             &self.pools,
             session.user_id,
@@ -338,21 +326,17 @@ impl OAuthState {
         }
 
         // Debounced 5-minute sliding extension (NEVER touches authenticated_at or eligibility_checked_at).
-        let mut last_seen_at = session.last_seen_at;
-        let mut idle_expires_at = session.idle_expires_at;
         if now.duration_since(session.last_seen_at) >= SESSION_SLIDING_DEBOUNCE {
             let idle_ttl =
                 SignedDuration::try_from(self.sessions.idle_ttl).unwrap_or(SignedDuration::MAX);
-            let next_idle = (now + idle_ttl).min(session.absolute_expires_at);
-            if let Err(err) = touch_web_session(&self.pools, session.id, now, next_idle).await {
+            if let Err(err) = touch_web_session(&self.pools, session.id, now, now + idle_ttl).await
+            {
                 tracing::warn!(
                     error = %err,
                     session_id = %session.id,
                     "failed sliding mcp.web_sessions expiry"
                 );
             }
-            last_seen_at = now;
-            idle_expires_at = next_idle;
         }
 
         Ok(WebSessionUser {
@@ -362,30 +346,19 @@ impl OAuthState {
             display_name: identity.user.display_name,
             provider_id,
             oidc_issuer: session.identity_issuer,
-            subject: session.identity_subject,
             csrf_token: CsrfToken::of(&session.csrf_secret),
             authenticated_at: session.authenticated_at,
-            eligibility_checked_at: session.eligibility_checked_at,
-            last_seen_at,
-            idle_expires_at,
-            absolute_expires_at: session.absolute_expires_at,
         })
     }
 
     /// Revoke the current browser session, record `SessionLogout` audit, and optionally return an
     /// RP-Initiated Logout redirect URL if the session's provider enables `rp_initiated_logout`.
-    pub async fn logout_web_session(&self, token: &SessionToken) -> Result<Option<String>> {
-        let token_hash = token.hash();
-        let Some(session) = find_web_session(&self.pools, &token_hash)
-            .await
-            .context("failed looking up mcp.web_sessions row")?
-        else {
-            return Ok(None);
-        };
-        let _ = revoke_web_session(&self.pools, session.id)
+    pub async fn logout_web_session(&self, session: &WebSessionUser) -> Result<Option<String>> {
+        // `false` means that somebody else ended it since the check, which is as good.
+        revoke_my_web_session(&self.pools, &session.caller(), session.session_id)
             .await
             .context("failed revoking web session")?;
-        let provider = self.resolve_provider_by_issuer(&session.identity_issuer);
+        let provider = self.resolve_provider_by_issuer(&session.oidc_issuer);
         let provider_id = provider.as_ref().map(|p| p.options.id.as_str());
 
         self.record_auth_audit(
@@ -393,7 +366,7 @@ impl OAuthState {
             AuthAuditAction::SessionLogout,
             "console-ui",
             provider_id,
-            Some(session.id),
+            Some(session.session_id),
             serde_json::json!({}),
         )
         .await;
@@ -550,13 +523,8 @@ mod tests {
             display_name: myctx_types::DisplayName::try_new("Alice")?,
             provider_id: None,
             oidc_issuer: StoredOidcIssuer::try_new("https://auth.example.com")?,
-            subject: OidcSubject::try_new("alice")?,
             csrf_token: CsrfToken::from_request("secret").context("a token")?,
             authenticated_at: now,
-            eligibility_checked_at: now,
-            last_seen_at: now,
-            idle_expires_at: now,
-            absolute_expires_at: now,
         };
         let text = format!("{session:?}");
         assert!(!text.contains("secret"), "{text}");
