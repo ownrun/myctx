@@ -1493,11 +1493,13 @@ async fn verify_successive_edits(
     let app = build_app(ServerComponents {
         config: env.config.clone(),
         pools: pools.clone(),
+        keys: env.keys.clone(),
         signals: signals.clone(),
         oauth: env.oauth.clone(),
         files: Arc::new(FilesState::new(
             env.files.transfers.options().clone(),
             pools,
+            env.keys.clone(),
             signals,
             env.blobs.clone(),
         )),

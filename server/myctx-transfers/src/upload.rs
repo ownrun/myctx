@@ -33,23 +33,38 @@ pub struct DirectUploadRequest {
 /// An upload in parts has reserved the ID of the version (`reserved`). Its lock keeps the sweeper from deleting the
 /// contents while they are published.
 pub async fn commit_direct_upload(
-    FileTransfers { pools, signals, .. }: &FileTransfers,
+    FileTransfers {
+        pools,
+        keys,
+        signals,
+        ..
+    }: &FileTransfers,
     caller: &Caller,
     new: NewContents,
     staged: Staged,
 ) -> Result<UploadedFileResult, ServiceError> {
-    commit_upload(pools, signals, caller, new, staged, UploadOrigin::Direct).await
+    commit_upload(
+        pools,
+        keys,
+        signals,
+        caller,
+        new,
+        staged,
+        UploadOrigin::Direct,
+    )
+    .await
 }
 
 pub async fn commit_multipart_upload(
     pools: &DbPools,
+    keys: &Keys,
     signals: &Signals,
     caller: &Caller,
     new: NewContents,
     staged: BlobPutResult,
     version: VersionUuid,
 ) -> Result<UploadedFileResult, UploadError> {
-    let keys = pools.keys().clone();
+    let keys = keys.clone();
     // The contents of old files are in the database, so this can take longer.
     let published = pools
         .with_file_timeout()
@@ -68,13 +83,14 @@ pub(crate) enum UploadOrigin {
 
 pub(crate) async fn commit_upload(
     pools: &DbPools,
+    keys: &Keys,
     signals: &Signals,
     caller: &Caller,
     new: NewContents,
     staged: Staged,
     origin: UploadOrigin,
 ) -> Result<UploadedFileResult, ServiceError> {
-    let keys = pools.keys().clone();
+    let keys = keys.clone();
     // The contents of old files are in the database, so this can take longer.
     let published = pools
         .with_file_timeout()
@@ -283,6 +299,7 @@ mod tests {
         let transfers = FileTransfers::new(
             Arc::new(options),
             pools,
+            Keys::default(),
             Signals::default(),
             FileStore::new(blobs.clone()),
         );

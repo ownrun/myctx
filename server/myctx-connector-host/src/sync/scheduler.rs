@@ -462,7 +462,7 @@ impl ConnectedAccountSyncEngine {
         owner_username: &Username,
         shutdown: Option<&watch::Receiver<bool>>,
     ) -> Result<(SyncOutcome, bool)> {
-        let login = connected_account.open_login(self.pools.keys())?;
+        let login = connected_account.open_login(&self.keys)?;
         let connection = self.connection(connected_account, &login);
 
         let mut outcome = SyncOutcome {
@@ -643,7 +643,7 @@ impl ConnectedAccountSyncEngine {
         let revision = connected_account.updated_at;
         let part = part.as_str().to_owned();
         let place = place.cloned();
-        let keys = self.pools.keys().clone();
+        let keys = self.keys.clone();
         let files = self
             .pools
             .with_write_tx(&caller.with_reason(reason), move |tx| {

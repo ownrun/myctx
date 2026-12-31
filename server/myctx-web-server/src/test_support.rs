@@ -19,6 +19,7 @@ use myctx_records::signals::Signals;
 use myctx_schema_tests::{begin_role_tx, isolated};
 use myctx_search::Search;
 use myctx_test_basics::TestTempDir;
+use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::download::StoredFile;
 use myctx_transfers::options::FileOptions;
@@ -150,6 +151,7 @@ pub fn test_connected_accounts() -> Connectors {
 pub fn test_connections() -> anyhow::Result<Connections> {
     Ok(Connections::new(
         lazy_pools(TEST_DB_URL)?,
+        Keys::default(),
         test_connected_accounts(),
     ))
 }
@@ -161,15 +163,16 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
         options: Arc::new(test_options(&oauth)),
         oauth: Arc::new(OAuthState::new(oauth, pools.clone())?),
         access: Access::new(pools.clone()),
-        records: Records::new(pools.clone(), signals.clone()),
-        changes: Changes::new(pools.clone(), signals.clone(), 3),
-        search: Search::new(Arc::default(), pools.clone()),
+        records: Records::new(pools.clone(), Keys::default(), signals.clone()),
+        changes: Changes::new(pools.clone(), Keys::default(), signals.clone(), 3),
+        search: Search::new(Arc::default(), pools.clone(), Keys::default()),
         sign_ins: SignIns::new(pools.clone()),
-        connections: Connections::new(pools.clone(), test_connected_accounts()),
+        connections: Connections::new(pools.clone(), Keys::default(), test_connected_accounts()),
         connected_accounts: None,
         transfers: Arc::new(FileTransfers::new(
             Arc::new(test_file_options()),
             pools,
+            Keys::default(),
             signals,
             FileStore::new(Arc::new(TestBlobStore)),
         )),
@@ -217,6 +220,7 @@ pub fn local_files() -> anyhow::Result<LocalFiles> {
         transfers: FileTransfers::new(
             Arc::new(test_file_options()),
             lazy_pools(TEST_DB_URL)?,
+            Keys::default(),
             Signals::default(),
             FileStore::new(blobs.clone()),
         ),
@@ -247,6 +251,7 @@ pub async fn stored_files<const N: usize>(
         let transfers = FileTransfers::new(
             Arc::new(test_file_options()),
             pools,
+            Keys::default(),
             Signals::default(),
             FileStore::new(store),
         );

@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use myctx_age_keys::AgeIdentities;
 use myctx_secret::SecretText;
 use nutype::nutype;
 use percent_encoding::percent_decode_str;
@@ -35,8 +34,6 @@ pub struct PoolOptions {
     pub statement_timeout: Duration,
     /// The same for a transaction with a file.
     pub file_statement_timeout: Duration,
-    /// The private `age` key that opens the data key.
-    pub main_key: Option<AgeIdentities>,
     /// The setting `myctx.quotas` of each transaction of a person. Only PostgreSQL reads it. Empty if there is no limit.
     pub quotas: String,
 }

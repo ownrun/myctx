@@ -93,7 +93,7 @@ fn version_conflict_err(expected_revision: i32, row: &PgRow) -> ServiceError {
 /// Archive or restore records, all or none, as an owner of each. The files that are left out are those on the records
 /// that could follow.
 pub async fn archive_records(
-    Records { pools, signals }: &Records,
+    Records { pools, signals, .. }: &Records,
     caller: &Caller,
     records: RecordsToChange,
     archive: bool,

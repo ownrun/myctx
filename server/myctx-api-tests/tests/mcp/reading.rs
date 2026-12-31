@@ -52,7 +52,7 @@ async fn add(env: &TestServer, user: UserId, seed: Seed<'_>) -> Result<RecordUui
     let is_file = seed.kind == RecordKind::File;
     let mut tx = env.begin_user_tx(user).await?;
     let id = RecordUuid::now_v7();
-    let (body, sealed) = protect(env.pools.keys(), id, seed.text, seed.sensitive)?;
+    let (body, sealed) = protect(&env.keys, id, seed.text, seed.sensitive)?;
     sqlx::query(
         "SELECT context.add_record($1, $2, $3, p_body => $4, p_tags => $5, p_prefix => $6, p_sensitive => $7,
                 p_ends => now() + make_interval(days => $8), p_mime => $9, p_uri => $10, p_attach_to => $11,
@@ -564,7 +564,7 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     // The server asks for `context:read` at sign-in unless it is configured otherwise.
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     tx.execute("SET LOCAL myctx.scopes = 'vault:read'").await?;
-    let opened = load_file_in_tx(&mut tx, file.into(), None, env.pools.keys())
+    let opened = load_file_in_tx(&mut tx, file.into(), None, &env.keys)
         .await?
         .context("the file")?;
     assert_eq!(
@@ -587,7 +587,7 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     tx.rollback().await?;
 
     // It finds the file, also by its text, and nothing of the document.
-    let search = Search::new(Arc::default(), env.pools.clone());
+    let search = Search::new(Arc::default(), env.pools.clone(), env.keys.clone());
     env.tool_ok(&env.alice_jwt()?, "orient", json!({})).await?;
     let agents = env.alice_web().await?.get_json("/api/agents").await?;
     let agent = AgentId::try_new(json_str(&agents[0], "id")?)?;

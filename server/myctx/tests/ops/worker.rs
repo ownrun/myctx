@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
-use myctx_schema_tests::{begin_role_tx, isolated};
+use myctx_schema_tests::{begin_role_tx, isolated, new_data_key};
 use myctx_test_basics::TestTempDir;
 use myctx_types::blob::BlobPutResult;
 use sqlx::{Executor as _, PgPool};
@@ -221,6 +221,42 @@ async fn the_server_waits_for_the_migrated_database_only_if_asked() -> Result<()
             },
         )
         .await
+    })
+    .await
+}
+
+/// Without the main key, the server would run and refuse every sensitive record. So it does not start, and `doctor` says
+/// why.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn nothing_starts_without_the_main_key_of_the_database() -> Result<()> {
+    isolated(async |db| {
+        let url = db.prepare().await?;
+        let (key, _, _) = new_data_key()?;
+        sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
+            .bind(key.sealed)
+            .bind(key.proof)
+            .execute(&db.admin)
+            .await?;
+        let dir = TestTempDir::new("cli-worker")?;
+        let reason = "MYCTX_MAIN_KEY_FILE and MYCTX_MAIN_KEY are missing";
+
+        let ready = "myctx listening";
+        let refused = while_running(dir.path(), &url, &["serve"], ready, async |_log| Ok(())).await;
+        let error = format!("{:#}", refused.err().context("served without the key")?);
+        assert!(error.contains(reason), "{error}");
+
+        let doctor = Command::new(env!("CARGO_BIN_EXE_myctx"))
+            .env_clear()
+            .env("MYCTX_CONFIG_TOML", config(dir.path()))
+            .env("MYCTX_DB_URL", &url)
+            .current_dir(dir.path())
+            .arg("doctor")
+            .output()
+            .await?;
+        let report = String::from_utf8(doctor.stdout)?;
+        assert!(report.contains(reason), "{report}");
+        Ok(())
     })
     .await
 }

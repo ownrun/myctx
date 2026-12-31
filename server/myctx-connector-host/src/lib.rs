@@ -23,6 +23,7 @@ use myctx_connector_api::{Connector, Items};
 pub use myctx_connector_api::{
     DocumentDetails, Login, PasswordItemKind, Preview, RevealedSecret, Settings,
 };
+use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_types::ConnectorKind;
 use serde_json::Value;
@@ -43,12 +44,17 @@ pub use sync::{
 #[derive(Clone)]
 pub struct Connections {
     pools: DbPools,
+    keys: Keys,
     systems: Connectors,
 }
 
 impl Connections {
-    pub fn new(pools: DbPools, systems: Connectors) -> Self {
-        Self { pools, systems }
+    pub fn new(pools: DbPools, keys: Keys, systems: Connectors) -> Self {
+        Self {
+            pools,
+            keys,
+            systems,
+        }
     }
 
     /// Whether a person can search and import what is in this system. A password manager has nothing for that.

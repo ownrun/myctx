@@ -17,6 +17,7 @@ pub mod sensitive;
 pub mod signals;
 pub mod trash;
 
+use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 
 use self::signals::Signals;
@@ -27,11 +28,16 @@ use self::signals::Signals;
 #[derive(Clone)]
 pub struct Records {
     pools: DbPools,
+    keys: Keys,
     signals: Signals,
 }
 
 impl Records {
-    pub fn new(pools: DbPools, signals: Signals) -> Self {
-        Self { pools, signals }
+    pub fn new(pools: DbPools, keys: Keys, signals: Signals) -> Self {
+        Self {
+            pools,
+            keys,
+            signals,
+        }
     }
 }

@@ -33,6 +33,7 @@ use myctx_blobs::StoreRegistry;
 use myctx_caller::{Caller, ServiceError};
 use myctx_records::Records;
 use myctx_records::signals::Signals;
+use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_types::blob::BlobError;
 use myctx_types::{UploadUuid, VersionUuid};
@@ -65,6 +66,7 @@ pub struct TransferSlot {
 pub struct FileTransfers {
     options: Arc<FileOptions>,
     pools: DbPools,
+    keys: Keys,
     signals: Signals,
     records: Records,
     store: FileStore,
@@ -92,25 +94,28 @@ impl FileTransfers {
     pub fn new(
         options: Arc<FileOptions>,
         pools: DbPools,
+        keys: Keys,
         signals: Signals,
         store: FileStore,
     ) -> Self {
-        Self::with(options, pools, signals, store, None)
+        Self::with(options, pools, keys, signals, store, None)
     }
 
     pub fn with_registry(
         options: Arc<FileOptions>,
         pools: DbPools,
+        keys: Keys,
         signals: Signals,
         registry: Arc<StoreRegistry>,
     ) -> Self {
         let store = FileStore::new(registry.clone());
-        Self::with(options, pools, signals, store, Some(registry))
+        Self::with(options, pools, keys, signals, store, Some(registry))
     }
 
     fn with(
         options: Arc<FileOptions>,
         pools: DbPools,
+        keys: Keys,
         signals: Signals,
         store: FileStore,
         registry: Option<Arc<StoreRegistry>>,
@@ -118,8 +123,9 @@ impl FileTransfers {
         let transfer_semaphore = Arc::new(Semaphore::new(options.max_concurrent_transfers.max(1)));
         Self {
             options,
-            records: Records::new(pools.clone(), signals.clone()),
+            records: Records::new(pools.clone(), keys.clone(), signals.clone()),
             pools,
+            keys,
             signals,
             store,
             registry,
@@ -133,7 +139,7 @@ impl FileTransfers {
     }
 
     pub fn links(&self) -> FileLinks<'_> {
-        FileLinks::new(&self.pools, &self.options)
+        FileLinks::new(&self.pools, &self.keys, &self.options)
     }
 
     /// For the place and the limits of an upload.

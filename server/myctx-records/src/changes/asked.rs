@@ -151,7 +151,7 @@ pub async fn answer_request(
     seen: Option<Sha256Hex>,
 ) -> Result<bool, ServiceError> {
     let pools = &changes.pools;
-    let (user, keys, allow) = (caller.user_id(), pools.keys().clone(), seen.is_some());
+    let (user, keys, allow) = (caller.user_id(), changes.keys.clone(), seen.is_some());
     let attempt = changes.clone();
     let answered = pools
         .with_write_tx(caller, move |tx| {

@@ -382,7 +382,7 @@ pub async fn connected_accounts_ui_and_sync(
     assert!(refused.to_string().contains("automatic sync"), "{refused}");
     sync_by_itself(&alice_web, &connected_account_id.to_string()).await?;
     let queued = get_user_connected_account(
-        &Connections::new(env.pools.clone(), mock_connectors()),
+        &Connections::new(env.pools.clone(), env.keys.clone(), mock_connectors()),
         &alice(env),
         myctx_types::ConnectedAccountUuid::from_non_nil(connected_account_id)?,
     )
@@ -476,7 +476,7 @@ pub async fn connected_accounts_ui_and_sync(
     };
     let load = async || {
         get_user_connected_account(
-            &Connections::new(env.pools.clone(), mock_connectors()),
+            &Connections::new(env.pools.clone(), env.keys.clone(), mock_connectors()),
             &alice(env),
             connected_account_uuid,
         )
@@ -948,7 +948,7 @@ pub async fn connected_accounts_ui_and_sync(
                 | "connected_account.updated"
         ) {
             assert!(
-                enc_key_id == env.pools.keys().id(),
+                enc_key_id == env.keys.id(),
                 "{action} names the key {enc_key_id:?}"
             );
         }
@@ -997,7 +997,7 @@ async fn check_cursor_conflicts(env: &TestServer, connected_account_id: Uuid) ->
         myctx_types::ConnectedAccountUuid::from_non_nil(connected_account_id)?;
     let (pools, ctx) = (&env.pools, &alice(env));
     let connected_account = get_user_connected_account(
-        &Connections::new(pools.clone(), mock_connectors()),
+        &Connections::new(pools.clone(), env.keys.clone(), mock_connectors()),
         ctx,
         connected_account_uuid,
     )

@@ -6,6 +6,7 @@ use myctx_caller::ServiceError;
 use myctx_records::files::contents::{NewContents, UploadedFileResult};
 use myctx_records::signals::Signals;
 use myctx_secret::SecretText;
+use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transactions::from_sqlx;
 use myctx_types::RecordText;
@@ -35,12 +36,14 @@ impl FilesState {
     pub fn new(
         options: Arc<FileOptions>,
         pools: DbPools,
+        keys: Keys,
         signals: Signals,
         blobs: Arc<dyn BlobStore>,
     ) -> Self {
         let transfers = Arc::new(FileTransfers::new(
             options,
             pools.clone(),
+            keys,
             signals,
             FileStore::new(blobs),
         ));
@@ -53,12 +56,14 @@ impl FilesState {
     pub fn with_registry(
         options: Arc<FileOptions>,
         pools: DbPools,
+        keys: Keys,
         signals: Signals,
         registry: Arc<StoreRegistry>,
     ) -> Self {
         let transfers = Arc::new(FileTransfers::with_registry(
             options,
             pools.clone(),
+            keys,
             signals,
             registry,
         ));
@@ -323,6 +328,7 @@ impl ReservedUpload<'_> {
         let cap = &self.cap;
         let result = crate::upload::commit_upload(
             &state.pools,
+            &state.transfers.keys,
             &state.transfers.signals,
             &cap.caller.with_reason(cap.reason_or(default_reason)),
             NewContents {

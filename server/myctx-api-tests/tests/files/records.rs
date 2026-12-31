@@ -646,7 +646,7 @@ pub async fn download_links_stop(env: &TestServer) -> Result<()> {
     let old = myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, "number 2").await?;
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     let visa = RecordUuid::now_v7();
-    let (_, sealed) = protect(env.pools.keys(), visa, "", true)?;
+    let (_, sealed) = protect(&env.keys, visa, "", true)?;
     sqlx::query(
         "SELECT context.add_record('file', context.acting_user(), 'visa.txt', p_sensitive => true,
                                    p_mime => 'text/plain', p_checksum => $1, p_id => $2, p_sealed => $3)",

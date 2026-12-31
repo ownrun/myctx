@@ -68,7 +68,7 @@ macro_rules! connected_account_select_sql {
 
 /// Row rules limit every query here to the connected accounts of the caller.
 pub async fn list_user_connected_accounts(
-    Connections { pools, systems }: &Connections,
+    Connections { pools, systems, .. }: &Connections,
     caller: &Caller,
 ) -> Result<Vec<ConnectedAccountRecord>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
@@ -85,7 +85,7 @@ pub async fn list_user_connected_accounts(
 }
 
 pub async fn get_user_connected_account(
-    Connections { pools, systems }: &Connections,
+    Connections { pools, systems, .. }: &Connections,
     caller: &Caller,
     connected_account_id: ConnectedAccountUuid,
 ) -> Result<Option<ConnectedAccountRecord>, ServiceError> {
@@ -219,7 +219,11 @@ pub async fn insert_connected_account_audit_in_tx(
 /// lock per owner keeps two new connected accounts from passing the limit together.
 /// Returns the connected account and its username, if its login has one.
 pub async fn create_connected_account_with_limit(
-    Connections { pools, systems }: &Connections,
+    Connections {
+        pools,
+        keys,
+        systems,
+    }: &Connections,
     caller: &Caller,
     owner: ConnectedAccountOwner<'_>,
     max_connected_accounts_per_user: usize,
@@ -243,7 +247,7 @@ pub async fn create_connected_account_with_limit(
     let system = systems.get(kind)?;
     let login = system.check_login(&login).map_err(service_error)?;
     let username = username_of(system, &login)?;
-    let login = LoginBinding::new(id, owner.id, &settings.endpoint).seal(pools.keys(), &login)?;
+    let login = LoginBinding::new(id, owner.id, &settings.endpoint).seal(keys, &login)?;
     let mut tx = pools.begin_write_tx(caller).await?;
 
     tx.lock(
@@ -343,7 +347,11 @@ fn kept_login(
 /// row, forget the places of the sync if the server or the login changed, and record `connected_account.updated` in
 /// `ingest.audit_log`.
 pub async fn update_connected_account_tx(
-    Connections { pools, systems }: &Connections,
+    Connections {
+        pools,
+        keys,
+        systems,
+    }: &Connections,
     caller: &Caller,
     owner: ConnectedAccountOwner<'_>,
     connected_account_id: ConnectedAccountUuid,
@@ -402,17 +410,13 @@ pub async fn update_connected_account_tx(
                 system.wording().login_for_other_server.to_string(),
             ));
         }
-        LoginChange::Keep { username } => kept_login(
-            system,
-            &binding,
-            pools.keys(),
-            &existing_login,
-            username.as_deref(),
-        )?,
+        LoginChange::Keep { username } => {
+            kept_login(system, &binding, keys, &existing_login, username.as_deref())?
+        }
     };
     let username = username_of(system, &new_login)?;
     // The same login always encrypts to the same value.
-    let sealed_login = binding.seal(pools.keys(), &new_login)?;
+    let sealed_login = binding.seal(keys, &new_login)?;
     let forget_places =
         system.finds_new().is_some() && (endpoint_changed || sealed_login != existing_login);
 

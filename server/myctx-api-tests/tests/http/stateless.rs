@@ -40,6 +40,7 @@ fn replica_app(
     build_app(ServerComponents {
         config: env.config.clone(),
         pools: pools.clone(),
+        keys: env.keys.clone(),
         signals: Signals::default(),
         oauth: env.oauth.clone(),
         files: files.clone(),
@@ -55,6 +56,7 @@ async fn replica(env: &TestServer) -> anyhow::Result<(Arc<FilesState>, DbPools)>
     let state = FilesState::new(
         Arc::new(options),
         pools.clone(),
+        env.keys.clone(),
         Signals::default(),
         Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),
     );
@@ -379,6 +381,7 @@ async fn shared_state(
     let issuer = FilesState::new(
         env.files.transfers.options().clone(),
         env.pools.clone(),
+        env.keys.clone(),
         env.signals.clone(),
         env.blobs.clone(),
     );

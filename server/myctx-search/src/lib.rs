@@ -11,6 +11,7 @@ pub mod text;
 
 use std::sync::Arc;
 
+use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 
 use crate::options::SearchOptions;
@@ -21,11 +22,16 @@ use crate::options::SearchOptions;
 #[derive(Clone)]
 pub struct Search {
     pools: DbPools,
+    keys: Keys,
     options: Arc<SearchOptions>,
 }
 
 impl Search {
-    pub fn new(options: Arc<SearchOptions>, pools: DbPools) -> Self {
-        Self { pools, options }
+    pub fn new(options: Arc<SearchOptions>, pools: DbPools, keys: Keys) -> Self {
+        Self {
+            pools,
+            keys,
+            options,
+        }
     }
 }

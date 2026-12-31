@@ -260,11 +260,15 @@ async fn set_document_key(
 
 /// Update an active document or file at the revision that the caller has seen.
 pub async fn update_document(
-    Records { pools, signals }: &Records,
+    Records {
+        pools,
+        keys,
+        signals,
+    }: &Records,
     caller: &Caller,
     params: UpdateDocumentParams,
 ) -> Result<SavedDocument, VersionedMutationError> {
-    let keys = pools.keys().clone();
+    let keys = keys.clone();
     let out = pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
@@ -410,11 +414,15 @@ async fn document_to_update(
 
 /// Create a document, or update the active one that `external_key` already names in the space.
 pub async fn upsert_document(
-    Records { pools, signals }: &Records,
+    Records {
+        pools,
+        keys,
+        signals,
+    }: &Records,
     caller: &Caller,
     params: UpsertDocumentParams,
 ) -> Result<SavedDocument, ServiceError> {
-    let keys = pools.keys().clone();
+    let keys = keys.clone();
     let out = pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {

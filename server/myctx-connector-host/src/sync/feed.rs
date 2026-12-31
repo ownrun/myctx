@@ -551,12 +551,10 @@ impl ConnectedAccountSyncEngine {
                 error,
                 short: "This server does not know this kind of connected account.",
             })?;
-        let login = src
-            .open_login(self.pools.keys())
-            .map_err(|error| ListFailure {
-                error,
-                short: system.wording().login_locked,
-            })?;
+        let login = src.open_login(&self.keys).map_err(|error| ListFailure {
+            error,
+            short: system.wording().login_locked,
+        })?;
         items_of(system)
             .map_err(|error| ListFailure {
                 error,

@@ -302,7 +302,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         .await?;
     tx.commit().await?;
 
-    let connections = Connections::new(env.pools.clone(), mock_connectors());
+    let connections = Connections::new(env.pools.clone(), env.keys.clone(), mock_connectors());
     let settings = connections
         .check_settings(
             ConnectorKind::Imap,
@@ -705,7 +705,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let login: serde_json::Value = moved[0]
-        .open_login(env.pools.keys())
+        .open_login(&env.keys)
         .map_err(|e| anyhow::anyhow!("{e:?}"))?
         .read()?;
     assert_eq!(login["password"], "app-password-secret");

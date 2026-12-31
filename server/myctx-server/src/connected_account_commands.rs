@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 
 use crate::connectors::connectors;
 use crate::options::{pool_options, sync_options};
-use crate::run::connect_database;
+use crate::run::{Database, connect_database};
 
 fn load_config() -> Result<Config> {
     let config = Config::load_from_env()?;
@@ -41,7 +41,8 @@ fn load_config() -> Result<Config> {
 
 async fn start_engine() -> Result<(DbPools, ConnectedAccountSyncEngine)> {
     let mut config = load_config()?;
-    let (pools, _enabled_users) = connect_database(&pool_options(&config)?).await?;
+    let Database { pools, keys, .. } =
+        connect_database(&pool_options(&config)?, config.secrets.main_key.as_ref()).await?;
 
     let store = FileStore::new(Arc::new(stores::open_registry(&config).await?));
     // Drop and zeroize all private age keys immediately after eager boot validation.
@@ -49,6 +50,7 @@ async fn start_engine() -> Result<(DbPools, ConnectedAccountSyncEngine)> {
     let engine = ConnectedAccountSyncEngine::new(
         sync_options(&config),
         pools.clone(),
+        keys,
         Signals::default(),
         store,
         connectors(),
@@ -160,9 +162,13 @@ pub async fn upsert_connected_account(
     check_login(&creds)?;
 
     let config = Arc::new(load_config()?);
-    let (pools, enabled_users) = connect_database(&pool_options(&config)?).await?;
+    let Database {
+        pools,
+        keys,
+        enabled_users,
+    } = connect_database(&pool_options(&config)?, config.secrets.main_key.as_ref()).await?;
     // Before the login goes to the other server.
-    pools.keys().require_for_logins()?;
+    keys.require_for_logins()?;
 
     let Some(owner_user) = enabled_users.iter().find(|u| {
         if let Some(uid) = parsed_uid {
@@ -215,7 +221,7 @@ pub async fn upsert_connected_account(
             .context("IMAP connectivity test failed (pass --no-test to skip)")?;
     }
 
-    let key_id = pools.keys().id();
+    let key_id = keys.id();
     let audit_meta = ConnectedAccountAuditMeta {
         actor: ConnectedAccountAuditActor::Cli,
         auth_key_id: None,
@@ -229,7 +235,7 @@ pub async fn upsert_connected_account(
     )]
     let caller = Caller::new(owner_user_id, EffectiveScopes::console_full(), "sync-cli")
         .with_reason("myctx upsert-connected-account");
-    let connections = Connections::new(pools.clone(), connectors());
+    let connections = Connections::new(pools.clone(), keys, connectors());
     let existing = list_user_connected_accounts(&connections, &caller)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?

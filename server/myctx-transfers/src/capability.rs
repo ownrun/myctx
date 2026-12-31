@@ -173,12 +173,17 @@ struct Upload {
 /// A borrowed gateway to the shared database. No link state lives in the process.
 pub struct FileLinks<'a> {
     pools: &'a DbPools,
+    keys: &'a Keys,
     options: &'a FileOptions,
 }
 
 impl<'a> FileLinks<'a> {
-    pub fn new(pools: &'a DbPools, options: &'a FileOptions) -> Self {
-        Self { pools, options }
+    pub fn new(pools: &'a DbPools, keys: &'a Keys, options: &'a FileOptions) -> Self {
+        Self {
+            pools,
+            keys,
+            options,
+        }
     }
 
     /// Remove old links, and old drafts of connected services.
@@ -265,7 +270,7 @@ impl<'a> FileLinks<'a> {
         let id = VersionUuid::now_v7();
         let stored = req
             .place
-            .store_description(req.description, id, self.pools.keys())?;
+            .store_description(req.description, id, self.keys)?;
         let (description, sealed) = match stored {
             StoredText::Readable(description) => (description, None),
             StoredText::Sealed(sealed) => {
@@ -342,7 +347,7 @@ impl<'a> FileLinks<'a> {
         };
         let Json(payload): Json<Upload> = row.try_get("payload").map_err(from_sqlx)?;
         let description = match payload.sealed {
-            Some(sealed) => sealed.open(self.pools.keys())?,
+            Some(sealed) => sealed.open(self.keys)?,
             None => payload.description,
         };
         let failed_attempts = row.try_get::<i16, _>("failures").map_err(from_sqlx)? as u8;

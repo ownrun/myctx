@@ -12,7 +12,6 @@ use sqlx::{Executor, PgExecutor, PgPool};
 
 use self::tx::{SystemTx, UserTx};
 use crate::error::from_sqlx;
-use crate::keys::Keys;
 use crate::options::PoolOptions;
 
 const READ_ONLY: &str = "BEGIN TRANSACTION READ ONLY";
@@ -38,7 +37,6 @@ pub struct DbPools {
     quotas: Arc<str>,
     statement_timeout: Duration,
     file_statement_timeout: Duration,
-    keys: Keys,
 }
 
 impl DbPools {
@@ -67,16 +65,12 @@ impl DbPools {
             .await
             .context("failed to connect legacy BYTEA PostgreSQL pool")?;
 
-        let keys = Keys::load(&main, options.main_key.as_ref())
-            .await
-            .context("failed to open the data key")?;
         Ok(Self {
             main,
             file,
             quotas: Arc::from(options.quotas.as_str()),
             statement_timeout: options.statement_timeout,
             file_statement_timeout: options.file_statement_timeout,
-            keys,
         })
     }
 
@@ -93,17 +87,7 @@ impl DbPools {
             quotas: Arc::from(""),
             statement_timeout,
             file_statement_timeout,
-            keys: Keys::default(),
         }
-    }
-
-    pub fn with_keys(mut self, keys: Keys) -> Self {
-        self.keys = keys;
-        self
-    }
-
-    pub fn keys(&self) -> &Keys {
-        &self.keys
     }
 
     /// Runs single statements of the server without a person. The database allows them the same as a [`SystemTx`]. It

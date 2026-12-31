@@ -234,7 +234,7 @@ fn not_there(err: sqlx::Error, message: &'static str) -> ServiceError {
 
 /// Restore a record, or one version, from the trash. Returns the revision of the record.
 pub async fn restore(
-    Records { pools, signals }: &Records,
+    Records { pools, signals, .. }: &Records,
     caller: &Caller,
     id: RecordUuid,
     version: Option<VersionUuid>,

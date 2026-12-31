@@ -8,7 +8,7 @@ use myctx_sealing::{DataKey, LoginPlace, OpenedKey, SealedKey, SealedValue};
 use myctx_secret::SecretBytes;
 use myctx_types::{RecordText, RecordUuid, VersionUuid};
 use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Row as _};
+use sqlx::{PgExecutor, Row as _};
 
 use crate::error::from_sqlx;
 use crate::row::{RowValidated as _, sealed_value};
@@ -82,17 +82,20 @@ impl From<OpenedKey> for Keys {
 
 impl Keys {
     /// Open the key that the database holds. A database without one, or from before the keys, gives an empty set.
-    pub async fn load(pool: &PgPool, main_key: Option<&AgeIdentities>) -> anyhow::Result<Self> {
+    pub async fn load(
+        db: impl PgExecutor<'_> + Copy,
+        main_key: Option<&AgeIdentities>,
+    ) -> anyhow::Result<Self> {
         let known: bool =
             sqlx::query_scalar("SELECT to_regprocedure('mcp.sealed_database_key()') IS NOT NULL")
-                .fetch_one(pool)
+                .fetch_one(db)
                 .await?;
         if !known {
             return Ok(Self::default());
         }
         let row: Option<(Vec<u8>, Vec<u8>)> =
             sqlx::query_as("SELECT sealed, proof FROM mcp.sealed_database_key()")
-                .fetch_optional(pool)
+                .fetch_optional(db)
                 .await?;
         let Some((sealed, proof)) = row else {
             return Ok(Self::default());

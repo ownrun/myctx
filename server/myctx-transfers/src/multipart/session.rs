@@ -306,7 +306,7 @@ impl FileTransfers {
         let file_id = VersionUuid::now_v7();
         let description = input
             .place
-            .store_description(description, file_id, self.pools.keys())?;
+            .store_description(description, file_id, &self.keys)?;
         let saved = s3_store.new_upload(&framing)?;
 
         let ttl = jiff::SignedDuration::try_from(self.options.multipart_session_ttl)
@@ -1182,9 +1182,10 @@ impl FileTransfers {
 
         let description = session
             .description
-            .open(|sealed| self.pools.keys().open_upload(session.file_id, sealed))?;
+            .open(|sealed| self.keys.open_upload(session.file_id, sealed))?;
         let commit_res = commit_multipart_upload(
             &self.pools,
+            &self.keys,
             &self.signals,
             &publisher,
             NewContents {
@@ -1321,7 +1322,7 @@ impl FileTransfers {
         // Not the title of the file, which somebody can have changed since.
         let filename = place.file_name(&session.filename, &mime_type)?;
         let size_bytes = session.upload.total_size_bytes;
-        let keys = self.pools.keys().clone();
+        let keys = self.keys.clone();
         self.pools
             .with_read_tx(&caller.caller, move |tx| {
                 Box::pin(async move {

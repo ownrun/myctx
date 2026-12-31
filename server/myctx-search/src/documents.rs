@@ -159,7 +159,7 @@ pub(crate) fn map_document_list_row(
 /// Each branch uses its own short user transaction. No connection is held
 /// waiting for the encoder, even when the pool has only one connection.
 pub async fn query_search_documents(
-    Search { pools, options }: &Search,
+    Search { pools, options, .. }: &Search,
     caller: &Caller,
     mut q: SearchDocumentsQuery,
     preview_range: Range<usize>,
