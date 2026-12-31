@@ -59,6 +59,7 @@ struct MockS3Inner {
     record_part_attempts: bool,
     recorded_parts: HashMap<(String, u32), Vec<Vec<u8>>>,
     next_upload_part_delay: Option<Duration>,
+    next_answer_delay: Option<Duration>,
 }
 
 impl MockS3Inner {
@@ -161,7 +162,8 @@ impl MockS3Server {
         self.state.request_count.store(0, Ordering::SeqCst);
     }
 
-    /// Queue a transient or fatal S3 XML error to be returned on the next request.
+    /// Queue a transient or fatal S3 XML error to be returned on the next request. Without a `code` the
+    /// answer has no XML, like one of a proxy.
     pub fn inject_next_error(&self, status: StatusCode, code: &str, message: &str) {
         if let Ok(mut guard) = self.state.inner.lock() {
             guard.injected_errors.push_back(InjectedError {
@@ -342,6 +344,13 @@ impl MockS3Server {
         }
     }
 
+    /// Hold back the next answer, of any request.
+    pub fn delay_next_answer(&self, delay: Duration) {
+        if let Ok(mut guard) = self.state.inner.lock() {
+            guard.next_answer_delay = Some(delay);
+        }
+    }
+
     /// Assemble an in-progress multipart upload directly into `objects` and remove the upload ID,
     /// simulating an ambiguous `CompleteMultipartUpload` whose HTTP response was lost so subsequent
     /// S3 `CompleteMultipartUpload` calls return `NoSuchUpload` while the assembled object exists.
@@ -370,6 +379,14 @@ impl MockS3Server {
 }
 
 async fn change_response(State(state): State<MockS3State>, mut response: Response) -> Response {
+    let delay = state
+        .inner
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.next_answer_delay.take());
+    if let Some(delay) = delay {
+        tokio::time::sleep(delay).await;
+    }
     if state.omit_etags.load(Ordering::SeqCst) {
         response.headers_mut().remove(header::ETAG);
     }
@@ -441,6 +458,9 @@ fn check_sigv4_and_injected_error(
             guard.seen_sse_headers.push(sse.to_string());
         }
         if let Some(err) = guard.injected_errors.pop_front() {
+            if err.code.is_empty() {
+                return Some((err.status, err.message).into_response());
+            }
             return Some(xml_error_response(err.status, &err.code, &err.message));
         }
     }

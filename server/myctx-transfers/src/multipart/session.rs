@@ -709,7 +709,7 @@ impl FileTransfers {
             let Some(row) = row else {
                 return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
             };
-            let session = parse_session_row(&row)?;
+            let mut session = parse_session_row(&row)?;
             if session.user_id != caller.caller.user_id() {
                 return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
             }
@@ -758,11 +758,14 @@ impl FileTransfers {
                         ));
                     }
                     let upload = self.resume_session_upload(&session, false)?;
-                    sqlx::query("UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = $1")
-                        .bind(upload_id.as_uuid())
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(from_sqlx)?;
+                    let claimed = sqlx::query(
+                        "UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = $1 RETURNING updated_at",
+                    )
+                    .bind(upload_id.as_uuid())
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(from_sqlx)?;
+                    session.updated_at = claimed.timestamp("updated_at");
                     let parts = load_completed_parts(&mut *tx, upload_id).await?;
                     tx.commit().await.map_err(from_sqlx)?;
                     CompletePhaseAction::RunS3Complete {
@@ -838,19 +841,21 @@ impl FileTransfers {
                         .into());
                     }
 
-                    sqlx::query(
+                    let claimed = sqlx::query(
                         "UPDATE mcp.blob_uploads
                          SET status = 'completing',
                              in_flight_part = NULL,
                              in_flight_attempt_id = NULL,
                              in_flight_until = NULL,
                              updated_at = now()
-                         WHERE id = $1 AND status = 'open'",
+                         WHERE id = $1 AND status = 'open'
+                         RETURNING updated_at",
                     )
                     .bind(upload_id.as_uuid())
-                    .execute(&mut *tx)
+                    .fetch_one(&mut *tx)
                     .await
                     .map_err(from_sqlx)?;
+                    session.updated_at = claimed.timestamp("updated_at");
                     tx.commit().await.map_err(from_sqlx)?;
 
                     CompletePhaseAction::RunS3Complete {
@@ -955,11 +960,24 @@ impl FileTransfers {
                 tracing::warn!(
                     upload_id = %session.id,
                     error = %format!("{:#}", anyhow::Error::from(s3_err)),
-                    "transient S3 failure during completing footer check; preserving completing status"
+                    "transient S3 failure during completing footer check"
                 );
+                self.reopen_completing_session(session).await;
                 Err(ServiceError::Unavailable(
                     "Object storage temporarily unavailable during completion verification; please retry."
                         .to_string(),
+                )
+                .into())
+            }
+            FinishedUpload::NotFinished(s3_err) => {
+                tracing::warn!(
+                    upload_id = %session.id,
+                    error = %format!("{:#}", anyhow::Error::from(s3_err)),
+                    "S3 did not complete the upload"
+                );
+                self.reopen_completing_session(session).await;
+                Err(ServiceError::Unavailable(
+                    "Object storage could not complete the upload; please retry.".to_string(),
                 )
                 .into())
             }
@@ -997,6 +1015,30 @@ impl FileTransfers {
                 )
                 .into())
             }
+        }
+    }
+
+    /// So that the user can try again or cancel at once. If it fails, or another attempt took over
+    /// meanwhile, the upload stays `completing`, and is free again 15 minutes after the last attempt.
+    /// `session.status` is the one before this attempt.
+    async fn reopen_completing_session(&self, session: &UploadSessionRow) {
+        // The error says nothing about an earlier attempt without a clear answer, which may have stored
+        // the file. A store that is read-only since then can still finish a `completing` upload.
+        if session.status != MultipartUploadStatus::Open {
+            return;
+        }
+        if let Err(err) = sqlx::query(
+            "UPDATE mcp.blob_uploads
+             SET status = 'open',
+                 updated_at = now()
+             WHERE id = $1 AND status = 'completing' AND updated_at = $2",
+        )
+        .bind(session.id.as_uuid())
+        .bind(session.updated_at.to_sqlx())
+        .execute(self.pools.system())
+        .await
+        {
+            tracing::warn!(upload_id = %session.id, error = %err, "failed to open the upload again");
         }
     }
 
@@ -1288,7 +1330,7 @@ impl FileTransfers {
         // The place does not matter here. It can be gone, and the upload still counts as open.
         self.load_session_access(caller, upload_id).await?;
 
-        let cleanup_target: Option<(StoreName, String, Option<String>)> = {
+        let cleanup_target: Option<(StoreName, String, Option<String>, bool)> = {
             let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
             let row = sqlx::query(
                 "SELECT
@@ -1298,6 +1340,7 @@ impl FileTransfers {
                    store_name,
                    s3_key,
                    s3_upload_id,
+                   (next_part_number > total_parts) AS may_have_assembled,
                    (expires_at <= now()) AS is_expired
                  FROM mcp.blob_uploads
                  WHERE id = $1
@@ -1353,6 +1396,7 @@ impl FileTransfers {
                         row.validated("store_name")?,
                         row.get("s3_key"),
                         row.get("s3_upload_id"),
+                        row.get("may_have_assembled"),
                     ))
                 }
                 MultipartUploadStatus::Completing => {
@@ -1372,8 +1416,9 @@ impl FileTransfers {
         };
 
         // Best-effort immediate S3 AbortMultipartUpload; on failure, `abort_requested` stays
-        // durable for the background sweeper to finish cleanup.
-        if let Some((store_name, s3_key, s3_upload_id)) = cleanup_target {
+        // durable for the background sweeper to finish cleanup. So it does with all parts uploaded: S3 may
+        // have joined them before it answered with an error, and only the sweeper deletes the object.
+        if let Some((store_name, s3_key, s3_upload_id, may_have_assembled)) = cleanup_target {
             let s3_cleaned = match s3_upload_id {
                 None => true,
                 Some(ref uid) => {
@@ -1387,6 +1432,7 @@ impl FileTransfers {
                 }
             };
             if s3_cleaned
+                && !may_have_assembled
                 && let Err(err) = sqlx::query(
                     "UPDATE mcp.blob_uploads
                      SET status = 'aborted',

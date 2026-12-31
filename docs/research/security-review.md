@@ -42,10 +42,10 @@ The approval card names the record by its current title (`crates/myctx-store/src
 
 ### 3.2 Upload completion on the server
 
-After a failed completion the server still answers `409 COMPLETION_IN_PROGRESS` for about 15 minutes, and Cancel returns 409 meanwhile. Since #143 the upload is kept and the user presses **Resume**.
+If S3 answers the completion of an upload with an error, or cannot be reached, the upload is open again, and the user can try again or press **Cancel** at once. In these cases the server still answers `409 COMPLETION_IN_PROGRESS` for about 15 minutes, also to Cancel:
 
-- **Designed, not built.** Run the completion in a detached task. On failure, release the claim by backdating `updated_at`, fenced on the claim's own timestamp, except when the S3 call itself timed out: the store may still be assembling the object. Release once after the sweeper's work on a claimed row. Let abort move a `completing` session with no live claim to `abort_requested`.
-- **When.** Build it when the wait hurts. Its one known hazard, a second completion while the store is still assembling the first, depends on store behaviour that was not measured.
+- **S3 gave no clear answer,** such as a time limit, a `504` or a `503` of a proxy. It may still be joining the parts, and until then it may know neither the upload nor the file. A second attempt in this time could take the upload for lost. What the stores do then was not measured. If the next attempt gets an error, the wait starts again, because this error says nothing about the first attempt.
+- **The request ended before S3 answered,** because the user closed the page or the server stopped. A task that goes on without the request would fix the first of these. Build it when the wait hurts.
 
 ### 3.3 Transfer slots per user
 
