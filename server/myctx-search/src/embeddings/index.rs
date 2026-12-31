@@ -4,7 +4,6 @@ use std::time::Duration;
 use anyhow::Result;
 use myctx_caller::{Caller, ServiceError};
 use myctx_records::quotas;
-use myctx_records::signals::Signals;
 use myctx_transactions::db::DbPools;
 use myctx_transactions::tx::UserTx;
 use myctx_transactions::{RowEntityUuid, collect_entity_uuids, from_sqlx};
@@ -17,6 +16,7 @@ use uuid::Uuid;
 
 use super::provider::{BATCH_SIZE, EmbeddingProvider, describe};
 use super::vector::Embedding;
+use crate::LOOK_FOR_WORK;
 use crate::options::{EmbeddingBackend, SearchOptions};
 
 const WINDOW: usize = 1600;
@@ -292,12 +292,7 @@ async fn publish(
 
 /// Each profile has independent leases and retry delays. Dropping the
 /// supervisor also cancels workers waiting for their next inference.
-pub async fn run_indexer(
-    options: SearchOptions,
-    pools: DbPools,
-    signals: Signals,
-    shutdown: watch::Receiver<bool>,
-) {
+pub async fn run_indexer(options: SearchOptions, pools: DbPools, shutdown: watch::Receiver<bool>) {
     let mut workers = tokio::task::JoinSet::new();
     let limits_embeddings = options.limits_embeddings;
     options.profiles.into_iter().for_each(|(name, provider)| {
@@ -306,7 +301,6 @@ pub async fn run_indexer(
             provider,
             limits_embeddings,
             pools.clone(),
-            signals.clone(),
             shutdown.clone(),
         ));
     });
@@ -322,7 +316,6 @@ async fn run_profile(
     provider: EmbeddingBackend,
     limits_embeddings: bool,
     pools: DbPools,
-    signals: Signals,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let protected = provider.accepts_protected_inputs();
@@ -341,10 +334,8 @@ async fn run_profile(
     };
     let (provider, model) = describe(&worker.provider);
     tracing::info!(profile = %worker.name, provider, model, protected, "embedding worker started");
-    let mut work = signals.subscribe_embedding_work();
     let mut paused = false;
     loop {
-        work.mark_unchanged();
         let pass = tokio::select! {
             _ = shutdown.changed() => return,
             result = process_next(&worker, &pools, protected) => result,
@@ -377,22 +368,18 @@ async fn run_profile(
         }
         tokio::select! {
             _ = shutdown.changed() => return,
-            _ = wait_for_next_pass(pass, &mut work) => {}
+            _ = tokio::time::sleep(wait_after(&pass)) => {}
         }
     }
 }
 
-async fn wait_for_next_pass(pass: Result<Option<Progress>>, work: &mut watch::Receiver<()>) {
-    let seconds = match pass {
-        Ok(Some(Progress::Complete)) => return,
-        Ok(Some(Progress::Indexed)) => 1,
-        Ok(Some(Progress::Deferred) | None) => 15,
-        Err(_) => 60,
-    };
-    tokio::select! {
-        // New writes may wake an idle poll, never a quota backoff.
-        _ = work.changed(), if matches!(pass, Ok(None)) => {},
-        _ = tokio::time::sleep(Duration::from_secs(seconds)) => {}
+fn wait_after(pass: &Result<Option<Progress>>) -> Duration {
+    match pass {
+        Ok(Some(Progress::Complete)) => Duration::ZERO,
+        Ok(Some(Progress::Indexed)) => Duration::from_secs(1),
+        Ok(None) => LOOK_FOR_WORK,
+        Ok(Some(Progress::Deferred)) => Duration::from_secs(15),
+        Err(_) => Duration::from_secs(60),
     }
 }
 
@@ -442,32 +429,11 @@ async fn process_next(
 mod tests {
     use super::*;
 
-    #[tokio::test(start_paused = true)]
-    async fn quota_denials_bound_claims_even_under_continuous_writes() {
-        let (send, mut work) = watch::channel(());
-        let mut claims = 0;
-        let backlog = async {
-            for _ in 0..256 {
-                claims += 1;
-                send.send_replace(());
-                wait_for_next_pass(Ok(Some(Progress::Deferred)), &mut work).await;
-            }
-        };
-        assert!(
-            tokio::time::timeout(Duration::from_secs(59), backlog)
-                .await
-                .is_err()
-        );
-        assert_eq!(claims, 4);
-        // A genuine idle poll can still be interrupted immediately.
-        assert!(
-            tokio::time::timeout(
-                Duration::from_secs(1),
-                wait_for_next_pass(Ok(None), &mut work)
-            )
-            .await
-            .is_ok()
-        );
+    #[test]
+    fn a_refusal_of_the_budget_waits_longer_than_an_empty_queue() {
+        let refused = wait_after(&Ok(Some(Progress::Deferred)));
+        assert!(wait_after(&Ok(None)) < refused);
+        assert!(refused < wait_after(&Err(anyhow::anyhow!("offline"))));
     }
 
     #[test]

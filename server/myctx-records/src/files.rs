@@ -348,7 +348,7 @@ pub(crate) async fn own_attached_in_tx(
 
 /// Go back to an earlier version by adding a new one like it: title, text, tags, dates and the contents of a file.
 pub async fn restore_version(
-    Records { pools, signals, .. }: &Records,
+    Records { pools, .. }: &Records,
     caller: &Caller,
     id: RecordUuid,
     expected_revision: i32,
@@ -369,9 +369,6 @@ pub async fn restore_version(
         changed: revision != expected_revision,
     };
     tx.commit().await?;
-    if restored.changed {
-        signals.wake_file_indexing();
-    }
     Ok(restored)
 }
 

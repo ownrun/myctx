@@ -715,7 +715,6 @@ mod tests {
     use myctx_blobs::BlobStore;
     use myctx_connector_host::ConnectedAccountsHandle;
     use myctx_connector_host::options::SyncOptions;
-    use myctx_records::signals::Signals;
     use myctx_sealing::Keys;
     use myctx_transactions::db::DbPools;
     use rstest::rstest;
@@ -1107,7 +1106,6 @@ mod tests {
 
         let sync = Arc::new(myctx_connector_host::ConnectedAccountSyncEngine::new(
             SyncOptions {
-                poll_tick: std::time::Duration::from_secs(11),
                 max_message_bytes: 100_000,
                 max_blob_bytes: 1_000_000,
                 max_connected_accounts_per_user: 2,
@@ -1115,7 +1113,6 @@ mod tests {
             },
             pools,
             Keys::default(),
-            Signals::default(),
             deps.transfers.store().clone(),
             myctx_connector_host::Connectors::new([]),
         ));

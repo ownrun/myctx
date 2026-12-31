@@ -9,7 +9,6 @@ use std::ops::AsyncFnOnce;
 use anyhow::Result;
 use myctx_caller::Caller;
 use myctx_records::sensitive::set_sensitive_in_tx;
-use myctx_records::signals::Signals;
 use myctx_schema_tests::{isolated, new_data_key, store_blob};
 use myctx_sealing::Keys;
 use myctx_transactions::db::DbPools;
@@ -44,7 +43,6 @@ struct StoreFixture {
     proxy_url: String,
     ephemeral_admin_pool: PgPool,
     pools: DbPools,
-    signals: Signals,
     alice_id: UserId,
 }
 
@@ -108,7 +106,6 @@ async fn with_store(run: impl AsyncFnOnce(&StoreFixture) -> Result<()>) -> Resul
                 std::time::Duration::from_secs(30),
                 std::time::Duration::from_secs(30),
             ),
-            signals: Signals::default(),
             alice_id,
         };
         let result = run(&env).await;

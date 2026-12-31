@@ -27,6 +27,11 @@ use crate::store::{
     record_sync_success, save_place,
 };
 
+/// Between two looks for connected accounts whose turn it is.
+const LOOK_FOR_WORK: Duration = Duration::from_secs(2);
+/// A connected account that cannot be loaded stays due, so this keeps it from filling the log.
+const AFTER_ERROR: Duration = Duration::from_secs(60);
+
 /// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
 /// writes documents and attaches files
 /// (never `sharing:write` or `console:full`).
@@ -79,23 +84,24 @@ impl ConnectedAccountSyncEngine {
 
     /// Background polling loop spawned by `myctx worker` when connected accounts are on.
     pub async fn run_background_loop(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
-        let tick = self.options.poll_tick;
-        tracing::info!(
-            poll_tick_secs = tick.as_secs(),
-            "connected accounts background sync loop started"
-        );
+        tracing::info!("connected accounts background sync loop started");
 
         loop {
             if *shutdown.borrow() {
                 break;
             }
 
-            if let Err(err) = self
+            let wait = match self
                 .sync_due_connected_accounts_with_shutdown(Some(&shutdown))
                 .await
             {
-                tracing::warn!(error = %format!("{err:#}"), "background connected accounts sweep encountered an error");
-            }
+                Ok((_, 0)) => LOOK_FOR_WORK,
+                Ok(_) => AFTER_ERROR,
+                Err(err) => {
+                    tracing::warn!(error = %format!("{err:#}"), "background connected accounts sweep encountered an error");
+                    AFTER_ERROR
+                }
+            };
 
             if *shutdown.borrow() {
                 break;
@@ -107,8 +113,7 @@ impl ConnectedAccountSyncEngine {
                         break;
                     }
                 }
-                () = self.wake.notified() => {}
-                () = tokio::time::sleep(tick) => {}
+                () = tokio::time::sleep(wait) => {}
             }
         }
 
@@ -117,18 +122,20 @@ impl ConnectedAccountSyncEngine {
 
     /// Sync all enabled connected accounts whose `poll_interval_secs` has elapsed.
     pub async fn sync_due_connected_accounts(&self) -> Result<Vec<SyncOutcome>> {
-        self.sync_due_connected_accounts_with_shutdown(None).await
+        let (outcomes, _failed) = self.sync_due_connected_accounts_with_shutdown(None).await?;
+        Ok(outcomes)
     }
 
+    /// Also returns how many could not be loaded.
     async fn sync_due_connected_accounts_with_shutdown(
         &self,
         shutdown: Option<&watch::Receiver<bool>>,
-    ) -> Result<Vec<SyncOutcome>> {
+    ) -> Result<(Vec<SyncOutcome>, usize)> {
         let targets = list_connected_accounts_to_sync(&self.pools)
             .await
             .context("failed listing due connected accounts")?;
         // A connected account that changed since it was listed may no longer be due.
-        let (due, _failed) = self
+        let (due, failed) = self
             .load_connected_accounts(
                 targets.into_iter().filter(|t| t.due),
                 SyncTarget::is_current,
@@ -198,8 +205,7 @@ impl ConnectedAccountSyncEngine {
             .collect()
             .await;
 
-        let outcomes = results.into_iter().flatten().collect();
-        Ok(outcomes)
+        Ok((results.into_iter().flatten().collect(), failed))
     }
 
     /// Sync all enabled connected accounts that find new items (used by `myctx sync-connected-accounts`). Also returns how many could not be
@@ -679,8 +685,7 @@ impl ConnectedAccountSyncEngine {
             .await
             .context("database atomic email upsert failed")?;
 
-        if let Some(files) = files {
-            self.wake_after_import(files > 0);
+        if files.is_some() {
             self.clear_dismissed_triage_keys(caller, connected_account.id, &[external_key], label)
                 .await;
         }

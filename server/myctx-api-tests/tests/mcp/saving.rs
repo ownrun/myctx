@@ -6,7 +6,6 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
-use myctx_records::signals::Signals;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, assert_no_store_headers, json_arr, json_str,
     shown,
@@ -1489,18 +1488,15 @@ async fn verify_successive_edits(
         std::time::Duration::from_secs(5),
         std::time::Duration::from_secs(30),
     );
-    let signals = Signals::default();
     let app = build_app(ServerComponents {
         config: env.config.clone(),
         pools: pools.clone(),
         keys: env.keys.clone(),
-        signals: signals.clone(),
         oauth: env.oauth.clone(),
         files: Arc::new(FilesState::new(
             env.files.transfers.options().clone(),
             pools,
             env.keys.clone(),
-            signals,
             env.blobs.clone(),
         )),
         connected_accounts: None,

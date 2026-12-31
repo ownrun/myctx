@@ -19,7 +19,6 @@ use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
 use myctx_connector_host::ConnectedAccountSyncEngine;
 use myctx_identity::db::{NewWebSession, create_web_session};
 use myctx_identity::{CsrfSecret, OAuthState, SessionToken};
-use myctx_records::signals::Signals;
 use myctx_schema_tests::{
     TestDatabase, begin_role_tx, enroll_embeddings, isolated, new_data_key, store_blob,
 };
@@ -42,7 +41,6 @@ use sha2::{Digest as _, Sha256};
 use sqlx::{Executor, PgConnection, PgPool};
 use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 use url::Url;
 use uuid::Uuid;
@@ -248,9 +246,7 @@ pub struct TestServer {
     pub config: Arc<Config>,
     pub pools: DbPools,
     pub keys: Keys,
-    pub signals: Signals,
     pub sync_engine: Arc<ConnectedAccountSyncEngine>,
-    embedding_work: Mutex<tokio::sync::watch::Receiver<()>>,
     pub oauth: Arc<OAuthState>,
     pub rauthy: MockRauthy,
     pub paperless_url: String,
@@ -363,7 +359,6 @@ allow_inline_images = true
 
 [connectors]
 enabled = true
-poll_tick = "1m"
 default_poll_interval = "5m"
 max_initial_messages = 25
 allowed_private_hosts = ["127.0.0.1"]
@@ -385,19 +380,16 @@ allowed_private_hosts = ["127.0.0.1"]
         let registry = Arc::new(open_registry(&config).await?);
         let blobs: Arc<dyn BlobStore> = registry.clone();
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
-        let signals = Signals::default();
         let files = Arc::new(FilesState::with_registry(
             Arc::new(file_options(&config)),
             pools.clone(),
             keys.clone(),
-            signals.clone(),
             registry,
         ));
         let sync_engine = Arc::new(ConnectedAccountSyncEngine::new(
             sync_options(&config),
             pools.clone(),
             keys.clone(),
-            signals.clone(),
             files.transfers.store().clone(),
             mock_connectors(),
         ));
@@ -423,10 +415,8 @@ allowed_private_hosts = ["127.0.0.1"]
                 base_url,
                 config,
                 sync_engine,
-                embedding_work: Mutex::new(signals.subscribe_embedding_work()),
                 pools,
                 keys,
-                signals,
                 oauth,
                 rauthy,
                 paperless_url,
@@ -445,29 +435,6 @@ allowed_private_hosts = ["127.0.0.1"]
     pub fn mint_jwt_with_scopes(&self, sub: &str, scope: &str) -> Result<String> {
         let aud = format!("{}/mcp", self.base_url);
         self.rauthy.sign_access_token(&aud, sub, scope)
-    }
-
-    // No workers running here. A committed burst leaves one pending wake-up
-    // per affected worker, observable without sleeping or polling the database.
-    #[track_caller]
-    pub fn check_indexing_wakeups(&self, embeddings: bool, extraction: bool) -> Result<()> {
-        let mut work = self
-            .embedding_work
-            .try_lock()
-            .context("concurrent indexing checks")?;
-        anyhow::ensure!(
-            work.changed().now_or_never().transpose()?.is_some() == embeddings,
-            "expected embedding wakeup: {embeddings}"
-        );
-        anyhow::ensure!(
-            self.signals
-                .wait_for_extraction_work()
-                .now_or_never()
-                .is_some()
-                == extraction,
-            "expected extraction wakeup: {extraction}"
-        );
-        Ok(())
     }
 
     pub fn alice_jwt(&self) -> Result<String> {
@@ -707,13 +674,11 @@ allowed_private_hosts = ["127.0.0.1"]
                 Arc::new(file_options(&config)),
                 self.pools.clone(),
                 self.keys.clone(),
-                self.signals.clone(),
                 self.blobs.clone(),
             )),
             config,
             pools: self.pools.clone(),
             keys: self.keys.clone(),
-            signals: self.signals.clone(),
             oauth,
             connected_accounts: None,
         })

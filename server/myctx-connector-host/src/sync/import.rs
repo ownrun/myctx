@@ -183,7 +183,6 @@ impl ConnectedAccountSyncEngine {
             return Ok(outcome);
         }
 
-        self.wake_after_import(!outcome.file_ids.is_empty());
         noted.extend([
             (
                 "document_id".to_owned(),

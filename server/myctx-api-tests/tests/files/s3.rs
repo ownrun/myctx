@@ -355,14 +355,12 @@ recipients = [{recipients_toml}]
         Arc::new(file_options(&s3_config)),
         env.pools.clone(),
         env.keys.clone(),
-        env.signals.clone(),
         registry.clone(),
     ));
     let s3_app = build_app(ServerComponents {
         config: s3_config.clone(),
         pools: env.pools.clone(),
         keys: env.keys.clone(),
-        signals: env.signals.clone(),
         oauth: s3_oauth.clone(),
         files: s3_files,
         connected_accounts: None,

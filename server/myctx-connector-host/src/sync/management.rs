@@ -3,9 +3,7 @@ use std::collections::HashSet;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_api::{Settings, Tested};
 use myctx_transactions::from_sqlx;
-use myctx_types::{
-    ConnectedAccountItem, ConnectedAccountUuid, ConnectorKind, ExternalKey, SyncMode,
-};
+use myctx_types::{ConnectedAccountItem, ConnectedAccountUuid, ConnectorKind, ExternalKey};
 
 use super::feed::{classify_email_status, resolve_email_statuses};
 use super::item::open_item;
@@ -40,11 +38,6 @@ impl ConnectedAccountSyncEngine {
 
     fn after_save(&self, connected_account: &ConnectedAccountRecord) {
         self.invalidate_feed_cache(connected_account.owner_user_id);
-        if connected_account.settings.sync_mode == SyncMode::Auto
-            && self.can_sync(connected_account.kind)
-        {
-            self.wake_scheduler();
-        }
     }
 
     pub async fn create_connected_account(

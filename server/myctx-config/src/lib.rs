@@ -56,17 +56,16 @@ pub use secrets::{
     refuse_old_name,
 };
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 pub use server::{DEFAULT_ALLOWED_ORIGINS, OriginsBase, ServerConfig, ServerOriginsConfig};
 
 use crate::auth::{RawAuthConfig, resolve_raw_auth};
 use crate::defaults::{
     default_connectors_max_connected_accounts_per_user, default_connectors_max_initial_messages,
     default_connectors_max_message_bytes, default_connectors_poll_interval,
-    default_connectors_poll_tick,
 };
 use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
-use crate::limits::{ConnectedAccountsPerUser, MessageBytes, PollTick};
+use crate::limits::{ConnectedAccountsPerUser, MessageBytes};
 use crate::secrets::missing_s3_creds_message;
 use crate::server::{RawServerConfig, resolve_raw_server};
 
@@ -125,8 +124,8 @@ struct RawConfig {
 pub struct ConnectorsConfig {
     /// Without a value, connected accounts are on as soon as the database has a key.
     pub enabled: Option<bool>,
-    #[serde(default = "default_connectors_poll_tick")]
-    pub poll_tick: PollTick,
+    /// Older versions had it.
+    poll_tick: Option<IgnoredAny>,
     #[serde(default = "default_connectors_poll_interval")]
     pub default_poll_interval: PollInterval,
     #[serde(default = "default_connectors_max_message_bytes")]
@@ -154,7 +153,7 @@ impl Default for ConnectorsConfig {
     fn default() -> Self {
         Self {
             enabled: None,
-            poll_tick: default_connectors_poll_tick(),
+            poll_tick: None,
             default_poll_interval: default_connectors_poll_interval(),
             max_message_bytes: default_connectors_max_message_bytes(),
             max_initial_messages: default_connectors_max_initial_messages(),
@@ -184,7 +183,13 @@ fn one_table(
             "the configuration has both {one} and {other}. [plugins] and [sources] are old names of [connectors], so keep only one of them"
         );
     }
-    Ok(first.map(|(_, table)| table).unwrap_or_default())
+    let connectors = first.map(|(_, table)| table).unwrap_or_default();
+    if connectors.poll_tick.is_some() {
+        tracing::warn!(
+            "connectors.poll_tick is ignored, so remove it: the worker looks every two seconds for connected accounts whose turn it is"
+        );
+    }
+    Ok(connectors)
 }
 
 struct ConfigToml {

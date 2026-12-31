@@ -346,7 +346,7 @@ async fn check_indexer_waits(
     pools: &DbPools,
 ) -> Result<()> {
     let (_shutdown, stop) = watch::channel(false);
-    let worker = run_indexer(options.clone(), pools.clone(), env.signals.clone(), stop);
+    let worker = run_indexer(options.clone(), pools.clone(), stop);
     let put_back = async {
         while !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT FROM context.embedding_work WHERE lease IS NULL AND ready_at > now())",

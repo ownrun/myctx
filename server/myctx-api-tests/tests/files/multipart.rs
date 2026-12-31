@@ -17,7 +17,6 @@ use myctx_config::{Config, S3StoreCliConfig, StoreSecrets};
 use myctx_identity::OAuthState;
 use myctx_records::files::contents::NewContents;
 use myctx_records::files::place::UploadPlace;
-use myctx_records::signals::Signals;
 use myctx_records::texts::{RowSealed as _, StoredText};
 use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
@@ -192,7 +191,6 @@ recipients = ["{pub1}", "{pub_recovery}"]
         Arc::new(file_options(&config)),
         env.pools.clone(),
         env.keys.clone(),
-        env.signals.clone(),
         registry.clone(),
     ));
     let transfers = files.transfers.clone();
@@ -200,7 +198,6 @@ recipients = ["{pub1}", "{pub_recovery}"]
         config: config.clone(),
         pools: env.pools.clone(),
         keys: env.keys.clone(),
-        signals: env.signals.clone(),
         oauth,
         files,
         connected_accounts: None,
@@ -453,9 +450,6 @@ recipients = ["{pub1}", "{pub_recovery}"]
             .as_str()
             .context("missing bob_document id")?,
     )?;
-
-    // Drain the coalesced wake-up from the three document saves.
-    env.check_indexing_wakeups(true, false)?;
     Ok(UploadFixture {
         mock_s3,
         server_opts,
@@ -625,8 +619,6 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         ],
         "R2 requires strictly identical non-final ciphertext part lengths"
     );
-
-    env.check_indexing_wakeups(false, false)?;
     let comp_12m_resp = env
         .http
         .post(format!(
@@ -639,7 +631,6 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         .send()
         .await?;
     assert_eq!(comp_12m_resp.status(), StatusCode::CREATED);
-    env.check_indexing_wakeups(true, true)?;
     let comp_12m: Value = comp_12m_resp.json().await?;
     let file_12m_id = Uuid::parse_str(comp_12m["file_id"].as_str().context("file_12m_id")?)?;
     assert_eq!(comp_12m["size_bytes"], payload_12m.len() as u64);
@@ -658,7 +649,6 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         .send()
         .await?;
     assert_eq!(comp_12m_again.status(), StatusCode::OK);
-    env.check_indexing_wakeups(false, false)?;
 
     // Verify DB state (`context.record_versions` + cleared `encrypted_dek` on published `mcp.blob_uploads`).
     let vf_row = sqlx::query(
@@ -1813,7 +1803,6 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
     let late_res = commit_multipart_upload(
         &env.pools,
         &env.keys,
-        &env.signals,
         &caller,
         NewContents {
             place: UploadPlace::New {
@@ -3218,7 +3207,6 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         srv.transfers.options().clone(),
         pools,
         env.keys.clone(),
-        Signals::default(),
         srv.registry.clone(),
     );
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
@@ -3244,7 +3232,6 @@ async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<
         Arc::new(options),
         env.pools.clone(),
         env.keys.clone(),
-        env.signals.clone(),
         srv.registry.clone(),
     );
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]

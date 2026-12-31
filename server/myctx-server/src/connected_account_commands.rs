@@ -17,7 +17,6 @@ use myctx_connector_host::{
 use myctx_connector_imap::{
     ImapTransport as _, LiveImapTransport, check_login, settings_of, validate_and_normalize,
 };
-use myctx_records::signals::Signals;
 use myctx_records::texts::key_error;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::FileStore;
@@ -52,7 +51,6 @@ async fn start_engine() -> Result<(DbPools, ConnectedAccountSyncEngine)> {
         sync_options(&config),
         pools.clone(),
         keys,
-        Signals::default(),
         store,
         connectors(),
     );

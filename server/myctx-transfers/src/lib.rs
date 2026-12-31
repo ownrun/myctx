@@ -32,7 +32,6 @@ pub use multipart::{
 use myctx_blobs::StoreRegistry;
 use myctx_caller::{Caller, ServiceError};
 use myctx_records::Records;
-use myctx_records::signals::Signals;
 use myctx_sealing::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_types::blob::BlobError;
@@ -67,7 +66,6 @@ pub struct FileTransfers {
     options: Arc<FileOptions>,
     pools: DbPools,
     keys: Keys,
-    signals: Signals,
     records: Records,
     store: FileStore,
     registry: Option<Arc<StoreRegistry>>,
@@ -91,42 +89,33 @@ impl std::fmt::Debug for FileTransfers {
 
 impl FileTransfers {
     /// Without uploads in parts and without the check of the stores on this machine.
-    pub fn new(
-        options: Arc<FileOptions>,
-        pools: DbPools,
-        keys: Keys,
-        signals: Signals,
-        store: FileStore,
-    ) -> Self {
-        Self::with(options, pools, keys, signals, store, None)
+    pub fn new(options: Arc<FileOptions>, pools: DbPools, keys: Keys, store: FileStore) -> Self {
+        Self::with(options, pools, keys, store, None)
     }
 
     pub fn with_registry(
         options: Arc<FileOptions>,
         pools: DbPools,
         keys: Keys,
-        signals: Signals,
         registry: Arc<StoreRegistry>,
     ) -> Self {
         let store = FileStore::new(registry.clone());
-        Self::with(options, pools, keys, signals, store, Some(registry))
+        Self::with(options, pools, keys, store, Some(registry))
     }
 
     fn with(
         options: Arc<FileOptions>,
         pools: DbPools,
         keys: Keys,
-        signals: Signals,
         store: FileStore,
         registry: Option<Arc<StoreRegistry>>,
     ) -> Self {
         let transfer_semaphore = Arc::new(Semaphore::new(options.max_concurrent_transfers.max(1)));
         Self {
             options,
-            records: Records::new(pools.clone(), keys.clone(), signals.clone()),
+            records: Records::new(pools.clone(), keys.clone()),
             pools,
             keys,
-            signals,
             store,
             registry,
             transfer_semaphore,

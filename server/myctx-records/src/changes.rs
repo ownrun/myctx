@@ -19,7 +19,6 @@ pub use self::asked::{Request, answer_request, ask_action, open_request};
 pub use self::run::{AccessChanged, Change};
 use self::run::{Ran, run};
 use crate::sensitive::set_sensitive_in_tx;
-use crate::signals::Signals;
 
 /// The database, and what a change of records needs to know from the settings.
 ///
@@ -28,17 +27,15 @@ use crate::signals::Signals;
 pub struct Changes {
     pools: DbPools,
     keys: Keys,
-    signals: Signals,
     /// How long what is deleted stays in the trash.
     trash_days: u16,
 }
 
 impl Changes {
-    pub fn new(pools: DbPools, keys: Keys, signals: Signals, trash_days: u16) -> Self {
+    pub fn new(pools: DbPools, keys: Keys, trash_days: u16) -> Self {
         Self {
             pools,
             keys,
-            signals,
             trash_days,
         }
     }
@@ -52,7 +49,7 @@ pub async fn change_access(
     action: &AssistantAction,
 ) -> Result<AccessChanged, ServiceError> {
     let ran = begin(changes, caller, action, &RecordsToChange::new()).await?;
-    commit(changes, action, ran).await
+    commit(ran).await
 }
 
 /// What the console gets for a change.
@@ -98,7 +95,7 @@ pub async fn change_in_console(
             }
         });
     }
-    let done = commit(changes, action, (tx, ran)).await?;
+    let done = commit((tx, ran)).await?;
     Ok(ConsoleAnswer::Done(done))
 }
 
@@ -115,19 +112,8 @@ async fn begin(
     Ok((tx, ran))
 }
 
-async fn commit(
-    changes: &Changes,
-    action: &AssistantAction,
-    (tx, ran): (UserTx, Ran),
-) -> Result<AccessChanged, ServiceError> {
+async fn commit((tx, ran): (UserTx, Ran)) -> Result<AccessChanged, ServiceError> {
     tx.commit().await?;
-    let ordinary = matches!(action, AssistantAction::MarkOrdinary { .. });
-    if ordinary || matches!(action, AssistantAction::Move { .. }) {
-        changes.signals.wake_file_indexing();
-    }
-    if ordinary {
-        changes.signals.wake_embeddings();
-    }
     Ok(ran.done)
 }
 

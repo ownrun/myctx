@@ -187,10 +187,6 @@ pub async fn answer_request(
             })
         })
         .await?;
-    if answered && allow {
-        changes.signals.wake_file_indexing();
-        changes.signals.wake_embeddings();
-    }
     Ok(answered)
 }
 

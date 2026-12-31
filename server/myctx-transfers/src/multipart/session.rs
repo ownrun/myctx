@@ -1184,7 +1184,6 @@ impl FileTransfers {
         let commit_res = commit_multipart_upload(
             &self.pools,
             &self.keys,
-            &self.signals,
             &publisher,
             NewContents {
                 place: session.place.clone(),

@@ -458,9 +458,6 @@ async fn post_api_toggle_connected_account(
         return Err(connected_account_not_found());
     };
     sync.invalidate_feed_cache(session.user_id);
-    if enabled {
-        sync.wake_scheduler();
-    }
     Ok(api_json(
         StatusCode::OK,
         &ConnectedAccountToggleResponse { enabled },

@@ -93,24 +93,16 @@ fn version_conflict_err(expected_revision: i32, row: &PgRow) -> ServiceError {
 /// Archive or restore records, all or none, as an owner of each. The files that are left out are those on the records
 /// that could follow.
 pub async fn archive_records(
-    Records { pools, signals, .. }: &Records,
+    Records { pools, .. }: &Records,
     caller: &Caller,
     records: RecordsToChange,
     archive: bool,
 ) -> Result<ChangedRecords<AttachedRecord>, ServiceError> {
-    let out = pools
+    pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move { archive_records_in_tx(tx, &records, archive).await })
         })
-        .await?;
-    if out.changed() {
-        if archive {
-            signals.wake_embeddings();
-        } else {
-            signals.wake_file_indexing();
-        }
-    }
-    Ok(out)
+        .await
 }
 
 async fn archive_records_in_tx(

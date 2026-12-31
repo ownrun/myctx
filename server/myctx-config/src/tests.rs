@@ -2317,7 +2317,6 @@ upload_ttl = "15m"
 multipart_session_ttl = "2d"
 
 [connectors]
-poll_tick = "45s"
 default_poll_interval = "10m"
 "#;
     let cfg = Config::from_toml_and_secrets(toml, minimal_secrets())?;
@@ -2356,10 +2355,6 @@ default_poll_interval = "10m"
     assert_eq!(
         cfg.files.multipart_session_ttl.into_inner(),
         Duration::from_secs(172_800)
-    );
-    assert_eq!(
-        cfg.connectors.poll_tick.into_inner(),
-        Duration::from_secs(45)
     );
     assert_eq!(
         cfg.connectors.default_poll_interval.into_inner(),
@@ -2581,7 +2576,6 @@ fn refusal(sections: &str) -> Result<String> {
 #[case("connectors", "max_connected_accounts_per_user", &["1", "100"], &[("0", "must be between 1 and 100, not 0."), ("101", "must be between 1 and 100, not 101.")])]
 #[case("plugins", "max_plugins_per_user", &["1", "100"], &[("0", "must be between 1 and 100, not 0."), ("101", "must be between 1 and 100, not 101.")])]
 #[case("sources", "max_sources_per_user", &["1", "100"], &[("0", "must be between 1 and 100, not 0."), ("101", "must be between 1 and 100, not 101.")])]
-#[case("connectors", "poll_tick", &["'10s'"], &[("'9s 999ms'", "must be at least 10s, not 9s 999ms.")])]
 #[case("connectors", "default_poll_interval", &["'1m'", "'24h'"], &[("'59s'", "must be between 1m and 24h, not 59s."), ("'24h 1s'", "must be between 1m and 24h, not 24h 1s.")])]
 #[case("sources", "default_poll_interval", &["'1m'", "'1d'"], &[("'59s'", "must be between 1m and 24h, not 59s."), ("'1d 1s'", "must be between 1m and 24h, not 24h 1s.")])]
 #[case("files", "max_blob_bytes", &["1\nmax_direct_upload_bytes = 1"], &[("0", "must be at least 1, not 0.")])]

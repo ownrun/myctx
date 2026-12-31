@@ -15,7 +15,6 @@ use myctx_identity::options::{
 use myctx_identity::{OAuthState, SignIns};
 use myctx_records::Records;
 use myctx_records::changes::Changes;
-use myctx_records::signals::Signals;
 use myctx_schema_tests::{begin_role_tx, isolated};
 use myctx_sealing::Keys;
 use myctx_search::Search;
@@ -158,13 +157,12 @@ pub fn test_connections() -> anyhow::Result<Connections> {
 
 pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<ConsoleState> {
     let pools = lazy_pools(db_url)?;
-    let signals = Signals::default();
     Ok(ConsoleState {
         options: Arc::new(test_options(&oauth)),
         oauth: Arc::new(OAuthState::new(oauth, pools.clone())?),
         access: Access::new(pools.clone()),
-        records: Records::new(pools.clone(), Keys::default(), signals.clone()),
-        changes: Changes::new(pools.clone(), Keys::default(), signals.clone(), 3),
+        records: Records::new(pools.clone(), Keys::default()),
+        changes: Changes::new(pools.clone(), Keys::default(), 3),
         search: Search::new(Arc::default(), pools.clone(), Keys::default()),
         sign_ins: SignIns::new(pools.clone()),
         connections: Connections::new(pools.clone(), Keys::default(), test_connected_accounts()),
@@ -173,7 +171,6 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
             Arc::new(test_file_options()),
             pools,
             Keys::default(),
-            signals,
             FileStore::new(Arc::new(TestBlobStore)),
         )),
     })
@@ -181,7 +178,6 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
 
 pub fn test_sync_options() -> SyncOptions {
     SyncOptions {
-        poll_tick: Duration::from_secs(11),
         max_message_bytes: 100_000,
         max_blob_bytes: 1_000_000,
         max_connected_accounts_per_user: 2,
@@ -221,7 +217,6 @@ pub fn local_files() -> anyhow::Result<LocalFiles> {
             Arc::new(test_file_options()),
             lazy_pools(TEST_DB_URL)?,
             Keys::default(),
-            Signals::default(),
             FileStore::new(blobs.clone()),
         ),
         blobs,
@@ -252,7 +247,6 @@ pub async fn stored_files<const N: usize>(
             Arc::new(test_file_options()),
             pools,
             Keys::default(),
-            Signals::default(),
             FileStore::new(store),
         );
         for (put, size_bytes) in contents {
