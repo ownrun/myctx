@@ -561,7 +561,16 @@ mod tests {
     async fn copy_and_verify_supports_local_to_s3_s3_to_s3_s3_to_local() -> Result<()> {
         let local_root = myctx_test_basics::TestTempDir::uncreated("migrate-local");
         let s3_a = make_s3_store("s3_a", "mig-bucket-a", "a", RecipientPolicy::PqRequired).await?;
-        let s3_b = make_s3_store("s3_b", "mig-bucket-b", "b", RecipientPolicy::PqRequired).await?;
+        // Each file here is too large for one request, so opening it reads only the footer.
+        let s3_b = TestS3Fixture::open_new(
+            "mig-bucket-b",
+            "s3_b",
+            "b",
+            16,
+            5,
+            DEFAULT_MOCK_MIN_PART_BYTES,
+        )
+        .await?;
         let policy = RecipientPolicy::LegacyReadOnly;
         let s3_ro = make_s3_store("s3_ro", "mig-bucket-ro", "ro", policy).await?;
         let local_name = StoreName::try_new("local")?;
@@ -658,7 +667,6 @@ mod tests {
         // A copy that is damaged where only the contents are, and not the footer, is noticed.
         let key_b = s3_b.options.location.blob_object_key(id_b);
         let saved = s3_b.mock.get_raw_object(&key_b).context("no copy")?;
-        verify_destination_blob(&registry, &s3_b_put).await?;
         let mut damaged = saved.clone();
         damaged[0] ^= 1;
         s3_b.mock.put_raw_object(&key_b, damaged);
@@ -671,6 +679,20 @@ mod tests {
             "{refused:?}"
         );
         s3_b.mock.put_raw_object(&key_b, saved);
+        // Three requests save the copy. With `verify`, two more read its footer and its contents.
+        for (verify, requests) in [(false, 3), (true, 5)] {
+            s3_b.mock.reset_request_count();
+            copy_and_verify_single_blob(
+                &registry,
+                &s3_a_row1.blob_ref,
+                &name_b,
+                Some(s3_a_row1.size_bytes),
+                &s3_a_row1.sha256_hex,
+                verify,
+            )
+            .await?;
+            assert_eq!(s3_b.mock.request_count(), requests);
+        }
         // Source s3_a blob MUST NOT be deleted during migration.
         assert!(s3_a.store.size(&s3_a_row1.blob_ref).await?.is_some());
 
