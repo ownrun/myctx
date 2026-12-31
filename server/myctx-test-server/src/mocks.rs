@@ -327,11 +327,18 @@ pub const WAITING_MAIL_SERVER: &str = "waits.example.com";
 pub static MAIL_WAITS: AtomicBool = AtomicBool::new(false);
 /// The mail server has the question, and it may answer.
 pub static WAITING_MAIL: (Notify, Notify) = (Notify::const_new(), Notify::const_new());
+/// The same two for its next move. They are its own, because the tests run at the same time.
+pub static MOVE_WAITS: AtomicBool = AtomicBool::new(false);
+pub static WAITING_MOVE: (Notify, Notify) = (Notify::const_new(), Notify::const_new());
 
-async fn wait_if_told(cfg: &MailSettings) {
-    if cfg.host == WAITING_MAIL_SERVER && MAIL_WAITS.swap(false, Ordering::Relaxed) {
-        WAITING_MAIL.0.notify_one();
-        WAITING_MAIL.1.notified().await;
+async fn wait_if_told(
+    cfg: &MailSettings,
+    waits: &AtomicBool,
+    (asked, may_answer): &(Notify, Notify),
+) {
+    if cfg.host == WAITING_MAIL_SERVER && waits.swap(false, Ordering::Relaxed) {
+        asked.notify_one();
+        may_answer.notified().await;
     }
 }
 
@@ -576,7 +583,7 @@ impl ImapTransport for MockImapTransport {
             if cfg.host == SLOW_MAIL_SERVER {
                 std::future::pending::<()>().await;
             }
-            wait_if_told(cfg).await;
+            wait_if_told(cfg, &MAIL_WAITS, &WAITING_MAIL).await;
             let folder = match &req.folder {
                 Some(folder) => folder.clone(),
                 None => ImapFolder::parse_or_inbox("").map_err(ValidationError::from)?,
@@ -658,7 +665,7 @@ impl ImapTransport for MockImapTransport {
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, ConnectorError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
-            wait_if_told(cfg).await;
+            wait_if_told(cfg, &MAIL_WAITS, &WAITING_MAIL).await;
             mock_message(message)
         })
     }
@@ -689,7 +696,7 @@ impl ImapTransport for MockImapTransport {
     ) -> BoxFuture<'a, Result<FoundConversation, ConnectorError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
-            wait_if_told(cfg).await;
+            wait_if_told(cfg, &MAIL_WAITS, &WAITING_MAIL).await;
             let replies = [208, 206, 205, 204, 203, 202];
             let uids = match replies.contains(&mail.uid.get()) {
                 true => replies.to_vec(),
@@ -725,7 +732,7 @@ impl ImapTransport for MockImapTransport {
     ) -> BoxFuture<'a, Result<Vec<Result<MovableMail, ConnectorError>>, ConnectorError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
-            wait_if_told(cfg).await;
+            wait_if_told(cfg, &MAIL_WAITS, &WAITING_MAIL).await;
             let one = |wanted: &WantedMail| {
                 let (place, to) = match request.action {
                     MailAction::Archive => (wanted.place.clone(), "Archive"),
@@ -736,7 +743,8 @@ impl ImapTransport for MockImapTransport {
                                 "This mail is not in the archive.".to_owned(),
                             ));
                         }
-                        let to = wanted.back_to.as_ref().map_or("INBOX", ImapFolder::as_str);
+                        let to = wanted.back_to.as_ref().map(ImapFolder::as_str);
+                        let to = to.filter(|to| *to != DELETED_FOLDER).unwrap_or("INBOX");
                         (moved_place(&wanted.place, "Archive")?, to)
                     }
                 };
@@ -758,7 +766,7 @@ impl ImapTransport for MockImapTransport {
 
     fn move_mails<'a>(
         &'a self,
-        _cfg: &'a MailSettings,
+        cfg: &'a MailSettings,
         _creds: &'a MailLogin,
         moves: &'a [MailMove],
         _deadline: Instant,
@@ -774,12 +782,17 @@ impl ImapTransport for MockImapTransport {
                 Err(error) => MailMoved::Failed(error),
             },
         };
-        Box::pin(async move { moves.iter().map(one).collect() })
+        Box::pin(async move {
+            wait_if_told(cfg, &MOVE_WAITS, &WAITING_MOVE).await;
+            moves.iter().map(one).collect()
+        })
     }
 }
 
 /// The number of a mail in the folder `Archive` is this much higher than in the inbox, and twice this than elsewhere.
 pub const ARCHIVED_UID: u32 = 10_000;
+/// The person deletes this folder after its mails moved to the archive.
+pub const DELETED_FOLDER: &str = "Old school";
 /// The server refuses to move this mail.
 pub const STAYS: u32 = 204;
 /// The connection breaks while the server moves this mail.

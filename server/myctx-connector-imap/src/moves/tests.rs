@@ -609,12 +609,24 @@ async fn without_the_place_of_the_copy_the_mail_stays() -> Result<()> {
     Ok(())
 }
 
+#[rstest]
+#[case::in_the_inbox(MOVE, r"\Archive", MailAction::Archive, "INBOX")]
+#[case::in_the_archive(MOVE, r"\Archive", MailAction::Unarchive, "Old mails")]
+#[case::in_the_folder_with_all(GMAIL, r"\All", MailAction::Archive, "Old mails")]
 #[tokio::test]
-async fn too_large_headers_stay() -> Result<()> {
-    let mut server = server(MOVE, r"\Archive");
+async fn too_large_headers_stay(
+    #[case] capabilities: &'static str,
+    #[case] uses: &'static str,
+    #[case] action: MailAction,
+    #[case] folder: &str,
+) -> Result<()> {
+    let mut server = server(capabilities, uses);
     let id: &'static str = Box::leak("x".repeat(MAX_HEADER_BYTES).into_boxed_str());
-    server.folders[0].mails.push(mail(3, id));
-    let plan = plan(server, MailAction::Archive, wanted("INBOX", 3)?).await?;
+    let at = server.at(folder).context("no such folder")?;
+    server.folders[at].mails.push(mail(99, id));
+    let mut wanted = wanted(folder, 99)?;
+    wanted.message_id = (action == MailAction::Unarchive).then(|| "one@example.com".to_owned());
+    let plan = plan(server, action, wanted).await?;
     assert_eq!(
         plan,
         "The headers of this mail are too large, so it was not moved."

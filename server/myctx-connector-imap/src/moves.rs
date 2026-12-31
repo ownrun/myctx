@@ -203,6 +203,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
             MailAction::Archive => {
                 // The folder comes first, so the answer is the same for each mail in such a folder.
                 self.check_folder(&wanted.place.folder)?;
+                self.check_headers(&wanted.place)?;
                 let place = match in_archive {
                     // A conversation names the mails of Gmail in the folder that has all.
                     true => self.find_in_inbox(&wanted.place).await?,
@@ -212,6 +213,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
                 (place, archive)
             }
             MailAction::Unarchive => {
+                self.check_headers(&wanted.place)?;
                 // After a change of the login, another mail can be at this place.
                 let id = wanted.message_id.as_ref();
                 let is_it = is_there && id.is_none_or(|id| self.has_id(&wanted.place, id));
@@ -238,13 +240,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
             ));
         }
         let from_archive = place.folder == self.archive.folder;
-        let (raw_headers, size) = self.headers.get(&place).ok_or(ConnectorError::NotFound)?;
-        let size = *size;
-        let raw_headers = raw_headers.clone().ok_or_else(|| {
-            ConnectorError::TooLarge(
-                "The headers of this mail are too large, so it was not moved.".to_owned(),
-            )
-        })?;
+        self.check_headers(&place)?;
+        let Some((Some(raw_headers), size)) = self.headers.get(&place).cloned() else {
+            return Err(ConnectorError::NotFound);
+        };
         let headers = Headers::parse(&raw_headers);
         let message_id = headers.message_id.as_ref().map(|id| id.as_ref().to_owned());
         let message_id = message_id.filter(|id| can_be_searched(id));
@@ -290,6 +289,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
             return Ok(());
         };
         Err(ConnectorError::Invalid(why.to_owned()))
+    }
+
+    fn check_headers(&self, place: &ImapMessageFetchRef) -> Result<(), ConnectorError> {
+        match self.headers.get(place) {
+            Some((None, _)) => Err(ConnectorError::TooLarge(
+                "The headers of this mail are too large, so it was not moved.".to_owned(),
+            )),
+            _ => Ok(()),
+        }
     }
 
     async fn find_in_inbox(

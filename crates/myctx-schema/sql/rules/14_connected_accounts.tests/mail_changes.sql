@@ -103,7 +103,7 @@ BEGIN
   PERFORM context.end_mail_changes(ARRAY[first, second], ARRAY['done', 'unknown'], ARRAY[sealed, sealed]);
   PERFORM pg_temp.same('and moves nothing more', pg_temp.begin(mail, third), 'P0002');
   PERFORM pg_temp.console(mom);
-  PERFORM context.end_mail_changes(ARRAY[first], ARRAY['failed'], ARRAY[sealed]);
+  PERFORM context.end_mail_changes(ARRAY[first, second], ARRAY['failed', 'failed'], ARRAY[sealed, sealed]);
   PERFORM pg_temp.same('a result stays', pg_temp.changes(), 'archive done, archive unknown');
   PERFORM pg_temp.same('nobody changes a row', pg_temp.refusal('UPDATE ingest.mail_changes SET state = ''failed'''), '42501');
 

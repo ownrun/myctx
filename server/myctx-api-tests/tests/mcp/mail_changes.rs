@@ -7,7 +7,8 @@ use anyhow::{Context as _, Result};
 use http::StatusCode;
 use myctx_test_server::fixtures::{TestServer, WebClient, json_arr, json_str};
 use myctx_test_server::mocks::{
-    ARCHIVED_UID, MAIL_WAITS, NO_ANSWER_TO_MOVE, STAYS, WAITING_MAIL, WAITING_MAIL_SERVER,
+    ARCHIVED_UID, DELETED_FOLDER, MOVE_WAITS, NO_ANSWER_TO_MOVE, STAYS, WAITING_MAIL_SERVER,
+    WAITING_MOVE,
 };
 use myctx_types::ApprovalTime;
 use serde_json::{Value, json};
@@ -200,7 +201,7 @@ pub async fn copies_of_a_mail_go_back_to_their_own_folders(env: &TestServer) -> 
     let listed = json!({ "folder": "Archive", "uid": 206 + 2 * ARCHIVED_UID, "uidvalidity": 9001 });
     let listed = unarchive([item(&mailbox, &listed)]);
     assert_eq!(
-        folder(&env.tool_ok(&jwt, TOOL, listed).await?).await?,
+        folder(&env.tool_ok(&jwt, TOOL, listed.clone()).await?).await?,
         "School"
     );
     assert_eq!(can_move().await?, [true, false]);
@@ -211,6 +212,14 @@ pub async fn copies_of_a_mail_go_back_to_their_own_folders(env: &TestServer) -> 
     let done = alice.post_json(&button, json!({}), StatusCode::OK).await?;
     assert_eq!(done, json!({ "moved": 2, "errors": [] }));
     assert_eq!(can_move().await?, [false, false]);
+
+    // Its folder is gone, so it goes to the inbox.
+    let old = json!({ "folder": DELETED_FOLDER, "uid": 206, "uidvalidity": 9001 });
+    env.tool_ok(&jwt, TOOL, archive([item(&mailbox, &old)]))
+        .await?;
+    let back = env.tool_ok(&jwt, TOOL, listed).await?;
+    assert_eq!(folder(&back).await?, "INBOX");
+    assert_eq!(can_move().await?, [false]);
     Ok(())
 }
 
@@ -240,29 +249,32 @@ pub async fn a_move_ends_without_its_caller(env: &TestServer) -> Result<()> {
         tokio::time::timeout(Duration::from_secs(10), saved).await?
     };
 
-    MAIL_WAITS.store(true, Ordering::Relaxed);
+    MOVE_WAITS.store(true, Ordering::Relaxed);
     tokio::select! {
         answer = env.tool_ok(&jwt, TOOL, archive([mail(mailbox, 203)])) => {
             anyhow::bail!("it did not wait: {answer:?}")
         }
-        () = WAITING_MAIL.0.notified() => {}
+        () = WAITING_MOVE.0.notified() => {}
     }
+    // The first one can still move it, so a second one could make a copy.
+    env.tool_err(&jwt, TOOL, archive([mail(mailbox, 203)]), "LOCK_TIMEOUT")
+        .await?;
     // The server needs a moment to see that nobody listens any more.
     tokio::time::sleep(Duration::from_millis(300)).await;
-    WAITING_MAIL.1.notify_one();
+    WAITING_MOVE.1.notify_one();
     done(1).await?;
 
     let entry = entries(&alice).await?.pop().context("an entry")?;
     let button = format!("/api/actions/{}/move-back", json_str(&entry, "id")?);
-    MAIL_WAITS.store(true, Ordering::Relaxed);
+    MOVE_WAITS.store(true, Ordering::Relaxed);
     tokio::select! {
         answer = alice.post_json(&button, json!({}), StatusCode::OK) => {
             anyhow::bail!("it did not wait: {answer:?}")
         }
-        () = WAITING_MAIL.0.notified() => {}
+        () = WAITING_MOVE.0.notified() => {}
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
-    WAITING_MAIL.1.notify_one();
+    WAITING_MOVE.1.notify_one();
     done(2).await
 }
 

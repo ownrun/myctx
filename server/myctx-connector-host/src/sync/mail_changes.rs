@@ -94,37 +94,58 @@ impl ConnectedAccountSyncEngine {
             .iter()
             .map(|item| system.key(id, item).map_err(service_error))
             .collect::<Result<Vec<_>, _>>()?;
-        let archived = match action {
+        let mut archived = match action {
             MailAction::Archive => Vec::new(),
             MailAction::Unarchive => {
                 let known: Vec<_> = keys.iter().flatten().map(|key| key.as_str()).collect();
                 archived_mails(&self.connections, &auth.caller, id, &known).await?
             }
         };
-        let (mails, undone): (Vec<_>, Vec<_>) = places
-            .into_iter()
+        let (mails, mut undone): (Vec<_>, Vec<_>) = places
+            .iter()
             .zip(&keys)
-            .map(|(item, key)| to_find(item, key.as_ref(), &archived))
+            .map(|(item, key)| to_find(item.clone(), key.as_ref(), &archived))
             .unzip();
 
         let connection = self.connection(&account, &login);
-        let found = moves
-            .find_to_move(&connection, action, &mails, time / 2)
-            .await
-            .map_err(service_error)?;
-        let deleted = self.require_originals(auth, &found, &keys).await?;
-
+        let find = async |mails: &[MailToFind]| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let found = moves.find_to_move(&connection, action, mails, left / 2);
+            found.await.map_err(service_error)
+        };
+        let mut found = find(&mails).await?;
         // An item from a list has no key if the mail has no ID.
         let late: Vec<_> = found
             .iter()
             .zip(&keys)
-            .filter(|(_, key)| key.is_none() && action == MailAction::Unarchive)
-            .filter_map(|(one, _)| Some(one.as_ref().ok()?.preview.key.as_str()))
+            .map(|(one, key)| match key {
+                None => one
+                    .as_ref()
+                    .ok()
+                    .map(|mail| (mail.plan.item.clone(), mail.preview.key.clone())),
+                Some(_) => None,
+            })
             .collect();
-        let late = match late.is_empty() {
-            true => Vec::new(),
-            false => archived_mails(&self.connections, &auth.caller, id, &late).await?,
-        };
+        let known: Vec<_> = late.iter().flatten().map(|(_, key)| key.as_str()).collect();
+        if action == MailAction::Unarchive && !known.is_empty() {
+            let earlier = archived_mails(&self.connections, &auth.caller, id, &known).await?;
+            if !earlier.is_empty() {
+                archived.extend(earlier);
+                // Only the connector knows if the folder is still there.
+                let (mails, again): (Vec<_>, Vec<_>) = places
+                    .into_iter()
+                    .zip(&keys)
+                    .zip(late)
+                    .map(|((item, key), late)| match late {
+                        Some((item, key)) => to_find(item, Some(&key), &archived),
+                        None => to_find(item, key.as_ref(), &archived),
+                    })
+                    .unzip();
+                undone = again;
+                found = find(&mails).await?;
+            }
+        }
+        let deleted = self.require_originals(auth, &found, &keys).await?;
 
         let mut seen = HashSet::new();
         // What each mail has to do, or why it stays.
@@ -148,12 +169,6 @@ impl ConnectedAccountSyncEngine {
                     Ok(mail) if !seen.insert(name_item(id, &mail.plan.item)?) => Err(
                         ConnectorError::Invalid("This mail is in `items` twice.".to_owned()).into(),
                     ),
-                    Ok(mut mail) if undoes.is_none() => {
-                        let place = mail.plan.item.clone();
-                        let (earlier, undoes) = to_find(place, Some(&mail.preview.key), &late);
-                        mail.plan.to = earlier.back_to.unwrap_or(mail.plan.to);
-                        Ok(planned(mail, undoes))
-                    }
                     Ok(mail) => Ok(planned(mail, undoes)),
                 })
             })
