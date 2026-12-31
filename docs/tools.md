@@ -443,4 +443,4 @@ These belong to later steps of [decision 0022](decisions/0022-connected-accounts
 | `send_mail` | Sends a mail | As `save_mail_draft`, and `request_id` | A click, each time |
 | `save_password` | Saves a new login | `account_id`, `name`, `website`, `username`, `reason`, `request_id`. How the password gets there is open | A click and the phone, each time |
 
-Google Drive would be one more place for `files`, and 1Password one for `passwords`. Each needs a decision of its own, because of its sign-in.
+Google Drive would be one more place for `connected_files`, and 1Password one more list for `search_passwords`. Each needs a decision of its own, because of its sign-in.

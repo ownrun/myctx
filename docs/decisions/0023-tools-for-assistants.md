@@ -34,7 +34,7 @@ old name is refused, and the answer says the new one. With the new actions for m
 **It changes [decision 0006](0006-search-execution.md),** where assistants use `search_records` to find something.
 
 **The tool calls two services,** `myctx-search` and `myctx-connector-host`, and puts their groups beside each other. [Contributing](../../CONTRIBUTING.md) allows only one. Here nothing has to happen together,
-so no crate has to know both.
+so no crate has to know both. The pull request that builds `search` changes that rule.
 
 <a name="risks"></a>
 
