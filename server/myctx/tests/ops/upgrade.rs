@@ -143,6 +143,8 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
             .bind(places)
             .execute(&db.admin)
             .await?;
+        // PostgreSQL cannot decrypt, so the way back would lose the texts.
+        cli_with(db, &[], &["db", "revert", "--to", BEFORE_V0_2_0, "--yes"], Some("Restore the backup"))?;
         let done = cli_with(db, &[main_key, restore], &migrate, None)?;
         assert!(!done.contains("DEMO-"), "{done}");
         let (title, sensitive, text, sealed_text): (String, bool, String, Vec<u8>) = sqlx::query_as(

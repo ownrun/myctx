@@ -64,11 +64,12 @@ pub async fn refuse_old_database(conn: &mut PgConnection) -> Result<()> {
 ///
 /// This takes the connection because sqlx may still hold a lock on it after an error.
 pub async fn migrate(mut conn: PgConnection, key: Option<&UpgradeKey>) -> Result<()> {
-    refuse_old_database(&mut conn).await?;
     let mut tx = conn.begin().await?;
     tx.execute("SELECT pg_advisory_xact_lock(hashtextextended('myctx.migrate', 0))")
         .await
         .context("failed to wait for another migration")?;
+    // Behind the lock, because somebody can restore a backup or undo an upgrade at the same time.
+    refuse_old_database(&mut tx).await?;
     let newest = newest_migration(&mut tx).await?;
     let outdated = newest != up_migrations().map(|m| m.version).max()
         || !has_these_rules(&mut *tx).await?
@@ -78,14 +79,14 @@ pub async fn migrate(mut conn: PgConnection, key: Option<&UpgradeKey>) -> Result
         remove_rules(&mut tx).await?;
     }
     if newest.is_some() {
-        prepare_imports(&mut tx, key.map(UpgradeKey::data_key)).await?;
+        prepare_imports(&mut tx, key.and_then(UpgradeKey::present)).await?;
     }
     run_migrations(&mut tx, None).await?;
     if outdated {
         mark_names(&mut tx).await?;
         load_rules(&mut tx).await?;
     }
-    if let Some(UpgradeKey::New(sealed, _)) = key {
+    if let Some(UpgradeKey::New(sealed)) = key {
         save_data_key(&mut tx, sealed).await?;
     }
     // pgvector may have been installed after the last upgrade.

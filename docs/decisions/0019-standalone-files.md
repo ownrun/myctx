@@ -873,7 +873,7 @@ The rule: **PostgreSQL never gets a readable text of a sensitive record.**
 - **The upgrade never gives PostgreSQL a readable field.** The server decrypts the fields, puts them into the texts
   and sends only encrypted ones.
 - A server without a main key has no sensitive records and no connected sources, and one without a restore key has no
-  sensitive records. The upgrade stops if there are secret fields or secret files without both keys, or sources without
+  sensitive records. The upgrade to v0.2.0 stops if there are secret fields or secret files without both keys, or sources without
   a main key, changes nothing, and says how to make them.
 - This is built after the new tables. **An installation with secret fields is upgraded only when both are
   ready.** Encrypting later does not change the backups made in between.
@@ -999,7 +999,7 @@ itself, and only sensitive records need a restore key.**
   the restore key again. Replacing one restore key by another still needs a new main key.
 - **Mail and Paperless are on if the database has a key.** Nobody has to turn them on in the settings any more.
   `enabled = false` keeps them off.
-- **The upgrade of old secret fields and secret files still needs both keys,** because they become sensitive.
+- **The upgrade of old secret fields and secret files to v0.2.0 still needs both keys,** because they become sensitive.
 
 If the main key is lost before there was a restore key, only the logins are lost. The person removes them together
 with the data key, the setup makes new keys, and people connect their services again. Imported documents stay.

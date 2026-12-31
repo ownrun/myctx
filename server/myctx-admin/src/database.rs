@@ -202,7 +202,7 @@ pub async fn cmd_migrate(pool: &PgPool, restore: &RestoreRecipientArg) -> Result
     let key = key_for_upgrade(pool, restore).await?;
     myctx_schema::migrate(conn, key.as_ref()).await?;
     println!("Migrations and access rules are up to date.");
-    let made_key = matches!(key, Some(UpgradeKey::New(..)));
+    let made_key = matches!(key, Some(UpgradeKey::New(_)));
     add_restore_key(pool, restore, made_key).await?;
     cmd_status(pool).await
 }

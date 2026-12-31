@@ -2,22 +2,23 @@
 
 use anyhow::{Context as _, Result};
 use myctx_age_keys::AgeIdentities;
-use myctx_sealing::{DataKey, Keys, OpenedKey, SealedKey};
+use myctx_sealing::{DataKey, Keys, SealedKey};
 use sqlx::{Executor as _, PgConnection, PgExecutor};
 
-/// The key that an upgrade encrypts and decrypts with.
+/// The key of the database, before or after the upgrade.
 pub enum UpgradeKey {
-    /// For a database without one.
-    New(SealedKey, OpenedKey),
+    /// For a database without one. Nothing is encrypted there yet.
+    New(SealedKey),
     /// The one that the database has. Needed if there are sensitive mails from before `context.record_imports`.
     Present(DataKey),
 }
 
 impl UpgradeKey {
-    pub(crate) fn data_key(&self) -> &DataKey {
+    /// The key that opens what is encrypted already.
+    pub(crate) fn present(&self) -> Option<&DataKey> {
         match self {
-            Self::New(_, opened) => &opened.key,
-            Self::Present(key) => key,
+            Self::New(_) => None,
+            Self::Present(key) => Some(key),
         }
     }
 }

@@ -91,7 +91,7 @@
 - **Delete now** in the trash is only for what no other owner can restore. The rest stays until its days are over.
 - **`myctx doctor` now checks all settings and secrets that the server checks when it starts.** Before, it could pass although the server did not start, for example with `mode = "hybrid"` under `[embeddings]` and no provider.
 - **All commands now refuse a file with a key, password or token that other users can read or write,** as the server did before. The error names the variable or option and the file. If you see it, make the user that runs myctx the owner of the file and run `chmod 600` on it. Files with the address or a password of the database may still be readable for others, because the setup with Docker needs it.
-  - New is this for `MYCTX_MAIN_KEY_FILE` in the commands of the database owner: `myctx db bootstrap`, `myctx db migrate`, `myctx db key` and `myctx users merge`. The first two now also check `MYCTX_SECRETS_KEY_FILE`, `MYCTX_SOURCES_KEY_FILE`, `--secrets-key-file` and `--sources-key-file`.
+  - New is this for `MYCTX_MAIN_KEY_FILE` in the commands of the database owner: `myctx db bootstrap`, `myctx db migrate`, `myctx db key` and `myctx users merge`.
   - The commands that load all settings, such as `myctx doctor`, now stop at such a file. `doctor` then shows only this error, and no longer the mode of each file.
   - The server, the worker, `myctx sync-connected-accounts` and `myctx upsert-connected-account` no longer start if they cannot read the file with the token for embeddings, or if it is empty. Before, only the embeddings failed.
   - Each of these files can have at most 64 KiB.
@@ -472,6 +472,8 @@ A source no longer reports "already in progress in another process" for a while 
 
 ### Upgrade from v0.1.10
 
+**Read these steps in the [changelog of v0.2.0](https://github.com/ownrun/myctx/blob/v0.2.0/CHANGELOG.md#upgrade-from-v0110).** Its links lead to the guides, commands and names of settings of that version.
+
 These steps go with the [upgrade commands](docs/operations.md#upgrade) for your setup.
 
 **1. Tell people.** After the upgrade, someone who can read a document can also see the secret values that were current when they got access, even if you replaced them since. If somebody should not see such a value, remove their access before the upgrade.
@@ -519,10 +521,10 @@ If the space runs out, the migration fails and nothing is changed. PostgreSQL it
 
 `myctx gc-blobs` of v0.1.10 or earlier stops with an error on the upgraded database and deletes nothing. Remove old jobs that run it.
 
-**5. Migrate.** If your server has secret fields or connected sources, `myctx db migrate` or the setup job needs their old keys this one time, besides the new ones. See [give the keys to the upgrade](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/secrets.md#give-the-key-to-the-upgrade). If the key for secret fields is lost, [delete the fields first](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/secrets.md#if-the-key-is-lost), while the database is still the old one. If the command stops, it has changed nothing:
+**5. Migrate.** If your server has secret fields or connected sources, `myctx db migrate` or the setup job needs their old keys this one time, besides the new ones. See [give the keys to the upgrade](docs/operations/secrets.md#give-the-key-to-the-upgrade). If the key for secret fields is lost, [delete the fields first](docs/operations/secrets.md#if-the-key-is-lost), while the database is still the old one. If the command stops, it has changed nothing:
 
 - A text has more than 250,000 characters, or would have with its secret fields: shorten it with the old version, or move a part of it to another document. After the upgrade there is no limit.
-- A value or its key cannot be read: see [if the upgrade stops](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/secrets.md#if-the-server-does-not-start).
+- A value or its key cannot be read: see [if the upgrade stops](docs/operations/secrets.md#if-the-server-does-not-start).
 - Secret values are not encrypted: [encrypt them](#encrypt-existing-secrets) with v0.1.10.
 - A file has no valid checksum, or a text breaks a rule: correct what the message names and run it again.
 

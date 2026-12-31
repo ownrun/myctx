@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use anyhow::{Context, Result};
 use myctx_admin::database::{
     DatabaseUrl, RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages,
@@ -356,10 +354,6 @@ async fn an_upgrade_refuses_a_database_from_before_v0_2_0() -> Result<()> {
         check_version(&owner).await?;
 
         back_to(20270102000001).await?;
-        // Another job is at work. The answer must not wait for it.
-        let mut busy = owner.begin().await?;
-        busy.execute("SELECT pg_advisory_xact_lock(hashtextextended('myctx.migrate', 0))")
-            .await?;
         // The second one is from before the oldest migration that we still have.
         for version in [20270102000001_i64, 20261225000001] {
             sqlx::query(
@@ -375,8 +369,8 @@ async fn an_upgrade_refuses_a_database_from_before_v0_2_0() -> Result<()> {
                 .await?;
             let before = describe(&db.admin).await?;
             let conn = PgConnection::connect(&db.owner_url).await?;
-            let refused = tokio::time::timeout(Duration::from_secs(10), myctx_schema::migrate(conn, None));
-            let error = refused.await?.err().context("upgraded tables it does not know")?;
+            let refused = myctx_schema::migrate(conn, None).await;
+            let error = refused.err().context("upgraded tables it does not know")?;
             let error = format!("{error:#}");
             assert!(
                 error.contains(&version.to_string()) && error.contains("First upgrade it to v0.2.0"),
@@ -384,7 +378,6 @@ async fn an_upgrade_refuses_a_database_from_before_v0_2_0() -> Result<()> {
             );
             assert!(before == describe(&db.admin).await?, "changed something before it refused");
         }
-        busy.rollback().await?;
         owner.close().await;
         Ok(())
     })
@@ -518,12 +511,20 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
             )
             .await?;
 
-        // Without the key nobody can read which mails the sensitive conversation has.
-        let error = myctx_schema::migrate(PgConnection::connect(&db.owner_url).await?, None)
-            .await
-            .err()
-            .context("the upgrade must fail")?;
-        assert!(format!("{error:#}").contains("MYCTX_MAIN_KEY"), "{error:#}");
+        // Without the key nobody can read which mails the sensitive conversation has. The setup brings a new one if
+        // the row of the old one is lost.
+        for key in [None, Some(UpgradeKey::New(new_data_key()?.0))] {
+            let conn = PgConnection::connect(&db.owner_url).await?;
+            let error = myctx_schema::migrate(conn, key.as_ref())
+                .await
+                .err()
+                .context("the upgrade must fail")?;
+            let error = format!("{error:#}");
+            assert!(
+                error.contains("MYCTX_MAIN_KEY") && error.contains("Restore that row from a backup"),
+                "{error}"
+            );
+        }
         let started: bool =
             sqlx::query_scalar("SELECT to_regclass('context.record_imports') IS NOT NULL")
                 .fetch_one(&db.admin)

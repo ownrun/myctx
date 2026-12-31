@@ -206,14 +206,14 @@ PostgreSQL keeps the old encrypted rows for a while in unused space of its files
 
 ### 4.1 Go through v0.2.0
 
-Until v0.1.10 a document could have secret fields, encrypted with a key of their own, and connected accounts had another key. Only v0.2.0 can read these keys. So `myctx db migrate` and the setup job refuse an older database with `the database is from a version before v0.2.0`, and change nothing. This also counts for a restored backup.
+Until v0.1.10 a document could have secret fields, encrypted with a key of their own, and connected accounts had another key. Only v0.2.0 can upgrade from them. So `myctx db migrate` and the setup job refuse an older database with `the database is from a version before v0.2.0`, and change nothing. If you only have an old backup, first [restore it](backup-and-restore.md#restore-a-backup) with the version that made it.
 
-1. Upgrade to v0.2.0 with its own setup files. Follow [the guide of v0.2.0](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/secrets.md#secret-fields). It says which old keys you need, and what to do if one is lost.
-2. Then follow the [upgrade guide](../operations.md#upgrade) to this version. The two old keys are not needed any more, but [some settings have new names](../../CHANGELOG.md#new-names-of-the-keys).
+1. Upgrade to v0.2.0 with its own setup files. Some of them name the image `latest`, which is a newer version now. So set `MYCTX_IMAGE=ghcr.io/ownrun/myctx:v0.2.0` in `.env`. For Coolify, Dokploy and Railway, change `latest` to `v0.2.0` in the file. Follow [the guide of v0.2.0](https://github.com/ownrun/myctx/blob/v0.2.0/docs/operations/secrets.md#secret-fields). It says which old keys you need, and what to do if one is lost.
+2. Then follow the [upgrade guide](../operations.md#upgrade) to this version. This version does not need the two old keys, but [keep them](#back-up-the-key) while you have a backup from before v0.2.0. [Some settings have new names](../../CHANGELOG.md#new-names-of-the-keys).
 
 <a name="back-up-the-key"></a>
 <a name="3-back-up-the-key"></a>
 
 ### 4.2 When you can throw the old keys away
 
-A backup from before v0.2.0 holds the fields and logins encrypted with `MYCTX_SECRETS_KEY` and `MYCTX_SOURCES_KEY`. To use it, you need v0.2.0 and these keys. **Do not delete them while you keep such a backup.** Keep them apart from the backups.
+A backup from before v0.2.0 holds the fields and logins encrypted with `MYCTX_SECRETS_KEY` and `MYCTX_SOURCES_KEY`. To use it, you need v0.2.0 and these keys. **Do not delete them while you keep such a backup.** Keep them apart from the backups. Once you have none left, delete the key files, and remove both settings and their `_FILE` variants.

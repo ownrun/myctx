@@ -130,20 +130,20 @@ async fn an_upgrade_never_replaces_the_key_of_the_database() -> Result<()> {
             )
         };
         assert!(upgrade(None).await?.is_empty());
-        let (first, opened, main_key) = new_data_key()?;
+        let (first, _, main_key) = new_data_key()?;
         let expected = [first.sealed.clone()];
         let present = first.open(&main_key)?.key;
         assert_eq!(
-            upgrade(Some(UpgradeKey::New(first, opened))).await?,
+            upgrade(Some(UpgradeKey::New(first))).await?,
             expected
         );
         // As after `myctx db key replace-data-key`. Only a key that the database takes may end this rule.
         db.admin
             .execute("ALTER DOMAIN context.sealed_value ADD CONSTRAINT sealed_value_data_key CHECK (true)")
             .await?;
-        let (second, opened, _) = new_data_key()?;
+        let (second, _, _) = new_data_key()?;
         assert_eq!(
-            upgrade(Some(UpgradeKey::New(second, opened))).await?,
+            upgrade(Some(UpgradeKey::New(second))).await?,
             expected
         );
         assert_eq!(upgrade(Some(UpgradeKey::Present(present))).await?, expected);
