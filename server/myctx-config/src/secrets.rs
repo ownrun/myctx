@@ -109,8 +109,7 @@ pub fn load_store_identities(store_name: &StoreName) -> Result<Option<AgeIdentit
     })
 }
 
-/// The key of former logins of connected services. Only `myctx db migrate` needs it, to encrypt them with the database
-/// key.
+/// The key of former logins of connected services. Only `myctx db migrate` needs it, to encrypt them with the data key.
 #[nutype(derive(Debug, AsRef))]
 pub struct OldSourcesKey(SecretKey<32>);
 

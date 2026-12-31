@@ -1,4 +1,4 @@
-//! The logins of connected services, encrypted with the database key.
+//! The logins of connected services, encrypted with the data key.
 
 use myctx_caller::ServiceError;
 use myctx_db::Keys;

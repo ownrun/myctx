@@ -1,4 +1,4 @@
-//! Opens logins as versions before the database key stored them. Only `myctx db migrate` needs it.
+//! Opens logins as versions before the data key stored them. Only `myctx db migrate` needs it.
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context, Result};

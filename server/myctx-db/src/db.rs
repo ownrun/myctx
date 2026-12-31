@@ -87,7 +87,7 @@ impl DbPools {
 
         let keys = Keys::load(&main, options.server_key.as_ref())
             .await
-            .context("failed to open the database key")?;
+            .context("failed to open the data key")?;
         let QuotaOptions {
             policy,
             limits_embeddings,

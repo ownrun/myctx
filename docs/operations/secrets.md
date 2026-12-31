@@ -31,9 +31,9 @@ The same text always looks the same when it is encrypted for the same record. So
 
 | Key | What it does | Where to keep it |
 | --- | --- | --- |
-| Server key | Opens the key of the database when myctx starts | On the server, outside the database and its backups |
+| Server key | Opens the data key when myctx starts | On the server, outside the database and its backups |
 | Recovery key | Opens the same key without the server | **Not on the server.** In a password manager and on paper |
-| Key of the database | Encrypts the texts and logins | In the database, sealed for the two keys above. myctx makes it |
+| Data key | Encrypts the texts and logins | In the database, sealed for the two keys above. myctx makes it |
 
 If you lose the server key, the recovery key replaces it. **If you lose both, nobody can open the sensitive texts and logins again.**
 
@@ -68,7 +68,7 @@ Without these keys everything else works. Nobody can mark a record as sensitive 
 
    **Standalone stack:** run the command of step 1 on the server too. Put the private key into `.env` as `MYCTX_SERVER_KEY`, and the public part of the recovery key as `MYCTX_RECOVERY_RECIPIENT`. On other platforms, set them as secret variables.
 
-3. Run `myctx db migrate`. It makes the key of the database and seals it for both.
+3. Run `myctx db migrate`. It makes the data key and seals it for both.
 
    ```sh
    # Docker Compose
@@ -94,9 +94,9 @@ These commands need the [connection of the database owner](../operations.md#run-
 
 | Command | What it does |
 | --- | --- |
-| `myctx db key show` | Shows which keys open the key of the database |
+| `myctx db key show` | Shows which keys open the data key |
 | `myctx db key test --recovery-key-file FILE` | Checks that your saved recovery key works |
-| `myctx db key reseal` | Seals the key of the database again after you replaced one of the two |
+| `myctx db key reseal` | Seals the data key again after you replaced one of the two |
 
 An encrypted file store has sealed keys of its own, also if it uses the same two keys. `reseal` does not change them. Do the steps for a [lost](storage.md#recover-a-lost-server-identity) or [leaked](storage.md#respond-to-a-key-compromise) key there too.
 
@@ -104,7 +104,7 @@ An encrypted file store has sealed keys of its own, also if it uses the same two
 
 <a name="replace-the-server-key"></a>
 
-**Replace the server key.** Keep the old one until the end, because it opens the key of the database.
+**Replace the server key.** Keep the old one until the end, because it opens the data key.
 
 1. Move the old key aside, and make a new one as in step 2 [above](#turn-on-encryption).
 
@@ -115,7 +115,7 @@ An encrypted file store has sealed keys of its own, also if it uses the same two
    sudo mv /etc/myctx/server_key /etc/myctx/server_key.old
    ```
 
-2. Seal the key of the database for the new one.
+2. Seal the data key for the new one.
 
    ```sh
    # Docker Compose
@@ -141,13 +141,13 @@ docker compose run --rm -T admin db key reseal --recovery-key-file /dev/stdin < 
 
 **The recovery key is lost.** Make a new one and set its public part as `MYCTX_RECOVERY_RECIPIENT`. Then [replace the server key](#replace-the-server-key) too, with the new public part, and make a new backup. With the old server key, somebody who can write to the database could put back the row for the old recovery key, and the server would not notice. Older backups open only with the server key of their time.
 
-**Somebody else has one of the keys.** **Making a new one does not lock them out.** Whoever opened the key of the database once can open every copy of the database, also a later one with the changed passwords in it. This version cannot replace that key. So keep every copy and backup away from them. If it was the recovery key, make a new one. [Replace the server key](#replace-the-server-key) in any case. Change the passwords that are in sensitive notes and connected plugins. Then make a new backup, test it, and delete the old ones.
+**Somebody else has one of the keys.** **Making a new one does not lock them out.** Whoever opened the data key once can open every copy of the database, also a later one with the changed passwords in it. This version cannot replace that key. So keep every copy and backup away from them. If it was the recovery key, make a new one. [Replace the server key](#replace-the-server-key) in any case. Change the passwords that are in sensitive notes and connected plugins. Then make a new backup, test it, and delete the old ones.
 
 <a name="secret-fields"></a>
 
 ## 4. Upgrade from v0.1.10 or earlier
 
-Until v0.1.10 a document could have secret fields, encrypted with a key of their own. The upgrade adds them to the text of their document, makes it sensitive and encrypts the text with the key of the database. It also encrypts the logins of connected plugins again. So it needs up to two old keys, once:
+Until v0.1.10 a document could have secret fields, encrypted with a key of their own. The upgrade adds them to the text of their document, makes it sensitive and encrypts the text with the data key. It also encrypts the logins of connected plugins again. So it needs up to two old keys, once:
 
 | Your server has | The upgrade needs |
 | --- | --- |

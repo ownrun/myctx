@@ -153,7 +153,7 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
             parts.push("introspection secret ok".to_string());
         }
 
-        // 3. The key that opens the key of the database
+        // 3. The key that opens the data key
         if config.secrets.server_key.is_some() {
             parts.push("server key ok".to_string());
         }

@@ -12,14 +12,14 @@ use myctx_db::Keys;
 use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_records::sensitive::set_sensitive_in_tx;
-use myctx_schema_tests::{isolated, new_database_key, store_blob};
+use myctx_schema_tests::{isolated, new_data_key, store_blob};
 use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, UserId};
 use rstest::rstest;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 fn test_keys() -> Result<Keys> {
-    Ok(new_database_key()?.1.into())
+    Ok(new_data_key()?.1.into())
 }
 
 async fn protect(tx: &mut UserTx, record: Uuid, revision: i32) -> Result<()> {

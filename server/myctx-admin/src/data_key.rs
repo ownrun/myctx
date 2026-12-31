@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_config::load_server_key;
-use myctx_sealing::{DatabaseKey, OpenedKey, SealedKey, SealedKeyError};
+use myctx_sealing::{DataKey, OpenedKey, SealedKey, SealedKeyError};
 use sqlx::{PgExecutor, PgPool};
 
 use crate::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
@@ -43,9 +43,9 @@ pub struct KeyArgs {
 enum KeyAction {
     /// Print a new private key with its public part. Make one for the server and one for the recovery
     New,
-    /// Show the key of the database and which keys open it. Needs the server key
+    /// Show which keys open the data key. Needs the server key
     Show(DatabaseUrlArg),
-    /// Check that a recovery key opens the key of the database. Do this once a year
+    /// Check that a recovery key opens the data key. Do this once a year
     Test {
         #[command(flatten)]
         database: DatabaseUrlArg,
@@ -53,10 +53,10 @@ enum KeyAction {
         #[arg(long)]
         recovery_key_file: PathBuf,
     },
-    /// Seal the key of the database for the present server key and a recovery key, after one of them was replaced
+    /// Seal the data key for the present server key and a recovery key, after one of them was replaced
     ///
     /// Texts and logins stay as they are. Restart the server afterwards. This does not lock out someone who has opened the
-    /// key of the database with a stolen key: they can open every copy of the database, also later ones.
+    /// data key with a stolen key: they can open every copy of the database, also later ones.
     Reseal {
         #[command(flatten)]
         database: DatabaseUrlArg,
@@ -89,7 +89,7 @@ async fn sealed_key(db: impl PgExecutor<'_>) -> Result<Option<SealedKey>> {
 pub(super) async fn keys_for_upgrade(
     pool: &PgPool,
     recovery: &RecoveryRecipientArg,
-) -> Result<(Option<(SealedKey, DatabaseKey)>, Option<DatabaseKey>)> {
+) -> Result<(Option<(SealedKey, DataKey)>, Option<DataKey>)> {
     let may_have_one: bool =
         sqlx::query_scalar("SELECT to_regclass('mcp.database_key') IS NOT NULL")
             .fetch_one(pool)
@@ -100,7 +100,7 @@ pub(super) async fn keys_for_upgrade(
         let opened = server.map(|server| present.open(&server));
         if matches!(opened, Some(Err(_))) {
             println!(
-                "Warning: this server key does not open the key of the database, so the server will not start with it. Use the right one, or replace it with `myctx db key reseal`."
+                "Warning: this server key does not open the data key, so the server will not start with it. Use the right one, or replace it with `myctx db key reseal`."
             );
         }
         let key = opened.and_then(Result::ok).map(|opened| opened.key);
@@ -144,8 +144,7 @@ fn open_with_recovery_key(sealed: &SealedKey, recovery: &AgeIdentities) -> Resul
         .open_with_recovery_key(recovery)
         .map_err(|err| match err {
             SealedKeyError::NotRecoveryKey => err.into(),
-            err => anyhow::Error::new(err)
-                .context("this recovery key does not open the key of the database"),
+            err => anyhow::Error::new(err).context("this recovery key does not open the data key"),
         })
 }
 
@@ -206,7 +205,7 @@ pub async fn cmd_key(args: KeyArgs) -> Result<()> {
                 let old = old_server.as_ref().unwrap_or(&server);
                 // This fails if someone has replaced the key in the database.
                 sealed.open(old).context(
-                    "this server key does not open the key of the database. Name the old one with --old-server-key-file, or the recovery key with --recovery-key-file",
+                    "this server key does not open the data key. Name the old one with --old-server-key-file, or the recovery key with --recovery-key-file",
                 )?
             };
             let (resealed, opened) = opened.reseal(&server, &recovery)?;

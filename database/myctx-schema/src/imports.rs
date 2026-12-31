@@ -5,7 +5,7 @@ use anyhow::{Context as _, Result};
 use futures_util::TryStreamExt as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx as _;
-use myctx_sealing::{DatabaseKey, SealedValue};
+use myctx_sealing::{DataKey, SealedValue};
 use myctx_types::{RecordText, RecordUuid, ShortDescription};
 use sqlx::types::Uuid;
 use sqlx::{Executor as _, PgConnection};
@@ -29,7 +29,7 @@ struct Mail {
 }
 
 /// Put the mails into a temporary table for the migration.
-pub async fn read_mails(conn: &mut PgConnection, key: Option<&DatabaseKey>) -> Result<()> {
+pub async fn read_mails(conn: &mut PgConnection, key: Option<&DataKey>) -> Result<()> {
     let mut mails = Vec::new();
     {
         // One text at a time, because all of them can be large.

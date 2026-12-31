@@ -24,7 +24,7 @@ use myctx_identity::db::{NewWebSession, create_web_session};
 use myctx_identity::{CsrfSecret, OAuthState, SessionToken};
 use myctx_plugin_host::PluginSyncEngine;
 use myctx_schema_tests::{
-    TestDatabase, begin_role_tx, enroll_embeddings, isolated, new_database_key, store_blob,
+    TestDatabase, begin_role_tx, enroll_embeddings, isolated, new_data_key, store_blob,
 };
 use myctx_server::options::{file_options, oauth_options, pool_options, sync_options};
 use myctx_server::{ServerComponents, build_app};
@@ -372,7 +372,7 @@ allowed_private_hosts = ["127.0.0.1"]
         );
 
         let mut secrets = default_test_runtime_secrets(proxy_url.clone(), HashMap::new());
-        secrets.server_key = Some(add_database_key(&ephemeral_admin_pool).await?);
+        secrets.server_key = Some(add_data_key(&ephemeral_admin_pool).await?);
         secrets.embedding_profiles = profiles;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         config.verify_runtime_prereqs()?;
@@ -879,8 +879,8 @@ pub struct NewFile<'a> {
 }
 
 /// Give the database a key, and return the server key that opens it.
-pub async fn add_database_key(admin: &PgPool) -> Result<AgeIdentities> {
-    let (key, _, server_key) = new_database_key()?;
+pub async fn add_data_key(admin: &PgPool) -> Result<AgeIdentities> {
+    let (key, _, server_key) = new_data_key()?;
     sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
         .bind(key.sealed)
         .bind(key.proof)

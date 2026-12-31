@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
 use anyhow::{Context as _, Result};
-use myctx_sealing::{DatabaseKey, SealedKey, SealedValue};
+use myctx_sealing::{DataKey, SealedKey, SealedValue};
 use myctx_types::{RecordUuid, VersionUuid};
 use sha2::{Digest as _, Sha256};
 use sqlx::migrate::{Migration, Migrator};
@@ -60,7 +60,7 @@ pub struct SecretField {
 /// Decrypts a field and returns the text that people see.
 pub type OpenField<'a> = dyn Fn(&SecretField) -> Result<String> + Send + Sync + 'a;
 
-/// The login of a connected service from before the database key.
+/// The login of a connected service from before the data key.
 #[derive(sqlx::FromRow)]
 pub struct OldLogin {
     pub id: Uuid,
@@ -75,19 +75,19 @@ pub struct OldLogin {
 }
 
 /// Decrypts a login with its old key and encrypts it with the new one.
-pub type SealLogin<'a> = dyn Fn(&DatabaseKey, &OldLogin) -> Result<SealedValue> + Send + Sync + 'a;
+pub type SealLogin<'a> = dyn Fn(&DataKey, &OldLogin) -> Result<SealedValue> + Send + Sync + 'a;
 
 /// What an upgrade needs besides the database.
 #[derive(Default)]
 pub struct Secrets<'a> {
     /// Needed if there are secret fields from before the records.
     pub open_field: Option<&'a OpenField<'a>>,
-    /// Needed if there are logins from before the database key.
+    /// Needed if there are logins from before the data key.
     pub seal_login: Option<&'a SealLogin<'a>>,
     /// The key that a database without one gets.
-    pub new_key: Option<(SealedKey, DatabaseKey)>,
+    pub new_key: Option<(SealedKey, DataKey)>,
     /// The key that the database has. Needed if there are sensitive mails from before `context.record_imports`.
-    pub database_key: Option<DatabaseKey>,
+    pub data_key: Option<DataKey>,
 }
 
 /// Forward migrations only.
@@ -253,7 +253,7 @@ pub async fn migrate(mut conn: PgConnection, secrets: &Secrets<'_>) -> Result<()
             .await
             .context("failed to apply sqlx migrations")?;
         let new_key = secrets.new_key.as_ref().map(|(_, key)| key);
-        imports::read_mails(&mut tx, new_key.or(secrets.database_key.as_ref())).await?;
+        imports::read_mails(&mut tx, new_key.or(secrets.data_key.as_ref())).await?;
     }
     MIGRATOR
         .run(&mut *tx)
@@ -299,7 +299,7 @@ pub async fn migrate(mut conn: PgConnection, secrets: &Secrets<'_>) -> Result<()
         .bind(&new_key.proof)
         .execute(&mut *tx)
         .await
-        .context("failed to save the database key")?;
+        .context("failed to save the data key")?;
     }
     // pgvector may have been installed after the last upgrade.
     tx.execute("SELECT context.enable_native_embeddings()")
@@ -378,7 +378,7 @@ fn placeholder(value: &str) -> String {
 
 /// Encrypt each different text of each sensitive record for the migration that stores them so.
 // shortcut: holds all of them in memory and sends them at once, fine up to some hundred MB. Batch them beyond that.
-async fn seal_texts(conn: &mut PgConnection, key: &DatabaseKey, fields: &Fields) -> Result<()> {
+async fn seal_texts(conn: &mut PgConnection, key: &DataKey, fields: &Fields) -> Result<()> {
     let rows: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT r.id, t.body::text FROM context.record_texts t JOIN context.records r ON r.id = t.record_id
          WHERE r.sensitive
@@ -419,7 +419,7 @@ async fn seal_texts(conn: &mut PgConnection, key: &DatabaseKey, fields: &Fields)
 }
 
 /// Encrypt the descriptions of sensitive uploads.
-async fn seal_uploads(conn: &mut PgConnection, key: &DatabaseKey) -> Result<()> {
+async fn seal_uploads(conn: &mut PgConnection, key: &DataKey) -> Result<()> {
     let rows: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT file_id, description FROM mcp.blob_uploads WHERE sensitive AND description <> ''",
     )
@@ -446,10 +446,10 @@ async fn seal_uploads(conn: &mut PgConnection, key: &DatabaseKey) -> Result<()> 
     Ok(())
 }
 
-/// Encrypt the login of each source with the database key.
+/// Encrypt the login of each source with the data key.
 async fn seal_logins(
     conn: &mut PgConnection,
-    key: &DatabaseKey,
+    key: &DataKey,
     seal_login: &SealLogin<'_>,
 ) -> Result<()> {
     let rows: Vec<OldLogin> = sqlx::query_as(

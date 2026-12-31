@@ -1,10 +1,10 @@
-//! The database key as the server holds it, and texts that may be encrypted with it.
+//! The data key as the server holds it, and texts that may be encrypted with it.
 use std::sync::Arc;
 
 use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
 use myctx_caller::ServiceError;
-use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey, SealedValue};
+use myctx_sealing::{DataKey, LoginPlace, SealedKey, SealedValue};
 use myctx_secret::SecretBytes;
 use myctx_types::{RecordText, RecordUuid, VersionUuid};
 use sqlx::postgres::PgRow;
@@ -61,13 +61,13 @@ impl StoredText {
     }
 }
 
-/// Encrypts and opens sensitive texts and logins. Without a database key the rest of the server works, and only these
+/// Encrypts and opens sensitive texts and logins. Without a data key the rest of the server works, and only these
 /// operations fail.
 #[derive(Debug, Clone, Default)]
-pub struct Keys(Option<Arc<DatabaseKey>>);
+pub struct Keys(Option<Arc<DataKey>>);
 
-impl From<DatabaseKey> for Keys {
-    fn from(key: DatabaseKey) -> Self {
+impl From<DataKey> for Keys {
+    fn from(key: DataKey) -> Self {
         Self(Some(Arc::new(key)))
     }
 }
@@ -95,7 +95,7 @@ impl Keys {
         Ok(SealedKey { sealed, proof }.open(server_key)?.key.into())
     }
 
-    fn key(&self) -> Result<&DatabaseKey, ServiceError> {
+    fn key(&self) -> Result<&DataKey, ServiceError> {
         self.0.as_deref().ok_or_else(|| {
             ServiceError::Unavailable(
                 "This server has no key for sensitive records and logins. Its administrator can add one with `myctx db migrate`.".into(),
@@ -214,13 +214,13 @@ fn failed(err: impl Into<anyhow::Error>) -> ServiceError {
 
 #[cfg(test)]
 mod tests {
-    use myctx_schema_tests::new_database_key;
+    use myctx_schema_tests::new_data_key;
 
     use super::*;
 
     #[test]
     fn a_sensitive_text_is_never_stored_readable() -> anyhow::Result<()> {
-        let keys = Keys::from(new_database_key()?.1);
+        let keys = Keys::from(new_data_key()?.1);
         let record = RecordUuid::now_v7();
         let text: RecordText = "DEMO".parse()?;
         let sealed = keys.stored_text(record, true, text.clone())?;

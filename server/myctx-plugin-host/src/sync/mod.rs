@@ -122,7 +122,7 @@ impl PluginSyncEngine {
         }
     }
 
-    /// Names the key of the logins in the log.
+    /// Names the data key in the log.
     pub fn key_id(&self) -> Option<String> {
         self.pools.keys().id()
     }
