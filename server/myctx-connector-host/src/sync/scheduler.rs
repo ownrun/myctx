@@ -15,7 +15,7 @@ use myctx_types::{
     UserId, Username,
 };
 use serde_json::Value;
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
 
 use crate::store::{
     ConnectedAccountAuditAction, ConnectedAccountAuditActor, ConnectedAccountRecord, SyncTarget,
@@ -29,8 +29,6 @@ use crate::sync::{ConnectedAccountSyncEngine, SYNC_ACTOR};
 
 /// Each worker syncs one connected account at a time, so that one slow mailbox does not hold up the others.
 const WORKERS: usize = 4;
-/// Between two looks for a connected account whose turn it is.
-const LOOK_FOR_WORK: Duration = Duration::from_secs(2);
 const AFTER_ERROR: Duration = Duration::from_secs(60);
 
 /// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
@@ -55,11 +53,17 @@ fn sync_caller(owner: UserId) -> Result<Caller> {
 impl ConnectedAccountSyncEngine {
     /// Sync the connected accounts whose turn it is until `shutdown`. A sync that still runs then is dropped. It saved
     /// its place after each item, so the next one goes on from there.
-    pub async fn run_background_loop(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+    pub async fn run_background_loop(
+        self: Arc<Self>,
+        poll_interval: Duration,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
         tracing::info!("connected accounts background sync loop started");
+        let looking = Mutex::new(());
+        let workers = (0..WORKERS).map(|_| self.run_worker(poll_interval, &looking));
         tokio::select! {
             _ = shutdown.wait_for(|stop| *stop) => {}
-            _ = futures_util::future::join_all((0..WORKERS).map(|_| self.run_worker())) => {}
+            _ = futures_util::future::join_all(workers) => {}
         }
         self.give_back_claims().await;
         tracing::info!("connected accounts background sync loop stopped");
@@ -70,34 +74,46 @@ impl ConnectedAccountSyncEngine {
         self.claims.all_given_back().await;
     }
 
-    async fn run_worker(&self) {
+    /// Only the worker that has `looking` asks PostgreSQL. The other idle ones wait for it.
+    async fn run_worker(&self, poll_interval: Duration, looking: &Mutex<()>) {
         loop {
-            match self.sync_next().await {
-                Ok(Some(Ok(_))) => {}
-                // After a failure too, because it may still be due if the failure could not be saved.
-                Ok(_) => tokio::time::sleep(LOOK_FOR_WORK).await,
+            let claim = {
+                let _looking = looking.lock().await;
+                self.next_claim(poll_interval).await
+            };
+            if self.sync_claimed(claim).await.is_err() {
+                // It may still be due if the failure could not be saved.
+                tokio::time::sleep(poll_interval).await;
+            }
+        }
+    }
+
+    /// Wait until it is the turn of a connected account.
+    async fn next_claim(&self, poll_interval: Duration) -> SyncClaim {
+        loop {
+            let wait = match self.claims.take(None).await {
+                Ok(Some(claim)) => return claim,
+                Ok(None) => poll_interval,
                 Err(error) => {
                     tracing::warn!(%error, "could not look for connected accounts to sync");
-                    tokio::time::sleep(AFTER_ERROR).await;
+                    AFTER_ERROR
                 }
-            }
+            };
+            tokio::time::sleep(wait).await;
         }
     }
 
     /// Sync the connected accounts whose turn it is, one after the other. The log says which ones failed.
     pub async fn sync_due_connected_accounts(&self) -> Result<Vec<SyncOutcome>> {
         let mut outcomes = Vec::new();
-        while let Some(outcome) = self.sync_next().await? {
-            outcomes.extend(outcome);
+        while let Some(claim) = self.claims.take(None).await? {
+            outcomes.extend(self.sync_claimed(claim).await);
         }
         Ok(outcomes)
     }
 
-    /// Sync the next connected account whose turn it is. `None` if there is none. The log already has the error.
-    async fn sync_next(&self) -> Result<Option<Result<SyncOutcome>>, ServiceError> {
-        let Some(claim) = self.claims.take(None).await? else {
-            return Ok(None);
-        };
+    /// Sync it for the worker. The log already has the error.
+    async fn sync_claimed(&self, claim: SyncClaim) -> Result<SyncOutcome> {
         let connected_account_id = claim.account;
         let audit = SyncAuditContext {
             actor: ConnectedAccountAuditActor::Scheduler,
@@ -113,19 +129,19 @@ impl ConnectedAccountSyncEngine {
                 } else {
                     claim.release_for_later().await;
                 }
-                return Ok(Some(Err(error)));
+                return Err(error);
             }
         };
         let synced = self.sync_loaded(&ready, audit).await;
         claim.release().await;
-        Ok(Some(synced.inspect_err(|error| {
+        synced.inspect_err(|error| {
             tracing::warn!(
                 %connected_account_id,
                 owner_user_id = %ready.owner_user_id,
                 error = %format!("{error:#}"),
                 "scheduled connected account sync failed"
             );
-        })))
+        })
     }
 
     /// Sync all enabled connected accounts that find new items (used by `myctx sync-connected-accounts`). Also returns how many could not be

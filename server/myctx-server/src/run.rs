@@ -157,6 +157,7 @@ impl Runtime {
         let Self { config, pools, .. } = self;
         let search = search_options(config);
         let embeddings_on = search.mode != EmbeddingMode::Off;
+        let poll_interval = config.worker.poll_interval.into_inner();
         let mut jobs = JoinSet::new();
         let extractor = myctx_search::text::Extractor {
             embeddings: embeddings_on,
@@ -164,12 +165,14 @@ impl Runtime {
         jobs.spawn(extractor.run(
             pools.clone(),
             self.files.transfers.store().clone(),
+            poll_interval,
             shutdown.clone(),
         ));
         if embeddings_on {
             jobs.spawn(myctx_search::embeddings::run_indexer(
                 search,
                 pools.clone(),
+                poll_interval,
                 shutdown.clone(),
             ));
         }
@@ -186,7 +189,10 @@ impl Runtime {
                 .run_background_sweeper(Duration::from_secs(3600), shutdown.clone()),
         );
         if let Some(sync) = &self.sync {
-            jobs.spawn(sync.clone().run_background_loop(shutdown.clone()));
+            jobs.spawn(
+                sync.clone()
+                    .run_background_loop(poll_interval, shutdown.clone()),
+            );
         }
         Ok(jobs)
     }

@@ -63,9 +63,10 @@ use crate::auth::{RawAuthConfig, resolve_raw_auth};
 use crate::defaults::{
     default_connectors_max_connected_accounts_per_user, default_connectors_max_initial_messages,
     default_connectors_max_message_bytes, default_connectors_poll_interval,
+    default_worker_poll_interval,
 };
 use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
-use crate::limits::{ConnectedAccountsPerUser, MessageBytes};
+use crate::limits::{ConnectedAccountsPerUser, MessageBytes, WorkerPollInterval};
 use crate::secrets::missing_s3_creds_message;
 use crate::server::{RawServerConfig, resolve_raw_server};
 
@@ -97,6 +98,7 @@ pub struct Config {
     pub auth: AuthConfig,
     pub files: FilesConfig,
     pub connectors: ConnectorsConfig,
+    pub worker: WorkerConfig,
     pub embeddings: EmbeddingsConfig,
     pub quotas: QuotasConfig,
     pub secrets: RuntimeSecrets,
@@ -113,6 +115,8 @@ struct RawConfig {
     /// Older names of the same table. They still work.
     plugins: Option<ConnectorsConfig>,
     sources: Option<ConnectorsConfig>,
+    #[serde(default)]
+    worker: WorkerConfig,
     #[serde(default)]
     embeddings: EmbeddingsConfig,
     #[serde(default)]
@@ -163,6 +167,22 @@ impl Default for ConnectorsConfig {
     }
 }
 
+/// For the background jobs, in `myctx worker` and with `myctx serve --with-worker`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkerConfig {
+    /// Between two looks into a queue when nothing is due.
+    pub poll_interval: WorkerPollInterval,
+}
+
+impl Default for WorkerConfig {
+    fn default() -> Self {
+        Self {
+            poll_interval: default_worker_poll_interval(),
+        }
+    }
+}
+
 /// The settings of connected accounts from the table with the new or an old name.
 fn one_table(
     connectors: Option<ConnectorsConfig>,
@@ -185,7 +205,9 @@ fn one_table(
     }
     let (name, connectors) = first.unwrap_or_else(|| ("[connectors]", ConnectorsConfig::default()));
     if connectors.poll_tick.is_some() {
-        tracing::warn!("poll_tick in {name} is ignored, so remove it");
+        tracing::warn!(
+            "poll_tick in {name} is ignored, so remove it. The worker has poll_interval in [worker]"
+        );
     }
     Ok(connectors)
 }
@@ -308,6 +330,7 @@ impl Config {
             auth,
             files,
             connectors: one_table(raw.connectors, raw.plugins, raw.sources)?,
+            worker: raw.worker,
             embeddings: raw.embeddings,
             quotas: raw.quotas,
             secrets,

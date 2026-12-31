@@ -287,7 +287,12 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
     let (_shutdown, stop) = watch::channel(false);
     let index = run_until(
         env,
-        run_indexer(search_options(&env.config), env.pools.clone(), stop),
+        run_indexer(
+            search_options(&env.config),
+            env.pools.clone(),
+            env.config.worker.poll_interval.into_inner(),
+            stop,
+        ),
         "SELECT count(*) FROM context.record_chunks",
         1,
     );
@@ -472,6 +477,7 @@ async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result
                 ..Default::default()
             },
             replacement.clone(),
+            env.config.worker.poll_interval.into_inner(),
             stop,
         ),
         "SELECT count(*) FROM context.record_chunks
@@ -512,7 +518,12 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     let store = env.files.transfers.store().clone();
     run_until(
         env,
-        extractor.run(env.pools.clone(), store, stop.clone()),
+        extractor.run(
+            env.pools.clone(),
+            store,
+            env.config.worker.poll_interval.into_inner(),
+            stop.clone(),
+        ),
         "SELECT count(*) FROM context.record_pages",
         1,
     )
@@ -535,6 +546,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
                 ..Default::default()
             },
             env.pools.clone(),
+            env.config.worker.poll_interval.into_inner(),
             stop.clone(),
         )
     };
@@ -640,6 +652,7 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
                 ..Default::default()
             },
             env.pools.clone(),
+            env.config.worker.poll_interval.into_inner(),
             stop.clone(),
         )
     };
@@ -919,6 +932,7 @@ async fn idle_extractor(env: &TestServer) -> Result<()> {
     let extractor = Extractor { embeddings: false }.run(
         env.pools.clone(),
         env.files.transfers.store().clone(),
+        env.config.worker.poll_interval.into_inner(),
         stop,
     );
     let read = async |expected: i64| -> Result<()> {

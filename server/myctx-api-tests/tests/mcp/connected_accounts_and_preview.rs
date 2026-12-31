@@ -589,7 +589,10 @@ pub async fn connected_accounts_ui_and_sync(
         anyhow::Ok(freed)
     };
     let worker = async {
-        env.sync_engine.clone().run_background_loop(stop).await;
+        env.sync_engine
+            .clone()
+            .run_background_loop(env.config.worker.poll_interval.into_inner(), stop)
+            .await;
         std::time::Instant::now()
     };
     let both = async { tokio::join!(worker, stopping) };
@@ -611,8 +614,32 @@ pub async fn connected_accounts_ui_and_sync(
     set_config(&config).await?;
 
     // Nobody tells the worker that it is due again.
+    sqlx::query("UPDATE ingest.connected_accounts SET next_sync_at = now() + interval '1 hour'")
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    let mut busy = env.ephemeral_admin_pool.begin().await?;
+    sqlx::query("LOCK TABLE ingest.sync_claims IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *busy)
+        .await?;
     let (_shutdown, stop) = tokio::sync::watch::channel(false);
     let found = async {
+        // Only one of the idle workers asks PostgreSQL.
+        let looks = async |conn: &mut sqlx::PgConnection| {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                 AND relation = 'ingest.sync_claims'::regclass",
+            )
+            .fetch_one(conn)
+            .await
+        };
+        while looks(&mut busy).await? == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // Time for the others, if they look too.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(looks(&mut busy).await?, 1);
+        busy.rollback().await?;
         // The first look finds nothing.
         tokio::time::sleep(Duration::from_secs(1)).await;
         sqlx::query(set_mode)
@@ -632,7 +659,7 @@ pub async fn connected_accounts_ui_and_sync(
         anyhow::Ok(())
     };
     tokio::select! {
-        () = env.sync_engine.clone().run_background_loop(stop) => anyhow::bail!("the loop stopped"),
+        () = env.sync_engine.clone().run_background_loop(env.config.worker.poll_interval.into_inner(), stop) => anyhow::bail!("the loop stopped"),
         found = tokio::time::timeout(Duration::from_secs(10), found) => {
             found.context("the worker did not find the mailbox")??;
         }

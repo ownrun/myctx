@@ -151,9 +151,9 @@ process, but has to ask for it with `serve --with-worker`.
 **All work that a request leaves for later is a row in PostgreSQL:** the
 [jobs for vectors and for the text of files](0006-search-execution.md#25-when-changes-become-searchable),
 and the time of the next sync of a connected account. A worker that has nothing to do looks for due
-rows every two seconds. Nothing in memory tells it to look, so it makes no difference whether the worker runs in the
-same process as the server. A lease reserves a job for one worker, and a
-[claim](0018-locking.md#22-slow-work) reserves a connected account for one sync.
+rows every two seconds, or as often as `poll_interval` in `[worker]` says. Nothing in memory tells it to look, so it
+makes no difference whether the worker runs in the same process as the server. A lease reserves a job for one worker,
+and a [claim](0018-locking.md#22-slow-work) reserves a connected account for one sync.
 
 The clean-up of expired sessions, links and uploads has no jobs. It runs on a timer, because nothing
 waits for it and the expired rows are the list of its work.
@@ -255,8 +255,9 @@ For the [work of the worker](#23-how-does-indexing-recover):
   separate worker still waited for its next look, up to 30 seconds. Every service that saves
   something had to remember to send it.
 - **`LISTEN` and `NOTIFY` of PostgreSQL** would also reach a separate worker. But each worker needs a connection that it never gives
-  back, a message is lost while that connection is down, and so the regular look has to stay as well. It would save at
-  most two seconds.
+  back, a message is lost while that connection is down, and so the regular look has to stay as well. It would only save
+  the wait until the next look, which is cheap: with 2,000 mailboxes and nothing to do, a look into all three queues
+  took less than a millisecond.
 - **Search all files of each person for missing texts,** without jobs. We had this. It costs more with every
   file, so it cannot run every two seconds, and the worker had to remember in memory which files it could not read.
 - **One table for all kinds of jobs.** The jobs for vectors belong to a model and a record, those for texts only

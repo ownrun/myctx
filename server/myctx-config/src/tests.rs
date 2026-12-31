@@ -2318,6 +2318,9 @@ multipart_session_ttl = "2d"
 
 [connectors]
 default_poll_interval = "10m"
+
+[worker]
+poll_interval = "5s"
 "#;
     let cfg = Config::from_toml_and_secrets(toml, minimal_secrets())?;
     assert_eq!(
@@ -2359,6 +2362,10 @@ default_poll_interval = "10m"
     assert_eq!(
         cfg.connectors.default_poll_interval.into_inner(),
         Duration::from_secs(600)
+    );
+    assert_eq!(
+        cfg.worker.poll_interval.into_inner(),
+        Duration::from_secs(5)
     );
 
     // Removed legacy numeric keys must fail closed under deny_unknown_fields.
@@ -2578,6 +2585,7 @@ fn refusal(sections: &str) -> Result<String> {
 #[case("sources", "max_sources_per_user", &["1", "100"], &[("0", "must be between 1 and 100, not 0."), ("101", "must be between 1 and 100, not 101.")])]
 #[case("connectors", "default_poll_interval", &["'1m'", "'24h'"], &[("'59s'", "must be between 1m and 24h, not 59s."), ("'24h 1s'", "must be between 1m and 24h, not 24h 1s.")])]
 #[case("sources", "default_poll_interval", &["'1m'", "'1d'"], &[("'59s'", "must be between 1m and 24h, not 59s."), ("'1d 1s'", "must be between 1m and 24h, not 24h 1s.")])]
+#[case("worker", "poll_interval", &["'1s'", "'30s'"], &[("'999ms'", "must be between 1s and 30s, not 999ms."), ("'31s'", "must be between 1s and 30s, not 31s.")])]
 #[case("files", "max_blob_bytes", &["1\nmax_direct_upload_bytes = 1"], &[("0", "must be at least 1, not 0.")])]
 #[case("files", "max_direct_upload_bytes", &["1"], &[("0", "must be at least 1, not 0.")])]
 #[case("files", "max_concurrent_transfers", &["1"], &[("0", "must be at least 1, not 0.")])]
