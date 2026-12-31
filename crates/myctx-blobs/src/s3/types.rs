@@ -107,6 +107,14 @@ pub enum S3Error {
     #[error("S3 protocol error: {0}")]
     Protocol(String),
 
+    /// S3 sent other bytes of the object, or the object has another size than the caller knows.
+    #[error("S3 Content-Range mismatch: got {found:?} with {length:?} bytes, wanted {wanted:?}")]
+    OtherRange {
+        wanted: ByteRange,
+        found: Option<ContentRangeHeader>,
+        length: Option<u64>,
+    },
+
     #[error("S3 sent XML that cannot be read")]
     ReadXml(#[from] quick_xml::DeError),
 
@@ -162,6 +170,7 @@ impl S3Error {
             | Self::PreconditionFailed { .. }
             | Self::RangeNotSatisfiable { .. }
             | Self::Protocol(_)
+            | Self::OtherRange { .. }
             | Self::ReadXml(_)
             | Self::WriteXml(_)
             | Self::Signing(_)
@@ -188,6 +197,39 @@ impl S3Error {
         match self {
             Self::HttpStatus { retry_after, .. } => *retry_after,
             _ => None,
+        }
+    }
+}
+
+/// Which bytes of an object to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByteRange {
+    /// From the first to the last, both included, of an object that has `total` bytes.
+    Span { first: u64, last: u64, total: u64 },
+    /// So many at the end of an object of any size.
+    Last(u64),
+}
+
+impl ByteRange {
+    /// Whether S3 sent exactly these bytes. Without a `length`, it did not say how many it sends.
+    pub fn is(self, found: ContentRangeHeader, length: Option<u64>) -> bool {
+        let sent = found.end_inclusive - found.start + 1;
+        length.is_none_or(|length| length == sent)
+            && match self {
+                Self::Span { first, last, total } => {
+                    (found.start, found.end_inclusive, found.total) == (first, last, total)
+                }
+                Self::Last(count) => sent == count && found.end_inclusive + 1 == found.total,
+            }
+    }
+}
+
+/// The value of the header `Range`.
+impl fmt::Display for ByteRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Span { first, last, .. } => write!(f, "bytes={first}-{last}"),
+            Self::Last(count) => write!(f, "bytes=-{count}"),
         }
     }
 }
@@ -249,10 +291,8 @@ pub struct HeadObjectOutput {
 
 /// Output of `GetObject` (metadata + streaming body).
 pub struct GetObjectOutput {
-    pub status: StatusCode,
     pub etag: Option<String>,
-    pub content_length: Option<u64>,
-    pub content_range: Option<ContentRangeHeader>,
+    content_length: Option<u64>,
     request_timeout: Duration,
     stream_timeout: Duration,
     response: reqwest::Response,
@@ -261,10 +301,8 @@ pub struct GetObjectOutput {
 impl fmt::Debug for GetObjectOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GetObjectOutput")
-            .field("status", &self.status)
             .field("etag", &self.etag)
             .field("content_length", &self.content_length)
-            .field("content_range", &self.content_range)
             .finish()
     }
 }
@@ -295,19 +333,15 @@ impl AsyncRead for DeadlineReader {
 
 impl GetObjectOutput {
     pub fn new(
-        status: StatusCode,
         etag: Option<String>,
         content_length: Option<u64>,
-        content_range: Option<ContentRangeHeader>,
         request_timeout: Duration,
         response: reqwest::Response,
     ) -> Self {
         let stream_timeout = compute_stream_download_timeout(request_timeout, content_length);
         Self {
-            status,
             etag,
             content_length,
-            content_range,
             request_timeout,
             stream_timeout,
             response,
@@ -454,6 +488,45 @@ mod tests {
     ) {
         let read = ContentRangeHeader::parse(raw).ok();
         assert_eq!(read.map(|r| (r.start, r.end_inclusive, r.total)), expected);
+    }
+
+    #[rstest]
+    #[case::these_bytes("bytes 2-5/16", Some(4), true)]
+    #[case::no_length("bytes 2-5/16", None, true)]
+    #[case::another_start("bytes 1-5/16", None, false)]
+    #[case::another_end("bytes 2-6/16", None, false)]
+    #[case::another_size_of_the_object("bytes 2-5/17", Some(4), false)]
+    #[case::another_length("bytes 2-5/16", Some(5), false)]
+    fn a_span_must_be_what_was_asked_for(
+        #[case] sent: &str,
+        #[case] length: Option<u64>,
+        #[case] expected: bool,
+    ) -> Result<(), S3Error> {
+        let wanted = ByteRange::Span {
+            first: 2,
+            last: 5,
+            total: 16,
+        };
+        assert_eq!(
+            wanted.is(ContentRangeHeader::parse(sent)?, length),
+            expected
+        );
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::the_end("bytes 12-15/16", Some(4), true)]
+    #[case::the_whole_object("bytes 0-3/4", Some(4), true)]
+    #[case::not_the_end("bytes 11-14/16", Some(4), false)]
+    #[case::a_smaller_object("bytes 0-2/3", Some(3), false)]
+    fn the_last_bytes_must_be_at_the_end(
+        #[case] sent: &str,
+        #[case] length: Option<u64>,
+        #[case] expected: bool,
+    ) -> Result<(), S3Error> {
+        let found = ContentRangeHeader::parse(sent)?;
+        assert_eq!(ByteRange::Last(4).is(found, length), expected);
+        Ok(())
     }
 
     #[test]

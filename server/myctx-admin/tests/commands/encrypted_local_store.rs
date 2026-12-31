@@ -16,7 +16,7 @@ use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::maintenance::{
     NewGeneration, RecoverBlobFromStoreOptions, add_generation, init_keys, recover_blob_from_store,
 };
-use myctx_blobs::{BlobStore as _, EncryptedStore, StoreRegistry};
+use myctx_blobs::{BlobStore as _, EncryptedStore, LocalEncryptedBlobStore, StoreRegistry};
 use myctx_config::stores;
 use myctx_config::{Config, StoreSecrets};
 use myctx_test_basics::TestTempDir;
@@ -366,17 +366,19 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
     // Seed 2 blobs directly under gen 1 (1 active, 1 soft-archived) in `local_enc`
     let pt1 = b"%PDF-1.7\nlocal encrypted gen1 active payload\n%%EOF".to_vec();
     let pt2 = b"%PDF-1.7\nlocal encrypted gen1 archived payload\n%%EOF".to_vec();
-    let put1 = ctx
-        .local_enc_store
-        .put_with_gen(
-            Box::pin(Cursor::new(pt1.clone())),
-            1024 * 1024,
-            GenerationId::FIRST,
-        )
+    let EncryptedStore::Local(rotated) = &ctx.local_enc_store else {
+        anyhow::bail!("expected a store in a folder");
+    };
+    let mut options = rotated.options().clone();
+    options.encryption.active_gen = GenerationId::FIRST;
+    let keys = AgeIdentities::parse(&ctx.id1_str.as_str().into(), ClassicalKeys::Refused)?;
+    let before_rotation =
+        LocalEncryptedBlobStore::open(ctx.local_enc_name.clone(), options, &keys).await?;
+    let put1 = before_rotation
+        .put(Box::pin(Cursor::new(pt1.clone())), 1024 * 1024)
         .await?;
-    let put2 = ctx
-        .local_enc_store
-        .put_with_gen(Box::pin(Cursor::new(pt2)), 1024 * 1024, GenerationId::FIRST)
+    let put2 = before_rotation
+        .put(Box::pin(Cursor::new(pt2)), 1024 * 1024)
         .await?;
     // The second one is from a version that did not record the size.
     sqlx::query("INSERT INTO context.blobs (sha256, uri) VALUES ($1, $2)")
@@ -424,9 +426,8 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
 
     // Another command moves the active file while rotation copies it. Rotation reads the old
     // address, waits for this transaction at its own update, and must then keep the new address.
-    let moved = ctx
-        .local_enc_store
-        .put_with_gen(Box::pin(Cursor::new(pt1)), 1024 * 1024, GenerationId::FIRST)
+    let moved = before_rotation
+        .put(Box::pin(Cursor::new(pt1)), 1024 * 1024)
         .await?;
     let moved_uri = moved.blob_ref.to_uri();
     let mut tx = ctx.context_pool.begin().await?;
@@ -821,7 +822,7 @@ async fn phase_gc_marker_name_mismatch_guard(
             0,
             None,
             Some(orphan_for_mismatch.size_bytes),
-            Some(&orphan_for_mismatch.sha256_hex),
+            &orphan_for_mismatch.sha256_hex,
         )
         .await?;
     let mut untouched_bytes = Vec::new();

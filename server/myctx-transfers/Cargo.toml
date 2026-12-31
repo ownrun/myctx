@@ -36,6 +36,7 @@ myctx-test-basics = { workspace = true }
 myctx-test-stores = { workspace = true }
 rstest = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

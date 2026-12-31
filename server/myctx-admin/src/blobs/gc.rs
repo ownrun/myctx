@@ -4,14 +4,14 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use myctx_blobs::{
-    BlobStoreGc, LocalEncryptedGcStore, LocalPlaintextBlobStore, S3EncryptedGcStore, TmpSweepStats,
-    refuse_overlapping_stores,
+    BlobListEntry, BlobStoreGc, LocalEncryptedGcStore, LocalPlaintextBlobStore, S3EncryptedGcStore,
+    TmpSweepStats, refuse_overlapping_stores,
 };
 use myctx_config::stores::s3_connection;
 use myctx_config::{Config, FilesConfig, StoreConfig};
 use myctx_db::RowEntityUuid;
 use myctx_db::options::DatabaseUrl;
-use myctx_types::{BlobId, BlobListEntry, BlobRef, StoreId, StoreKind, StoreName};
+use myctx_types::{BlobId, BlobRef, StoreId, StoreKind, StoreName};
 use serde::Serialize;
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
@@ -684,9 +684,8 @@ async fn sweep_unreferenced_blobs_with_limits(
                 stats.referenced += 1;
                 return;
             }
-            // Strict timestamp safety: if modified_at > now (future timestamp or
-            // invalid-timestamp sentinel), ALWAYS skip deletion even when grace_period == ZERO!
-            let Ok(age) = now.duration_since(entry.modified_at) else {
+            // Without a date, or with one in the future, nobody knows the age. Then it stays, also without a grace period.
+            let Some(age) = entry.modified_at.and_then(|at| now.duration_since(at).ok()) else {
                 stats.skipped_grace += 1;
                 return;
             };
@@ -755,12 +754,10 @@ mod tests {
     use myctx_age_keys::AgeRecipient;
     use myctx_blobs::BlobStore;
     use myctx_blobs::options::RecipientPolicy;
+    use myctx_blobs::{BlobDeleteBatchResult, BlobListPage};
     use myctx_config::{RuntimeSecrets, StoreConfig};
     use myctx_test_stores::{DEFAULT_MOCK_MIN_PART_BYTES, TestS3Fixture};
-    use myctx_types::{
-        BlobDeleteBatchResult, BlobError, BlobListPage, BoxFuture, GenerationCommitment, StoreId,
-        StoreName,
-    };
+    use myctx_types::{BlobError, BoxFuture, GenerationCommitment, StoreId, StoreName};
 
     use super::*;
     use crate::blobs::tests::test_s3_store_cfg;
@@ -1093,7 +1090,7 @@ mod tests {
                         blob_ref: BlobRef::StoreV1 { store, blob_id },
                         key: format!("blobs/00/00/{blob_id}"),
                         size_bytes: 128,
-                        modified_at: SystemTime::UNIX_EPOCH,
+                        modified_at: Some(SystemTime::UNIX_EPOCH),
                     }],
                     next_cursor: next,
                 })
@@ -1381,19 +1378,19 @@ required_scopes = ["context:read"]
                     blob_ref: future_ref.clone(),
                     key: "00/00/future".to_string(),
                     size_bytes: 100,
-                    modified_at: now + Duration::from_secs(5),
+                    modified_at: Some(now + Duration::from_secs(5)),
                 },
                 BlobListEntry {
                     blob_ref: invalid_ref.clone(),
                     key: "00/00/invalid".to_string(),
                     size_bytes: 200,
-                    modified_at: now + Duration::from_secs(100 * 365 * 86_400),
+                    modified_at: None,
                 },
                 BlobListEntry {
                     blob_ref: past_ref.clone(),
                     key: "00/00/past".to_string(),
                     size_bytes: 300,
-                    modified_at: now - Duration::from_secs(1),
+                    modified_at: Some(now - Duration::from_secs(1)),
                 },
             ],
             deleted: Mutex::new(Vec::new()),

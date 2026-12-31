@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
-use myctx_types::{BlobId, GenerationId, Sha256Hex, StoreId, StoreName};
+use myctx_types::{BlobId, Sha256Hex, StoreId, StoreName};
 use tokio::io::AsyncRead;
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
@@ -101,19 +101,6 @@ impl EncryptedStore {
             .collect())
     }
 
-    /// Encrypt and write a stream explicitly under `target_gen_id`.
-    pub async fn put_with_gen(
-        &self,
-        reader: Pin<Box<dyn AsyncRead + Send>>,
-        max_bytes: u64,
-        target_gen_id: GenerationId,
-    ) -> Result<BlobPutResult, BlobError> {
-        match self {
-            Self::S3(s) => s.put_with_gen(reader, max_bytes, target_gen_id).await,
-            Self::Local(l) => l.put_with_gen(reader, max_bytes, target_gen_id).await,
-        }
-    }
-
     /// Verify a single `LCB2` blob's 160-byte EOF footer (and optionally every encrypted record +
     /// whole-object SHA-256).
     pub async fn verify_blob(
@@ -154,7 +141,7 @@ impl BlobStore for EncryptedStore {
         start: u64,
         end_inclusive: Option<u64>,
         expected_size: Option<u64>,
-        expected_sha256: Option<&Sha256Hex>,
+        expected_sha256: &Sha256Hex,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         match self {
             Self::S3(s) => s.open_range(

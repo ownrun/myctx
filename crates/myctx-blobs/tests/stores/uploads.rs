@@ -11,11 +11,11 @@ use myctx_blobs::uploads::{
     CompletedPart, FinishedUpload, MultipartFraming, PartHash, ResumeUploadError, S3Error,
     SavedUpload, StorePartError,
 };
-use myctx_blobs::{BlobStore as _, S3EncryptedBlobStore};
+use myctx_blobs::{BlobStore as _, S3EncryptedBlobStore, lcb2_ciphertext_len};
 use myctx_test_stores::{
     MockS3Server, TestS3Fixture, test_encryption_options, test_s3_connection, test_s3_store_options,
 };
-use myctx_types::blob::{BlobError, lcb2_ciphertext_len};
+use myctx_types::blob::BlobError;
 use myctx_types::{BlobRef, GenerationCommitment, GenerationId, Sha256Hex, StoreId};
 use rstest::rstest;
 use sha2::{Digest as _, Sha256};
@@ -240,7 +240,7 @@ async fn parts_of_separate_requests_become_one_readable_file() -> Result<()> {
     };
     let mut file = uploads
         .store
-        .open_range(&blob_ref, 0, None, Some(size), Some(&sha256))
+        .open_range(&blob_ref, 0, None, Some(size), &sha256)
         .await?;
     let mut read = Vec::new();
     file.reader.read_to_end(&mut read).await?;
@@ -272,7 +272,7 @@ async fn an_upload_of_any_size_can_be_read(#[case] size: usize) -> Result<()> {
     };
     let mut file = uploads
         .store
-        .open_range(&blob_ref, 0, None, Some(size as u64), Some(&sha256))
+        .open_range(&blob_ref, 0, None, Some(size as u64), &sha256)
         .await?;
     let mut read = Vec::new();
     file.reader.read_to_end(&mut read).await?;
@@ -610,6 +610,14 @@ async fn lost_answer_to_finish_is_settled_by_the_footer() -> Result<()> {
     let damaged = uploads.finish(&saved, &parts).await?;
     assert!(matches!(damaged, FinishedUpload::Damaged(_)));
     assert!(uploads.mock.get_raw_object(&saved.s3_key).is_some());
+
+    assert!(
+        uploads
+            .mock
+            .mutate_object_bytes(&saved.s3_key, true, |bytes| bytes.clear())
+    );
+    let empty = uploads.finish(&saved, &parts).await?;
+    assert!(matches!(empty, FinishedUpload::Damaged(_)));
 
     uploads
         .store

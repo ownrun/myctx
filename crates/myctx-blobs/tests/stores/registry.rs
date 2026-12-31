@@ -10,7 +10,7 @@ use myctx_blobs::{
 };
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{TestLocalEncFixture, TestS3Fixture};
-use myctx_types::{BlobRef, Sha256Hex, StoreName};
+use myctx_types::{BlobError, BlobRef, Sha256Hex, StoreName};
 use tokio::io::AsyncReadExt as _;
 
 #[tokio::test]
@@ -61,7 +61,7 @@ async fn registry_routes_writes_to_default_s3_and_reads_coexisting_local_and_s3(
             0,
             None,
             Some(s3_put.size_bytes),
-            Some(&s3_put.sha256_hex),
+            &s3_put.sha256_hex,
         )
         .await?;
     let mut s3_out = Vec::new();
@@ -74,7 +74,7 @@ async fn registry_routes_writes_to_default_s3_and_reads_coexisting_local_and_s3(
             6,
             Some(10),
             Some(local_put.size_bytes),
-            None,
+            &local_put.sha256_hex,
         )
         .await?;
     let mut local_out = Vec::new();
@@ -136,15 +136,30 @@ async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
         )
         .await?;
 
-    for (bref, expected) in [
-        (&enc_put.blob_ref, b"hello-local-enc".as_slice()),
-        (&cas_put.blob_ref, b"hello-cas".as_slice()),
-        (&s3_put.blob_ref, b"hello-s3".as_slice()),
+    let other_sha256 = Sha256Hex::try_new("0".repeat(64))?;
+    for (put, expected) in [
+        (&enc_put, b"hello-local-enc".as_slice()),
+        (&cas_put, b"hello-cas".as_slice()),
+        (&s3_put, b"hello-s3".as_slice()),
     ] {
-        let mut s = registry.open_range(bref, 0, None, None, None).await?;
+        let mut s = registry
+            .open_range(&put.blob_ref, 0, None, None, &put.sha256_hex)
+            .await?;
         let mut out = Vec::new();
         s.reader.read_to_end(&mut out).await?;
         assert_eq!(out, expected);
+
+        // A file with another checksum than recorded is refused. With a size, S3 reads it in one request.
+        for size in [None, Some(put.size_bytes)] {
+            let opened = registry
+                .open_range(&put.blob_ref, 0, None, size, &other_sha256)
+                .await;
+            assert!(
+                matches!(&opened, Err(BlobError::Internal(error)) if format!("{error:#}").contains("expected checksum")),
+                "{:?} of {expected:?}",
+                opened.err()
+            );
+        }
     }
 
     // Mount-aware readiness check passes for all local stores
@@ -226,7 +241,7 @@ async fn a_part_of_a_file_with_another_size_or_checksum_is_refused() -> Result<(
         let (right, other) = (&put.sha256_hex, Sha256Hex::try_new("0".repeat(64))?);
         for (size, sha256, opens) in [(17, right, true), (18, right, false), (17, &other, false)] {
             let part = registry
-                .open_range(&put.blob_ref, 0, Some(3), Some(size), Some(sha256))
+                .open_range(&put.blob_ref, 0, Some(3), Some(size), sha256)
                 .await;
             assert_eq!(part.is_ok(), opens, "{name}: {size} {sha256}");
         }

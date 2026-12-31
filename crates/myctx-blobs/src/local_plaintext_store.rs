@@ -8,21 +8,18 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Context as _;
 use myctx_types::Sha256Hex;
-use myctx_types::blob::{
-    BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobPutResult, BlobRef,
-    BoxFuture,
-};
+use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use rustix::fs::OFlags;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, ReadBuf};
 use uuid::Uuid;
 
-use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc};
-use crate::layout::{LocalStoreError, is_shard_name, refuse_encrypted_store};
-use crate::pinned_dir::{
-    DirError, PinnedDir, checked_metadata_effective_timestamp, invalid_timestamp_sentinel,
+use crate::blob_store::{
+    BlobDeleteBatchResult, BlobListEntry, BlobListPage, BlobRangeStream, BlobStore, BlobStoreGc,
 };
+use crate::layout::{LocalStoreError, is_shard_name, refuse_encrypted_store};
+use crate::pinned_dir::{DirError, PinnedDir, checked_metadata_effective_timestamp};
 
 /// Chunk size for streaming uploads to `.tmp/` (`64 KiB` keeps RAM O(1)).
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
@@ -131,10 +128,13 @@ impl LocalPlaintextBlobStore {
                 "LocalPlaintextBlobStore was opened read-only and cannot delete blobs.".to_string(),
             ));
         }
+        let Some(listed_at) = blob.modified_at else {
+            return Ok(false);
+        };
         let path = self.blob_path(Self::extract_local_sha256(&blob.blob_ref)?);
         // Leave a new copy where it is. If the process ends after the move, a file in `.tmp` is lost.
         if let Ok(meta) = tokio::fs::symlink_metadata(&path).await
-            && meta.modified().map_err(BlobError::Io)? > blob.modified_at
+            && meta.modified().map_err(BlobError::Io)? > listed_at
         {
             return Ok(false);
         }
@@ -154,7 +154,7 @@ impl LocalPlaintextBlobStore {
             .await
             .and_then(|meta| meta.modified())
             .map_err(BlobError::Io)?;
-        if written <= blob.modified_at {
+        if written <= listed_at {
             tokio::fs::remove_file(&moved)
                 .await
                 .map_err(BlobError::Io)?;
@@ -329,16 +329,14 @@ impl BlobStore for LocalPlaintextBlobStore {
         start: u64,
         end_inclusive: Option<u64>,
         expected_size: Option<u64>,
-        expected_sha256: Option<&Sha256Hex>,
+        expected_sha256: &Sha256Hex,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
-        let expected_sha256 = expected_sha256.cloned();
+        let expected_sha256 = expected_sha256.clone();
         Box::pin(async move {
             let sha256_hex = Self::extract_local_sha256(&blob_ref)?;
             let expected = sha256_hex.clone();
-            if let Some(ref exp_sha) = expected_sha256
-                && !bool::from(sha256_hex.as_bytes().ct_eq(exp_sha.as_bytes()))
-            {
+            if !bool::from(sha256_hex.as_bytes().ct_eq(expected_sha256.as_bytes())) {
                 return Err(BlobError::Internal(anyhow::anyhow!(
                     "local blob digest does not match expected checksum"
                 )));
@@ -719,8 +717,7 @@ fn shard_blobs(dir: &Path, prefix: &str, after: &str) -> Result<Vec<BlobListEntr
                 key: format!("sha256/{}/{}/{hex}", &hex[..2], &hex[2..4]),
                 blob_ref: BlobRef::LocalSha256(sha256_hex.clone()),
                 size_bytes: meta.len(),
-                modified_at: checked_metadata_effective_timestamp(&meta)
-                    .unwrap_or_else(invalid_timestamp_sentinel),
+                modified_at: checked_metadata_effective_timestamp(&meta),
             }))
         })
         .filter_map(std::io::Result::transpose)
@@ -862,7 +859,7 @@ mod tests {
                 5,
                 Some(14),
                 Some(res1.size_bytes),
-                Some(&res1.sha256_hex),
+                &res1.sha256_hex,
             )
             .await?;
         assert_eq!(range.total_size, payload.len() as u64);
@@ -890,7 +887,7 @@ mod tests {
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
         let read = async |blob: &BlobPutResult, start, end| -> anyhow::Result<(Vec<u8>, bool)> {
             let mut stream = store
-                .open_range(&blob.blob_ref, start, end, None, Some(&blob.sha256_hex))
+                .open_range(&blob.blob_ref, start, end, None, &blob.sha256_hex)
                 .await?;
             let mut out = Vec::new();
             let ok = stream.reader.read_to_end(&mut out).await.is_ok();
@@ -937,7 +934,7 @@ mod tests {
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
         let put = store.put(Box::pin(&b"0123456789"[..]), 1024).await?;
         let opened = store
-            .open_range(&put.blob_ref, start, end, None, None)
+            .open_range(&put.blob_ref, start, end, None, &put.sha256_hex)
             .await;
         let Some(expected) = expected else {
             assert!(matches!(opened, Err(BlobError::BadRequest(_))));
@@ -952,12 +949,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_from_before_1970_is_listed_without_a_date_and_never_deleted()
+    -> anyhow::Result<()> {
+        let root = temp_root("no-date");
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
+        let put = store.put(Box::pin(&b"scan"[..]), 1024).await?;
+        fs::File::open(store.blob_path(&put.sha256_hex))?
+            .set_modified(SystemTime::UNIX_EPOCH - Duration::from_secs(86_400))?;
+        let listed = store.list_page(None, 10).await?.entries;
+        assert!(
+            matches!(&listed[..], [file] if file.modified_at.is_none()),
+            "{listed:?}"
+        );
+        assert!(store.delete_batch(&listed).await?.deleted.is_empty());
+        assert_eq!(store.size(&put.blob_ref).await?, Some(4));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_file_with_another_size_than_recorded_is_not_opened() -> anyhow::Result<()> {
         let root = temp_root("other-size");
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
         let put = store.put(Box::pin(&b"0123456789"[..]), 1024).await?;
         let opened = store
-            .open_range(&put.blob_ref, 0, None, Some(11), None)
+            .open_range(&put.blob_ref, 0, None, Some(11), &put.sha256_hex)
             .await;
         assert!(matches!(
             opened,
@@ -1038,7 +1053,8 @@ mod tests {
         let target = root.join("outside.txt");
         fs::write(&target, b"secret")?;
         let fake_hex = "a".repeat(64);
-        let fake_ref = BlobRef::LocalSha256(Sha256Hex::try_new(&fake_hex)?);
+        let sha256 = Sha256Hex::try_new(&fake_hex)?;
+        let fake_ref = BlobRef::LocalSha256(sha256.clone());
         let shard = root.join("sha256").join("aa").join("aa");
         fs::create_dir_all(&shard)?;
         std::os::unix::fs::symlink(&target, shard.join(&fake_hex))?;
@@ -1048,7 +1064,7 @@ mod tests {
             Err(BlobError::Forbidden(_))
         ));
         assert!(matches!(
-            store.open_range(&fake_ref, 0, None, None, None).await,
+            store.open_range(&fake_ref, 0, None, None, &sha256).await,
             Err(BlobError::Forbidden(_))
         ));
         // list_page skips symlinks
@@ -1212,7 +1228,7 @@ mod tests {
                 0,
                 None,
                 Some(put.size_bytes),
-                Some(&put.sha256_hex),
+                &put.sha256_hex,
             )
             .await?;
         let mut read_back = Vec::new();

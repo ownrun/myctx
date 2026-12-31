@@ -12,25 +12,21 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures_util::future::{Either, select};
 use futures_util::{Stream, StreamExt as _};
-use myctx_types::blob::{
-    BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
-    LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
-};
+use myctx_types::blob::BlobError;
 use myctx_types::{BlobId, GenerationCommitment, GenerationId, Sha256Hex, StoreId};
 use sha2::{Digest as _, Sha256};
 
 pub use crate::crypto::CheckpointError;
 use crate::crypto::{
-    FileKey, GenerationKey, RecordSealer, SHA256_CHECKPOINT_BYTES, deserialize_sha256_checkpoint,
-    open_lcb2_footer, serialize_sha256_checkpoint, unwrap_file_key, wrap_file_key,
+    FileKey, GenerationKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
+    LCB2_RECORD_OVERHEAD_BYTES, RecordSealer, SHA256_CHECKPOINT_BYTES,
+    deserialize_sha256_checkpoint, lcb2_ciphertext_len, open_lcb2_footer,
+    serialize_sha256_checkpoint, unwrap_file_key, wrap_file_key,
 };
-use crate::options::{RecipientPolicy, S3StoreOptions};
-use crate::s3::MAX_UPLOAD_PARTS;
+use crate::options::{MIN_CHUNKS_PER_PART, RecipientPolicy, S3StoreOptions};
+use crate::s3::{ByteRange, MAX_UPLOAD_PARTS};
 pub use crate::s3::{CompletedPart, S3Error};
 use crate::s3_encrypted_store::S3EncryptedBlobStore;
-
-/// Minimum `LCB2` chunks per non-final multipart part (`5 * 1_048_616 B = 5_243_080 B >= 5 MiB`).
-const MIN_CHUNKS_PER_PART: u64 = 5;
 
 /// How a file is divided into parts. Each part has whole chunks, only the last one can end earlier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +64,9 @@ impl MultipartFraming {
         let provider_max = u64::from(store.provider_max_chunks_per_part);
         let max_proxied = u64::from(max_proxied_chunks_per_part);
 
-        let per_part = configured.max(for_part_limit).max(MIN_CHUNKS_PER_PART);
+        let per_part = configured
+            .max(for_part_limit)
+            .max(u64::from(MIN_CHUNKS_PER_PART));
         if per_part > max_proxied {
             return Err(BlobError::PayloadTooLarge(format!(
                 "File requires {per_part} chunks per part, exceeding max_proxied_chunks_per_part ({max_proxied})."
@@ -161,7 +159,6 @@ impl S3EncryptedBlobStore {
         let (gen_id, generation_key) = self.keys().key_for_writing(
             self.store_name(),
             self.options().encryption.recipient_policy,
-            None,
         )?;
         let gen_commitment = generation_key
             .commitment(store_id, gen_id)
@@ -418,47 +415,20 @@ impl ResumedUpload {
             return FinishedUpload::Damaged(anyhow::anyhow!("ciphertext length overflow"));
         };
 
-        let range = format!(
-            "bytes={}-{}",
-            expected_ct_len - LCB2_FOOTER_BYTES,
-            expected_ct_len - 1
-        );
-        let resp = match self
-            .store
-            .s3_client()
-            .get_object(&saved.s3_key, Some(&range), None)
-            .await
-        {
-            Ok(r) => r,
+        let range = ByteRange::Span {
+            first: expected_ct_len - LCB2_FOOTER_BYTES,
+            last: expected_ct_len - 1,
+            total: expected_ct_len,
+        };
+        let client = self.store.s3_client();
+        let resp = match client.get_range(&saved.s3_key, range, None).await {
+            Ok((resp, _)) => resp,
             Err(S3Error::NotFound { .. }) => return FinishedUpload::Absent,
-            Err(S3Error::RangeNotSatisfiable { message, .. }) => {
-                return FinishedUpload::Damaged(anyhow::anyhow!(
-                    "S3 416 Range Not Satisfiable on EOF footer fetch: {message}"
-                ));
+            Err(err @ (S3Error::RangeNotSatisfiable { .. } | S3Error::OtherRange { .. })) => {
+                return FinishedUpload::Damaged(err.into());
             }
             Err(err) => return FinishedUpload::Unchecked(err),
         };
-
-        let Some(cr) = resp.content_range else {
-            return FinishedUpload::Damaged(anyhow::anyhow!(
-                "missing Content-Range header on EOF footer fetch"
-            ));
-        };
-        if cr.total != expected_ct_len
-            || cr.start != expected_ct_len - LCB2_FOOTER_BYTES
-            || cr.end_inclusive != expected_ct_len - 1
-        {
-            return FinishedUpload::Damaged(anyhow::anyhow!(
-                "EOF footer Content-Range mismatch: got {cr:?}, expected total {expected_ct_len}"
-            ));
-        }
-        if let Some(cl) = resp.content_length
-            && cl != LCB2_FOOTER_BYTES
-        {
-            return FinishedUpload::Damaged(anyhow::anyhow!(
-                "EOF footer Content-Length {cl} != {LCB2_FOOTER_BYTES}"
-            ));
-        }
         let etag = resp.etag.clone();
         let footer_bytes = match resp.into_bytes_bounded(LCB2_FOOTER_BYTES as usize).await {
             Ok(b) => b,

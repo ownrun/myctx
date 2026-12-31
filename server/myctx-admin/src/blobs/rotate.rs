@@ -288,16 +288,13 @@ async fn rotate_gen_one_row_inner(
     }
 
     let stream = store
-        .open_range(&old_ref, 0, None, expected_size, Some(&expected_sha256))
+        .open_range(&old_ref, 0, None, expected_size, &expected_sha256)
         .await
         .with_context(|| format!("failed opening source blob {}", cand.uri))?;
     let max_bytes = stream.total_size;
-    let put = store
-        .put_with_gen(stream.reader, max_bytes, to_gen)
-        .await
-        .with_context(|| {
-            format!("failed re-encrypting blob under generation {to_gen} for store {store_name:?}")
-        })?;
+    let put = store.put(stream.reader, max_bytes).await.with_context(|| {
+        format!("failed re-encrypting blob under generation {to_gen} for store {store_name:?}")
+    })?;
 
     if put.size_bytes != max_bytes {
         anyhow::bail!(

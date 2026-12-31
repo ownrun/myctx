@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use myctx_types::LCB2_CHUNK_BYTES;
+use myctx_blobs::LCB2_CHUNK_BYTES;
 
 #[derive(Debug, Clone)]
 pub struct FileOptions {

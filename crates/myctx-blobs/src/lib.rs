@@ -37,8 +37,13 @@ mod s3_encrypted_store;
 pub mod uploads;
 
 pub use backup::local_store_backup_paths;
-pub use blob_store::{BlobRangeStream, BlobStore, BlobStoreGc};
-pub use crypto::VerifiedBlobReport;
+pub use blob_store::{
+    BlobDeleteBatchResult, BlobListEntry, BlobListPage, BlobRangeStream, BlobStore, BlobStoreGc,
+};
+pub use crypto::{
+    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, VerifiedBlobReport,
+    lcb2_ciphertext_len,
+};
 pub use encrypted_store::EncryptedStore;
 pub use key_files::OpenStoreError;
 pub use layout::LocalStoreError;

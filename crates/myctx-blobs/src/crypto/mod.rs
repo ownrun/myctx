@@ -5,10 +5,11 @@ mod upload_state;
 
 pub use key_file::{GenerationKey, KeyFileContents, KeyFileError, MAX_KEY_FILE_BYTES, StoreKeys};
 pub use lcb2::{
-    AuthenticatedLcb2Footer, FileKey, Lcb2RangePlan, RecoveredBlobInfo,
-    decrypt_lcb2_reader_to_writer, encrypt_lcb2_bytes, plan_lcb2_range,
+    AuthenticatedLcb2Footer, FileKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
+    Lcb2RangePlan, RecoveredBlobInfo, decrypt_lcb2_reader_to_writer, encrypt_lcb2_bytes,
+    lcb2_ciphertext_len, plan_lcb2_range,
 };
-pub(crate) use lcb2::{RecordSealer, open_lcb2_footer};
+pub(crate) use lcb2::{LCB2_RECORD_OVERHEAD_BYTES, RecordSealer, open_lcb2_footer};
 pub use lcb2_stream::VerifiedBlobReport;
 pub(crate) use lcb2_stream::{
     Lcb2StreamEncryptor, build_lcb2_decrypt_stream, decrypt_small_lcb2_to_range_stream,

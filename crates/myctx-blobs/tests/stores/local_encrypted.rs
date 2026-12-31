@@ -10,12 +10,13 @@ use anyhow::{Context as _, Result};
 use myctx_blobs::maintenance::{RecoverBlobFromFileOptions, recover_blob_from_file};
 use myctx_blobs::options::{KeyLocation, LocalEncryptedOptions, RecipientPolicy};
 use myctx_blobs::{
-    BlobStore, BlobStoreGc, EncryptedStore, LocalEncryptedBlobStore, LocalEncryptedGcStore,
-    LocalStoreError, OpenStoreError, StoreRegistry,
+    BlobListEntry, BlobStore, BlobStoreGc, EncryptedStore, LCB2_CHUNK_BYTES,
+    LocalEncryptedBlobStore, LocalEncryptedGcStore, LocalStoreError, OpenStoreError, StoreRegistry,
+    lcb2_ciphertext_len,
 };
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{TestLocalEncFixture, init_test_keys};
-use myctx_types::blob::{BlobError, BlobListEntry, BlobRef, LCB2_CHUNK_BYTES, lcb2_ciphertext_len};
+use myctx_types::blob::{BlobError, BlobRef};
 use myctx_types::{BlobId, Sha256Hex, StoreId, StoreName};
 use rstest::rstest;
 use tokio::io::AsyncReadExt as _;
@@ -71,7 +72,7 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
                 0,
                 None,
                 Some(put.size_bytes),
-                Some(&put.sha256_hex),
+                &put.sha256_hex,
             )
             .await?;
         let mut got = Vec::new();
@@ -96,7 +97,7 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
                     start,
                     Some(end),
                     Some(put.size_bytes),
-                    Some(&put.sha256_hex),
+                    &put.sha256_hex,
                 )
                 .await?;
             assert_eq!(range.content_length, end - start + 1);
@@ -389,7 +390,7 @@ async fn cleanup_lists_only_files_in_their_own_folder() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_file_is_deleted_only_once() -> Result<()> {
+async fn deleting_says_whether_the_file_was_there() -> Result<()> {
     let fx =
         TestLocalEncFixture::open_new("local-enc-delete", "local_enc", RecipientPolicy::PqRequired)
             .await?;
@@ -398,8 +399,8 @@ async fn a_file_is_deleted_only_once() -> Result<()> {
         .put(Box::pin(Cursor::new(b"scan".to_vec())), 1024)
         .await?;
     assert!(fx.store.delete(&put.blob_ref).await?);
-    assert!(!fx.store.delete(&put.blob_ref).await?);
     assert_eq!(fx.store.size(&put.blob_ref).await?, None);
+    assert!(!fx.store.delete(&put.blob_ref).await?);
     Ok(())
 }
 
@@ -455,7 +456,7 @@ async fn a_range_must_start_in_the_file_and_may_end_after_it(
     let put = fx.store.put(Box::pin(&b"0123456789"[..]), 1024).await?;
     let opened = fx
         .store
-        .open_range(&put.blob_ref, start, end, None, None)
+        .open_range(&put.blob_ref, start, end, None, &put.sha256_hex)
         .await;
     let Some(expected) = expected else {
         assert!(matches!(opened, Err(BlobError::BadRequest(_))));
@@ -521,7 +522,7 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     ] {
         let opened = fx
             .store
-            .open_range(&put.blob_ref, 0, None, Some(size), Some(sha256))
+            .open_range(&put.blob_ref, 0, None, Some(size), sha256)
             .await;
         assert_refused(opened, reason);
     }
@@ -582,7 +583,7 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     };
     let fifo_err = fx
         .store
-        .open_range(&fifo_ref, 0, None, None, None)
+        .open_range(&fifo_ref, 0, None, None, &put.sha256_hex)
         .await
         .err()
         .context("FIFO must be rejected")?;
@@ -593,7 +594,7 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     let refused = fs::File::open(&blob_path).is_err();
     let unreadable = fx
         .store
-        .open_range(&put.blob_ref, 0, None, None, None)
+        .open_range(&put.blob_ref, 0, None, None, &put.sha256_hex)
         .await;
     fs::set_permissions(&blob_path, fs::Permissions::from_mode(0o600))?;
     // The user root may read every file.
@@ -688,5 +689,36 @@ async fn warnings_name_keys_that_are_not_regular_files() -> Result<()> {
             r#"non-canonical key filename "gen-9.age (non-regular)" in keys/"#,
         ]
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_file_from_before_1970_is_listed_without_a_date_and_never_deleted() -> Result<()> {
+    let fx = TestLocalEncFixture::open_new(
+        "local-enc-no-date",
+        "local_enc",
+        RecipientPolicy::PqRequired,
+    )
+    .await?;
+    let put = fx.store.put(Box::pin(Cursor::new(b"scan")), 1024).await?;
+    let BlobRef::StoreV1 { blob_id, .. } = &put.blob_ref else {
+        anyhow::bail!("not an encrypted file: {:?}", put.blob_ref);
+    };
+    let (outer, inner) = blob_id.shard_components();
+    let path = fx.root.join("blobs").join(outer).join(inner);
+    fs::File::open(path.join(blob_id.to_string()))?
+        .set_modified(SystemTime::UNIX_EPOCH - Duration::from_secs(86_400))?;
+    let cleanup = LocalEncryptedGcStore::open(fx.store_name.clone(), &fx.root, fx.store_id)?;
+    let listed = cleanup.list_page(None, 10).await?.entries;
+    assert!(
+        matches!(&listed[..], [file] if file.modified_at.is_none()),
+        "{listed:?}"
+    );
+    let done = cleanup.delete_batch(&listed).await?;
+    assert!(
+        done.deleted.is_empty() && done.failed.is_empty(),
+        "{done:?}"
+    );
+    assert_eq!(fx.store.size(&put.blob_ref).await?, Some(4));
     Ok(())
 }

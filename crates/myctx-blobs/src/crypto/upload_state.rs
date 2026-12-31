@@ -1,14 +1,13 @@
 use chacha20poly1305::aead::{self, Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use myctx_secret::KeyLengthError;
-use myctx_types::blob::LCB2_MAX_PLAINTEXT_BYTES;
 use myctx_types::{BlobId, GenerationId, StoreId};
 use rand::Rng as _;
 use sha2::Sha256;
 use sha2::digest::common::hazmat::{DeserializeStateError, SerializableState, SerializedState};
 
 use crate::crypto::key_file::GenerationKey;
-use crate::crypto::lcb2::{FileKey, LCB2_NONCE_BYTES};
+use crate::crypto::lcb2::{FileKey, LCB2_MAX_PLAINTEXT_BYTES, LCB2_NONCE_BYTES};
 
 /// 14-byte domain-separated prefix for wrapped file key AAD.
 const WRAPPED_FILE_KEY_AAD_PREFIX: &[u8; 14] = b"LCB2-UPLOAD-V2";

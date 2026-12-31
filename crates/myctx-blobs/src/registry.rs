@@ -326,10 +326,10 @@ impl BlobStore for StoreRegistry {
         start: u64,
         end_inclusive: Option<u64>,
         expected_size: Option<u64>,
-        expected_sha256: Option<&Sha256Hex>,
+        expected_sha256: &Sha256Hex,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
-        let expected_sha256 = expected_sha256.cloned();
+        let expected_sha256 = expected_sha256.clone();
         Box::pin(async move {
             let target = self.resolve_for_ref(&blob_ref)?;
             target
@@ -338,7 +338,7 @@ impl BlobStore for StoreRegistry {
                     start,
                     end_inclusive,
                     expected_size,
-                    expected_sha256.as_ref(),
+                    &expected_sha256,
                 )
                 .await
         })

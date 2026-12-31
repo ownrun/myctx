@@ -1,10 +1,8 @@
 use std::pin::Pin;
+use std::time::SystemTime;
 
 use myctx_types::Sha256Hex;
-use myctx_types::blob::{
-    BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobPutResult, BlobRef,
-    BoxFuture,
-};
+use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use tokio::io::AsyncRead;
 
 /// Opened byte range stream over a server-managed blob.
@@ -14,6 +12,32 @@ pub struct BlobRangeStream {
     pub start: u64,
     pub end_inclusive: u64,
     pub content_length: u64,
+}
+
+/// Single entry returned by paginated `BlobStoreGc::list_page` enumeration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobListEntry {
+    pub blob_ref: BlobRef,
+    /// Backend-specific object key (e.g. `<prefix>/blobs/hh/jj/<uuidv7>` or `sha256/hh/jj/<hex>`).
+    pub key: String,
+    pub size_bytes: u64,
+    /// When it was stored. `None` if the disk has no usable date. Then nobody knows its age, so it is never deleted.
+    pub modified_at: Option<SystemTime>,
+}
+
+/// Single page returned by `BlobStoreGc::list_page`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobListPage {
+    pub entries: Vec<BlobListEntry>,
+    /// Opaque continuation token for the next `list_page` call, or `None` when complete.
+    pub next_cursor: Option<String>,
+}
+
+/// Batch deletion report returned by `BlobStoreGc::delete_batch`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BlobDeleteBatchResult {
+    pub deleted: Vec<BlobRef>,
+    pub failed: Vec<(BlobRef, String)>,
 }
 
 /// Server-owned blob storage interface supporting local `blob:sha256/*` and named `store:<name>/v1/*` backends.
@@ -27,7 +51,7 @@ pub trait BlobStore: Send + Sync {
 
     /// Open a managed blob for full or HTTP `Range` streaming.
     ///
-    /// The caller passes the size and the SHA-256 that it recorded, if it has them. A file with others is refused.
+    /// The caller passes the SHA-256 that it recorded, and the size if it has it. A file with others is refused.
     /// With the size, a store in S3 can read a small file with one request.
     ///
     /// In the stores of this crate, reading the whole file checks it against its SHA-256: damaged contents end with
@@ -38,14 +62,14 @@ pub trait BlobStore: Send + Sync {
         start: u64,
         end_inclusive: Option<u64>,
         expected_size: Option<u64>,
-        expected_sha256: Option<&Sha256Hex>,
+        expected_sha256: &Sha256Hex,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>>;
 
     /// The size of the file in bytes, without reading its contents. `None` if the store does not have it.
     fn size(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<u64>, BlobError>>;
 
     /// Delete a blob that no file uses. The server does so when an upload fails. Garbage collection uses
-    /// [`BlobStoreGc::delete_batch`].
+    /// [`BlobStoreGc::delete_batch`]. Returns `false` if the store did not have it.
     fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>>;
 }
 

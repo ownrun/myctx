@@ -1001,7 +1001,7 @@ pub async fn check_attachment(
             0,
             None,
             Some(expected.len() as u64),
-            Some(&Sha256Hex::try_new(sha256_hex(expected))?),
+            &Sha256Hex::try_new(sha256_hex(expected))?,
         )
         .await?;
     let mut data = Vec::new();

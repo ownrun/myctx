@@ -5,14 +5,14 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
-use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture, LCB2_FOOTER_BYTES};
-use myctx_types::{BlobId, GenerationId, Sha256Hex, StoreName};
+use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
+use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
 use crate::crypto::{
-    AuthenticatedLcb2Footer, StoreKeys, VerifiedBlobReport, build_lcb2_decrypt_stream,
-    decrypt_small_lcb2_to_range_stream, encrypt_lcb2_stream_to_writer,
+    AuthenticatedLcb2Footer, LCB2_FOOTER_BYTES, StoreKeys, VerifiedBlobReport,
+    build_lcb2_decrypt_stream, decrypt_small_lcb2_to_range_stream, encrypt_lcb2_stream_to_writer,
     open_and_validate_lcb2_footer, plan_lcb2_range, verify_lcb2_blob_with_footer,
 };
 use crate::key_files::{LocalKeyFiles, OpenStoreError, open_store_keys};
@@ -108,30 +108,15 @@ impl LocalEncryptedBlobStore {
         Ok(())
     }
 
-    /// Encrypt and publish a stream explicitly under `target_gen_id`, allocating a fresh UUIDv7
-    /// `BlobId` and fresh 32-byte OS CSPRNG `file_key`.
-    pub async fn put_with_gen(
+    /// Encrypts the file with the active key. It gets a new ID and a key of its own.
+    async fn encrypt_and_store(
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-        target_gen_id: GenerationId,
     ) -> Result<BlobPutResult, BlobError> {
-        self.put_in_generation(reader, max_bytes, Some(target_gen_id))
-            .await
-    }
-
-    /// `gen_id` is `None` for the active generation.
-    async fn put_in_generation(
-        &self,
-        reader: Pin<Box<dyn AsyncRead + Send>>,
-        max_bytes: u64,
-        gen_id: Option<GenerationId>,
-    ) -> Result<BlobPutResult, BlobError> {
-        let (gen_id, generation_key) = self.keys.key_for_writing(
-            &self.store_name,
-            self.options.encryption.recipient_policy,
-            gen_id,
-        )?;
+        let (gen_id, generation_key) = self
+            .keys
+            .key_for_writing(&self.store_name, self.options.encryption.recipient_policy)?;
         let store_id = self.keys.store_id();
         let blob_id = BlobId::now_v7();
         let blob_name = blob_id.to_string();
@@ -343,7 +328,7 @@ impl BlobStore for LocalEncryptedBlobStore {
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
     ) -> BoxFuture<'_, Result<BlobPutResult, BlobError>> {
-        Box::pin(self.put_in_generation(reader, max_bytes, None))
+        Box::pin(self.encrypt_and_store(reader, max_bytes))
     }
 
     fn open_range(
@@ -352,14 +337,14 @@ impl BlobStore for LocalEncryptedBlobStore {
         start: u64,
         end_inclusive: Option<u64>,
         expected_size: Option<u64>,
-        expected_sha256: Option<&Sha256Hex>,
+        expected_sha256: &Sha256Hex,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
-        let expected_sha256 = expected_sha256.cloned();
+        let expected_sha256 = expected_sha256.clone();
         Box::pin(async move {
             let blob_id = blob_ref.blob_id_in(&self.store_name)?;
             let (std_file, footer, total_ct_len) = self
-                .open_pinned_blob_and_footer(blob_id, expected_size, expected_sha256.as_ref())
+                .open_pinned_blob_and_footer(blob_id, expected_size, Some(&expected_sha256))
                 .await?;
 
             let plan = plan_lcb2_range(footer.header.plaintext_len, start, end_inclusive)
@@ -375,7 +360,6 @@ impl BlobStore for LocalEncryptedBlobStore {
                 let keys = self.keys.clone();
                 let store_name = self.store_name.clone();
                 let exp_pt = footer.header.plaintext_len;
-                let exp_sha = expected_sha256.clone();
                 return tokio::task::spawn_blocking(
                     move || -> Result<BlobRangeStream, BlobError> {
                         let mut file = std_file;
@@ -394,7 +378,7 @@ impl BlobStore for LocalEncryptedBlobStore {
                             &store_name,
                             blob_id,
                             Some(exp_pt),
-                            exp_sha.as_ref(),
+                            Some(&expected_sha256),
                         )
                     },
                 )

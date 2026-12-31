@@ -234,7 +234,7 @@ pub async fn recover_blob_from_store(
             0,
             None,
             Some(footer.plaintext_len),
-            Some(&footer.plaintext_sha256_hex),
+            &footer.plaintext_sha256_hex,
         )
         .await
         .with_context(|| {

@@ -5,16 +5,14 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use bytes::Bytes;
 use myctx_age_keys::AgeIdentities;
-use myctx_types::blob::{
-    BlobError, BlobPutResult, BlobRef, BoxFuture, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES,
-    LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len,
-};
+use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, GenerationId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
 use crate::crypto::{
-    AuthenticatedLcb2Footer, GenerationKey, Lcb2RangePlan, StoreKeys, encrypt_lcb2_bytes,
+    AuthenticatedLcb2Footer, GenerationKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES,
+    LCB2_FULL_RECORD_BYTES, Lcb2RangePlan, StoreKeys, encrypt_lcb2_bytes, lcb2_ciphertext_len,
     plan_lcb2_range,
 };
 use crate::crypto::{
@@ -24,7 +22,7 @@ use crate::crypto::{
 };
 use crate::key_files::{OpenStoreError, S3KeyFiles, open_store_keys};
 use crate::options::{S3Credentials, S3StoreOptions};
-use crate::s3::{CompletedPart, MAX_UPLOAD_PARTS, PutCondition, S3Client, S3Error};
+use crate::s3::{ByteRange, CompletedPart, MAX_UPLOAD_PARTS, PutCondition, S3Client, S3Error};
 use crate::s3_encrypted_store::gc::S3EncryptedGcStore;
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) S3-compatible blob store.
@@ -167,27 +165,24 @@ impl S3EncryptedBlobStore {
         expected_sha256: Option<&Sha256Hex>,
     ) -> Result<(AuthenticatedLcb2Footer, String, u64), BlobError> {
         let key = self.options.connection.blob_object_key(blob_id);
-        let (range_header, expected_ct_len_opt) = match expected_size {
-            Some(exp_pt_len) => {
-                let exp_ct = lcb2_ciphertext_len(exp_pt_len).ok_or_else(|| {
+        let range = match expected_size {
+            Some(size) => {
+                let total = lcb2_ciphertext_len(size).ok_or_else(|| {
                     BlobError::Internal(anyhow::anyhow!(
-                        "expected_size {exp_pt_len} exceeds LCB2_MAX_PLAINTEXT_BYTES"
+                        "expected_size {size} exceeds LCB2_MAX_PLAINTEXT_BYTES"
                     ))
                 })?;
-                (
-                    format!("bytes={}-{}", exp_ct - LCB2_FOOTER_BYTES, exp_ct - 1),
-                    Some(exp_ct),
-                )
+                ByteRange::Span {
+                    first: total - LCB2_FOOTER_BYTES,
+                    last: total - 1,
+                    total,
+                }
             }
-            None => (format!("bytes=-{LCB2_FOOTER_BYTES}"), None),
+            None => ByteRange::Last(LCB2_FOOTER_BYTES),
         };
 
-        let resp = match self
-            .client
-            .get_object(&key, Some(&range_header), None)
-            .await
-        {
-            Ok(r) => r,
+        let (resp, total_ct_len) = match self.client.get_range(&key, range, None).await {
+            Ok(found) => found,
             Err(S3Error::NotFound { .. }) => {
                 return Err(BlobError::NotFound("Blob not found.".to_string()));
             }
@@ -199,34 +194,6 @@ impl S3EncryptedBlobStore {
                 ));
             }
         };
-
-        let cr = resp.content_range.ok_or_else(|| {
-            BlobError::Internal(anyhow::anyhow!(
-                "S3 EOF footer Range response missing Content-Range for {key}"
-            ))
-        })?;
-        let total_ct_len = cr.total;
-        if let Some(exp_ct) = expected_ct_len_opt
-            && (total_ct_len != exp_ct
-                || cr.start != exp_ct - LCB2_FOOTER_BYTES
-                || cr.end_inclusive != exp_ct - 1)
-        {
-            return Err(BlobError::Internal(anyhow::anyhow!(
-                "S3 EOF footer Content-Range mismatch for {key}: got {cr:?}, expected total {exp_ct}"
-            )));
-        }
-        if cr.end_inclusive - cr.start + 1 != LCB2_FOOTER_BYTES {
-            return Err(BlobError::Internal(anyhow::anyhow!(
-                "S3 EOF footer Content-Range span != 160 for {key}: {cr:?}"
-            )));
-        }
-        if let Some(cl) = resp.content_length
-            && cl != LCB2_FOOTER_BYTES
-        {
-            return Err(BlobError::Internal(anyhow::anyhow!(
-                "S3 EOF footer Content-Length {cl} != 160 for {key}"
-            )));
-        }
 
         let footer_etag = resp.etag.clone().ok_or_else(|| {
             BlobError::Internal(anyhow::anyhow!(
@@ -264,13 +231,13 @@ impl S3EncryptedBlobStore {
         plan: Lcb2RangePlan,
     ) -> Result<Pin<Box<dyn AsyncRead + Send>>, BlobError> {
         let key = self.options.connection.blob_object_key(blob_id);
-        let payload_range = format!("bytes={}-{}", plan.ct_start, plan.ct_end);
-        let resp = match self
-            .client
-            .get_object(&key, Some(&payload_range), Some(footer_etag))
-            .await
-        {
-            Ok(r) => r,
+        let range = ByteRange::Span {
+            first: plan.ct_start,
+            last: plan.ct_end,
+            total: plan.total_ct_len,
+        };
+        let (resp, _) = match self.client.get_range(&key, range, Some(footer_etag)).await {
+            Ok(found) => found,
             Err(S3Error::NotFound { .. }) => {
                 return Err(BlobError::NotFound("Blob not found.".to_string()));
             }
@@ -282,61 +249,18 @@ impl S3EncryptedBlobStore {
             }
         };
 
-        let expected_payload_bytes = plan.expected_payload_bytes();
-        let cr = resp.content_range.ok_or_else(|| {
-            BlobError::Internal(anyhow::anyhow!(
-                "S3 payload Range GET missing Content-Range for {key}"
-            ))
-        })?;
-        if cr.start != plan.ct_start
-            || cr.end_inclusive != plan.ct_end
-            || cr.total != plan.total_ct_len
-        {
-            return Err(BlobError::Internal(anyhow::anyhow!(
-                "S3 payload Content-Range mismatch for {key}: got {cr:?}, expected {}-{}/{}",
-                plan.ct_start,
-                plan.ct_end,
-                plan.total_ct_len
-            )));
-        }
-        if let Some(cl) = resp.content_length
-            && cl != expected_payload_bytes
-        {
-            return Err(BlobError::Internal(anyhow::anyhow!(
-                "S3 payload Content-Length {cl} != expected {expected_payload_bytes} for {key}"
-            )));
-        }
-
         Ok(resp.into_async_read())
     }
 
-    /// Encrypt and upload a stream explicitly under `target_gen_id` (which must be loaded in this
-    /// store's `StoreKeys`), allocating a fresh `BlobId` (UUIDv7) and fresh `file_key`.
-    ///
-    /// Used by `keys rotate-gen --from <X> --to <Y>` so re-encryption targets `Y` cleanly even
-    /// when `active_gen != Y`. Always rejects `RecipientPolicy::LegacyReadOnly`.
-    pub async fn put_with_gen(
-        &self,
-        reader: Pin<Box<dyn AsyncRead + Send>>,
-        max_bytes: u64,
-        target_gen_id: GenerationId,
-    ) -> Result<BlobPutResult, BlobError> {
-        self.put_in_generation(reader, max_bytes, Some(target_gen_id))
-            .await
-    }
-
-    /// `gen_id` is `None` for the active generation.
-    async fn put_in_generation(
+    /// Encrypts the file with the active key. It gets a new ID and a key of its own.
+    async fn encrypt_and_store(
         &self,
         mut reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-        gen_id: Option<GenerationId>,
     ) -> Result<BlobPutResult, BlobError> {
-        let (gen_id, generation_key) = self.keys.key_for_writing(
-            &self.store_name,
-            self.options.encryption.recipient_policy,
-            gen_id,
-        )?;
+        let (gen_id, generation_key) = self
+            .keys
+            .key_for_writing(&self.store_name, self.options.encryption.recipient_policy)?;
         let store_id = self.keys.store_id();
         let blob_id = BlobId::now_v7();
         let cutoff_usize = usize::try_from(self.options.upload_cutoff_bytes).unwrap_or(usize::MAX);
@@ -535,7 +459,7 @@ impl BlobStore for S3EncryptedBlobStore {
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
     ) -> BoxFuture<'_, Result<BlobPutResult, BlobError>> {
-        Box::pin(self.put_in_generation(reader, max_bytes, None))
+        Box::pin(self.encrypt_and_store(reader, max_bytes))
     }
 
     fn open_range(
@@ -544,10 +468,10 @@ impl BlobStore for S3EncryptedBlobStore {
         start: u64,
         end_inclusive: Option<u64>,
         expected_size: Option<u64>,
-        expected_sha256: Option<&Sha256Hex>,
+        expected_sha256: &Sha256Hex,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
-        let expected_sha256 = expected_sha256.cloned();
+        let expected_sha256 = expected_sha256.clone();
         Box::pin(async move {
             let blob_id = blob_ref.blob_id_in(&self.store_name)?;
 
@@ -562,7 +486,7 @@ impl BlobStore for S3EncryptedBlobStore {
                 let max_ct = lcb2_ciphertext_len(self.options.upload_cutoff_bytes)
                     .and_then(|n| usize::try_from(n).ok())
                     .unwrap_or(usize::MAX);
-                let resp = match self.client.get_object(&key, None, None).await {
+                let resp = match self.client.get_object(&key).await {
                     Ok(r) => r,
                     Err(S3Error::NotFound { .. }) => {
                         return Err(BlobError::NotFound("Blob not found.".to_string()));
@@ -584,12 +508,12 @@ impl BlobStore for S3EncryptedBlobStore {
                     &self.store_name,
                     blob_id,
                     Some(exp_pt_len),
-                    expected_sha256.as_ref(),
+                    Some(&expected_sha256),
                 );
             }
 
             let (footer, footer_etag, _total_ct_len) = self
-                .fetch_authenticated_footer(blob_id, expected_size, expected_sha256.as_ref())
+                .fetch_authenticated_footer(blob_id, expected_size, Some(&expected_sha256))
                 .await?;
             let plan = plan_lcb2_range(footer.header.plaintext_len, start, end_inclusive)
                 .map_err(|e| BlobError::BadRequest(format!("Invalid byte range: {e}")))?;

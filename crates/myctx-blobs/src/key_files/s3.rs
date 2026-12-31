@@ -99,7 +99,7 @@ impl KeyFiles for S3KeyFiles {
         Box::pin(async move {
             let key = self.connection.gen_key_object_key(gen_id);
             let location = self.location(gen_id);
-            let resp = match self.client.get_object(&key, None, None).await {
+            let resp = match self.client.get_object(&key).await {
                 Err(S3Error::NotFound { .. }) => return Err(KeyStoreError::Missing(location)),
                 resp => resp.map_err(failed("reading", &location))?,
             };

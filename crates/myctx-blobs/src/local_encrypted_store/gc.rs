@@ -3,17 +3,16 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Context as _;
-use myctx_types::blob::{
-    BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobRef, BoxFuture,
-};
+use myctx_types::blob::{BlobError, BlobRef, BoxFuture};
 use myctx_types::{BlobId, StoreId, StoreName};
 use rustix::fs::FileType;
 use serde::Serialize;
 
 use crate::blob_store::BlobStoreGc;
+use crate::blob_store::{BlobDeleteBatchResult, BlobListEntry, BlobListPage};
 use crate::layout::{LocalStoreError, is_shard_name};
 use crate::local_encrypted_store::marker::{open_store_folder, open_verified_local_root};
-use crate::pinned_dir::{PinnedDir, checked_stat_effective_timestamp, invalid_timestamp_sentinel};
+use crate::pinned_dir::{PinnedDir, checked_stat_effective_timestamp};
 
 /// Summary returned by [`LocalEncryptedGcStore::sweep_tmp_orphans`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -162,7 +161,9 @@ impl BlobStoreGc for LocalEncryptedGcStore {
     ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
         let blobs_dir = self.blobs_dir.clone();
         let store_name = self.store_name.clone();
-        let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
+        // Nobody knows the age of a file without a date, so it stays.
+        let dated = blobs.iter().filter(|b| b.modified_at.is_some());
+        let blobs: Vec<BlobRef> = dated.map(|b| b.blob_ref.clone()).collect();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 delete_local_encrypted_blobs_batch_sync(&blobs_dir, &store_name, &blobs)
@@ -389,8 +390,6 @@ fn list_local_encrypted_blobs_page_sync(
                 }
 
                 let size_bytes = u64::try_from(st.st_size).unwrap_or(0);
-                let modified_at = checked_stat_effective_timestamp(&st)
-                    .unwrap_or_else(invalid_timestamp_sentinel);
                 entries.push(BlobListEntry {
                     blob_ref: BlobRef::StoreV1 {
                         store: store_name.clone(),
@@ -398,7 +397,7 @@ fn list_local_encrypted_blobs_page_sync(
                     },
                     key,
                     size_bytes,
-                    modified_at,
+                    modified_at: checked_stat_effective_timestamp(&st),
                 });
                 Ok(())
             })

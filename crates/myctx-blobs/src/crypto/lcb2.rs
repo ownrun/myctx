@@ -5,10 +5,6 @@ use chacha20poly1305::aead::{self, Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::{Hkdf, InvalidLength};
 use myctx_secret::{KeyLengthError, SecretKey};
-use myctx_types::blob::{
-    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
-    LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
-};
 use myctx_types::{BlobId, BlobIdError, GenerationId, Sha256Hex, StoreId, StoreIdError};
 use nutype::nutype;
 use rand::Rng as _;
@@ -18,6 +14,39 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::crypto::key_file::{GenerationKey, StoreKeys};
+
+/// Fixed plaintext chunk size for `LCB2` encrypted records (`2^20` = 1 MiB).
+pub const LCB2_CHUNK_BYTES: u64 = 1_048_576;
+
+/// Per-record AEAD overhead for `LCB2` (`24` B nonce + `16` B Poly1305 tag).
+pub const LCB2_RECORD_OVERHEAD_BYTES: u64 = 40;
+
+/// Full encrypted record byte length for `LCB2` (`LCB2_CHUNK_BYTES + LCB2_RECORD_OVERHEAD_BYTES`).
+pub const LCB2_FULL_RECORD_BYTES: u64 = LCB2_CHUNK_BYTES + LCB2_RECORD_OVERHEAD_BYTES;
+
+/// Fixed authenticated EOF footer length for `LCB2` (`160` bytes).
+pub const LCB2_FOOTER_BYTES: u64 = 160;
+
+/// Maximum number of `LCB2` records (`u32::MAX`, `chunk_idx` in `0..num_chunks`).
+const LCB2_MAX_CHUNKS: u64 = u32::MAX as u64;
+
+/// Maximum plaintext byte length representable in `LCB2` (`(2^32 - 1) * 1 MiB`).
+pub const LCB2_MAX_PLAINTEXT_BYTES: u64 = LCB2_MAX_CHUNKS * LCB2_CHUNK_BYTES;
+
+/// Compute exact total `LCB2` ciphertext object length `L_c` for a plaintext byte length `L_p`.
+/// Returns `None` if `plaintext_len` exceeds `LCB2_MAX_PLAINTEXT_BYTES` or overflows `u64`.
+pub fn lcb2_ciphertext_len(plaintext_len: u64) -> Option<u64> {
+    if plaintext_len == 0 {
+        return Some(LCB2_RECORD_OVERHEAD_BYTES + LCB2_FOOTER_BYTES);
+    }
+    if plaintext_len > LCB2_MAX_PLAINTEXT_BYTES {
+        return None;
+    }
+    let num_chunks = ((plaintext_len - 1) / LCB2_CHUNK_BYTES) + 1;
+    plaintext_len
+        .checked_add(num_chunks.checked_mul(LCB2_RECORD_OVERHEAD_BYTES)?)?
+        .checked_add(LCB2_FOOTER_BYTES)
+}
 
 /// 4-byte `LCB2` leading magic bytes.
 const LCB2_MAGIC: &[u8; 4] = b"LCB2";
@@ -1631,5 +1660,18 @@ pub(crate) mod tests {
             Err(RangeError::OfEmpty)
         ));
         Ok(())
+    }
+
+    #[rstest]
+    #[case::empty(0, Some(200))]
+    #[case::one_byte(1, Some(201))]
+    #[case::exact_1mib(1_048_576, Some(1_048_776))]
+    #[case::one_mib_plus_one(1_048_577, Some(1_048_817))]
+    #[case::two_point_five_mb(2_500_000, Some(2_500_280))]
+    #[case::ten_mib(10_485_760, Some(10_486_320))]
+    #[case::max_plaintext(LCB2_MAX_PLAINTEXT_BYTES, Some(LCB2_MAX_PLAINTEXT_BYTES + LCB2_MAX_CHUNKS * 40 + 160))]
+    #[case::above_max_plaintext(LCB2_MAX_PLAINTEXT_BYTES + 1, None)]
+    fn lcb2_ciphertext_len_matches_rfc_vectors(#[case] pt: u64, #[case] expected: Option<u64>) {
+        assert_eq!(lcb2_ciphertext_len(pt), expected);
     }
 }

@@ -19,7 +19,7 @@ use url::Url;
 
 use crate::options::{S3Connection, S3Credentials, S3SseMode};
 use crate::s3::types::{
-    CompleteMultipartOutput, CompletedPart, ContentRangeHeader, DeleteObjectsOutput,
+    ByteRange, CompleteMultipartOutput, CompletedPart, ContentRangeHeader, DeleteObjectsOutput,
     GetObjectOutput, HeadObjectOutput, ListObjectsV2Output, MAX_DELETE_OBJECTS_BATCH,
     MAX_UPLOAD_PARTS, PutCondition, PutObjectOutput, S3Error, normalize_etag,
 };
@@ -182,85 +182,77 @@ impl S3Client {
         }
     }
 
-    /// `GetObject`: `GET /<key>` with optional `Range` and `If-Match` headers.
+    /// `GetObject`: `GET /<key>` of a whole object.
+    pub async fn get_object(&self, key: &str) -> Result<GetObjectOutput, S3Error> {
+        let resp = self.send_get(key, &[], StatusCode::OK).await?;
+        Ok(GetObjectOutput::new(
+            extract_optional_etag(resp.headers())?,
+            parse_content_length(resp.headers())?,
+            self.request_timeout,
+            resp,
+        ))
+    }
+
+    /// `GetObject` with `Range`, and with `If-Match` if there is an ETag. Also returns the size of the whole object.
     ///
-    /// Strict protocol enforcement: when `range` is `Some(...)`, requires HTTP `206 Partial Content`
-    /// and rejects `200 OK` (preventing unbounded full-object reads from broken proxies).
-    pub async fn get_object(
+    /// Any other bytes than those of `range` are an error, also a whole object from a proxy that ignores `Range`.
+    pub async fn get_range(
         &self,
         key: &str,
-        range: Option<&str>,
+        range: ByteRange,
         if_match: Option<&str>,
-    ) -> Result<GetObjectOutput, S3Error> {
-        let normalized_if_match = match if_match {
-            Some(raw) => Some(normalize_etag(raw)?),
-            None => None,
-        };
-        let range_owned = range.map(str::to_string);
+    ) -> Result<(GetObjectOutput, u64), S3Error> {
+        let mut headers = vec![("range", range.to_string())];
+        if let Some(etag) = if_match {
+            headers.push(("if-match", normalize_etag(etag)?));
+        }
+        let resp = self
+            .send_get(key, &headers, StatusCode::PARTIAL_CONTENT)
+            .await?;
+        // First what cannot be read, so that the caller can try again. Another range is final for an upload.
+        let etag = extract_optional_etag(resp.headers())?;
+        let length = parse_content_length(resp.headers())?;
+        match parse_content_range(resp.headers())? {
+            Some(found) if range.is(found, length) => Ok((
+                GetObjectOutput::new(etag, length, self.request_timeout, resp),
+                found.total,
+            )),
+            found => Err(S3Error::OtherRange {
+                wanted: range,
+                found,
+                length,
+            }),
+        }
+    }
 
-        self.retry_loop(|| {
-            let range_owned = range_owned.clone();
-            let normalized_if_match = normalized_if_match.clone();
-            async move {
-                let mut extra_headers = Vec::new();
-                if let Some(ref r) = range_owned {
-                    extra_headers.push(("range", r.clone()));
-                }
-                if let Some(ref et) = normalized_if_match {
-                    extra_headers.push(("if-match", et.clone()));
-                }
-
-                let resp = self
-                    .send_signed_buffered_inner(
-                        Method::GET,
-                        Some(key),
-                        &[],
-                        &extra_headers,
-                        Bytes::new(),
-                        false,
-                    )
-                    .await?;
-                let status = resp.status();
-                if range_owned.is_some() {
-                    if status == StatusCode::OK {
-                        return Err(S3Error::Protocol(format!(
-                            "S3 returned 200 OK instead of 206 Partial Content for Range GET on {key}"
-                        )));
-                    }
-                    if status != StatusCode::PARTIAL_CONTENT {
-                        return Err(
-                            parse_error_response(status, resp, Some(key), self.request_timeout)
-                                .await,
-                        );
-                    }
-                } else if status != StatusCode::OK {
-                    return Err(
-                        parse_error_response(status, resp, Some(key), self.request_timeout).await,
-                    );
-                }
-
-                let headers = resp.headers();
-                let etag = extract_optional_etag(headers)?;
-                let content_length = parse_content_length(headers)?;
-                let content_range = match headers.get(http::header::CONTENT_RANGE) {
-                    Some(v) => {
-                        let s = v.to_str().map_err(|_not_text| {
-                            S3Error::Protocol("non-ASCII Content-Range header".to_string())
-                        })?;
-                        Some(ContentRangeHeader::parse(s)?)
-                    }
-                    None => None,
-                };
-
-                Ok(GetObjectOutput::new(
-                    status,
-                    etag,
-                    content_length,
-                    content_range,
-                    self.request_timeout,
-                    resp,
-                ))
+    /// Any other status than `wanted` is an error.
+    async fn send_get(
+        &self,
+        key: &str,
+        headers: &[(&str, String)],
+        wanted: StatusCode,
+    ) -> Result<reqwest::Response, S3Error> {
+        self.retry_loop(|| async move {
+            let resp = self
+                .send_signed_buffered_inner(
+                    Method::GET,
+                    Some(key),
+                    &[],
+                    headers,
+                    Bytes::new(),
+                    false,
+                )
+                .await?;
+            let status = resp.status();
+            if status == wanted {
+                return Ok(resp);
             }
+            if status == StatusCode::OK {
+                return Err(S3Error::Protocol(format!(
+                    "S3 returned 200 OK instead of 206 Partial Content for Range GET on {key}"
+                )));
+            }
+            Err(parse_error_response(status, resp, Some(key), self.request_timeout).await)
         })
         .await
     }
@@ -879,6 +871,16 @@ fn parse_content_length(headers: &HeaderMap) -> Result<Option<u64>, S3Error> {
     Ok(Some(parsed))
 }
 
+fn parse_content_range(headers: &HeaderMap) -> Result<Option<ContentRangeHeader>, S3Error> {
+    let Some(val) = headers.get(http::header::CONTENT_RANGE) else {
+        return Ok(None);
+    };
+    let s = val
+        .to_str()
+        .map_err(|_not_text| S3Error::Protocol("non-ASCII Content-Range header".to_string()))?;
+    ContentRangeHeader::parse(s).map(Some)
+}
+
 fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
     let val = headers.get(http::header::RETRY_AFTER)?;
     let s = val.to_str().ok()?.trim();
@@ -1207,7 +1209,7 @@ mod tests {
 
         // 1. Slow-drip streaming download terminates with TimedOut at the configured stream deadline.
         let out = client
-            .get_object("slow", None, None)
+            .get_object("slow")
             .await?
             .with_stream_deadline(Duration::from_millis(150));
         let mut reader = out.into_async_read();
@@ -1218,7 +1220,7 @@ mod tests {
         assert_eq!(io_err.kind(), std::io::ErrorKind::TimedOut);
 
         // 2. Slow-drip into_bytes_bounded terminates at request_timeout (1s) despite 30ms chunks.
-        let out_bytes = client.get_object("slow", None, None).await?;
+        let out_bytes = client.get_object("slow").await?;
         let Err(bytes_err) = out_bytes.into_bytes_bounded(64 * 1024).await else {
             anyhow::bail!("slow-drip into_bytes_bounded must time out");
         };
@@ -1229,7 +1231,7 @@ mod tests {
 
         // 3. Slow-drip error body terminates cleanly at request_timeout (1s) instead of hanging.
         mock.inject_next_error(StatusCode::BAD_REQUEST, "InvalidRequest", "replaced");
-        let Err(err_resp) = client.get_object("slow", None, None).await else {
+        let Err(err_resp) = client.get_object("slow").await else {
             anyhow::bail!("slow-drip 400 response must return an error");
         };
         assert!(
@@ -1284,7 +1286,7 @@ mod tests {
         // 3. S3 returning 200 OK on Range GET rejected with Protocol error
         mock.set_ignore_range_return_200(true);
         let err_range200 = client
-            .get_object("r2/retry-ok", Some("bytes=0-3"), None)
+            .get_range("r2/retry-ok", ByteRange::Last(4), None)
             .await
             .err()
             .context("200 OK on Range GET must be rejected")?;
