@@ -77,9 +77,19 @@ pub async fn missing_contents(env: &TestServer) -> Result<()> {
     let mut bytes = fs::read(&damaged)?;
     *bytes.last_mut().context("empty file")? ^= 1;
     fs::write(&damaged, bytes)?;
-    let report = run_verify_blobs_encrypted(&store, &owner, options).await?;
+    let report = run_verify_blobs_encrypted(&store, &owner, options.clone()).await?;
     assert_eq!((report.verified, report.failed), (1, 2));
     let expected = users_of_lost.map(|version| (version, "myctx-cli".to_string(), None));
+    assert_eq!(logged().await?, expected);
+
+    // The report stays, also if the log takes no entry.
+    sqlx::query(
+        "ALTER TABLE context.audit_log ADD CONSTRAINT refuse CHECK (action <> 'MISSING') NOT VALID",
+    )
+    .execute(&owner)
+    .await?;
+    let report = run_verify_blobs_encrypted(&store, &owner, options).await?;
+    assert_eq!((report.verified, report.failed), (1, 2));
     assert_eq!(logged().await?, expected);
     Ok(())
 }

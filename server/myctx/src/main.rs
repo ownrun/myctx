@@ -85,7 +85,7 @@ enum Command {
     Doctor,
     /// Manage encrypted store generation keys (`init`, `inspect`, `rewrap`, `rotate-gen`, `drain-uploads`)
     Keys(KeysArgs),
-    /// Read the contents in encrypted stores and check them against the database (must run as DB owner `context`)
+    /// Read the contents in encrypted stores and check them against the database, and note missing ones in the audit log (must run as DB owner `context`)
     VerifyBlobs(VerifyBlobsArgs),
     /// Decrypt an LCB2 blob offline from disk or directly from an encrypted store (zero Postgres dependency)
     RecoverBlob(RecoverBlobArgs),

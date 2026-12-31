@@ -73,7 +73,8 @@ USING (CASE
 END);
 
 -- Write an entry about a record. p_version is the version that the change made. It has the reason of the
--- save, so the entry has none, and the reason goes away with the version.
+-- save, so the entry has none, and the reason goes away with the version. For READ and MISSING it is the version
+-- that was opened or whose contents are missing.
 CREATE FUNCTION context.log_change(
   p_record_id uuid,
   p_action text,
