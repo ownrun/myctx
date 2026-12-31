@@ -1,8 +1,8 @@
 //! Find enabled accounts without a person, for sign-in and for work of the server.
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
-use myctx_db::db::DbPools;
-use myctx_db::{RowEntityUuid as _, RowTimestamp as _, RowValidated as _, from_sqlx};
+use myctx_transactions::db::DbPools;
+use myctx_transactions::{RowEntityUuid as _, RowTimestamp as _, RowValidated as _, from_sqlx};
 use myctx_types::{DisplayName, UserId, Username};
 use sqlx::postgres::PgRow;
 

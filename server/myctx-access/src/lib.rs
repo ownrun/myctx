@@ -20,9 +20,9 @@ pub mod users;
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_db::db::DbPools;
-use myctx_db::tx::UserTx;
-use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_transactions::db::DbPools;
+use myctx_transactions::tx::UserTx;
+use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     AclRole, CircleAccess, CircleName, RecordLevel, RecordUuid, SpaceName, UserId, Username,
 };

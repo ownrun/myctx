@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::time::Duration as StdDuration;
 
 use anyhow::{Context, Result};
-use myctx_db::db::DbPools;
+use myctx_transactions::db::DbPools;
 use myctx_types::{SessionUuid, UserId};
 use tokio::sync::{Mutex, RwLock};
 

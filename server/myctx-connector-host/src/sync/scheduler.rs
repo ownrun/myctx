@@ -6,10 +6,10 @@ use jiff_sqlx::ToSqlx;
 use myctx_access::users::find_enabled_user;
 use myctx_caller::{Caller, ServiceError};
 use myctx_connector_api::{Draft, FIND_NEW_TIMEOUT, FindsNew, Found};
-use myctx_db::from_sqlx;
-use myctx_db::tx::UserTx;
 use myctx_records::imports::{add_import, may_add_files};
 use myctx_records::quotas::UploadTarget;
+use myctx_transactions::from_sqlx;
+use myctx_transactions::tx::UserTx;
 use myctx_types::{
     AuthScope, ConnectedAccountUuid, EffectiveScopes, RecordPrefix, SpaceName, SyncMode, SyncPart,
     UserId, Username,

@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
-use myctx_db::from_sqlx;
 use myctx_secret::SecretText;
+use myctx_transactions::from_sqlx;
 use myctx_types::{ConnectedAccountUuid, ConnectorKind, SyncMode, TokenHash, UserId};
 use nutype::nutype;
 use serde::{Deserialize, Serialize};

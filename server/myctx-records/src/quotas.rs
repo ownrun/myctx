@@ -1,7 +1,7 @@
 //! What a person may still add: an upload is refused before its bytes arrive, and embeddings before they are made.
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_db::db::DbPools;
-use myctx_db::from_sqlx;
+use myctx_transactions::db::DbPools;
+use myctx_transactions::from_sqlx;
 use myctx_types::{QuotaResource, RecordTitle, RecordUuid};
 
 use crate::Records;

@@ -6,7 +6,7 @@ use myctx_access::circles::{self, InviteCircleMemberParams};
 use myctx_access::rights::{RecordsToChange, lock_owned};
 use myctx_access::sharing::{AccessChange, FileLeftOut, change_access_in_tx};
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_db::tx::UserTx;
+use myctx_transactions::tx::UserTx;
 use myctx_types::{AssistantAction, RecordUuid, ShareWith, ShortDescription, UnshareWith, UserId};
 
 use crate::trash::{attached_in_tx, delete_in_tx, delete_version_in_tx};

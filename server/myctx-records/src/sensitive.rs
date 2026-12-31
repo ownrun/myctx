@@ -6,8 +6,8 @@ use myctx_access::rights::{
     lock_owned,
 };
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
+use myctx_transactions::tx::UserTx;
+use myctx_transactions::{Keys, RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::RecordUuid;
 use sqlx::Row;
 

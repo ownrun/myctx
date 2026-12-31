@@ -19,7 +19,6 @@ use myctx_admin::users::{
 };
 use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_config::Config;
-use myctx_db::RowTimestamp;
 use myctx_identity::{OAuthState, encode_identity_id};
 use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
@@ -28,6 +27,7 @@ use myctx_test_server::fixtures::{
     extract_query_params, extract_set_cookie_pair, header_str, with_fixture,
 };
 use myctx_test_server::mocks::{ed25519_test_key, mock_connectors};
+use myctx_transactions::RowTimestamp;
 use myctx_transfers::FilesState;
 use myctx_types::{TokenHash, UserId};
 use reqwest::Client;

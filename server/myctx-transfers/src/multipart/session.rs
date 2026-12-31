@@ -7,12 +7,12 @@ use myctx_access::users::find_enabled_user;
 use myctx_blobs::S3EncryptedBlobStore;
 use myctx_blobs::uploads::{CompletedPart, FinishedUpload, ResumedUpload};
 use myctx_caller::{Caller, ServiceError};
-use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_records::files::contents::{
     NewContents, PublishedUpload, UploadedFileResult, uploaded_file,
 };
 use myctx_records::files::place::{NewFileDetails, UploadPlace};
 use myctx_records::quotas::check_upload;
+use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     AgentId, AuditReason, AuthScope, BlobPutResult, BlobRef, EffectiveScopes, MimeType,
     MultipartUploadStatus, RecordText, RecordUuid, SpaceName, StoreName, TokenHash, UploadUuid,

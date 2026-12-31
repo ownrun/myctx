@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_api::{Settings, Tested};
-use myctx_db::from_sqlx;
+use myctx_transactions::from_sqlx;
 use myctx_types::{
     ConnectedAccountItem, ConnectedAccountUuid, ConnectorKind, ExternalKey, SyncMode,
 };

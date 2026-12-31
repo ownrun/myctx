@@ -7,9 +7,9 @@ use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_api::{
     Answer, Login, PasswordItem, PasswordList, Passwords, Revealed, SignIn, WantedSecret,
 };
-use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowTimestamp as _, RowValidated as _, from_sqlx};
 use myctx_sealing::SealedValue;
+use myctx_transactions::tx::UserTx;
+use myctx_transactions::{Keys, RowTimestamp as _, RowValidated as _, from_sqlx};
 use myctx_types::{
     AskedSecret, AssistantAction, ConnectedAccountName, ConnectedAccountUuid, QuestionUuid,
 };

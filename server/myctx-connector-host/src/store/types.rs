@@ -1,8 +1,8 @@
 use jiff::Timestamp;
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_connector_api::{Login, Settings};
-use myctx_db::Keys;
 use myctx_sealing::SealedValue;
+use myctx_transactions::Keys;
 use myctx_types::{ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, UserId, Username};
 
 use crate::crypto::LoginBinding;

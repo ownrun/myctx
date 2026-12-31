@@ -8,10 +8,10 @@ use clap::{Args, Subcommand};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_config::{load_main_key, missing_main_key_file, refuse_old_name};
 use myctx_connector_host::Connectors;
-use myctx_db::Keys;
 use myctx_schema::{allow_all_keys, check_version};
 use myctx_sealing::{DataKey, OpenedKey, SealedKey, SealedKeyError};
 use myctx_secret::SecretText;
+use myctx_transactions::Keys;
 use sqlx::{Executor as _, PgExecutor, PgPool};
 use tempfile::NamedTempFile;
 

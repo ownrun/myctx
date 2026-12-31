@@ -2,8 +2,8 @@
 use jiff::Timestamp;
 use myctx_access::sharing::{CannotSee, cannot_see};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_db::tx::UserTx;
-use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_transactions::tx::UserTx;
+use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{AuthScope, LinkRelation, RecordKind, RecordLevel, RecordUuid, SpaceName};
 use sqlx::Row;
 

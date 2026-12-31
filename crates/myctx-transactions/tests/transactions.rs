@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use myctx_caller::{Caller, SecretClient, ServiceError};
-use myctx_db::db::DbPools;
-use myctx_db::options::{DatabaseUrl, PoolOptions};
-use myctx_db::tx::UserTx;
 use myctx_schema_tests::isolated;
+use myctx_transactions::db::DbPools;
+use myctx_transactions::options::{DatabaseUrl, PoolOptions};
+use myctx_transactions::tx::UserTx;
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, UserId};
 use sqlx::postgres::PgPoolOptions;
 
@@ -133,7 +133,7 @@ async fn a_transaction_knows_who_asks_and_a_read_changes_nothing() -> Result<()>
                     sqlx::query(add)
                         .execute(&mut **tx)
                         .await
-                        .map_err(myctx_db::from_sqlx)?;
+                        .map_err(myctx_transactions::from_sqlx)?;
                     Err(ServiceError::Invalid("no".into()))
                 })
             })
@@ -146,7 +146,7 @@ async fn a_transaction_knows_who_asks_and_a_read_changes_nothing() -> Result<()>
                     sqlx::query(add)
                         .execute(&mut **tx)
                         .await
-                        .map_err(myctx_db::from_sqlx)
+                        .map_err(myctx_transactions::from_sqlx)
                 })
             })
             .await?;

@@ -2,8 +2,8 @@
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, StoredText, from_sqlx};
+use myctx_transactions::tx::UserTx;
+use myctx_transactions::{Keys, RowEntityUuid, RowTimestamp, RowValidated, StoredText, from_sqlx};
 use myctx_types::{
     ExternalKey, IMPORTED_OCR_VERSION, LinkRelation, RecordPrefix, RecordText, RecordUuid,
     Sha256Hex, ShortDescription, SpaceName, VersionUuid,

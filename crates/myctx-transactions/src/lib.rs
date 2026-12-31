@@ -4,6 +4,8 @@
 //!
 //! The type of a transaction says it: a [`UserTx`](tx::UserTx) has the rights of one person or assistant, and a
 //! [`SystemTx`](tx::SystemTx) has no person. The caller chooses the right one, and whether it only reads.
+//!
+//! It also still has the data key, [`Keys`], and the texts that it seals, [`StoredText`]. They belong elsewhere.
 
 pub mod db;
 mod error;

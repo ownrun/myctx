@@ -1,7 +1,7 @@
 //! What the assistants of a person changed.
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     AgentId, CallAction, CallUuid, CircleName, LinkRelation, RecordKind, RecordUuid, Username,
 };

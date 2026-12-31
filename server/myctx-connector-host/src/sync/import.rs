@@ -8,8 +8,6 @@ use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_connector_api::{
     Asked, ConnectorError, Content, Draft, DraftFile, DraftMessage, ItemRef, Wish,
 };
-use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_hidden_text::mark_hidden;
 use myctx_records::imports::{
     ImportLink, ImportUpdate, ImportedFile, ImportedMessage, NewImport, SavedImport, UpdatedImport,
@@ -17,6 +15,8 @@ use myctx_records::imports::{
     remember_import, saved_messages, update_import,
 };
 use myctx_records::quotas::{UploadTarget, upload_budget};
+use myctx_transactions::tx::UserTx;
+use myctx_transactions::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_transfers::Staged;
 use myctx_transfers::upload::add_blob;
 use myctx_types::{
@@ -909,9 +909,9 @@ mod tests {
 
     use anyhow::Context as _;
     use myctx_blobs::LocalPlaintextBlobStore;
-    use myctx_db::db::DbPools;
     use myctx_schema_tests::isolated;
     use myctx_test_basics::TestTempDir;
+    use myctx_transactions::db::DbPools;
     use myctx_transfers::FileStore;
     use myctx_types::{EffectiveScopes, UserId};
     use sqlx::types::Uuid;

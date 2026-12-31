@@ -17,7 +17,7 @@ pub mod sensitive;
 pub mod signals;
 pub mod trash;
 
-use myctx_db::db::DbPools;
+use myctx_transactions::db::DbPools;
 
 use self::signals::Signals;
 

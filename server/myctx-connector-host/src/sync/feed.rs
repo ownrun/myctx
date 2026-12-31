@@ -5,7 +5,7 @@ use std::time::Instant;
 use jiff::civil::Date;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_api::{Conversation, ListedItem, Page, Query};
-use myctx_db::{RowEntityUuid as _, RowValidated as _, from_sqlx};
+use myctx_transactions::{RowEntityUuid as _, RowValidated as _, from_sqlx};
 use myctx_types::{
     AuthScope, ConnectedAccountItem, ConnectedAccountUuid, ExternalKey, RecordUuid, SpaceName,
     SyncPart, UserId,

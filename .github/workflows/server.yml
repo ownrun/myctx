@@ -58,7 +58,7 @@ jobs:
           - name: API tests
             packages: -p myctx-api-tests
           - name: Command and storage tests
-            packages: -p myctx -p myctx-admin -p myctx-db -p myctx-transfers -p myctx-search -p myctx-connector-host -p myctx-web-server
+            packages: -p myctx -p myctx-admin -p myctx-transactions -p myctx-transfers -p myctx-search -p myctx-connector-host -p myctx-web-server
     env:
       MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
     services:

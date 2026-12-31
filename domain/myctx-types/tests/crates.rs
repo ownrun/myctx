@@ -23,9 +23,9 @@ struct FoundCrate {
     clippy: Option<PathBuf>,
 }
 
-/// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-db`. The file
-/// stores and their keys count too, because a store does not check who reads. All names that end with `BlobStore` belong
-/// to them.
+/// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-transactions`. The
+/// file stores and their keys count too, because a store does not check who reads. All names that end with `BlobStore`
+/// belong to them.
 const DATABASE: [&str; 14] = [
     "DbPools",
     "EncryptedStore",
@@ -155,7 +155,7 @@ fn gives_database(code: &str) -> Vec<String> {
                     gives.trim_end_matches("BlobStore")
                 }
             } else if item.starts_with("pub use ")
-                && ["myctx_blobs", "myctx_db", "sqlx"]
+                && ["myctx_blobs", "myctx_transactions", "sqlx"]
                     .iter()
                     .any(|all| item.contains(all))
             {
@@ -429,7 +429,7 @@ fn example(name: &str) -> FoundCrate {
 #[case::other_crate_gives_database(
     FoundCrate {
         gives_database: vec![("pub pools: DbPools,".to_owned(), "lib.rs".into())],
-        ..example("myctx-db")
+        ..example("myctx-transactions")
     },
     None
 )]
@@ -524,7 +524,7 @@ fn tests_are_left_out(#[case] code: &str, #[case] expected: &str) {
 #[rstest]
 #[case::field("pub struct Files {\n    pub pools: DbPools,\n}", true)]
 #[case::field_of_a_tuple("pub struct Files(pub Arc<DbPools>);", true)]
-#[case::result("pub fn keys(&self) -> &myctx_db::Keys {", true)]
+#[case::result("pub fn keys(&self) -> &myctx_transactions::Keys {", true)]
 #[case::result_on_its_own_line(
     "pub async fn begin(\n    pools: &DbPools,\n) -> Result<UserTx, ServiceError> {",
     true
@@ -534,7 +534,7 @@ fn tests_are_left_out(#[case] code: &str, #[case] expected: &str) {
     true
 )]
 #[case::reference_to_the_field("type Target = DbPools;", true)]
-#[case::other_name("pub use myctx_db::db::DbPools;", true)]
+#[case::other_name("pub use myctx_transactions::db::DbPools;", true)]
 #[case::pattern_on_several_lines(
     "pub async fn begin(\n    FileTransfers {\n        pools,\n        ..\n    }: &FileTransfers,\n) -> Result<UserTx, ServiceError> {",
     true
@@ -549,8 +549,8 @@ fn tests_are_left_out(#[case] code: &str, #[case] expected: &str) {
 #[case::as_ref_of_a_store("impl AsRef<dyn BlobStore> for Files {", true)]
 #[case::keys_of_a_store("pub keys: Arc<StoreKeys>,", true)]
 #[case::whole_crate("pub use sqlx;", true)]
-#[case::glob("pub use myctx_db::*;", true)]
-#[case::module("pub use myctx_db::db;", true)]
+#[case::glob("pub use myctx_transactions::*;", true)]
+#[case::module("pub use myctx_transactions::db;", true)]
 #[case::as_ref("impl AsRef<DbPools> for Records {", true)]
 #[case::borrow(
     "impl<T> Borrow<DbPools>\n    for Files<T>\nwhere\n    T: Copy,\n{",
