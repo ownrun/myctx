@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_schema::{OldSecrets, UpgradeKey, migrate};
+use myctx_schema::{UpgradeKey, migrate};
 use myctx_test_database::{exclusive, isolated, new_data_key};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 
@@ -122,7 +122,7 @@ async fn an_upgrade_never_replaces_the_key_of_the_database() -> Result<()> {
     isolated(async |db| {
         let upgrade = async |key: Option<UpgradeKey>| -> Result<Vec<Vec<u8>>> {
             let conn = PgConnection::connect(&db.owner_url).await?;
-            migrate(conn, key.as_ref(), &OldSecrets::default()).await?;
+            migrate(conn, key.as_ref()).await?;
             Ok(
                 sqlx::query_scalar("SELECT sealed::bytea FROM mcp.database_key")
                     .fetch_all(&db.admin)

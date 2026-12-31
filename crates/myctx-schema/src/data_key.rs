@@ -47,23 +47,17 @@ pub async fn open_data_key(
     Ok(SealedKey { sealed, proof }.open(main_key)?.into())
 }
 
-/// Save a new key, unless the database has one. `may_have_values` is false if this upgrade encrypted all values itself,
-/// with the new key.
-pub(crate) async fn save_data_key(
-    conn: &mut PgConnection,
-    new_key: &SealedKey,
-    may_have_values: bool,
-) -> Result<()> {
+/// Save a new key, unless the database has one.
+pub(crate) async fn save_data_key(conn: &mut PgConnection, new_key: &SealedKey) -> Result<()> {
     // After an incomplete restore, a new key would hide that nobody can read the old values.
-    let lost_key: bool = may_have_values
-        && sqlx::query_scalar(
-            "SELECT NOT EXISTS (SELECT FROM mcp.database_key) AND (
+    let lost_key: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM mcp.database_key) AND (
                EXISTS (SELECT FROM context.record_versions WHERE sealed IS NOT NULL)
                OR EXISTS (SELECT FROM ingest.connected_accounts)
                OR EXISTS (SELECT FROM mcp.blob_uploads WHERE sealed_description IS NOT NULL))",
-        )
-        .fetch_one(&mut *conn)
-        .await?;
+    )
+    .fetch_one(&mut *conn)
+    .await?;
     anyhow::ensure!(
         !lost_key,
         "the database has encrypted texts or logins, but the row of mcp.database_key that opens them is missing. Restore that row from a backup. Nothing was changed"

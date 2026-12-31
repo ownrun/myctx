@@ -15,15 +15,11 @@ myctx-age-keys = { workspace = true }
 myctx-hidden-text = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-types = { workspace = true }
-rand = { workspace = true }
-serde_json = { workspace = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true, features = ["migrate", "macros", "uuid", "json"] }
-zeroize = { workspace = true }
 
 [dev-dependencies]
 myctx-admin = { workspace = true }
-myctx-connector-host = { workspace = true }
 myctx-test-database = { workspace = true }
 percent-encoding = { workspace = true }
 rstest = { workspace = true }

@@ -15,14 +15,12 @@ mod data_key;
 mod imports;
 mod migrations;
 mod names;
-mod old_versions;
 mod upgrade;
 
 pub use access_rules::check_access;
 pub use data_key::{UpgradeKey, allow_all_keys, open_data_key};
 pub use migrations::{AppliedMigration, MIGRATOR, applied_migrations, up_migrations};
-pub use old_versions::{OldLogin, OldSecrets, OpenField, SealLogin, SecretField};
-pub use upgrade::{check_version, migrate, revert};
+pub use upgrade::{check_version, migrate, refuse_old_database, revert};
 
 /// Roles, extensions and owner of the database.
 pub const SETUP_SQL: &str = include_str!("../sql/setup.sql");

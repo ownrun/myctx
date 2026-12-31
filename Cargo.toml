@@ -58,14 +58,12 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 aes = { version = "0.9", features = ["zeroize"] }
-aes-gcm = { version = "0.11", features = ["zeroize"] }
 age = { version = "0.13", default-features = false, features = ["legacy-decrypt"] }
 anyhow = "1"
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 aws-credential-types = "1"
 aws-sigv4 = "1"
 axum = { version = "0.8", features = ["multipart"] }
-base16ct = { version = "1", default-features = false, features = ["alloc"] }
 base64 = "0.23"
 bech32 = { version = "0.12", default-features = false, features = ["alloc"] }
 bytes = "1"

@@ -3,14 +3,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use base64::Engine as _;
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::options::{S3AccessKeyId, S3Credentials, S3SecretAccessKey, S3SessionToken};
 use myctx_embeddings::EmbeddingProvider;
 use myctx_search::options::EmbeddingMode;
-use myctx_secret::{SecretKey, SecretText};
+use myctx_secret::SecretText;
 use myctx_types::{EmbeddingProfile, StoreName};
-use nutype::nutype;
 use zeroize::Zeroizing;
 
 use crate::auth::{AuthConfig, ClientAuthMethod};
@@ -159,42 +157,6 @@ pub fn load_store_identities(store_name: &StoreName) -> Result<Option<AgeIdentit
     })
 }
 
-/// The key of former logins of connected services. Only `myctx db migrate` needs it, to encrypt them with the data key.
-#[nutype(derive(Debug, AsRef))]
-pub struct OldSourcesKey(SecretKey<32>);
-
-/// The key of former secret fields. Only `myctx db migrate` needs it, to add the fields to their documents.
-#[nutype(derive(Debug, AsRef))]
-pub struct OldSecretsKey(SecretKey<32>);
-
-/// A file named on the command line counts before the environment.
-pub fn load_old_sources_key(file: Option<&str>) -> Result<Option<OldSourcesKey>> {
-    let key = load_old_key("MYCTX_SOURCES_KEY", "--sources-key-file", file)?;
-    Ok(key.map(OldSourcesKey::new))
-}
-
-/// A file named on the command line counts before the environment.
-pub fn load_old_secrets_key(file: Option<&str>) -> Result<Option<OldSecretsKey>> {
-    let key = load_old_key("MYCTX_SECRETS_KEY", "--secrets-key-file", file)?;
-    Ok(key.map(OldSecretsKey::new))
-}
-
-fn load_old_key(var: &str, option: &str, file: Option<&str>) -> Result<Option<SecretKey<32>>> {
-    if let Some(file) = file {
-        return read_secret_file(Path::new(file))
-            .map_err(anyhow::Error::from)
-            .and_then(|key| parse_32_byte_key(&key))
-            .with_context(|| format!("cannot use {option} {file}"))
-            .map(Some);
-    }
-    load_secret(var, &|name: &str| std::env::var(name).ok())?
-        .map(|key| parse_32_byte_key(&key))
-        .transpose()
-        .with_context(|| {
-            format!("invalid {var} / {var}_FILE (expected 64 hex chars or base64-encoded 32 bytes)")
-        })
-}
-
 pub fn load_runtime_secrets_with(
     auth: &AuthConfig,
     s3_stores: &[StoreName],
@@ -290,26 +252,6 @@ fn load_var_or_file(
         .map(Zeroizing::new)
         .filter(|value| !value.trim().is_empty())
         .map(|value| value.trim().into()))
-}
-
-/// Parse a 32-byte key from either 64 ASCII hex chars or standard/URL-safe base64.
-fn parse_32_byte_key(raw: &SecretText) -> Result<SecretKey<32>> {
-    raw.expose_to(|raw| {
-        let trimmed = raw.trim();
-        // Wiped also if the text turns out not to be hex in the middle.
-        let mut bytes = Zeroizing::new([0; 32]);
-        if trimmed.len() == 64 && base16ct::mixed::decode(trimmed, &mut *bytes).is_ok() {
-            return Ok(bytes.to_vec().try_into()?);
-        }
-        [
-            &base64::engine::general_purpose::STANDARD,
-            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-            &base64::engine::general_purpose::URL_SAFE,
-        ]
-        .into_iter()
-        .find_map(|engine| engine.decode(trimmed).ok()?.try_into().ok())
-        .context("key must be 64 hex characters or base64-encoded 32 bytes")
-    })
 }
 
 pub fn missing_s3_creds_message(store_name: &StoreName, single_s3_store: bool) -> String {
@@ -499,21 +441,4 @@ pub fn resolve_all_store_secrets_filtered(
         anyhow::Ok(())
     })?;
     Ok(map)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_key_is_hex_or_base64() -> Result<()> {
-        let hex = parse_32_byte_key(&"01".repeat(32).into())?;
-        assert_eq!(hex.expose(), &[1; 32]);
-
-        let base64 = base64::engine::general_purpose::STANDARD.encode([2; 32]);
-        assert_eq!(parse_32_byte_key(&base64.into())?.expose(), &[2; 32]);
-
-        assert!(parse_32_byte_key(&"too-short".into()).is_err());
-        Ok(())
-    }
 }

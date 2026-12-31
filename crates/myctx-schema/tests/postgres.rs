@@ -1733,12 +1733,7 @@ async fn administrator_never_runs_owner_code() -> Result<()> {
         db.admin.execute(myctx_schema::SETUP_SQL).await?;
         let url = DatabaseUrl::try_new(db.owner_url.as_str().into())?;
         let owner = myctx_admin::database::connect(&url).await?;
-        myctx_admin::database::cmd_migrate(
-            &owner,
-            &Default::default(),
-            &myctx_connector_host::Connectors::new([]),
-        )
-        .await?;
+        myctx_admin::database::cmd_migrate(&owner, &Default::default()).await?;
         owner
             .execute(sqlx::AssertSqlSafe(format!(
                 "CREATE FUNCTION public.planted() RETURNS text LANGUAGE plpgsql
@@ -1851,80 +1846,6 @@ async fn cancelled_fixture_releases_databases_and_roles() -> Result<()> {
             .fetch_one(&db.admin)
             .await?;
         assert!(!proxy, "leftover proxy role");
-        Ok(())
-    })
-    .await
-}
-
-// Installations from before this migration recorded names.
-#[tokio::test]
-async fn names_become_the_people_who_had_them() -> Result<()> {
-    exclusive(async |db| {
-        db.admin.execute(myctx_schema::SETUP_SQL).await?;
-        let mut conn = PgConnection::connect(&db.owner_url).await?;
-        for up in myctx_schema::up_migrations().filter(|m| m.version < 20261228000001) {
-            apply(&mut conn, up).await?;
-        }
-        let up = myctx_schema::up_migrations()
-            .find(|m| m.version == 20261228000001)
-            .context("missing migration")?;
-        // `lee` became `harvey`, and later someone else took the name `lee`.
-        conn.execute(
-            "INSERT INTO context.users (id, username) VALUES
-               ('00000000-0000-7000-8000-000000000001', 'harvey'),
-               ('00000000-0000-7000-8000-000000000002', 'lee');
-             INSERT INTO context.audit_log
-               (changed_at, table_name, action, space, changed_by, actor_app, change_reason, old_data, new_data)
-             VALUES
-               ('2026-01-01', 'context.circles', 'INSERT', 'home', 'lee', 'console', 'first', NULL, NULL),
-               ('2026-02-01', 'context.users', 'UPDATE', 'harvey', 'context', 'myctx-cli', 'rename',
-                '{\"username\": \"lee\"}',
-                '{\"username\": \"harvey\", \"user_id\": \"00000000-0000-7000-8000-000000000001\"}'),
-               ('2026-03-01', 'context.circles', 'UPDATE', 'home', 'lee', 'console', 'second', NULL, NULL),
-               ('2026-03-02', 'context.circles', 'UPDATE', 'home', 'harvey', 'console', 'third', NULL, NULL),
-               ('2026-03-03', 'context.circles', 'UPDATE', 'home', 'job', 'job', 'server', NULL, NULL),
-               ('2026-03-04', 'context.circles', 'UPDATE', 'home', 'bob', 'console', 'unknown', NULL, NULL);
-             INSERT INTO context.circles (name, created_by, created_at) VALUES ('home', 'lee', '2026-01-01');
-             INSERT INTO mcp.user_invites (token_hash, user_id, created_by, created_at, expires_at)
-             SELECT sha256(name::bytea), '00000000-0000-7000-8000-000000000002', name, '2026-01-01', 'infinity'
-             FROM unnest(ARRAY['context', 'lee', 'bob']) name",
-        )
-        .await?;
-        apply(&mut conn, up).await?;
-
-        let changes: Vec<(String, Option<String>)> = sqlx::query_as(
-            "SELECT a.change_reason, u.username FROM context.audit_log a
-             LEFT JOIN context.users u ON u.id = a.changed_by ORDER BY a.changed_at",
-        )
-        .fetch_all(&mut conn)
-        .await?;
-        let expected = [
-            ("first", Some("harvey")),
-            ("rename", None),
-            ("second", Some("lee")),
-            ("third", Some("harvey")),
-            ("server", None),
-            ("unknown (by bob)", None),
-        ];
-        assert_eq!(
-            changes,
-            expected.map(|(reason, name)| (reason.to_owned(), name.map(str::to_owned)))
-        );
-        let circle: String = sqlx::query_scalar(
-            "SELECT u.username FROM context.circles c JOIN context.users u ON u.id = c.created_by",
-        )
-        .fetch_one(&mut conn)
-        .await?;
-        assert_eq!(circle, "harvey");
-        // Without a creator an invite comes from the administrator, so the one of `bob` must be closed.
-        let open: Vec<Option<String>> = sqlx::query_scalar(
-            "SELECT u.username FROM mcp.user_invites i LEFT JOIN context.users u ON u.id = i.created_by
-             WHERE i.revoked_at IS NULL ORDER BY 1 NULLS LAST",
-        )
-        .fetch_all(&mut conn)
-        .await?;
-        assert_eq!(open, [Some("harvey".to_owned()), None]);
-        conn.close().await?;
         Ok(())
     })
     .await
