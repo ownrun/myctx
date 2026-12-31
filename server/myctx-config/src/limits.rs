@@ -67,7 +67,7 @@ pub struct ConcurrentTransfers(usize);
 )]
 pub struct OpenUploads(usize);
 
-/// A file up to this size goes to S3 in one request, from memory (RFC 0006 Section 4.1).
+/// A file up to this size goes to S3 in one request, from memory.
 #[nutype(
     const_fn,
     validate(with = u64_within::<1, 16_777_216>, error = NumberOutsideLimit),

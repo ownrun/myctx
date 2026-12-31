@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context as _, Result};
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
@@ -81,6 +81,7 @@ struct MockS3State {
     reject_conditional_put: Arc<AtomicBool>,
     omit_etags: Arc<AtomicBool>,
     drip_bodies: Arc<AtomicBool>,
+    refuse_parts_unread: Arc<AtomicBool>,
 }
 
 /// Reusable in-process Mock S3 HTTP server enforcing strict Cloudflare R2 rules.
@@ -123,6 +124,7 @@ impl MockS3Server {
             reject_conditional_put: Arc::new(AtomicBool::new(false)),
             omit_etags: Arc::new(AtomicBool::new(false)),
             drip_bodies: Arc::new(AtomicBool::new(false)),
+            refuse_parts_unread: Arc::new(AtomicBool::new(false)),
         };
 
         let app = Router::new()
@@ -133,6 +135,10 @@ impl MockS3Server {
             .layer(middleware::map_response_with_state(
                 state.clone(),
                 change_response,
+            ))
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                refuse_part_unread,
             ))
             .with_state(state.clone());
 
@@ -279,6 +285,13 @@ impl MockS3Server {
         self.state.drip_bodies.store(drip, Ordering::SeqCst);
     }
 
+    /// Refuse each `UploadPart` without reading its body.
+    pub fn set_refuse_parts_unread(&self, refuse: bool) {
+        self.state
+            .refuse_parts_unread
+            .store(refuse, Ordering::SeqCst);
+    }
+
     pub fn active_multipart_uploads(&self) -> usize {
         self.state
             .inner
@@ -399,6 +412,21 @@ async fn change_response(State(state): State<MockS3State>, mut response: Respons
         *response.body_mut() = Body::from_stream(bytes);
     }
     response
+}
+
+async fn refuse_part_unread(
+    State(state): State<MockS3State>,
+    request: Request,
+    next: middleware::Next,
+) -> Response {
+    let is_part = request
+        .uri()
+        .query()
+        .is_some_and(|query| query.contains("partNumber="));
+    if is_part && state.refuse_parts_unread.load(Ordering::SeqCst) {
+        return xml_error_response(StatusCode::SERVICE_UNAVAILABLE, "SlowDown", "later");
+    }
+    next.run(request).await
 }
 
 /// `raw` with one pair of quotes around it. `None` for one that is weak, empty or has quotes or control characters inside.

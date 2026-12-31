@@ -22,8 +22,7 @@ pub struct BackupLocalStoreEntry {
     pub store_id: Option<String>,
 }
 
-/// Read-only validated backup path manifest emitted by `myctx backup-manifest`
-/// (RFC 0008 Section 6.5).
+/// Read-only validated backup path manifest emitted by `myctx backup-manifest`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BackupManifest {
     pub config_path: PathBuf,
@@ -243,7 +242,7 @@ fn resolve_physical_path(norm: &Path) -> Result<PathBuf> {
 }
 
 /// Strictly read-only, fail-closed manifest generator for `myctx backup-manifest`
-/// (zero PostgreSQL, OAuth, S3, or `age` identity decryption requirements; RFC 0008 Section 6.5).
+/// (zero PostgreSQL, OAuth, S3, or `age` identity decryption requirements).
 ///
 /// Validates:
 /// - `config_path` exists as a non-symlink regular file and parses cleanly under `[files]` rules.
