@@ -1,11 +1,9 @@
 //! Sessions of the console in a browser.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};
-use myctx_secret::{KeyLengthError, SecretKey, SecretText};
+use myctx_secret::{KeyLengthError, SecretKey};
 use myctx_types::{OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId};
 use nutype::nutype;
 use sqlx::Row;
@@ -14,29 +12,13 @@ use sqlx::postgres::PgRow;
 use crate::db::DbPools;
 use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
-/// Makes a [`CsrfToken`]. The database keeps the one of each session.
+/// Shows that a request comes from our own page. The database keeps the one of each session.
 #[nutype(constructor(visibility = private), derive(Debug, AsRef))]
 pub struct CsrfSecret(SecretKey<32>);
 
 impl CsrfSecret {
     pub fn generate() -> Self {
         Self::new(SecretKey::generate())
-    }
-
-    pub fn token(&self) -> CsrfToken {
-        CsrfToken::new(URL_SAFE_NO_PAD.encode(self.as_ref().expose()).into())
-    }
-}
-
-/// Shows that a request comes from our own page and not from another site.
-#[nutype(constructor(visibility = private), derive(Debug, Clone, AsRef, PartialEq))]
-pub struct CsrfToken(SecretText);
-
-impl CsrfToken {
-    /// What a request sends in a header, a form or a cookie. `None` if it is empty.
-    pub fn from_request(value: &str) -> Option<Self> {
-        let value = value.trim();
-        (!value.is_empty()).then(|| Self::new(value.into()))
     }
 }
 
@@ -298,7 +280,7 @@ fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, ServiceError> {
 
 #[cfg(test)]
 mod tests {
-    use anyhow::{Context as _, Result};
+    use anyhow::Result;
     use uuid::Uuid;
 
     use super::*;
@@ -343,19 +325,6 @@ mod tests {
         [format!("{new_session:?}"), format!("{session:?}")]
             .iter()
             .for_each(|text| assert!(text.contains("CsrfSecret([REDACTED])"), "{text}"));
-        Ok(())
-    }
-
-    #[test]
-    fn an_empty_text_is_no_token_against_forged_requests() -> Result<()> {
-        assert!(CsrfToken::from_request("").is_none());
-        assert!(CsrfToken::from_request("  ").is_none());
-        let token = CsrfSecret::generate().token();
-        let sent = format!(" {} ", token.as_ref().expose());
-        assert_eq!(
-            CsrfToken::from_request(&sent).context("our own token")?,
-            token
-        );
         Ok(())
     }
 }

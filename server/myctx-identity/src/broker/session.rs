@@ -11,24 +11,26 @@ use myctx_database::auth::audit::AuthAuditAction;
 use myctx_database::auth::identities::{lookup_user_identity, unlink_oidc_identity};
 use myctx_database::auth::logout::prune_expired_logout_token_jtis;
 use myctx_database::auth::sessions::{
-    CsrfToken, list_user_web_sessions, lookup_web_session_by_hash, prune_expired_web_sessions,
+    list_user_web_sessions, lookup_web_session_by_hash, prune_expired_web_sessions,
     revoke_my_sessions, revoke_web_session, revoke_web_session_by_id, touch_web_session,
 };
 use myctx_database::auth::sign_ins::{
     NewAuthTransaction, PkceVerifier, ReturnTo, SignInNonce, create_auth_transaction,
     prune_expired_auth_transactions,
 };
+use myctx_secret::SecretText;
 use myctx_types::{
     AUDIT_ACTOR_UI, AuthTransactionPurpose, AuthTxUuid, DbRole, EffectiveScopes, OidcProviderId,
     OidcSubject, ProviderRegistrationMode, SessionUuid, StoredOidcIssuer, TokenHash, UserId,
     Username,
 };
+use sha2::{Digest as _, Sha256};
 use url::Url;
 
 use crate::broker::OAuthState;
 use crate::broker::oidc::{OidcProviderRuntime, discover_oidc_provider};
 use crate::options::ProviderOptions;
-use crate::tokens::{AuthTxToken, OidcState, SessionToken};
+use crate::tokens::{AuthTxToken, CsrfToken, OidcState, SessionToken};
 
 pub const AUTH_TX_TTL: Duration = Duration::from_secs(300);
 const SESSION_SLIDING_DEBOUNCE: SignedDuration = SignedDuration::from_secs(300);
@@ -171,13 +173,18 @@ pub async fn begin_oidc_browser_tx(
         &doc.authorization_endpoint,
         upstream_state.as_ref().expose(),
         new_tx.nonce.as_ref().expose(),
-        &new_tx.pkce_verifier.challenge(),
+        &pkce_challenge(new_tx.pkce_verifier.as_ref()),
         max_age,
     )?;
     Ok(SignInStart {
         authorize_url: url.into(),
         tx_token,
     })
+}
+
+/// The hash of the verifier that the provider gets first, for the method `S256`.
+fn pkce_challenge(verifier: &SecretText) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.expose()))
 }
 
 fn build_oidc_authorize_url(
@@ -357,7 +364,7 @@ impl OAuthState {
             provider_id,
             oidc_issuer: session.identity_issuer,
             subject: session.identity_subject,
-            csrf_token: session.csrf_secret.token(),
+            csrf_token: CsrfToken::of(&session.csrf_secret),
             authenticated_at: session.authenticated_at,
             eligibility_checked_at: session.eligibility_checked_at,
             last_seen_at,
@@ -555,6 +562,14 @@ mod tests {
         let text = format!("{session:?}");
         assert!(!text.contains("secret"), "{text}");
         Ok(())
+    }
+
+    #[test]
+    fn the_challenge_of_a_verifier_is_the_one_in_rfc_7636() {
+        assert_eq!(
+            pkce_challenge(&"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into()),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
     }
 
     #[test]

@@ -7,7 +7,6 @@ description = "What the myctx server reads and changes in PostgreSQL"
 
 [dependencies]
 anyhow = { workspace = true }
-base64 = { workspace = true }
 hex = { workspace = true }
 hmac = { workspace = true }
 jiff = { workspace = true }

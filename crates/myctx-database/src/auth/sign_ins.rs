@@ -1,14 +1,11 @@
 //! Sign-ins that a browser started and the provider has not answered yet.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::ServiceError;
 use myctx_secret::SecretText;
 use myctx_types::{AuthTransactionPurpose, AuthTxUuid, OidcProviderId, TokenHash, UserId};
 use nutype::nutype;
-use sha2::{Digest as _, Sha256};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
@@ -55,11 +52,6 @@ pub struct PkceVerifier(SecretText);
 impl PkceVerifier {
     pub fn generate() -> Self {
         Self::new(SecretText::generate())
-    }
-
-    /// The hash that the provider gets first, for the method `S256`.
-    pub fn challenge(&self) -> String {
-        URL_SAFE_NO_PAD.encode(Sha256::digest(self.as_ref().expose()))
     }
 }
 
@@ -211,15 +203,6 @@ mod tests {
         assert_eq!(ReturnTo::sanitize(&longest).as_ref().expose(), longest);
         let longer = format!("{longest}a");
         assert_eq!(ReturnTo::sanitize(&longer).as_ref().expose(), "/");
-    }
-
-    #[test]
-    fn the_challenge_of_a_verifier_is_the_one_in_rfc_7636() {
-        let verifier = PkceVerifier::new("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into());
-        assert_eq!(
-            verifier.challenge(),
-            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
-        );
     }
 
     #[test]

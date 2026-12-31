@@ -1,5 +1,8 @@
 //! Secrets that a browser or a provider sends us. The database never gets them, at most a hash.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use myctx_database::auth::sessions::CsrfSecret;
 use myctx_secret::SecretText;
 use myctx_types::TokenHash;
 use nutype::nutype;
@@ -24,6 +27,27 @@ impl SessionToken {
 
     pub fn hash(&self) -> TokenHash {
         TokenHash::of(self.as_ref().expose())
+    }
+}
+
+/// Shows that a request comes from our own page and not from another site.
+#[nutype(constructor(visibility = private), derive(Debug, Clone, AsRef, PartialEq))]
+pub struct CsrfToken(SecretText);
+
+impl CsrfToken {
+    /// For a page that has no session yet.
+    pub fn generate() -> Self {
+        Self::of(&CsrfSecret::generate())
+    }
+
+    pub(crate) fn of(secret: &CsrfSecret) -> Self {
+        Self::new(URL_SAFE_NO_PAD.encode(secret.as_ref().expose()).into())
+    }
+
+    /// What a request sends in a header, a form or a cookie. `None` if it is empty.
+    pub fn from_request(value: &str) -> Option<Self> {
+        let value = value.trim();
+        (!value.is_empty()).then(|| Self::new(value.into()))
     }
 }
 
@@ -108,6 +132,19 @@ mod tests {
         assert_eq!(cookie.hash(), token.hash());
         assert_ne!(SessionToken::generate().hash(), token.hash());
         assert!(SessionToken::from_cookie("lc_tx_other").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_text_is_no_token_against_forged_requests() -> Result<()> {
+        assert!(CsrfToken::from_request("").is_none());
+        assert!(CsrfToken::from_request("  ").is_none());
+        let token = CsrfToken::generate();
+        let sent = format!(" {} ", token.as_ref().expose());
+        assert_eq!(
+            CsrfToken::from_request(&sent).context("our own token")?,
+            token
+        );
         Ok(())
     }
 

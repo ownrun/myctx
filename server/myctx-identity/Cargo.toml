@@ -29,7 +29,6 @@ url = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-rstest = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "net"] }
 uuid = { workspace = true }
