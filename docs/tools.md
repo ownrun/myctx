@@ -160,7 +160,7 @@ not a part of `search`: an app that always allows `search` must not list all log
 
 **Limits with `thread`:** up to 100 mails, with the text of the newest 25. It may take two thirds of the time for the whole call, and then returns what it has. Mails belong together by the IDs in their headers, and the same subject alone is not enough. Reading does not mark a mail as read.
 
-If a mail that it found is in the trash of myctx, the whole thread is not found. myctx checks this, and what is sensitive, for all mails that it found before it returns any text. If it cannot, the call fails. That happens if a mail has no ID and its text is missing here.
+If a mail of the answer is in the trash of myctx, the whole thread is not found. myctx checks this, and what is sensitive, for all these mails before it returns any of them. If it cannot, the call fails. That happens if a mail has no ID and its text is missing here.
 
 ### `get_password`
 
