@@ -15,11 +15,16 @@ cargo bench --locked -p myctx-api-tests --bench search
 Add `--docs 400 --samples 2` for a smoke test. To compare two checkouts, pass
 `--save /tmp/base.json` in the first and `--baseline /tmp/base.json` in the
 second. The [workflow](../../../.github/workflows/search-benchmarks.yml) does
-this for pull requests that change the code or the main rules behind the
-measured requests. It copies the benchmark into the base revision, so both
-revisions answer the same requests. If it does not compile there, the base
-revision runs its own benchmark.
-Start it manually after other changes, or to try another size.
+this for a branch and the commit of `main` that it started from. It copies the
+benchmark into that base revision, so both revisions answer the same requests.
+If it does not compile there, the base revision runs its own benchmark.
+
+The workflow never starts by itself. Start it for a change that can make these
+requests slower, such as one of a query, an index or an access rule:
+
+```sh
+gh workflow run search-benchmarks.yml --ref <branch>
+```
 
 The [fixture](search/fixture.sql) owns the data. Most documents have few
 files and a small tail holds most attached files and long extracted pages.
@@ -34,8 +39,9 @@ revision, for example because it no longer uses an index. A clearly slower
 request only raises a warning, because time varies more between runs of the
 same code.
 
-If the rise is intended, say why in the pull request. The check is not required
-to merge.
+Run it again before you look for the reason, because the blocks of
+"Save / Long note" can also differ between runs. If the rise is intended, say
+why in the pull request.
 
 ## Where checks belong
 
