@@ -499,11 +499,8 @@ pub async fn connected_accounts_ui_and_sync(
     );
     assert_eq!(claims().await?, 0, "a finished sync must free the mailbox");
 
-    // One that cannot be loaded keeps its claim, so that it does not come first again and again.
+    // One that cannot be loaded gets a later turn, so that it does not come first again and again.
     let set_config = async |config: &Value| -> Result<Value> {
-        sqlx::query("DELETE FROM ingest.sync_claims")
-            .execute(&env.ephemeral_admin_pool)
-            .await?;
         let before = sqlx::query_scalar(
             "UPDATE ingest.connected_accounts SET next_sync_at = NULL, config = $2 WHERE id = $1 RETURNING old.config",
         );
@@ -515,30 +512,70 @@ pub async fn connected_accounts_ui_and_sync(
     };
     let config = set_config(&json!({ "host": 5 })).await?;
     let none = env.sync_engine.sync_due_connected_accounts().await?;
-    assert_eq!((none.len(), claims().await?), (0, 1));
+    assert_eq!((none.len(), claims().await?), (0, 0));
+    let later: bool = sqlx::query_scalar(
+        "SELECT next_sync_at > now() + interval '1 minute' FROM ingest.connected_accounts WHERE id = $1",
+    )
+    .bind(connected_account_id)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert!(later);
+    // After the repair, it syncs at once.
+    set_config(&config).await?;
+    let repaired = env.sync_engine.sync_due_connected_accounts().await?;
+    assert_eq!(repaired.len(), 1);
 
-    // Somebody closes the page during a sync, so the server drops it.
     let mut slow = config.clone();
     slow["folders"] = json!([NO_ANSWER]);
     set_config(&slow).await?;
-    let until = async |wanted: i64| {
+    let claimed = async || {
         let reached = async {
-            while claims().await? != wanted {
+            while claims().await? == 0 {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             anyhow::Ok(())
         };
         tokio::time::timeout(Duration::from_secs(10), reached)
             .await
-            .with_context(|| format!("not {wanted} claims"))?
+            .context("no sync began")?
     };
+    // Somebody closes the page or stops the command during a sync, so it is dropped.
     tokio::select! {
         synced = env.sync_engine.sync_connected_account_record(&queued) => {
             anyhow::bail!("the mail server answered: {synced:?}")
         }
-        claimed = until(1) => claimed?,
+        began = claimed() => began?,
     }
-    until(0).await?;
+    env.sync_engine.give_back_claims().await;
+    assert_eq!(claims().await?, 0, "a dropped sync must free the mailbox");
+    // The worker stops while it waits for the mail server.
+    let (shutdown, stop) = tokio::sync::watch::channel(false);
+    let stopping = async {
+        claimed().await?;
+        // It takes a moment to give the claim back.
+        let mut busy = env.ephemeral_admin_pool.begin().await?;
+        sqlx::query("SELECT FROM ingest.sync_claims FOR UPDATE")
+            .execute(&mut *busy)
+            .await?;
+        shutdown.send_replace(true);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let freed = std::time::Instant::now();
+        busy.commit().await?;
+        anyhow::Ok(freed)
+    };
+    let worker = async {
+        env.sync_engine.clone().run_background_loop(stop).await;
+        std::time::Instant::now()
+    };
+    let both = async { tokio::join!(worker, stopping) };
+    let (stopped, freed) = tokio::time::timeout(Duration::from_secs(20), both)
+        .await
+        .context("the worker did not stop")?;
+    assert!(
+        stopped > freed?,
+        "the worker must free the mailbox before it stops"
+    );
+    assert_eq!(claims().await?, 0, "a stopped worker must free the mailbox");
     set_config(&config).await?;
 
     // Nobody tells the worker that it is due again.

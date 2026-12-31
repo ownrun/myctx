@@ -198,7 +198,7 @@ GRANT EXECUTE ON FUNCTION ingest.connected_accounts_to_sync() TO myctx_mcp;
 -- else has it or nothing is due. It is for longer than a sync may take, so it only runs out if the worker stopped.
 -- It changes the revision, which each save of a sync compares, so a worker that lost its claim saves nothing.
 CREATE FUNCTION ingest.claim_sync(p_seconds integer, p_account uuid DEFAULT null)
-RETURNS TABLE (ticket uuid, connected_account_id uuid, owner_user_id uuid)
+RETURNS TABLE (ticket uuid, connected_account_id uuid, owner_user_id uuid, revision timestamptz)
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH claimed AS (
     INSERT INTO ingest.sync_claims AS c (connected_account_id, ticket, expires_at)
@@ -218,15 +218,19 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   )
   UPDATE ingest.connected_accounts s SET updated_at = clock_timestamp()
   FROM claimed c WHERE s.id = c.connected_account_id
-  RETURNING c.ticket, s.id, s.owner_user_id;
+  RETURNING c.ticket, s.id, s.owner_user_id, s.updated_at;
 $$;
 GRANT EXECUTE ON FUNCTION ingest.claim_sync(integer, uuid) TO myctx_mcp;
 
-CREATE FUNCTION ingest.release_sync(p_ticket uuid) RETURNS void
+-- With p_again_in, the next turn of the connected account is only after so many seconds.
+CREATE FUNCTION ingest.release_sync(p_ticket uuid, p_again_in integer DEFAULT null) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  UPDATE ingest.connected_accounts SET next_sync_at = clock_timestamp() + make_interval(secs => p_again_in)
+  WHERE p_again_in IS NOT NULL
+    AND id = (SELECT connected_account_id FROM ingest.sync_claims WHERE ticket = p_ticket);
   DELETE FROM ingest.sync_claims WHERE ticket = p_ticket;
 $$;
-GRANT EXECUTE ON FUNCTION ingest.release_sync(uuid) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION ingest.release_sync(uuid, integer) TO myctx_mcp;
 
 -- What an assistant filled in for a new connected account. The person finishes it in the console.
 CREATE FUNCTION mcp.issue_setup_draft(

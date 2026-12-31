@@ -83,8 +83,8 @@ a model. Save a claim with an end time, do the work, and check the claim in the
 transaction that saves the result. If a server stops, another one takes over when
 the claim ends.
 
-Taking the claim of a sync changes the revision of the connected account. Each save compares that
-revision, which also covers changes by the owner in the meantime.
+Taking the claim of a sync changes the revision of the connected account. The sync compares that
+revision when it loads the account and in each save, which also covers changes by the owner in the meantime.
 
 ### 2.3 Stored contents
 

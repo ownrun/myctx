@@ -168,7 +168,7 @@ INSERT INTO allowed VALUES
   ('context.upload_budget(boolean,uuid)'),
   ('ingest.claim_sync(integer,uuid)'),
   ('ingest.connected_accounts_to_sync()'),
-  ('ingest.release_sync(uuid)'),
+  ('ingest.release_sync(uuid,integer)'),
   ('mcp.advance_identity_tokens_valid_after(text,text,timestamp with time zone)'),
   ('mcp.check_file_published(uuid)'),
   ('mcp.claim_embedding_work(text,text,boolean,boolean,integer[])'),

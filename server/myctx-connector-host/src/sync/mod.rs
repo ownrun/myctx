@@ -13,6 +13,7 @@ mod types;
 use std::sync::Mutex;
 
 use anyhow::Result;
+use claim::SyncClaims;
 pub use import::query_connected_account_import_stats;
 pub use item::account_of_item;
 pub use management::TestFailure;
@@ -68,6 +69,7 @@ pub struct ConnectedAccountSyncEngine {
     store: FileStore,
     limits: Limits,
     feed_cache: Mutex<FeedHeaderCache>,
+    claims: SyncClaims,
 }
 
 impl ConnectedAccountSyncEngine {
@@ -87,6 +89,7 @@ impl ConnectedAccountSyncEngine {
             options,
             connections: Connections::new(pools.clone(), keys.clone(), systems),
             records: Records::new(pools.clone(), keys.clone()),
+            claims: SyncClaims::new(pools.clone()),
             pools,
             keys,
             store,

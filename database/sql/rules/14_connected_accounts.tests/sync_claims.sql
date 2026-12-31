@@ -6,7 +6,7 @@ DO $$
 DECLARE
   owner uuid := context.resolve_user_id('sync_owner');
   other uuid := context.resolve_user_id('sync_disabled');
-  account record; late uuid; early uuid; first record; second record; revision timestamptz;
+  account record; late uuid; early uuid; first record; second record;
 BEGIN
   -- What a claim without an account must not find.
   FOR account IN SELECT * FROM (VALUES
@@ -42,11 +42,17 @@ BEGIN
   ASSERT NOT EXISTS (SELECT FROM ingest.claim_sync(60, early)), 'claimed twice by a request';
   ASSERT NOT EXISTS (SELECT FROM ingest.claim_sync(60, gen_random_uuid())), 'unknown account';
   PERFORM ingest.release_sync(second.ticket);
-  ASSERT (SELECT connected_account_id = late FROM ingest.claim_sync(60)), 'free again';
+  SELECT * INTO second FROM ingest.claim_sync(60);
+  ASSERT second.connected_account_id = late, 'free again';
+
+  -- One that cannot be loaded gets a later turn, but its owner can ask for a sync at once.
+  PERFORM ingest.release_sync(second.ticket, 300);
+  ASSERT NOT EXISTS (SELECT FROM ingest.claim_sync(60)), 'its turn is later';
+  ASSERT EXISTS (SELECT FROM ingest.claim_sync(60, late)), 'its owner has to wait too';
 
   -- The first worker stopped. Another one takes over, and the first one cannot free it.
   RESET ROLE;
-  SELECT updated_at INTO revision FROM ingest.connected_accounts WHERE id = early;
+  ASSERT (SELECT updated_at = first.revision FROM ingest.connected_accounts WHERE id = early), 'revision';
   UPDATE ingest.sync_claims SET expires_at = clock_timestamp() WHERE connected_account_id = early;
   SET LOCAL ROLE myctx_mcp;
   SELECT * INTO second FROM ingest.claim_sync(60);
@@ -54,7 +60,7 @@ BEGIN
   PERFORM ingest.release_sync(first.ticket);
   ASSERT NOT EXISTS (SELECT FROM ingest.claim_sync(60, early)), 'the old worker freed the claim of the new one';
   RESET ROLE;
-  ASSERT (SELECT updated_at > revision FROM ingest.connected_accounts WHERE id = early), 'the old worker can still save';
+  ASSERT (SELECT updated_at > first.revision FROM ingest.connected_accounts WHERE id = early), 'the old worker can still save';
 
   -- A person can ask for an account that is not due.
   SELECT id INTO late FROM ingest.connected_accounts WHERE name = 'Later' AND owner_user_id = owner;
@@ -66,7 +72,7 @@ BEGIN
   RESET ROLE; SET LOCAL ROLE myctx_user;
   ASSERT NOT has_table_privilege('ingest.sync_claims','SELECT, INSERT, UPDATE, DELETE')
     AND NOT has_function_privilege('ingest.claim_sync(integer,uuid)','EXECUTE')
-    AND NOT has_function_privilege('ingest.release_sync(uuid)','EXECUTE'), 'user takes claims';
+    AND NOT has_function_privilege('ingest.release_sync(uuid,integer)','EXECUTE'), 'user takes claims';
   RESET ROLE;
   DELETE FROM ingest.connected_accounts WHERE id = early;
   ASSERT NOT EXISTS (SELECT FROM ingest.sync_claims WHERE connected_account_id = early), 'claim of a deleted account';
