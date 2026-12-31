@@ -20,7 +20,7 @@ INSERT INTO allowed VALUES
   ('context.embedding_access(text)'),
   ('context.embedding_search_records()'),
   ('context.embedding_work_record(uuid)'),
-  ('context.file_text_work_record(uuid)'),
+  ('context.file_text_work_record(uuid,boolean)'),
   ('context.file_embedding_access(text)'),
   ('context.is_console()'),
   ('context.may_change(uuid)'),

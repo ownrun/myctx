@@ -21,8 +21,11 @@ const MAX_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 
 const RETRY_UNREADABLE: Duration = Duration::from_secs(24 * 60 * 60);
-/// Also how long the worker does nothing after an error, so that a store that is down does not fail every job.
-const RETRY_ERROR: Duration = Duration::from_secs(60);
+/// Longer than `AFTER_ERROR`, so that a damaged file does not stop the others again and again.
+const RETRY_ERROR: Duration = Duration::from_secs(60 * 60);
+const RETRY_CHANGED: Duration = Duration::from_secs(60);
+/// How long the worker does nothing, so that a store that is down does not fail every job.
+const AFTER_ERROR: Duration = Duration::from_secs(60);
 /// Between two looks into the queue when nothing is due.
 const IDLE: Duration = Duration::from_secs(30);
 
@@ -106,7 +109,7 @@ impl Read {
     fn retry(&self) -> Option<Duration> {
         match self {
             Self::Saved => None,
-            Self::Changed => Some(RETRY_ERROR),
+            Self::Changed => Some(RETRY_CHANGED),
             Self::Unreadable => Some(RETRY_UNREADABLE),
         }
     }
@@ -134,7 +137,7 @@ impl Extractor {
         };
         let read = self.read(pools, store, reader, ticket).await;
         let retry = read.as_ref().map_or(Some(RETRY_ERROR), Read::retry);
-        sqlx::query("SELECT mcp.finish_file_text_work($1, $2)")
+        let finished = sqlx::query("SELECT mcp.finish_file_text_work($1, $2)")
             .bind(ticket)
             .bind(
                 retry
@@ -142,7 +145,12 @@ impl Extractor {
                     .transpose()?,
             )
             .execute(pools.system())
-            .await?;
+            .await;
+        if let (Err(err), Err(_)) = (&read, &finished) {
+            // The caller only gets the second error.
+            tracing::warn!(error = %format!("{err:#}"), "file indexing failed");
+        }
+        finished?;
         if matches!(read?, Read::Saved) {
             signals.wake_embeddings();
         }
@@ -167,9 +175,10 @@ impl Extractor {
         let mut tx = pools.begin_read_tx(&caller).await?;
         let file = sqlx::query(
             "SELECT v.id, v.record_id, v.mime_type FROM context.record_versions v
-             WHERE v.record_id = context.file_text_work_record($1) AND v.replaced_at IS NULL",
+             WHERE v.record_id = context.file_text_work_record($1, $2) AND v.replaced_at IS NULL",
         )
         .bind(ticket)
+        .bind(embeddings)
         .fetch_optional(&mut *tx)
         .await?;
         drop(tx);
@@ -227,7 +236,7 @@ impl Extractor {
                 Ok(false) => IDLE,
                 Err(err) => {
                     tracing::warn!(error = %format!("{err:#}"), "file indexing failed");
-                    RETRY_ERROR
+                    AFTER_ERROR
                 }
             };
             tokio::select! {

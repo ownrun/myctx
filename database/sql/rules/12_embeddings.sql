@@ -143,8 +143,8 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
     ORDER BY profile,doc
     ON CONFLICT (profile,record_id) DO UPDATE
         SET ready_at=excluded.ready_at,lease=NULL,writer=NULL;
-    -- Perhaps the worker may read the text of a file now. Whoever has the lock of a job is changing it already, so
-    -- this never waits.
+    -- Perhaps the worker may read the text of a file now. This never waits for a job (decision 0018). So it can miss one
+    -- that a claim just found nobody for, and that one waits for its day.
     UPDATE context.file_text_work SET ready_at=clock_timestamp() WHERE record_id IN (
         SELECT w.record_id FROM context.file_text_work w
         WHERE w.record_id=ANY(parents) AND w.lease IS NULL AND w.ready_at>clock_timestamp()

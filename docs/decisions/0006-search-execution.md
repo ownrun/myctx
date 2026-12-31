@@ -444,8 +444,8 @@ encrypted store are read only for semantic search, for somebody who enrolled wit
   `no-embed` makes it due at once. So does enrollment, and for those who are enrolled a new member of a circle or an
   account that is enabled again. Everything else waits for the day.
 - **The contents are missing or no text:** the job waits a day.
-- **Any other error,** for example a store that cannot be reached: the worker waits a minute, and leaves the other
-  jobs alone.
+- **Any other error,** for example a store that cannot be reached: the worker waits a minute and leaves the other
+  jobs alone. This job waits an hour, so that a damaged file does not stop the others again and again.
 - **The text is saved already,** for example by a worker of the old version: the claim deletes the job.
 - **A worker starts:** it adds the missing jobs, for example after an upgrade. Those that wait go on waiting, so a
   restart does not read all unreadable files again.

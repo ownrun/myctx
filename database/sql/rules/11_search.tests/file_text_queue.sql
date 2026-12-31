@@ -48,12 +48,12 @@ BEGIN
   ASSERT job.reader = owner_id AND job.ticket IS NOT NULL, 'claimed for the owner';
   ASSERT pg_temp.claim() IS NULL AND pg_temp.due() = '{}', 'nothing for a second worker';
   SET LOCAL ROLE myctx_user;
-  ASSERT context.file_text_work_record(job.ticket) IS NULL, 'another actor';
+  ASSERT context.file_text_work_record(job.ticket, false) IS NULL, 'another actor';
   SET LOCAL myctx.actor = 'file-worker';
-  ASSERT context.file_text_work_record(job.ticket) = note, 'the worker';
-  ASSERT context.file_text_work_record(gen_random_uuid()) IS NULL, 'a wrong ticket';
+  ASSERT context.file_text_work_record(job.ticket, false) = note, 'the worker';
+  ASSERT context.file_text_work_record(gen_random_uuid(), false) IS NULL, 'a wrong ticket';
   PERFORM set_config('myctx.user_id', editor_id::text, true);
-  ASSERT context.file_text_work_record(job.ticket) IS NULL, 'another person';
+  ASSERT context.file_text_work_record(job.ticket, false) IS NULL, 'another person';
   PERFORM set_config('myctx.user_id', owner_id::text, true);
 
   -- A worker that stopped loses its claim after some minutes, and can no longer finish the job.
@@ -63,7 +63,8 @@ BEGIN
   job := pg_temp.claim();
   ASSERT job.ticket <> old_ticket, 'a new claim';
   PERFORM mcp.finish_file_text_work(old_ticket, NULL);
-  ASSERT pg_temp.jobs() = ARRAY[note], 'an old claim finished the job';
+  PERFORM mcp.finish_file_text_work(old_ticket, 60);
+  ASSERT (SELECT lease FROM context.file_text_work) = job.ticket, 'an old claim changed the job';
 
   -- New contents cancel the claim of the old ones.
   SET LOCAL ROLE myctx_user;
@@ -157,5 +158,78 @@ BEGIN
   ASSERT pg_temp.jobs() = ARRAY[secret], 'a job for an archived file';
   job := pg_temp.claim(true);
   ASSERT job.reader = owner_id, 'read for semantic search';
+END $$;
+
+-- The file that a ticket opens now, for the person it was given for.
+CREATE FUNCTION pg_temp.opens(p_ticket uuid, p_embeddings boolean DEFAULT true) RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE
+  file uuid;
+BEGIN
+  SET LOCAL ROLE myctx_user;
+  file := context.file_text_work_record(p_ticket, p_embeddings);
+  RESET ROLE;
+  RETURN file;
+END $$;
+
+DO $$
+DECLARE
+  owner_id uuid := context.resolve_user_id('text_owner');
+  file uuid;
+  job record;
+  change text;
+BEGIN
+  DELETE FROM context.file_text_work;
+  PERFORM set_config('myctx.user_id', owner_id::text, true);
+  -- A ticket opens nothing after a change that takes the text away from the worker.
+  file := context.add_record('file', 'text_owner', 'a.txt', p_mime => 'text/plain', p_checksum => pg_temp.blob('a'));
+  job := pg_temp.claim();
+  ASSERT pg_temp.opens(job.ticket, false) = file, 'an open claim';
+  PERFORM pg_temp.sensitive(file);
+  ASSERT pg_temp.opens(job.ticket, false) IS NULL, 'sensitive after the claim';
+  DELETE FROM context.file_text_work;
+  file := context.add_record('file', 'text_owner', 'b.txt', p_mime => 'text/plain', p_checksum => pg_temp.blob('b'));
+  job := pg_temp.claim();
+  PERFORM pg_temp.replace_file(file, 'application/pdf', pg_temp.blob('%PDF'));
+  ASSERT pg_temp.opens(job.ticket, false) IS NULL, 'a PDF after the claim';
+  DELETE FROM context.file_text_work;
+  file := context.add_record('file', 'text_owner', 'c.txt', p_mime => 'text/plain', p_checksum => repeat('e', 64));
+  job := pg_temp.claim(true);
+  ASSERT pg_temp.opens(job.ticket) = file AND pg_temp.opens(job.ticket, false) IS NULL, 'only for semantic search';
+  UPDATE context.embedding_users SET include_files = false;
+  ASSERT pg_temp.opens(job.ticket) IS NULL, 'no longer enrolled with files';
+  UPDATE context.embedding_users SET include_files = true;
+  ASSERT pg_temp.opens(job.ticket) = file, 'enrolled again';
+  UPDATE context.records SET tags = '{no-embed}' WHERE id = file;
+  ASSERT pg_temp.opens(job.ticket) IS NULL, 'no-embed after the claim';
+
+  -- Each of these can mean that somebody may have it read now.
+  FOREACH change IN ARRAY ARRAY[
+    'UPDATE context.records SET tags = ''{}'' WHERE id = $1',
+    'INSERT INTO context.record_circles (record_id, circle, access) VALUES ($1, ''text_team'', ''write'')',
+    'UPDATE context.records SET space = ''text_team'' WHERE id = $1',
+    'UPDATE context.users SET enabled = true WHERE username = ''text_owner'''
+  ] LOOP
+    UPDATE context.users SET enabled = false WHERE change LIKE '%enabled%' AND id = owner_id;
+    UPDATE context.file_text_work SET ready_at = 'infinity', lease = NULL, reader = NULL;
+    EXECUTE change USING file;
+    ASSERT pg_temp.due() = ARRAY[file], change;
+  END LOOP;
+
+  -- A look without work does not go through the jobs that wait.
+  DELETE FROM context.file_text_work;
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO context.file_text_work (record_id, ready_at) SELECT gen_random_uuid(), 'infinity' FROM generate_series(1, 5000);
+  SET LOCAL session_replication_role = origin;
+END $$;
+ANALYZE context.file_text_work;
+DO $$
+DECLARE
+  before bigint;
+  after bigint;
+BEGIN
+  SELECT seq_tup_read + idx_tup_fetch INTO before FROM pg_stat_xact_user_tables WHERE relname = 'file_text_work';
+  ASSERT pg_temp.claim() IS NULL, 'nothing is due';
+  SELECT seq_tup_read + idx_tup_fetch INTO after FROM pg_stat_xact_user_tables WHERE relname = 'file_text_work';
+  ASSERT after - before < 10, format('read %s jobs', after - before);
 END $$;
 ROLLBACK;

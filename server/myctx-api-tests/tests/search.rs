@@ -1023,6 +1023,10 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     let utf16 = myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, b"a\0b").await?;
     let latin1 = myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, b"caf\xe9").await?;
+    // The mark for the hidden character is longer than the character.
+    let mut full = vec![b'x'; 2 * 1024 * 1024];
+    full[0] = 1;
+    let full = myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, full).await?;
     let lost = env.blobs.put(Box::pin("lost".as_bytes()), 1024).await?;
     sqlx::query("INSERT INTO context.blobs (sha256, size_bytes, uri) VALUES ($1, 4, $2)")
         .bind(lost.sha256_hex.as_str())
@@ -1032,11 +1036,12 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     assert!(env.blobs.delete(&lost.blob_ref).await?);
     sqlx::query(
         "SELECT context.add_record('file',context.acting_user(),name,p_mime=>'text/plain',p_checksum=>sha256)
-         FROM (VALUES ('utf16.txt',$1), ('lost.txt',$2), ('latin1.txt',$3)) f(name,sha256)",
+         FROM (VALUES ('utf16.txt',$1), ('lost.txt',$2), ('latin1.txt',$3), ('full.txt',$4)) f(name,sha256)",
     )
     .bind(utf16)
     .bind(lost.sha256_hex.as_str())
     .bind(latin1)
+    .bind(full)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -1050,11 +1055,13 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     {
         processed += 1;
     }
-    assert_eq!(processed, 3);
-    let pages: Vec<String> = sqlx::query_scalar("SELECT body FROM context.record_pages")
-        .fetch_all(&env.ephemeral_admin_pool)
-        .await?;
-    assert_eq!(pages, ["caf\u{fffd}"]);
+    assert_eq!(processed, 4);
+    let pages: Vec<String> = sqlx::query_scalar(
+        "SELECT left(body, 4) FROM context.record_pages ORDER BY octet_length(body)",
+    )
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(pages, ["caf\u{fffd}", "\u{fffd}xxx"]);
     // The other two wait for a day.
     let later: Vec<bool> = sqlx::query_scalar(
         "SELECT ready_at > now() + interval '23 hours' FROM context.file_text_work",
@@ -1129,6 +1136,13 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
     // The worker also tries the file in an encrypted store, which does not exist here, so that fails. It never reads
     // the sensitive one.
     assert_eq!(read_all(true).await?, (unencrypted, 1));
+    // Only this file waits, and longer than the worker does.
+    let later: Vec<bool> = sqlx::query_scalar(
+        "SELECT ready_at > now() + interval '50 minutes' FROM context.file_text_work",
+    )
+    .fetch_all(admin)
+    .await?;
+    assert_eq!(later, [true]);
     Ok(())
 }
 

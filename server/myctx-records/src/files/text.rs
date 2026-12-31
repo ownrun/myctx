@@ -6,6 +6,9 @@ use myctx_transactions::from_sqlx;
 use myctx_transactions::tx::UserTx;
 use myctx_types::{FILE_EXTRACTOR_VERSION, RecordUuid, VersionUuid};
 
+/// The limit of `context.record_pages.body`.
+const MAX_PAGE: usize = 2 * 1024 * 1024;
+
 /// The text of a version that was read from it.
 #[derive(Debug)]
 pub struct FileText {
@@ -22,6 +25,9 @@ pub async fn save_text(
     embeddings: bool,
     read: &FileText,
 ) -> Result<bool, ServiceError> {
+    let mut body = mark_hidden(&read.text);
+    // A mark can be longer than what it stands for.
+    body.truncate(body.floor_char_boundary(MAX_PAGE));
     // Lock the file, then the version, and check again that it is current and may be read, by the same rule as
     // context.file_text_reader. The policy for new pages checks the access.
     let result = sqlx::query(
@@ -44,7 +50,7 @@ pub async fn save_text(
     .bind(read.file.as_uuid())
     .bind(&read.mime_type)
     .bind(FILE_EXTRACTOR_VERSION)
-    .bind(mark_hidden(&read.text))
+    .bind(body)
     .execute(&mut **tx)
     .await
     .map_err(from_sqlx)?;

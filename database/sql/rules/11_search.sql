@@ -1090,8 +1090,10 @@ CREATE FUNCTION mcp.claim_file_text_work(
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     file uuid;
+    -- As a variable, because a condition with clock_timestamp() cannot use the index.
+    cutoff timestamptz := clock_timestamp();
 BEGIN
-    SELECT w.record_id INTO file FROM context.file_text_work w WHERE w.ready_at<=clock_timestamp()
+    SELECT w.record_id INTO file FROM context.file_text_work w WHERE w.ready_at<=cutoff
     ORDER BY w.ready_at,w.record_id LIMIT 1 FOR UPDATE SKIP LOCKED;
     IF NOT FOUND THEN RETURN; END IF;
     IF context.lacks_text(file,p_extractor) THEN
@@ -1118,12 +1120,16 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION mcp.finish_file_text_work(uuid, integer) TO myctx_mcp;
 
--- The file of a claim, only for the worker and the person it reads for.
-CREATE FUNCTION context.file_text_work_record(ticket uuid) RETURNS uuid
+-- The file of a claim, only for the worker and the person it reads for. Not if the text may no longer be read since the
+-- claim, for example because the file became sensitive.
+CREATE FUNCTION context.file_text_work_record(ticket uuid, p_embeddings boolean) RETURNS uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT w.record_id FROM context.file_text_work w
     WHERE w.lease=ticket AND current_setting('myctx.actor',true)='file-worker'
       AND w.reader=context._acting_enabled_user_id() AND context.has_scope('context:read')
       AND context.my_record_access(w.record_id)>=2
+      AND EXISTS (SELECT FROM context.records r JOIN context.record_versions v ON v.record_id=r.id AND v.replaced_at IS NULL
+        WHERE r.id=w.record_id AND context.wants_text(r,v))
+      AND context.file_text_reader(w.record_id,p_embeddings)=w.reader
 $$;
-GRANT EXECUTE ON FUNCTION context.file_text_work_record(uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.file_text_work_record(uuid, boolean) TO myctx_user;
