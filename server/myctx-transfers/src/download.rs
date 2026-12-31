@@ -260,13 +260,9 @@ impl BlobStore for DatabaseContents {
             let (total, bytes) = found
                 .map_err(|err| BlobError::Internal(err.into()))?
                 .ok_or_else(|| BlobError::NotFound("File contents moved. Try again.".into()))?;
-            let content_length = bytes.len() as u64;
             Ok(BlobRangeStream {
                 reader: Box::pin(Cursor::new(bytes)),
                 total_size: total.unsigned_abs(),
-                start,
-                end_inclusive: (start + content_length).saturating_sub(1),
-                content_length,
             })
         })
     }

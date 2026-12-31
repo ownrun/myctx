@@ -111,11 +111,8 @@ impl S3EncryptedBlobStore {
         let key = self.options.location.blob_object_key(blob_id);
         let range = match expected_size {
             Some(size) => {
-                let total = lcb2_ciphertext_len(size).ok_or_else(|| {
-                    BlobError::Internal(anyhow::anyhow!(
-                        "expected_size {size} exceeds LCB2_MAX_PLAINTEXT_BYTES"
-                    ))
-                })?;
+                let total = lcb2_ciphertext_len(size)
+                    .with_context(|| format!("no encrypted file can have {size} bytes"))?;
                 ByteRange::last_of(LCB2_FOOTER_BYTES, total)
             }
             None => ByteRange::Last(LCB2_FOOTER_BYTES),

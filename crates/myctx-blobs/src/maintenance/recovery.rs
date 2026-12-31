@@ -60,9 +60,8 @@ impl NewOutputFile {
         let dir = PinnedDir::open_root(&parent, false)?;
 
         let tmp_name = format!(".{name}.partial-{}", Uuid::now_v7());
-        // Without `fchmod`, which fails on some disks, such as a network share.
-        let file = dir
-            .create_exclusive_file_0600_with(&tmp_name, |_| Ok(()))
+        let (file, guard) = dir
+            .create_exclusive_temp_file_0600(&tmp_name)
             .with_context(|| {
                 format!(
                     "failed creating temporary output file {}",
@@ -71,7 +70,7 @@ impl NewOutputFile {
             })?;
         Ok(Self {
             file,
-            guard: RemoveOnDrop::file(dir.clone(), tmp_name.clone()),
+            guard,
             dir,
             tmp_name,
             name,

@@ -111,7 +111,7 @@ impl LocalPlaintextBlobStore {
         self.read_only
     }
 
-    pub fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &Path {
         &self.root
     }
 
@@ -397,16 +397,14 @@ impl BlobStore for LocalPlaintextBlobStore {
                 return Ok(BlobRangeStream {
                     reader: Box::pin(file.take(0)),
                     total_size: 0,
-                    start: 0,
-                    end_inclusive: 0,
-                    content_length: 0,
                 });
             }
 
             if start >= total_size {
                 return Err(BlobError::BadRequest("Invalid byte range.".to_string()));
             }
-            let end = end_inclusive.unwrap_or(total_size - 1).min(total_size - 1);
+            let last = total_size - 1;
+            let end = end_inclusive.map_or(last, |end| end.min(last));
             if end < start {
                 return Err(BlobError::BadRequest("Invalid byte range.".to_string()));
             }
@@ -431,9 +429,6 @@ impl BlobStore for LocalPlaintextBlobStore {
                     contents
                 },
                 total_size,
-                start,
-                end_inclusive: end,
-                content_length,
             })
         })
     }
@@ -866,7 +861,6 @@ mod tests {
             )
             .await?;
         assert_eq!(range.total_size, payload.len() as u64);
-        assert_eq!(range.content_length, 10);
         let mut slice = Vec::new();
         range.reader.read_to_end(&mut slice).await?;
         assert_eq!(&slice, &payload[5..=14]);
@@ -947,7 +941,6 @@ mod tests {
         let mut contents = String::new();
         range.reader.read_to_string(&mut contents).await?;
         assert_eq!(contents, expected);
-        assert_eq!(range.content_length, expected.len() as u64);
         Ok(())
     }
 

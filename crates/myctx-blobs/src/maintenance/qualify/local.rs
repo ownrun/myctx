@@ -1,5 +1,5 @@
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use myctx_pinned_dir::{
@@ -37,10 +37,8 @@ impl LocalQualifyCheck {
 }
 
 /// Aggregate report returned by [`qualify_local_store`] (`myctx local-qualify`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalQualifyReport {
-    pub root: PathBuf,
-    pub is_encrypted: bool,
     pub passed: bool,
     pub checks: Vec<LocalQualifyCheck>,
 }
@@ -217,8 +215,6 @@ pub fn qualify_local_store(root: &Path, is_encrypted: bool) -> Result<LocalQuali
                 Err(err.into()),
             ));
             return Ok(LocalQualifyReport {
-                root: root.to_path_buf(),
-                is_encrypted,
                 passed: false,
                 checks,
             });
@@ -331,10 +327,5 @@ pub fn qualify_local_store(root: &Path, is_encrypted: bool) -> Result<LocalQuali
     }
 
     let passed = checks.iter().all(|c| c.passed);
-    Ok(LocalQualifyReport {
-        root: root.to_path_buf(),
-        is_encrypted,
-        passed,
-        checks,
-    })
+    Ok(LocalQualifyReport { passed, checks })
 }

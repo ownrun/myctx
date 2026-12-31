@@ -16,6 +16,7 @@ use serde::Serialize;
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
 
+use crate::blobs::verify::validate_referenced_store_uris;
 use crate::owner::OwnerTx;
 use crate::owner::assert_owner;
 
@@ -111,43 +112,10 @@ pub struct StoreGcReport {
     pub store: StoreName,
     pub store_type: StoreKind,
     pub dry_run: bool,
-    pub scanned: u64,
-    pub referenced: u64,
-    pub skipped_grace: u64,
-    pub eligible: u64,
-    pub would_delete: u64,
-    pub would_free_bytes: u64,
-    pub deleted: u64,
-    pub freed_bytes: u64,
-    pub failed: u64,
+    #[serde(flatten)]
+    pub stats: GcStats,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tmp_orphans: Option<TmpSweepStats>,
-}
-
-impl StoreGcReport {
-    fn from_stats(
-        store: StoreName,
-        store_type: StoreKind,
-        dry_run: bool,
-        stats: GcStats,
-        tmp_orphans: Option<TmpSweepStats>,
-    ) -> Self {
-        Self {
-            store,
-            store_type,
-            dry_run,
-            scanned: stats.scanned,
-            referenced: stats.referenced,
-            skipped_grace: stats.skipped_grace,
-            eligible: stats.eligible,
-            would_delete: stats.would_delete,
-            would_free_bytes: stats.would_free_bytes,
-            deleted: stats.deleted,
-            freed_bytes: stats.freed_bytes,
-            failed: stats.failed,
-            tmp_orphans,
-        }
-    }
 }
 
 /// Aggregate report across all swept stores returned by [`run_gc_blobs_with_options`].
@@ -440,13 +408,13 @@ pub async fn run_gc_blobs_with_options(
         );
 
         accumulate_store_gc_totals(&mut totals, &stats, tmp_orphans);
-        store_reports.push(StoreGcReport::from_stats(
-            store_name,
+        store_reports.push(StoreGcReport {
+            store: store_name,
             store_type,
-            opts.dry_run,
+            dry_run: opts.dry_run,
             stats,
             tmp_orphans,
-        ));
+        });
     }
 
     Ok(GcBlobsReport {
@@ -472,27 +440,12 @@ async fn validate_referenced_stores_against_config(
             .await
             .context("gc-blobs failed checking store:* rows in context.blobs")?;
 
-    all_store_uris.iter().try_for_each(|uri| {
-        let Some(BlobRef::StoreV1 { store, .. }) = BlobRef::parse_uri(uri) else {
-            anyhow::bail!(
-                "gc-blobs encountered invalid or unparseable store uri {uri:?} in \
-                 context.blobs; refusing to sweep to prevent data loss"
-            );
-        };
-        if config.files.encrypted_store(&store).is_none() {
-            anyhow::bail!(
-                "gc-blobs refused: context.blobs references encrypted store {store:?} (via {uri:?}) \
-                 which is not configured as an encrypted store in [files.stores]; refusing to sweep \
-                 to prevent wiping a renamed or repointed store"
-            );
-        }
-        Ok(())
-    })?;
+    validate_referenced_store_uris(&config.files, &all_store_uris)?;
 
     let upload_stores = sqlx::query(
         "SELECT DISTINCT store_name, store_id
          FROM mcp.blob_uploads
-         WHERE status IN ('initializing', 'open', 'completing', 'object_committed', 'abort_requested')",
+         WHERE status NOT IN ('published', 'aborted')",
     )
     .fetch_all(&mut **tx)
     .await
@@ -565,13 +518,15 @@ async fn load_encrypted_store_live_references(
         "SELECT DISTINCT blob_id, store_id
          FROM mcp.blob_uploads
          WHERE store_name = $1
-           AND status IN ('initializing', 'open', 'completing', 'object_committed', 'abort_requested')",
+           AND status NOT IN ('published', 'aborted')",
     )
     .bind(store_name.as_str())
     .fetch_all(&mut **tx)
     .await
     .with_context(|| {
-        format!("gc-blobs failed querying non-terminal mcp.blob_uploads for S3 store {store_name:?}")
+        format!(
+            "gc-blobs failed querying non-terminal mcp.blob_uploads for S3 store {store_name:?}"
+        )
     })?;
 
     // 2. The contents of all files (active and archived) in this store.
@@ -1520,13 +1475,13 @@ required_scopes = ["context:read"]
         let report = GcBlobsReport {
             dry_run: false,
             grace_period_secs: 0,
-            stores: vec![StoreGcReport::from_stats(
-                store_name.clone(),
-                StoreKind::LocalEncrypted,
-                false,
-                blob_stats,
-                Some(tmp_stats),
-            )],
+            stores: vec![StoreGcReport {
+                store: store_name.clone(),
+                store_type: StoreKind::LocalEncrypted,
+                dry_run: false,
+                stats: blob_stats,
+                tmp_orphans: Some(tmp_stats),
+            }],
             totals,
         };
         let json = serde_json::to_value(&report)?;
