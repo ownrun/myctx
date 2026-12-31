@@ -372,6 +372,21 @@ async fn backup_manifest_validates_identities_and_escapes_restic_excludes() -> R
             anyhow::Ok(())
         })?;
 
+    // A backup of the database with this key in it would be readable.
+    let secret_inside_s = secret_inside.display().to_string();
+    let error =
+        build_backup_manifest_with_env(&cfg_path, &[("MYCTX_MAIN_KEY_FILE", &secret_inside_s)])
+            .err()
+            .context("the main key inside a store was accepted")?;
+    assert!(
+        format!("{error:#}").contains("MYCTX_MAIN_KEY_FILE"),
+        "{error:#}"
+    );
+    let sibling_id_s = sibling_id.display().to_string();
+    let outside =
+        build_backup_manifest_with_env(&cfg_path, &[("MYCTX_MAIN_KEY_FILE", &sibling_id_s)])?;
+    assert!(outside.restic_excludes.contains(&sibling_id_s));
+
     // 3c. Symlink loop as identity file fails closed.
     let loop_a = sibling_keys_dir.join("loop-a.key");
     let loop_b = sibling_keys_dir.join("loop-b.key");
