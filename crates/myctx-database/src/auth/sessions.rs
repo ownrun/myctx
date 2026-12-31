@@ -42,7 +42,7 @@ pub struct NewWebSession {
 
 /// Durable sliding Web Console BFF session stored in `mcp.web_sessions`.
 #[derive(Debug)]
-pub struct WebSessionRecord {
+pub struct WebSession {
     pub id: SessionUuid,
     pub user_id: UserId,
     pub identity_issuer: StoredOidcIssuer,
@@ -59,9 +59,35 @@ pub struct WebSessionRecord {
     pub created_at: Timestamp,
 }
 
+impl WebSession {
+    fn from_row(row: PgRow) -> Result<Self, ServiceError> {
+        Ok(Self {
+            id: row.entity_uuid("id")?,
+            user_id: row.entity_uuid("user_id")?,
+            identity_issuer: row.validated("identity_issuer")?,
+            identity_subject: row.validated("identity_subject")?,
+            upstream_sid: row.get("upstream_sid"),
+            csrf_secret: row
+                .try_get::<Vec<u8>, _>("csrf_secret")
+                .map_err(from_sqlx)?
+                .try_into()
+                .map(CsrfSecret::new)
+                .map_err(|err: KeyLengthError| ServiceError::Internal(err.into()))?,
+            authenticated_at: row.timestamp("authenticated_at"),
+            eligibility_checked_at: row.timestamp("eligibility_checked_at"),
+            last_seen_at: row.timestamp("last_seen_at"),
+            idle_expires_at: row.timestamp("idle_expires_at"),
+            absolute_expires_at: row.timestamp("absolute_expires_at"),
+            revoked_at: row.opt_timestamp("revoked_at"),
+            user_agent: row.get("user_agent"),
+            created_at: row.timestamp("created_at"),
+        })
+    }
+}
+
 /// What a person sees of an active session of theirs. It has no secret.
 #[derive(Debug, Clone)]
-pub struct ActiveWebSession {
+pub struct WebSessionSummary {
     pub id: SessionUuid,
     pub identity_issuer: StoredOidcIssuer,
     pub last_seen_at: Timestamp,
@@ -74,7 +100,7 @@ pub struct ActiveWebSession {
 pub async fn create_web_session(
     pools: &DbPools,
     session: &NewWebSession,
-) -> Result<WebSessionRecord, ServiceError> {
+) -> Result<WebSession, ServiceError> {
     let row = sqlx::query(
         "INSERT INTO mcp.web_sessions (
            id, token_hash, user_id, identity_issuer, identity_subject, upstream_sid,
@@ -104,13 +130,13 @@ pub async fn create_web_session(
     .await
     .map_err(from_sqlx)?;
 
-    parse_web_session_row(row)
+    WebSession::from_row(row)
 }
 
-pub async fn lookup_web_session_by_hash(
+pub async fn find_web_session(
     pools: &DbPools,
     token_hash: &TokenHash,
-) -> Result<Option<WebSessionRecord>, ServiceError> {
+) -> Result<Option<WebSession>, ServiceError> {
     let row = sqlx::query(
         "SELECT
            id, user_id, identity_issuer, identity_subject, upstream_sid, csrf_secret,
@@ -124,7 +150,7 @@ pub async fn lookup_web_session_by_hash(
     .await
     .map_err(from_sqlx)?;
 
-    row.map(parse_web_session_row).transpose()
+    row.map(WebSession::from_row).transpose()
 }
 
 pub async fn touch_web_session(
@@ -150,10 +176,10 @@ pub async fn touch_web_session(
 }
 
 /// The active sessions of the caller, the last used first. It reads them with the rights of the server.
-pub async fn list_user_web_sessions(
+pub async fn list_my_web_sessions(
     Database { pools }: &Database,
     caller: &Caller,
-) -> Result<Vec<ActiveWebSession>, ServiceError> {
+) -> Result<Vec<WebSessionSummary>, ServiceError> {
     let rows = sqlx::query(
         "SELECT
            id, identity_issuer, last_seen_at, idle_expires_at, absolute_expires_at,
@@ -172,7 +198,7 @@ pub async fn list_user_web_sessions(
 
     rows.into_iter()
         .map(|row| {
-            Ok(ActiveWebSession {
+            Ok(WebSessionSummary {
                 id: row.entity_uuid("id")?,
                 identity_issuer: row.validated("identity_issuer")?,
                 last_seen_at: row.timestamp("last_seen_at"),
@@ -186,7 +212,7 @@ pub async fn list_user_web_sessions(
 }
 
 /// `false` if the caller has no such session that is still active. It uses the rights of the server.
-pub async fn revoke_web_session(
+pub async fn revoke_my_web_session(
     pools: &DbPools,
     caller: &Caller,
     session_id: SessionUuid,
@@ -206,7 +232,7 @@ pub async fn revoke_web_session(
     Ok(res.rows_affected() > 0)
 }
 
-pub async fn revoke_web_session_by_id(
+pub async fn revoke_web_session(
     pools: &DbPools,
     session_id: SessionUuid,
 ) -> Result<bool, ServiceError> {
@@ -254,30 +280,6 @@ pub async fn prune_expired_web_sessions(pools: &DbPools) -> Result<u64, ServiceE
     Ok(res.rows_affected())
 }
 
-fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, ServiceError> {
-    Ok(WebSessionRecord {
-        id: row.entity_uuid("id")?,
-        user_id: row.entity_uuid("user_id")?,
-        identity_issuer: row.validated("identity_issuer")?,
-        identity_subject: row.validated("identity_subject")?,
-        upstream_sid: row.get("upstream_sid"),
-        csrf_secret: row
-            .try_get::<Vec<u8>, _>("csrf_secret")
-            .map_err(from_sqlx)?
-            .try_into()
-            .map(CsrfSecret::new)
-            .map_err(|err: KeyLengthError| ServiceError::Internal(err.into()))?,
-        authenticated_at: row.timestamp("authenticated_at"),
-        eligibility_checked_at: row.timestamp("eligibility_checked_at"),
-        last_seen_at: row.timestamp("last_seen_at"),
-        idle_expires_at: row.timestamp("idle_expires_at"),
-        absolute_expires_at: row.timestamp("absolute_expires_at"),
-        revoked_at: row.opt_timestamp("revoked_at"),
-        user_agent: row.get("user_agent"),
-        created_at: row.timestamp("created_at"),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
@@ -306,7 +308,7 @@ mod tests {
             absolute_expires_at: now,
             user_agent: String::new(),
         };
-        let session = WebSessionRecord {
+        let session = WebSession {
             id: new_session.id,
             user_id,
             identity_issuer: issuer,

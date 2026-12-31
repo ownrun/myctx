@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::db::DbPools;
 use crate::from_sqlx;
 
-pub struct LogoutRequest<'a> {
+pub struct BackchannelLogout<'a> {
     pub issuer: &'a str,
     pub jti: &'a str,
     /// By the clock of the provider.
@@ -25,9 +25,9 @@ pub struct LogoutResult {
 }
 
 /// None means the notification was already applied.
-pub async fn apply_logout(
+pub async fn apply_backchannel_logout(
     pools: &DbPools,
-    request: &LogoutRequest<'_>,
+    request: &BackchannelLogout<'_>,
 ) -> anyhow::Result<Option<LogoutResult>> {
     // A failed revocation must leave the notification available for retry.
     let mut tx = pools.begin_system_tx().await?;

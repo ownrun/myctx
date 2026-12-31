@@ -1,7 +1,7 @@
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_database::auth::audit::AuthAuditAction;
-use myctx_database::auth::logout::{LogoutRequest, apply_logout};
+use myctx_database::auth::backchannel_logout::{BackchannelLogout, apply_backchannel_logout};
 
 use super::OAuthState;
 use super::oidc::{
@@ -73,7 +73,7 @@ impl Backchannel<'_> {
         let Ok(issued_at) = Timestamp::from_second(claims.iat) else {
             return Err(LogoutError::Invalid("Invalid logout_token."));
         };
-        let request = LogoutRequest {
+        let request = BackchannelLogout {
             issuer: canonical_issuer,
             jti: claims.jti.trim(),
             issued_at,
@@ -85,7 +85,7 @@ impl Backchannel<'_> {
                 .filter(|s| !s.is_empty()),
             subject: claims.sub.as_deref(),
         };
-        let outcome = match apply_logout(&state.pools, &request).await {
+        let outcome = match apply_backchannel_logout(&state.pools, &request).await {
             Ok(Some(outcome)) => outcome,
             Ok(None) => {
                 return Err(LogoutError::Invalid("Replayed logout_token jti."));

@@ -4,15 +4,15 @@ use anyhow::{Context as _, Result};
 use jiff::{SignedDuration, Timestamp};
 use myctx_caller::{Caller, ErrorCode};
 use myctx_database::Database;
-use myctx_database::auth::access_tokens::approval_binding;
+use myctx_database::auth::approval_binding::approval_binding;
 use myctx_database::auth::audit::{
-    AuthAuditAction, NewAuthAuditEvent, insert_auth_audit_event, list_user_auth_audit_log,
+    AuthAuditAction, NewAuthAuditEvent, insert_auth_audit_event, list_my_auth_audit_events,
 };
 use myctx_database::auth::identities::{
-    link_oidc_identity, list_user_identities, unlink_oidc_identity,
+    link_oidc_identity, list_my_identities, unlink_my_oidc_identity,
 };
 use myctx_database::auth::sessions::{
-    CsrfSecret, NewWebSession, create_web_session, list_user_web_sessions, revoke_web_session,
+    CsrfSecret, NewWebSession, create_web_session, list_my_web_sessions, revoke_my_web_session,
 };
 use myctx_database::db::DbPools;
 use myctx_schema_tests::{TestDatabase, isolated};
@@ -83,35 +83,35 @@ async fn a_person_sees_and_ends_only_their_own_sign_ins() -> Result<()> {
         let (bob, bobs_session) = signed_in(db, &pools, "bob").await?;
         let database = Database::new(pools.clone());
         let sessions = async |caller: &Caller| -> Result<Vec<SessionUuid>> {
-            let found = list_user_web_sessions(&database, caller).await?;
+            let found = list_my_web_sessions(&database, caller).await?;
             Ok(found.into_iter().map(|session| session.id).collect())
         };
         let subjects = async |caller: &Caller| -> Result<Vec<String>> {
-            let found = list_user_identities(&database, caller).await?;
+            let found = list_my_identities(&database, caller).await?;
             Ok(found.iter().map(|i| i.subject.to_string()).collect())
         };
 
         assert_eq!(sessions(&alice).await?, [alices_session]);
         assert_eq!(subjects(&alice).await?, ["alice", "alice-2"]);
-        let log = list_user_auth_audit_log(&database, &alice, 50).await?;
+        let log = list_my_auth_audit_events(&database, &alice, 50).await?;
         assert!(log.iter().any(|entry| entry.actor == "alice"));
         assert!(
             log.iter()
                 .all(|entry| entry.user_id == Some(alice.user_id()))
         );
 
-        assert!(!revoke_web_session(&pools, &alice, bobs_session).await?);
+        assert!(!revoke_my_web_session(&pools, &alice, bobs_session).await?);
         assert_eq!(sessions(&bob).await?, [bobs_session]);
-        let refused = unlink_oidc_identity(&pools, &alice, ISSUER, "bob-2")
+        let refused = unlink_my_oidc_identity(&pools, &alice, ISSUER, "bob-2")
             .await
             .err()
             .context("alice removed a sign-in of bob")?;
         assert_eq!(refused.code(), ErrorCode::NotFound);
         assert_eq!(subjects(&bob).await?, ["bob", "bob-2"]);
 
-        assert!(revoke_web_session(&pools, &bob, bobs_session).await?);
+        assert!(revoke_my_web_session(&pools, &bob, bobs_session).await?);
         assert!(sessions(&bob).await?.is_empty());
-        unlink_oidc_identity(&pools, &bob, ISSUER, "bob-2").await?;
+        unlink_my_oidc_identity(&pools, &bob, ISSUER, "bob-2").await?;
         assert_eq!(subjects(&bob).await?, ["bob"]);
         Ok(())
     })

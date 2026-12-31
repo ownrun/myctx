@@ -40,7 +40,7 @@ impl AuthAuditAction {
 
 /// Persisted row from always-on `mcp.auth_audit_log`.
 #[derive(Debug, Clone)]
-pub struct AuthAuditRow {
+pub struct AuthAuditEvent {
     pub id: i64,
     pub occurred_at: Timestamp,
     pub user_id: Option<UserId>,
@@ -106,11 +106,11 @@ pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<
 }
 
 /// The latest entries about the caller, newest first. It reads them with the rights of the server.
-pub async fn list_user_auth_audit_log(
+pub async fn list_my_auth_audit_events(
     Database { pools }: &Database,
     caller: &Caller,
     limit: i64,
-) -> Result<Vec<AuthAuditRow>, ServiceError> {
+) -> Result<Vec<AuthAuditEvent>, ServiceError> {
     let clamped = limit.clamp(1, 100);
     let rows = sqlx::query(
         "SELECT id, occurred_at, user_id,
@@ -130,7 +130,7 @@ pub async fn list_user_auth_audit_log(
 
     rows.into_iter()
         .map(|row| {
-            Ok(AuthAuditRow {
+            Ok(AuthAuditEvent {
                 id: row.get("id"),
                 occurred_at: row.timestamp("occurred_at"),
                 user_id: row.opt_entity_uuid("user_id")?,

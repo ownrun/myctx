@@ -8,15 +8,14 @@ use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
 use myctx_database::Database;
 use myctx_database::auth::audit::AuthAuditAction;
-use myctx_database::auth::identities::{lookup_user_identity, unlink_oidc_identity};
-use myctx_database::auth::logout::prune_expired_logout_token_jtis;
+use myctx_database::auth::backchannel_logout::prune_expired_logout_token_jtis;
+use myctx_database::auth::identities::{find_enabled_identity, unlink_my_oidc_identity};
 use myctx_database::auth::sessions::{
-    list_user_web_sessions, lookup_web_session_by_hash, prune_expired_web_sessions,
-    revoke_my_sessions, revoke_web_session, revoke_web_session_by_id, touch_web_session,
+    find_web_session, list_my_web_sessions, prune_expired_web_sessions, revoke_my_sessions,
+    revoke_my_web_session, revoke_web_session, touch_web_session,
 };
 use myctx_database::auth::sign_ins::{
-    NewAuthTransaction, PkceVerifier, ReturnTo, SignInNonce, create_auth_transaction,
-    prune_expired_auth_transactions,
+    NewSignIn, PkceVerifier, ReturnTo, SignInNonce, create_sign_in, prune_expired_sign_ins,
 };
 use myctx_secret::SecretText;
 use myctx_types::{
@@ -148,7 +147,7 @@ pub async fn begin_oidc_browser_tx(
     let auth_tx_ttl = SignedDuration::try_from(AUTH_TX_TTL).unwrap_or(SignedDuration::MAX);
     let expires_at = Timestamp::now() + auth_tx_ttl;
 
-    let new_tx = NewAuthTransaction {
+    let new_tx = NewSignIn {
         id: AuthTxUuid::now_v7(),
         tx_hash: tx_token.hash(),
         purpose,
@@ -162,7 +161,7 @@ pub async fn begin_oidc_browser_tx(
         require_fresh_auth,
         expires_at,
     };
-    create_auth_transaction(&state.pools, &new_tx)
+    create_sign_in(&state.pools, &new_tx)
         .await
         .context("failed creating mcp.auth_transactions row")?;
 
@@ -282,7 +281,7 @@ impl OAuthState {
             tracing::error!(error = %format!("{err:#}"), "web session lookup failed");
             ConsoleSessionError::Unauthorized
         };
-        let Some(session) = lookup_web_session_by_hash(&self.pools, &token_hash)
+        let Some(session) = find_web_session(&self.pools, &token_hash)
             .await
             .context("failed looking up mcp.web_sessions row")
             .map_err(lookup_failed)?
@@ -298,7 +297,7 @@ impl OAuthState {
             return Err(ConsoleSessionError::Unauthorized);
         }
 
-        let Some(identity) = lookup_user_identity(
+        let Some(identity) = find_enabled_identity(
             &self.pools,
             session.user_id,
             &session.identity_issuer,
@@ -377,13 +376,13 @@ impl OAuthState {
     /// RP-Initiated Logout redirect URL if the session's provider enables `rp_initiated_logout`.
     pub async fn logout_web_session(&self, token: &SessionToken) -> Result<Option<String>> {
         let token_hash = token.hash();
-        let Some(session) = lookup_web_session_by_hash(&self.pools, &token_hash)
+        let Some(session) = find_web_session(&self.pools, &token_hash)
             .await
             .context("failed looking up mcp.web_sessions row")?
         else {
             return Ok(None);
         };
-        let _ = revoke_web_session_by_id(&self.pools, session.id)
+        let _ = revoke_web_session(&self.pools, session.id)
             .await
             .context("failed revoking web session")?;
         let provider = self.resolve_provider_by_issuer(&session.identity_issuer);
@@ -425,7 +424,7 @@ impl OAuthState {
             .with_credential_id(Some(session.session_id.to_string()))
             .with_reason("user requested logout-all");
 
-        let count = list_user_web_sessions(&Database::new(self.pools.clone()), &caller)
+        let count = list_my_web_sessions(&Database::new(self.pools.clone()), &caller)
             .await
             .map(|v| v.len() as u64)
             .unwrap_or(0);
@@ -452,7 +451,7 @@ impl OAuthState {
         session: &WebSessionUser,
         target_session_id: SessionUuid,
     ) -> Result<bool> {
-        let revoked = revoke_web_session(&self.pools, &session.caller(), target_session_id)
+        let revoked = revoke_my_web_session(&self.pools, &session.caller(), target_session_id)
             .await
             .context("failed revoking owned web session")?;
         if revoked {
@@ -480,7 +479,7 @@ impl OAuthState {
                 "Invalid identity identifier.".to_string(),
             ));
         };
-        unlink_oidc_identity(&self.pools, &session.caller(), &issuer, &subject).await?;
+        unlink_my_oidc_identity(&self.pools, &session.caller(), &issuer, &subject).await?;
         let provider_id = self
             .resolve_provider_by_issuer(&issuer)
             .map(|p| p.options.id.as_str().to_string());
@@ -510,7 +509,7 @@ impl OAuthState {
                 errors.push(format!("mcp.web_sessions: {e}"));
             }
         }
-        match prune_expired_auth_transactions(&self.pools).await {
+        match prune_expired_sign_ins(&self.pools).await {
             Ok(n) => counts.auth_transactions = n,
             Err(e) => {
                 tracing::warn!(error = %e, "failed to prune expired mcp.auth_transactions");

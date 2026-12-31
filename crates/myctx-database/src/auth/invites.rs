@@ -24,7 +24,7 @@ pub struct InviteSummary {
     pub expires_at: Timestamp,
 }
 
-pub async fn lookup_pending_invite_summary(
+pub async fn find_pending_invite(
     pools: &DbPools,
     token_hash: &TokenHash,
 ) -> anyhow::Result<Option<InviteSummary>> {

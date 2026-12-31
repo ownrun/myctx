@@ -1,4 +1,4 @@
-//! The sign-ins at a provider that belong to an account.
+//! Who somebody is at a provider, and which account that opens.
 
 use jiff::Timestamp;
 use myctx_caller::{BrokenRule, Caller, ServiceError};
@@ -12,7 +12,7 @@ use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 /// Validated external OIDC identity joined with `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UserIdentity {
+pub struct EnabledIdentity {
     pub issuer: StoredOidcIssuer,
     pub subject: OidcSubject,
     pub email: String,
@@ -21,7 +21,7 @@ pub struct UserIdentity {
     pub user: EnabledUser,
 }
 
-impl UserIdentity {
+impl EnabledIdentity {
     /// Effective token cutoff considering both user-wide and identity-specific revocations.
     pub fn effective_tokens_valid_after(&self) -> Option<Timestamp> {
         match (self.user.tokens_valid_after, self.tokens_valid_after) {
@@ -31,15 +31,33 @@ impl UserIdentity {
             (None, None) => None,
         }
     }
+
+    fn from_row(row: PgRow) -> Result<Self, ServiceError> {
+        let issuer = row.validated("issuer")?;
+        let subject = row.validated("subject")?;
+        let email = row.get::<Option<String>, _>("email").unwrap_or_default();
+        let email_verified: bool = row.get("email_verified");
+        let tokens_valid_after: Option<Timestamp> =
+            row.opt_timestamp("identity_tokens_valid_after");
+        let user = EnabledUser::from_row(&row)?;
+        Ok(Self {
+            issuer,
+            subject,
+            email,
+            email_verified,
+            tokens_valid_after,
+            user,
+        })
+    }
 }
 
 /// Outcome of looking up an external OIDC `(issuer, subject)` identity without filtering out disabled users.
 /// Distinguishes unknown identities from disabled accounts so auth flows fail closed and
 /// never auto-provision a second account for a disabled user.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum IdentityLookupStatus {
+pub enum IdentityStatus {
     NotFound,
-    Enabled(Box<UserIdentity>),
+    Enabled(Box<EnabledIdentity>),
     Disabled,
 }
 
@@ -55,16 +73,16 @@ pub struct ProvisionOidcUserParams<'a> {
     pub starter_circles: &'a [CircleName],
 }
 
-/// Result of `provision_oidc_user`: the active `UserIdentity` and whether the user was newly created.
+/// Result of `provision_oidc_user`: the active `EnabledIdentity` and whether the user was newly created.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvisionedUser {
-    pub identity: UserIdentity,
+    pub identity: EnabledIdentity,
     pub created: bool,
 }
 
 /// Linked OIDC identity metadata stored in `mcp.user_identities`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OidcIdentityRecord {
+pub struct LinkedIdentity {
     pub issuer: StoredOidcIssuer,
     pub subject: OidcSubject,
     pub email: String,
@@ -73,13 +91,13 @@ pub struct OidcIdentityRecord {
     pub last_login_at: Option<Timestamp>,
 }
 
-/// Look up an external OIDC `(issuer, subject)` distinguishing `NotFound`, `Enabled(UserIdentity)`,
+/// Look up an external OIDC `(issuer, subject)` distinguishing `NotFound`, `Enabled(EnabledIdentity)`,
 /// and `Disabled` so auth flows never auto-provision a second account for a disabled user.
-pub async fn lookup_identity_status(
+pub async fn find_identity(
     pools: &DbPools,
     issuer: &str,
     subject: &str,
-) -> Result<IdentityLookupStatus, ServiceError> {
+) -> Result<IdentityStatus, ServiceError> {
     let row = sqlx::query(
         "SELECT
            ui.issuer,
@@ -104,24 +122,24 @@ pub async fn lookup_identity_status(
     .map_err(from_sqlx)?;
 
     let Some(row) = row else {
-        return Ok(IdentityLookupStatus::NotFound);
+        return Ok(IdentityStatus::NotFound);
     };
     let enabled: bool = row.get("enabled");
     if !enabled {
-        return Ok(IdentityLookupStatus::Disabled);
+        return Ok(IdentityStatus::Disabled);
     }
-    Ok(IdentityLookupStatus::Enabled(Box::new(
-        parse_user_identity_row(row)?,
+    Ok(IdentityStatus::Enabled(Box::new(
+        EnabledIdentity::from_row(row)?,
     )))
 }
 
 /// Look up an enabled user identity matching exact `(user_id, issuer, subject)`.
-pub async fn lookup_user_identity(
+pub async fn find_enabled_identity(
     pools: &DbPools,
     user_id: UserId,
     issuer: &str,
     subject: &str,
-) -> Result<Option<UserIdentity>, ServiceError> {
+) -> Result<Option<EnabledIdentity>, ServiceError> {
     let row = sqlx::query(
         "SELECT
            ui.issuer,
@@ -147,14 +165,14 @@ pub async fn lookup_user_identity(
     .await
     .map_err(from_sqlx)?;
 
-    row.map(parse_user_identity_row).transpose()
+    row.map(EnabledIdentity::from_row).transpose()
 }
 
-/// All sign-ins of the caller, the oldest first. It reads them with the rights of the server.
-pub async fn list_user_identities(
+/// All identities of the caller, the oldest first. It reads them with the rights of the server.
+pub async fn list_my_identities(
     Database { pools }: &Database,
     caller: &Caller,
-) -> Result<Vec<OidcIdentityRecord>, ServiceError> {
+) -> Result<Vec<LinkedIdentity>, ServiceError> {
     let rows = sqlx::query(
         "SELECT issuer, subject, email, email_verified, created_at, last_login_at
          FROM mcp.user_identities
@@ -168,7 +186,7 @@ pub async fn list_user_identities(
 
     rows.into_iter()
         .map(|row| {
-            Ok(OidcIdentityRecord {
+            Ok(LinkedIdentity {
                 issuer: row.validated("issuer")?,
                 subject: row.validated("subject")?,
                 email: row.get::<Option<_>, _>("email").unwrap_or_default(),
@@ -224,17 +242,17 @@ pub async fn provision_oidc_user(
     })?;
 
     if !created {
-        match lookup_identity_status(pools, issuer.as_str(), subject.as_str()).await? {
-            IdentityLookupStatus::Enabled(identity) => {
+        match find_identity(pools, issuer.as_str(), subject.as_str()).await? {
+            IdentityStatus::Enabled(identity) => {
                 return Ok(ProvisionedUser {
                     identity: *identity,
                     created: false,
                 });
             }
-            IdentityLookupStatus::Disabled => {
+            IdentityStatus::Disabled => {
                 return Err(BrokenRule::UserDisabled.answer());
             }
-            IdentityLookupStatus::NotFound => {}
+            IdentityStatus::NotFound => {}
         }
     }
 
@@ -258,7 +276,7 @@ pub async fn provision_oidc_user(
         tokens_valid_after: None,
     };
     Ok(ProvisionedUser {
-        identity: UserIdentity {
+        identity: EnabledIdentity {
             issuer,
             subject,
             email: stored_email,
@@ -293,7 +311,7 @@ pub async fn link_oidc_identity(
 
 /// Atomically unlink an OIDC identity of the caller (refusing to remove the last remaining identity)
 /// via `mcp.unlink_oidc_identity(...)`. It uses the rights of the server.
-pub async fn unlink_oidc_identity(
+pub async fn unlink_my_oidc_identity(
     pools: &DbPools,
     caller: &Caller,
     issuer: &str,
@@ -322,21 +340,4 @@ pub async fn touch_identity_login(
         .await
         .map_err(from_sqlx)?;
     Ok(())
-}
-
-fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, ServiceError> {
-    let issuer = row.validated("issuer")?;
-    let subject = row.validated("subject")?;
-    let email = row.get::<Option<String>, _>("email").unwrap_or_default();
-    let email_verified: bool = row.get("email_verified");
-    let tokens_valid_after: Option<Timestamp> = row.opt_timestamp("identity_tokens_valid_after");
-    let user = EnabledUser::from_row(&row)?;
-    Ok(UserIdentity {
-        issuer,
-        subject,
-        email,
-        email_verified,
-        tokens_valid_after,
-        user,
-    })
 }

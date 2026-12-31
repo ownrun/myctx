@@ -14,7 +14,7 @@ pub async fn check_connection(pools: &DbPools) -> Result<()> {
 }
 
 /// With any other login, the access rules could be off.
-pub async fn check_login(pools: &DbPools) -> Result<()> {
+pub async fn require_server_login(pools: &DbPools) -> Result<()> {
     let login: String = sqlx::query_scalar("SELECT current_user::text")
         .fetch_one(pools.system())
         .await
@@ -27,7 +27,7 @@ pub async fn check_login(pools: &DbPools) -> Result<()> {
 }
 
 /// Without a valid person and scope, the request role must find nothing and write nothing.
-pub async fn check_unknown_caller(pools: &DbPools) -> Result<()> {
+pub async fn refuse_unknown_caller(pools: &DbPools) -> Result<()> {
     for settings in [
         None,
         Some(("", "")),

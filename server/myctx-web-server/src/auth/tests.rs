@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use jiff::Timestamp;
-use myctx_database::auth::audit::AuthAuditRow;
+use myctx_database::auth::audit::AuthAuditEvent;
 use myctx_identity::{CsrfToken, WebSessionUser};
 use myctx_types::{AuditAction, DbRole, UserId};
 use serde_json::json;
@@ -18,7 +18,7 @@ use crate::test_support::*;
 fn activity_uses_record_keys_for_old_and_current_events() -> anyhow::Result<()> {
     let details = |action: &str, details| {
         anyhow::Ok(
-            auth_audit_entry_view(AuthAuditRow {
+            auth_audit_entry_view(AuthAuditEvent {
                 id: 1,
                 occurred_at: Timestamp::now(),
                 user_id: None,

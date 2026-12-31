@@ -12,10 +12,10 @@ use jsonwebtoken::jwk::{
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use myctx_access::agents::observe_agent;
 use myctx_caller::{AuthUser, Caller, ErrorCode, SecretClient, ServiceError};
-use myctx_database::auth::access_tokens::approval_binding;
+use myctx_database::auth::approval_binding::approval_binding;
 use myctx_database::auth::audit::AuthAuditAction;
 use myctx_database::auth::identities::{
-    IdentityLookupStatus, ProvisionOidcUserParams, lookup_identity_status, provision_oidc_user,
+    IdentityStatus, ProvisionOidcUserParams, find_identity, provision_oidc_user,
 };
 use myctx_database::auth::sign_ins::SignInNonce;
 use myctx_net_guard::is_public_ip;
@@ -413,12 +413,12 @@ pub async fn verify_access_token_detailed(
         true
     };
 
-    let identity = match lookup_identity_status(&state.pools, issuer_no_slash, sub)
+    let identity = match find_identity(&state.pools, issuer_no_slash, sub)
         .await
         .context("failed querying mcp.user_identities")
         .map_err(AccessTokenVerifyError::InvalidToken)?
     {
-        IdentityLookupStatus::Enabled(identity) => {
+        IdentityStatus::Enabled(identity) => {
             if let Some(cutoff) = identity.effective_tokens_valid_after()
                 && claims.iat < cutoff.as_second()
             {
@@ -438,13 +438,13 @@ pub async fn verify_access_token_detailed(
             check_required_external_scopes(ext, &token_scope, &effective_scopes)?;
             *identity
         }
-        IdentityLookupStatus::Disabled => {
+        IdentityStatus::Disabled => {
             return Err(AccessTokenVerifyError::AccessDenied {
                 description: "User account is disabled.".to_string(),
                 detail: anyhow::anyhow!("external AS subject user is disabled in mcp.users_ro"),
             });
         }
-        IdentityLookupStatus::NotFound => {
+        IdentityStatus::NotFound => {
             if !provider.options.registration.allows_jit_provisioning() {
                 return Err(AccessTokenVerifyError::AccessDenied {
                     description: "Account is not registered on this server.".to_string(),

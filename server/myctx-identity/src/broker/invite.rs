@@ -1,4 +1,4 @@
-use myctx_database::auth::invites::{InviteSummary, lookup_pending_invite_summary};
+use myctx_database::auth::invites::{InviteSummary, find_pending_invite};
 use myctx_database::auth::sign_ins::ReturnTo;
 use myctx_types::{AuthTransactionPurpose, TokenHash};
 
@@ -30,7 +30,7 @@ impl OAuthState {
         token: &InviteToken,
     ) -> anyhow::Result<Option<PendingInvite<'_>>> {
         let token_hash = token.hash();
-        let summary = lookup_pending_invite_summary(&self.pools, &token_hash).await?;
+        let summary = find_pending_invite(&self.pools, &token_hash).await?;
         Ok(summary.map(|summary| PendingInvite {
             state: self,
             summary,

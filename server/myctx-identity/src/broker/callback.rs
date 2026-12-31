@@ -4,12 +4,12 @@ use jiff::Timestamp;
 use myctx_caller::ServiceError;
 use myctx_database::auth::audit::AuthAuditAction;
 use myctx_database::auth::identities::{
-    IdentityLookupStatus, ProvisionOidcUserParams, link_oidc_identity, lookup_identity_status,
+    IdentityStatus, ProvisionOidcUserParams, find_identity, link_oidc_identity,
     provision_oidc_user, touch_identity_login,
 };
 use myctx_database::auth::invites::redeem_invite;
 use myctx_database::auth::sessions::{CsrfSecret, NewWebSession, create_web_session};
-use myctx_database::auth::sign_ins::{AuthTransactionRecord, ReturnTo, consume_auth_transaction};
+use myctx_database::auth::sign_ins::{ReturnTo, StartedSignIn, consume_sign_in};
 use myctx_types::{
     AuthTransactionPurpose, OidcEmail, ProviderRegistrationMode, SessionUuid, UserId,
 };
@@ -83,7 +83,7 @@ pub struct CallbackQuery {
 }
 
 struct VerifiedCallbackTx<'a> {
-    tx: AuthTransactionRecord,
+    tx: StartedSignIn,
     provider: &'a OidcProviderRuntime,
     discovery: OidcDiscoveryDoc,
     upstream_code: OidcCode,
@@ -156,7 +156,7 @@ async fn consume_and_validate_callback_tx<'a>(
     };
 
     let state_hash = upstream_state.hash();
-    let tx = match consume_auth_transaction(&state.pools, &tx_token.hash(), &state_hash)
+    let tx = match consume_sign_in(&state.pools, &tx_token.hash(), &state_hash)
         .await
         .context("failed consuming mcp.auth_transactions row")
     {
@@ -386,7 +386,7 @@ async fn exchange_callback_code_for_claims(
 
 async fn complete_identity_link_callback(
     state: &OAuthState,
-    tx: &AuthTransactionRecord,
+    tx: &StartedSignIn,
     provider: &OidcProviderRuntime,
     canonical_issuer: &str,
     verified: &VerifiedCallbackId,
@@ -450,7 +450,7 @@ fn enforce_callback_group_gate(
 
 async fn resolve_callback_user(
     state: &OAuthState,
-    tx: &AuthTransactionRecord,
+    tx: &StartedSignIn,
     provider: &OidcProviderRuntime,
     canonical_issuer: &str,
     verified: &VerifiedCallbackId,
@@ -491,11 +491,11 @@ async fn resolve_callback_user(
         return Ok((redeemed.user_id, "invite"));
     }
 
-    match lookup_identity_status(&state.pools, canonical_issuer, &verified.claims.sub)
+    match find_identity(&state.pools, canonical_issuer, &verified.claims.sub)
         .await
         .context("failed querying mcp.user_identities")
     {
-        Ok(IdentityLookupStatus::Enabled(identity)) => {
+        Ok(IdentityStatus::Enabled(identity)) => {
             // A sign-in started before a revocation must not mint a session after it.
             if identity
                 .effective_tokens_valid_after()
@@ -513,11 +513,11 @@ async fn resolve_callback_user(
             }
             Ok((identity.user.user_id, "login"))
         }
-        Ok(IdentityLookupStatus::Disabled) => Err(CallbackError::Denied(
+        Ok(IdentityStatus::Disabled) => Err(CallbackError::Denied(
             "Account disabled",
             "This myctx account is disabled.",
         )),
-        Ok(IdentityLookupStatus::NotFound) => {
+        Ok(IdentityStatus::NotFound) => {
             if !provider.options.registration.allows_jit_provisioning() {
                 return Err(CallbackError::Denied(
                     "Account not registered",

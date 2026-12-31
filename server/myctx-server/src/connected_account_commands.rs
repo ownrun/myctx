@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 
 use crate::connectors::connectors;
 use crate::options::{pool_options, sync_options};
-use crate::run::{Database, connect_database};
+use crate::run::{ConnectedDatabase, connect_database};
 
 fn load_config() -> Result<Config> {
     let config = Config::load_from_env()?;
@@ -41,7 +41,7 @@ fn load_config() -> Result<Config> {
 
 async fn start_engine() -> Result<(DbPools, ConnectedAccountSyncEngine)> {
     let mut config = load_config()?;
-    let Database { pools, keys, .. } =
+    let ConnectedDatabase { pools, keys, .. } =
         connect_database(&pool_options(&config)?, config.secrets.main_key.as_ref()).await?;
 
     let store = FileStore::new(Arc::new(stores::open_registry(&config).await?));
@@ -175,7 +175,7 @@ pub async fn upsert_connected_account(
     check_login(&creds)?;
 
     let config = Arc::new(load_config()?);
-    let Database {
+    let ConnectedDatabase {
         pools,
         keys,
         enabled_users,
