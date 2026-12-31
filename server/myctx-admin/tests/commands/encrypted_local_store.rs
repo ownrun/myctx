@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
+use http::StatusCode;
 use myctx_admin::blobs::{
     GcBlobsOptions, MigrateBlobsOptions, RotateGenReencryptOptions, VerifyBlobsOptions,
     run_gc_blobs_with_options, run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs,
@@ -745,6 +746,81 @@ async fn phase_identity_free_gc_local_enc(
     Ok(())
 }
 
+/// The daily clean-up goes by name. A store that cannot be reached must not keep it from the ones after it.
+async fn phase_gc_goes_on_after_a_store_that_fails(
+    env: &TestServer,
+    ctx: &LocalEncryptedE2eCtx,
+) -> Result<()> {
+    let unreachable = MockS3Server::start("lc-e2e-unreachable").await?;
+    unreachable.inject_next_error(StatusCode::FORBIDDEN, "AccessDenied", "expired login");
+    let stores_toml = format!(
+        "{}\n{}",
+        ctx.stores_toml,
+        build_s3_toml(
+            "a_first",
+            &unreachable,
+            StoreId::now_v7(),
+            1,
+            2,
+            &[(1, ctx.s3_g1.commitment.as_str())],
+            &[ctx.pub1.as_str()],
+        ),
+    );
+    let config = Config::from_toml_for_blobs_cli_with_env(
+        &build_full_toml(env, "local_enc", &stores_toml),
+        env.context_url.as_ref().clone(),
+        false,
+        None,
+        |name| {
+            let login = name.ends_with("_ACCESS_KEY_ID") || name.ends_with("_SECRET_ACCESS_KEY");
+            login.then(|| "example".to_string())
+        },
+    )?;
+    let unused = ctx
+        .registry
+        .put_to_store(&ctx.s3_name, Box::pin(Cursor::new(b"unused")), 1024)
+        .await?;
+
+    let report = Box::pin(run_gc_blobs_with_options(
+        &config,
+        &env.context_url,
+        GcBlobsOptions {
+            all_stores: true,
+            store: None,
+            grace_period: Some(Duration::ZERO),
+            allow_short_grace: true,
+            dry_run: false,
+        },
+    ))
+    .await?;
+    let failed: Vec<_> = report
+        .stores
+        .iter()
+        .map(|s| (s.store.as_str(), s.failed))
+        .collect();
+    assert_eq!(
+        failed,
+        [
+            ("a_first", 1),
+            (ctx.local_name.as_str(), 0),
+            (ctx.local_enc_name.as_str(), 0),
+            (ctx.s3_name.as_str(), 0)
+        ]
+    );
+    assert_eq!(report.totals.failed, 1);
+    let BlobRef::StoreV1 { blob_id, .. } = unused.blob_ref else {
+        anyhow::bail!("expected StoreV1");
+    };
+    let unused = blob_id.to_string();
+    assert!(
+        !ctx.mock_s3
+            .list_keys()
+            .iter()
+            .any(|key| key.ends_with(&unused))
+    );
+    Ok(())
+}
+
 async fn phase_gc_marker_name_mismatch_guard(
     env: &TestServer,
     ctx: &LocalEncryptedE2eCtx,
@@ -849,6 +925,7 @@ pub async fn encrypted_store(env: &TestServer) -> Result<()> {
     let (f_cas, pt_cas) = Box::pin(phase_migrate_local_to_enc_and_recover(&ctx)).await?;
     Box::pin(phase_migrate_enc_to_s3_and_verify_all(&ctx, f_cas, &pt_cas)).await?;
     Box::pin(phase_identity_free_gc_local_enc(env, &ctx)).await?;
+    Box::pin(phase_gc_goes_on_after_a_store_that_fails(env, &ctx)).await?;
     Box::pin(phase_gc_marker_name_mismatch_guard(env, &ctx)).await?;
 
     ctx.context_pool.close().await;

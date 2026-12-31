@@ -28,9 +28,6 @@ pub struct DirectUploadRequest {
 }
 
 /// Save stored contents as a file, in one transaction with the access checks.
-///
-/// An upload in parts has reserved the ID of the version (`reserved`). Its lock keeps the sweeper from deleting the
-/// contents while they are published.
 pub async fn commit_direct_upload(
     FileTransfers { pools, keys, .. }: &FileTransfers,
     caller: &Caller,
@@ -40,6 +37,8 @@ pub async fn commit_direct_upload(
     commit_upload(pools, keys, caller, new, staged, UploadOrigin::Direct).await
 }
 
+/// As [`commit_direct_upload`], for an upload in parts. It has reserved the ID of the `version`, and its lock keeps the
+/// sweeper from deleting the contents while they are published.
 pub async fn commit_multipart_upload(
     pools: &DbPools,
     keys: &Keys,

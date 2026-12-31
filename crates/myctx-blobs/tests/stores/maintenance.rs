@@ -849,9 +849,14 @@ async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result
     let init = init_keys(&boot, Some(&parsed_id1), false).await?;
     assert_eq!(init.gen_id.get(), 1);
 
-    assert_refused(
-        init_keys(&boot, Some(&parsed_id1), false).await,
-        "already exists",
+    let again = init_keys(&boot, Some(&parsed_id1), false).await;
+    let shown = again.err().map(|error| format!("{error:#}"));
+    assert!(
+        shown.as_ref().is_some_and(|shown| {
+            shown.contains("already exists")
+                && shown.contains("myctx keys --store myb2 inspect --gen 1 --identity")
+        }),
+        "{shown:?}"
     );
 
     // 2. keys rewrap automatically falls back on 501 and rotates recipients cleanly.

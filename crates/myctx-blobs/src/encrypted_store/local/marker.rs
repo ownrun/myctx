@@ -58,10 +58,9 @@ pub fn read_marker_from_dir(root: &PinnedDir) -> Result<Option<LocalStoreMarker>
 
 /// Read and validate `<root>/.myctx-store` against expected `store_id` and `store_name`.
 ///
-/// When `strict_store_name` is `true` (destructive `gc-blobs` via [`LocalEncryptedGcStore`]),
-/// a mismatch between `marker.initial_store_name` and `expected_store_name` fails closed.
-/// When `false` (`serve`, `verify-blobs`, `doctor`), emits a prominent warning while still
-/// requiring exact `store_id` match.
+/// The `store_id` always has to be the same. With `strict_store_name`, the store must also have the name that it was
+/// made with, because whoever deletes files must not take the folder of another store. Without it, the caller can
+/// compare the names.
 pub fn read_and_validate_marker(
     root: &PinnedDir,
     expected_store_id: StoreId,
@@ -82,22 +81,12 @@ pub fn read_and_validate_marker(
             found: marker.store_id,
         });
     }
-    if &marker.initial_store_name != expected_store_name {
-        if strict_store_name {
-            return Err(LocalStoreError::Renamed {
-                name: expected_store_name.clone(),
-                root: root.path().to_path_buf(),
-                initial: marker.initial_store_name,
-            });
-        }
-        tracing::warn!(
-            store = %expected_store_name,
-            initial_store_name = %marker.initial_store_name,
-            store_id = %marker.store_id,
-            root = %root.path().display(),
-            "encrypted local store marker initial_store_name differs from configured store name \
-             (store_id matches; destructive gc-blobs will fail closed until names align)"
-        );
+    if strict_store_name && &marker.initial_store_name != expected_store_name {
+        return Err(LocalStoreError::Renamed {
+            name: expected_store_name.clone(),
+            root: root.path().to_path_buf(),
+            initial: marker.initial_store_name,
+        });
     }
     Ok(marker)
 }
