@@ -22,7 +22,7 @@ use crate::http::{
     ApiErr, ApiResult, ConsoleRouter, EndpointRouter as _, api_error, bad_request, parse_query,
     redirect_found, redirect_with_err,
 };
-use crate::session::Session;
+use crate::session::{SESSION_UNAVAILABLE, Session};
 use crate::transfers::download::ManagedBlob;
 use crate::transfers::links::html_error_page;
 
@@ -189,6 +189,13 @@ pub(super) async fn open_file(
         }
         Err(ConsoleSessionError::EligibilityRecheckRequired { reauth_url, .. }) => {
             return redirect_found(&format!("{reauth_url}&return_to={page}"));
+        }
+        Err(ConsoleSessionError::Unavailable) => {
+            return html_error_page(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Try again",
+                SESSION_UNAVAILABLE,
+            );
         }
     };
     let found = load_file(&state.database, &session.caller(), file_id, version).await;

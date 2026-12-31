@@ -113,7 +113,8 @@ impl WebSessionUser {
 }
 
 /// Typed failure returned by `OAuthState::verify_web_session` so Console `/api/*` can distinguish
-/// normal unauthenticated requests from stale group-eligibility sessions requiring re-auth.
+/// normal unauthenticated requests from stale group-eligibility sessions requiring re-auth, and from a database that does
+/// not answer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConsoleSessionError {
     #[error("Unauthorized")]
@@ -123,6 +124,9 @@ pub enum ConsoleSessionError {
         provider_id: String,
         reauth_url: String,
     },
+    /// The session may well be valid, so nobody has to sign in again.
+    #[error("Cannot check the session right now")]
+    Unavailable,
 }
 
 pub async fn begin_oidc_browser_tx(
@@ -273,7 +277,7 @@ impl OAuthState {
         let token_hash = token.hash();
         let lookup_failed = |err: anyhow::Error| {
             tracing::error!(error = %format!("{err:#}"), "web session lookup failed");
-            ConsoleSessionError::Unauthorized
+            ConsoleSessionError::Unavailable
         };
         let Some(session) = find_active_web_session(&self.pools, &token_hash)
             .await

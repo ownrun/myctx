@@ -14,7 +14,7 @@ use myctx_test_server::fixtures::{
 };
 use myctx_test_server::mocks::ed25519_test_key;
 use myctx_types::{TokenHash, UserId};
-use reqwest::Response;
+use reqwest::{Method, Response};
 use serde_json::{Value, json};
 use sqlx::Executor as _;
 use url::Url;
@@ -56,6 +56,38 @@ pub async fn nobody_seems_signed_out_who_is_not(env: &TestServer) -> Result<()> 
         .await?;
     assert!(ended.headers().contains_key(header::SET_COOKIE));
     assert_eq!(alice.get_json("/api/me").await?["authenticated"], false);
+    Ok(())
+}
+
+/// If the server cannot look up a session, nobody has to sign in again, and nobody seems signed out.
+pub async fn a_broken_lookup_ends_no_session(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    env.ephemeral_admin_pool
+        .execute("ALTER TABLE mcp.web_sessions RENAME TO away")
+        .await?;
+    let file = format!("/f/{}", Uuid::now_v7());
+    let answers = [
+        alice.get("/api/me").await?,
+        alice.get("/api/auth").await?,
+        alice.get(&file).await?,
+        alice
+            .api(Method::POST, "/api/auth/logout", Some(json!({})))
+            .await?,
+    ];
+    for answer in answers {
+        let path = answer.url().path().to_owned();
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert!(!answer.headers().contains_key(header::SET_COOKIE), "{path}");
+        let text = answer.text().await?;
+        assert!(
+            text.contains("Could not check your sign-in."),
+            "{path}: {text}"
+        );
+    }
+    env.ephemeral_admin_pool
+        .execute("ALTER TABLE mcp.away RENAME TO web_sessions")
+        .await?;
+    assert_eq!(alice.get_json("/api/me").await?["authenticated"], true);
     Ok(())
 }
 

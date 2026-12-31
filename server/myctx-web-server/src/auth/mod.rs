@@ -35,7 +35,7 @@ use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
 use crate::http::{api_error, api_json, api_reauth_error, redirect_found, redirect_with_err};
 use crate::options::HttpOptions;
-use crate::session::{Session, verify_csrf};
+use crate::session::{Session, session_unavailable, verify_csrf};
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
@@ -393,6 +393,7 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
                     &reauth_url,
                 );
             }
+            Err(ConsoleSessionError::Unavailable) => return session_unavailable(),
         },
     };
 
@@ -452,10 +453,20 @@ async fn post_api_logout(State(state): State<Arc<ConsoleState>>, headers: Header
         return api_error(StatusCode::FORBIDDEN, "Cross-origin request rejected.");
     }
 
+    let session = match read_session_token(&state.options, &headers) {
+        Some(token) => match state.oauth.verify_web_session(&token).await {
+            Ok(session) => Some(session),
+            // Nobody can use such a session without a new sign-in.
+            Err(
+                ConsoleSessionError::Unauthorized
+                | ConsoleSessionError::EligibilityRecheckRequired { .. },
+            ) => None,
+            Err(ConsoleSessionError::Unavailable) => return session_unavailable(),
+        },
+        None => None,
+    };
     let mut logout_url: Option<String> = None;
-    if let Some(token) = read_session_token(&state.options, &headers)
-        && let Ok(session) = state.oauth.verify_web_session(&token).await
-    {
+    if let Some(session) = session {
         if !verify_csrf(&session, &headers) {
             return api_error(
                 StatusCode::FORBIDDEN,
