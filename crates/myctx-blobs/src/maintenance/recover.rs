@@ -1,6 +1,5 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,17 +17,19 @@ use crate::crypto::{
 };
 use crate::encrypted_store::EncryptedStore;
 use crate::options::MaintenanceOptions;
+use crate::safe_fs::{SafeDir, SafeEntryGuard, sync_fd};
 
-/// RAII guard for atomic no-clobber `0600` file writes (`create_new(true)` sibling temp file,
-/// `flush` + `sync_all`, atomic `hard_link`, automatic cleanup on any error or unwind).
-struct AtomicNoClobberFile {
-    output_path: PathBuf,
-    tmp_path: PathBuf,
-    file: Option<File>,
-    committed: bool,
+/// The recovered file. Only its owner may read it, if the disk knows such rights (exFAT does not). It gets its name
+/// only in [`Self::commit`], never replaces another file, and is removed if anything fails before.
+struct NewOutputFile {
+    file: File,
+    dir: SafeDir,
+    tmp_name: String,
+    name: String,
+    guard: SafeEntryGuard,
 }
 
-impl AtomicNoClobberFile {
+impl NewOutputFile {
     fn create(output_path: &Path) -> Result<Self> {
         if output_path.exists() {
             anyhow::bail!(
@@ -36,82 +37,60 @@ impl AtomicNoClobberFile {
                 output_path.display()
             );
         }
-        let parent_dir = output_path
+        let name = output_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .with_context(|| {
+                format!(
+                    "output path {} does not end with a file name in UTF-8",
+                    output_path.display()
+                )
+            })?
+            .to_owned();
+        let parent = output_path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let out_name = output_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("recovered");
-        let tmp_path = parent_dir.join(format!(".{out_name}.partial-{}", Uuid::now_v7()));
+        // `SafeDir` refuses a link, but the folder of the output may be one.
+        let parent = fs::canonicalize(parent)
+            .with_context(|| format!("failed finding output folder {}", parent.display()))?;
+        let dir = SafeDir::open_root(&parent, false)?;
 
-        let mut open_opts = OpenOptions::new();
-        open_opts.write(true).create_new(true).mode(0o600);
-        let file = open_opts.open(&tmp_path).with_context(|| {
-            format!(
-                "failed creating 0600 temporary output file {}",
-                tmp_path.display()
-            )
-        })?;
+        let tmp_name = format!(".{name}.partial-{}", Uuid::now_v7());
+        // Without `fchmod`, which fails on some disks, such as a network share.
+        let file = dir
+            .create_exclusive_file_0600_with(&tmp_name, |_| Ok(()))
+            .with_context(|| {
+                format!(
+                    "failed creating temporary output file {}",
+                    parent.join(&tmp_name).display()
+                )
+            })?;
         Ok(Self {
-            output_path: output_path.to_path_buf(),
-            tmp_path,
-            file: Some(file),
-            committed: false,
+            file,
+            guard: SafeEntryGuard::file(dir.clone(), tmp_name.clone()),
+            dir,
+            tmp_name,
+            name,
         })
     }
 
-    fn file_mut(&mut self) -> Result<&mut File> {
-        self.file
-            .as_mut()
-            .context("internal error: temporary output file already closed")
-    }
-
-    fn tmp_path(&self) -> &Path {
-        &self.tmp_path
-    }
-
-    fn commit(mut self) -> Result<()> {
-        if let Some(mut file) = self.file.take() {
-            file.flush()
-                .and_then(|()| file.sync_all())
-                .with_context(|| {
-                    format!(
-                        "failed flushing recovered output file {}",
-                        self.tmp_path.display()
-                    )
-                })?;
-        }
-        // Atomic no-clobber link: fails with AlreadyExists if `--output` exists or appeared
-        // concurrently, eliminating any check-then-rename TOCTOU overwrite window.
-        fs::hard_link(&self.tmp_path, &self.output_path).with_context(|| {
+    fn commit(self) -> Result<()> {
+        sync_fd(&self.file).with_context(|| {
             format!(
-                "failed atomically linking {} -> {} (refusing to overwrite existing output)",
-                self.tmp_path.display(),
-                self.output_path.display()
+                "failed syncing recovered output file {}",
+                self.dir.path().join(&self.tmp_name).display()
             )
         })?;
-        if let Err(err) = fs::remove_file(&self.tmp_path)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(error = %err, "failed to clean up temporary path");
-        }
-        self.committed = true;
-        Ok(())
-    }
-}
-
-impl Drop for AtomicNoClobberFile {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = self.file.take();
-            if let Err(err) = fs::remove_file(&self.tmp_path)
-                && err.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(error = %err, "failed to clean up temporary path");
-            }
-        }
+        drop(self.file);
+        SafeDir::publish_no_replace(&self.dir, &self.tmp_name, &self.dir, &self.name)?;
+        drop(self.guard);
+        self.dir.sync().with_context(|| {
+            format!(
+                "the recovered file {} is complete, but a power cut may lose it, because its folder cannot be synced",
+                self.dir.path().join(&self.name).display()
+            )
+        })
     }
 }
 
@@ -130,8 +109,8 @@ pub struct RecoverBlobOfflineOptions {
 /// Safety guarantees:
 /// - Refuses to overwrite an existing `--output` file (preventing `--output == --input`
 ///   destruction or clobbering unrelated files).
-/// - Decrypts into a sibling `0600` temp file (`create_new(true)`), runs `flush()` + `sync_all()`,
-///   and atomically links into `--output` only after full authentication succeeds.
+/// - Decrypts into a new temp file next to it, syncs it, and gives it the name
+///   `--output` only after full authentication succeeds.
 /// - Tries to remove the temp file on every error path, and logs a warning if that fails.
 pub fn run_recover_blob_offline(
     opts: &RecoverBlobOfflineOptions,
@@ -177,10 +156,10 @@ pub fn run_recover_blob_offline(
         )
     })?;
 
-    let mut out_file = AtomicNoClobberFile::create(&opts.output_path)?;
+    let mut out_file = NewOutputFile::create(&opts.output_path)?;
     let info = decrypt_lcb2_reader_to_writer(
         &mut input_file,
-        out_file.file_mut()?,
+        &mut out_file.file,
         opts.store_id,
         opts.blob_id,
         move |footer_gen_id| {
@@ -211,9 +190,9 @@ pub struct RecoverBlobFromStoreOptions {
 ///
 /// Safety guarantees:
 /// - Refuses to overwrite an existing `--output` file before opening the blob.
-/// - Decrypts into a sibling `0600` temp file (`create_new(true)`), authenticates every 1 MiB
-///   record plus full-span plaintext SHA-256, runs `flush()` + `sync_all()`, and atomically
-///   links into `--output` only after full verification succeeds.
+/// - Decrypts into a new temp file next to it, authenticates every 1 MiB
+///   record plus full-span plaintext SHA-256, syncs it, and gives it the name `--output` only
+///   after full verification succeeds.
 /// - Tries to remove the temp file on every error path, and logs a warning if that fails.
 pub async fn run_recover_blob_from_store(
     bundle: &MaintenanceOptions,
@@ -262,7 +241,7 @@ pub async fn run_recover_blob_from_store(
             )
         })?;
 
-    let mut out_file = AtomicNoClobberFile::create(&opts.output_path)?;
+    let mut out_file = NewOutputFile::create(&opts.output_path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut written = 0u64;
@@ -276,11 +255,12 @@ pub async fn run_recover_blob_from_store(
             break;
         }
         hasher.update(&buf[..n]);
-        let tmp_display = out_file.tmp_path().display().to_string();
-        out_file
-            .file_mut()?
-            .write_all(&buf[..n])
-            .with_context(|| format!("failed writing recovered plaintext to {tmp_display}"))?;
+        out_file.file.write_all(&buf[..n]).with_context(|| {
+            format!(
+                "failed writing recovered plaintext to {}",
+                opts.output_path.display()
+            )
+        })?;
         written = written.saturating_add(n as u64);
     }
     if written != footer.plaintext_len {

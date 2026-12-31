@@ -263,16 +263,24 @@ pub fn delete_local_encrypted_blobs_batch_sync(
         }
     });
 
-    synced_shards.into_iter().try_for_each(|(hh, jj)| {
-        if let Ok(Some(hh_dir)) = blobs_dir.open_child_dir_optional(&hh, false)
-            && let Ok(Some(jj_dir)) = hh_dir.open_child_dir_optional(&jj, false)
-        {
-            jj_dir.sync().map_err(BlobError::Io)?;
+    // Not an error: a deleted file that comes back after a power cut is found by the next cleanup.
+    synced_shards.into_iter().for_each(|(hh, jj)| {
+        if let Err(err) = sync_shard(blobs_dir, &hh, &jj) {
+            let error = format!("{err:#}");
+            tracing::warn!(folder = %blobs_dir.path().join(hh).join(jj).display(), error, "cannot sync a folder after deleting files");
         }
-        Ok::<_, BlobError>(())
-    })?;
+    });
 
     Ok(out)
+}
+
+fn sync_shard(blobs_dir: &SafeDir, hh: &str, jj: &str) -> anyhow::Result<()> {
+    if let Some(hh_dir) = blobs_dir.open_child_dir_optional(hh, false)?
+        && let Some(jj_dir) = hh_dir.open_child_dir_optional(jj, false)?
+    {
+        jj_dir.sync()?;
+    }
+    Ok(())
 }
 
 /// Sorted bounded incremental pagination over `blobs/<hh>/<jj>/<uuidv7>`.
