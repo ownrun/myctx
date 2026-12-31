@@ -158,6 +158,15 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
     )?;
     let said = myctx(false, &config, &lost, &rewrap(&old, &old))?;
     assert!(said.contains("--verify-identity check failed"), "{said}");
+    // Without `--verify-identity`, the key that opened the old file must open the new one.
+    let said = myctx(
+        false,
+        &config,
+        &lost,
+        &[&keys[..], &["rewrap", "--all", "--identity", &old]].concat(),
+    )?;
+    assert!(said.contains("round-trip verification failed"), "{said}");
+    done(&config, &lost, &inspect(&old))?;
     done(&config, &lost, &rewrap(&old, &new))?;
     done(&config, &[], &inspect(&new))?;
     myctx(false, &config, &[], &inspect(&old))?;

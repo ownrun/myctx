@@ -24,7 +24,6 @@ use crate::crypto::{
     seal_lcb2_footer, serialize_sha256_checkpoint, unwrap_session_dek, verify_gen_kek_commitment,
     wrap_session_dek,
 };
-use crate::encrypted_store::resolve_write_gen_kek;
 use crate::options::{RecipientPolicy, S3StoreOptions};
 use crate::s3::MAX_UPLOAD_PARTS;
 pub use crate::s3::{CompletedPart, S3Error};
@@ -182,10 +181,9 @@ impl S3EncryptedBlobStore {
     /// Choose the blob and make its key. Save the result before [`Self::start_upload`].
     pub fn new_upload(&self, framing: &MultipartFraming) -> Result<SavedUpload, BlobError> {
         let store_id = self.key_runtime().store_id();
-        let (gen_id, gen_kek) = resolve_write_gen_kek(
+        let (gen_id, gen_kek) = self.key_runtime().key_for_writing(
             self.store_name(),
             self.options().encryption.recipient_policy,
-            self.key_runtime(),
             None,
         )?;
         let gen_commitment =

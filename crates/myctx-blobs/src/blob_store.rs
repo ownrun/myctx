@@ -18,7 +18,7 @@ use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, ReadBuf};
 use uuid::Uuid;
 
-use crate::layout::{LocalStoreError, check_local_plaintext_no_encrypted_artifacts};
+use crate::layout::{LocalStoreError, check_local_plaintext_no_encrypted_artifacts, is_shard_name};
 use crate::safe_fs::{
     DirError, SafeDir, checked_metadata_effective_timestamp, invalid_timestamp_sentinel,
 };
@@ -750,11 +750,11 @@ fn shard_dirs(parent: &Path, first: &str) -> Result<Vec<(String, PathBuf)>, Blob
     let mut dirs = entries
         .map(|entry| {
             let entry = entry?;
-            let name = entry.file_name().into_string().ok().filter(|n| {
-                n.len() == 2
-                    && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                    && n.as_str() >= first
-            });
+            let name = entry
+                .file_name()
+                .into_string()
+                .ok()
+                .filter(|n| is_shard_name(n) && n.as_str() >= first);
             Ok(match name {
                 Some(name) if entry.file_type()?.is_dir() => Some((name, entry.path())),
                 _ => None,

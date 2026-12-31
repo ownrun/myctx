@@ -143,6 +143,20 @@ impl BlobRef {
             Self::StoreV1 { store, .. } => Some(store),
         }
     }
+
+    /// The ID of this file in the encrypted store `name`. Refused for a file of another store, and for one
+    /// of an unencrypted store, which has a checksum and no ID.
+    pub fn blob_id_in(&self, name: &StoreName) -> Result<BlobId, BlobError> {
+        match self {
+            Self::StoreV1 { store, blob_id } if store == name => Ok(*blob_id),
+            Self::StoreV1 { store, .. } => Err(BlobError::BadRequest(format!(
+                "Blob reference belongs to store {store:?}, not {name:?}."
+            ))),
+            Self::LocalSha256(_) => Err(BlobError::BadRequest(format!(
+                "Local sha256 blob reference cannot be served by encrypted store {name:?}."
+            ))),
+        }
+    }
 }
 
 impl fmt::Display for BlobRef {
@@ -264,6 +278,29 @@ mod tests {
     #[case::rejects_short_literal("blob:sha256/abc".to_string(), None)]
     fn blob_uri_parser_cases(#[case] uri: String, #[case] expected: Option<String>) {
         assert_eq!(parse_blob_sha256_uri(&uri), expected.as_deref());
+    }
+
+    #[rstest]
+    #[case::the_same_store("store:local_enc/v1/01950a1b-0000-7000-8000-000000000001".into(), true)]
+    #[case::another_store("store:my_r2/v1/01950a1b-0000-7000-8000-000000000001".into(), false)]
+    #[case::an_unencrypted_store(format!("blob:sha256/{}", "a".repeat(64)), false)]
+    fn a_blob_id_is_only_for_its_own_store(
+        #[case] uri: String,
+        #[case] found: bool,
+    ) -> anyhow::Result<()> {
+        let id = BlobId::parse("01950a1b-0000-7000-8000-000000000001")?;
+        let result = uri
+            .parse::<BlobRef>()?
+            .blob_id_in(&StoreName::try_new("local_enc")?);
+        if found {
+            assert_eq!(result?, id);
+        } else {
+            assert!(
+                matches!(result, Err(BlobError::BadRequest(_))),
+                "{result:?}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

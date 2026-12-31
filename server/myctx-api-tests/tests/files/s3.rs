@@ -11,7 +11,7 @@ use myctx_admin::blobs::{
 };
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::maintenance::{
-    RecoverBlobOfflineOptions, run_keys_init_encrypted, run_keys_rewrap_encrypted,
+    NewKeyCheck, RecoverBlobOfflineOptions, run_keys_init_encrypted, run_keys_rewrap_encrypted,
     run_recover_blob_offline,
 };
 use myctx_blobs::{BlobStore, EncryptedStore, S3EncryptedBlobStore};
@@ -898,8 +898,7 @@ recipients = [{recipients_toml}]
         &stores::maintenance(&rewrap_bundle)?,
         None,
         &AgeIdentities::parse(&both_ids.as_str().into(), ClassicalKeys::Refused)?,
-        None,
-        false,
+        NewKeyCheck::SameIdentities,
     )
     .await?;
     assert_eq!(rewrap_out.rewrapped.len(), 1);
