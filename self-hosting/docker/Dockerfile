@@ -50,8 +50,8 @@ RUN set -eu; \
 FROM base AS web
 ARG TARGETARCH
 COPY Cargo.toml Cargo.lock ./
-COPY --parents crates/*/Cargo.toml database/*/Cargo.toml e2e/Cargo.toml server/*/Cargo.toml webapp/myctx-*-tests/Cargo.toml ./
-RUN for crate in crates/* database/* e2e server/* webapp/myctx-*-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
+COPY --parents crates/*/Cargo.toml e2e/Cargo.toml server/*/Cargo.toml webapp/myctx-*-tests/Cargo.toml ./
+RUN for crate in crates/* e2e server/* webapp/myctx-*-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
     mkdir -p server/myctx-api-tests/benches/search && touch server/myctx-api-tests/benches/search/main.rs
 COPY domain ./domain
 COPY crates/myctx-hidden-text ./crates/myctx-hidden-text
@@ -79,9 +79,6 @@ ARG TARGETARCH
 # Copy workspace manifests and crates required to build the unified myctx binary.
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-COPY database/myctx-schema ./database/myctx-schema
-COPY database/myctx-schema-tests/Cargo.toml ./database/myctx-schema-tests/
-COPY database/myctx-schema-tests/src/lib.rs ./database/myctx-schema-tests/src/
 COPY database/sql/setup.sql database/sql/check.sql ./database/sql/
 COPY database/sql/migrations ./database/sql/migrations
 COPY database/sql/rules ./database/sql/rules

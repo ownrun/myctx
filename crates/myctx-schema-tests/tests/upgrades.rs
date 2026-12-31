@@ -1925,8 +1925,8 @@ async fn migrations_build_the_tables_that_the_files_show() -> Result<()> {
                         declared.admin.execute("CREATE EXTENSION vector").await?;
                     }
                     let mut conn = PgConnection::connect(&declared.owner_url).await?;
-                    load(&mut conn, "../sql/tables").await?;
-                    load(&mut conn, "../sql/rules").await?;
+                    load(&mut conn, "../../database/sql/tables").await?;
+                    load(&mut conn, "../../database/sql/rules").await?;
                     conn.execute("SELECT context.enable_native_embeddings()")
                         .await?;
                     let expected = describe(&declared.admin).await?;

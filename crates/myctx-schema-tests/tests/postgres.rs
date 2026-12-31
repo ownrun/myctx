@@ -74,7 +74,7 @@ async fn cleanup_failure_preserves_test_error() -> Result<()> {
 
 /// `rules/05_sharing.sql` has its tests in `rules/05_sharing.tests/`.
 #[rstest]
-fn rules_have_tests(#[files("../sql/rules/*.sql")] rules: PathBuf) -> Result<()> {
+fn rules_have_tests(#[files("../../database/sql/rules/*.sql")] rules: PathBuf) -> Result<()> {
     if rules.ends_with("00_reset.sql") {
         return Ok(());
     }
@@ -104,7 +104,7 @@ async fn runtime_roles_cannot_create_temporary_objects() -> Result<()> {
 
 #[rstest]
 #[tokio::test]
-async fn sql(#[files("../sql/*/*.tests/*.sql")] file: PathBuf) -> Result<()> {
+async fn sql(#[files("../../database/sql/*/*.tests/*.sql")] file: PathBuf) -> Result<()> {
     let tested = file
         .parent()
         .context("tests are in a folder")?

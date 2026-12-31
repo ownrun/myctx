@@ -1,8 +1,14 @@
 //! What does the database look like?
 //!
-//! Never knows: The services that use it.
+//! Never knows: Who uses the database, and for what.
 //!
-//! Migrations change tables and data. The access rules are files that an upgrade loads as a whole.
+//! Migrations change tables and data. The access rules are files that an upgrade loads as a whole. Before the first
+//! upgrade, an administrator runs [`SETUP_SQL`].
+//!
+//! It talks to PostgreSQL, because an upgrade also does what SQL cannot, such as encrypting. [`migrate`], [`revert`] and
+//! [`allow_all_keys`] need the login of the owner. The others only read, and the login of the server is enough.
+//!
+//! It promises that an upgrade and the way back change everything or nothing. It does not log.
 
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
@@ -21,12 +27,12 @@ mod imports;
 mod names;
 
 /// Roles, extensions and owner of the database.
-pub const SETUP_SQL: &str = include_str!("../../sql/setup.sql");
+pub const SETUP_SQL: &str = include_str!("../../../database/sql/setup.sql");
 
-pub static MIGRATOR: Migrator = sqlx::migrate!("../sql/migrations");
+pub static MIGRATOR: Migrator = sqlx::migrate!("../../database/sql/migrations");
 
 /// All of `database/sql/rules/` in the order of the numbers. The first file removes the loaded rules.
-static RULES: Migrator = sqlx::migrate!("../sql/rules");
+static RULES: Migrator = sqlx::migrate!("../../database/sql/rules");
 
 // shortcut: only one installation is older than the baseline. Remove this once it is upgraded.
 const BASELINE: i64 = 20261227000001;
@@ -99,7 +105,7 @@ pub fn up_migrations() -> impl Iterator<Item = &'static Migration> {
 }
 
 /// Identifies the rules of this binary.
-pub fn rules_version() -> String {
+fn rules_version() -> String {
     let hash = RULES
         .iter()
         .fold(Sha256::new_with_prefix(names::RULE), |hash, file| {
@@ -109,7 +115,7 @@ pub fn rules_version() -> String {
 }
 
 /// The database keeps the version as a comment on a schema, which every login can read.
-pub async fn loaded_rules_version(db: impl PgExecutor<'_>) -> sqlx::Result<Option<String>> {
+async fn loaded_rules_version(db: impl PgExecutor<'_>) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar("SELECT obj_description(to_regnamespace('context'), 'pg_namespace')")
         .fetch_one(db)
         .await
@@ -119,7 +125,7 @@ pub async fn loaded_rules_version(db: impl PgExecutor<'_>) -> sqlx::Result<Optio
 #[derive(sqlx::FromRow)]
 pub struct AppliedMigration {
     pub version: i64,
-    pub checksum: Vec<u8>,
+    checksum: Vec<u8>,
     pub success: bool,
 }
 
@@ -200,7 +206,7 @@ pub async fn check_version(db: impl PgExecutor<'_> + Copy) -> Result<()> {
 }
 
 async fn access_problems(db: impl PgExecutor<'_>) -> Result<Vec<String>> {
-    sqlx::query_scalar(include_str!("../../sql/check.sql"))
+    sqlx::query_scalar(include_str!("../../../database/sql/check.sql"))
         .fetch_all(db)
         .await
         .context("failed to check the roles and rights in the database")
