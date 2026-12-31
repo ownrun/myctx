@@ -853,7 +853,8 @@ async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result
     let shown = again.err().map(|error| format!("{error:#}"));
     assert!(
         shown.as_ref().is_some_and(|shown| {
-            shown.contains("already exists") && shown.contains("keys inspect --gen 1")
+            shown.contains("already exists")
+                && shown.contains("myctx keys --store myb2 inspect --gen 1 --identity")
         }),
         "{shown:?}"
     );

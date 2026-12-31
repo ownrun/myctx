@@ -793,10 +793,19 @@ async fn phase_gc_goes_on_after_a_store_that_fails(
         },
     ))
     .await?;
-    let cleaned: Vec<_> = report.stores.iter().map(|s| &s.store).collect();
+    let failed: Vec<_> = report
+        .stores
+        .iter()
+        .map(|s| (s.store.as_str(), s.failed))
+        .collect();
     assert_eq!(
-        cleaned,
-        [&ctx.local_name, &ctx.local_enc_name, &ctx.s3_name]
+        failed,
+        [
+            ("a_first", 1),
+            (ctx.local_name.as_str(), 0),
+            (ctx.local_enc_name.as_str(), 0),
+            (ctx.s3_name.as_str(), 0)
+        ]
     );
     assert_eq!(report.totals.failed, 1);
     let BlobRef::StoreV1 { blob_id, .. } = unused.blob_ref else {

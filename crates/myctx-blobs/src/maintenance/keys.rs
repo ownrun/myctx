@@ -148,7 +148,8 @@ pub async fn init_keys(
                 .await
                 .with_context(|| {
                     format!(
-                        "failed uploading the first key file {key:?}. If an earlier `keys init` was interrupted, `keys inspect --gen 1 --identity <path>` prints the settings of its key"
+                        "failed uploading the first key file {key:?}. If an earlier `keys init` was interrupted, `myctx keys --store {} inspect --gen 1 --identity <path>` prints the settings of its key",
+                        options.store_name
                     )
                 })?;
             (key, ver.as_str().to_string())
