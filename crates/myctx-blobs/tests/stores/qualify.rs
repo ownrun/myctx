@@ -2,10 +2,10 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 
 use anyhow::{Context as _, Result};
+use myctx_blobs::maintenance::{qualify_local_store, qualify_s3_store};
 use myctx_blobs::options::{
     RecipientPolicy, S3Connection, S3Credentials, S3SessionToken, S3SseMode,
 };
-use myctx_blobs::{qualify_local_store, qualify_s3_store};
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{
     MockS3Server, TestLocalEncFixture, test_s3_connection, test_s3_credentials,

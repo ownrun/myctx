@@ -194,13 +194,8 @@ async fn write_and_verify(
 async fn verify_destination_blob(registry: &StoreRegistry, put: &BlobPutResult) -> Result<()> {
     match &put.blob_ref {
         BlobRef::StoreV1 { store, blob_id } => {
-            let encrypted = registry.encrypted_store(store).with_context(|| {
-                format!(
-                    "destination encrypted store {store:?} not registered for readback verification"
-                )
-            })?;
-            let report = encrypted
-                .verify_blob(*blob_id, Some(put.size_bytes), Some(&put.sha256_hex), false)
+            let report = registry
+                .verify_blob(store, *blob_id, put.size_bytes, &put.sha256_hex)
                 .await
                 .with_context(|| {
                     format!(

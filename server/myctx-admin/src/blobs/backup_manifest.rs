@@ -6,7 +6,8 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::Args;
-use myctx_blobs::{local_store_backup_paths, refuse_overlapping_stores};
+use myctx_blobs::maintenance::local_store_backup_paths;
+use myctx_blobs::refuse_overlapping_stores;
 use myctx_config::stores;
 use myctx_config::{Config, StoreConfig, resolve_config_path};
 use myctx_types::StoreName;

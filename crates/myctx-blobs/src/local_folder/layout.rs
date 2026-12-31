@@ -1,0 +1,179 @@
+//! The names inside a local store folder. Only this crate knows them.
+
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use myctx_file_encryption::MAX_KEY_FILE_BYTES;
+use myctx_pinned_dir::DirError;
+use myctx_types::{StoreId, StoreName};
+
+/// Written last when an encrypted local store is initialized.
+pub(crate) const LOCAL_STORE_MARKER_FILE: &str = ".myctx-store";
+
+/// Current schema version of `<blob_dir>/.myctx-store`.
+pub const LOCAL_MARKER_VERSION: u32 = 1;
+
+/// Current format identifier of `<blob_dir>/.myctx-store`.
+pub const LOCAL_MARKER_FORMAT: &str = "local-lcb2-v1";
+
+/// Why the folder of a local store cannot be used.
+#[derive(Debug, thiserror::Error)]
+pub enum LocalStoreError {
+    #[error(transparent)]
+    Dir(#[from] DirError),
+    #[error(
+        "refusing to open unencrypted local store at {}: found encrypted-store entry {entry:?}; \
+         restore [encryption] config or use a separate directory",
+        root.display()
+    )]
+    EncryptedEntry { root: PathBuf, entry: &'static str },
+    #[error(
+        "refusing to open or initialize encrypted local store at {}: found the entry \"sha256\" of an \
+         unencrypted store; encrypted local stores must use a dedicated directory",
+        .0.display()
+    )]
+    PlaintextEntry(PathBuf),
+    #[error(
+        "the folder {} of encrypted local store {name:?} cannot be opened{}",
+        root.display(),
+        if source.is_missing() { not_a_store_hint(name) } else { String::new() }
+    )]
+    Root {
+        name: StoreName,
+        root: PathBuf,
+        #[source]
+        source: DirError,
+    },
+    // A backup does not contain `.tmp`.
+    #[error(
+        "the folder {} of encrypted local store {name:?} cannot be opened{}",
+        path.display(),
+        if source.is_missing() && path.ends_with(".tmp") {
+            ". After a restore, stop the server and create it empty, with the mode 0700 and the \
+             owner of the other folders"
+        } else {
+            ""
+        }
+    )]
+    Folder {
+        name: StoreName,
+        path: PathBuf,
+        #[source]
+        source: DirError,
+    },
+    #[error(
+        "the folder {} of encrypted local store {name:?} has no {LOCAL_STORE_MARKER_FILE}{}",
+        root.display(),
+        not_a_store_hint(name)
+    )]
+    NoMarker { name: StoreName, root: PathBuf },
+    #[error("failed parsing JSON in {}", marker.display())]
+    MarkerJson {
+        marker: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error(
+        "unsupported marker_version {found} in {} (expected {LOCAL_MARKER_VERSION})",
+        marker.display()
+    )]
+    MarkerVersion { marker: PathBuf, found: u32 },
+    #[error(
+        "unsupported format {found:?} in {} (expected {LOCAL_MARKER_FORMAT:?})",
+        marker.display()
+    )]
+    MarkerFormat { marker: PathBuf, found: String },
+    #[error(
+        "encrypted local store {name:?} at {} marker store_id {found} does not match configured \
+         store_id {expected}",
+        root.display()
+    )]
+    OtherId {
+        name: StoreName,
+        root: PathBuf,
+        expected: StoreId,
+        found: StoreId,
+    },
+    #[error(
+        "refusing destructive operation on store {name:?} at {}: marker initial_store_name \
+         {initial:?} does not match configured store name {name:?} (store rename + name reuse guard)",
+        root.display()
+    )]
+    Renamed {
+        name: StoreName,
+        root: PathBuf,
+        initial: StoreName,
+    },
+    #[error("key {} is missing", .0.display())]
+    NoKey(PathBuf),
+    #[error("key {} is empty", .0.display())]
+    EmptyKey(PathBuf),
+    #[error(
+        "key {} exceeds the maximum key file size of {MAX_KEY_FILE_BYTES} bytes",
+        .0.display()
+    )]
+    KeyTooLong(PathBuf),
+}
+
+/// The empty folder below a disk that is not mounted looks like a new store.
+fn not_a_store_hint(name: &StoreName) -> String {
+    format!(
+        ". Check that its disk is mounted and the path is right. Only if this is a new store, run \
+         `myctx keys --store {name} init`"
+    )
+}
+
+/// Also true for a symlink that points nowhere. Any other error stops the caller.
+fn exists(path: &Path) -> Result<bool, DirError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(DirError::io("inspecting", path, err)),
+    }
+}
+
+/// Refuse a plaintext store in the folder of an encrypted one. Call it before any change.
+pub(crate) fn refuse_encrypted_store(root: &Path) -> Result<(), LocalStoreError> {
+    [LOCAL_STORE_MARKER_FILE, "keys", "blobs"]
+        .into_iter()
+        .try_for_each(|entry| {
+            if exists(&root.join(entry))? {
+                return Err(LocalStoreError::EncryptedEntry {
+                    root: root.to_path_buf(),
+                    entry,
+                });
+            }
+            Ok(())
+        })
+}
+
+/// Refuse an encrypted store in the folder of a plaintext one. Call it before any change.
+pub(crate) fn refuse_plaintext_store(root: &Path) -> Result<(), LocalStoreError> {
+    if exists(&root.join("sha256"))? {
+        return Err(LocalStoreError::PlaintextEntry(root.to_path_buf()));
+    }
+    Ok(())
+}
+
+/// Whether `name` is one of the two-digit folders that the files of a store are divided into.
+pub(crate) fn is_shard_name(name: &str) -> bool {
+    name.len() == 2 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::digits("09", true)]
+    #[case::letters("af", true)]
+    #[case::one("a", false)]
+    #[case::three("abc", false)]
+    #[case::capitals("AF", false)]
+    #[case::other_letters("zz", false)]
+    fn a_shard_has_two_lowercase_hex_digits(#[case] name: &str, #[case] expected: bool) {
+        assert_eq!(is_shard_name(name), expected);
+    }
+}

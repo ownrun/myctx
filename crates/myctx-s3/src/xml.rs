@@ -1,13 +1,16 @@
+//! The XML that S3 reads and writes.
+
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 
-use crate::types::{
-    CompletedPart, DeleteObjectError, DeleteObjectsOutput, ListObjectsV2Output, S3Error,
-    S3ListedObject, normalize_etag,
+use crate::answers::{
+    CompletedPart, DeleteObjectError, DeleteObjectsOutput, ListObjectsV2Output, S3ListedObject,
 };
+use crate::error::S3Error;
+use crate::etag::normalize_etag;
 
 #[derive(Serialize)]
 #[serde(rename = "CompleteMultipartUpload")]

@@ -1,3 +1,5 @@
+//! Files in a folder as they are, each under its SHA-256.
+
 use std::fs;
 use std::io::{ErrorKind, SeekFrom};
 use std::os::unix::fs::PermissionsExt as _;
@@ -19,8 +21,8 @@ use uuid::Uuid;
 use crate::blob_store::{
     BlobDeleteBatchResult, BlobListEntry, BlobListPage, BlobRangeStream, BlobStore, BlobStoreGc,
 };
-use crate::file_age::checked_metadata_effective_timestamp;
-use crate::layout::{LocalStoreError, is_shard_name, refuse_encrypted_store};
+use crate::local_folder::last_changed::checked_metadata_effective_timestamp;
+use crate::local_folder::layout::{LocalStoreError, is_shard_name, refuse_encrypted_store};
 
 /// Chunk size for streaming uploads to `.tmp/` (`64 KiB` keeps RAM O(1)).
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;

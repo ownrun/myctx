@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
+use myctx_blobs::lcb2_ciphertext_len;
 use myctx_blobs::options::MAX_STORE_RECIPIENTS;
 use myctx_blobs::options::S3Credentials;
-use myctx_blobs::{LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
+use myctx_blobs::options::{S3Limits, max_chunks_per_part};
 use myctx_types::{
     GenerationCommitment, GenerationId, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
 };
@@ -54,11 +55,12 @@ pub const DEFAULT_MAX_OPEN_UPLOADS_PER_USER: OpenUploads =
     unwrap_in_const(&OpenUploads::try_new(8));
 
 /// Default R2-safe maximum S3 part size (`5 GiB - 5 MiB` = `5_363_466_240 B`, `K_provider_max = 5114`).
-pub const DEFAULT_S3_PROVIDER_MAX_PART_BYTES: ProviderPartBytes =
-    unwrap_in_const(&ProviderPartBytes::try_new(5_363_466_240));
+pub const DEFAULT_S3_PROVIDER_MAX_PART_BYTES: ProviderPartBytes = unwrap_in_const(
+    &ProviderPartBytes::try_new(S3Limits::DEFAULT.max_part_bytes),
+);
 
 /// Default R2-safe maximum S3 object size (`5 TiB - 5 GiB` = `5_492_189_429_760 B`).
-pub const DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES: u64 = 5_492_189_429_760;
+pub const DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES: u64 = S3Limits::DEFAULT.max_object_bytes;
 
 /// Default per-request S3 HTTP timeout (`120s`).
 pub const DEFAULT_S3_REQUEST_TIMEOUT: S3RequestTimeout =
@@ -190,12 +192,7 @@ impl S3StoreConfig {
 
     /// Maximum `LCB2` 1 MiB records fitting in a single S3 multipart part (including 160 B footer).
     pub(crate) fn provider_max_chunks_per_part(&self) -> u32 {
-        let usable = self
-            .provider_max_part_bytes
-            .into_inner()
-            .saturating_sub(LCB2_FOOTER_BYTES);
-        let chunks = usable / LCB2_FULL_RECORD_BYTES;
-        u32::try_from(chunks).unwrap_or(u32::MAX)
+        max_chunks_per_part(self.provider_max_part_bytes.into_inner())
     }
 
     /// Effective single-shot upload cutoff in bytes (store override or global `files.upload_cutoff_bytes`).

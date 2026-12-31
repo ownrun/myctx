@@ -19,8 +19,8 @@ use myctx_blobs::S3EncryptedBlobStore;
 use myctx_blobs::maintenance::{NewGeneration, init_keys};
 use myctx_blobs::options::{
     EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
-    PinnedGeneration, RecipientPolicy, S3AccessKeyId, S3Connection, S3Credentials, S3Location,
-    S3SecretAccessKey, S3SseMode, S3StoreOptions, StoreOptions,
+    PinnedGeneration, RecipientPolicy, S3AccessKeyId, S3Connection, S3Credentials, S3Limits,
+    S3Location, S3SecretAccessKey, S3SseMode, S3StoreOptions, StoreOptions,
 };
 #[cfg(unix)]
 use myctx_test_basics::TestTempDir;
@@ -47,6 +47,7 @@ pub fn test_s3_connection(endpoint: &str, bucket: &str) -> Result<S3Connection> 
         sse: S3SseMode::None,
         request_timeout: Duration::from_secs(120),
         connect_timeout: Duration::from_secs(10),
+        limits: S3Limits::DEFAULT,
     })
 }
 
@@ -67,8 +68,6 @@ pub fn test_s3_store_options(
         encryption,
         upload_cutoff_bytes: 1024 * 1024,
         chunks_per_part: 5,
-        provider_max_chunks_per_part: 5114,
-        provider_max_object_bytes: 5_492_189_429_760,
     }
 }
 

@@ -4,7 +4,7 @@ members = [
   "crates/myctx-blobs",
   "crates/myctx-connector-paperless",
   "crates/myctx-email",
-  "crates/myctx-file-format",
+  "crates/myctx-file-encryption",
   "crates/myctx-hidden-text",
   "crates/myctx-markdown",
   "crates/myctx-net-guard",
@@ -106,7 +106,7 @@ myctx-connector-paperless = { path = "crates/myctx-connector-paperless" }
 myctx-console-api = { path = "domain/myctx-console-api" }
 myctx-console-tests = { path = "webapp/myctx-console-tests" }
 myctx-email = { path = "crates/myctx-email" }
-myctx-file-format = { path = "crates/myctx-file-format" }
+myctx-file-encryption = { path = "crates/myctx-file-encryption" }
 myctx-hidden-text = { path = "crates/myctx-hidden-text" }
 myctx-identity = { path = "server/myctx-identity" }
 myctx-markdown = { path = "crates/myctx-markdown" }

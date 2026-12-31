@@ -1,0 +1,39 @@
+[package]
+name = "myctx-file-encryption"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Encrypts a file of myctx so that it can be read in parts"
+
+[dependencies]
+age = { workspace = true }
+anyhow = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+chacha20poly1305 = { workspace = true }
+futures-util = { workspace = true }
+hex = { workspace = true }
+hkdf = { workspace = true }
+jiff = { workspace = true }
+myctx-age-keys = { workspace = true }
+myctx-secret = { workspace = true }
+myctx-types = { workspace = true }
+nutype = { workspace = true }
+rand = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util"] }
+tokio-util = { workspace = true }
+uuid = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+myctx-test-basics = { workspace = true }
+rstest = { workspace = true }
+secrecy = { workspace = true }
+
+[lints]
+workspace = true

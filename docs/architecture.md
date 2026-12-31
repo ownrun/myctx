@@ -239,7 +239,7 @@ Uploads publish the blob first and commit the PostgreSQL reference second, so yo
 
 ### 5.5 Blob encryption
 
-The standalone [blob engine](../crates/myctx-blobs/src/) encrypts local and S3 payloads in one authenticated streaming [format](../crates/myctx-file-format/src/) (`LCB2`), with per-blob data keys wrapped by generation keys held in hybrid post-quantum `age` envelopes. See [Decision 0003](decisions/0003-blob-encryption.md) and [Storage operations](operations/storage.md).
+The standalone [blob engine](../crates/myctx-blobs/src/) encrypts local and S3 payloads in one authenticated streaming [format](../crates/myctx-file-encryption/src/) (`LCB2`), with per-blob data keys wrapped by generation keys held in hybrid post-quantum `age` envelopes. See [Decision 0003](decisions/0003-blob-encryption.md) and [Storage operations](operations/storage.md).
 
 <a name="trust-boundaries"></a>
 

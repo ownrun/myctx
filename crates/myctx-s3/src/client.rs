@@ -1,3 +1,5 @@
+//! One request to S3 and its answer.
+
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
@@ -17,12 +19,15 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rand::RngExt as _;
 use url::Url;
 
-use crate::connection::{S3Connection, S3Credentials, S3SseMode};
-use crate::types::{
-    ByteRange, CompleteMultipartOutput, CompletedPart, ContentRangeHeader, DeleteObjectsOutput,
-    GetObjectOutput, HeadObjectOutput, ListObjectsV2Output, MAX_DELETE_OBJECTS_BATCH,
-    MAX_UPLOAD_PARTS, PutCondition, PutObjectOutput, S3Error, normalize_etag,
+use crate::answers::{
+    CompleteMultipartOutput, CompletedPart, DeleteObjectsOutput, HeadObjectOutput,
+    ListObjectsV2Output, PutObjectOutput,
 };
+use crate::byte_range::{ByteRange, ContentRangeHeader};
+use crate::download::GetObjectOutput;
+use crate::error::S3Error;
+use crate::etag::{PutCondition, normalize_etag};
+use crate::options::{S3Connection, S3Credentials, S3Limits, S3SseMode};
 use crate::xml::{
     build_complete_multipart_xml, build_delete_objects_xml, parse_complete_multipart_xml,
     parse_delete_objects_xml, parse_initiate_multipart_upload_xml, parse_list_objects_v2_xml,
@@ -64,6 +69,7 @@ pub struct S3Client {
     request_timeout: Duration,
     streaming_upload_timeout: Duration,
     credentials: S3Credentials,
+    limits: S3Limits,
 }
 
 impl fmt::Debug for S3Client {
@@ -109,7 +115,12 @@ impl S3Client {
             request_timeout,
             streaming_upload_timeout,
             credentials: credentials.clone(),
+            limits: connection.limits,
         })
+    }
+
+    pub fn limits(&self) -> &S3Limits {
+        &self.limits
     }
 
     /// Return the total per-part timeout applied to streaming uploads (`upload_part_stream`).
@@ -327,6 +338,16 @@ impl S3Client {
         .await
     }
 
+    fn check_part_number(&self, part_number: u32) -> Result<(), S3Error> {
+        let max_parts = self.limits.max_parts.get();
+        if (1..=max_parts).contains(&part_number) {
+            return Ok(());
+        }
+        Err(S3Error::Protocol(format!(
+            "invalid S3 multipart part_number {part_number} (expected 1..={max_parts})"
+        )))
+    }
+
     /// 6a. `UploadPart` (buffered): `PUT /<key>?partNumber=N&uploadId=ID`.
     /// Retries identical buffered bytes on transient 5xx/429 errors.
     pub async fn upload_part(
@@ -336,11 +357,7 @@ impl S3Client {
         part_number: u32,
         body: Bytes,
     ) -> Result<CompletedPart, S3Error> {
-        if !(1..=MAX_UPLOAD_PARTS).contains(&part_number) {
-            return Err(S3Error::Protocol(format!(
-                "invalid S3 multipart part_number {part_number} (expected 1..={MAX_UPLOAD_PARTS})"
-            )));
-        }
+        self.check_part_number(part_number)?;
         let part_num_str = part_number.to_string();
         self.retry_loop(|| {
             let body = body.clone();
@@ -376,11 +393,7 @@ impl S3Client {
         content_length: u64,
         body: impl Stream<Item = std::io::Result<Bytes>> + Send + 'static,
     ) -> Result<CompletedPart, S3Error> {
-        if !(1..=MAX_UPLOAD_PARTS).contains(&part_number) {
-            return Err(S3Error::Protocol(format!(
-                "invalid S3 multipart part_number {part_number} (expected 1..={MAX_UPLOAD_PARTS})"
-            )));
-        }
+        self.check_part_number(part_number)?;
         let part_num_str = part_number.to_string();
         let extra_headers = vec![("content-length", content_length.to_string())];
         let resp = self
@@ -529,9 +542,10 @@ impl S3Client {
         if keys.is_empty() {
             return Ok(DeleteObjectsOutput::default());
         }
-        if keys.len() > MAX_DELETE_OBJECTS_BATCH {
+        let max_deletions = self.limits.max_deletions.get();
+        if keys.len() > max_deletions {
             return Err(S3Error::Protocol(format!(
-                "DeleteObjects batch size {} exceeds S3 maximum {MAX_DELETE_OBJECTS_BATCH}",
+                "DeleteObjects batch size {} exceeds S3 maximum {max_deletions}",
                 keys.len()
             )));
         }
@@ -976,7 +990,9 @@ async fn parse_error_response(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::num::{NonZeroU32, NonZeroUsize};
+
     use anyhow::{Context as _, Result};
     use futures_util::StreamExt as _;
     use myctx_test_stores::MockS3Server;
@@ -986,9 +1002,9 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::connection::{S3AccessKeyId, S3SecretAccessKey, S3SessionToken};
+    use crate::options::{S3AccessKeyId, S3SecretAccessKey, S3SessionToken};
 
-    fn test_s3_connection_and_creds(
+    pub(crate) fn test_s3_connection_and_creds(
         endpoint: String,
         bucket: &str,
         request_timeout_secs: u64,
@@ -1001,6 +1017,7 @@ mod tests {
             sse: S3SseMode::None,
             request_timeout: Duration::from_secs(request_timeout_secs),
             connect_timeout: Duration::from_secs(10),
+            limits: S3Limits::DEFAULT,
         };
         let credentials = S3Credentials {
             access_key_id: S3AccessKeyId::new("AKIA".into()),
@@ -1008,6 +1025,24 @@ mod tests {
             session_token: None,
         };
         Ok((connection, credentials))
+    }
+
+    #[tokio::test]
+    async fn the_caller_can_change_the_limits() -> Result<()> {
+        let (mut connection, credentials) =
+            test_s3_connection_and_creds("http://127.0.0.1:9".to_string(), "bucket", 1)?;
+        connection.limits = S3Limits {
+            max_parts: NonZeroU32::MIN,
+            max_deletions: NonZeroUsize::MIN,
+            ..S3Limits::DEFAULT
+        };
+        let client = S3Client::new(&connection, &credentials)?;
+        let part = client.upload_part("file", "id", 2, Bytes::new()).await;
+        assert!(matches!(part, Err(S3Error::Protocol(_))), "{part:?}");
+        let keys = ["a".to_string(), "b".to_string()];
+        let deleted = client.delete_objects(&keys).await;
+        assert!(matches!(deleted, Err(S3Error::Protocol(_))), "{deleted:?}");
+        Ok(())
     }
 
     #[test]
