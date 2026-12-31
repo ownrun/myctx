@@ -11,7 +11,7 @@ use myctx_blobs::maintenance::{RecoverBlobOfflineOptions, run_recover_blob_offli
 use myctx_blobs::options::{KeyLocation, LocalEncryptedOptions, RecipientPolicy};
 use myctx_blobs::{
     BlobStore, BlobStoreGc, EncryptedStore, LocalEncryptedBlobStore, LocalEncryptedGcStore,
-    LocalStoreError, OpenStoreError, StoreRegistry, run_local_filesystem_qualification,
+    LocalStoreError, OpenStoreError, StoreRegistry,
 };
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{TestLocalEncFixture, init_keys};
@@ -629,100 +629,6 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     fs::set_permissions(&fx.root, fs::Permissions::from_mode(0o700))?;
     fs::copy(moved.join(".myctx-store"), fx.root.join(".myctx-store"))?;
     assert_refused(registry.verify_local_stores_health(), "mount/inode changed");
-
-    // 6. Pre-init local-qualify on nonexistent root passes and leaves it clean
-    let preinit = TestTempDir::uncreated("local-enc-preinit-qualify");
-    let report = run_local_filesystem_qualification(preinit.path(), true)?;
-    assert!(report.passed, "pre-init qualify failed: {report:?}");
-    assert!(!preinit.path().exists());
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn local_qualify_probes_tmp_to_blobs_shard_and_cleans_up_artifacts() -> Result<()> {
-    let fx = TestLocalEncFixture::open_new(
-        "local-enc-qualify-cross",
-        "local_enc",
-        RecipientPolicy::PqRequired,
-    )
-    .await?;
-
-    let report = run_local_filesystem_qualification(&fx.root, true)?;
-    assert!(report.passed, "local-qualify failed: {report:?}");
-
-    let blobs_check = report
-        .checks
-        .iter()
-        .find(|c| c.name == "atomic_publish_blobs_and_fsync")
-        .context("missing atomic_publish_blobs_and_fsync check")?;
-    assert!(blobs_check.passed);
-    assert!(
-        blobs_check.detail.contains(".tmp") && blobs_check.detail.contains("blobs/.qualify-shard-"),
-        "expected .tmp -> blobs/.qualify-shard- probe detail, got: {}",
-        blobs_check.detail
-    );
-
-    let keys_check = report
-        .checks
-        .iter()
-        .find(|c| c.name == "atomic_publish_keys_and_fsync")
-        .context("missing atomic_publish_keys_and_fsync check")?;
-    assert!(keys_check.passed);
-    assert!(
-        keys_check.detail.contains("keys"),
-        "expected keys probe detail, got: {}",
-        keys_check.detail
-    );
-
-    // Zero leftover qualification artifacts in root, .tmp/, blobs/, or keys/.
-    [
-        &fx.root,
-        &fx.root.join(".tmp"),
-        &fx.root.join("blobs"),
-        &fx.root.join("keys"),
-    ]
-    .into_iter()
-    .try_for_each(|dir| {
-        fs::read_dir(dir)?.into_iter().try_for_each(|entry| {
-            let entry = entry?;
-            let name = entry.file_name().to_string_lossy().to_string();
-            assert!(
-                !name.contains("qualify"),
-                "leftover qualification artifact {name:?} in {}",
-                dir.display()
-            );
-            anyhow::Ok(())
-        })?;
-        anyhow::Ok(())
-    })?;
-
-    // Non-root: read-only blobs/ fails atomic_publish_blobs_and_fsync while still cleaning up.
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        if fs::metadata(&fx.root)?.uid() != 0 {
-            let blobs_dir = fx.root.join("blobs");
-            fs::set_permissions(&blobs_dir, fs::Permissions::from_mode(0o500))?;
-            let ro_report = run_local_filesystem_qualification(&fx.root, true)?;
-            fs::set_permissions(&blobs_dir, fs::Permissions::from_mode(0o700))?;
-            assert!(!ro_report.passed);
-            let failed_blobs = ro_report
-                .checks
-                .iter()
-                .find(|c| c.name == "atomic_publish_blobs_and_fsync")
-                .context("missing blobs check")?;
-            assert!(!failed_blobs.passed);
-            assert!(fs::read_dir(fx.root.join(".tmp"))?.next().is_none());
-            fs::read_dir(&fx.root)?.into_iter().try_for_each(|entry| {
-                let name = entry?.file_name().to_string_lossy().to_string();
-                assert!(
-                    !name.starts_with(".qualify-probe-"),
-                    "leftover probe dir {name:?} after failed blobs check"
-                );
-                anyhow::Ok(())
-            })?;
-        }
-    }
 
     Ok(())
 }

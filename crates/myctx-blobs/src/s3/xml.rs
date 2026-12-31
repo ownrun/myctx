@@ -269,3 +269,94 @@ pub fn parse_delete_objects_xml(xml: &str) -> Result<DeleteObjectsOutput, S3Erro
 
     Ok(DeleteObjectsOutput { deleted, errors })
 }
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Result;
+    use rstest::rstest;
+
+    use super::*;
+
+    #[test]
+    fn a_list_with_a_missing_or_wrong_value_is_refused() {
+        // Missing <LastModified> must fail closed (never UNIX_EPOCH)
+        let missing_lm = r#"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>k1</Key><Size>10</Size></Contents></ListBucketResult>"#;
+        assert!(parse_list_objects_v2_xml(missing_lm).is_err());
+
+        // Unparseable <LastModified> must fail closed
+        let bad_lm = r#"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>k1</Key><Size>10</Size><LastModified>not-a-date</LastModified></Contents></ListBucketResult>"#;
+        assert!(parse_list_objects_v2_xml(bad_lm).is_err());
+
+        // IsTruncated=true without NextContinuationToken must fail closed
+        let missing_tok = r#"<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>k1</Key><Size>10</Size><LastModified>2026-12-15T00:00:00Z</LastModified></Contents></ListBucketResult>"#;
+        assert!(parse_list_objects_v2_xml(missing_tok).is_err());
+    }
+
+    #[test]
+    fn xml_serde_handles_error_root_and_interleaved_delete_result() -> Result<()> {
+        // Only top-level <Error> matches try_parse_s3_xml_error (not CompleteMultipartUploadResult)
+        let ok_complete = r#"<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUploadResult><ETag>"abc"</ETag></CompleteMultipartUploadResult>"#;
+        assert!(try_parse_s3_xml_error(ok_complete, StatusCode::OK, None).is_none());
+
+        let err_xml = r#"<?xml version="1.0" encoding="UTF-8"?><Error xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Code>InternalError</Code><Message>try again</Message></Error>"#;
+        let parsed_err = try_parse_s3_xml_error(err_xml, StatusCode::OK, None);
+        assert!(matches!(
+            parsed_err,
+            Some(S3Error::HttpStatus { status: 200, ref code, ref message, .. })
+                if code == "InternalError" && message == "try again"
+        ));
+
+        // Interleaved <Deleted> and <Error> in <DeleteResult> (requires overlapped-lists)
+        let interleaved = r#"<DeleteResult><Deleted><Key>a&amp;1</Key></Deleted><Error><Key>b</Key><Code>AccessDenied</Code><Message>denied</Message></Error><Deleted><Key>c</Key></Deleted></DeleteResult>"#;
+        let del = parse_delete_objects_xml(interleaved)?;
+        assert_eq!(del.deleted, vec!["a&1".to_string(), "c".to_string()]);
+        assert_eq!(del.errors.len(), 1);
+        assert_eq!(del.errors[0].key, "b");
+        assert_eq!(del.errors[0].code, "AccessDenied");
+
+        // XML encoders escape entities cleanly
+        let cmp_xml = build_complete_multipart_xml(&[CompletedPart {
+            part_number: 1,
+            etag: "\"etag\"".to_string(),
+        }])?;
+        assert_eq!(
+            std::str::from_utf8(&cmp_xml)?,
+            "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>\"etag\"</ETag></Part></CompleteMultipartUpload>"
+        );
+        let del_req = build_delete_objects_xml(&["a&b".to_string()])?;
+        assert_eq!(
+            std::str::from_utf8(&del_req)?,
+            "<Delete><Quiet>false</Quiet><Object><Key>a&amp;b</Key></Object></Delete>"
+        );
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::the_last_page_has_no_token(
+        "false",
+        "<NextContinuationToken>more</NextContinuationToken>",
+        Some(None)
+    )]
+    #[case::a_page_in_the_middle(
+        "true",
+        "<NextContinuationToken>more</NextContinuationToken>",
+        Some(Some("more"))
+    )]
+    #[case::an_empty_token("true", "<NextContinuationToken></NextContinuationToken>", None)]
+    #[case::no_token("true", "", None)]
+    fn a_list_goes_on_only_if_s3_says_so_and_how(
+        #[case] truncated: &str,
+        #[case] token: &str,
+        #[case] next: Option<Option<&str>>,
+    ) {
+        let xml = format!(
+            "<ListBucketResult><IsTruncated>{truncated}</IsTruncated>{token}</ListBucketResult>"
+        );
+        let page = parse_list_objects_v2_xml(&xml).ok();
+        assert_eq!(
+            page.as_ref()
+                .map(|page| page.next_continuation_token.as_deref()),
+            next
+        );
+    }
+}

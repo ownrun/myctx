@@ -3,9 +3,6 @@ mod lifecycle;
 mod marker;
 mod store;
 
-#[cfg(test)]
-mod tests;
-
 pub use gc::{LocalEncryptedGcStore, TmpSweepStats};
 pub use lifecycle::{
     init_local_encrypted_store, inspect_local_encrypted_store,

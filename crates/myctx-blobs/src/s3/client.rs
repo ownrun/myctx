@@ -118,13 +118,13 @@ impl S3Client {
     }
 
     /// Return the total per-part timeout applied to streaming uploads (`upload_part_stream`).
-    pub fn streaming_upload_timeout(&self) -> Duration {
+    fn streaming_upload_timeout(&self) -> Duration {
         self.streaming_upload_timeout
     }
 
     /// Override the total per-part timeout applied to streaming uploads (`upload_part_stream`).
     #[cfg(test)]
-    pub fn with_streaming_upload_timeout(mut self, timeout: Duration) -> Self {
+    fn with_streaming_upload_timeout(mut self, timeout: Duration) -> Self {
         self.streaming_upload_timeout = timeout.max(Duration::from_millis(1));
         self
     }
@@ -586,7 +586,7 @@ impl S3Client {
         .await
     }
 
-    pub(crate) fn build_request_url_and_host(
+    fn build_request_url_and_host(
         &self,
         key: Option<&str>,
         query: &[(&str, &str)],
@@ -978,5 +978,321 @@ async fn parse_error_response(
         code: format!("HTTP{status_u16}"),
         message,
         retry_after,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::{Context as _, Result};
+    use futures_util::StreamExt as _;
+    use myctx_test_stores::MockS3Server;
+    use rstest::rstest;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::options::tests::test_s3_connection_and_creds;
+
+    #[test]
+    fn url_builder_handles_path_style_and_virtual_host_and_rfc3986_encoding() -> Result<()> {
+        let (base, creds) = test_s3_connection_and_creds(
+            "https://s3.us-east-1.amazonaws.com".to_string(),
+            "my-vault-bucket",
+            120,
+        )?;
+
+        let path_client = S3Client::new(&base, &creds)?;
+        let (url, host) = path_client.build_request_url_and_host(
+            Some("prod/blobs/aa/bb/id"),
+            &[("continuation-token", "a/b+c=d"), ("list-type", "2")],
+        )?;
+        assert_eq!(host, "s3.us-east-1.amazonaws.com");
+        assert_eq!(
+            url,
+            "https://s3.us-east-1.amazonaws.com/my-vault-bucket/prod/blobs/aa/bb/id?continuation-token=a%2Fb%2Bc%3Dd&list-type=2"
+        );
+
+        let vhost = S3Connection {
+            path_style: false,
+            ..base
+        };
+        let vhost_client = S3Client::new(&vhost, &creds)?;
+        let (vurl, vhost) =
+            vhost_client.build_request_url_and_host(Some("prod/keys/gen-1.age"), &[])?;
+        assert_eq!(vhost, "my-vault-bucket.s3.us-east-1.amazonaws.com");
+        assert_eq!(
+            vurl,
+            "https://my-vault-bucket.s3.us-east-1.amazonaws.com/prod/keys/gen-1.age"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn conditional_put_object_does_not_retry_on_ambiguous_500() -> Result<()> {
+        let mock = MockS3Server::start("cond-no-retry").await?;
+        let (connection, creds) =
+            test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 120)?;
+        let client = S3Client::new(&connection, &creds)?;
+
+        mock.reset_request_count();
+        mock.inject_next_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "InternalError",
+            "ambiguous",
+        );
+        let Err(err) = client
+            .put_object(
+                "prod/keys/gen-1.age",
+                Bytes::from_static(b"envelope"),
+                PutCondition::IfNoneMatchStar,
+            )
+            .await
+        else {
+            anyhow::bail!("conditional PutObject must not retry on ambiguous 500");
+        };
+        assert!(matches!(err, S3Error::HttpStatus { status: 500, .. }));
+        assert_eq!(
+            mock.request_count(),
+            1,
+            "conditional PutObject must issue strictly 1 attempt on ambiguous 500 (zero retries)"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_request_is_tried_four_times() -> Result<()> {
+        let mock = MockS3Server::start("four-times").await?;
+        let (connection, creds) =
+            test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 120)?;
+        let client = S3Client::new(&connection, &creds)?;
+        (0..5).for_each(|_| {
+            mock.inject_next_error(StatusCode::SERVICE_UNAVAILABLE, "SlowDown", "later");
+        });
+
+        let refused = client.head_object("prod/keys/gen-1.age").await;
+        assert!(matches!(
+            refused,
+            Err(S3Error::HttpStatus { status: 503, .. })
+        ));
+        assert_eq!(mock.request_count(), 4);
+        Ok(())
+    }
+
+    /// The status 400 is not tried again, so nothing waits here.
+    #[rstest]
+    #[case::two_seconds(2, 2)]
+    #[case::one_hour(3600, 10)]
+    #[tokio::test]
+    async fn s3_cannot_ask_for_a_longer_pause_than_ten_seconds(
+        #[case] asked: u64,
+        #[case] allowed: u64,
+    ) -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        let answer = tokio::spawn(async move {
+            let (mut socket, _peer) = listener.accept().await?;
+            let received = socket.read(&mut [0; 4096]).await?;
+            anyhow::ensure!(received > 0, "no request");
+            let head = format!("HTTP/1.1 400 Bad Request\r\nRetry-After: {asked}\r\n\r\n");
+            anyhow::Ok(socket.write_all(head.as_bytes()).await?)
+        });
+
+        let (connection, creds) = test_s3_connection_and_creds(endpoint, "test-bucket", 10)?;
+        let refused = S3Client::new(&connection, &creds)?
+            .head_object("prod/keys/gen-1.age")
+            .await
+            .err()
+            .context("must be refused")?;
+        answer.await??;
+        assert_eq!(refused.retry_after(), Some(Duration::from_secs(allowed)));
+        Ok(())
+    }
+
+    /// Without the short limit, the same error would come only after minutes.
+    #[rstest]
+    #[timeout(Duration::from_secs(10))]
+    #[tokio::test]
+    async fn streaming_upload_part_times_out_on_stalled_body_write() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let accept_task = tokio::spawn(async move {
+            if let Ok((_sock, _peer)) = listener.accept().await {
+                // Keep the TCP connection open without reading or responding.
+                std::future::pending::<()>().await;
+            }
+        });
+
+        let (cfg, creds) =
+            test_s3_connection_and_creds(format!("http://{addr}"), "test-bucket", 10)?;
+        let client = S3Client::new(&cfg, &creds)?;
+        assert_eq!(client.streaming_upload_timeout(), Duration::from_secs(360));
+        let client = client.with_streaming_upload_timeout(Duration::from_millis(150));
+
+        // Yield one initial chunk and then stall, so that only the streaming upload timeout can end the request.
+        let stalled_stream = futures_util::stream::once(async {
+            Ok::<Bytes, std::io::Error>(Bytes::from_static(b"partial-chunk"))
+        })
+        .chain(futures_util::stream::pending());
+        let body = reqwest::Body::wrap_stream(stalled_stream);
+
+        let Err(err) = client
+            .upload_part_stream("prod/blobs/part", "upload-1", 1, 1024 * 1024, body)
+            .await
+        else {
+            anyhow::bail!("stalled upload_part_stream must time out");
+        };
+        assert!(
+            matches!(err, S3Error::Transport(ref req_err) if req_err.is_timeout()),
+            "expected reqwest timeout error, got: {err:?}"
+        );
+
+        accept_task.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_streamed_part_may_take_longer_than_the_request_timeout() -> Result<()> {
+        let mock = MockS3Server::start("test-bucket").await?;
+        let (mut connection, creds) =
+            test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 120)?;
+        let key = "prod/blobs/part";
+        let upload_id = S3Client::new(&connection, &creds)?
+            .create_multipart_upload(key)
+            .await?;
+
+        connection.request_timeout = Duration::from_millis(200);
+        let slow_body = futures_util::stream::iter(0..4).then(|_| async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok::<Bytes, std::io::Error>(Bytes::from_static(b"0123456789"))
+        });
+        let part = S3Client::new(&connection, &creds)?
+            .upload_part_stream(
+                key,
+                &upload_id,
+                1,
+                40,
+                reqwest::Body::wrap_stream(slow_body),
+            )
+            .await?;
+        assert_eq!(part.part_number, 1);
+        Ok(())
+    }
+
+    /// The server never stops sending. Without the short limits, an error would come late or never.
+    #[rstest]
+    #[timeout(Duration::from_secs(10))]
+    #[tokio::test]
+    async fn get_object_slow_drip_bounds_async_read_into_bytes_and_error_body() -> Result<()> {
+        let mock = MockS3Server::start("test-bucket").await?;
+        mock.put_raw_object("slow", b"replaced".to_vec());
+        mock.set_drip_bodies(true);
+
+        // 1s request_timeout > 30ms chunk interval, so reqwest per-chunk read_timeout never fires.
+        let (cfg, creds) = test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 1)?;
+        let client = S3Client::new(&cfg, &creds)?;
+
+        // 1. Slow-drip streaming download terminates with TimedOut at the configured stream deadline.
+        let out = client
+            .get_object("slow", None, None)
+            .await?
+            .with_stream_deadline(Duration::from_millis(150));
+        let mut reader = out.into_async_read();
+        let mut buf = Vec::new();
+        let Err(io_err) = reader.read_to_end(&mut buf).await else {
+            anyhow::bail!("slow-drip into_async_read must fail with TimedOut");
+        };
+        assert_eq!(io_err.kind(), std::io::ErrorKind::TimedOut);
+
+        // 2. Slow-drip into_bytes_bounded terminates at request_timeout (1s) despite 30ms chunks.
+        let out_bytes = client.get_object("slow", None, None).await?;
+        let Err(bytes_err) = out_bytes.into_bytes_bounded(64 * 1024).await else {
+            anyhow::bail!("slow-drip into_bytes_bounded must time out");
+        };
+        assert!(
+            matches!(bytes_err, S3Error::AnswerTimeout(_)),
+            "{bytes_err:?}"
+        );
+
+        // 3. Slow-drip error body terminates cleanly at request_timeout (1s) instead of hanging.
+        mock.inject_next_error(StatusCode::BAD_REQUEST, "InvalidRequest", "replaced");
+        let Err(err_resp) = client.get_object("slow", None, None).await else {
+            anyhow::bail!("slow-drip 400 response must return an error");
+        };
+        assert!(
+            matches!(err_resp, S3Error::HttpStatus { status: 400, .. }),
+            "expected HttpStatus 400, got: {err_resp:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failure_of_s3_is_tried_again_or_reported() -> Result<()> {
+        let mock = MockS3Server::start("myctx-r2").await?;
+        let (connection, login) =
+            test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 120)?;
+        let client = S3Client::new(&connection, &login)?;
+
+        // 1. HTTP 200 OK with <Error> XML on CompleteMultipartUpload detected as error
+        let uid = client.create_multipart_upload("r2/http200-err").await?;
+        let p = client
+            .upload_part("r2/http200-err", &uid, 1, Bytes::from_static(b"final-part"))
+            .await?;
+        mock.inject_complete_http200_error("InternalError", "Simulated async S3 error");
+        let err200 = client
+            .complete_multipart_upload("r2/http200-err", &uid, &[p])
+            .await
+            .err()
+            .context("HTTP 200 <Error> XML must be rejected")?;
+        assert!(matches!(
+            err200,
+            S3Error::HttpStatus { status: 200, ref code, .. } if code == "InternalError"
+        ));
+        client
+            .abort_multipart_upload("r2/http200-err", &uid)
+            .await?;
+
+        // 2. Transient 503 SlowDown retried automatically on buffered PutObject
+        mock.inject_next_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SlowDown",
+            "Please reduce your request rate.",
+        );
+        mock.inject_next_error(StatusCode::TOO_MANY_REQUESTS, "SlowDown", "Rate limited");
+        let put = client
+            .put_object(
+                "r2/retry-ok",
+                Bytes::from_static(b"retried-payload"),
+                PutCondition::IfNoneMatchStar,
+            )
+            .await?;
+        assert!(!put.etag.is_empty());
+
+        // 3. S3 returning 200 OK on Range GET rejected with Protocol error
+        mock.set_ignore_range_return_200(true);
+        let err_range200 = client
+            .get_object("r2/retry-ok", Some("bytes=0-3"), None)
+            .await
+            .err()
+            .context("200 OK on Range GET must be rejected")?;
+        assert!(matches!(err_range200, S3Error::Protocol(_)));
+        mock.set_ignore_range_return_200(false);
+
+        // 4. Partial failure reporting in DeleteObjects
+        client
+            .put_object(
+                "r2/fail-del",
+                Bytes::from_static(b"sticky"),
+                PutCondition::None,
+            )
+            .await?;
+        mock.set_delete_error_keys(["r2/fail-del".to_string()]);
+        let del = client
+            .delete_objects(&["r2/retry-ok".to_string(), "r2/fail-del".to_string()])
+            .await?;
+        assert_eq!(del.deleted, vec!["r2/retry-ok".to_string()]);
+        assert_eq!(del.errors.len(), 1);
+        assert_eq!(del.errors[0].key, "r2/fail-del");
+        assert_eq!(del.errors[0].code, "AccessDenied");
+        Ok(())
     }
 }

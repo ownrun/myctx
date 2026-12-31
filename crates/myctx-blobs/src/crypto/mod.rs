@@ -3,9 +3,6 @@ mod lcb2;
 mod lcb2_stream;
 mod upload_state;
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) use key_file::verify_gen_kek_commitment;
 pub use key_file::{
     GenKekEnvelope, GenerationKey, KeyFileError, MAX_GEN_ENVELOPE_BYTES, StoreKeyRuntime,

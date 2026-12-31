@@ -19,13 +19,13 @@ use zeroize::Zeroizing;
 use crate::options::RecipientPolicy;
 
 /// Current JSON generation KEK envelope schema version.
-pub const GEN_KEK_ENVELOPE_VERSION: u32 = 3;
+const GEN_KEK_ENVELOPE_VERSION: u32 = 3;
 
 /// Canonical algorithm tag stored in generation KEK envelopes.
-pub const GEN_KEK_ENVELOPE_ALGORITHM: &str = "lcb2-xchacha20poly1305-v1";
+const GEN_KEK_ENVELOPE_ALGORITHM: &str = "lcb2-xchacha20poly1305-v1";
 
 /// Domain tag for the SHA-256 generation KEK commitment.
-pub const GEN_KEK_COMMITMENT_DOMAIN: &[u8] = b"myctx-gen-kek-v1";
+const GEN_KEK_COMMITMENT_DOMAIN: &[u8] = b"myctx-gen-kek-v1";
 
 /// Hard upper bound (`64 KiB`) on `<prefix>/keys/gen-<N>.age` ciphertexts.
 pub const MAX_GEN_ENVELOPE_BYTES: usize = 64 * 1024;
@@ -148,7 +148,7 @@ impl GenKekEnvelope {
     }
 
     /// Validate metadata fields and decode the 32-byte generation KEK.
-    pub fn decode_kek(&self) -> Result<GenerationKey, KeyFileError> {
+    fn decode_kek(&self) -> Result<GenerationKey, KeyFileError> {
         if self.version != GEN_KEK_ENVELOPE_VERSION {
             return Err(KeyFileError::Version(self.version));
         }
@@ -368,7 +368,7 @@ impl StoreKeyRuntime {
     }
 
     /// Return `(active_gen, gen_kek)` for sealing new blobs.
-    pub fn active_gen_kek(&self) -> (u32, Arc<GenerationKey>) {
+    fn active_gen_kek(&self) -> (u32, Arc<GenerationKey>) {
         self.active.clone()
     }
 
@@ -398,5 +398,216 @@ impl StoreKeyRuntime {
             ))
         })?;
         Ok((gen_id, Arc::clone(gen_kek)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+
+    use anyhow::Result;
+    use myctx_age_keys::ClassicalKeys;
+    use myctx_test_basics::{test_classical_age_recipient, test_encode_bech32};
+    use secrecy::ExposeSecret as _;
+
+    use super::*;
+    use crate::crypto::lcb2::tests::{fixed_generation_key, generation_key, test_store_id};
+
+    #[test]
+    fn commitment_matches_domain_separated_preimage() -> Result<()> {
+        let store_id = test_store_id()?;
+        let gen_id = 1u32;
+        let gen_kek = [0x42u8; 32];
+
+        let mut manual_preimage = Vec::new();
+        manual_preimage.extend_from_slice(b"myctx-gen-kek-v1");
+        manual_preimage.extend_from_slice(store_id.as_bytes());
+        manual_preimage.extend_from_slice(&gen_id.to_be_bytes());
+        manual_preimage.extend_from_slice(&gen_kek);
+        assert_eq!(manual_preimage.len(), 68);
+
+        let expected_hex = hex::encode(Sha256::digest(&manual_preimage));
+        let commitment = compute_gen_kek_commitment(store_id, gen_id, &generation_key(gen_kek)?)?;
+        assert_eq!(commitment.as_hex(), expected_hex);
+        assert_eq!(
+            compute_gen_kek_commitment(store_id, 7, &fixed_generation_key()?)?.as_hex(),
+            "abeee73af2e9a29be16b897758443d5409e664424bd9eed8b46280c7da5cca93"
+        );
+        assert!(verify_gen_kek_commitment(
+            store_id,
+            gen_id,
+            &generation_key(gen_kek)?,
+            &commitment
+        )?);
+
+        // Flipping 1 bit in KEK or changing gen_id fails verification
+        let mut bad_kek = gen_kek;
+        bad_kek[31] ^= 0x01;
+        assert!(!verify_gen_kek_commitment(
+            store_id,
+            gen_id,
+            &generation_key(bad_kek)?,
+            &commitment
+        )?);
+        assert!(!verify_gen_kek_commitment(
+            store_id,
+            gen_id + 1,
+            &generation_key(gen_kek)?,
+            &commitment
+        )?);
+        Ok(())
+    }
+
+    /// Nothing checks the length when a key file is written, and a longer one cannot be read.
+    #[test]
+    fn a_key_file_for_all_allowed_recipients_can_be_read() -> Result<()> {
+        let recipients = (0..MAX_STORE_RECIPIENTS)
+            .map(|_| AgeRecipient::try_new(age::pq::Identity::generate().to_public().to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (envelope, _key, _commitment) = GenKekEnvelope::generate(test_store_id()?, u32::MAX)?;
+        let file = encrypt_gen_kek_envelope(&envelope, &recipients, RecipientPolicy::PqRequired)?;
+        assert!(file.len() <= MAX_GEN_ENVELOPE_BYTES, "{}", file.len());
+        Ok(())
+    }
+
+    #[test]
+    fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
+        let id1 = age::pq::Identity::generate();
+        let id2 = age::pq::Identity::generate();
+        let r1 = AgeRecipient::try_new(id1.to_public().to_string())?;
+        let r2 = AgeRecipient::try_new(id2.to_public().to_string())?;
+
+        let store_id = test_store_id()?;
+        let (env, kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
+        let ct = encrypt_gen_kek_envelope(&env, &[r1.clone(), r2], RecipientPolicy::PqRequired)?;
+        // Two PQ stanzas + GREASE + payload fits comfortably in 3-5 KiB
+        assert!(ct.len() > 2500 && ct.len() < 8192);
+
+        // Decrypt with id2 only (with comments & duplicate lines)
+        let id_text = format!(
+            "# comment line\n\n{}\n{}\n",
+            id2.to_string().expose_secret(),
+            id2.to_string().expose_secret()
+        );
+        let parsed = AgeIdentities::parse(&id_text.as_str().into(), ClassicalKeys::Refused)?;
+        assert_eq!(parsed.count(), 1);
+
+        let recovered = decrypt_gen_kek_envelope(&ct, &parsed, store_id, 1, &commitment)?;
+        assert_eq!(recovered.as_ref(), kek.as_ref());
+
+        // Wrong commitment rejected
+        let wrong_commitment = compute_gen_kek_commitment(store_id, 1, &GenerationKey::generate())?;
+        let open = |store_id, gen_id, commitment| {
+            decrypt_gen_kek_envelope(&ct, &parsed, store_id, gen_id, commitment)
+        };
+        assert!(matches!(
+            open(store_id, 1, &wrong_commitment),
+            Err(KeyFileError::OtherKey { .. })
+        ));
+
+        // Wrong store_id or gen_id rejected
+        assert!(matches!(
+            open(StoreId::now_v7(), 1, &commitment),
+            Err(KeyFileError::OtherStore { .. })
+        ));
+        assert!(matches!(
+            open(store_id, 2, &commitment),
+            Err(KeyFileError::OtherGeneration {
+                expected: 2,
+                found: 1
+            })
+        ));
+
+        // LegacyReadOnly policy is strictly forbidden as writer
+        let seal = |recipients: &[AgeRecipient], policy| {
+            encrypt_gen_kek_envelope(&env, recipients, policy)
+        };
+        assert!(matches!(
+            seal(std::slice::from_ref(&r1), RecipientPolicy::LegacyReadOnly),
+            Err(KeyFileError::ReadOnlyStore)
+        ));
+
+        // Classical & mixed PQ+classical recipients rejected
+        let classical_rec = AgeRecipient::try_new(test_classical_age_recipient(9)?)?;
+        [vec![r1, classical_rec.clone()], vec![classical_rec]]
+            .iter()
+            .for_each(|recipients| {
+                assert!(matches!(
+                    seal(recipients, RecipientPolicy::PqRequired),
+                    Err(KeyFileError::Recipient(_))
+                ));
+            });
+
+        let classical_secret =
+            test_encode_bech32("age-secret-key-", &[0x42; 32])?.to_ascii_uppercase();
+        assert!(
+            AgeIdentities::parse(&classical_secret.as_str().into(), ClassicalKeys::Refused)
+                .is_err()
+        );
+        let legacy_parsed =
+            AgeIdentities::parse(&classical_secret.as_str().into(), ClassicalKeys::Allowed)?;
+        assert_eq!(legacy_parsed.count(), 1);
+        Ok(())
+    }
+
+    /// Its key has each kind of character that Base64 has.
+    #[test]
+    fn the_envelope_of_a_generation_key_keeps_its_text() -> Result<()> {
+        let text = r#"{"version":3,"store_id":"01950a1b-0000-7000-8000-000000000001","gen_id":7,"algorithm":"lcb2-xchacha20poly1305-v1","created_at":"2026-12-10T09:00:00.123456789Z","kek_b64":"AxQlNkdYaXqLnK2+z+DxAhMkNUZXaHmKm6y9zt/wARI="}"#;
+        let gen_kek = fixed_generation_key()?;
+        let mut written = GenKekEnvelope::new(test_store_id()?, 7, &gen_kek)?;
+        written.created_at = "2026-12-10T09:00:00.123456789Z".parse()?;
+        assert_eq!(serde_json::to_string(&written)?, text);
+        let read: GenKekEnvelope = serde_json::from_str(text)?;
+        assert_eq!(read.decode_kek()?.as_ref(), gen_kek.as_ref());
+        assert_eq!(format!("{gen_kek:?}"), "GenerationKey([REDACTED])");
+        let shown = format!("{read:?}");
+        assert!(
+            shown.contains("kek_b64: GenerationKeyText([REDACTED])"),
+            "{shown}"
+        );
+        assert_eq!(serde_json::to_string(&read)?, text);
+        Ok(())
+    }
+
+    /// The libraries for JSON and Base64 repeat their input in an error.
+    #[test]
+    fn an_error_about_a_damaged_key_does_not_show_it() -> Result<()> {
+        let identity = age::pq::Identity::generate();
+        let identities = AgeIdentities::parse(
+            &identity.to_string().expose_secret().into(),
+            ClassicalKeys::Refused,
+        )?;
+        let store_id = test_store_id()?;
+        let key = "AxQlNkdYaXqLnK2+z+DxAhMkNUZXaHmKm6y9zt/wARI=";
+        let algorithm = "lcb2-xchacha20poly1305-v1";
+        let contents = |version: &str, algorithm: &str, key: &str| {
+            format!(
+                r#"{{"version":{version},"store_id":"{store_id}","gen_id":1,"algorithm":"{algorithm}","created_at":"2026-12-10T09:00:00Z","kek_b64":"{key}"}}"#
+            )
+        };
+        let open = |contents: String| -> Result<_> {
+            let file = age::encrypt(&identity.to_public(), contents.as_bytes())?;
+            Ok(decrypt_gen_kek_envelope_bootstrap(&file, &identities, None))
+        };
+        assert!(open(contents("3", algorithm, key))?.is_ok());
+        let in_wrong_place = open(contents(&format!("\"{key}\""), algorithm, key))?;
+        assert!(matches!(in_wrong_place, Err(KeyFileError::Json)));
+        let as_algorithm = open(contents("3", key, key))?;
+        assert!(matches!(as_algorithm, Err(KeyFileError::Algorithm)));
+        let not_base64 = open(contents("3", algorithm, &key.replace('+', "!")))?;
+        assert!(matches!(not_base64, Err(KeyFileError::Key)));
+        let too_short = open(contents("3", algorithm, &key[4..]))?;
+        assert!(matches!(too_short, Err(KeyFileError::KeyLength(_))));
+        [in_wrong_place, as_algorithm, not_base64, too_short]
+            .into_iter()
+            .filter_map(Result::err)
+            .for_each(|err| {
+                // The causes from JSON and Base64 can show single characters of the key.
+                assert!(err.source().is_none(), "{err:?}");
+                let shown = format!("{err:?}") + &format!("{:#}", anyhow::Error::from(err));
+                assert!(!shown.contains(&key[4..12]), "{shown}");
+            });
+        Ok(())
     }
 }

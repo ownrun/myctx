@@ -178,3 +178,46 @@ pub struct KeySetupOptions {
     /// The folders of all local stores. A new store must not be inside another one.
     pub local_roots: Vec<(StoreName, PathBuf)>,
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use anyhow::Result;
+
+    use super::*;
+
+    #[test]
+    fn object_keys_start_with_the_prefix_and_spread_blobs_over_folders() -> Result<()> {
+        let (connection, _creds) =
+            test_s3_connection_and_creds("https://s3.example.com".to_string(), "myctx-blobs", 120)?;
+        assert_eq!(connection.gen_key_object_key(1), "prod/keys/gen-1.age");
+        let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000abef")?;
+        assert_eq!(
+            connection.blob_object_key(blob_id),
+            "prod/blobs/ab/ef/01950a1b-0000-7000-8000-00000000abef"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn test_s3_connection_and_creds(
+        endpoint: String,
+        bucket: &str,
+        request_timeout_secs: u64,
+    ) -> Result<(S3Connection, S3Credentials)> {
+        let connection = S3Connection {
+            endpoint: endpoint.parse()?,
+            region: S3Region::try_new("us-east-1")?,
+            bucket: S3Bucket::try_new(bucket)?,
+            prefix: S3Prefix::try_new("prod")?,
+            path_style: true,
+            sse: S3SseMode::None,
+            request_timeout: Duration::from_secs(request_timeout_secs),
+            connect_timeout: Duration::from_secs(10),
+        };
+        let credentials = S3Credentials {
+            access_key_id: S3AccessKeyId::new("AKIA".into()),
+            secret_access_key: S3SecretAccessKey::new("SECRET".into()),
+            session_token: None,
+        };
+        Ok((connection, credentials))
+    }
+}
