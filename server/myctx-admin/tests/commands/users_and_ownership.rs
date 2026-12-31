@@ -610,6 +610,36 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .bind(src_file_id)
     .execute(&mut *tx)
     .await?;
+    // Two more are known by their sign-in. One is limited in every way, and `dave` uses its name already. The other one
+    // cannot be identified.
+    sqlx::query(
+        "INSERT INTO context.agents (user_id, agent_id, issuer, subject, client_id, default_name, last_seen, selected_only, level)
+         SELECT u, context.secret_agent_id(u, jsonb_build_object('issuer', $3, 'subject', s, 'client_id', c)), $3, s, c, n, now(), l, v
+         FROM (VALUES ($1, 'sub-dave-old', 'limited', 'Claude', true, 'read'), ($1, 'sub-dave-old', 'external-as', NULL, true, 'find'),
+           ($2, 'sub-dave-p2', 'other', 'Claude', false, 'edit')) x (u, s, c, n, l, v)",
+    )
+    .bind(src_uid.as_uuid())
+    .bind(dst_uid.as_uuid())
+    .bind(&iss1)
+    .execute(&mut *tx)
+    .await?;
+    for limit in [
+        "INSERT INTO context.agent_records SELECT user_id, agent_id, $2 FROM context.agents WHERE user_id = $1 AND client_id = 'limited'",
+        "INSERT INTO context.agent_circles SELECT user_id, agent_id, 'old_circle' FROM context.agents
+         WHERE user_id = $1 AND client_id = 'limited' AND $2::uuid IS NOT NULL",
+        "INSERT INTO context.agent_accounts SELECT g.user_id, g.agent_id, c.id, 'deny' FROM context.agents g
+         JOIN ingest.connected_accounts c ON c.owner_user_id = g.user_id
+         WHERE g.user_id = $1 AND g.client_id = 'limited' AND $2::uuid IS NOT NULL",
+        "INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, level, granted_at)
+         SELECT user_id, agent_id, $2, 'read', 'read', now() FROM context.agents WHERE user_id = $1 AND client_id = 'limited'",
+    ] {
+        let added = sqlx::query(limit)
+            .bind(src_uid.as_uuid())
+            .bind(src_file_id)
+            .execute(&mut *tx)
+            .await?;
+        assert_eq!(added.rows_affected(), 1, "{limit}");
+    }
     tx.commit().await?;
 
     // [M-1] Seed 1 active session + 1 expired session + 1 pending invite + 1 expired invite on `dave_old`
@@ -705,7 +735,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     let moved = list_user_connected_accounts(&connections, &console_caller(dst_uid))
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    // The settings of single assistants do not move over, so nothing may stay open to all of them.
+    // The assistants of `dave` may not use it before the person allows it.
     assert_eq!(moved[0].assistant_access, AccountAccess::Ask);
     let login: serde_json::Value = moved[0]
         .open_login(&env.keys)
@@ -743,6 +773,28 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .fetch_one(&ctx_pool)
     .await?;
     assert_eq!(approvals, 0);
+
+    // The assistants keep their limits, under the ID that they have with the new account.
+    let assistants: Vec<String> = sqlx::query_scalar(
+        "SELECT concat_ws(' ', client_id, default_name, level, CASE WHEN selected_only THEN 'selected' END,
+           (SELECT string_agg(r.record_id::text, ',') FROM context.agent_records r WHERE (r.user_id, r.agent_id) = (g.user_id, g.agent_id)),
+           (SELECT string_agg(c.circle, ',') FROM context.agent_circles c WHERE (c.user_id, c.agent_id) = (g.user_id, g.agent_id)),
+           (SELECT string_agg(a.access, ',') FROM context.agent_accounts a WHERE (a.user_id, a.agent_id) = (g.user_id, g.agent_id)),
+           (SELECT 'approved' FROM context.record_grants p WHERE (p.user_id, p.agent_id) = (g.user_id, g.agent_id)))
+         FROM context.agents g WHERE user_id = $1 AND agent_id = context.secret_agent_id(user_id,
+           jsonb_build_object('issuer', issuer, 'subject', subject, 'client_id', client_id)) ORDER BY client_id",
+    )
+    .bind(dst_uid.as_uuid())
+    .fetch_all(&ctx_pool)
+    .await?;
+    assert_eq!(
+        assistants,
+        [
+            "external-as find selected".to_string(),
+            format!("limited Claude 2 read selected {src_file_id} old_circle deny"),
+            "other Claude edit".to_string(),
+        ]
+    );
     // A rename takes documents, files and the trash along, like the merge.
     for name in ["dave", "david", "dave"] {
         update_user(

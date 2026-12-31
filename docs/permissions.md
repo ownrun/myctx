@@ -151,9 +151,9 @@ An operator is someone with the [database owner login](#operator-commands). A ve
 
 ### 2.4 Merging accounts
 
-An operator can merge one account into another. Sign-ins, documents, files, connected accounts, shares and circle memberships move over, and so does what is in the trash. Where both accounts had access, the stronger role and the earlier start date win. Where only the old account had access, the new account keeps its role and start date. What the person set for single assistants does not move over, so a connected account that was set to [Allow](#use-connected-accounts) is set to Ask afterwards. The old account is disabled and its sessions and invites end.
+An operator can merge one account into another. Sign-ins, documents, files, connected accounts, shares and circle memberships move over, and so does what is in the trash. Where both accounts had access, the stronger role and the earlier start date win. Where only the old account had access, the new account keeps its role and start date. A connected account that was set to [Allow](#use-connected-accounts) is set to Ask afterwards, so that the assistants of the new account cannot use it without asking. The old account is disabled and its sessions and invites end.
 
-Limits and approvals for assistants do not move. Assistant tokens issued before the merge work on the new account without the old limits, so set the limits there again. Tokens from before the last **sign out everywhere** on either account stay refused. So do those that disabling the old account had ended.
+Assistant tokens issued before the merge work on the new account. An assistant of the old account keeps its level, its selection and the settings that the person chose for it on single connected accounts. Approvals and open questions do not move. An assistant that connects for the first time after the merge gets the limits of the new account for new assistants. Tokens from before the last **sign out everywhere** on either account stay refused. So do those that disabling the old account had ended.
 
 <a name="database-roles"></a>
 
