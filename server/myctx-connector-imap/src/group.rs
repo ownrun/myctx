@@ -28,6 +28,17 @@ pub struct MailItem {
     pub hash: Option<String>,
 }
 
+impl MailItem {
+    pub fn new(place: ImapMessageFetchRef, key: Option<&ExternalKey>) -> Self {
+        Self {
+            place,
+            hash: key
+                .and_then(|key| key.rsplit_once(':'))
+                .map(|(_, hash)| hash.to_owned()),
+        }
+    }
+}
+
 /// One message of a list, before it is part of a conversation.
 pub struct Listed {
     item: ItemRef,
@@ -54,17 +65,12 @@ impl Listed {
             .as_ref()
             .map(|id| compute_external_key_from_message_id(connected_account_id, id))
             .and_then(|key| ExternalKey::try_new(key).ok());
-        let item = ItemRef::of(&MailItem {
-            place: ImapMessageFetchRef {
-                folder: folder.clone(),
-                uid: hit.uid,
-                uidvalidity,
-            },
-            hash: key
-                .as_ref()
-                .and_then(|key| key.rsplit_once(':'))
-                .map(|(_, hash)| hash.to_owned()),
-        })?;
+        let place = ImapMessageFetchRef {
+            folder: folder.clone(),
+            uid: hit.uid,
+            uidvalidity,
+        };
+        let item = ItemRef::of(&MailItem::new(place, key.as_ref()))?;
         Ok(Self {
             item,
             uid: hit.uid,
@@ -106,7 +112,7 @@ impl Listed {
 
 /// Mails with a common ID belong to one conversation. Unlike the IDs in [`MailHead`], these are not cut to what a
 /// document shows, because the mails would not find each other then.
-fn conversation_ids(headers: &Headers) -> Vec<String> {
+pub(crate) fn conversation_ids(headers: &Headers) -> Vec<String> {
     let own = headers.message_id.as_ref().map(MessageId::as_ref);
     let before = headers
         .in_reply_to

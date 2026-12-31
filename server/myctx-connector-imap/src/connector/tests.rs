@@ -365,3 +365,44 @@ async fn the_place_after_each_mail_is_its_own_number() -> Result<()> {
     })
     .await
 }
+
+/// The rights need the same keys, whether the server sent the text or not.
+#[test]
+fn a_mail_of_a_thread_has_the_same_keys_without_its_text() -> Result<()> {
+    let id = ConnectedAccountUuid::now_v7();
+    let found = |raw: &str, with_text: bool| -> Result<_> {
+        let (headers, _) = raw.split_once("\r\n\r\n").context("no text")?;
+        let mail = FoundMail {
+            place: ImapMessageFetchRef::try_new("INBOX", 10, 42)?,
+            raw_headers: format!("{headers}\r\n\r\n").into_bytes(),
+            raw: with_text.then(|| raw.as_bytes().to_vec()),
+        };
+        Ok(thread_message(id, mail, 1024))
+    };
+    let named = "From: bob@example.com\r\nSubject: Trip\r\nMessage-ID: <b@example.com>\r\n\
+                 References: <a@example.com>\r\n\r\nHello";
+    let (whole, headers) = (found(named, true)??, found(named, false)??);
+    assert_eq!((whole.has_text, headers.has_text), (true, false));
+    assert_eq!(
+        (whole.preview.text.trim(), headers.preview.text.as_str()),
+        ("Hello", "")
+    );
+    assert_eq!(whole.item, headers.item);
+    assert_eq!(whole.preview.key, headers.preview.key);
+    assert_eq!(whole.preview.saved_keys, headers.preview.saved_keys);
+    // An assistant can hide it without another question to the server.
+    assert_eq!(
+        connected_account().key(id, &headers.item)?,
+        Some(headers.preview.key)
+    );
+
+    // Without an ID, the key needs the text.
+    let unnamed = "From: bob@example.com\r\nReferences: <a@example.com>\r\n\r\nHello";
+    assert!(found(unnamed, true)?.is_ok());
+    let unknown = found(unnamed, false)?;
+    assert!(
+        matches!(unknown, Err(ConnectorError::TooLarge(_))),
+        "{unknown:?}"
+    );
+    Ok(())
+}

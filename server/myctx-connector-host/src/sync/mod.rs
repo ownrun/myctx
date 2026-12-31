@@ -8,6 +8,7 @@ mod passwords;
 mod scheduler;
 #[cfg(test)]
 mod tests;
+mod thread;
 mod types;
 
 use std::sync::Mutex;
@@ -34,6 +35,7 @@ pub use types::{
     EmailFeedConnectedAccountStatus, EmailFeedCounts, EmailFeedHit, EmailFeedOutcome,
     EmailFeedRequest, EmailImportStatus, EmailThreadMember, ImportEmailStatus, ImportOptions,
     ImportOutcome, ImportRequest, Original, PreviewOutcome, SyncAuditContext, SyncOutcome,
+    ThreadMail, ThreadOutcome,
 };
 
 use crate::options::SyncOptions;

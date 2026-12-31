@@ -1,11 +1,13 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context as _;
 use myctx_connector_api::{
-    Asked, Connection, Connector, ConnectorError, Draft, Failure, FindsNew, Found, ItemRef, Items,
-    Login, NewItem, News, Page, Preview, Query, Reason, Settings, Tested, Usernames, Wish, Wording,
+    Asked, Connection, Connector, ConnectorError, Draft, Failure, FileInfo, FindsNew, Found,
+    ItemRef, Items, Login, NewItem, News, Page, Preview, Query, Reason, Settings, Tested, Thread,
+    ThreadMessage, Threads, Usernames, Wish, Wording,
 };
-use myctx_email::Email;
+use myctx_email::{Email, Headers};
 use myctx_types::{
     BoxFuture, ConnectedAccountUuid, ConnectorKind, ExternalKey, ImapFolder, ImapMessageFetchRef,
     ImapUid, ImapUidValidity, MailLogin, MailSettings, SyncPart, ValidationError,
@@ -14,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::client::{ImapSearchRequest, ImapTransport};
+use crate::conversation::{FoundConversation, FoundMail};
 use crate::email::{
     EmailSource, Files, Mail, compute_external_key, keys_of_message, list_files,
     prepare_email_document, prepare_email_document_for_import,
@@ -134,6 +137,10 @@ impl Connector for MailConnector {
         Some(self)
     }
 
+    fn threads(&self) -> Option<&dyn Threads> {
+        Some(self)
+    }
+
     fn finds_new(&self) -> Option<&dyn FindsNew> {
         Some(self)
     }
@@ -242,30 +249,18 @@ impl Items for MailConnector {
                     &limits.allowed_private_hosts,
                 )
                 .await?;
-            let max_file_bytes = limits.max_file_bytes;
-            let (parsed, files) = parse_apart(move || {
+            let (id, max_file_bytes) = (connection.id, limits.max_file_bytes);
+            parse_apart(move || {
                 let email = read(&fetched.raw_rfc822)?;
-                let parsed = Mail::of(&email, &Files::No, max_file_bytes)?;
-                Ok((parsed, list_files(&email, max_file_bytes)))
+                let mail = Mail::of(&email, &Files::No, max_file_bytes)?;
+                preview_of(
+                    id,
+                    &fetched.folder,
+                    mail,
+                    list_files(&email, max_file_bytes),
+                )
             })
-            .await?;
-            Ok(Preview {
-                key: ExternalKey::try_new(compute_external_key(connection.id, &parsed))
-                    .context("the import key of a mail is wrong")?,
-                saved_keys: keys_of_message(connection.id, &parsed),
-                title: parsed.head.subject,
-                from: parsed.head.from_display,
-                to: Some(parsed.head.to_display).filter(|to| !to.is_empty()),
-                cc: parsed.head.cc_display,
-                reply_to: parsed.head.reply_to_display,
-                date: parsed.head.date,
-                message_id: parsed.head.message_id.map(|id| shown_id(id.as_ref())),
-                folder: Some(fetched.folder.as_part().map_err(ValidationError::from)?),
-                text: parsed.body_text,
-                text_of_file: false,
-                files,
-                document: None,
-            })
+            .await
         })
     }
 
@@ -373,6 +368,44 @@ impl Items for MailConnector {
         Ok(Some(
             ExternalKey::try_new(key).context("the import key of a mail is wrong")?,
         ))
+    }
+}
+
+impl Threads for MailConnector {
+    fn thread<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        item: &'a ItemRef,
+        time: Duration,
+    ) -> BoxFuture<'a, Result<Thread, ConnectorError>> {
+        Box::pin(async move {
+            let (settings, login) = open(connection)?;
+            let limits = connection.limits;
+            let FoundConversation { mails, complete } = self
+                .transport
+                .find_conversation(
+                    &settings,
+                    &login,
+                    &item.read()?,
+                    limits.max_item_bytes,
+                    time,
+                    &limits.allowed_private_hosts,
+                )
+                .await?;
+            let (id, max_file_bytes) = (connection.id, limits.max_file_bytes);
+            parse_apart(move || {
+                let messages = mails
+                    .into_iter()
+                    .rev()
+                    .map(|mail| thread_message(id, mail, max_file_bytes))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Thread {
+                    complete: complete && messages.iter().all(|one| one.has_text),
+                    messages,
+                })
+            })
+            .await
+        })
     }
 }
 
@@ -491,6 +524,65 @@ async fn parse_apart<T: Send + 'static>(
     tokio::task::spawn_blocking(parse)
         .await
         .map_err(|err| anyhow::anyhow!("email parser task failed: {err}"))?
+}
+
+fn thread_message(
+    connected_account: ConnectedAccountUuid,
+    found: FoundMail,
+    max_file_bytes: u64,
+) -> Result<ThreadMessage, ConnectorError> {
+    let email = found.raw.as_deref().and_then(Email::parse);
+    let (mail, files) = match &email {
+        Some(email) => (
+            Mail::of(email, &Files::No, max_file_bytes)?,
+            list_files(email, max_file_bytes),
+        ),
+        None => (
+            Mail::without_text(Headers::parse(&found.raw_headers)),
+            Vec::new(),
+        ),
+    };
+    if email.is_none() && mail.head.message_id.is_none() {
+        // Its key needs the text, so nobody can say if it is saved as sensitive or deleted.
+        return Err(ConnectorError::TooLarge(
+            "One mail of this thread has no ID, and its text could not be read, so myctx cannot check it. Read the mails one by one."
+                .to_owned(),
+        ));
+    }
+    let preview = preview_of(connected_account, &found.place.folder, mail, files)?;
+    Ok(ThreadMessage {
+        item: ItemRef::of(&MailItem::new(
+            found.place,
+            preview.message_id.is_some().then_some(&preview.key),
+        ))?,
+        has_text: email.is_some(),
+        preview,
+    })
+}
+
+fn preview_of(
+    connected_account: ConnectedAccountUuid,
+    folder: &ImapFolder,
+    mail: Mail,
+    files: Vec<FileInfo>,
+) -> Result<Preview, ConnectorError> {
+    Ok(Preview {
+        key: ExternalKey::try_new(compute_external_key(connected_account, &mail))
+            .context("the import key of a mail is wrong")?,
+        saved_keys: keys_of_message(connected_account, &mail),
+        title: mail.head.subject,
+        from: mail.head.from_display,
+        to: Some(mail.head.to_display).filter(|to| !to.is_empty()),
+        cc: mail.head.cc_display,
+        reply_to: mail.head.reply_to_display,
+        date: mail.head.date,
+        message_id: mail.head.message_id.map(|id| shown_id(id.as_ref())),
+        folder: Some(folder.as_part().map_err(ValidationError::from)?),
+        text: mail.body_text,
+        text_of_file: false,
+        files,
+        document: None,
+    })
 }
 
 fn read(raw: &[u8]) -> Result<Email<'_>, ConnectorError> {

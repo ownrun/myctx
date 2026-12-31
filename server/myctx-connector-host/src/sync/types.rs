@@ -223,6 +223,29 @@ pub struct PreviewOutcome {
     pub existing_space: Option<SpaceName>,
 }
 
+/// A conversation with its texts, before anybody imports it.
+#[derive(Debug, Clone)]
+pub struct ThreadOutcome {
+    pub connected_account_id: ConnectedAccountUuid,
+    pub connected_account_name: ConnectedAccountName,
+    pub kind: ConnectorKind,
+    /// Oldest first.
+    pub messages: Vec<ThreadMail>,
+    /// False if a mail or a text can be missing.
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ThreadMail {
+    pub item: ConnectedAccountItem,
+    /// Only the newest mails have their text and files.
+    pub has_text: bool,
+    pub preview: Preview,
+    /// Whether the text of `preview` is only the start.
+    pub truncated: bool,
+    pub import_status: EmailImportStatus,
+}
+
 /// Destination, metadata, and audit context for all on-demand imports.
 #[derive(Debug, Clone)]
 pub struct ImportOptions {

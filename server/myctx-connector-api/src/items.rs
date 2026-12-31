@@ -125,6 +125,23 @@ pub struct Preview {
     pub document: Option<DocumentDetails>,
 }
 
+/// A conversation with the texts of its newest messages.
+#[derive(Debug, Clone)]
+pub struct Thread {
+    /// Oldest first.
+    pub messages: Vec<ThreadMessage>,
+    /// False if a message or a text can be missing.
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ThreadMessage {
+    pub item: ItemRef,
+    /// If this is false, the text and the files of `preview` are empty.
+    pub has_text: bool,
+    pub preview: Preview,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileInfo {
     pub filename: String,

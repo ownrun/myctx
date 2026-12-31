@@ -59,6 +59,16 @@ impl Mail {
             key_text: text.chars().take(KEY_TEXT_CHARS).collect(),
         })
     }
+
+    /// Its import key is right only if it has an ID.
+    pub fn without_text(headers: Headers) -> Self {
+        Self {
+            head: headers.into(),
+            body_text: String::new(),
+            key_text: String::new(),
+            attachments: Vec::new(),
+        }
+    }
 }
 
 impl From<Headers> for MailHead {

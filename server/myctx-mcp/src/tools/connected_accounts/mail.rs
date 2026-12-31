@@ -1,10 +1,12 @@
 use myctx_caller::{ErrorCode, ServiceError};
+use myctx_connector_host::sync::{ThreadMail, ThreadOutcome};
 use myctx_connector_host::{EmailFeedHit, EmailThreadMember, Preview};
 use myctx_types::SpaceName;
 
 use super::{CheckedAddress, Entered};
 use crate::schema::connected_accounts::{
-    EmailAttachmentSummary, EmailSearchThreadMember, MailHit, MailItem,
+    EmailAttachmentSummary, EmailSearchThreadMember, GetThreadOutput, MailHit, MailItem,
+    ThreadMessage, ThreadMessageWithoutText,
 };
 use crate::tools::reject_if;
 
@@ -63,6 +65,36 @@ pub(super) fn item(preview: Preview) -> MailItem {
                 importable: a.importable,
             })
             .collect(),
+    }
+}
+
+pub(super) fn thread(outcome: ThreadOutcome) -> GetThreadOutput {
+    let (with_text, without_text): (Vec<ThreadMail>, Vec<_>) =
+        outcome.messages.into_iter().partition(|one| one.has_text);
+    GetThreadOutput {
+        account_id: outcome.connected_account_id,
+        account_name: outcome.connected_account_name,
+        kind: outcome.kind,
+        messages: with_text
+            .into_iter()
+            .map(|mut one| ThreadMessage {
+                item: one.item,
+                text: std::mem::take(&mut one.preview.text),
+                text_truncated: one.truncated,
+                import_status: one.import_status,
+                mail: item(one.preview),
+            })
+            .collect(),
+        without_text: without_text
+            .into_iter()
+            .map(|one| ThreadMessageWithoutText {
+                item: one.item,
+                from: one.preview.from,
+                subject: one.preview.title,
+                date: one.preview.date,
+            })
+            .collect(),
+        complete: outcome.complete,
     }
 }
 

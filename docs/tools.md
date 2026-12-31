@@ -140,24 +140,27 @@ not a part of `search`: an app that always allows `search` must not list all log
 
 ### `get_connected_item`
 
-**Changes.** Opens a mail or a document of Paperless. Later also the whole thread of a mail.
+**Built.** Opens a mail, the whole thread of a mail, or a document of Paperless.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
 | `item` | Yes | text | From a search. |
-| `max_text_chars` | - | number | 100..=40000 in all (default 8000). Later 40000 for a thread. |
-| `thread` | - | yes or no | **Planned.** Only for a mail: its whole thread. |
+| `max_text_chars` | - | number | 100..=40000 in all (default 8000, for a thread 40000). |
+| `thread` | - | yes or no | Only for a mail: its whole thread. |
 
 **Rights:** `context:read`, and the account set to [Allow](permissions.md#use-connected-accounts). If the item, or a mail of the thread, is saved in myctx as something sensitive, it needs an approval.
 
-**The answer with `thread`,** also planned:
+**The answer with `thread`:**
 
-- `messages`: the oldest first. Each has `item`, `from`, `to`, `subject`, `date`, `folder`, `text`, `text_truncated`, `attachments` and `import_status`.
-- `without_text`: `item`, `from`, `subject` and `date` of the mails that did not fit.
-- `complete`: `false` if something was left out, a folder could not be searched or the time was over.
+- `messages`: the mails with their text, the oldest first. Each has `item`, `from`, `to`, `subject`, `date`, `folder`, `text`, `text_truncated`, `attachments` and `import_status`. If the texts are too long together, short ones stay whole and long ones are cut.
+- `without_text`: `item`, `from`, `subject` and `date` of the mails without a text here, because they are too old, too big or came too late. The assistant can try to open them one by one.
+- `complete`: `false` if a mail or a text can be missing, for example because the mail server refused a folder or marks none for sent mails.
 
-**Limits with `thread`:** up to 100 mails, with the text of the newest 25. It does not look in the trash, spam or drafts. If a mail of the conversation is in the trash of myctx, the whole
-thread is not found, as today. myctx checks this, and what is sensitive, for all mails that it found before it returns any text. If it cannot, the call fails. Mails belong together by the IDs in their headers, and the same subject alone is not enough. Reading does not mark a mail as read.
+**Where it looks:** in the folder of the mail, the inbox, the folders that the mail server marks for sent mails and as the archive, and the folders in the settings of the account. In Gmail it looks in the folder with all mails, if Gmail shows it to myctx. It does not look in what the mail server marks as trash, spam or drafts.
+
+**Limits with `thread`:** up to 100 mails, with the text of the newest 25. It may take two thirds of the time for the whole call, and then returns what it has. Mails belong together by the IDs in their headers, and the same subject alone is not enough. Reading does not mark a mail as read.
+
+If a mail that it found is in the trash of myctx, the whole thread is not found. myctx checks this, and what is sensitive, for all mails that it found before it returns any text. If it cannot, the call fails. That happens if a mail has no ID and its text is missing here.
 
 ### `get_password`
 
