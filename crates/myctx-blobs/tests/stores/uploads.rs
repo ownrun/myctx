@@ -483,7 +483,7 @@ async fn unusable_state_stops_a_part_before_s3() -> Result<()> {
 }
 
 #[tokio::test]
-async fn resume_refuses_another_store_or_key() -> Result<()> {
+async fn resume_refuses_another_store_prefix_or_key() -> Result<()> {
     let uploads = Uploads::open().await?;
     let saved = uploads.start(PART).await?;
     let resume = |saved: SavedUpload| uploads.store.resume_upload(&saved).err();
@@ -495,6 +495,13 @@ async fn resume_refuses_another_store_or_key() -> Result<()> {
             ..saved.clone()
         }),
         Some(ResumeUploadError::OtherStore)
+    ));
+    assert!(matches!(
+        resume(SavedUpload {
+            s3_key: format!("old/{}", saved.s3_key),
+            ..saved.clone()
+        }),
+        Some(ResumeUploadError::OtherPrefix)
     ));
     assert!(matches!(
         resume(SavedUpload {
