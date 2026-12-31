@@ -1,4 +1,7 @@
-//! Do the access rules, migrations and upgrades of the database work?
+//! What do tests share that need a real PostgreSQL?
+//!
+//! Each test gets a database of its own with the tables and rules of `myctx-schema`. It is gone after the test, also if
+//! the test fails. This is a crate and not a part of `myctx-schema`, because no program that we ship may contain it.
 #![expect(
     clippy::disallowed_types,
     reason = "the tests of the database switch between all roles"

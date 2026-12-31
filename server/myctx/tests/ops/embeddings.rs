@@ -1,6 +1,6 @@
 //! `myctx embeddings models status` prints how much of what a model may have has vectors.
 use anyhow::Result;
-use myctx_schema_tests::isolated;
+use myctx_test_database::isolated;
 use myctx_test_server::fixtures::{
     add_embedding_sources, add_vectors_without_the_last_letter, complete_vectors,
 };

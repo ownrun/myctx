@@ -17,8 +17,8 @@ use myctx_blobs::maintenance::{add_generation, init_keys};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_config::stores;
 use myctx_config::{Config, EncryptedStoreCliConfig, EncryptedStoreCliTarget};
-use myctx_schema_tests::{begin_role_tx, isolated, replace_db_and_creds};
 use myctx_test_basics::TestTempDir;
+use myctx_test_database::{begin_role_tx, isolated, replace_db_and_creds};
 use myctx_test_server::fixtures::{
     StoredBlob, attach_stored_file, check_attachment, encryption_toml_block, sha256_hex,
 };

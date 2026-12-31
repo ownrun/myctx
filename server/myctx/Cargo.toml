@@ -28,9 +28,9 @@ myctx-blobs = { workspace = true }
 myctx-config = { workspace = true }
 myctx-database = { workspace = true }
 myctx-schema = { workspace = true }
-myctx-schema-tests = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-test-basics = { workspace = true }
+myctx-test-database = { workspace = true }
 myctx-test-server = { workspace = true }
 myctx-test-stores = { workspace = true }
 sqlx = { workspace = true, features = ["uuid"] }

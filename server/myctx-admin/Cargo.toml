@@ -45,8 +45,8 @@ zeroize = { workspace = true }
 [dev-dependencies]
 age = { workspace = true }
 http = { workspace = true }
-myctx-schema-tests = { workspace = true }
 myctx-test-basics = { workspace = true }
+myctx-test-database = { workspace = true }
 myctx-test-server = { workspace = true }
 myctx-test-stores = { workspace = true }
 rstest = { workspace = true }

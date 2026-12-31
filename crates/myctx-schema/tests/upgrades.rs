@@ -6,10 +6,10 @@ use myctx_admin::database::{
 use myctx_connector_host::Connectors;
 use myctx_hidden_text::mark_hidden;
 use myctx_schema::{MIGRATOR, Secrets, check_version};
-use myctx_schema_tests::{
+use myctx_sealing::SealedValue;
+use myctx_test_database::{
     TestDatabase, begin_role_tx, describe, exclusive, isolated, new_data_key,
 };
-use myctx_sealing::SealedValue;
 use myctx_types::RecordUuid;
 use sqlx::types::Uuid;
 use sqlx::{Connection, Executor, PgConnection, PgPool};
@@ -1925,8 +1925,8 @@ async fn migrations_build_the_tables_that_the_files_show() -> Result<()> {
                         declared.admin.execute("CREATE EXTENSION vector").await?;
                     }
                     let mut conn = PgConnection::connect(&declared.owner_url).await?;
-                    load(&mut conn, "../myctx-schema/sql/tables").await?;
-                    load(&mut conn, "../myctx-schema/sql/rules").await?;
+                    load(&mut conn, "sql/tables").await?;
+                    load(&mut conn, "sql/rules").await?;
                     conn.execute("SELECT context.enable_native_embeddings()")
                         .await?;
                     let expected = describe(&declared.admin).await?;

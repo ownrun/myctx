@@ -63,7 +63,7 @@ fn committed(commit: &str) -> Result<Migrations> {
 }
 
 fn on_disk() -> Result<Migrations> {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../myctx-schema/sql/migrations");
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("sql/migrations");
     std::fs::read_dir(folder)?
         .map(|entry| {
             let name = entry?.file_name().into_string().ok().context("file name")?;

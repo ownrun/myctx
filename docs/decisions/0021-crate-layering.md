@@ -267,11 +267,12 @@ belong to `access`, although `changes` makes the change.
   it only says that there is nothing. It also says if nobody knows whether a change was saved, because the connection
   broke at the end. Then a workflow must not delete the stored bytes. A workflow adds what can go wrong in its own
   steps. Only `myctx-web-server` and `myctx-mcp` choose the status or the code, and only `myctx-mcp` names a tool.
-- **Each layer has its own tests**, which do not build the layers above. Tests of what happens inside a transaction are
-  in `myctx-database`. Others use its public functions, or a plain connection of `myctx-schema-tests`. The helpers of
-  the database tests need only `myctx-schema`. `myctx-database` uses it in its tests, to make a database, and nowhere
-  else. The tests of the console with a fake server are in `myctx-console-tests` and need no server. Helpers move to
-  crates for tests, so no crate of ours has Cargo features.
+- **Each layer has its own tests**, which do not build the layers above. Tests of what happens inside a transaction
+  are in `myctx-database`. Others use its public functions, or a plain connection of `myctx-test-database`. This crate
+  needs only `myctx-schema`, and `myctx-database` uses both only in its tests. The tests of `myctx-schema` are an
+  exception: they also run the commands of `myctx-admin`, because these start the upgrades. The tests of the console
+  with a fake server are in `myctx-console-tests` and need no server. Helpers move to crates for tests, so no crate of
+  ours has Cargo features.
 
 ### 2.8 The text belongs to the person
 

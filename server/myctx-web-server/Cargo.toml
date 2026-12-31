@@ -45,9 +45,9 @@ myctx-blobs = { workspace = true }
 myctx-connector-imap = { workspace = true }
 myctx-connector-paperless = { workspace = true }
 myctx-database = { workspace = true }
-myctx-schema-tests = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-test-basics = { workspace = true }
+myctx-test-database = { workspace = true }
 myctx-test-stores = { workspace = true }
 rstest = { workspace = true }
 sqlx = { workspace = true }

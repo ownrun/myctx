@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_admin::database::DatabaseUrl;
-use myctx_schema_tests::{
+use myctx_test_database::{
     TestDatabase, allow_temporary_objects, begin_role_tx, describe, exclusive, irreversible,
     isolated, replace_db_and_creds,
 };
@@ -74,7 +74,7 @@ async fn cleanup_failure_preserves_test_error() -> Result<()> {
 
 /// `rules/05_sharing.sql` has its tests in `rules/05_sharing.tests/`.
 #[rstest]
-fn rules_have_tests(#[files("../myctx-schema/sql/rules/*.sql")] rules: PathBuf) -> Result<()> {
+fn rules_have_tests(#[files("sql/rules/*.sql")] rules: PathBuf) -> Result<()> {
     if rules.ends_with("00_reset.sql") {
         return Ok(());
     }
@@ -104,7 +104,7 @@ async fn runtime_roles_cannot_create_temporary_objects() -> Result<()> {
 
 #[rstest]
 #[tokio::test]
-async fn sql(#[files("../myctx-schema/sql/*/*.tests/*.sql")] file: PathBuf) -> Result<()> {
+async fn sql(#[files("sql/*/*.tests/*.sql")] file: PathBuf) -> Result<()> {
     let tested = file
         .parent()
         .context("tests are in a folder")?
@@ -450,7 +450,7 @@ async fn two_archived_files(db: &TestDatabase) -> Result<Vec<Uuid>> {
         .bind(ana)
         .execute(&db.admin)
         .await?;
-    let text = myctx_schema_tests::store_blob(&db.admin, "words").await?;
+    let text = myctx_test_database::store_blob(&db.admin, "words").await?;
     let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
     sqlx::query(
         "SELECT context.add_record('file', 'ana', name, p_mime => 'text/plain', p_checksum => $1)

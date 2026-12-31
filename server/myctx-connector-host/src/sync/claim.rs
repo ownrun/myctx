@@ -152,7 +152,7 @@ impl Drop for SyncClaim {
 #[cfg(test)]
 mod tests {
     use anyhow::Context as _;
-    use myctx_schema_tests::isolated;
+    use myctx_test_database::isolated;
 
     use super::*;
 

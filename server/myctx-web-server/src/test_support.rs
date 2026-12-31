@@ -16,10 +16,10 @@ use myctx_identity::options::{
 use myctx_identity::{OAuthState, SignIns};
 use myctx_records::Records;
 use myctx_records::changes::Changes;
-use myctx_schema_tests::{begin_role_tx, isolated};
 use myctx_sealing::Keys;
 use myctx_search::Search;
 use myctx_test_basics::TestTempDir;
+use myctx_test_database::{begin_role_tx, isolated};
 use myctx_transfers::download::StoredFile;
 use myctx_transfers::options::FileOptions;
 use myctx_transfers::{FileStore, FileTransfers};

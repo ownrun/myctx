@@ -18,7 +18,7 @@ use myctx_connector_host::store::{
 use myctx_connector_host::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta, Connections, Login, LoginChange,
 };
-use myctx_schema_tests::begin_role_tx;
+use myctx_test_database::begin_role_tx;
 use myctx_test_server::fixtures::TestServer;
 use myctx_test_server::mocks::mock_connectors;
 use myctx_types::{AccountAccess, ConnectorKind, EffectiveScopes, RecordKind, TokenHash, UserId};

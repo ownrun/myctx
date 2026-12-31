@@ -1,8 +1,8 @@
 //! The commands for the models of semantic search compare and remove the vectors of documents and files.
 use anyhow::Result;
 use myctx_admin::embedding_models::{ModelAction, run_models};
-use myctx_schema_tests::isolated;
 use myctx_search::options::{EmbeddingBackend, EncoderPlace};
+use myctx_test_database::isolated;
 use myctx_test_server::fixtures::{
     add_embedding_sources, add_vectors_without_the_last_letter, complete_vectors,
 };

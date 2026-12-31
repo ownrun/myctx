@@ -15,7 +15,8 @@ functions, each calling the one before.
 
 ## 2. Decision
 
-All SQL of the database is in the folder `sql/` of `myctx-schema`. The files in `tables/` and `rules/` have the same names, one for each topic.
+All SQL of the database is in the folder `sql/` of `myctx-schema`. The files in
+`tables/` and `rules/` have the same names, one for each topic.
 
 - **[`rules/`](../../crates/myctx-schema/sql/rules/) has the current rules**: functions,
   policies, triggers, views and grants. Edit them in place. Nothing in the
@@ -28,7 +29,7 @@ All SQL of the database is in the folder `sql/` of `myctx-schema`. The files in 
   `rules/05_sharing.tests/`. They need their own folder, because the server
   embeds every SQL file that is directly in `rules/`.
 
-A [test](../../crates/myctx-schema-tests/tests/upgrades.rs) builds one database from the
+A [test](../../crates/myctx-schema/tests/upgrades.rs) builds one database from the
 migrations and one from `tables/`, loads the rules into both and compares them
 with a [query](../../crates/myctx-schema/sql/helpers/list_objects.sql) that lists all
 objects and stored rows. It names each table, column, check or rule that differs.

@@ -28,10 +28,10 @@ myctx-database = { workspace = true }
 myctx-identity = { workspace = true }
 myctx-net-guard = { workspace = true }
 myctx-schema = { workspace = true }
-myctx-schema-tests = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-server = { workspace = true }
 myctx-test-basics = { workspace = true }
+myctx-test-database = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
 reqwest = { workspace = true }

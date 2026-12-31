@@ -910,8 +910,8 @@ mod tests {
     use anyhow::Context as _;
     use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_database::db::DbPools;
-    use myctx_schema_tests::isolated;
     use myctx_test_basics::TestTempDir;
+    use myctx_test_database::isolated;
     use myctx_transfers::FileStore;
     use myctx_types::{EffectiveScopes, UserId};
     use sqlx::types::Uuid;

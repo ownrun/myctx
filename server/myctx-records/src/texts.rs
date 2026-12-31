@@ -141,8 +141,8 @@ pub(crate) fn text_part(
 
 #[cfg(test)]
 mod tests {
-    use myctx_schema_tests::new_data_key;
     use myctx_sealing::SealedKey;
+    use myctx_test_database::new_data_key;
 
     use super::*;
 

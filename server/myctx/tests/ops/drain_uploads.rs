@@ -1,7 +1,7 @@
 //! `myctx keys drain-uploads` for uploads that sent all their parts.
 use anyhow::Result;
 use http::StatusCode;
-use myctx_schema_tests::{TestDatabase, isolated};
+use myctx_test_database::{TestDatabase, isolated};
 use myctx_test_server::fixtures::encryption_toml_block;
 use myctx_test_stores::MockS3Server;
 use myctx_types::StoreId;

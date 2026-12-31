@@ -239,7 +239,7 @@ async fn old_file(env: &TestServer, text: &'static str, in_database: bool) -> Re
     let blob = StoredBlob::from(&stored);
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     if in_database {
-        myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, text).await?;
+        myctx_test_database::store_blob(&env.ephemeral_admin_pool, text).await?;
     } else {
         sqlx::query("SELECT context.add_blob($1, $2, $3)")
             .bind(blob.checksum)

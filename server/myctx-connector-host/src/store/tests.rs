@@ -1,6 +1,6 @@
 use myctx_connector_api::Login;
-use myctx_schema_tests::new_data_key;
 use myctx_sealing::Keys;
+use myctx_test_database::new_data_key;
 use myctx_types::{ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, UserId};
 use uuid::Uuid;
 
