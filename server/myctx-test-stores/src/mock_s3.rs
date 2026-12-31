@@ -79,6 +79,7 @@ struct MockS3State {
     request_count: Arc<AtomicUsize>,
     ignore_range_return_200: Arc<AtomicBool>,
     reject_conditional_put: Arc<AtomicBool>,
+    ignore_if_none_match: Arc<AtomicBool>,
     omit_etags: Arc<AtomicBool>,
     drip_bodies: Arc<AtomicBool>,
     refuse_parts_unread: Arc<AtomicBool>,
@@ -122,6 +123,7 @@ impl MockS3Server {
             request_count: Arc::new(AtomicUsize::new(0)),
             ignore_range_return_200: Arc::new(AtomicBool::new(false)),
             reject_conditional_put: Arc::new(AtomicBool::new(false)),
+            ignore_if_none_match: Arc::new(AtomicBool::new(false)),
             omit_etags: Arc::new(AtomicBool::new(false)),
             drip_bodies: Arc::new(AtomicBool::new(false)),
             refuse_parts_unread: Arc::new(AtomicBool::new(false)),
@@ -273,6 +275,13 @@ impl MockS3Server {
         self.state
             .reject_conditional_put
             .store(reject, Ordering::Relaxed);
+    }
+
+    /// Store an object as if its request had no `If-None-Match`.
+    pub fn set_ignore_if_none_match(&self, ignore: bool) {
+        self.state
+            .ignore_if_none_match
+            .store(ignore, Ordering::SeqCst);
     }
 
     /// Leave out the `ETag` header of every answer.
@@ -612,9 +621,10 @@ fn handle_put_object(state: &MockS3State, key: &str, headers: &HeaderMap, body: 
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
 
-    if let Some(inm) = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
+    if !state.ignore_if_none_match.load(Ordering::SeqCst)
+        && let Some(inm) = headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
         && inm.trim() == "*"
         && guard.objects.contains_key(key)
     {

@@ -66,8 +66,7 @@ pub fn normalize_etag(raw: &str) -> Result<String, S3Error> {
     Ok(format!("\"{inner}\""))
 }
 
-/// When a new object may be written. A server without conditional writes answers 501. `key_files` then looks
-/// for the object first and writes it without a condition, which is not atomic.
+/// When a new object may be written. A server may also refuse the condition with 501 or ignore it: see `KeyFiles`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PutCondition {
     None,

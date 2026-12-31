@@ -117,8 +117,8 @@ pub enum OpenStoreError {
 /// Where the key files of a store are: in a folder or in S3. It only keeps the files. What is in them, and
 /// who can open them, is decided by its callers.
 ///
-/// Of two commands at once, only one can create or replace a file. The exception is an S3 server that has
-/// no conditional writes (501): there the file is looked up first and then written.
+/// Of two commands at once, only one can create or replace a file. The exception is an S3 server without
+/// conditional writes, whether it refuses the condition (501) or ignores it.
 pub trait KeyFiles: Send + Sync {
     /// List canonical `gen-<N>.age` generation IDs and any non-canonical `gen-*.age` filenames
     /// present in `keys/`, sorted ascending.
