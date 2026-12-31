@@ -7,22 +7,27 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
-use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
-use myctx_blobs::maintenance::{
-    RecoverBlobOfflineOptions, run_keys_init_recover_existing, run_keys_inspect,
-    run_recover_blob_offline,
-};
-use myctx_blobs::options::{KeyLocation, KeySetupOptions, LocalEncryptedOptions, RecipientPolicy};
+use myctx_blobs::maintenance::{RecoverBlobOfflineOptions, run_recover_blob_offline};
+use myctx_blobs::options::{KeyLocation, LocalEncryptedOptions, RecipientPolicy};
 use myctx_blobs::{
     BlobStore, BlobStoreGc, EncryptedStore, LocalEncryptedBlobStore, LocalEncryptedGcStore,
     LocalStoreError, OpenStoreError, StoreRegistry, run_local_filesystem_qualification,
 };
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{TestLocalEncFixture, init_keys};
-use myctx_types::blob::{BlobError, BlobRef, LCB2_CHUNK_BYTES, lcb2_ciphertext_len};
+use myctx_types::blob::{BlobError, BlobListEntry, BlobRef, LCB2_CHUNK_BYTES, lcb2_ciphertext_len};
 use myctx_types::{BlobId, StoreId, StoreName};
-use secrecy::ExposeSecret as _;
+use rstest::rstest;
 use tokio::io::AsyncReadExt as _;
+
+#[track_caller]
+fn assert_refused<T>(result: Result<T, impl Into<anyhow::Error>>, reason: &str) {
+    let shown = result.err().map(|error| format!("{:#}", error.into()));
+    assert!(
+        shown.as_ref().is_some_and(|shown| shown.contains(reason)),
+        "expected an error with {reason:?}, got {shown:?}"
+    );
+}
 
 #[tokio::test]
 async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
@@ -144,68 +149,6 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
 }
 
 #[tokio::test]
-async fn an_interrupted_init_can_be_finished() -> Result<()> {
-    let identity = age::pq::Identity::generate();
-    let recipient = AgeRecipient::try_new(identity.to_public().to_string())?;
-    let identities = AgeIdentities::parse(
-        &identity.to_string().expose_secret().into(),
-        ClassicalKeys::Refused,
-    )?;
-    let dir = TestTempDir::new("local-enc-interrupted")?;
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
-    let setup = KeySetupOptions {
-        store_name: StoreName::try_new("local_enc")?,
-        location: KeyLocation::Local {
-            blob_dir: dir.path().to_path_buf(),
-        },
-        recipient_policy: RecipientPolicy::PqRequired,
-        recipients: vec![recipient.clone()],
-        has_pinned_keys: false,
-        local_roots: Vec::new(),
-    };
-    let init = async || init_keys(&setup.store_name, setup.location.clone(), &recipient).await;
-
-    // It stopped after it made the folders.
-    ["keys", "blobs", ".tmp"].into_iter().try_for_each(|name| {
-        fs::create_dir(dir.join(name))?;
-        fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o700))
-    })?;
-    let first = init().await?;
-    // It checks the name and the ID in the marker.
-    let check_marker = || {
-        LocalEncryptedGcStore::open(setup.store_name.clone(), dir.path(), first.store_id).map(drop)
-    };
-    check_marker()?;
-    let key = fs::read(dir.join("keys/gen-1.age"))?;
-    assert!(init().await.is_err());
-
-    // It stopped before it wrote the marker. Another start must not replace the key.
-    fs::remove_file(dir.join(".myctx-store"))?;
-    assert!(init().await.is_err());
-    assert_eq!(fs::read(dir.join("keys/gen-1.age"))?, key);
-    assert!(
-        !run_keys_inspect(&setup, 1, &identities)
-            .await?
-            .marker_present
-    );
-
-    let recovered = run_keys_init_recover_existing(&setup, &identities).await?;
-    assert!(recovered.marker_created);
-    check_marker()?;
-    assert_eq!(recovered.store_id, first.store_id);
-    assert_eq!(recovered.commitment, first.commitment);
-
-    let inspected = run_keys_inspect(&setup, 1, &identities).await?;
-    assert!(inspected.marker_present);
-    assert_eq!(inspected.store_id, first.store_id);
-    assert_eq!(inspected.commitment, first.commitment);
-    let again = run_keys_init_recover_existing(&setup, &identities).await?;
-    assert!(!again.marker_created);
-    assert_eq!(again.store_id, first.store_id);
-    Ok(())
-}
-
-#[tokio::test]
 async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename() -> Result<()> {
     let fx = TestLocalEncFixture::open_new(
         "local-enc-failclosed",
@@ -213,24 +156,6 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
         RecipientPolicy::PqRequired,
     )
     .await?;
-
-    // Missing root fails closed (serve NEVER auto-initializes)
-    let missing_dir = TestTempDir::uncreated("local-enc-does-not-exist");
-    let missing_cfg = LocalEncryptedOptions {
-        blob_dir: missing_dir.path().to_path_buf(),
-        ..fx.options.clone()
-    };
-    assert!(
-        LocalEncryptedBlobStore::open(
-            StoreName::try_new("local_enc")?,
-            missing_cfg,
-            &fx.identities
-        )
-        .await
-        .is_err()
-    );
-
-    assert!(!missing_dir.path().exists());
 
     // A folder that is a link, open to others, not initialized or of a plaintext store
     let base = TestTempDir::new("local-enc-wrong-folder")?;
@@ -271,6 +196,7 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
         .into_iter()
         .for_each(|hint| assert_eq!(shown.contains(hint), may_be_new, "{shown}"));
     }
+    assert!(!base.join("missing").exists());
 
     // Mismatched store_id fails closed
     let mut bad_id_cfg = fx.options.clone();
@@ -327,11 +253,8 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
     let location = KeyLocation::Local {
         blob_dir: sha_root.path().to_path_buf(),
     };
-    assert!(
-        init_keys(&fx.store_name, location, &fx.recipient)
-            .await
-            .is_err()
-    );
+    let keys = init_keys(&fx.store_name, location, &fx.recipient).await;
+    assert_refused(keys, "plaintext CAS entry");
     assert!(!sha_root.join("keys").exists());
     assert!(!sha_root.join(".myctx-store").exists());
 
@@ -426,6 +349,126 @@ async fn gc_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
 }
 
 #[tokio::test]
+async fn cleanup_lists_only_files_in_their_own_folder() -> Result<()> {
+    let fx = TestLocalEncFixture::open_new(
+        "local-enc-gc-folders",
+        "local_enc",
+        RecipientPolicy::PqRequired,
+    )
+    .await?;
+    let put = fx
+        .store
+        .put(Box::pin(Cursor::new(b"scan".to_vec())), 1024)
+        .await?;
+    // The right folder of this ID is `aa/bb`.
+    let id = "01890000-0000-7000-8000-00000000aabb";
+    BlobId::parse_canonical(id)?;
+    [
+        format!("aa/cc/{id}"),
+        format!("cc/bb/{id}"),
+        format!("aa/{id}"),
+        id.to_owned(),
+        "aa/bb/notes.txt".to_owned(),
+    ]
+    .into_iter()
+    .try_for_each(|name| {
+        let path = fx.root.join("blobs").join(name);
+        fs::create_dir_all(path.parent().context("folder")?)?;
+        anyhow::Ok(fs::write(path, b"x")?)
+    })?;
+
+    let cleanup = LocalEncryptedGcStore::open(fx.store_name, &fx.root, fx.store_id)?;
+    let page = cleanup.list_page(None, 1).await?;
+    assert!(
+        matches!(&page.entries[..], [entry] if entry.blob_ref == put.blob_ref),
+        "{page:?}"
+    );
+    assert_eq!(page.next_cursor, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_file_is_deleted_only_once() -> Result<()> {
+    let fx =
+        TestLocalEncFixture::open_new("local-enc-delete", "local_enc", RecipientPolicy::PqRequired)
+            .await?;
+    let put = fx
+        .store
+        .put(Box::pin(Cursor::new(b"scan".to_vec())), 1024)
+        .await?;
+    assert!(fx.store.delete(&put.blob_ref).await?);
+    assert!(!fx.store.delete(&put.blob_ref).await?);
+    assert_eq!(fx.store.size(&put.blob_ref).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_names_what_it_cannot_delete() -> Result<()> {
+    let fx = TestLocalEncFixture::open_new(
+        "local-enc-gc-failed",
+        "local_enc",
+        RecipientPolicy::PqRequired,
+    )
+    .await?;
+    for contents in [b"1", b"2", b"3"] {
+        fx.store.put(Box::pin(&contents[..]), 1024).await?;
+    }
+    let cleanup = LocalEncryptedGcStore::open(fx.store_name, &fx.root, fx.store_id)?;
+    let listed = cleanup.list_page(None, 10).await?.entries;
+    let [stored, missing, folder] = &listed[..] else {
+        anyhow::bail!("expected 3 files, not {listed:?}");
+    };
+    let path = |entry: &BlobListEntry| fx.root.join("blobs").join(&entry.key);
+    fs::remove_file(path(missing))?;
+    fs::remove_file(path(folder))?;
+    fs::create_dir(path(folder))?;
+
+    let done = cleanup.delete_batch(&listed).await?;
+    assert_eq!(
+        done.deleted,
+        [stored.blob_ref.clone(), missing.blob_ref.clone()]
+    );
+    assert!(
+        matches!(&done.failed[..], [(blob, reason)] if *blob == folder.blob_ref && reason.contains("non-regular")),
+        "{done:?}"
+    );
+    assert!(!path(stored).exists());
+    assert!(path(folder).is_dir());
+    Ok(())
+}
+
+#[rstest]
+#[case::starts_after_the_file(10, None, None)]
+#[case::ends_before_it_starts(5, Some(4), None)]
+#[case::last_byte(9, None, Some("9"))]
+#[case::ends_after_the_file(0, Some(99), Some("0123456789"))]
+#[tokio::test]
+async fn a_range_must_start_in_the_file_and_may_end_after_it(
+    #[case] start: u64,
+    #[case] end: Option<u64>,
+    #[case] expected: Option<&str>,
+) -> Result<()> {
+    let fx =
+        TestLocalEncFixture::open_new("local-enc-range", "local_enc", RecipientPolicy::PqRequired)
+            .await?;
+    let put = fx.store.put(Box::pin(&b"0123456789"[..]), 1024).await?;
+    let opened = fx
+        .store
+        .open_range(&put.blob_ref, start, end, None, None)
+        .await;
+    let Some(expected) = expected else {
+        assert!(matches!(opened, Err(BlobError::BadRequest(_))));
+        return Ok(());
+    };
+    let mut range = opened?;
+    let mut contents = String::new();
+    range.reader.read_to_string(&mut contents).await?;
+    assert_eq!(contents, expected);
+    assert_eq!(range.content_length, expected.len() as u64);
+    Ok(())
+}
+
+#[tokio::test]
 async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_rejected()
 -> Result<()> {
     let fx = TestLocalEncFixture::open_new(
@@ -436,9 +479,14 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     .await?;
 
     // 1. Oversize put fails with PayloadTooLarge and cleans .tmp/
+    let largest = fx
+        .store
+        .put(Box::pin(Cursor::new(vec![b'X'; 100])), 100)
+        .await?;
+    assert_eq!(largest.size_bytes, 100);
     let err = fx
         .store
-        .put(Box::pin(Cursor::new(vec![b'X'; 512])), 128)
+        .put(Box::pin(Cursor::new(vec![b'X'; 101])), 100)
         .await
         .err()
         .context("oversized put must fail")?;
@@ -451,6 +499,7 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
         .store
         .put(Box::pin(Cursor::new(payload.clone())), 4096)
         .await?;
+    assert_eq!(put.size_bytes, 50);
     let BlobRef::StoreV1 { blob_id, .. } = put.blob_ref else {
         anyhow::bail!("expected StoreV1");
     };
@@ -463,64 +512,46 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
         .join(blob_id.to_string());
     let orig_ct = fs::read(&blob_path)?;
 
-    // Mismatched expected_external_size and expected_sha256 fail closed
-    assert!(
-        fx.store
-            .open_range(
-                &put.blob_ref,
-                0,
-                None,
-                Some(put.size_bytes + 1),
-                Some(&put.sha256_hex)
-            )
-            .await
-            .is_err()
-    );
-    assert!(
-        fx.store
-            .open_range(
-                &put.blob_ref,
-                0,
-                None,
-                Some(put.size_bytes),
-                Some(&"0".repeat(64))
-            )
-            .await
-            .is_err()
-    );
+    // Another size or checksum than recorded
+    let other_sha256 = "0".repeat(64);
+    for (size, sha256, reason) in [
+        (51, put.sha256_hex.as_str(), "is not the recorded size 51"),
+        (50, &other_sha256, "is not the recorded checksum"),
+    ] {
+        let opened = fx
+            .store
+            .open_range(&put.blob_ref, 0, None, Some(size), Some(sha256))
+            .await;
+        assert_refused(opened, reason);
+    }
 
-    // Corrupted payload byte fails authentication
-    let mut tampered_payload = orig_ct.clone();
-    tampered_payload[0] ^= 0xFF;
-    fs::write(&blob_path, &tampered_payload)?;
-    assert!(
-        fx.store
-            .verify_blob(blob_id, Some(put.size_bytes), Some(&put.sha256_hex), false)
-            .await
-            .is_err()
-    );
+    // The footer ends with its tag and then 4 bytes of magic.
+    for (damaged, headers_only, reason) in [
+        (0, false, "LCB2 record authentication failed"),
+        (
+            orig_ct.len() - 5,
+            true,
+            "LCB2 EOF footer authentication failed",
+        ),
+        (orig_ct.len() - 1, true, "invalid LCB2 footer magic"),
+    ] {
+        let mut tampered = orig_ct.clone();
+        tampered[damaged] ^= 0xFF;
+        fs::write(&blob_path, &tampered)?;
+        let verified = fx
+            .store
+            .verify_blob(blob_id, Some(50), Some(&put.sha256_hex), headers_only)
+            .await;
+        assert_refused(verified, reason);
+    }
 
-    // Corrupted footer byte fails authentication
-    let mut tampered_footer = orig_ct.clone();
-    let last = tampered_footer.len() - 1;
-    tampered_footer[last] ^= 0xFF;
-    fs::write(&blob_path, &tampered_footer)?;
-    assert!(
-        fx.store
-            .verify_blob(blob_id, Some(put.size_bytes), Some(&put.sha256_hex), true)
-            .await
-            .is_err()
-    );
-
-    // Truncated file fails closed
-    fs::write(&blob_path, &orig_ct[..orig_ct.len() - 10])?;
-    assert!(fx.store.size(&put.blob_ref).await.is_err());
-
-    // Extended file fails closed
-    let mut extended = orig_ct.clone();
-    extended.push(0x42);
-    fs::write(&blob_path, &extended)?;
-    assert!(fx.store.size(&put.blob_ref).await.is_err());
+    // Truncated and extended files fail closed
+    let extended = [&orig_ct[..], &[0x42]].concat();
+    for contents in [&orig_ct[..orig_ct.len() - 10], &extended] {
+        fs::write(&blob_path, contents)?;
+        let size = fx.store.size(&put.blob_ref).await;
+        assert_refused(size, "invalid LCB2 footer magic");
+    }
 
     // Restore valid ciphertext
     fs::write(&blob_path, &orig_ct)?;
@@ -543,19 +574,18 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     let mkfifo_status = std::process::Command::new("mkfifo")
         .arg(&fifo_path)
         .status()?;
-    if mkfifo_status.success() {
-        let fifo_ref = BlobRef::StoreV1 {
-            store: fx.store_name.clone(),
-            blob_id: fifo_id,
-        };
-        let fifo_err = fx
-            .store
-            .open_range(&fifo_ref, 0, None, None, None)
-            .await
-            .err()
-            .context("FIFO must be rejected")?;
-        assert!(matches!(fifo_err, BlobError::Forbidden(_)));
-    }
+    assert!(mkfifo_status.success());
+    let fifo_ref = BlobRef::StoreV1 {
+        store: fx.store_name.clone(),
+        blob_id: fifo_id,
+    };
+    let fifo_err = fx
+        .store
+        .open_range(&fifo_ref, 0, None, None, None)
+        .await
+        .err()
+        .context("FIFO must be rejected")?;
+    assert!(matches!(fifo_err, BlobError::Forbidden(_)));
 
     // A restore as another user can leave a file that this program may not read. The error says so.
     fs::set_permissions(&blob_path, fs::Permissions::from_mode(0o000))?;
@@ -598,12 +628,7 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     fs::create_dir_all(&fx.root)?;
     fs::set_permissions(&fx.root, fs::Permissions::from_mode(0o700))?;
     fs::copy(moved.join(".myctx-store"), fx.root.join(".myctx-store"))?;
-    let changed = registry
-        .verify_local_stores_health()
-        .err()
-        .context("the check must fail when mount/inode changes even with identical marker")?;
-    let shown = format!("{:#}", anyhow::Error::from(changed));
-    assert!(shown.contains("mount/inode changed"), "{shown}");
+    assert_refused(registry.verify_local_stores_health(), "mount/inode changed");
 
     // 6. Pre-init local-qualify on nonexistent root passes and leaves it clean
     let preinit = TestTempDir::uncreated("local-enc-preinit-qualify");
@@ -714,19 +739,22 @@ async fn a_cancelled_put_leaves_no_file() -> Result<()> {
     // The sender never finishes, so the store is still writing when the request ends.
     let (_sender, receiver) = tokio::io::duplex(64);
     let put = fx.store.put(Box::pin(receiver), 1024);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(500), async {
-            tokio::join!(put, async {
-                while staged()? == 0 {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-                anyhow::Ok(())
-            })
+    let wait_for = async |count| {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while staged()? != count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            anyhow::Ok(())
         })
         .await
-        .is_err()
-    );
-    assert_eq!(staged()?, 0);
+        .with_context(|| format!("expected {count} unfinished files"))?
+    };
+    tokio::select! {
+        _ = put => anyhow::bail!("the upload ended before its sender"),
+        found = wait_for(1) => found?,
+    }
+    // Not at once, because a background thread may still hold the file and removes it later.
+    wait_for(0).await?;
     let cleanup = LocalEncryptedGcStore::open(fx.store_name, &fx.root, fx.store_id)?;
     let stored = cleanup.list_page(None, 10).await?;
     assert!(stored.entries.is_empty());

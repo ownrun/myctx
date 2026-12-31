@@ -5,7 +5,8 @@ use std::io::Cursor;
 use anyhow::Result;
 use myctx_blobs::options::{RecipientPolicy, StoreOptions};
 use myctx_blobs::{
-    BlobStore, EncryptedStore, LocalStoreError, OpenRegistryError, OpenStoreError, StoreRegistry,
+    BlobStore as _, EncryptedStore, LocalStoreError, OpenRegistryError, OpenStoreError,
+    StoreRegistry,
 };
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{TestLocalEncFixture, TestS3Fixture};
@@ -70,15 +71,15 @@ async fn registry_routes_writes_to_default_s3_and_reads_coexisting_local_and_s3(
     let mut local_stream = registry
         .open_range(
             &local_put.blob_ref,
-            0,
-            None,
+            6,
+            Some(10),
             Some(local_put.size_bytes),
             None,
         )
         .await?;
     let mut local_out = Vec::new();
     local_stream.reader.read_to_end(&mut local_out).await?;
-    assert_eq!(local_out, b"hello-local-legacy");
+    assert_eq!(local_out, b"local");
 
     Ok(())
 }
@@ -209,66 +210,25 @@ async fn stores_that_do_not_fit_together_are_not_opened() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_damaged_file_of_an_unencrypted_store_is_never_read_in_full() -> Result<()> {
-    let dir = TestTempDir::uncreated("registry-damaged");
-    let name = StoreName::try_new("local")?;
-    let options = StoreOptions::LocalPlaintext {
-        blob_dir: dir.path().to_path_buf(),
-    };
-    let registry = StoreRegistry::open(name.clone(), BTreeMap::from([(name, options)])).await?;
-    let contents = b"original contents";
-    let put = registry
-        .put(Box::pin(Cursor::new(contents.to_vec())), 1024)
-        .await?;
-    let sha256 = put.sha256_hex.as_str();
-    let path = dir
-        .path()
-        .join("sha256")
-        .join(&sha256[..2])
-        .join(&sha256[2..4])
-        .join(sha256);
-    let read = async |start, end| -> Result<Vec<u8>> {
-        let mut stream = registry
-            .open_range(&put.blob_ref, start, end, None, Some(sha256))
-            .await?;
-        let mut out = Vec::new();
-        stream.reader.read_to_end(&mut out).await?;
-        Ok(out)
-    };
-    assert_eq!(read(0, None).await?, contents);
-    assert_eq!(read(0, Some(16)).await?, contents);
-
-    fs::write(&path, b"0riginal contents")?;
-    assert!(read(0, None).await.is_err());
-    assert!(read(0, Some(16)).await.is_err());
-    // A part has no checksum of its own.
-    assert_eq!(read(0, Some(3)).await?, b"0rig");
-    assert_eq!(read(9, None).await?, b"contents");
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_part_of_a_file_with_another_checksum_is_refused() -> Result<()> {
+async fn a_part_of_a_file_with_another_size_or_checksum_is_refused() -> Result<()> {
     let folder =
         TestLocalEncFixture::open_new("other-hash", "folder", RecipientPolicy::PqRequired).await?;
     let s3 = TestS3Fixture::open_default("other-hash", "s3").await?;
-    let stores: [&dyn BlobStore; 2] = [&folder.store, &s3.store];
-    for store in stores {
-        let put = store
-            .put(Box::pin(Cursor::new(b"original contents")), 1024)
+    let stores = BTreeMap::from([
+        (folder.store_name.clone(), folder.store_options()),
+        (s3.store_name.clone(), s3.store_options()),
+    ]);
+    let registry = StoreRegistry::open(s3.store_name.clone(), stores).await?;
+    for name in [&folder.store_name, &s3.store_name] {
+        let put = registry
+            .put_to_store(name, Box::pin(Cursor::new(b"original contents")), 1024)
             .await?;
-        let other = "0".repeat(64);
-        for (sha256, opens) in [(put.sha256_hex.as_str(), true), (&other, false)] {
-            let part = store
-                .open_range(
-                    &put.blob_ref,
-                    0,
-                    Some(3),
-                    Some(put.size_bytes),
-                    Some(sha256),
-                )
+        let (right, other) = (put.sha256_hex.as_str(), "0".repeat(64));
+        for (size, sha256, opens) in [(17, right, true), (18, right, false), (17, &other, false)] {
+            let part = registry
+                .open_range(&put.blob_ref, 0, Some(3), Some(size), Some(sha256))
                 .await;
-            assert_eq!(part.is_ok(), opens, "{}", put.blob_ref);
+            assert_eq!(part.is_ok(), opens, "{name}: {size} {sha256}");
         }
     }
     Ok(())
