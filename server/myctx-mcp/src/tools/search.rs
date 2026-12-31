@@ -6,7 +6,7 @@ use myctx_access::{MemberOrder, my_level};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_host::query_connected_account_import_stats;
 use myctx_connector_host::store::list_user_connected_accounts;
-use myctx_connector_host::sync::account_of_cursor;
+use myctx_connector_host::sync::{MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS, account_of_cursor};
 use myctx_records::files::FileContents;
 use myctx_search::documents::DocumentListRow;
 use myctx_search::lists::{ListQuery, RecordFilter, SharedWith, list_records};
@@ -305,7 +305,7 @@ fn used_filters(input: &SearchInput) -> Vec<(&'static str, &'static [SearchPlace
         ("status", status.is_some(), ACCOUNTS),
         ("kind", input.kind.is_some(), MYCTX),
         ("space", has_text(&input.space), MYCTX),
-        ("prefix", input.prefix.is_some(), MYCTX),
+        ("prefix", has_text(&input.prefix), MYCTX),
         (
             "tags",
             input.tags.as_ref().is_some_and(|tags| !tags.is_empty()),
@@ -467,11 +467,13 @@ pub async fn search(
             }
         },
     )?;
-    let alone = open.len() == 1;
+    let some_waited = open.len() > MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS;
     let open = open.into_iter().zip(found);
     let mut groups: Vec<SearchGroup> = in_myctx
         .into_iter()
-        .chain(open.map(|((account, place), found)| account_group(account, place, found, alone)))
+        .chain(
+            open.map(|((account, place), found)| account_group(account, place, found, some_waited)),
+        )
         .chain(
             closed
                 .into_iter()
@@ -615,7 +617,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::blank(json!({ "from": "", "since": " ", "before": "", "folder": "", "space": " ", "tags": [] }), &[])]
+    #[case::blank(json!({ "from": "", "since": " ", "before": "", "folder": "", "space": " ", "prefix": "", "tags": [] }), &[])]
     #[case::defaults(json!({ "status": "all", "archived": "exclude" }), &[])]
     #[case::used(json!({ "from": "shop", "status": "new", "tags": ["tax"], "archived": "only" }), &["from", "status", "tags", "archived"])]
     #[case::refused_later(json!({ "shared_with": "" }), &["shared_with"])]

@@ -207,12 +207,12 @@ pub(super) fn place_of(kind: ConnectorKind) -> Option<SearchPlace> {
     }
 }
 
-/// `alone`: the search asked no other account, so to ask it alone would not help.
+/// `some_waited`: there were more accounts than the search asks at once, so this one can have more time alone.
 pub(super) fn account_group(
     account: MyAccount,
     place: SearchPlace,
     found: Result<EmailFeedOutcome, NoPage>,
-    alone: bool,
+    some_waited: bool,
 ) -> SearchGroup {
     let searched = SearchedAccount {
         account_id: account.id,
@@ -222,12 +222,12 @@ pub(super) fn account_group(
     let found = match found {
         Ok(found) => found,
         Err(why) => {
-            let (state, error) = match (why, alone) {
-                (NoPage::Late, false) => (
+            let (state, error) = match (why, some_waited) {
+                (NoPage::Late, true) => (
                     SearchState::TimedOut,
                     "It did not answer in time. Try it alone with `account_id`.",
                 ),
-                (NoPage::Late, true) => (
+                (NoPage::Late, false) => (
                     SearchState::TimedOut,
                     "It did not answer in time. Try again later.",
                 ),
@@ -782,17 +782,17 @@ mod tests {
     }
 
     #[rstest]
-    #[case::one_of_several(NoPage::Late, false, "timed_out", "Try it alone")]
-    #[case::the_only_one(NoPage::Late, true, "timed_out", "Try again later")]
+    #[case::one_of_many(NoPage::Late, true, "timed_out", "Try it alone")]
+    #[case::one_of_a_few(NoPage::Late, false, "timed_out", "Try again later")]
     #[case::removed(NoPage::Gone, true, "failed", "was removed")]
     fn an_account_without_a_page_says_why(
         #[case] why: NoPage,
-        #[case] alone: bool,
+        #[case] some_waited: bool,
         #[case] state: &str,
         #[case] says: &str,
     ) -> anyhow::Result<()> {
         let account = mailbox()?;
-        let group = account_group(account.clone(), SearchPlace::Mail, Err(why), alone);
+        let group = account_group(account.clone(), SearchPlace::Mail, Err(why), some_waited);
         let mut group = serde_json::to_value(group)?;
         let error = group["error"].take();
         assert!(

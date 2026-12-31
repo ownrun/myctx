@@ -29,7 +29,8 @@ use crate::store::{
     list_user_connected_accounts, refuse_deleted_in_tx,
 };
 
-const MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS: usize = 4;
+/// The others wait until one of these is done.
+pub const MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS: usize = 4;
 const DEFAULT_FEED_LIMIT: usize = 30;
 const MAX_FEED_LIMIT: usize = 100;
 const MAX_FEED_PER_CONNECTED_ACCOUNT_LIMIT: usize = 50;
