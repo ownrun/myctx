@@ -274,7 +274,7 @@ mod tests {
         let provider = own(&fake.url)?;
         provider.embed(&["text"], DEADLINE).await?;
         assert_eq!(fake.seen(), [None]);
-        let provider = provider.with_token(EmbeddingToken::new("DEMO-token".into()));
+        let provider = provider.with_token(EmbeddingToken::try_new("DEMO-token".into())?);
         provider.embed(&["text"], DEADLINE).await?;
         assert_eq!(fake.seen(), [Some("Bearer DEMO-token".to_owned())]);
         Ok(())
@@ -319,7 +319,7 @@ mod tests {
     ) -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let provider = own(&format!("http://{}/secret-path", listener.local_addr()?))?
-            .with_token(EmbeddingToken::new("DEMO-token".into()));
+            .with_token(EmbeddingToken::try_new("DEMO-token".into())?);
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await?;
             // The request ends with the only `}` of its body.

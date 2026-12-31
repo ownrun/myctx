@@ -84,13 +84,14 @@ fn embedding_settings(
 fn read_token(path: &Path) -> Result<EmbeddingToken> {
     let token = read_secret_file(path)
         .with_context(|| format!("failed to read the embedding token at {}", path.display()))?;
-    let token = token.expose().trim();
-    anyhow::ensure!(
-        !token.is_empty(),
-        "the embedding token at {} is empty",
-        path.display()
-    );
-    Ok(EmbeddingToken::new(token.into()))
+    EmbeddingToken::try_new(token.expose().trim().into())
+        .ok()
+        .with_context(|| {
+            format!(
+                "the embedding token at {} is empty or has a character that no token can have, such as a line break",
+                path.display()
+            )
+        })
 }
 
 fn token_file(path: String) -> Result<PathBuf> {
