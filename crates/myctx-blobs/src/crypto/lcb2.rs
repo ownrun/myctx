@@ -51,6 +51,10 @@ const LCB2_FOOTER_AAD_BYTES: usize = 52;
 pub enum Lcb2Error {
     #[error("LCB2 record plaintext length {0} exceeds maximum chunk size {max}", max = LCB2_CHUNK_BYTES)]
     ChunkTooLong(usize),
+    #[error("each LCB2 chunk except the last must have {max} bytes, not {0}", max = LCB2_CHUNK_BYTES)]
+    ChunkNotFull(usize),
+    #[error("only the chunk of an empty file may be empty")]
+    EmptyLastChunk,
     #[error("LCB2 record must have {min} to {max} bytes, not {0}", min = LCB2_RECORD_OVERHEAD_BYTES, max = LCB2_FULL_RECORD_BYTES)]
     RecordLength(usize),
     #[error("XChaCha20-Poly1305 encryption failed")]
@@ -209,7 +213,7 @@ fn encrypt_lcb2_record_with_nonce(
 }
 
 /// Encrypt a single `LCB2` record using a fresh 192-bit OS CSPRNG nonce.
-pub fn encrypt_lcb2_record(
+fn encrypt_lcb2_record(
     stream_key: &StreamKey,
     aad: &[u8; LCB2_RECORD_AAD_BYTES],
     plaintext: &[u8],
@@ -617,6 +621,132 @@ pub fn plan_lcb2_range(
     })
 }
 
+/// Encrypts the chunks of one file in their order, and keeps the hash of its contents.
+///
+/// Only [`Self::finish`] marks a record as the last one and makes the footer, and nothing can follow it. So a file
+/// that was cut off never looks complete.
+#[derive(Debug)]
+pub struct RecordSealer {
+    store_id: StoreId,
+    gen_id: GenerationId,
+    blob_id: BlobId,
+    file_key: FileKey,
+    stream_key: StreamKey,
+    next_chunk: u32,
+    hasher: Sha256,
+}
+
+/// The last record of a file, and the footer that follows it.
+pub struct SealedEnd {
+    pub record: Vec<u8>,
+    pub footer: [u8; LCB2_FOOTER_BYTES as usize],
+    pub plaintext_sha256: [u8; 32],
+}
+
+impl RecordSealer {
+    /// Starts a file with a new key.
+    pub fn new(
+        store_id: StoreId,
+        gen_id: GenerationId,
+        blob_id: BlobId,
+    ) -> Result<Self, Lcb2Error> {
+        Self::resume(
+            store_id,
+            gen_id,
+            blob_id,
+            FileKey::generate(),
+            0,
+            Sha256::new(),
+        )
+    }
+
+    /// Goes on with a file at `next_chunk`. `hasher` has read all chunks before it.
+    pub fn resume(
+        store_id: StoreId,
+        gen_id: GenerationId,
+        blob_id: BlobId,
+        file_key: FileKey,
+        next_chunk: u32,
+        hasher: Sha256,
+    ) -> Result<Self, Lcb2Error> {
+        let stream_key = derive_lcb2_stream_key(&file_key, blob_id)?;
+        Ok(Self {
+            store_id,
+            gen_id,
+            blob_id,
+            file_key,
+            stream_key,
+            next_chunk,
+            hasher,
+        })
+    }
+
+    /// The hash of all chunks until now.
+    pub fn hasher(&self) -> &Sha256 {
+        &self.hasher
+    }
+
+    /// Encrypts a full chunk that another one follows.
+    pub fn seal(&mut self, chunk: &[u8]) -> Result<Vec<u8>, Lcb2Error> {
+        if chunk.len() as u64 != LCB2_CHUNK_BYTES {
+            return Err(Lcb2Error::ChunkNotFull(chunk.len()));
+        }
+        let following = self
+            .next_chunk
+            .checked_add(1)
+            .ok_or_else(|| Lcb2Error::TooLong(self.plaintext_len(chunk)))?;
+        let record = self.encrypt(chunk, false)?;
+        self.next_chunk = following;
+        Ok(record)
+    }
+
+    /// Encrypts the last chunk. It has at least one byte, except in an empty file.
+    pub fn finish(
+        mut self,
+        chunk: &[u8],
+        generation_key: &GenerationKey,
+    ) -> Result<SealedEnd, Lcb2Error> {
+        if chunk.is_empty() && self.next_chunk > 0 {
+            return Err(Lcb2Error::EmptyLastChunk);
+        }
+        let plaintext_len = self.plaintext_len(chunk);
+        let record = self.encrypt(chunk, true)?;
+        let plaintext_sha256 = self.hasher.finalize().into();
+        let footer = seal_lcb2_footer(
+            generation_key,
+            self.store_id,
+            self.gen_id,
+            self.blob_id,
+            plaintext_len,
+            &self.file_key,
+            &plaintext_sha256,
+        )?;
+        Ok(SealedEnd {
+            record,
+            footer,
+            plaintext_sha256,
+        })
+    }
+
+    /// The size of the file if `chunk` is its last one.
+    fn plaintext_len(&self, chunk: &[u8]) -> u64 {
+        u64::from(self.next_chunk) * LCB2_CHUNK_BYTES + chunk.len() as u64
+    }
+
+    fn encrypt(&mut self, chunk: &[u8], is_final: bool) -> Result<Vec<u8>, Lcb2Error> {
+        let aad = build_record_aad(
+            self.store_id,
+            self.gen_id,
+            self.blob_id,
+            self.next_chunk,
+            is_final,
+        );
+        let record = encrypt_lcb2_record(&self.stream_key, &aad, chunk)?;
+        self.hasher.update(chunk);
+        Ok(record)
+    }
+}
+
 /// Encrypt an in-memory plaintext buffer into a complete `LCB2` object (`records || 160B footer`).
 /// Returns `(ciphertext, plaintext_sha256)`.
 pub fn encrypt_lcb2_bytes(
@@ -629,44 +759,21 @@ pub fn encrypt_lcb2_bytes(
     let plaintext_len = plaintext.len() as u64;
     let expected_ct_len =
         lcb2_ciphertext_len(plaintext_len).ok_or(Lcb2Error::TooLong(plaintext_len))?;
-    let num_chunks = lcb2_num_chunks(plaintext_len)?;
+    let chunk_len = LCB2_CHUNK_BYTES as usize;
+    let last_start = plaintext.len().saturating_sub(1) / chunk_len * chunk_len;
+    let (full_chunks, last) = plaintext.split_at(last_start);
 
-    let file_key = FileKey::generate();
-    let stream_key = derive_lcb2_stream_key(&file_key, blob_id)?;
-
-    let plaintext_sha256: [u8; 32] = Sha256::digest(plaintext).into();
+    let mut sealer = RecordSealer::new(store_id, gen_id, blob_id)?;
     let mut out = Vec::with_capacity(usize::try_from(expected_ct_len).unwrap_or(0));
-
-    if plaintext.is_empty() {
-        let aad = build_record_aad(store_id, gen_id, blob_id, 0, true);
-        let rec = encrypt_lcb2_record(&stream_key, &aad, &[])?;
-        out.extend_from_slice(&rec);
-    } else {
-        (0..num_chunks).try_for_each(|chunk_idx| {
-            let chunk_idx_u32 = u32::try_from(chunk_idx)
-                .map_err(|_out_of_range| Lcb2Error::TooLong(plaintext_len))?;
-            let is_final = chunk_idx + 1 == num_chunks;
-            let lo = (chunk_idx * LCB2_CHUNK_BYTES) as usize;
-            let hi = ((chunk_idx + 1) * LCB2_CHUNK_BYTES).min(plaintext_len) as usize;
-            let aad = build_record_aad(store_id, gen_id, blob_id, chunk_idx_u32, is_final);
-            let rec = encrypt_lcb2_record(&stream_key, &aad, &plaintext[lo..hi])?;
-            out.extend_from_slice(&rec);
-            Ok::<_, Lcb2Error>(())
-        })?;
-    }
-
-    let footer = seal_lcb2_footer(
-        generation_key,
-        store_id,
-        gen_id,
-        blob_id,
-        plaintext_len,
-        &file_key,
-        &plaintext_sha256,
-    )?;
-    out.extend_from_slice(&footer);
+    full_chunks.chunks(chunk_len).try_for_each(|chunk| {
+        out.extend_from_slice(&sealer.seal(chunk)?);
+        Ok::<_, Lcb2Error>(())
+    })?;
+    let end = sealer.finish(last, generation_key)?;
+    out.extend_from_slice(&end.record);
+    out.extend_from_slice(&end.footer);
     debug_assert_eq!(out.len() as u64, expected_ct_len);
-    Ok((out, plaintext_sha256))
+    Ok((out, end.plaintext_sha256))
 }
 
 /// Decrypt and completely authenticate an in-memory `LCB2` object (used by small-object single-trip
@@ -1342,6 +1449,52 @@ pub(crate) mod tests {
             |_| Ok(key),
         );
         assert!(matches!(recovered, Err(Lcb2Error::TooShort(found)) if found == length as u64));
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::empty(0)]
+    #[case::one_byte_less(1_048_575)]
+    #[case::one_byte_more(1_048_577)]
+    fn only_the_last_chunk_may_have_another_size(#[case] length: usize) -> Result<()> {
+        let (store_id, blob_id) = (test_store_id()?, test_blob_id()?);
+        let mut sealer = RecordSealer::new(store_id, GenerationId::FIRST, blob_id)?;
+        assert!(matches!(
+            sealer.seal(&vec![0; length]),
+            Err(Lcb2Error::ChunkNotFull(found)) if found == length
+        ));
+        Ok(())
+    }
+
+    /// A part of an upload that failed can be sent again with other contents.
+    #[test]
+    fn a_chunk_that_is_sealed_again_gets_another_nonce() -> Result<()> {
+        let seal = || -> Result<SealedEnd> {
+            let sealer = RecordSealer::resume(
+                test_store_id()?,
+                GenerationId::FIRST,
+                test_blob_id()?,
+                fixed_file_key()?,
+                0,
+                Sha256::new(),
+            )?;
+            Ok(sealer.finish(b"x", &fixed_generation_key()?)?)
+        };
+        let (first, second) = (seal()?, seal()?);
+        assert_ne!(first.record[..24], second.record[..24]);
+        assert_ne!(first.footer[52..76], second.footer[52..76]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_never_ends_with_an_empty_chunk_after_others() -> Result<()> {
+        let (store_id, blob_id) = (test_store_id()?, test_blob_id()?);
+        let mut sealer = RecordSealer::new(store_id, GenerationId::FIRST, blob_id)?;
+        sealer.seal(&vec![0; LCB2_CHUNK_BYTES as usize])?;
+        assert!(matches!(
+            sealer.finish(&[], &fixed_generation_key()?),
+            Err(Lcb2Error::EmptyLastChunk)
+        ));
         Ok(())
     }
 
