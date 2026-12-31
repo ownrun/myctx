@@ -195,3 +195,42 @@ async fn the_pools_use_both_time_limits_of_their_options() -> Result<()> {
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_lock_is_the_one_that_sql_takes_by_the_same_name() -> Result<()> {
+    isolated(async |db| {
+        let proxy = PgPoolOptions::new().connect(&db.prepare().await?).await?;
+        let time = Duration::from_secs(5);
+        let pools = DbPools::from_pools(proxy.clone(), proxy, time, time);
+        let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
+        let person = Caller::new(alice, EffectiveScopes::console_full(), "console-ui");
+        let free = async |name: &str, seed: i64| -> Result<bool> {
+            let sql = "SELECT pg_try_advisory_xact_lock(hashtextextended($1, $2))";
+            Ok(sqlx::query_scalar(sql)
+                .bind(name)
+                .bind(seed)
+                .fetch_one(&db.admin)
+                .await?)
+        };
+        let mut user = pools.begin_write_tx(&person).await?;
+        user.lock("garden", 7).await?;
+        let mut system = pools.begin_system_tx().await?;
+        system.lock("house", 0).await?;
+        assert!(!free("garden", 7).await?);
+        assert!(!free("house", 0).await?);
+        assert!(free("garden", 0).await?);
+        user.commit().await?;
+        system.commit().await?;
+        assert!(free("garden", 7).await?);
+        assert!(free("house", 0).await?);
+
+        let held = pools.try_session_lock(42).await?.context("not free")?;
+        assert!(pools.try_session_lock(42).await?.is_none());
+        held.release().await;
+        assert!(pools.try_session_lock(42).await?.is_some());
+        pools.close().await;
+        Ok(())
+    })
+    .await
+}

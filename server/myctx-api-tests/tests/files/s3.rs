@@ -29,6 +29,7 @@ use myctx_test_stores::{MockS3Server, test_s3_credentials};
 use myctx_transfers::FilesState;
 use myctx_types::{BlobRef, GenerationId, Sha256Hex, StoreName};
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
 use tokio::io::AsyncReadExt as _;
@@ -49,10 +50,6 @@ use uuid::Uuid;
 /// - `verify-blobs` passes intact, fails on 1-byte tamper, and streaming full `GET` aborts short of `Content-Length`
 /// - Standalone offline `recover-blob` decrypts raw S3 ciphertext + `gen-1.age` + offline restore key with zero DB/S3
 /// - `doctor` check `[3]` passes on valid store and warns on unlisted `gen-99.age`
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test expects this role to be rejected"
-)]
 pub async fn s3_files(env: &TestServer) -> Result<()> {
     let mock_s3 = MockS3Server::start("myctx-api-blobs").await?;
     let store_name = StoreName::parse_strict("myb2")?;
@@ -982,7 +979,7 @@ recipients = [{recipients_toml}]
     assert!(
         run_verify_blobs_encrypted(
             &enc_store_v2,
-            env.pools.main_pool(),
+            &PgPool::connect(&env.proxy_url).await?,
             VerifyBlobsOptions::default()
         )
         .await

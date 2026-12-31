@@ -1,3 +1,4 @@
+mod session_lock;
 pub mod tx;
 
 use std::sync::Arc;
@@ -115,11 +116,6 @@ impl DbPools {
     /// }
     /// ```
     pub fn system(&self) -> impl PgExecutor<'_> + Copy + use<'_> {
-        &self.main
-    }
-
-    /// The pool itself, only for a lock that needs its own connection.
-    pub fn main_pool(&self) -> &PgPool {
         &self.main
     }
 

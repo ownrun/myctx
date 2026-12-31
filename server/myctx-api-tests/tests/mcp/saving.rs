@@ -1,8 +1,4 @@
 //! Creating and changing documents and files, their versions, and who may do it.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "tests open a second pool with the same login"
-)]
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -1486,7 +1482,7 @@ async fn verify_successive_edits(
                 })
             }
         })
-        .connect_lazy_with((*env.pools.main_pool().connect_options()).clone());
+        .connect_lazy(&env.proxy_url)?;
     let pools = DbPools::from_pools(
         pool.clone(),
         pool,

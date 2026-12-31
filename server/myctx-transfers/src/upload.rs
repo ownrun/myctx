@@ -11,7 +11,7 @@ use myctx_types::{AuditReason, BlobPutResult, RecordText, UploadFilename, Versio
 use uuid::Uuid;
 
 use crate::error::{UploadError, UploadErrorCode};
-use crate::multipart::acquire_upload_advisory_lock;
+use crate::multipart::upload_lock;
 use crate::security::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
 use crate::{FileTransfers, Staged};
 
@@ -99,7 +99,7 @@ async fn publish_multipart_upload(
             "Upload session is no longer publishable.",
         )
     };
-    acquire_upload_advisory_lock(tx, version).await?;
+    tx.lock(&upload_lock(version), 0).await?;
     let publishable: bool = sqlx::query_scalar("SELECT context.assert_upload_publishable($1, $2)")
         .bind(version.as_uuid())
         .bind(staged.blob_ref.to_uri())

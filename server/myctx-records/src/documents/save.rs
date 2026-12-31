@@ -349,15 +349,8 @@ async fn document_to_update(
     key: &ExternalKey,
 ) -> Result<Option<RecordUuid>, ServiceError> {
     // Two first saves under one key must not create two documents, also from two members of a circle.
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(
-           hashtextextended(concat_ws('/', $1, $2), 7105))",
-    )
-    .bind(space.as_str())
-    .bind(key.as_str())
-    .execute(&mut **tx)
-    .await
-    .map_err(from_sqlx)?;
+    tx.lock(&format!("{}/{}", space.as_str(), key.as_str()), 7105)
+        .await?;
     let found = sqlx::query(
         "SELECT f.record_id, f.usable, d.title, d.revision, d.space, d.archived_at IS NOT NULL AS archived,
                 context.my_record_access(d.id) >= 2 AS can_write,

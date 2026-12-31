@@ -1,12 +1,9 @@
-use std::ops::DerefMut;
-
 use anyhow::Context as _;
 use jiff::Timestamp;
 use myctx_blobs::options::S3StoreOptions;
 use myctx_blobs::uploads::{CompletedPart, MultipartFraming, SavedUpload};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
-use myctx_db::tx::{SystemTx, UserTx};
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, StoredText, from_sqlx};
 use myctx_records::files::place::UploadPlace;
 use myctx_secret::SecretText;
@@ -14,8 +11,8 @@ use myctx_types::{
     GenerationId, MultipartUploadStatus, RecordUuid, Sha256Hex, StoreName, TokenHash, UploadUuid,
     UserId, Username, VersionUuid,
 };
+use sqlx::Row as _;
 use sqlx::types::Json;
-use sqlx::{PgConnection, Row as _};
 use uuid::Uuid;
 
 use crate::error::{UploadError, UploadErrorCode};
@@ -370,27 +367,9 @@ pub fn parse_place(row: &sqlx::postgres::PgRow) -> Result<UploadPlace, ServiceEr
     })
 }
 
-/// The server works on an upload while it runs, and the person publishes the file. On a connection without a
-/// transaction, the lock would end at once.
-pub trait UploadTx: DerefMut<Target = PgConnection> {}
-
-impl UploadTx for UserTx {}
-impl UploadTx for SystemTx {}
-
-pub async fn acquire_upload_advisory_lock(
-    tx: &mut impl UploadTx,
-    file_id: VersionUuid,
-) -> Result<(), ServiceError> {
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(
-           hashtextextended('myctx:blob_upload:' || $1::text, 0)
-         )",
-    )
-    .bind(file_id.to_string())
-    .execute(&mut **tx)
-    .await
-    .map_err(from_sqlx)?;
-    Ok(())
+/// The name of the lock for publishing or removing what an upload stored. `myctx-admin` takes it too.
+pub fn upload_lock(file_id: VersionUuid) -> String {
+    format!("myctx:blob_upload:{file_id}")
 }
 
 pub async fn load_completed_parts<'e>(

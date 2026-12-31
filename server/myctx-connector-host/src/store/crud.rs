@@ -246,12 +246,11 @@ pub async fn create_connected_account_with_limit(
     let login = LoginBinding::new(id, owner.id, &settings.endpoint).seal(pools.keys(), &login)?;
     let mut tx = pools.begin_write_tx(caller).await?;
 
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, $2::bigint))")
-        .bind(owner.id.as_uuid())
-        .bind(CONNECTED_ACCOUNT_QUOTA_LOCK_SALT)
-        .execute(&mut *tx)
-        .await
-        .map_err(from_sqlx)?;
+    tx.lock(
+        &owner.id.as_uuid().to_string(),
+        CONNECTED_ACCOUNT_QUOTA_LOCK_SALT,
+    )
+    .await?;
 
     let current_count: i64 = sqlx::query_scalar("SELECT count(*) FROM ingest.connected_accounts")
         .fetch_one(&mut *tx)

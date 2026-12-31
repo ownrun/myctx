@@ -814,11 +814,11 @@ pub async fn name_agent(
     agent: AgentId,
     name: AgentName,
 ) -> Result<(), ServiceError> {
+    let person = caller.user_id().as_uuid().to_string();
     pools.with_write_tx(caller, move |tx| {
         Box::pin(async move {
             // Serialize with the allocation of default names for new registrations.
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(context.acting_user_id()::text, 507))")
-                .execute(&mut **tx).await.map_err(from_sqlx)?;
+            tx.lock(&person, 507).await?;
             let result = sqlx::query(
                 "UPDATE context.agents n SET custom_name = nullif($2, default_name)
                  WHERE agent_id = $1 AND user_id = context.acting_user_id()

@@ -1,8 +1,4 @@
 //! The routes that the console reads documents and files from.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "tests open a second pool with the same login"
-)]
 
 use std::sync::Arc;
 
@@ -1571,8 +1567,7 @@ async fn verify_preview_disabled_connected_accounts_and_triage_check(
     ));
     // Session verification uses the normal OAuth pool. A lazy console pool lets
     // us detect any additional profile lookup without relying on request timing.
-    let console_pool = sqlx::postgres::PgPoolOptions::new()
-        .connect_lazy_with((*env.pools.main_pool().connect_options()).clone());
+    let console_pool = sqlx::postgres::PgPoolOptions::new().connect_lazy(&env.proxy_url)?;
     let disabled_app = build_app(ServerComponents {
         config: env.config.clone(),
         pools: myctx_db::db::DbPools::from_pools(
