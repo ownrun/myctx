@@ -227,7 +227,7 @@ impl ConnectedAccountSyncEngine {
             .context("failed to claim a connected account for a sync")?
             .with_context(|| {
                 format!(
-                    "sync is already in progress for connected account {:?}",
+                    "a sync of connected account {:?} is already in progress, or was interrupted. Try again in a few minutes",
                     connected_account.name
                 )
             })?;

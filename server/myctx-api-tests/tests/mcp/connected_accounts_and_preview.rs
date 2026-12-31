@@ -557,7 +557,7 @@ pub async fn connected_accounts_ui_and_sync(
         )
         .await?;
     let other = json_uuid(&other["connected_account"], "id")?;
-    // The slow one was never due before, so it comes first.
+    // The slow one has no time for its next turn, so it comes first.
     sqlx::query(
         "UPDATE ingest.connected_accounts SET next_sync_at = now() - interval '1 minute',
          config = jsonb_set(config, '{sync_mode}', '\"auto\"') WHERE id = $1",
