@@ -53,7 +53,9 @@ A backup holds ordinary notes in [readable form](secrets.md#what-is-encrypted), 
    docker compose start rauthy
    ```
 
-   Save the deployment directory in another place than the backup, because its `.env` holds the main key. Do not lose it: without `RAUTHY_KEY` from `.env`, the copy of the accounts is useless.
+   Save the deployment directory in another place than the backup, because its `.env` holds passwords and can hold the main key. Do not lose it: without `RAUTHY_KEY` from `.env`, the copy of the accounts is useless.
+
+   **Do not copy the volume with the main key** (`keys`, or `myctx_keys` in `docker-compose.yml`) into the same backup. Your [restore key](secrets.md#keys) replaces it. Without a restore key, a lost main key costs only the logins of connected accounts, and people enter these again.
 
    On a Linux host with a symlinked config, run this as the service user with your actual path. Back up the resolved file. If your server has a main key, name its file too, because the shell does not know the settings of the service. Then the command refuses a backup with the key in it. Without the variable it cannot check this.
 
@@ -86,7 +88,7 @@ Always restore as `context`, never as `postgres`. A backup can contain code that
 
 A restore brings back what was deleted after the backup. What was in the trash then goes for good again when its days are over.
 
-Use a clean checkout of the same release, without `pgdata` or `myctx_state` volumes. In `self-hosting/docker/`, restore `config.toml`, `.env`, `secrets/`, your edited `docker-compose.yml` and the overlays. User `65532` must own the key files that you use, such as `secrets/main_key`, with mode `0400` or `0600`.
+Use a clean checkout of the same release, without `pgdata`, `myctx_state` or `myctx_keys` volumes. In `self-hosting/docker/`, restore `config.toml`, `.env`, `secrets/`, your edited `docker-compose.yml` and the overlays. User `65532` must own the key files that you use, with mode `0400` or `0600`. If `.env` has no `MYCTX_MAIN_KEY`, make a [new main key](secrets.md#lost-server-key), put it there, and let it in with your restore key before step 4. If you never had a restore key, [remove the logins](secrets.md#main-key-is-missing) then, and people connect their accounts again.
 
 1. Start only PostgreSQL; do not migrate:
 
@@ -120,8 +122,8 @@ Use a clean checkout of the same release, without `pgdata` or `myctx_state` volu
    docker compose run --rm admin db check
    # Encrypted stores only:
    # docker compose run --rm \
-   #   -v "$PWD/secrets/owner_url:/run/secrets/owner_url:ro" \
-   #   -e DATABASE_URL_FILE=/run/secrets/owner_url \
+   #   -v "$PWD/secrets/owner_url:/etc/myctx/owner_url:ro" \
+   #   -e DATABASE_URL_FILE=/etc/myctx/owner_url \
    #   myctx verify-blobs --all-stores
    docker compose run --rm myctx doctor
    docker compose up -d --wait myctx worker gc
@@ -133,7 +135,7 @@ Use a clean checkout of the same release, without `pgdata` or `myctx_state` volu
 
 #### Standalone stack
 
-Use a server without volumes of an earlier stack. Put back the deployment directory with its `.env`, and set `MYCTX_IMAGE` to the version that made the backup. If you do not have the main key any more, put a [new one](secrets.md#turn-on-encryption) into `.env`. Do the steps above, with these differences:
+Use a server without volumes of an earlier stack. Put back the deployment directory with its `.env`, and set `MYCTX_IMAGE` to the version that made the backup. The setup job makes a new main key if `.env` has none. Do the steps above, with these differences:
 
 - **After step 1,** let the setup job create the roles, and make an empty database for the dump:
 
@@ -155,7 +157,7 @@ Use a server without volumes of an earlier stack. Put back the deployment direct
   docker compose cp -a - rauthy:/app/data < login_data.tar
   ```
 
-- **In step 4,** first [let the new main key in](secrets.md#lost-server-key) if you made one. Then run `docker compose run --rm bootstrap db check` and `docker compose up -d --wait`.
+- **In step 4,** first [let the new main key in](secrets.md#lost-server-key) with your restore key if `.env` does not have the main key of the backup. If you never had a restore key, [remove the logins](secrets.md#main-key-is-missing) and run `docker compose run --rm bootstrap` again. Then run `docker compose run --rm bootstrap db check` and `docker compose up -d --wait`.
 
 When everything works, run `DROP DATABASE context_empty` as `postgres`.
 

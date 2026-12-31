@@ -45,8 +45,8 @@ With Compose, run `docker compose run --rm admin users list` to list accounts. T
 
 ```sh
 docker compose run --rm \
-  -v "$PWD/secrets/owner_url:/run/secrets/owner_url:ro" \
-  -e DATABASE_URL_FILE=/run/secrets/owner_url \
+  -v "$PWD/secrets/owner_url:/etc/myctx/owner_url:ro" \
+  -e DATABASE_URL_FILE=/etc/myctx/owner_url \
   myctx verify-blobs --all-stores --headers-only
 ```
 
@@ -122,7 +122,7 @@ More: `myctx users --help`, `myctx ownership --help`, [`config.toml`](../self-ho
 
 Mailboxes, Paperless servers and [password managers](using.md#password-manager) are connected accounts. They are on as soon as the database has a key. To turn them off, set `enabled = false` under `[connectors]` in `config.toml`.
 
-1. [Make the keys](operations/secrets.md#turn-on-encryption) that encrypt the passwords of the connected accounts, unless your server has them already.
+1. The container setups make the key that encrypts the passwords of the connected accounts. On a host or on Railway, [make the main key](operations/secrets.md#turn-on-encryption), unless your server has it already.
 2. If one of these servers has a private address, for example on your local network or Tailscale, add its host to `allowed_private_hosts` under `[connectors]`, as users enter it. An IPv6 address matches in every spelling, but an IP address does not allow a name that leads to it. Every user can then connect to any port on that host. Paperless and password managers need `https`, except on these hosts.
 3. Restart, run `doctor`, and [verify one import](using.md#import) before automatic sync.
 
@@ -148,6 +148,7 @@ sudo journalctl -u myctx -u myctx-worker -n 30 --no-pager
 | `the database has migration ..., which this myctx version does not know` | Start the newer version, or use it to [undo the upgrade](#undo-an-upgrade). |
 | `myctx db migrate` stops at a secret field, a connected account or a key | See [if the upgrade stops](operations/secrets.md#if-the-server-does-not-start). |
 | `MYCTX_MAIN_KEY_FILE and MYCTX_MAIN_KEY are missing` | Give the server its [key](operations/secrets.md#keys). If it is lost, use the [restore key](operations/secrets.md#lost-server-key). |
+| `the main key is missing: there is no file ...` | The database has a key that only this main key opens, so the setup makes no new one. [What to do](operations/secrets.md#main-key-is-missing). |
 | `its mode is ..., so others can use it` | Make the user that runs myctx the owner of the named file, and set mode `0600`. |
 | `the data key was not sealed by a server with this main key` | This is another main key, or somebody changed the key in the database. Find the right one, or use the [restore key](operations/secrets.md#lost-server-key). |
 

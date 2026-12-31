@@ -4,6 +4,8 @@
 
 - **Database backups now leave out `UNLOGGED` table data** (`--no-unlogged-table-data`), so pending password-manager sign-ins stay out of logical backups as well as the write-ahead log. The tables are restored empty. If you run your own `pg_dump` command, add `--no-unlogged-table-data` as shown in [backup and restore](docs/operations/backup-and-restore.md#back-up-the-instance).
 - **`myctx backup-manifest` now also refuses a backup with the main key in it,** for example because its file is in the folder `keys/` of a file store. Otherwise the key would be beside what it opens. The command reads the path from `MYCTX_MAIN_KEY_FILE`, so [set this variable for your backup job too](docs/operations/backup-and-restore.md#back-up-the-instance). **If it is set there already, a backup that worked can stop now:** the path must be absolute and without `.` or `..`, and the user of the backup must be able to reach its folder.
+- **Mail, Paperless and password managers work right after the installation, without keys that you make by hand.** The container setups make the main key themselves, in a volume of its own. On a host and on Railway you still make it. Only sensitive records also need a [restore key](docs/operations/secrets.md#keys), and until you have one, the message says so. You can add it at any time: set `MYCTX_RESTORE_RECIPIENT`, run `myctx db migrate` and restart the server. See [the steps](docs/operations/secrets.md#turn-on-encryption).
+- **If the main key is missing, the setup says so and makes no new one** while the database has a key. See [what to do](docs/operations/secrets.md#main-key-is-missing).
 - **A file now has the same versions as a document.** Every saved change of its name, description, tags, dates or contents makes a version. Going back to a version brings all of them back, and the console shows what each version changed. A version with the same contents stores, reads and embeds nothing again. See [replace or restore a file](docs/using.md#replace-or-restore-a-file).
 - **A new file takes a title, description, tags, dates and search aliases right away**, in the console, in `upload_file` and in `create_upload_link`. The description can be long and have several lines, as it could when you edited it.
 - **Files count in the limits like documents.** `documents` in `[quotas]` counts both, and `content_bytes` also counts the names and descriptions of files. The same contents in several versions of a file count only once in `file_bytes`, so going back to an earlier version needs no more of `file_bytes`. The name and description that are current then count in `content_bytes`. [Check your limits](#upgrade-from-v020) before you upgrade.
@@ -155,8 +157,21 @@ Follow the [upgrade guide](docs/operations.md#upgrade). The migration saves the 
 | `--recovery-key-file`, `--old-server-key-file` | `--restore-key-file`, `--old-main-key-file` |
 
 - With only the old name of a key, the server and the commands that need the key stop and say the new name. If both names are set, the new one counts, so you can keep the old one until you are sure that you do not go back to v0.2.0. With Compose, going back also needs the old Compose file, because the new one does not pass on the old names.
-- **Docker Compose and the standalone stack:** the new Compose files pass on only the new names, so rename them in `.env` too. The file with the key can keep its name if your Compose file says so. The new `docker-compose.yml` expects it at `secrets/main_key`.
+- **Docker Compose and the standalone stack:** the new Compose files pass on only the new names, so rename them in `.env` too. See the next paragraph for the file with the key.
 - **Host:** rename the setting in `/etc/myctx/env`. The file with the key can stay where it is.
+
+**If you use `docker-compose.yml` with a key in `secrets/server_key`,** give the key to the new file before the upgrade. It has a volume for the main key and no longer reads this secret:
+
+```sh
+# From self-hosting/docker/
+printf '\nMYCTX_MAIN_KEY=%s\n' "$(sudo grep -m1 '^AGE-SECRET-KEY-' secrets/server_key)" >> .env
+```
+
+If you forget it, `myctx db migrate` says that the main key is missing and changes nothing.
+
+**Connected accounts can turn on with this upgrade.** With the new Compose files, a server that never had a key gets a main key and a data key from `myctx db migrate` or the setup job. On a host or on Railway, this is so if you set a main key and no restore key until now. Then mail, Paperless and password managers are on afterwards. To keep them off, set `enabled = false` under `[connectors]`.
+
+**If both `MYCTX_MAIN_KEY` and `MYCTX_MAIN_KEY_FILE` are set,** `MYCTX_MAIN_KEY` counts now. Before, the file did.
 
 **If the address of your database has a `@` in a setting or in the name of the database,** such as in `?user=alice@example.com`, write `%40` for it before the upgrade. In the password, write `%2F` for `/`, `%3F` for `?` and `%23` for `#`. If the password is in a setting, such as in `postgresql:///context?user=alice&password=horse&host=/run/postgresql`, move the name and the password before the `@`: `postgresql://alice:horse@/context?host=/run/postgresql`. A host that is not a folder goes after the `@`: `postgresql://alice:horse@db.example.com/context`. A `+` that stood for a space there is now `%20`. Otherwise the server and commands such as `myctx db migrate` refuse the address.
 

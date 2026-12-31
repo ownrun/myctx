@@ -158,7 +158,7 @@ pub async fn upsert_connected_account(
     let config = Arc::new(load_config()?);
     let (pools, enabled_users) = connect_database(&pool_options(&config)?).await?;
     // Before the login goes to the other server.
-    pools.keys().require()?;
+    pools.keys().require_for_logins()?;
 
     let Some(owner_user) = enabled_users.iter().find(|u| {
         if let Some(uid) = parsed_uid {

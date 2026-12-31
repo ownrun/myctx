@@ -100,11 +100,14 @@ RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry 
     install -D -m 0755 target/release/myctx /out/bin/myctx && \
     ln -s /usr/local/bin/myctx /out/bin/myctx-mcp && \
     mkdir -p /var/lib/myctx/blobs/sha256 /var/lib/myctx/blobs/.tmp && \
-    chmod 0700 /var/lib/myctx /var/lib/myctx/blobs /var/lib/myctx/blobs/sha256 /var/lib/myctx/blobs/.tmp
+    mkdir -p /var/lib/myctx-keys && \
+    chmod 0700 /var/lib/myctx-keys /var/lib/myctx /var/lib/myctx/blobs /var/lib/myctx/blobs/sha256 /var/lib/myctx/blobs/.tmp
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 COPY --from=builder /out/bin/ /usr/local/bin/
 COPY --from=builder --chown=65532:65532 /var/lib/myctx /var/lib/myctx
+# For the volume in which the setup makes the main key. A new volume gets the owner of this folder.
+COPY --from=builder --chown=65532:65532 /var/lib/myctx-keys /var/lib/myctx-keys
 COPY server/myctx-connector-bitwarden/NOTICE /usr/share/doc/myctx/NOTICE
 
 ENV MYCTX_CONFIG=/etc/myctx/config.toml

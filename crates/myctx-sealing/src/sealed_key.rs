@@ -47,7 +47,7 @@ pub enum SealedKeyError {
 /// The data key as the database holds it.
 #[derive(Debug)]
 pub struct SealedKey {
-    /// An `age` file for the main key and the restore key.
+    /// An `age` file for the main key and, if there is one, the restore key.
     pub sealed: Vec<u8>,
     /// Shows that a server with this main key made the row. `age` does not say who sealed something, so
     /// without it, someone who can write to the database could put in a key that they know.
@@ -59,7 +59,7 @@ pub struct SealedKey {
 pub struct OpenedKey {
     pub key: DataKey,
     pub created_at: Timestamp,
-    /// The main key, and the restore key at the end.
+    /// The main key, and the restore key behind it if there is one.
     pub recipients: Vec<AgeRecipient>,
     bytes: KeyBytes,
 }
@@ -85,14 +85,13 @@ struct Contents {
 }
 
 impl SealedKey {
-    /// Make a new random data key, which the main key and the restore key open.
+    /// Make a new random data key, which the main key and the restore key open. Also returns what it opens to.
     pub fn generate(
         main: &AgeIdentities,
-        restore: &AgeRecipient,
-    ) -> Result<(Self, DataKey), SealedKeyError> {
+        restore: Option<&AgeRecipient>,
+    ) -> Result<(Self, OpenedKey), SealedKeyError> {
         let bytes = KeyBytes::new(SecretKey::generate());
-        let (sealed, opened) = Self::seal(&bytes, Timestamp::now(), main, restore)?;
-        Ok((sealed, opened.key))
+        Self::seal(&bytes, Timestamp::now(), main, restore)
     }
 
     /// Open it with the main key, and only if a server with this key made it.
@@ -115,9 +114,8 @@ impl SealedKey {
         let opened = self.unseal(restore)?;
         let public = restore.recipients()?;
         if opened
-            .recipients
-            .last()
-            .is_none_or(|last| !public.contains(last))
+            .restore_key()
+            .is_none_or(|restore| !public.contains(restore))
         {
             return Err(SealedKeyError::NotRestoreKey);
         }
@@ -166,17 +164,17 @@ impl SealedKey {
         key: &KeyBytes,
         created_at: Timestamp,
         main: &AgeIdentities,
-        restore: &AgeRecipient,
+        restore: Option<&AgeRecipient>,
     ) -> Result<(Self, OpenedKey), SealedKeyError> {
         let secrets = main.private_keys();
         let [secret] = secrets.as_slice() else {
             return Err(SealedKeyError::MainKeys(secrets.len()));
         };
         let mut recipients = main.recipients()?;
-        if recipients.contains(restore) {
+        if restore.is_some_and(|restore| recipients.contains(restore)) {
             return Err(SealedKeyError::SameKey);
         }
-        recipients.push(restore.clone());
+        recipients.extend(restore.cloned());
         let sealed = Contents {
             version: FORMAT,
             created_at,
@@ -192,12 +190,18 @@ impl SealedKey {
 }
 
 impl OpenedKey {
+    /// Without one, the main key is the only key that opens it. Then it must not encrypt a text, because nothing brings
+    /// a text back after the main key is lost.
+    pub fn restore_key(&self) -> Option<&AgeRecipient> {
+        self.recipients.get(1)
+    }
+
     /// Seal the same key again, after the main key or the restore key was replaced. Also returns what the new one
     /// opens to.
     pub fn reseal(
         self,
         main: &AgeIdentities,
-        restore: &AgeRecipient,
+        restore: Option<&AgeRecipient>,
     ) -> Result<(SealedKey, Self), SealedKeyError> {
         SealedKey::seal(&self.bytes, self.created_at, main, restore)
     }
@@ -319,7 +323,7 @@ mod tests {
 
         let new = person()?;
         [opened, with_restore].into_iter().try_for_each(|opened| {
-            let (resealed, returned) = opened.reseal(&new.opens, &restore.public)?;
+            let (resealed, returned) = opened.reseal(&new.opens, Some(&restore.public))?;
             [returned, resealed.open(&new.opens)?]
                 .iter()
                 .try_for_each(|opened| {
@@ -345,7 +349,7 @@ mod tests {
             &KeyBytes::new(vec![7; 32].try_into()?),
             "2026-12-27T00:00:00Z".parse()?,
             &main.opens,
-            &restore.public,
+            Some(&restore.public),
         )?;
         let expected = format!(
             r#"{{"version":1,"created_at":"2026-12-27T00:00:00Z","recipients":["{}","{}"],"key":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="}}"#,
@@ -364,9 +368,9 @@ mod tests {
     #[test]
     fn the_server_and_the_restore_key_open_the_same_key() -> Result<()> {
         let (main, restore, other) = (person()?, person()?, person()?);
-        let (sealed, key) = SealedKey::generate(&main.opens, &restore.public)?;
+        let (sealed, made) = SealedKey::generate(&main.opens, Some(&restore.public))?;
         let record = RecordUuid::parse("01a2d000-0000-7000-8000-000000000041")?;
-        let text = key.seal_text(record, &"DEMO".parse()?)?;
+        let text = made.key.seal_text(record, &"DEMO".parse()?)?;
         [
             sealed.open(&main.opens)?,
             sealed.open_with_restore_key(&restore.opens)?,
@@ -377,11 +381,11 @@ mod tests {
                 opened.key.open_text(record, &text)?.as_ref().expose(),
                 "DEMO"
             );
-            // The restore key is last, which `open_with_restore_key` needs.
             assert_eq!(
                 opened.recipients,
                 [main.public.clone(), restore.public.clone()]
             );
+            assert_eq!(opened.restore_key(), Some(&restore.public));
             anyhow::Ok(())
         })?;
         assert!(matches!(
@@ -396,17 +400,42 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_key_that_comes_later_opens_the_same_key() -> Result<()> {
+        let (main, restore) = (person()?, person()?);
+        let (sealed, made) = SealedKey::generate(&main.opens, None)?;
+        assert_eq!(made.restore_key(), None);
+        let record = RecordUuid::parse("01a2d000-0000-7000-8000-000000000041")?;
+        let text = made.key.seal_text(record, &"DEMO".parse()?)?;
+        // The main key is the last one here, and still not the restore key.
+        assert!(matches!(
+            sealed.open_with_restore_key(&main.opens),
+            Err(SealedKeyError::NotRestoreKey)
+        ));
+
+        let (both, _) = sealed
+            .open(&main.opens)?
+            .reseal(&main.opens, Some(&restore.public))?;
+        let opened = both.open_with_restore_key(&restore.opens)?;
+        assert_eq!(
+            opened.key.open_text(record, &text)?.as_ref().expose(),
+            "DEMO"
+        );
+        both.open(&main.opens)?;
+        Ok(())
+    }
+
+    #[test]
     fn a_key_that_someone_else_put_in_the_database_is_refused() -> Result<()> {
         let (main, restore, thief) = (person()?, person()?, person()?);
         // They know the public part of the main key, so they can seal a key of their own for it.
-        let (forged, _) = SealedKey::generate(&thief.opens, &main.public)?;
+        let (forged, _) = SealedKey::generate(&thief.opens, Some(&main.public))?;
         assert!(forged.unseal(&main.opens).is_ok());
         assert!(matches!(
             forged.open(&main.opens),
             Err(SealedKeyError::OtherServer)
         ));
 
-        let (real, _) = SealedKey::generate(&main.opens, &restore.public)?;
+        let (real, _) = SealedKey::generate(&main.opens, Some(&restore.public))?;
         let mixed = SealedKey {
             sealed: forged.sealed,
             proof: real.proof,
@@ -421,10 +450,10 @@ mod tests {
     #[test]
     fn a_replaced_key_opens_nothing_new() -> Result<()> {
         let (old, restore, new) = (person()?, person()?, person()?);
-        let (before, _) = SealedKey::generate(&old.opens, &restore.public)?;
+        let (before, _) = SealedKey::generate(&old.opens, Some(&restore.public))?;
         let (after, _) = before
             .open(&old.opens)?
-            .reseal(&new.opens, &restore.public)?;
+            .reseal(&new.opens, Some(&restore.public))?;
         assert!(matches!(
             after.unseal(&old.opens),
             Err(SealedKeyError::CannotOpen(_))
@@ -436,14 +465,14 @@ mod tests {
     fn the_main_key_and_the_restore_key_are_two_keys() -> Result<()> {
         let (main, restore) = (person()?, person()?);
         assert!(matches!(
-            SealedKey::generate(&main.opens, &main.public),
+            SealedKey::generate(&main.opens, Some(&main.public)),
             Err(SealedKeyError::SameKey)
         ));
         let (one, two) = (new_identity()?.0, new_identity()?.0);
         let both = format!("{}\n{}", one.as_ref().expose(), two.as_ref().expose());
         let both = AgeIdentities::parse(&both.as_str().into(), ClassicalKeys::Refused)?;
         assert!(matches!(
-            SealedKey::generate(&both, &restore.public),
+            SealedKey::generate(&both, Some(&restore.public)),
             Err(SealedKeyError::MainKeys(2))
         ));
         Ok(())

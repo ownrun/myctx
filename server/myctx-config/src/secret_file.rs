@@ -25,14 +25,17 @@ pub enum SecretFileError {
 
 /// Read a file with a key, password or token that only its owner may use. The check and the text are from the same
 /// open file, so nobody can swap the file in between.
+///
+/// A pipe can have any mode, because it keeps nothing. Podman gives 0777 to the one for `/dev/stdin`.
 pub fn read_secret_file(path: &Path) -> Result<SecretText, SecretFileError> {
     let file = File::open(path)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 
-        let mode = file.metadata()?.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
+        let found = file.metadata()?;
+        let mode = found.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 && !found.file_type().is_fifo() {
             return Err(SecretFileError::OpenToOthers { mode });
         }
     }
@@ -89,6 +92,22 @@ mod tests {
             }
             anyhow::Ok(())
         })
+    }
+
+    /// macOS cannot change the mode of a pipe.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pipe_is_read_with_the_mode_that_podman_gives_it() -> Result<()> {
+        use std::io::Write as _;
+        use std::os::fd::AsRawFd as _;
+
+        let (reader, mut writer) = io::pipe()?;
+        writer.write_all(b"DEMO-key\n")?;
+        drop(writer);
+        let path = format!("/dev/fd/{}", reader.as_raw_fd());
+        fs::set_permissions(&path, Permissions::from_mode(0o777))?;
+        assert_eq!(read_secret_file(Path::new(&path))?.expose(), "DEMO-key\n");
+        Ok(())
     }
 
     #[test]
