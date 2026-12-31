@@ -1,7 +1,6 @@
+use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::AuthScope;
 use strum::EnumString;
-
-use crate::{ErrorCode, ServiceError};
 
 /// Two people saved the same thing, and this one was second.
 const REPLACED: &str = "It was changed or removed in the meantime. Reload it and try again.";
