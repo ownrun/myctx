@@ -1178,8 +1178,8 @@ async fn copy_assistants(tx: &mut OwnerTx, src: &ResolvedUser, dst: &ResolvedUse
              WHERE c.owner_user_id = $3 AND c.assistant_access = 'allow' AND a.client_id <> 'external-as'
              ON CONFLICT DO NOTHING",
             // As when the person limits it: an approval outside of the selection ends for good.
-            "DELETE FROM context.record_grants
-             WHERE user_id = $3 AND agent_id = $4 AND NOT context.agent_allows_record($3, $4, record_id)",
+            "SELECT context.end_grants(ARRAY(SELECT id FROM context.record_grants
+             WHERE user_id = $3 AND agent_id = $4 AND NOT context.agent_allows_record($3, $4, record_id)))",
         ] {
             sqlx::query(copy)
                 .bind(src.id.as_uuid())

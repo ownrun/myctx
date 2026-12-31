@@ -644,9 +644,12 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
          SELECT u.id, 'Own', c.kind, c.config, c.login, 'allow' FROM ingest.connected_accounts c, context.users u
          WHERE c.owner_user_id = $1 AND u.username = 'dave' AND $2::uuid IS NOT NULL",
         "UPDATE context.users SET limit_new_agents = true WHERE username = 'dave' AND $1::uuid IS NOT NULL AND $2::uuid IS NOT NULL",
-        // Outside of what `dave` selected for it.
+        // Outside of what `dave` selected for it. The approval ends, and the no to edit it stays.
         "INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, level, granted_at)
          SELECT g.user_id, g.agent_id, $2, 'read', 'read', now() FROM context.agents g JOIN context.users u ON u.id = g.user_id
+         WHERE u.username = 'dave' AND g.client_id = 'back' AND $1::uuid IS NOT NULL",
+        "INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, denied_at)
+         SELECT g.user_id, g.agent_id, $2, 'edit', now() FROM context.agents g JOIN context.users u ON u.id = g.user_id
          WHERE u.username = 'dave' AND g.client_id = 'back' AND $1::uuid IS NOT NULL",
     ] {
         let added = sqlx::query(limit)
@@ -803,7 +806,10 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
            (SELECT string_agg(c.name || '=' || a.access, ',' ORDER BY c.name = 'Own', c.name) FROM context.agent_accounts a
              JOIN ingest.connected_accounts c ON c.id = a.connected_account_id WHERE (a.user_id, a.agent_id) = (g.user_id, g.agent_id)),
            custom_name, CASE WHEN context.agent_paused_until(g) IS NOT NULL THEN 'paused' END,
-           (SELECT 'approved' FROM context.record_grants p WHERE (p.user_id, p.agent_id) = (g.user_id, g.agent_id)))
+           (SELECT string_agg(CASE WHEN p.denied_at IS NULL THEN 'approved' ELSE 'denied' END, ',')
+             FROM context.record_grants p WHERE (p.user_id, p.agent_id) = (g.user_id, g.agent_id)),
+           (SELECT string_agg(l.action, ',') FROM mcp.auth_audit_log l
+             WHERE l.user_id = g.user_id AND l.details ->> 'agent_id' = g.agent_id))
          FROM context.agents g WHERE user_id = $1 AND agent_id = context.secret_agent_id(user_id,
            jsonb_build_object('issuer', issuer, 'subject', subject, 'client_id', client_id)) ORDER BY client_id",
     )
@@ -813,7 +819,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     assert_eq!(
         assistants,
         [
-            "back Back find selected Own=ask".to_string(),
+            "back Back find selected Own=ask denied approval.end".to_string(),
             "external-as find selected".to_string(),
             format!(
                 "limited Claude 2 read selected {src_file_id} old_circle {moved_name}=deny,Own=ask paused"
