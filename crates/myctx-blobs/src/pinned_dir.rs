@@ -536,8 +536,8 @@ impl PinnedDir {
     }
 
     /// Publish an already-synced staging file `src_dir/src_name` to `dst_dir/dst_name` without
-    /// replacing an existing destination, sync `dst_dir`, unlink the staging name on `HardLink`
-    /// (syncing `src_dir`), and disarm `guard` when provided.
+    /// replacing an existing destination, sync `dst_dir`, unlink the staging name on `HardLink`,
+    /// disarm `guard` when provided, and sync `src_dir`.
     pub fn publish_no_replace_and_sync(
         src_dir: &Self,
         src_name: &str,
@@ -547,26 +547,20 @@ impl PinnedDir {
     ) -> Result<PublishMethod, DirError> {
         let method = Self::publish_no_replace(src_dir, src_name, dst_dir, dst_name)?;
         dst_dir.synced()?;
-        match method {
-            PublishMethod::HardLink => {
-                src_dir
-                    .unlink_child(src_name)
-                    .map_err(|source| DirError::StagingLeft {
-                        published: dst_dir.path.join(dst_name),
-                        staging: src_dir.path.join(src_name),
-                        source,
-                    })?;
-                if let Some(guard) = guard {
-                    guard.disarm();
-                }
-                src_dir.synced()?;
-            }
-            PublishMethod::RenameNoReplace => {
-                if let Some(guard) = guard {
-                    guard.disarm();
-                }
-            }
+        // A rename already took the staging name away.
+        if method != PublishMethod::RenameNoReplace {
+            src_dir
+                .unlink_child(src_name)
+                .map_err(|source| DirError::StagingLeft {
+                    published: dst_dir.path.join(dst_name),
+                    staging: src_dir.path.join(src_name),
+                    source,
+                })?;
         }
+        if let Some(guard) = guard {
+            guard.disarm();
+        }
+        src_dir.synced()?;
         Ok(method)
     }
 

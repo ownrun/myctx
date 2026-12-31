@@ -338,6 +338,11 @@ async fn failed_part_says_why_and_can_be_sent_again() -> Result<()> {
     let upload = uploads.store.resume_upload(&saved)?;
     let part = upload.part(1)?;
     let go_on = |_| async { Ok::<(), Stopped>(()) };
+    uploads.mock.set_record_part_attempts(true);
+    let whole_parts = || -> Result<usize> {
+        let id = uploads.upload_id(&saved)?;
+        Ok(uploads.mock.recorded_part_attempts(id, 1).len())
+    };
 
     let too_long = part
         .store(Vec::new(), Some(chunks(&contents)), go_on)
@@ -365,12 +370,21 @@ async fn failed_part_says_why_and_can_be_sent_again() -> Result<()> {
     let broken = part.store(Vec::new(), Some(broken), go_on).await;
     assert!(matches!(broken, Err(StorePartError::Caller(Stopped))));
 
+    let broken_after_all_bytes = chunks(&contents[..PART])
+        .chain(stream::iter([Err(Stopped)]))
+        .boxed();
+    let broken = part
+        .store(Vec::new(), Some(broken_after_all_bytes), go_on)
+        .await;
+    assert!(matches!(broken, Err(StorePartError::Caller(Stopped))));
+
     let stopped = part
         .store(Vec::new(), Some(chunks(&contents[..PART])), |_| async {
             Err(Stopped)
         })
         .await;
     assert!(matches!(stopped, Err(StorePartError::Caller(Stopped))));
+    assert_eq!(whole_parts()?, 0, "S3 got a whole part");
 
     uploads
         .mock
@@ -384,6 +398,8 @@ async fn failed_part_says_why_and_can_be_sent_again() -> Result<()> {
     ));
 
     let parts = uploads.send_all(&mut saved, &contents).await?;
+    let id = uploads.upload_id(&saved)?;
+    assert!(!uploads.mock.recorded_part_attempts(id, 1).is_empty());
     let finished = uploads.finish(&saved, &parts).await?;
     assert!(matches!(finished, FinishedUpload::Stored { .. }));
     let sha256 = saved.computed_sha256.context("no hash")?;
