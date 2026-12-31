@@ -546,3 +546,48 @@ async fn an_id_from_a_stranger_does_no_harm() -> Result<()> {
     assert_eq!((uids(&found), found.complete), (vec![20], false));
     Ok(())
 }
+
+/// Also not if the person chose the folder for the sync.
+#[tokio::test]
+async fn a_folder_for_deleted_mails_is_left_out() -> Result<()> {
+    let server = FakeServer {
+        folders: vec![
+            folder("INBOX", "", vec![mail(20, "first@example.com", &[])]),
+            folder("Out", r"\Sent", Vec::new()),
+            folder(
+                "School",
+                r"\Trash",
+                vec![mail(40, "deleted@example.com", &["first@example.com"])],
+            ),
+        ],
+        ..FakeServer::default()
+    };
+    let found = find(server, 20).await?;
+    assert_eq!((uids(&found), found.complete), (vec![20], true));
+    Ok(())
+}
+
+/// Each answer names 15 other mails that nobody has.
+#[tokio::test]
+async fn many_ids_do_not_make_many_searches() -> Result<()> {
+    let answers = (2..=60).map(|uid| {
+        let mut ids: Vec<_> = (0..15).map(|n| format!("{uid}-{n}@many.example")).collect();
+        ids.push("first@example.com".to_owned());
+        let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+        mail(uid, &format!("{uid}@example.com"), &ids)
+    });
+    let server = FakeServer {
+        folders: vec![
+            folder("INBOX", "", vec![mail(1, "first@example.com", &[])]),
+            folder("Out", r"\Sent", answers.collect()),
+        ],
+        ..FakeServer::default()
+    };
+    let (found, commands) = find_with_commands(server, 1).await?;
+    let found = found?;
+    assert_eq!((uids(&found).len(), found.complete), (60, false));
+    let searches = commands.iter().filter(|one| one.starts_with("UID SEARCH"));
+    // One for the first mail, and then 20 with ten IDs each, in two folders.
+    assert!(searches.count() <= 42);
+    Ok(())
+}
