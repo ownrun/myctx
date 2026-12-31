@@ -390,7 +390,7 @@ async fn cleanup_lists_only_files_in_their_own_folder() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_file_is_deleted_only_once() -> Result<()> {
+async fn deleting_a_missing_file_is_no_error() -> Result<()> {
     let fx =
         TestLocalEncFixture::open_new("local-enc-delete", "local_enc", RecipientPolicy::PqRequired)
             .await?;
@@ -688,6 +688,31 @@ async fn warnings_name_keys_that_are_not_regular_files() -> Result<()> {
             r#"non-canonical key filename "gen-12.age (non-regular)" in keys/"#,
             r#"non-canonical key filename "gen-9.age (non-regular)" in keys/"#,
         ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_file_from_before_1970_is_listed_without_a_date() -> Result<()> {
+    let fx = TestLocalEncFixture::open_new(
+        "local-enc-no-date",
+        "local_enc",
+        RecipientPolicy::PqRequired,
+    )
+    .await?;
+    let put = fx.store.put(Box::pin(Cursor::new(b"scan")), 1024).await?;
+    let BlobRef::StoreV1 { blob_id, .. } = &put.blob_ref else {
+        anyhow::bail!("not an encrypted file: {:?}", put.blob_ref);
+    };
+    let (outer, inner) = blob_id.shard_components();
+    let path = fx.root.join("blobs").join(outer).join(inner);
+    fs::File::open(path.join(blob_id.to_string()))?
+        .set_modified(SystemTime::UNIX_EPOCH - Duration::from_secs(86_400))?;
+    let cleanup = LocalEncryptedGcStore::open(fx.store_name.clone(), &fx.root, fx.store_id)?;
+    let listed = cleanup.list_page(None, 10).await?.entries;
+    assert!(
+        matches!(&listed[..], [file] if file.modified_at.is_none()),
+        "{listed:?}"
     );
     Ok(())
 }

@@ -467,16 +467,17 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let g1_pub_upload_pt =
             b"%PDF-1.7\nPlaybook B object_committed published gen-1 file\n%%EOF".to_vec();
 
-        let put_g1_active = s3_b2_g12.put(Box::pin(Cursor::new(g1_active_pt.clone())), 1024 * 1024)
+        let put_g1_active = s3_b2_g12
+            .put(Box::pin(Cursor::new(g1_active_pt.clone())), 1024 * 1024)
             .await?;
-        let put_g1_arch = s3_b2_g12.put(Box::pin(Cursor::new(g1_arch_pt.clone())), 1024 * 1024)
+        let put_g1_arch = s3_b2_g12
+            .put(Box::pin(Cursor::new(g1_arch_pt.clone())), 1024 * 1024)
             .await?;
         let put_g2_healthy = with_gen2
             .put(Box::pin(Cursor::new(g2_healthy_pt.clone())), 1024 * 1024)
             .await?;
-        let put_g1_pub_up = s3_b2_g12.put(
-                Box::pin(Cursor::new(g1_pub_upload_pt.clone())),
-                1024 * 1024)
+        let put_g1_pub_up = s3_b2_g12
+            .put(Box::pin(Cursor::new(g1_pub_upload_pt.clone())), 1024 * 1024)
             .await?;
 
         let f_g1_active = Uuid::now_v7();
@@ -594,11 +595,13 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         .await?;
 
         // (c) `object_committed` with NO `context.record_versions` row (unpublished) -> drain MUST abort & delete S3 object!
-        let put_g1_unpub_up = s3_b2_g12.put(
+        let put_g1_unpub_up = s3_b2_g12
+            .put(
                 Box::pin(Cursor::new(
                     b"%PDF-1.7\nUnpublished object_committed\n%%EOF".to_vec(),
                 )),
-                1024 * 1024)
+                1024 * 1024,
+            )
             .await?;
         let BlobRef::StoreV1 {
             blob_id: unpub_up_blob_id,
@@ -629,11 +632,13 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         .await?;
 
         // (d) `completing` whose `context.record_versions` row IS already published -> drain MUST reconcile to `published`!
-        let put_g1_comp_pub = s3_b2_g12.put(
+        let put_g1_comp_pub = s3_b2_g12
+            .put(
                 Box::pin(Cursor::new(
                     b"%PDF-1.7\nPublished completing upload\n%%EOF".to_vec(),
                 )),
-                1024 * 1024)
+                1024 * 1024,
+            )
             .await?;
         let f_g1_comp_pub = Uuid::now_v7();
         attach_stored_file(

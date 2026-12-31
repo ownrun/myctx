@@ -113,6 +113,7 @@ prefix = "prod"
         );
         let readable = LocalPlaintextBlobStore::open(dir.join("readable"))?;
         let identities = AgeIdentities::parse(&private.as_str().into(), ClassicalKeys::Refused)?;
+        let before_rotation = stores::open_encrypted_store(&with_first, &identities).await?;
         let store = stores::open_encrypted_store(&load(&toml)?, &identities).await?;
 
         let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
@@ -131,7 +132,7 @@ prefix = "prod"
             let stored = if version == migrated {
                 readable.put(bytes, 1024).await?
             } else {
-                store.put(bytes, 1024).await?
+                before_rotation.put(bytes, 1024).await?
             };
             let blob = StoredBlob::from(&stored);
             let filename = format!("{contents}.txt");

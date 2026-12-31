@@ -621,13 +621,14 @@ async fn a_large_file_with_another_length_or_without_an_etag_is_not_read() -> Re
 }
 
 #[tokio::test]
-async fn a_file_is_deleted_only_once() -> Result<()> {
-    let (_mock, store) = setup_s3_store(MIB, 5, 5 * 1024 * 1024).await?;
+async fn a_file_is_deleted_in_one_request_and_a_missing_one_is_no_error() -> Result<()> {
+    let (mock, store) = setup_s3_store(MIB, 5, 5 * 1024 * 1024).await?;
     let put = store.put(Box::pin(Cursor::new(b"file")), 100).await?;
+    mock.reset_request_count();
     store.delete(&put.blob_ref).await?;
+    assert_eq!(mock.request_count(), 1);
     assert_eq!(store.size(&put.blob_ref).await?, None);
     store.delete(&put.blob_ref).await?;
-    assert_eq!(store.size(&put.blob_ref).await?, None);
     Ok(())
 }
 

@@ -949,6 +949,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_from_before_1970_is_listed_without_a_date_and_never_deleted()
+    -> anyhow::Result<()> {
+        let root = temp_root("no-date");
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
+        let put = store.put(Box::pin(&b"scan"[..]), 1024).await?;
+        fs::File::open(store.blob_path(&put.sha256_hex))?
+            .set_modified(SystemTime::UNIX_EPOCH - Duration::from_secs(86_400))?;
+        let listed = store.list_page(None, 10).await?.entries;
+        assert!(
+            matches!(&listed[..], [file] if file.modified_at.is_none()),
+            "{listed:?}"
+        );
+        assert!(store.delete_batch(&listed).await?.deleted.is_empty());
+        assert_eq!(store.size(&put.blob_ref).await?, Some(4));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_file_with_another_size_than_recorded_is_not_opened() -> anyhow::Result<()> {
         let root = temp_root("other-size");
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;

@@ -611,6 +611,14 @@ async fn lost_answer_to_finish_is_settled_by_the_footer() -> Result<()> {
     assert!(matches!(damaged, FinishedUpload::Damaged(_)));
     assert!(uploads.mock.get_raw_object(&saved.s3_key).is_some());
 
+    assert!(
+        uploads
+            .mock
+            .mutate_object_bytes(&saved.s3_key, true, |bytes| bytes.clear())
+    );
+    let empty = uploads.finish(&saved, &parts).await?;
+    assert!(matches!(empty, FinishedUpload::Damaged(_)));
+
     uploads
         .store
         .gc_store()
