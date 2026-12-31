@@ -329,16 +329,14 @@ impl BlobStore for LocalPlaintextBlobStore {
         start: u64,
         end_inclusive: Option<u64>,
         expected_size: Option<u64>,
-        expected_sha256: Option<&Sha256Hex>,
+        expected_sha256: &Sha256Hex,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
-        let expected_sha256 = expected_sha256.cloned();
+        let expected_sha256 = expected_sha256.clone();
         Box::pin(async move {
             let sha256_hex = Self::extract_local_sha256(&blob_ref)?;
             let expected = sha256_hex.clone();
-            if let Some(ref exp_sha) = expected_sha256
-                && !bool::from(sha256_hex.as_bytes().ct_eq(exp_sha.as_bytes()))
-            {
+            if !bool::from(sha256_hex.as_bytes().ct_eq(expected_sha256.as_bytes())) {
                 return Err(BlobError::Internal(anyhow::anyhow!(
                     "local blob digest does not match expected checksum"
                 )));
@@ -862,7 +860,7 @@ mod tests {
                 5,
                 Some(14),
                 Some(res1.size_bytes),
-                Some(&res1.sha256_hex),
+                &res1.sha256_hex,
             )
             .await?;
         assert_eq!(range.total_size, payload.len() as u64);
@@ -890,7 +888,7 @@ mod tests {
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
         let read = async |blob: &BlobPutResult, start, end| -> anyhow::Result<(Vec<u8>, bool)> {
             let mut stream = store
-                .open_range(&blob.blob_ref, start, end, None, Some(&blob.sha256_hex))
+                .open_range(&blob.blob_ref, start, end, None, &blob.sha256_hex)
                 .await?;
             let mut out = Vec::new();
             let ok = stream.reader.read_to_end(&mut out).await.is_ok();
@@ -937,7 +935,7 @@ mod tests {
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
         let put = store.put(Box::pin(&b"0123456789"[..]), 1024).await?;
         let opened = store
-            .open_range(&put.blob_ref, start, end, None, None)
+            .open_range(&put.blob_ref, start, end, None, &put.sha256_hex)
             .await;
         let Some(expected) = expected else {
             assert!(matches!(opened, Err(BlobError::BadRequest(_))));
@@ -957,7 +955,7 @@ mod tests {
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
         let put = store.put(Box::pin(&b"0123456789"[..]), 1024).await?;
         let opened = store
-            .open_range(&put.blob_ref, 0, None, Some(11), None)
+            .open_range(&put.blob_ref, 0, None, Some(11), &put.sha256_hex)
             .await;
         assert!(matches!(
             opened,
@@ -1038,7 +1036,8 @@ mod tests {
         let target = root.join("outside.txt");
         fs::write(&target, b"secret")?;
         let fake_hex = "a".repeat(64);
-        let fake_ref = BlobRef::LocalSha256(Sha256Hex::try_new(&fake_hex)?);
+        let sha256 = Sha256Hex::try_new(&fake_hex)?;
+        let fake_ref = BlobRef::LocalSha256(sha256.clone());
         let shard = root.join("sha256").join("aa").join("aa");
         fs::create_dir_all(&shard)?;
         std::os::unix::fs::symlink(&target, shard.join(&fake_hex))?;
@@ -1048,7 +1047,7 @@ mod tests {
             Err(BlobError::Forbidden(_))
         ));
         assert!(matches!(
-            store.open_range(&fake_ref, 0, None, None, None).await,
+            store.open_range(&fake_ref, 0, None, None, &sha256).await,
             Err(BlobError::Forbidden(_))
         ));
         // list_page skips symlinks
@@ -1212,7 +1211,7 @@ mod tests {
                 0,
                 None,
                 Some(put.size_bytes),
-                Some(&put.sha256_hex),
+                &put.sha256_hex,
             )
             .await?;
         let mut read_back = Vec::new();

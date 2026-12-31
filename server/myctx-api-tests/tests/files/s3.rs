@@ -930,7 +930,7 @@ recipients = [{recipients_toml}]
             0,
             None,
             Some(large_len as u64),
-            Some(&Sha256Hex::try_new(&large_checksum)?),
+            &Sha256Hex::try_new(&large_checksum)?,
         )
         .await?;
     let mut reopened_bytes = Vec::with_capacity(large_len);

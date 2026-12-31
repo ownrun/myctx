@@ -119,7 +119,7 @@ pub async fn copy_and_verify_single_blob(
     src_ref: &BlobRef,
     to_store: &StoreName,
     expected_size: Option<u64>,
-    expected_sha256: Option<&Sha256Hex>,
+    expected_sha256: &Sha256Hex,
     verify: bool,
 ) -> Result<BlobPutResult> {
     let stream = registry
@@ -152,7 +152,7 @@ async fn write_and_verify(
     stream: BlobRangeStream,
     to_store: &StoreName,
     expected_size: Option<u64>,
-    expected_sha256: Option<&Sha256Hex>,
+    expected_sha256: &Sha256Hex,
     verify: bool,
 ) -> Result<BlobPutResult> {
     let put = registry
@@ -177,11 +177,9 @@ async fn write_and_verify(
             put.size_bytes
         );
     }
-    if let Some(exp_sha) = expected_sha256
-        && !bool::from(put.sha256_hex.as_bytes().ct_eq(exp_sha.as_bytes()))
-    {
+    if !bool::from(put.sha256_hex.as_bytes().ct_eq(expected_sha256.as_bytes())) {
         anyhow::bail!(
-            "migrated blob SHA-256 ({}) does not match expected checksum ({exp_sha})",
+            "migrated blob SHA-256 ({}) does not match expected checksum ({expected_sha256})",
             put.sha256_hex
         );
     }
@@ -232,7 +230,7 @@ async fn verify_destination_blob(registry: &StoreRegistry, put: &BlobPutResult) 
                     0,
                     None,
                     Some(put.size_bytes),
-                    Some(&put.sha256_hex),
+                    &put.sha256_hex,
                 )
                 .await
                 .with_context(|| {
@@ -468,8 +466,7 @@ async fn migrate_one_row_inner(
 
     let put = if let Some(uri) = &row.uri {
         let source = BlobRef::parse(uri).with_context(|| format!("invalid address {uri:?}"))?;
-        copy_and_verify_single_blob(registry, &source, to_store, size, Some(&sha256), verify)
-            .await?
+        copy_and_verify_single_blob(registry, &source, to_store, size, &sha256, verify).await?
     } else {
         let data: Option<Vec<u8>> =
             sqlx::query_scalar("SELECT data FROM context.blobs WHERE sha256 = $1")
@@ -488,7 +485,7 @@ async fn migrate_one_row_inner(
             end_inclusive: len.saturating_sub(1),
             content_length: len,
         };
-        write_and_verify(registry, stream, to_store, size, Some(&sha256), verify).await?
+        write_and_verify(registry, stream, to_store, size, &sha256, verify).await?
     };
 
     // A newer upload of the same contents may have moved them already.
@@ -652,7 +649,7 @@ mod tests {
             &local_put.blob_ref,
             &name_a,
             Some(local_put.size_bytes),
-            Some(&local_put.sha256_hex),
+            &local_put.sha256_hex,
             true,
         )
         .await?;
@@ -661,7 +658,7 @@ mod tests {
             &local_put.blob_ref,
             &name_a,
             Some(local_put.size_bytes),
-            Some(&local_put.sha256_hex),
+            &local_put.sha256_hex,
             true,
         )
         .await?;
@@ -699,7 +696,7 @@ mod tests {
             &s3_a_row1.blob_ref,
             &name_b,
             Some(s3_a_row1.size_bytes),
-            Some(&s3_a_row1.sha256_hex),
+            &s3_a_row1.sha256_hex,
             true,
         )
         .await?;
@@ -725,7 +722,7 @@ mod tests {
             &s3_b_put.blob_ref,
             &local_name,
             Some(s3_b_put.size_bytes),
-            Some(&s3_b_put.sha256_hex),
+            &s3_b_put.sha256_hex,
             true,
         )
         .await?;
@@ -832,7 +829,7 @@ mod tests {
             &cas_put.blob_ref,
             &enc_a_name,
             Some(cas_put.size_bytes),
-            Some(&cas_put.sha256_hex),
+            &cas_put.sha256_hex,
             true,
         )
         .await?;
@@ -841,7 +838,7 @@ mod tests {
             &cas_put.blob_ref,
             &enc_a_name,
             Some(cas_put.size_bytes),
-            Some(&cas_put.sha256_hex),
+            &cas_put.sha256_hex,
             true,
         )
         .await?;
@@ -854,7 +851,7 @@ mod tests {
             &enc_a_1.blob_ref,
             &enc_b_name,
             Some(enc_a_1.size_bytes),
-            Some(&enc_a_1.sha256_hex),
+            &enc_a_1.sha256_hex,
             true,
         )
         .await?;
@@ -866,7 +863,7 @@ mod tests {
             &enc_b_put.blob_ref,
             &s3_name,
             Some(enc_b_put.size_bytes),
-            Some(&enc_b_put.sha256_hex),
+            &enc_b_put.sha256_hex,
             true,
         )
         .await?;
@@ -878,7 +875,7 @@ mod tests {
             &s3_put.blob_ref,
             &enc_a_name,
             Some(s3_put.size_bytes),
-            Some(&s3_put.sha256_hex),
+            &s3_put.sha256_hex,
             true,
         )
         .await?;
@@ -892,7 +889,7 @@ mod tests {
             &back_enc.blob_ref,
             &local_name,
             Some(back_enc.size_bytes),
-            Some(&back_enc.sha256_hex),
+            &back_enc.sha256_hex,
             true,
         )
         .await?;
@@ -913,7 +910,7 @@ mod tests {
             &back_enc.blob_ref,
             &local_name,
             Some(back_enc.size_bytes),
-            Some(&back_enc.sha256_hex),
+            &back_enc.sha256_hex,
             false,
         )
         .await?;

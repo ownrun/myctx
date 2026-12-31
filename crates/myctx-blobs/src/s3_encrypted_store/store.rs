@@ -470,10 +470,10 @@ impl BlobStore for S3EncryptedBlobStore {
         start: u64,
         end_inclusive: Option<u64>,
         expected_size: Option<u64>,
-        expected_sha256: Option<&Sha256Hex>,
+        expected_sha256: &Sha256Hex,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
-        let expected_sha256 = expected_sha256.cloned();
+        let expected_sha256 = expected_sha256.clone();
         Box::pin(async move {
             let blob_id = blob_ref.blob_id_in(&self.store_name)?;
 
@@ -510,12 +510,12 @@ impl BlobStore for S3EncryptedBlobStore {
                     &self.store_name,
                     blob_id,
                     Some(exp_pt_len),
-                    expected_sha256.as_ref(),
+                    Some(&expected_sha256),
                 );
             }
 
             let (footer, footer_etag, _total_ct_len) = self
-                .fetch_authenticated_footer(blob_id, expected_size, expected_sha256.as_ref())
+                .fetch_authenticated_footer(blob_id, expected_size, Some(&expected_sha256))
                 .await?;
             let plan = plan_lcb2_range(footer.header.plaintext_len, start, end_inclusive)
                 .map_err(|e| BlobError::BadRequest(format!("Invalid byte range: {e}")))?;

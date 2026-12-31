@@ -11,7 +11,7 @@ use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_transfers::security::resolve_and_enforce_upload_policy;
-use myctx_types::{AUDIT_ACTOR_UI, BlobRef, EffectiveScopes};
+use myctx_types::{AUDIT_ACTOR_UI, BlobRef, EffectiveScopes, Sha256Hex};
 use tokio::io::AsyncReadExt as _;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
@@ -332,7 +332,8 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
         .as_str()
         .context("uri string must be present")?;
     let blob_ref = BlobRef::parse_uri(uri).context("valid blob ref")?;
-    let mut opened = blobs.open_range(&blob_ref, 0, None, None, None).await?;
+    let sha256 = Sha256Hex::try_new(frag_json["sha256"].as_str().context("no sha256")?)?;
+    let mut opened = blobs.open_range(&blob_ref, 0, None, None, &sha256).await?;
     let mut read_back = Vec::new();
     opened.reader.read_to_end(&mut read_back).await?;
     assert_eq!(read_back, pdf_bytes);
@@ -617,6 +618,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     assert_eq!(store.as_str(), "local_enc");
     assert_eq!(parsed.staged.size_bytes(), pdf_bytes.len() as u64);
     let (blob_ref, blob_id) = (parsed.staged.blob_ref().clone(), *blob_id);
+    let sha256 = parsed.staged.sha256_hex().clone();
 
     // Ciphertext on disk must NOT contain plaintext marker.
     let (hh, jj) = blob_id.shard_components();
@@ -635,7 +637,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     );
 
     // Authenticated readback decrypts to exact original plaintext.
-    let mut opened = blobs.open_range(&blob_ref, 0, None, None, None).await?;
+    let mut opened = blobs.open_range(&blob_ref, 0, None, None, &sha256).await?;
     let mut decrypted = Vec::new();
     opened.reader.read_to_end(&mut decrypted).await?;
     assert_eq!(decrypted, pdf_bytes);
@@ -715,6 +717,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         .take()
         .context("expected staged encrypted upload for commit-error test")?;
     let commit_err_blob_ref = parsed_for_commit_err.staged.blob_ref().clone();
+    let commit_err_sha256 = parsed_for_commit_err.staged.sha256_hex().clone();
 
     let unreachable_pool = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(200))
@@ -745,7 +748,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
 
     // The StoreV1 ciphertext MUST remain intact and decryptable after a commit error.
     let mut preserved_opened = blobs
-        .open_range(&commit_err_blob_ref, 0, None, None, None)
+        .open_range(&commit_err_blob_ref, 0, None, None, &commit_err_sha256)
         .await
         .context("StoreV1 blob must NOT be deleted when commit_direct_upload fails")?;
     let mut preserved_plaintext = Vec::new();
@@ -765,7 +768,7 @@ async fn single_shot_streaming_pump_aborts_immediately_when_blob_store_fails() -
 
     use axum::body::to_bytes;
     use myctx_blobs::BlobRangeStream;
-    use myctx_types::{BlobError, BlobPutResult, Sha256Hex};
+    use myctx_types::{BlobError, BlobPutResult};
     use tokio::io::{AsyncRead, AsyncWriteExt as _};
 
     struct FailAfterPrefixBlobStore {
@@ -801,7 +804,7 @@ async fn single_shot_streaming_pump_aborts_immediately_when_blob_store_fails() -
             _offset: u64,
             _length: Option<u64>,
             _expected_size: Option<u64>,
-            _expected_sha256: Option<&Sha256Hex>,
+            _expected_sha256: &Sha256Hex,
         ) -> Pin<
             Box<dyn std::future::Future<Output = Result<BlobRangeStream, BlobError>> + Send + '_>,
         > {

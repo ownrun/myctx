@@ -63,7 +63,7 @@ impl StoredFile {
                 first,
                 Some(last),
                 self.known_size(),
-                Some(&self.checksum),
+                &self.checksum,
             )
             .await?)
     }
@@ -72,7 +72,7 @@ impl StoredFile {
     pub async fn open_all(&self) -> Result<BlobRangeStream, ServiceError> {
         Ok(self
             .store
-            .open_range(&self.blob, 0, None, self.known_size(), Some(&self.checksum))
+            .open_range(&self.blob, 0, None, self.known_size(), &self.checksum)
             .await?)
     }
 
@@ -224,7 +224,7 @@ impl BlobStore for DatabaseContents {
         start: u64,
         end_inclusive: Option<u64>,
         _expected_external_size: Option<u64>,
-        _expected_sha256: Option<&Sha256Hex>,
+        _expected_sha256: &Sha256Hex,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let file_id = self.file_id;
         Box::pin(async move {

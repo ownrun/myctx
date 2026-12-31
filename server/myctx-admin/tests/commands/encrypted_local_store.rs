@@ -822,7 +822,7 @@ async fn phase_gc_marker_name_mismatch_guard(
             0,
             None,
             Some(orphan_for_mismatch.size_bytes),
-            Some(&orphan_for_mismatch.sha256_hex),
+            &orphan_for_mismatch.sha256_hex,
         )
         .await?;
     let mut untouched_bytes = Vec::new();

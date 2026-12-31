@@ -71,7 +71,7 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
                 0,
                 None,
                 Some(put.size_bytes),
-                Some(&put.sha256_hex),
+                &put.sha256_hex,
             )
             .await?;
         let mut got = Vec::new();
@@ -96,7 +96,7 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
                     start,
                     Some(end),
                     Some(put.size_bytes),
-                    Some(&put.sha256_hex),
+                    &put.sha256_hex,
                 )
                 .await?;
             assert_eq!(range.content_length, end - start + 1);
@@ -455,7 +455,7 @@ async fn a_range_must_start_in_the_file_and_may_end_after_it(
     let put = fx.store.put(Box::pin(&b"0123456789"[..]), 1024).await?;
     let opened = fx
         .store
-        .open_range(&put.blob_ref, start, end, None, None)
+        .open_range(&put.blob_ref, start, end, None, &put.sha256_hex)
         .await;
     let Some(expected) = expected else {
         assert!(matches!(opened, Err(BlobError::BadRequest(_))));
@@ -521,7 +521,7 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     ] {
         let opened = fx
             .store
-            .open_range(&put.blob_ref, 0, None, Some(size), Some(sha256))
+            .open_range(&put.blob_ref, 0, None, Some(size), sha256)
             .await;
         assert_refused(opened, reason);
     }
@@ -582,7 +582,7 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     };
     let fifo_err = fx
         .store
-        .open_range(&fifo_ref, 0, None, None, None)
+        .open_range(&fifo_ref, 0, None, None, &put.sha256_hex)
         .await
         .err()
         .context("FIFO must be rejected")?;
@@ -593,7 +593,7 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     let refused = fs::File::open(&blob_path).is_err();
     let unreadable = fx
         .store
-        .open_range(&put.blob_ref, 0, None, None, None)
+        .open_range(&put.blob_ref, 0, None, None, &put.sha256_hex)
         .await;
     fs::set_permissions(&blob_path, fs::Permissions::from_mode(0o600))?;
     // The user root may read every file.

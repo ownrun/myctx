@@ -162,15 +162,17 @@ async fn read(
     start: usize,
     end: Option<usize>,
     size: Option<usize>,
+    contents: &[u8],
 ) -> Result<Vec<u8>> {
     let end = end.map(|end| end as u64);
     let size = size.map(|size| size as u64);
+    let sha256 = Sha256Hex::try_new(hex::encode(Sha256::digest(contents)))?;
     let mut opened = store
-        .open_range(file, start as u64, end, size, None)
+        .open_range(file, start as u64, end, size, &sha256)
         .await?;
-    let mut contents = Vec::new();
-    opened.reader.read_to_end(&mut contents).await?;
-    Ok(contents)
+    let mut read = Vec::new();
+    opened.reader.read_to_end(&mut read).await?;
+    Ok(read)
 }
 
 /// Reads a file in each way that a store has: in one request, by the size in the file, and in parts. The parts are
@@ -181,14 +183,14 @@ async fn check_file(store: &dyn BlobStore, id: &str, contents: &[u8]) -> Result<
         blob_id: BlobId::parse(id)?,
     };
     let size = contents.len();
-    assert!(read(store, &file, 0, None, Some(size)).await? == contents);
-    assert!(read(store, &file, 0, None, None).await? == contents);
+    assert!(read(store, &file, 0, None, Some(size), contents).await? == contents);
+    assert!(read(store, &file, 0, None, None, contents).await? == contents);
     let starts = [5, CHUNK - 3, CHUNK + 5];
     for start in starts.into_iter().filter(|start| start + 7 < size) {
-        let to_the_end = read(store, &file, start, None, Some(size)).await?;
+        let to_the_end = read(store, &file, start, None, Some(size), contents).await?;
         assert!(to_the_end == contents[start..], "from {start} of {id}");
         let end = start + 7;
-        let part = read(store, &file, start, Some(end), Some(size)).await?;
+        let part = read(store, &file, start, Some(end), Some(size), contents).await?;
         assert_eq!(part, contents[start..=end], "from {start} of {id}");
     }
     Ok(())
@@ -298,7 +300,10 @@ async fn a_store_without_encryption_names_files_by_their_hash() -> Result<()> {
         b"saved before",
     )?;
     let old = BlobRef::parse(uri).context("other URI")?;
-    assert_eq!(read(&store, &old, 0, None, None).await?, b"saved before");
+    assert_eq!(
+        read(&store, &old, 0, None, None, b"saved before").await?,
+        b"saved before"
+    );
     Ok(())
 }
 

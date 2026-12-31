@@ -240,7 +240,7 @@ async fn parts_of_separate_requests_become_one_readable_file() -> Result<()> {
     };
     let mut file = uploads
         .store
-        .open_range(&blob_ref, 0, None, Some(size), Some(&sha256))
+        .open_range(&blob_ref, 0, None, Some(size), &sha256)
         .await?;
     let mut read = Vec::new();
     file.reader.read_to_end(&mut read).await?;
@@ -272,7 +272,7 @@ async fn an_upload_of_any_size_can_be_read(#[case] size: usize) -> Result<()> {
     };
     let mut file = uploads
         .store
-        .open_range(&blob_ref, 0, None, Some(size as u64), Some(&sha256))
+        .open_range(&blob_ref, 0, None, Some(size as u64), &sha256)
         .await?;
     let mut read = Vec::new();
     file.reader.read_to_end(&mut read).await?;

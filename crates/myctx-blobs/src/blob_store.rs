@@ -27,7 +27,7 @@ pub trait BlobStore: Send + Sync {
 
     /// Open a managed blob for full or HTTP `Range` streaming.
     ///
-    /// The caller passes the size and the SHA-256 that it recorded, if it has them. A file with others is refused.
+    /// The caller passes the SHA-256 that it recorded, and the size if it has it. A file with others is refused.
     /// With the size, a store in S3 can read a small file with one request.
     ///
     /// In the stores of this crate, reading the whole file checks it against its SHA-256: damaged contents end with
@@ -38,7 +38,7 @@ pub trait BlobStore: Send + Sync {
         start: u64,
         end_inclusive: Option<u64>,
         expected_size: Option<u64>,
-        expected_sha256: Option<&Sha256Hex>,
+        expected_sha256: &Sha256Hex,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>>;
 
     /// The size of the file in bytes, without reading its contents. `None` if the store does not have it.

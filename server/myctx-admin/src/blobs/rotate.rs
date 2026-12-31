@@ -288,7 +288,7 @@ async fn rotate_gen_one_row_inner(
     }
 
     let stream = store
-        .open_range(&old_ref, 0, None, expected_size, Some(&expected_sha256))
+        .open_range(&old_ref, 0, None, expected_size, &expected_sha256)
         .await
         .with_context(|| format!("failed opening source blob {}", cand.uri))?;
     let max_bytes = stream.total_size;

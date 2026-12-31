@@ -62,7 +62,7 @@ async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_gc() -> Result
             0,
             None,
             Some(put.size_bytes),
-            Some(&put.sha256_hex),
+            &put.sha256_hex,
         )
         .await?;
     assert_eq!(mock.request_count(), 1);
@@ -77,7 +77,7 @@ async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_gc() -> Result
             5,
             Some(14),
             Some(put.size_bytes),
-            Some(&put.sha256_hex),
+            &put.sha256_hex,
         )
         .await?;
     assert_eq!(range.content_length, 10);
@@ -153,7 +153,7 @@ async fn s3_blob_store_multipart_streaming_r2_compliance_and_tamper_detection() 
             0,
             None,
             Some(put.size_bytes),
-            Some(&put.sha256_hex),
+            &put.sha256_hex,
         )
         .await?;
     let mut out = Vec::new();
@@ -168,7 +168,7 @@ async fn s3_blob_store_multipart_streaming_r2_compliance_and_tamper_detection() 
             boundary - 16,
             Some(boundary + 15),
             Some(put.size_bytes),
-            Some(&put.sha256_hex),
+            &put.sha256_hex,
         )
         .await?;
     let mut cross_bytes = Vec::new();
@@ -193,7 +193,7 @@ async fn s3_blob_store_multipart_streaming_r2_compliance_and_tamper_detection() 
             0,
             None,
             Some(put.size_bytes),
-            Some(&put.sha256_hex),
+            &put.sha256_hex,
         )
         .await?;
     let mut buf = Vec::new();
@@ -300,7 +300,7 @@ async fn s3_blob_store_maps_footer_416_and_range_200_and_full_span_206_tamper_to
             0,
             Some(1023),
             Some(put.size_bytes),
-            Some(&put.sha256_hex),
+            &put.sha256_hex,
         )
         .await
         .err()
@@ -321,7 +321,7 @@ async fn s3_blob_store_maps_footer_416_and_range_200_and_full_span_206_tamper_to
             0,
             Some(put.size_bytes - 1),
             Some(put.size_bytes),
-            Some(&put.sha256_hex),
+            &put.sha256_hex,
         )
         .await?;
     let mut partial = Vec::new();
@@ -342,7 +342,7 @@ async fn s3_blob_store_maps_footer_416_and_range_200_and_full_span_206_tamper_to
             0,
             None,
             Some(put.size_bytes),
-            Some(&put.sha256_hex),
+            &put.sha256_hex,
         )
         .await
         .err()
@@ -596,7 +596,7 @@ async fn a_large_file_with_another_length_or_without_an_etag_is_not_read() -> Re
                 0,
                 None,
                 Some(put.size_bytes),
-                Some(&put.sha256_hex),
+                &put.sha256_hex,
             )
             .await;
         let Err(BlobError::Internal(cause)) = read else {

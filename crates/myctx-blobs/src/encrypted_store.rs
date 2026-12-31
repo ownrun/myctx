@@ -141,7 +141,7 @@ impl BlobStore for EncryptedStore {
         start: u64,
         end_inclusive: Option<u64>,
         expected_size: Option<u64>,
-        expected_sha256: Option<&Sha256Hex>,
+        expected_sha256: &Sha256Hex,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         match self {
             Self::S3(s) => s.open_range(

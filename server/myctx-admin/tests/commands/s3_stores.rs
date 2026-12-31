@@ -452,8 +452,8 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         .await?;
 
         let mut options = s3_b2_g12.options().clone();
-        options.encryption.active_gen = GenerationId::FIRST;
-        let before_rotation =
+        options.encryption.active_gen = b2_gen2.gen_id;
+        let with_gen2 =
             S3EncryptedBlobStore::open(myb2_name.clone(), options, &b2_g12_creds, &parsed_srv)
                 .await?;
 
@@ -467,14 +467,14 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let g1_pub_upload_pt =
             b"%PDF-1.7\nPlaybook B object_committed published gen-1 file\n%%EOF".to_vec();
 
-        let put_g1_active = before_rotation.put(Box::pin(Cursor::new(g1_active_pt.clone())), 1024 * 1024)
+        let put_g1_active = s3_b2_g12.put(Box::pin(Cursor::new(g1_active_pt.clone())), 1024 * 1024)
             .await?;
-        let put_g1_arch = before_rotation.put(Box::pin(Cursor::new(g1_arch_pt.clone())), 1024 * 1024)
+        let put_g1_arch = s3_b2_g12.put(Box::pin(Cursor::new(g1_arch_pt.clone())), 1024 * 1024)
             .await?;
-        let put_g2_healthy = s3_b2_g12
+        let put_g2_healthy = with_gen2
             .put(Box::pin(Cursor::new(g2_healthy_pt.clone())), 1024 * 1024)
             .await?;
-        let put_g1_pub_up = before_rotation.put(
+        let put_g1_pub_up = s3_b2_g12.put(
                 Box::pin(Cursor::new(g1_pub_upload_pt.clone())),
                 1024 * 1024)
             .await?;
@@ -594,7 +594,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         .await?;
 
         // (c) `object_committed` with NO `context.record_versions` row (unpublished) -> drain MUST abort & delete S3 object!
-        let put_g1_unpub_up = before_rotation.put(
+        let put_g1_unpub_up = s3_b2_g12.put(
                 Box::pin(Cursor::new(
                     b"%PDF-1.7\nUnpublished object_committed\n%%EOF".to_vec(),
                 )),
@@ -629,7 +629,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         .await?;
 
         // (d) `completing` whose `context.record_versions` row IS already published -> drain MUST reconcile to `published`!
-        let put_g1_comp_pub = before_rotation.put(
+        let put_g1_comp_pub = s3_b2_g12.put(
                 Box::pin(Cursor::new(
                     b"%PDF-1.7\nPublished completing upload\n%%EOF".to_vec(),
                 )),
@@ -1347,7 +1347,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             0,
             None,
             Some(b2_extra_pt.len() as u64),
-            Some(&Sha256Hex::try_new(sha256_hex(&b2_extra_pt))?),
+            &Sha256Hex::try_new(sha256_hex(&b2_extra_pt))?,
         )
         .await?;
     let mut got_pt = Vec::new();
