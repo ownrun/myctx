@@ -21,7 +21,7 @@ mod lcb2;
 mod lcb2_stream;
 mod upload_state;
 
-pub use encryptor::Encryptor;
+pub use encryptor::{Lcb2Encryptor, encrypt_lcb2_bytes};
 pub use key_file::{
     KeyFileContents, KeyFileError, MAX_KEY_FILE_BYTES, MAX_STORE_RECIPIENTS, RecipientPolicy,
     RecoveryKey, StoreKeys, VerifiedKey, inspect_key_file,
@@ -29,10 +29,10 @@ pub use key_file::{
 pub use lcb2::{
     AuthenticatedLcb2Footer, FileKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
     Lcb2RangePlan, RecoveredBlobInfo, decrypt_lcb2_bytes, decrypt_lcb2_reader_to_writer,
-    encrypt_lcb2_bytes, lcb2_chunks, lcb2_ciphertext_len, open_lcb2_footer, plan_lcb2_range,
+    lcb2_chunks, lcb2_ciphertext_len, open_lcb2_footer, plan_lcb2_range,
 };
 pub use lcb2_stream::{
-    Lcb2StreamEncryptor, VerifiedBlobReport, build_lcb2_decrypt_stream,
+    LimitedLcb2Encryptor, VerifiedBlobReport, build_lcb2_decrypt_stream,
     encrypt_lcb2_stream_to_writer, verify_lcb2_blob_with_footer,
 };
 pub use upload_state::{

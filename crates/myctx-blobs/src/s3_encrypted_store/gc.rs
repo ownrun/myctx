@@ -14,7 +14,7 @@ use crate::options::{S3Credentials, S3Location};
 pub enum UploadCleanupError {
     /// Nothing was sent to S3.
     #[error("S3 key {key} does not belong to a file of this store")]
-    OtherKey { key: String },
+    OtherObject { key: String },
     #[error(transparent)]
     S3(#[from] S3Error),
 }
@@ -63,10 +63,10 @@ impl S3EncryptedGcStore {
     }
 
     /// `key`, if it is the key of a file of this store.
-    fn file_key<'a>(&self, key: &'a str) -> Result<&'a str, UploadCleanupError> {
+    fn own_object_key<'a>(&self, key: &'a str) -> Result<&'a str, UploadCleanupError> {
         self.blob_id_of_key(key)
             .map(|_own| key)
-            .ok_or_else(|| UploadCleanupError::OtherKey {
+            .ok_or_else(|| UploadCleanupError::OtherObject {
                 key: key.to_string(),
             })
     }
@@ -80,7 +80,7 @@ impl S3EncryptedGcStore {
         s3_key: &str,
         s3_upload_id: &str,
     ) -> Result<(), UploadCleanupError> {
-        let key = self.file_key(s3_key)?;
+        let key = self.own_object_key(s3_key)?;
         Ok(self
             .client
             .abort_multipart_upload(key, s3_upload_id)
@@ -89,7 +89,10 @@ impl S3EncryptedGcStore {
 
     /// Delete the object of an upload. The caller must know that nothing refers to it.
     pub async fn delete_uploaded_object(&self, s3_key: &str) -> Result<(), UploadCleanupError> {
-        Ok(self.client.delete_object(self.file_key(s3_key)?).await?)
+        Ok(self
+            .client
+            .delete_object(self.own_object_key(s3_key)?)
+            .await?)
     }
 }
 

@@ -86,7 +86,7 @@ pub fn max_chunks_per_part(part_bytes: u64) -> u32 {
 pub const MIN_CHUNKS_PER_PART: u32 = min_chunks_per_part(&S3Limits::DEFAULT) as u32;
 
 /// A provider must take at least a part of this size.
-pub const MIN_PROVIDER_PART_BYTES: u64 =
+pub const MIN_PROVIDER_MAX_PART_BYTES: u64 =
     MIN_CHUNKS_PER_PART as u64 * LCB2_FULL_RECORD_BYTES + LCB2_FOOTER_BYTES;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

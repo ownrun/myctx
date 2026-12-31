@@ -8,8 +8,8 @@
 //! what happened, or try again. An answer that S3 may not give, such as another range than the one asked for, is an
 //! error.
 //!
-//! [`PartWriter`] sends an object of unknown size in parts. If it is dropped before the end, it deletes them in the
-//! background.
+//! [`MultipartObjectWriter`] sends an object of unknown size in parts. If it is dropped before the end, it deletes them in
+//! the background.
 //!
 //! It uses the network, but no files. It logs a request that it sends again, an error of S3 that it cannot read, and
 //! parts that it could not delete. The types of a login never show their value, and the header with the signature is
@@ -17,7 +17,7 @@
 
 mod client;
 mod connection;
-mod part_writer;
+mod multipart_object_writer;
 mod types;
 mod xml;
 
@@ -26,5 +26,5 @@ pub use connection::{
     S3AccessKeyId, S3Connection, S3Credentials, S3Limits, S3SecretAccessKey, S3SessionToken,
     S3SseMode,
 };
-pub use part_writer::{PartWriter, PartWriterError};
+pub use multipart_object_writer::{MultipartObjectWriter, MultipartObjectWriterError};
 pub use types::{ByteRange, CompletedPart, PutCondition, S3Error};

@@ -60,7 +60,7 @@ mod upload;
 
 use std::sync::{Arc, Weak};
 
-use myctx_blobs::uploads::{ResumeUploadError, ResumedUpload, Uploads};
+use myctx_blobs::uploads::{MultipartUploadStore, ResumeUploadError, ResumedUpload};
 use myctx_types::UploadUuid;
 use tokio::sync::OwnedMutexGuard;
 
@@ -76,21 +76,21 @@ impl FileTransfers {
     /// Returns `true` when the active `default_store` is a writable S3 store capable of
     /// resumable multipart uploads.
     pub fn is_s3_default_store(&self) -> bool {
-        self.default_uploads().is_some()
+        self.default_multipart_upload_store().is_some()
     }
 
     /// Effective single-shot upload cutoff in bytes for the current `default_store`.
     pub fn default_upload_cutoff_bytes(&self) -> u64 {
-        match self.default_uploads() {
-            Some(uploads) => uploads.cutoff_bytes(),
+        match self.default_multipart_upload_store() {
+            Some(upload_store) => upload_store.cutoff_bytes(),
             None => self.options.upload_cutoff_bytes,
         }
     }
 
-    fn default_uploads(&self) -> Option<Uploads> {
+    fn default_multipart_upload_store(&self) -> Option<MultipartUploadStore> {
         let registry = self.registry.as_ref()?;
-        let uploads = registry.uploads(registry.default_store_name())?;
-        uploads.accepts_uploads().then_some(uploads)
+        let upload_store = registry.multipart_upload_store(registry.default_store_name())?;
+        upload_store.accepts_uploads().then_some(upload_store)
     }
 
     fn resume_session_upload(
@@ -104,19 +104,19 @@ impl FileTransfers {
                 "S3 store registry is not available for this upload session.",
             ));
         };
-        let Some(uploads) = registry.uploads(&session.store_name) else {
+        let Some(upload_store) = registry.multipart_upload_store(&session.store_name) else {
             return Err(UploadError::coded(
                 UploadErrorCode::GenerationRevoked,
                 "Upload store is no longer configured on this server.",
             ));
         };
-        if require_writable_policy && !uploads.accepts_uploads() {
+        if require_writable_policy && !upload_store.accepts_uploads() {
             return Err(UploadError::coded(
                 UploadErrorCode::GenerationRevoked,
                 "Upload store is read-only and cannot accept multipart writes.",
             ));
         }
-        uploads
+        upload_store
             .resume_upload(&session.upload)
             .map_err(|err| match err {
                 ResumeUploadError::Internal(err) => err.into(),

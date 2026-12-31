@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use jiff::fmt::friendly::SpanPrinter;
-use myctx_blobs::options::{MIN_CHUNKS_PER_PART, MIN_PROVIDER_PART_BYTES};
+use myctx_blobs::options::{MIN_CHUNKS_PER_PART, MIN_PROVIDER_MAX_PART_BYTES};
 use nutype::nutype;
 
 use crate::duration::deserialize_duration;
@@ -86,7 +86,7 @@ pub struct ChunksPerPart(u32);
 /// The largest part that a provider takes. The fewest chunks of a part must fit into it.
 #[nutype(
     const_fn,
-    validate(with = u64_within::<MIN_PROVIDER_PART_BYTES, NO_MAX>, error = NumberOutsideLimit),
+    validate(with = u64_within::<MIN_PROVIDER_MAX_PART_BYTES, NO_MAX>, error = NumberOutsideLimit),
     derive(Debug, Clone, Copy, PartialEq, Eq)
 )]
 pub struct ProviderPartBytes(u64);

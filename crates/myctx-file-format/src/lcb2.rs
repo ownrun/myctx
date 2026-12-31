@@ -13,7 +13,6 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::encryptor::Encryptor;
 use crate::key_file::{GenerationKey, RecoveryKey, StoreKeys, VerifiedKey};
 
 /// Fixed plaintext chunk size for `LCB2` encrypted records (`2^20` = 1 MiB).
@@ -775,24 +774,6 @@ impl RecordSealer {
     }
 }
 
-/// Encrypt an in-memory plaintext buffer into a complete `LCB2` object (`records || 160B footer`).
-/// Returns `(ciphertext, plaintext_sha256)`.
-pub fn encrypt_lcb2_bytes(
-    plaintext: &[u8],
-    key: &VerifiedKey,
-    blob_id: BlobId,
-) -> Result<(Vec<u8>, [u8; 32]), Lcb2Error> {
-    let plaintext_len = plaintext.len() as u64;
-    let expected_ct_len =
-        lcb2_ciphertext_len(plaintext_len).ok_or(Lcb2Error::TooLong(plaintext_len))?;
-    let mut out = Vec::with_capacity(usize::try_from(expected_ct_len).unwrap_or(0));
-    let mut encryptor = Encryptor::new(key.clone(), blob_id)?;
-    encryptor.push(plaintext, &mut out)?;
-    let plaintext_sha256 = encryptor.finish(&mut out)?;
-    debug_assert_eq!(out.len() as u64, expected_ct_len);
-    Ok((out, plaintext_sha256))
-}
-
 /// Decrypts the records of one file, or of a range of it, in their order.
 ///
 /// Whoever reads the whole file gets its last chunk only if the hash of all chunks is the one in the footer.
@@ -1013,6 +994,7 @@ pub(crate) mod tests {
     use rstest::rstest;
 
     use super::*;
+    use crate::encryptor::encrypt_lcb2_bytes;
     use crate::key_file::tests::{store_keys, verified_key};
 
     pub(crate) fn test_store_id() -> Result<StoreId> {

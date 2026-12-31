@@ -16,7 +16,7 @@ use crate::key_files::OpenStoreError;
 use crate::local_plaintext_store::LocalPlaintextBlobStore;
 use crate::options::{EncryptedStoreOptions, RecipientPolicy, StoreOptions};
 use crate::overlap::{OverlapError, refuse_overlapping_stores};
-use crate::uploads::Uploads;
+use crate::uploads::MultipartUploadStore;
 
 /// Concrete backend entry managed by [`StoreRegistry`].
 #[derive(Clone, Debug)]
@@ -260,9 +260,11 @@ impl StoreRegistry {
     }
 
     /// For uploads in parts. Only a store in S3 has them.
-    pub fn uploads(&self, name: &StoreName) -> Option<Uploads> {
+    pub fn multipart_upload_store(&self, name: &StoreName) -> Option<MultipartUploadStore> {
         match self.stores.get(name) {
-            Some(ManagedStore::Encrypted(EncryptedStore::S3(s3))) => Some(Uploads::new(s3.clone())),
+            Some(ManagedStore::Encrypted(EncryptedStore::S3(s3))) => {
+                Some(MultipartUploadStore::new(s3.clone()))
+            }
             _ => None,
         }
     }

@@ -10,7 +10,7 @@ use myctx_types::{BlobId, GenerationId, Sha256Hex, StoreId};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_util::io::StreamReader;
 
-use crate::encryptor::Encryptor;
+use crate::encryptor::Lcb2Encryptor;
 use crate::key_file::VerifiedKey;
 use crate::lcb2::{
     AuthenticatedLcb2Footer, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, Lcb2FooterHeader,
@@ -32,7 +32,7 @@ pub struct VerifiedBlobReport {
     pub full_payload_verified: bool,
 }
 
-/// Final summary emitted by [`Lcb2StreamEncryptor::finish`] and [`encrypt_lcb2_stream_to_writer`].
+/// Final summary emitted by [`LimitedLcb2Encryptor::finish`] and [`encrypt_lcb2_stream_to_writer`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lcb2EncryptedStreamSummary {
     pub plaintext_len: u64,
@@ -40,24 +40,24 @@ pub struct Lcb2EncryptedStreamSummary {
     pub plaintext_sha256_hex: Sha256Hex,
 }
 
-/// An [`Encryptor`] for a whole file with a size limit.
-pub struct Lcb2StreamEncryptor {
-    encryptor: Encryptor,
+/// An [`Lcb2Encryptor`] for a whole file with a size limit.
+pub struct LimitedLcb2Encryptor {
+    encryptor: Lcb2Encryptor,
     max_bytes: u64,
     plaintext_len: u64,
 }
 
-impl Lcb2StreamEncryptor {
+impl LimitedLcb2Encryptor {
     pub fn new(key: VerifiedKey, blob_id: BlobId, max_bytes: u64) -> Result<Self, BlobError> {
         Ok(Self {
-            encryptor: Encryptor::new(key, blob_id).map_err(anyhow::Error::from)?,
+            encryptor: Lcb2Encryptor::new(key, blob_id).map_err(anyhow::Error::from)?,
             max_bytes,
             plaintext_len: 0,
         })
     }
 
-    /// Like [`Encryptor::push`]. Refuses `data` if the file would be larger than the limit.
-    pub fn push_plaintext(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result<(), BlobError> {
+    /// Like [`Lcb2Encryptor::push`]. Refuses `data` if the file would be larger than the limit.
+    pub fn push(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result<(), BlobError> {
         let plaintext_len = self.plaintext_len.saturating_add(data.len() as u64);
         if plaintext_len > self.max_bytes {
             return Err(BlobError::PayloadTooLarge(format!(
@@ -77,7 +77,7 @@ impl Lcb2StreamEncryptor {
         Ok(())
     }
 
-    /// Like [`Encryptor::finish`].
+    /// Like [`Lcb2Encryptor::finish`].
     pub fn finish(self, out: &mut Vec<u8>) -> Result<Lcb2EncryptedStreamSummary, BlobError> {
         let plaintext_sha256 = self
             .encryptor
@@ -93,7 +93,7 @@ impl Lcb2StreamEncryptor {
     }
 }
 
-/// Stream plaintext from `reader` through [`Lcb2StreamEncryptor`] into `writer` with O(1) RAM.
+/// Stream plaintext from `reader` through [`LimitedLcb2Encryptor`] into `writer` with O(1) RAM.
 pub async fn encrypt_lcb2_stream_to_writer<R, W>(
     mut reader: R,
     mut writer: W,
@@ -105,7 +105,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut encryptor = Lcb2StreamEncryptor::new(key, blob_id, max_bytes)?;
+    let mut encryptor = LimitedLcb2Encryptor::new(key, blob_id, max_bytes)?;
     let mut read_buf = vec![0u8; STREAM_READ_CHUNK_BYTES];
     let mut ct_buf =
         Vec::with_capacity(LCB2_FULL_RECORD_BYTES as usize + LCB2_FOOTER_BYTES as usize);
@@ -115,7 +115,7 @@ where
         if n == 0 {
             break;
         }
-        encryptor.push_plaintext(&read_buf[..n], &mut ct_buf)?;
+        encryptor.push(&read_buf[..n], &mut ct_buf)?;
         if !ct_buf.is_empty() {
             writer.write_all(&ct_buf).await.map_err(BlobError::Io)?;
             ct_buf.clear();
@@ -297,11 +297,12 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+    use crate::encryptor::encrypt_lcb2_bytes;
     use crate::key_file::tests::{store_keys, verified_key};
     use crate::key_file::{GenerationKey, RecoveryKey};
     use crate::lcb2::{
         LCB2_CHUNK_BYTES, Lcb2Error, decrypt_lcb2_bytes, decrypt_lcb2_reader_to_writer,
-        encrypt_lcb2_bytes, open_lcb2_footer, seal_lcb2_footer,
+        open_lcb2_footer, seal_lcb2_footer,
     };
 
     #[tokio::test]

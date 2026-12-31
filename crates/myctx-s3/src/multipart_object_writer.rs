@@ -13,7 +13,7 @@ use crate::types::{CompletedPart, S3Error};
 /// lifecycle rule of the bucket deletes them.
 ///
 /// After a part that failed, or that nobody waited for, only the clean-up is left: the object would miss that part.
-pub struct PartWriter {
+pub struct MultipartObjectWriter {
     client: S3Client,
     key: String,
     upload_id: String,
@@ -28,7 +28,7 @@ pub struct PartWriter {
 
 /// Which request failed.
 #[derive(Debug, thiserror::Error)]
-pub enum PartWriterError {
+pub enum MultipartObjectWriterError {
     #[error("S3 CreateMultipartUpload failed")]
     Start(#[source] S3Error),
     #[error("S3 UploadPart {number} failed")]
@@ -44,18 +44,18 @@ pub enum PartWriterError {
     Join(#[source] S3Error),
 }
 
-impl PartWriter {
+impl MultipartObjectWriter {
     /// S3 refuses parts of less than [`S3Limits::min_part_bytes`](crate::S3Limits::min_part_bytes), except the last one,
     /// and more than [`S3Limits::max_parts`](crate::S3Limits::max_parts).
     pub async fn start(
         client: S3Client,
         key: String,
         part_bytes: NonZeroUsize,
-    ) -> Result<Self, PartWriterError> {
+    ) -> Result<Self, MultipartObjectWriterError> {
         let upload_id = client
             .create_multipart_upload(&key)
             .await
-            .map_err(PartWriterError::Start)?;
+            .map_err(MultipartObjectWriterError::Start)?;
         Ok(Self {
             client,
             key,
@@ -73,7 +73,7 @@ impl PartWriter {
         &mut self.buffer
     }
 
-    pub async fn send_full_parts(&mut self) -> Result<(), PartWriterError> {
+    pub async fn send_full_parts(&mut self) -> Result<(), MultipartObjectWriterError> {
         while self.buffer.len() >= self.part_bytes.get() {
             let rest = self.buffer.split_off(self.part_bytes.get());
             let part = std::mem::replace(&mut self.buffer, rest);
@@ -84,8 +84,8 @@ impl PartWriter {
 
     /// Sends the rest of the buffer as the last part, and joins the parts. Deletes them if that fails.
     ///
-    /// After [`PartWriterError::Join`] the object can exist, if only the answer of S3 was lost.
-    pub async fn finish(mut self) -> Result<(), PartWriterError> {
+    /// After [`MultipartObjectWriterError::Join`] the object can exist, if only the answer of S3 was lost.
+    pub async fn finish(mut self) -> Result<(), MultipartObjectWriterError> {
         let joined = self.send_last_and_join().await;
         if joined.is_ok() {
             self.is_open = false;
@@ -102,7 +102,7 @@ impl PartWriter {
         self.is_open = false;
     }
 
-    async fn send_last_and_join(&mut self) -> Result<(), PartWriterError> {
+    async fn send_last_and_join(&mut self) -> Result<(), MultipartObjectWriterError> {
         let last = std::mem::take(&mut self.buffer);
         if !last.is_empty() || self.begun == 0 {
             self.send(last).await?;
@@ -111,11 +111,11 @@ impl PartWriter {
         self.client
             .complete_multipart_upload(&self.key, &self.upload_id, &self.sent)
             .await
-            .map_err(PartWriterError::Join)?;
+            .map_err(MultipartObjectWriterError::Join)?;
         Ok(())
     }
 
-    async fn send(&mut self, part: Vec<u8>) -> Result<(), PartWriterError> {
+    async fn send(&mut self, part: Vec<u8>) -> Result<(), MultipartObjectWriterError> {
         self.refuse_missing_part()?;
         self.begun += 1;
         let number = self.begun;
@@ -123,20 +123,20 @@ impl PartWriter {
             .client
             .upload_part(&self.key, &self.upload_id, number, Bytes::from(part))
             .await
-            .map_err(|source| PartWriterError::Part { number, source })?;
+            .map_err(|source| MultipartObjectWriterError::Part { number, source })?;
         self.sent.push(sent);
         Ok(())
     }
 
-    fn refuse_missing_part(&self) -> Result<(), PartWriterError> {
+    fn refuse_missing_part(&self) -> Result<(), MultipartObjectWriterError> {
         if self.sent.len() < self.begun as usize {
-            return Err(PartWriterError::Missing(self.begun));
+            return Err(MultipartObjectWriterError::Missing(self.begun));
         }
         Ok(())
     }
 }
 
-impl Drop for PartWriter {
+impl Drop for MultipartObjectWriter {
     fn drop(&mut self) {
         if !self.is_open {
             return;
@@ -172,13 +172,13 @@ mod tests {
     use super::*;
     use crate::client::tests::test_s3_connection_and_creds;
 
-    async fn start(part_bytes: usize) -> Result<(MockS3Server, PartWriter)> {
-        let mock = MockS3Server::start_with_min_part_bytes("part-writer", 0).await?;
+    async fn start(part_bytes: usize) -> Result<(MockS3Server, MultipartObjectWriter)> {
+        let mock = MockS3Server::start_with_min_part_bytes("object-writer", 0).await?;
         let (connection, credentials) =
             test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 10)?;
         let client = S3Client::new(&connection, &credentials)?;
         let part_bytes = NonZeroUsize::new(part_bytes).context("no size")?;
-        let writer = PartWriter::start(client, "a/file".to_string(), part_bytes).await?;
+        let writer = MultipartObjectWriter::start(client, "a/file".to_string(), part_bytes).await?;
         Ok((mock, writer))
     }
 
@@ -226,7 +226,7 @@ mod tests {
         let finished = writer.finish().await;
         assert!(matches!(
             finished,
-            Err(PartWriterError::Part { number: 2, .. })
+            Err(MultipartObjectWriterError::Part { number: 2, .. })
         ));
         assert_eq!(mock.active_multipart_uploads(), 0);
         assert_eq!(mock.get_raw_object("a/file"), None);
@@ -254,7 +254,7 @@ mod tests {
         assert_eq!(sent.is_err(), more == 10, "{sent:?}");
         let finished = writer.finish().await;
         assert!(
-            matches!(finished, Err(PartWriterError::Missing(1))),
+            matches!(finished, Err(MultipartObjectWriterError::Missing(1))),
             "{finished:?}"
         );
         assert_eq!(mock.get_raw_object("a/file"), None);
@@ -269,7 +269,7 @@ mod tests {
         mock.inject_complete_http200_error("InternalError", "not now");
         assert!(matches!(
             writer.finish().await,
-            Err(PartWriterError::Join(_))
+            Err(MultipartObjectWriterError::Join(_))
         ));
         assert_eq!(mock.active_multipart_uploads(), 0);
         Ok(())

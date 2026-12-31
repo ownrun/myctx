@@ -36,7 +36,7 @@ async fn registry_routes_writes_to_default_s3_and_reads_coexisting_local_and_s3(
     ]);
     let registry = StoreRegistry::open(s3_fx.store_name.clone(), stores).await?;
     assert_eq!(registry.default_store_name(), &s3_fx.store_name);
-    assert!(registry.uploads(&s3_fx.store_name).is_some());
+    assert!(registry.multipart_upload_store(&s3_fx.store_name).is_some());
 
     // New write via registry goes to default_store ("my_r2")
     let s3_put = registry
@@ -104,9 +104,17 @@ async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
     let registry = StoreRegistry::open(enc_fx.store_name.clone(), stores).await?;
 
     assert_eq!(registry.default_store_name(), &enc_fx.store_name);
-    assert!(registry.uploads(&s3_fx.store_name).is_some());
-    assert!(registry.uploads(&enc_fx.store_name).is_none());
-    assert!(registry.uploads(&local_plaintext_name).is_none());
+    assert!(registry.multipart_upload_store(&s3_fx.store_name).is_some());
+    assert!(
+        registry
+            .multipart_upload_store(&enc_fx.store_name)
+            .is_none()
+    );
+    assert!(
+        registry
+            .multipart_upload_store(&local_plaintext_name)
+            .is_none()
+    );
 
     // Default write goes to LocalEncrypted
     let enc_put = registry

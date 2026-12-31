@@ -8,11 +8,11 @@ use bytes::Bytes;
 use myctx_age_keys::AgeIdentities;
 use myctx_file_format::{
     AuthenticatedLcb2Footer, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, Lcb2RangePlan,
-    Lcb2StreamEncryptor, StoreKeys, VerifiedBlobReport, VerifiedKey, build_lcb2_decrypt_stream,
+    LimitedLcb2Encryptor, StoreKeys, VerifiedBlobReport, VerifiedKey, build_lcb2_decrypt_stream,
     encrypt_lcb2_bytes, lcb2_ciphertext_len, open_lcb2_footer, plan_lcb2_range,
     verify_lcb2_blob_with_footer,
 };
-use myctx_s3::{ByteRange, PartWriter, PutCondition, S3Client, S3Error};
+use myctx_s3::{ByteRange, MultipartObjectWriter, PutCondition, S3Client, S3Error};
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
@@ -269,11 +269,11 @@ impl S3EncryptedBlobStore {
         let part_ct_target = (u64::from(chunks_per_part) * LCB2_FULL_RECORD_BYTES) as usize;
 
         let part_bytes = NonZeroUsize::new(part_ct_target).context("a part without chunks")?;
-        let mut parts = PartWriter::start(self.client.clone(), key, part_bytes)
+        let mut parts = MultipartObjectWriter::start(self.client.clone(), key, part_bytes)
             .await
             .map_err(anyhow::Error::from)?;
         let encrypted = async {
-            let mut encryptor = Lcb2StreamEncryptor::new(encryption_key, blob_id, max_bytes)?;
+            let mut encryptor = LimitedLcb2Encryptor::new(encryption_key, blob_id, max_bytes)?;
             parts
                 .buffer()
                 .reserve(part_ct_target + LCB2_FULL_RECORD_BYTES as usize);
@@ -288,7 +288,7 @@ impl S3EncryptedBlobStore {
                 if n == 0 {
                     break;
                 }
-                encryptor.push_plaintext(&read_scratch[..n], parts.buffer())?;
+                encryptor.push(&read_scratch[..n], parts.buffer())?;
                 parts.send_full_parts().await.map_err(anyhow::Error::from)?;
             }
             encryptor.finish(parts.buffer())

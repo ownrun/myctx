@@ -5,7 +5,7 @@ use myctx_test_stores::TestS3Fixture;
 use myctx_types::{EffectiveScopes, RecordLevel, RecordUuid, UserId, Username};
 use uuid::Uuid;
 
-use super::types::{compute_multipart_framing, is_definite_business_rejection};
+use super::types::{is_definite_business_rejection, plan_multipart_upload};
 use super::*;
 use crate::error::{UploadError, UploadErrorCode};
 use crate::options::FileOptions;
@@ -15,18 +15,18 @@ use crate::test_support::test_options;
 async fn an_upload_in_parts_keeps_to_the_limits_of_the_settings() -> Result<()> {
     let options = test_options();
     let s3 = TestS3Fixture::open_new("test-bucket", "my_s3", "prod", 1024, 5, 0).await?;
-    let uploads = Uploads::new(Arc::new(s3.store));
-    let empty_file = compute_multipart_framing(0, &options, &uploads);
+    let upload_store = MultipartUploadStore::new(Arc::new(s3.store));
+    let empty_file = plan_multipart_upload(0, &options, &upload_store);
     assert!(matches!(empty_file, Err(ServiceError::Invalid(_))));
-    compute_multipart_framing(options.max_blob_bytes, &options, &uploads)?;
-    let large_file = compute_multipart_framing(options.max_blob_bytes + 1, &options, &uploads);
+    plan_multipart_upload(options.max_blob_bytes, &options, &upload_store)?;
+    let large_file = plan_multipart_upload(options.max_blob_bytes + 1, &options, &upload_store);
     assert!(matches!(large_file, Err(ServiceError::TooLarge(_))));
 
     let options = FileOptions {
         max_proxied_chunks_per_part: 4,
         ..options
     };
-    let large_part = compute_multipart_framing(options.max_blob_bytes, &options, &uploads);
+    let large_part = plan_multipart_upload(options.max_blob_bytes, &options, &upload_store);
     assert!(matches!(large_part, Err(ServiceError::TooLarge(_))));
     Ok(())
 }

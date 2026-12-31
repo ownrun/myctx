@@ -2,7 +2,7 @@ use myctx_types::BlobId;
 use sha2::{Digest as _, Sha256};
 
 use crate::key_file::VerifiedKey;
-use crate::lcb2::{FileKey, LCB2_CHUNK_BYTES, Lcb2Error, RecordSealer};
+use crate::lcb2::{FileKey, LCB2_CHUNK_BYTES, Lcb2Error, RecordSealer, lcb2_ciphertext_len};
 
 /// Divides the contents of a file into chunks and encrypts them: a whole file, or one part of an upload.
 ///
@@ -10,13 +10,13 @@ use crate::lcb2::{FileKey, LCB2_CHUNK_BYTES, Lcb2Error, RecordSealer};
 /// Nobody has to know the size before. Only [`Self::finish`] makes a file that can be opened.
 ///
 /// It has no `Debug`, because that would show the contents.
-pub struct Encryptor {
+pub struct Lcb2Encryptor {
     sealer: RecordSealer,
     /// At most one chunk.
     pending: Vec<u8>,
 }
 
-impl Encryptor {
+impl Lcb2Encryptor {
     /// Starts a file with a new key.
     pub fn new(key: VerifiedKey, blob_id: BlobId) -> Result<Self, Lcb2Error> {
         Self::resume(key, blob_id, FileKey::generate(), 0, Sha256::new())
@@ -86,6 +86,24 @@ impl Encryptor {
     }
 }
 
+/// Encrypt an in-memory plaintext buffer into a complete `LCB2` object (`records || 160B footer`).
+/// Returns `(ciphertext, plaintext_sha256)`.
+pub fn encrypt_lcb2_bytes(
+    plaintext: &[u8],
+    key: &VerifiedKey,
+    blob_id: BlobId,
+) -> Result<(Vec<u8>, [u8; 32]), Lcb2Error> {
+    let plaintext_len = plaintext.len() as u64;
+    let expected_ct_len =
+        lcb2_ciphertext_len(plaintext_len).ok_or(Lcb2Error::TooLong(plaintext_len))?;
+    let mut out = Vec::with_capacity(usize::try_from(expected_ct_len).unwrap_or(0));
+    let mut encryptor = Lcb2Encryptor::new(key.clone(), blob_id)?;
+    encryptor.push(plaintext, &mut out)?;
+    let plaintext_sha256 = encryptor.finish(&mut out)?;
+    debug_assert_eq!(out.len() as u64, expected_ct_len);
+    Ok((out, plaintext_sha256))
+}
+
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
@@ -103,8 +121,8 @@ mod tests {
         (0..len).map(|i| (i % 251) as u8).collect()
     }
 
-    fn new_file() -> Result<Encryptor> {
-        Ok(Encryptor::new(fixed_key()?, test_blob_id()?)?)
+    fn new_file() -> Result<Lcb2Encryptor> {
+        Ok(Lcb2Encryptor::new(fixed_key()?, test_blob_id()?)?)
     }
 
     #[rstest]
@@ -139,7 +157,7 @@ mod tests {
         let mut checkpoint = serialize_sha256_checkpoint(&Sha256::new());
         let parts: Vec<_> = contents.chunks(CHUNKS_PER_PART * MIB).collect();
         parts.iter().enumerate().try_for_each(|(index, part)| {
-            let mut encryptor = Encryptor::resume(
+            let mut encryptor = Lcb2Encryptor::resume(
                 fixed_key()?,
                 test_blob_id()?,
                 fixed_file_key()?,
@@ -180,7 +198,7 @@ mod tests {
 
     #[test]
     fn contents_that_end_too_early_make_no_file() -> Result<()> {
-        let nothing_followed = |out: &mut Vec<u8>| -> Result<Encryptor> {
+        let nothing_followed = |out: &mut Vec<u8>| -> Result<Lcb2Encryptor> {
             let mut encryptor = new_file()?;
             encryptor.push(&contents(MIB), out)?;
             encryptor.more_follows(out)?;

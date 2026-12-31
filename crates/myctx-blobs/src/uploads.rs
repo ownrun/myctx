@@ -15,7 +15,7 @@ use futures_util::future::{Either, select};
 use futures_util::{Stream, StreamExt as _};
 pub use myctx_file_format::CheckpointError;
 use myctx_file_format::{
-    Encryptor, FileKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
+    FileKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, Lcb2Encryptor,
     SHA256_CHECKPOINT_BYTES, VerifiedKey, deserialize_sha256_checkpoint, lcb2_chunks,
     lcb2_ciphertext_len, open_lcb2_footer, serialize_sha256_checkpoint, unwrap_file_key,
     wrap_file_key,
@@ -31,14 +31,14 @@ use crate::s3_encrypted_store::{S3EncryptedBlobStore, UploadCleanupError};
 
 /// How a file is divided into parts. Each part has whole chunks, only the last one can end earlier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MultipartFraming {
+pub struct MultipartUploadPlan {
     pub total_size_bytes: u64,
     pub chunks_per_part: u32,
     pub part_size_bytes: u64,
     pub total_parts: u32,
 }
 
-impl MultipartFraming {
+impl MultipartUploadPlan {
     /// Divides a file into parts of the same size, only the last one can be smaller. Cloudflare R2 demands this.
     ///
     /// Refused if the file, or a part of it, is larger than the provider or the server allows. The table for unfinished
@@ -71,7 +71,7 @@ impl MultipartFraming {
 
 /// What the caller must save between the requests of one upload, in the form it is saved.
 ///
-/// The caller must protect it from changes. [`Uploads::resume_upload`] checks the store,
+/// The caller must protect it from changes. [`MultipartUploadStore::resume_upload`] checks the store,
 /// its prefix and the key, and the wrapped key opens only for the same store, generation, blob and size. But
 /// a checkpoint of another upload is not noticed, and gives the file a wrong hash.
 #[derive(Clone)]
@@ -79,7 +79,7 @@ pub struct SavedUpload {
     pub store_id: StoreId,
     pub blob_id: BlobId,
     pub s3_key: String,
-    /// Empty until [`Uploads::start_upload`] returned it.
+    /// Empty until [`MultipartUploadStore::start_upload`] returned it.
     pub s3_upload_id: Option<String>,
     pub chunks_per_part: u32,
     pub gen_id: GenerationId,
@@ -89,9 +89,9 @@ pub struct SavedUpload {
     pub total_size_bytes: u64,
     pub part_size_bytes: u64,
     pub total_parts: u32,
-    /// From [`PartHash::Checkpoint`] of the part before.
+    /// From [`RunningHash::Checkpoint`] of the part before.
     pub sha256_checkpoint: Option<Vec<u8>>,
-    /// From [`PartHash::Final`].
+    /// From [`RunningHash::Final`].
     pub computed_sha256: Option<Sha256Hex>,
 }
 
@@ -116,9 +116,9 @@ pub enum ResumeUploadError {
 /// The uploads in parts to one store in S3. It cannot list or read the files of the store, and deletes one only by its
 /// key.
 #[derive(Clone, Debug)]
-pub struct Uploads(Arc<S3EncryptedBlobStore>);
+pub struct MultipartUploadStore(Arc<S3EncryptedBlobStore>);
 
-impl Uploads {
+impl MultipartUploadStore {
     pub fn new(store: Arc<S3EncryptedBlobStore>) -> Self {
         Self(store)
     }
@@ -137,13 +137,13 @@ impl Uploads {
         self.0.options().upload_cutoff_bytes
     }
 
-    /// See [`MultipartFraming::compute`].
-    pub fn framing(
+    /// See [`MultipartUploadPlan::compute`].
+    pub fn plan(
         &self,
         total_size_bytes: u64,
         max_proxied_chunks_per_part: u32,
-    ) -> Result<MultipartFraming, BlobError> {
-        MultipartFraming::compute(
+    ) -> Result<MultipartUploadPlan, BlobError> {
+        MultipartUploadPlan::compute(
             total_size_bytes,
             max_proxied_chunks_per_part,
             self.0.options(),
@@ -151,7 +151,7 @@ impl Uploads {
     }
 
     /// Choose the blob and make its key. Save the result before [`Self::start_upload`].
-    pub fn new_upload(&self, framing: &MultipartFraming) -> Result<SavedUpload, BlobError> {
+    pub fn new_upload(&self, plan: &MultipartUploadPlan) -> Result<SavedUpload, BlobError> {
         let store_id = self.0.keys().store_id();
         let encryption_key = self.0.keys().key_for_writing(
             self.0.store_name(),
@@ -163,7 +163,7 @@ impl Uploads {
         let wrapped_key = wrap_file_key(
             &encryption_key,
             blob_id,
-            framing.total_size_bytes,
+            plan.total_size_bytes,
             &FileKey::generate(),
         )
         .map_err(anyhow::Error::from)?;
@@ -173,13 +173,13 @@ impl Uploads {
             blob_id,
             s3_key: self.0.options().location.blob_object_key(blob_id),
             s3_upload_id: None,
-            chunks_per_part: framing.chunks_per_part,
+            chunks_per_part: plan.chunks_per_part,
             gen_id: encryption_key.gen_id(),
             gen_commitment,
             encrypted_dek: Some(wrapped_key.to_vec()),
-            total_size_bytes: framing.total_size_bytes,
-            part_size_bytes: framing.part_size_bytes,
-            total_parts: framing.total_parts,
+            total_size_bytes: plan.total_size_bytes,
+            part_size_bytes: plan.part_size_bytes,
+            total_parts: plan.total_parts,
             sha256_checkpoint: None,
             computed_sha256: None,
         })
@@ -213,7 +213,7 @@ impl Uploads {
             return Err(ResumeUploadError::OtherKey);
         }
         Ok(ResumedUpload {
-            uploads: self.clone(),
+            store: self.clone(),
             saved: saved.clone(),
             encryption_key: encryption_key.clone(),
         })
@@ -236,7 +236,7 @@ impl Uploads {
 
 /// A saved upload whose store and key were checked.
 pub struct ResumedUpload {
-    uploads: Uploads,
+    store: MultipartUploadStore,
     saved: SavedUpload,
     encryption_key: VerifiedKey,
 }
@@ -263,7 +263,7 @@ pub struct UploadPart<'a> {
 
 /// The running hash after a part. Save it with the part.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PartHash {
+pub enum RunningHash {
     Checkpoint([u8; SHA256_CHECKPOINT_BYTES]),
     /// SHA-256 of the whole file.
     Final(Sha256Hex),
@@ -273,7 +273,7 @@ pub enum PartHash {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredPart {
     pub completed: CompletedPart,
-    pub hash: PartHash,
+    pub hash: RunningHash,
 }
 
 /// Why a part was not stored. The same part can be sent again.
@@ -304,7 +304,7 @@ pub enum StorePartError<E> {
 
 /// What became of an upload whose parts are all stored.
 #[derive(Debug)]
-pub enum FinishedUpload {
+pub enum FinishUploadOutcome {
     /// The object exists. Without an `etag`, S3 did not name it.
     Stored { etag: Option<String> },
     /// S3 knows neither the upload nor the object.
@@ -327,7 +327,7 @@ pub enum FinishedUpload {
 impl ResumedUpload {
     /// Prepare to store the 1-based `part_number`.
     pub fn part(&self, part_number: u32) -> anyhow::Result<UploadPart<'_>> {
-        if !self.uploads.accepts_uploads() {
+        if !self.store.accepts_uploads() {
             anyhow::bail!("the store is read-only and cannot accept parts");
         }
         let SavedUpload {
@@ -386,62 +386,62 @@ impl ResumedUpload {
 
     /// Join the parts into one object. If S3 no longer knows the upload, an earlier attempt may
     /// have done it, and the footer of the object decides.
-    pub async fn finish(&self, parts: &[CompletedPart]) -> FinishedUpload {
+    pub async fn finish(&self, parts: &[CompletedPart]) -> FinishUploadOutcome {
         let Some(ref s3_upload_id) = self.saved.s3_upload_id else {
-            return FinishedUpload::NotStarted;
+            return FinishUploadOutcome::NotStarted;
         };
         match self
-            .uploads
+            .store
             .0
             .s3_client()
             .complete_multipart_upload(&self.saved.s3_key, s3_upload_id, parts)
             .await
         {
-            Ok(out) => FinishedUpload::Stored {
+            Ok(out) => FinishUploadOutcome::Stored {
                 etag: Some(out.etag),
             },
             Err(s3_err) if s3_err.is_no_such_upload() => self.check_footer().await,
             Err(s3_err) if is_definite_complete_rejection(&s3_err) => {
-                FinishedUpload::Rejected(s3_err)
+                FinishUploadOutcome::Rejected(s3_err)
             }
-            Err(s3_err) if has_stopped_joining(&s3_err) => FinishedUpload::NotFinished(s3_err),
-            Err(s3_err) => FinishedUpload::Uncertain(s3_err),
+            Err(s3_err) if has_stopped_joining(&s3_err) => FinishUploadOutcome::NotFinished(s3_err),
+            Err(s3_err) => FinishUploadOutcome::Uncertain(s3_err),
         }
     }
 
     /// Whether the object is this whole file, by its authenticated 160B EOF footer.
-    async fn check_footer(&self) -> FinishedUpload {
+    async fn check_footer(&self) -> FinishUploadOutcome {
         let saved = &self.saved;
         let total_size_bytes = saved.total_size_bytes;
         let blob_id = saved.blob_id;
         let Some(ref expected_sha) = saved.computed_sha256 else {
-            return FinishedUpload::Damaged(anyhow::anyhow!("missing computed_sha256"));
+            return FinishUploadOutcome::Damaged(anyhow::anyhow!("missing computed_sha256"));
         };
         let Some(expected_ct_len) = lcb2_ciphertext_len(total_size_bytes) else {
-            return FinishedUpload::Damaged(anyhow::anyhow!("ciphertext length overflow"));
+            return FinishUploadOutcome::Damaged(anyhow::anyhow!("ciphertext length overflow"));
         };
 
         let range = ByteRange::last_of(LCB2_FOOTER_BYTES, expected_ct_len);
-        let client = self.uploads.0.s3_client();
+        let client = self.store.0.s3_client();
         let resp = match client.get_range(&saved.s3_key, range, None).await {
             Ok((resp, _)) => resp,
-            Err(S3Error::NotFound { .. }) => return FinishedUpload::Absent,
+            Err(S3Error::NotFound { .. }) => return FinishUploadOutcome::Absent,
             Err(err @ (S3Error::RangeNotSatisfiable { .. } | S3Error::OtherRange { .. })) => {
-                return FinishedUpload::Damaged(err.into());
+                return FinishUploadOutcome::Damaged(err.into());
             }
-            Err(err) => return FinishedUpload::Unchecked(err),
+            Err(err) => return FinishUploadOutcome::Unchecked(err),
         };
         let etag = resp.etag.clone();
         let footer_bytes = match resp.into_bytes_bounded(LCB2_FOOTER_BYTES as usize).await {
             Ok(b) => b,
             Err(e @ (S3Error::Transport(_) | S3Error::AnswerTimeout(_))) => {
-                return FinishedUpload::Unchecked(e);
+                return FinishUploadOutcome::Unchecked(e);
             }
-            Err(e) => return FinishedUpload::Damaged(e.into()),
+            Err(e) => return FinishUploadOutcome::Damaged(e.into()),
         };
         let footer = match open_lcb2_footer(
             &footer_bytes,
-            self.uploads.0.keys(),
+            self.store.0.keys(),
             blob_id,
             expected_ct_len,
             Some(total_size_bytes),
@@ -449,16 +449,16 @@ impl ResumedUpload {
         ) {
             Ok(f) => f,
             Err(e) => {
-                return FinishedUpload::Damaged(
+                return FinishUploadOutcome::Damaged(
                     anyhow::Error::from(e).context("failed checking the footer"),
                 );
             }
         };
         if footer.header().gen_id != saved.gen_id {
-            return FinishedUpload::Damaged(anyhow::anyhow!("footer gen_id mismatch"));
+            return FinishUploadOutcome::Damaged(anyhow::anyhow!("footer gen_id mismatch"));
         }
 
-        FinishedUpload::Stored { etag }
+        FinishUploadOutcome::Stored { etag }
     }
 }
 
@@ -489,7 +489,7 @@ impl UploadPart<'_> {
         F: Future<Output = Result<(), E>>,
     {
         let ResumedUpload {
-            uploads,
+            store,
             saved,
             encryption_key,
         } = self.upload;
@@ -524,7 +524,7 @@ impl UploadPart<'_> {
             };
             deserialize_sha256_checkpoint(cp).map_err(StorePartError::CorruptCheckpoint)?
         };
-        let mut encryptor = Encryptor::resume(
+        let mut encryptor = Lcb2Encryptor::resume(
             encryption_key.clone(),
             blob_id,
             file_key,
@@ -539,7 +539,7 @@ impl UploadPart<'_> {
             rx.recv().await.map(|chunk| (chunk, rx))
         });
 
-        let s3_upload_fut = uploads.0.s3_client().upload_part_stream(
+        let s3_upload_fut = store.0.s3_client().upload_part_stream(
             &saved.s3_key,
             self.s3_upload_id,
             part_number,
@@ -548,7 +548,7 @@ impl UploadPart<'_> {
         );
 
         let producer_fut = async move {
-            let sent: Result<PartHash, ProducerError<E>> = async {
+            let sent: Result<RunningHash, ProducerError<E>> = async {
                 let send = async |bytes: Bytes| {
                     let sent = tx_ct.send(Ok(bytes)).await;
                     sent.map_err(|_closed| ProducerError::ChannelClosed)
@@ -607,7 +607,9 @@ impl UploadPart<'_> {
                         .finish_part(&mut end)
                         .map_err(|err| StorePartError::Internal(err.into()))?;
                     send(end.into()).await?;
-                    return Ok(PartHash::Checkpoint(serialize_sha256_checkpoint(&hasher)));
+                    return Ok(RunningHash::Checkpoint(serialize_sha256_checkpoint(
+                        &hasher,
+                    )));
                 }
                 let sha256 = encryptor
                     .finish(&mut end)
@@ -615,7 +617,7 @@ impl UploadPart<'_> {
                 send(end.into()).await?;
                 let sha256 = Sha256Hex::try_new(hex::encode(sha256))
                     .map_err(|err| StorePartError::Internal(err.into()))?;
-                Ok(PartHash::Final(sha256))
+                Ok(RunningHash::Final(sha256))
             }
             .await;
             // The request to S3 ends with an error, and not like a part that is complete.

@@ -1,6 +1,6 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
-use myctx_blobs::uploads::{CompletedPart, MultipartFraming, SavedUpload, Uploads};
+use myctx_blobs::uploads::{CompletedPart, MultipartUploadPlan, MultipartUploadStore, SavedUpload};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_records::files::place::UploadPlace;
 use myctx_records::texts::StoredText;
@@ -226,18 +226,18 @@ pub struct MultipartSweepStats {
 }
 
 /// How to split a file of this size into parts, within the limit for one file.
-pub(crate) fn compute_multipart_framing(
+pub(crate) fn plan_multipart_upload(
     total_size_bytes: u64,
     options: &FileOptions,
-    uploads: &Uploads,
-) -> Result<MultipartFraming, ServiceError> {
+    upload_store: &MultipartUploadStore,
+) -> Result<MultipartUploadPlan, ServiceError> {
     if total_size_bytes > options.max_blob_bytes {
         return Err(ServiceError::TooLarge(format!(
             "File exceeds maximum allowed size of {}.",
             format_bytes(options.max_blob_bytes)
         )));
     }
-    Ok(uploads.framing(total_size_bytes, options.max_proxied_chunks_per_part)?)
+    Ok(upload_store.plan(total_size_bytes, options.max_proxied_chunks_per_part)?)
 }
 
 /// Lightweight ownership & routing projection loaded before taking row locks.
