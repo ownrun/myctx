@@ -150,7 +150,7 @@ impl SecretText {
         // It has room for all of it. If it had to grow, it could leave an unwiped copy behind.
         let mut text = String::with_capacity(prefix.len() + 43);
         text.push_str(prefix);
-        URL_SAFE_NO_PAD.encode_string(SecretKey::<32>::generate().expose(), &mut text);
+        SecretKey::<32>::generate().expose_to(|key| URL_SAFE_NO_PAD.encode_string(key, &mut text));
         text.into()
     }
 }

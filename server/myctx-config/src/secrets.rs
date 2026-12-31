@@ -134,12 +134,12 @@ fn load_old_key(var: &str, option: &str, file: Option<&str>) -> Result<Option<Se
     if let Some(file) = file {
         return read_secret_file(Path::new(file))
             .map_err(anyhow::Error::from)
-            .and_then(|key| parse_32_byte_key(key.expose()))
+            .and_then(|key| parse_32_byte_key(&key))
             .with_context(|| format!("cannot use {option} {file}"))
             .map(Some);
     }
     load_secret(var, &|name: &str| std::env::var(name).ok())?
-        .map(|key| parse_32_byte_key(key.expose()))
+        .map(|key| parse_32_byte_key(&key))
         .transpose()
         .with_context(|| {
             format!("invalid {var} / {var}_FILE (expected 64 hex chars or base64-encoded 32 bytes)")
@@ -243,21 +243,23 @@ fn load_var_or_file(
 }
 
 /// Parse a 32-byte key from either 64 ASCII hex chars or standard/URL-safe base64.
-fn parse_32_byte_key(raw: &str) -> Result<SecretKey<32>> {
-    let trimmed = raw.trim();
-    // Wiped also if the text turns out not to be hex in the middle.
-    let mut bytes = Zeroizing::new([0; 32]);
-    if trimmed.len() == 64 && base16ct::mixed::decode(trimmed, &mut *bytes).is_ok() {
-        return Ok(bytes.to_vec().try_into()?);
-    }
-    [
-        &base64::engine::general_purpose::STANDARD,
-        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-        &base64::engine::general_purpose::URL_SAFE,
-    ]
-    .into_iter()
-    .find_map(|engine| engine.decode(trimmed).ok()?.try_into().ok())
-    .context("key must be 64 hex characters or base64-encoded 32 bytes")
+fn parse_32_byte_key(raw: &SecretText) -> Result<SecretKey<32>> {
+    raw.expose_to(|raw| {
+        let trimmed = raw.trim();
+        // Wiped also if the text turns out not to be hex in the middle.
+        let mut bytes = Zeroizing::new([0; 32]);
+        if trimmed.len() == 64 && base16ct::mixed::decode(trimmed, &mut *bytes).is_ok() {
+            return Ok(bytes.to_vec().try_into()?);
+        }
+        [
+            &base64::engine::general_purpose::STANDARD,
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+            &base64::engine::general_purpose::URL_SAFE,
+        ]
+        .into_iter()
+        .find_map(|engine| engine.decode(trimmed).ok()?.try_into().ok())
+        .context("key must be 64 hex characters or base64-encoded 32 bytes")
+    })
 }
 
 pub fn missing_s3_creds_message(store_name: &StoreName, single_s3_store: bool) -> String {
@@ -455,13 +457,13 @@ mod tests {
 
     #[test]
     fn a_key_is_hex_or_base64() -> Result<()> {
-        let hex = parse_32_byte_key(&"01".repeat(32))?;
+        let hex = parse_32_byte_key(&"01".repeat(32).into())?;
         assert_eq!(hex.expose(), &[1; 32]);
 
         let base64 = base64::engine::general_purpose::STANDARD.encode([2; 32]);
-        assert_eq!(parse_32_byte_key(&base64)?.expose(), &[2; 32]);
+        assert_eq!(parse_32_byte_key(&base64.into())?.expose(), &[2; 32]);
 
-        assert!(parse_32_byte_key("too-short").is_err());
+        assert!(parse_32_byte_key(&"too-short".into()).is_err());
         Ok(())
     }
 }

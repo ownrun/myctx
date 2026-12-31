@@ -171,8 +171,9 @@ impl SignIn {
         Ok(bytes.as_slice().into())
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-        serde_json::from_slice(bytes)
+    pub fn from_bytes(bytes: &SecretBytes) -> Result<Self, Error> {
+        bytes
+            .expose_to(|bytes| serde_json::from_slice(bytes))
             .map(Self)
             .map_err(|_may_quote_the_key| Error::InvalidSavedData)
     }

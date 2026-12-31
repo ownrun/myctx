@@ -110,23 +110,22 @@ fn login_refused(error: &anyhow::Error) -> bool {
 fn scram_verifier(password: &RolePassword) -> Result<String> {
     const ITERATIONS: u32 = 4096;
     let salt: [u8; 16] = rand::random();
-    let salted: [u8; 32] = pbkdf2::pbkdf2_hmac_array::<Sha256, 32>(
-        password.as_ref().expose().as_bytes(),
-        &salt,
-        ITERATIONS,
-    );
-    let key = |label: &[u8]| -> Result<_> {
-        Ok(Hmac::<Sha256>::new_from_slice(&salted)?
-            .chain_update(label)
-            .finalize()
-            .into_bytes())
-    };
-    Ok(format!(
-        "SCRAM-SHA-256${ITERATIONS}:{}${}:{}",
-        BASE64_STANDARD.encode(salt),
-        BASE64_STANDARD.encode(Sha256::digest(key(b"Client Key")?)),
-        BASE64_STANDARD.encode(key(b"Server Key")?),
-    ))
+    password.as_ref().expose_to(|password| {
+        let salted: [u8; 32] =
+            pbkdf2::pbkdf2_hmac_array::<Sha256, 32>(password.as_bytes(), &salt, ITERATIONS);
+        let key = |label: &[u8]| -> Result<_> {
+            Ok(Hmac::<Sha256>::new_from_slice(&salted)?
+                .chain_update(label)
+                .finalize()
+                .into_bytes())
+        };
+        Ok(format!(
+            "SCRAM-SHA-256${ITERATIONS}:{}${}:{}",
+            BASE64_STANDARD.encode(salt),
+            BASE64_STANDARD.encode(Sha256::digest(key(b"Client Key")?)),
+            BASE64_STANDARD.encode(key(b"Server Key")?),
+        ))
+    })
 }
 
 /// Set up an empty database in one transaction. This is the only step of the administrator, which

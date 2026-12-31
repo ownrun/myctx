@@ -25,14 +25,17 @@ impl OldLogin<'_> {
             .nonce
             .try_into()
             .with_context(|| format!("invalid nonce length {}", self.nonce.len()))?;
-        Aes256Gcm::new(key.as_ref().expose().into())
-            .decrypt(
-                &Nonce::from(nonce),
-                Payload {
-                    msg: self.ciphertext,
-                    aad: self.place()?.as_bytes(),
-                },
-            )
+        let place = self.place()?;
+        key.as_ref()
+            .expose_to(|key| {
+                Aes256Gcm::new(key.into()).decrypt(
+                    &Nonce::from(nonce),
+                    Payload {
+                        msg: self.ciphertext,
+                        aad: place.as_bytes(),
+                    },
+                )
+            })
             .map(SecretBytes::from)
             .map_err(|_opaque| {
                 anyhow::anyhow!("the login does not open with this key, or its row was changed")

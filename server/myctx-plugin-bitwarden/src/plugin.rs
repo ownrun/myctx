@@ -168,7 +168,7 @@ impl Passwords for BitwardenPlugin {
         sign_in: &'a api::SignIn,
     ) -> BoxFuture<'a, Result<api::Answer, PluginError>> {
         Box::pin(async move {
-            let sign_in = SignIn::from_bytes(sign_in.as_bytes())?;
+            let sign_in = SignIn::from_bytes(sign_in.as_ref())?;
             Ok(sign_in.poll(hosts(connection)).await?)
         })
     }
@@ -180,7 +180,7 @@ impl Passwords for BitwardenPlugin {
         approval: Approval,
     ) -> BoxFuture<'a, Result<PasswordList, PluginError>> {
         Box::pin(async move {
-            let sign_in = SignIn::from_bytes(sign_in.as_bytes())?;
+            let sign_in = SignIn::from_bytes(sign_in.as_ref())?;
             Ok(list_items(&login(connection)?, sign_in, approval, hosts(connection)).await?)
         })
     }
@@ -192,7 +192,7 @@ impl Passwords for BitwardenPlugin {
         approval: Approval,
     ) -> BoxFuture<'a, Result<Revealed, PluginError>> {
         Box::pin(async move {
-            let sign_in = SignIn::from_bytes(sign_in.as_bytes())?;
+            let sign_in = SignIn::from_bytes(sign_in.as_ref())?;
             Ok(reveal(&login(connection)?, sign_in, approval, hosts(connection)).await?)
         })
     }

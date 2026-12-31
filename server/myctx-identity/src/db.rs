@@ -14,7 +14,7 @@ use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
 use crate::SignIns;
-use crate::tokens::{CsrfSecret, PkceVerifier, ReturnTo, SignInNonce};
+use crate::tokens::{ApprovalBindingKey, CsrfSecret, PkceVerifier, ReturnTo, SignInNonce};
 
 /// Validated external OIDC identity joined with `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -870,15 +870,13 @@ pub(crate) async fn prune_expired_logout_token_jtis(pools: &DbPools) -> Result<u
     Ok(res.rows_affected())
 }
 
-pub(crate) async fn approval_binding_key(
-    pools: &DbPools,
-) -> anyhow::Result<zeroize::Zeroizing<Vec<u8>>> {
+pub(crate) async fn approval_binding_key(pools: &DbPools) -> anyhow::Result<ApprovalBindingKey> {
     let bytes = sqlx::query_scalar::<_, Vec<u8>>(
         "SELECT key_bytes FROM mcp.approval_binding_key WHERE singleton",
     )
     .fetch_one(pools.system())
     .await?;
-    Ok(zeroize::Zeroizing::new(bytes))
+    Ok(ApprovalBindingKey::new(bytes.try_into()?))
 }
 
 fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, ServiceError> {

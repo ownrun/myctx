@@ -6,7 +6,7 @@ use data_encoding::Specification;
 use hmac::{Hmac, KeyInit, Mac};
 use jiff::Timestamp;
 use myctx_plugin_api::{Revealed, RevealedSecret};
-use myctx_secret::SecretBytes;
+use myctx_secret::{SecretBytes, SecretText};
 use nutype::nutype;
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
@@ -72,7 +72,11 @@ struct Config {
     steam: bool,
 }
 
-pub(crate) fn code_at(config: &str, now: Timestamp) -> Result<Revealed, TotpError> {
+pub(crate) fn code_at(config: &SecretText, now: Timestamp) -> Result<Revealed, TotpError> {
+    config.expose_to(|config| make_code(config, now))
+}
+
+fn make_code(config: &str, now: Timestamp) -> Result<Revealed, TotpError> {
     let config = Config::parse(config.trim())?;
     if now < Timestamp::UNIX_EPOCH {
         return Err(TotpError::InvalidTime);
@@ -197,7 +201,11 @@ mod tests {
 
     fn code(config: &str, second: i64) -> anyhow::Result<String> {
         let now = Timestamp::from_second(second)?;
-        Ok(code_at(config, now)?.secret.as_ref().expose().to_owned())
+        Ok(code_at(&config.into(), now)?
+            .secret
+            .as_ref()
+            .expose()
+            .to_owned())
     }
 
     #[rstest]
@@ -247,7 +255,7 @@ mod tests {
     #[test]
     fn a_code_ends_with_its_period() -> anyhow::Result<()> {
         let config = format!("otpauth://totp/Shop?secret={SHA1}&period=60");
-        let code = code_at(&config, Timestamp::from_second(119)?)?;
+        let code = code_at(&config.into(), Timestamp::from_second(119)?)?;
         assert_eq!(code.valid_until, Some(Timestamp::from_second(120)?));
         Ok(())
     }
@@ -257,7 +265,10 @@ mod tests {
     #[case(-30_000)]
     fn refuses_times_before_1970(#[case] millisecond: i64) -> anyhow::Result<()> {
         let now = Timestamp::from_millisecond(millisecond)?;
-        assert_eq!(code_at(SHA1, now).err(), Some(TotpError::InvalidTime));
+        assert_eq!(
+            code_at(&SHA1.into(), now).err(),
+            Some(TotpError::InvalidTime)
+        );
         Ok(())
     }
 
@@ -288,6 +299,9 @@ mod tests {
         TotpError::InvalidPeriod
     )]
     fn refuses_other_settings(#[case] config: &str, #[case] expected: TotpError) {
-        assert_eq!(code_at(config, Timestamp::UNIX_EPOCH).err(), Some(expected));
+        assert_eq!(
+            code_at(&config.into(), Timestamp::UNIX_EPOCH).err(),
+            Some(expected)
+        );
     }
 }

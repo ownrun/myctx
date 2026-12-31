@@ -57,21 +57,23 @@ impl SymmetricKey {
             .map_err(|_not_base64| CryptoError::Malformed)?;
         let [iv, encrypted, tag] =
             <[_; 3]>::try_from(parts).map_err(|_other_count| CryptoError::Malformed)?;
-        let (aes_key, mac_key) = self.as_ref().expose().split_at(32);
+        self.as_ref().expose_to(|key| {
+            let (aes_key, mac_key) = key.split_at(32);
 
-        let mut mac = Hmac::<Sha256>::new_from_slice(mac_key)
-            .map_err(|_wrong_length| CryptoError::InvalidContent)?;
-        mac.update(&iv);
-        mac.update(&encrypted);
-        // In constant time, and before anything is decrypted.
-        mac.verify_slice(&tag)
-            .map_err(|_other_mac| CryptoError::WrongKey)?;
+            let mut mac = Hmac::<Sha256>::new_from_slice(mac_key)
+                .map_err(|_wrong_length| CryptoError::InvalidContent)?;
+            mac.update(&iv);
+            mac.update(&encrypted);
+            // In constant time, and before anything is decrypted.
+            mac.verify_slice(&tag)
+                .map_err(|_other_mac| CryptoError::WrongKey)?;
 
-        cbc::Decryptor::<Aes256>::new_from_slices(aes_key, &iv)
-            .map_err(|_wrong_length| CryptoError::Malformed)?
-            .decrypt_padded_vec::<Pkcs7>(&encrypted)
-            .map(SecretBytes::from)
-            .map_err(|_bad_padding| CryptoError::Malformed)
+            cbc::Decryptor::<Aes256>::new_from_slices(aes_key, &iv)
+                .map_err(|_wrong_length| CryptoError::Malformed)?
+                .decrypt_padded_vec::<Pkcs7>(&encrypted)
+                .map(SecretBytes::from)
+                .map_err(|_bad_padding| CryptoError::Malformed)
+        })
     }
 
     pub(crate) fn open_text(&self, sealed: &str) -> Result<SecretText, CryptoError> {
@@ -87,7 +89,8 @@ impl SymmetricKey {
     }
 
     pub(crate) fn open_private_key(&self, sealed: &str) -> Result<PrivateKey, CryptoError> {
-        PrivateKey::from_pkcs8_der(self.open(sealed)?.expose())
+        self.open(sealed)?
+            .expose_to(PrivateKey::from_pkcs8_der)
             .map_err(|_not_a_key| CryptoError::InvalidContent)
     }
 
@@ -118,11 +121,13 @@ pub(crate) struct RequestKey(SecretText);
 
 impl RequestKey {
     pub(crate) fn open(&self) -> Result<PrivateKey, CryptoError> {
-        let der = BASE64
-            .decode(self.as_ref().expose())
-            .map(Zeroizing::new)
-            .map_err(|_not_base64| CryptoError::Malformed)?;
-        PrivateKey::from_pkcs8_der(&der).map_err(|_not_a_key| CryptoError::InvalidContent)
+        self.as_ref().expose_to(|text| {
+            let der = BASE64
+                .decode(text)
+                .map(Zeroizing::new)
+                .map_err(|_not_base64| CryptoError::Malformed)?;
+            PrivateKey::from_pkcs8_der(&der).map_err(|_not_a_key| CryptoError::InvalidContent)
+        })
     }
 }
 

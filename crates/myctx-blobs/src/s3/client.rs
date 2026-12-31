@@ -653,33 +653,11 @@ impl S3Client {
         extra_headers: &[(&str, String)],
         signable_body: SignableBody<'_>,
     ) -> Result<HeaderMap, S3Error> {
-        let creds = Credentials::new(
-            self.credentials.access_key_id.as_ref().expose(),
-            self.credentials.secret_access_key.as_ref().expose(),
-            self.credentials
-                .session_token
-                .as_ref()
-                .map(|t| t.as_ref().expose().to_string()),
-            None,
-            "myctx-s3",
-        );
-        let identity = creds.into();
-
         let mut signing_settings = SigningSettings::default();
         signing_settings.percent_encoding_mode = PercentEncodingMode::Single;
         signing_settings.uri_path_normalization_mode = UriPathNormalizationMode::Disabled;
         signing_settings.payload_checksum_kind = PayloadChecksumKind::XAmzSha256;
         signing_settings.session_token_mode = SessionTokenMode::Include;
-
-        let signing_params: SigningParams<'_> = v4::SigningParams::builder()
-            .identity(&identity)
-            .region(&self.region)
-            .name("s3")
-            .time(SystemTime::now())
-            .settings(signing_settings)
-            .build()
-            .map_err(|e| S3Error::Signing(format!("failed to build SigV4 params: {e}")))?
-            .into();
 
         let mut headers_to_sign: Vec<(&str, &str)> = Vec::with_capacity(extra_headers.len() + 1);
         headers_to_sign.push(("host", host_header));
@@ -695,8 +673,34 @@ impl S3Client {
         )
         .map_err(|e| S3Error::Signing(format!("failed to create SignableRequest: {e}")))?;
 
-        let (instructions, _sig) = sign(signable_req, &signing_params)
-            .map_err(|e| S3Error::Signing(format!("SigV4 signing failed: {e}")))?
+        let (instructions, _sig) = self
+            .credentials
+            .secret_access_key
+            .as_ref()
+            .expose_to(|secret_access_key| {
+                let identity = Credentials::new(
+                    self.credentials.access_key_id.as_ref().expose(),
+                    secret_access_key,
+                    self.credentials
+                        .session_token
+                        .as_ref()
+                        .map(|t| t.as_ref().expose().to_string()),
+                    None,
+                    "myctx-s3",
+                )
+                .into();
+                let signing_params: SigningParams<'_> = v4::SigningParams::builder()
+                    .identity(&identity)
+                    .region(&self.region)
+                    .name("s3")
+                    .time(SystemTime::now())
+                    .settings(signing_settings)
+                    .build()
+                    .map_err(|e| S3Error::Signing(format!("failed to build SigV4 params: {e}")))?
+                    .into();
+                sign(signable_req, &signing_params)
+                    .map_err(|e| S3Error::Signing(format!("SigV4 signing failed: {e}")))
+            })?
             .into_parts();
 
         let mut header_map = HeaderMap::new();
