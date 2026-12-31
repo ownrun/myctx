@@ -130,12 +130,6 @@ pub struct LogoutResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LogoutAllResponse {
-    pub ok: bool,
-    pub revoked_count: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthProviderView {
     pub id: OidcProviderId,
     pub display_name: String,

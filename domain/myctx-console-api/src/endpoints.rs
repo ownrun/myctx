@@ -47,7 +47,7 @@ endpoints! {
         Endpoint<(), (), EmptyJson, LogoutResponse> =
         Endpoint::post("/api/auth/logout");
     pub const LOG_OUT_ALL:
-        Endpoint<(), (), EmptyJson, LogoutAllResponse> =
+        Endpoint<(), (), EmptyJson, OkResponse> =
         Endpoint::post("/api/auth/logout-all");
     /// The account with its sessions, linked sign-ins and latest activity.
     pub const GET_AUTH:

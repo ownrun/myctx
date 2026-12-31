@@ -205,12 +205,9 @@ pub fn AccountSettingsView(
                 let _ = set_confirm_modal.try_set(None);
             }
             match res {
-                Ok(resp) => {
+                Ok(_) => {
                     let _ = on_signed_out.try_run(None);
-                    let _ = on_flash.try_run(FlashMessage::ok(format!(
-                        "Signed out all browser sessions ({} revoked).",
-                        resp.revoked_count
-                    )));
+                    let _ = on_flash.try_run(FlashMessage::ok("Signed out all browser sessions."));
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {

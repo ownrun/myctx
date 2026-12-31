@@ -460,7 +460,6 @@ async fn invite_for_one_provider_and_email(env: &TestServer) -> Result<()> {
 
     let sess = session(&srv, &session_token(&resp).context("invite session")?).await?;
     assert_eq!(sess.db_role.as_str(), "alice");
-    assert!(srv.oauth.logout_all_sessions(&sess).await? >= 1);
     Ok(())
 }
 

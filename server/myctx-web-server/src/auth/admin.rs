@@ -6,7 +6,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use myctx_caller::ServiceError;
 use myctx_console_api::OkResponse;
-use myctx_console_api::auth::{LinkIdentityResponse, LogoutAllResponse};
+use myctx_console_api::auth::LinkIdentityResponse;
 use myctx_console_api::endpoints;
 use myctx_database::auth::sign_ins::ReturnTo;
 
@@ -57,20 +57,14 @@ async fn post_api_auth_logout_all(
 ) -> ApiResult {
     require_fresh_auth(&state, &session)?;
 
-    let revoked_count = state
+    state
         .oauth
         .logout_all_sessions(&session)
         .await
         .map_err(ServiceError::Internal)?;
     invalidate_feed_cache(&state, session.user_id);
 
-    let resp = api_json(
-        StatusCode::OK,
-        &LogoutAllResponse {
-            ok: true,
-            revoked_count,
-        },
-    );
+    let resp = api_json(StatusCode::OK, &OkResponse::OK);
     Ok(attach_session_clear_headers(&state, resp))
 }
 
