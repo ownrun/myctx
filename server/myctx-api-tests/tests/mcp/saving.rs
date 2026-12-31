@@ -301,7 +301,8 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     assert_eq!(readable, 0);
     let found = env.tool_ok(&jwt, "get_record", json!({ "id": id })).await?;
     assert_eq!(found["needs_approval"], true, "{found}");
-    assert!(!found.to_string().contains("4826"), "{found}");
+    // The random name of the account can have 4826 in it.
+    assert!(!found.to_string().contains("PIN 4826"), "{found}");
     let shown = alice
         .get_json(&format!("/api/content/records/{id}"))
         .await?;
