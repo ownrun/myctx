@@ -12,19 +12,19 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures_util::future::{Either, select};
 use futures_util::{Stream, StreamExt as _};
+pub use myctx_file_format::CheckpointError;
+use myctx_file_format::{
+    FileKey, GenerationKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
+    LCB2_RECORD_OVERHEAD_BYTES, RecordSealer, SHA256_CHECKPOINT_BYTES,
+    deserialize_sha256_checkpoint, lcb2_ciphertext_len, open_lcb2_footer,
+    serialize_sha256_checkpoint, unwrap_file_key, wrap_file_key,
+};
 use myctx_s3::{ByteRange, MAX_UPLOAD_PARTS};
 pub use myctx_s3::{CompletedPart, S3Error};
 use myctx_types::blob::BlobError;
 use myctx_types::{BlobId, GenerationCommitment, GenerationId, Sha256Hex, StoreId};
 use sha2::{Digest as _, Sha256};
 
-pub use crate::crypto::CheckpointError;
-use crate::crypto::{
-    FileKey, GenerationKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
-    LCB2_RECORD_OVERHEAD_BYTES, RecordSealer, SHA256_CHECKPOINT_BYTES,
-    deserialize_sha256_checkpoint, lcb2_ciphertext_len, open_lcb2_footer,
-    serialize_sha256_checkpoint, unwrap_file_key, wrap_file_key,
-};
 use crate::options::{MIN_CHUNKS_PER_PART, RecipientPolicy, S3StoreOptions};
 use crate::s3_encrypted_store::S3EncryptedBlobStore;
 

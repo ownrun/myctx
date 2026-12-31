@@ -6,8 +6,8 @@ use rand::Rng as _;
 use sha2::Sha256;
 use sha2::digest::common::hazmat::{DeserializeStateError, SerializableState, SerializedState};
 
-use crate::crypto::key_file::GenerationKey;
-use crate::crypto::lcb2::{FileKey, LCB2_MAX_PLAINTEXT_BYTES, LCB2_NONCE_BYTES};
+use crate::key_file::GenerationKey;
+use crate::lcb2::{FileKey, LCB2_MAX_PLAINTEXT_BYTES, LCB2_NONCE_BYTES};
 
 /// 14-byte domain-separated prefix for wrapped file key AAD.
 const WRAPPED_FILE_KEY_AAD_PREFIX: &[u8; 14] = b"LCB2-UPLOAD-V2";
@@ -195,7 +195,7 @@ mod tests {
     use sha2::Digest;
 
     use super::*;
-    use crate::crypto::lcb2::tests::{
+    use crate::lcb2::tests::{
         fixed_file_key, fixed_generation_key, fixed_nonce, generation_key_from, test_blob_id,
         test_store_id,
     };

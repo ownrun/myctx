@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use jiff::Timestamp;
 use myctx_age_keys::AgeIdentities;
+use myctx_file_format::KeyFileContents;
 use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
 
-use crate::crypto::KeyFileContents;
 use crate::key_files::{KeyFileVersion, KeyFiles, LocalKeyFiles};
 use crate::layout::{
     LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LOCAL_STORE_MARKER_FILE, LocalStoreError,

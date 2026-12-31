@@ -3,9 +3,9 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use myctx_file_format::MAX_KEY_FILE_BYTES;
 use myctx_types::{StoreId, StoreName};
 
-use crate::crypto::MAX_KEY_FILE_BYTES;
 use crate::pinned_dir::DirError;
 
 /// Written last when an encrypted local store is initialized.

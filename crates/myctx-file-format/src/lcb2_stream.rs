@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::io::{Cursor, ErrorKind};
+use std::io::ErrorKind;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -11,12 +11,11 @@ use myctx_types::{BlobId, GenerationId, Sha256Hex, StoreId, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_util::io::StreamReader;
 
-use crate::blob_store::BlobRangeStream;
-use crate::crypto::key_file::{GenerationKey, StoreKeys};
-use crate::crypto::lcb2::{
+use crate::key_file::{GenerationKey, StoreKeys};
+use crate::lcb2::{
     AuthenticatedLcb2Footer, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
-    Lcb2RangePlan, NextRecord, RecordOpener, RecordSealer, decrypt_lcb2_bytes, lcb2_ciphertext_len,
-    open_lcb2_footer, plan_lcb2_range,
+    Lcb2RangePlan, NextRecord, RecordOpener, RecordSealer, lcb2_ciphertext_len, open_lcb2_footer,
+    plan_lcb2_range,
 };
 
 /// Read buffer size for streaming `LCB2` encryption (`64 KiB` keeps RAM O(1)).
@@ -235,8 +234,7 @@ impl RecordReader {
     }
 }
 
-/// Build an authenticated streaming `LCB2` [`BlobRangeStream`] over a bounded ciphertext
-/// `upstream` reader matching `plan.ct_start..=plan.ct_end`.
+/// Decrypts the records from `plan.ct_start` to `plan.ct_end`, which is all that `upstream` has.
 ///
 /// It yields the exact bytes of the range, each chunk after its record was checked. Whoever reads the whole file gets
 /// the last chunk only if the hash of the contents is right. An empty file is checked before this returns, because
@@ -246,7 +244,7 @@ pub async fn build_lcb2_decrypt_stream(
     upstream: Pin<Box<dyn AsyncRead + Send>>,
     footer: &AuthenticatedLcb2Footer,
     plan: Lcb2RangePlan,
-) -> Result<BlobRangeStream, BlobError> {
+) -> Result<Pin<Box<dyn AsyncRead + Send>>, BlobError> {
     let blob_id = footer.header.blob_id;
     let opener = RecordOpener::new(footer, plan).map_err(anyhow::Error::from)?;
     // No record is longer than the first one.
@@ -288,18 +286,12 @@ pub async fn build_lcb2_decrypt_stream(
             anyhow::Error::from(err).context(format!("failed reading blob {blob_id}")),
         )
     });
-    Ok(BlobRangeStream {
-        reader: Box::pin(StreamReader::new(Box::pin(chunks))),
-        total_size: plan.plaintext_len,
-        start: plan.start,
-        end_inclusive: plan.end_inclusive,
-        content_length: plan.content_length,
-    })
+    Ok(Box::pin(StreamReader::new(Box::pin(chunks))))
 }
 
 /// Authenticate raw 160-byte `LCB2` EOF footer bytes and validate ciphertext length, expected
 /// plaintext size, and expected SHA-256 against the authenticated header.
-pub(crate) fn open_and_validate_lcb2_footer(
+pub fn open_and_validate_lcb2_footer(
     footer_bytes: &[u8],
     keys: &StoreKeys,
     store_name: &StoreName,
@@ -316,29 +308,6 @@ pub(crate) fn open_and_validate_lcb2_footer(
         })
         .with_context(|| format!("failed checking blob {blob_id} of store {store_name}"))
         .map_err(BlobError::Internal)
-}
-
-/// Authenticate and decrypt a complete small `LCB2` ciphertext buffer into an in-memory
-/// full-span [`BlobRangeStream`].
-pub(crate) fn decrypt_small_lcb2_to_range_stream(
-    ct: &[u8],
-    keys: &StoreKeys,
-    store_name: &StoreName,
-    blob_id: BlobId,
-    expected_size: Option<u64>,
-    expected_sha256: Option<&Sha256Hex>,
-) -> Result<BlobRangeStream, BlobError> {
-    let (plaintext, footer) = decrypt_lcb2_bytes(ct, keys, blob_id, expected_size, expected_sha256)
-        .with_context(|| format!("failed checking blob {blob_id} of store {store_name}"))?;
-    let total_size = footer.header.plaintext_len;
-    let end_out = total_size.saturating_sub(1);
-    Ok(BlobRangeStream {
-        reader: Box::pin(Cursor::new(plaintext)),
-        total_size,
-        start: 0,
-        end_inclusive: end_out,
-        content_length: total_size,
-    })
 }
 
 /// Single-pass `LCB2` verification using an already-authenticated footer.
@@ -376,13 +345,12 @@ where
 
     let plan = plan_lcb2_range(plaintext_len, 0, None).context("LCB2 plan error")?;
     let upstream = open_payload(plan).await?;
-    let mut stream = build_lcb2_decrypt_stream(upstream, &footer, plan).await?;
+    let mut reader = build_lcb2_decrypt_stream(upstream, &footer, plan).await?;
 
     let mut sink = vec![0u8; STREAM_READ_CHUNK_BYTES];
     let mut total_read = 0u64;
     loop {
-        let n = stream
-            .reader
+        let n = reader
             .read(&mut sink)
             .await
             .context("LCB2 verify stream failed")?;
@@ -391,10 +359,9 @@ where
         }
         total_read = total_read.saturating_add(n as u64);
     }
-    if total_read != stream.total_size {
+    if total_read != plaintext_len {
         return Err(BlobError::Internal(anyhow::anyhow!(
-            "LCB2 verify short read: got {total_read} bytes, expected {}",
-            stream.total_size
+            "LCB2 verify short read: got {total_read} bytes, expected {plaintext_len}"
         )));
     }
 
@@ -418,9 +385,9 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::crypto::lcb2::{
-        LCB2_CHUNK_BYTES, Lcb2Error, decrypt_lcb2_reader_to_writer, encrypt_lcb2_bytes,
-        seal_lcb2_footer,
+    use crate::lcb2::{
+        LCB2_CHUNK_BYTES, Lcb2Error, decrypt_lcb2_bytes, decrypt_lcb2_reader_to_writer,
+        encrypt_lcb2_bytes, seal_lcb2_footer,
     };
 
     fn make_store_keys(
@@ -488,7 +455,7 @@ mod tests {
                 build_lcb2_decrypt_stream(Box::pin(Cursor::new(payload_slice)), &footer2, plan)
                     .await?;
             let mut got = Vec::new();
-            dec_stream.reader.read_to_end(&mut got).await?;
+            dec_stream.read_to_end(&mut got).await?;
             assert_eq!(got, plaintext);
         }
 
@@ -514,14 +481,14 @@ mod tests {
         let mut stream =
             build_lcb2_decrypt_stream(Box::pin(Cursor::new(with_junk)), &footer, plan).await?;
         let mut out = Vec::new();
-        assert!(stream.reader.read_to_end(&mut out).await.is_err());
+        assert!(stream.read_to_end(&mut out).await.is_err());
 
         // Truncated record rejected
         let truncated = ct[plan.ct_start as usize..plan.ct_end as usize].to_vec();
         let mut stream =
             build_lcb2_decrypt_stream(Box::pin(Cursor::new(truncated)), &footer, plan).await?;
         let mut out = Vec::new();
-        assert!(stream.reader.read_to_end(&mut out).await.is_err());
+        assert!(stream.read_to_end(&mut out).await.is_err());
 
         Ok(())
     }
@@ -555,7 +522,7 @@ mod tests {
         let mut stream =
             build_lcb2_decrypt_stream(Box::pin(Cursor::new(ct)), &footer, plan).await?;
         let mut out = Vec::new();
-        let read = stream.reader.read_to_end(&mut out).await;
+        let read = stream.read_to_end(&mut out).await;
         assert!(matches!(read, Err(error) if error.kind() == ErrorKind::UnexpectedEof));
         assert_eq!(out.len(), chunks * chunk);
         Ok(())
@@ -616,7 +583,7 @@ mod tests {
             // Nobody reads the contents of an empty file, so it is refused before.
             assert_eq!(opened.is_err(), size == 0);
             let read = async {
-                opened?.reader.read_to_end(&mut out).await?;
+                opened?.read_to_end(&mut out).await?;
                 anyhow::Ok(())
             };
             let error = format!("{:#}", read.await.err().context("must be refused")?);

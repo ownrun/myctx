@@ -1,8 +1,11 @@
+use std::io::Cursor;
 use std::pin::Pin;
 use std::time::SystemTime;
 
-use myctx_types::Sha256Hex;
+use anyhow::Context as _;
+use myctx_file_format::{Lcb2RangePlan, StoreKeys, decrypt_lcb2_bytes};
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
+use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::AsyncRead;
 
 /// Opened byte range stream over a server-managed blob.
@@ -12,6 +15,41 @@ pub struct BlobRangeStream {
     pub start: u64,
     pub end_inclusive: u64,
     pub content_length: u64,
+}
+
+impl BlobRangeStream {
+    /// The range of `plan`. `reader` has exactly its bytes, decrypted.
+    pub(crate) fn decrypted(plan: Lcb2RangePlan, reader: Pin<Box<dyn AsyncRead + Send>>) -> Self {
+        Self {
+            reader,
+            total_size: plan.plaintext_len,
+            start: plan.start,
+            end_inclusive: plan.end_inclusive,
+            content_length: plan.content_length,
+        }
+    }
+
+    /// A whole small file from its encrypted bytes. It is completely checked before this returns.
+    pub(crate) fn decrypt_small(
+        ct: &[u8],
+        keys: &StoreKeys,
+        store_name: &StoreName,
+        blob_id: BlobId,
+        expected_size: Option<u64>,
+        expected_sha256: Option<&Sha256Hex>,
+    ) -> Result<Self, BlobError> {
+        let (plaintext, footer) =
+            decrypt_lcb2_bytes(ct, keys, blob_id, expected_size, expected_sha256)
+                .with_context(|| format!("failed checking blob {blob_id} of store {store_name}"))?;
+        let total_size = footer.header.plaintext_len;
+        Ok(Self {
+            reader: Box::pin(Cursor::new(plaintext)),
+            total_size,
+            start: 0,
+            end_inclusive: total_size.saturating_sub(1),
+            content_length: total_size,
+        })
+    }
 }
 
 /// Single entry returned by paginated `BlobStoreGc::list_page` enumeration.
