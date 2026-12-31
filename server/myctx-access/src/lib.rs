@@ -183,7 +183,7 @@ pub async fn only_selected_in_tx(tx: &mut UserTx) -> Result<bool, ServiceError> 
 
 /// Whether the person turned on "Use connected accounts" and "Use passwords" for this assistant.
 pub async fn switches_in_tx(tx: &mut UserTx) -> Result<(bool, bool), ServiceError> {
-    sqlx::query_as("SELECT context.may_use_plugins(), context.may_use_passwords()")
+    sqlx::query_as("SELECT context.may_use_connected_accounts(), context.may_use_passwords()")
         .fetch_one(&mut **tx)
         .await
         .map_err(from_sqlx)
@@ -216,7 +216,7 @@ pub async fn no_connected_accounts(
     switch: Switch,
 ) -> Result<Option<NoConnectedAccounts>, ServiceError> {
     let (on, selected, unidentified): (bool, bool, bool) = sqlx::query_as(
-        "SELECT CASE WHEN $1 THEN context.may_use_passwords() ELSE context.may_use_plugins() END,
+        "SELECT CASE WHEN $1 THEN context.may_use_passwords() ELSE context.may_use_connected_accounts() END,
            NOT context.agent_allows_circle(NULL::text),
            coalesce(nullif(current_setting('myctx.secret_client', true), '')::jsonb ->> 'client_id' = 'external-as', false)",
     )

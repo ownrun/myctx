@@ -199,7 +199,7 @@ BEGIN
     ASSERT pg_temp.refused(owner,mail,left(key,-1) || '8') = 'added,dismissed,logged,changed,restored,deleted', 'changes without the switch';
   END LOOP;
   RESET ROLE;
-  UPDATE context.agents SET use_plugins = true WHERE agent_id = aid;
+  UPDATE context.agents SET use_connected_accounts = true WHERE agent_id = aid;
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.scopes','vault:read,vault:write,sources:read,sources:write',true);
   ASSERT NOT EXISTS (SELECT FROM ingest.connected_accounts), 'read with a sign-in for files';
@@ -217,7 +217,7 @@ BEGIN
   -- The assistant of somebody else, with the switch on.
   PERFORM set_config('myctx.user_id',other::text,true);
   RESET ROLE;
-  INSERT INTO context.agents (user_id,agent_id,default_name,use_plugins) VALUES (other,repeat('b',64),'Other',true);
+  INSERT INTO context.agents (user_id,agent_id,default_name,use_connected_accounts) VALUES (other,repeat('b',64),'Other',true);
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.agent_id',repeat('b',64),true);
   ASSERT (SELECT array_agg(id) FROM ingest.connected_accounts) = ARRAY[foreign_mail], 'the assistant of someone else';

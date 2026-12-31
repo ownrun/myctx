@@ -456,7 +456,7 @@ pub fn AgentsSettingsView(
             level: agent.level,
             records: limits.selected.then_some(limits.records),
             circles: limits.selected.then_some(limits.circles),
-            use_plugins: None,
+            use_connected_accounts: None,
             use_passwords: None,
         };
         set_saving.set(true);

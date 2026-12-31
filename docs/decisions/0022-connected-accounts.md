@@ -217,7 +217,7 @@ Assistants can already find, read and import, hide items or show them again, tes
 read a secret after the user allowed it. The rest is missing. Each step is useful alone:
 
 1. **The new words.** This is built. The old names of the tools are refused, and the answer says the new ones. In the settings, the commands and the links they still
-   work. The two switches keep `use_plugins`, `use_passwords`, `PLUGINS_OFF` and `PASSWORDS_OFF` as their names in the code and the tools until step 2 removes them.
+   work. The two switches stay until step 2 removes them.
 2. **Assistants see the accounts, and each account has Allow, Ask or Deny.** The two switches go away. The boundary in
    [1.3](#boundary) then moves to [permissions](../permissions.md), which says what is true today.
 3. **Mail:** pull a whole thread, archive, delete, save a draft. Today an assistant reads a thread mail by mail.

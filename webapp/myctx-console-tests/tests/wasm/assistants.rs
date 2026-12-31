@@ -18,7 +18,7 @@ use myctx_console_tests::fixtures::{
 use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
     AclRole, ApprovalTime, QuestionUuid, RecordKind, RecordLevel, RecordUuid, Sha256Hex,
-    USE_PASSWORDS_ALLOWS, USE_PLUGINS_ALLOWS, Username,
+    USE_CONNECTED_ACCOUNTS_ALLOWS, USE_PASSWORDS_ALLOWS, Username,
 };
 use tokio::sync::{Mutex, Notify, watch};
 
@@ -620,8 +620,8 @@ async fn serve_agent(
                 && let Ok(limits) = req.post_data_as::<AgentLimitsRequest>()
             {
                 let switch = format!(
-                    "use_plugins: {:?}, use_passwords: {:?}",
-                    limits.use_plugins, limits.use_passwords
+                    "use_connected_accounts: {:?}, use_passwords: {:?}",
+                    limits.use_connected_accounts, limits.use_passwords
                 );
                 log.lock().await.push(switch);
                 if limits.revision != agent.revision {
@@ -636,7 +636,9 @@ async fn serve_agent(
                     );
                 }
                 agent.level = limits.level;
-                agent.use_plugins = limits.use_plugins.unwrap_or(agent.use_plugins);
+                agent.use_connected_accounts = limits
+                    .use_connected_accounts
+                    .unwrap_or(agent.use_connected_accounts);
                 agent.use_passwords = limits.use_passwords.unwrap_or(agent.use_passwords);
                 agent.revision += 1;
                 return RouteAction::json(OkResponse::OK);
@@ -743,14 +745,16 @@ async fn each_switch_is_for_itself_and_off_with_a_selection_or_an_unknown_app() 
     let url = env.url(&format!("/?tab=agents&agent={AGENT_1}"));
 
     page.goto(&url).await?;
-    page.get_by_text(USE_PLUGINS_ALLOWS).wait_for().await?;
+    page.get_by_text(USE_CONNECTED_ACCOUNTS_ALLOWS)
+        .wait_for()
+        .await?;
     page.locator("[aria-label='Use connected accounts'][aria-checked='false']:enabled")
         .click()
         .await?;
     page.get_by_text("Access updated.").wait_for().await?;
     {
         let agent = agent.lock().await;
-        assert!(agent.use_plugins && !agent.use_passwords);
+        assert!(agent.use_connected_accounts && !agent.use_passwords);
     }
     // A new level leaves it on, also after the page was loaded again.
     page.goto(&url).await?;
@@ -767,7 +771,7 @@ async fn each_switch_is_for_itself_and_off_with_a_selection_or_an_unknown_app() 
         .await?;
     {
         let agent = agent.lock().await;
-        assert!(agent.use_plugins && agent.level == RecordLevel::Read);
+        assert!(agent.use_connected_accounts && agent.level == RecordLevel::Read);
     }
     page.goto(&url).await?;
     page.get_by_text(USE_PASSWORDS_ALLOWS).wait_for().await?;
@@ -778,7 +782,7 @@ async fn each_switch_is_for_itself_and_off_with_a_selection_or_an_unknown_app() 
     page.get_by_text("Access updated.").wait_for().await?;
     {
         let agent = agent.lock().await;
-        assert!(agent.use_plugins && agent.use_passwords);
+        assert!(agent.use_connected_accounts && agent.use_passwords);
     }
 
     for (selected, client, reason) in [
@@ -796,7 +800,7 @@ async fn each_switch_is_for_itself_and_off_with_a_selection_or_an_unknown_app() 
         {
             let mut agent = agent.lock().await;
             agent.selected = selected;
-            (agent.use_plugins, agent.use_passwords) = (false, false);
+            (agent.use_connected_accounts, agent.use_passwords) = (false, false);
             agent.client = client.to_owned();
         }
         page.goto(&url).await?;
@@ -818,7 +822,7 @@ async fn a_new_level_does_not_bring_back_a_switch_that_somebody_turned_off() -> 
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let (agent, changes) = serve_agent(&page, approvals_response(Vec::new())).await?;
-    agent.lock().await.use_plugins = true;
+    agent.lock().await.use_connected_accounts = true;
     page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
         .await?;
     page.locator("[aria-label='Use connected accounts'][aria-checked='true']:enabled")
@@ -849,8 +853,8 @@ async fn a_new_level_does_not_bring_back_a_switch_that_somebody_turned_off() -> 
     level.get_by_label("Find").click().await?;
     {
         let mut agent = agent.lock().await;
-        assert!(agent.use_plugins && agent.level == RecordLevel::Read);
-        agent.use_plugins = false;
+        assert!(agent.use_connected_accounts && agent.level == RecordLevel::Read);
+        agent.use_connected_accounts = false;
         agent.revision += 1;
     }
     go_on.send_replace(true);
@@ -864,12 +868,12 @@ async fn a_new_level_does_not_bring_back_a_switch_that_somebody_turned_off() -> 
     assert!(level.get_by_label("Read").is_checked().await?);
     {
         let agent = agent.lock().await;
-        assert!(!agent.use_plugins && agent.level == RecordLevel::Read);
+        assert!(!agent.use_connected_accounts && agent.level == RecordLevel::Read);
     }
     // The revision stops only the second save, so neither may say anything about the switch.
     assert_eq!(
         *changes.lock().await,
-        ["use_plugins: None, use_passwords: None"; 2]
+        ["use_connected_accounts: None, use_passwords: None"; 2]
     );
     page.close().await
 }

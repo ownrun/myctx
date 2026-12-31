@@ -44,7 +44,7 @@ impl HttpError for ServiceError {
                 | ErrorCode::CannotModifyCoOwner
                 | ErrorCode::InsufficientScope
                 | ErrorCode::ApprovalRequired
-                | ErrorCode::PluginsOff
+                | ErrorCode::ConnectedAccountsOff
                 | ErrorCode::PasswordsOff
                 | ErrorCode::RequestDenied
                 | ErrorCode::FreshAuthRequired

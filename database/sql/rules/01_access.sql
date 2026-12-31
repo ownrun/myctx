@@ -346,11 +346,11 @@ $$;
 
 -- Whether the caller may use the mailboxes and Paperless servers of the person: the person and the sync of the server
 -- always, an assistant only if the person turned on "Use connected accounts" for it. The level does not matter.
-CREATE FUNCTION context.may_use_plugins() RETURNS boolean
+CREATE FUNCTION context.may_use_connected_accounts() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('context:read') AND (NOT context.is_assistant() OR EXISTS (
     SELECT FROM context.agents g
-    WHERE g.user_id = context.acting_user_id() AND g.agent_id = current_setting('myctx.agent_id',true) AND g.use_plugins))
+    WHERE g.user_id = context.acting_user_id() AND g.agent_id = current_setting('myctx.agent_id',true) AND g.use_connected_accounts))
 $$;
 
 -- Whether the person turned on "Use passwords" for this assistant. Background work never uses a password manager.
@@ -362,7 +362,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.is_assistant(),
 context.is_console(),
-context.may_use_plugins(),
+context.may_use_connected_accounts(),
 context.may_use_passwords(),
 context.agent_level(),
 context.my_level(text) TO myctx_user;

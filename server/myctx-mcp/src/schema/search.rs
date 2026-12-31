@@ -166,7 +166,7 @@ pub struct OrientOutput {
     pub expiring_has_more: bool,
     /// Whether the person lets the assistant use mail and Paperless. Missing if the server has no connected accounts.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub use_plugins: Option<bool>,
+    pub use_connected_accounts: Option<bool>,
     /// The same for password managers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub use_passwords: Option<bool>,

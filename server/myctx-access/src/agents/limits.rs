@@ -5,8 +5,8 @@ use myctx_caller::{ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{from_sqlx, to_raw_uuids};
 use myctx_types::{
-    AgentId, CircleName, NewLimits, RecordLevel, RecordUuid, USE_PASSWORDS_ALLOWS,
-    USE_PLUGINS_ALLOWS,
+    AgentId, CircleName, NewLimits, RecordLevel, RecordUuid, USE_CONNECTED_ACCOUNTS_ALLOWS,
+    USE_PASSWORDS_ALLOWS,
 };
 
 use super::{AgentDirectoryEntry, AgentLimits};
@@ -33,7 +33,7 @@ pub fn merged(now: &AgentDirectoryEntry, new: &NewLimits) -> Result<AgentLimits,
             "Name circles and records only for an assistant that is limited to them.",
         ));
     }
-    if selected && (new.use_plugins == Some(true) || new.use_passwords == Some(true)) {
+    if selected && (new.use_connected_accounts == Some(true) || new.use_passwords == Some(true)) {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "An assistant that is limited to a selection cannot use connected accounts or passwords.",
@@ -47,7 +47,12 @@ pub fn merged(now: &AgentDirectoryEntry, new: &NewLimits) -> Result<AgentLimits,
         records: new.records.clone(),
         circles: new.circles.clone(),
         // PostgreSQL turns them off with a selection.
-        use_plugins: Some(!selected && new.use_plugins.unwrap_or(now.use_plugins)),
+        use_connected_accounts: Some(
+            !selected
+                && new
+                    .use_connected_accounts
+                    .unwrap_or(now.use_connected_accounts),
+        ),
         use_passwords: Some(!selected && new.use_passwords.unwrap_or(now.use_passwords)),
     })
 }
@@ -110,7 +115,7 @@ pub async fn limit_changes(
             }
         }
         _ if now.level == next.level
-            && next.use_plugins == Some(now.use_plugins)
+            && next.use_connected_accounts == Some(now.use_connected_accounts)
             && next.use_passwords == Some(now.use_passwords) =>
         {
             return Err(ServiceError::tool(
@@ -129,8 +134,11 @@ pub async fn limit_changes(
         )),
     }
     lines.extend(
-        match (now.use_plugins, next.use_plugins == Some(true)) {
-            (false, true) => Some(USE_PLUGINS_ALLOWS),
+        match (
+            now.use_connected_accounts,
+            next.use_connected_accounts == Some(true),
+        ) {
+            (false, true) => Some(USE_CONNECTED_ACCOUNTS_ALLOWS),
             (true, true) => Some("It can still use your mailboxes and Paperless servers."),
             (true, false) => Some("It can no longer use your mailboxes and Paperless servers."),
             (false, false) => None,

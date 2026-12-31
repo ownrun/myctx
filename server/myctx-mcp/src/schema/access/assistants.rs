@@ -12,7 +12,7 @@ pub struct ManageAssistantInput {
     pub circles: Option<Vec<String>>,
     pub record_ids: Option<Vec<String>>,
     /// Mail and Paperless. Not with a selection.
-    pub use_plugins: Option<bool>,
+    pub use_connected_accounts: Option<bool>,
     /// Not with a selection.
     pub use_passwords: Option<bool>,
     /// Why, shown to the person.

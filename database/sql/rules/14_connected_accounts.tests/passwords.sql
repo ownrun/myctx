@@ -9,7 +9,7 @@ DECLARE
   sealed bytea := decode('02' || repeat('00', 48), 'hex');
   vault uuid; mail uuid; tbl text; n bigint;
 BEGIN
-  INSERT INTO context.agents (user_id,agent_id,default_name,use_plugins) VALUES (owner,repeat('a',64),'Helper',true);
+  INSERT INTO context.agents (user_id,agent_id,default_name,use_connected_accounts) VALUES (owner,repeat('a',64),'Helper',true);
   INSERT INTO ingest.connected_accounts (owner_user_id,name,kind,config,login) VALUES (owner,'Vault','bitwarden','{}',sealed)
     RETURNING id INTO vault;
 
@@ -43,7 +43,7 @@ BEGIN
 
   -- With "Use passwords" and without "Use connected accounts" it reads the list and nothing else, and it changes nothing.
   RESET ROLE;
-  UPDATE context.agents SET use_plugins = false, use_passwords = true WHERE user_id = owner;
+  UPDATE context.agents SET use_connected_accounts = false, use_passwords = true WHERE user_id = owner;
   INSERT INTO context.agents (user_id,agent_id,default_name,use_passwords) VALUES (other,repeat('b',64),'Other',true);
   INSERT INTO ingest.connected_accounts (owner_user_id,name,kind,config,login) VALUES (owner,'Mail','imap','{}',sealed) RETURNING id INTO mail;
   SET LOCAL ROLE myctx_user;

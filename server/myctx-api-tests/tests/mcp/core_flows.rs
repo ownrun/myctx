@@ -119,9 +119,9 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
         .as_object_mut()
         .and_then(|pages| pages.remove("connected_accounts"));
     assert_eq!(without["console_pages"], pages);
-    assert_eq!(orient_out["use_plugins"], false);
+    assert_eq!(orient_out["use_connected_accounts"], false);
     assert_eq!(orient_out["use_passwords"], false);
-    assert!(without.get("use_plugins").is_none(), "{without}");
+    assert!(without.get("use_connected_accounts").is_none(), "{without}");
     assert!(without.get("use_passwords").is_none(), "{without}");
     assert!(orient_out.get("search_languages").is_none());
     Ok(())

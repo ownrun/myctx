@@ -51,7 +51,7 @@ pub enum ErrorCode {
     /// The person must allow it, and then the server does it. An assistant gets the link with this error.
     PersonRequired,
     /// The person did not turn on "Use connected accounts" for this assistant. It can ask for that.
-    PluginsOff,
+    ConnectedAccountsOff,
     /// The same for "Use passwords".
     PasswordsOff,
     /// The person said no, so the assistant cannot ask about the same for a day.
@@ -608,7 +608,11 @@ mod tests {
                 "person_required",
                 "PERSON_REQUIRED",
             ),
-            (ErrorCode::PluginsOff, "plugins_off", "PLUGINS_OFF"),
+            (
+                ErrorCode::ConnectedAccountsOff,
+                "connected_accounts_off",
+                "CONNECTED_ACCOUNTS_OFF",
+            ),
             (ErrorCode::PasswordsOff, "passwords_off", "PASSWORDS_OFF"),
             (ErrorCode::RequestDenied, "request_denied", "REQUEST_DENIED"),
             (

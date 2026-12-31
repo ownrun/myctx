@@ -50,7 +50,7 @@ pub struct AgentLimits {
     pub records: Option<Vec<RecordUuid>>,
     pub circles: Option<Vec<CircleName>>,
     /// Whether it can use the mailboxes and Paperless servers. Missing if that stays as it is.
-    pub use_plugins: Option<bool>,
+    pub use_connected_accounts: Option<bool>,
     /// Whether it can find logins in the password managers. Missing if that stays as it is.
     pub use_passwords: Option<bool>,
 }
@@ -81,7 +81,7 @@ pub struct AgentDirectoryEntry {
     pub level: RecordLevel,
     pub records: Vec<RecordUuid>,
     pub circles: Vec<CircleName>,
-    pub use_plugins: bool,
+    pub use_connected_accounts: bool,
     pub use_passwords: bool,
     pub tokens: Vec<AgentTokenEntry>,
 }
@@ -128,7 +128,7 @@ pub async fn set_access(
         .circles
         .map(|circles| circles.into_iter().map(CircleName::into_inner).collect());
     let saved: bool = sqlx::query_scalar(
-        "SELECT context.set_agent_access($1,$2,$3,$4,$5,$6, p_plugins => $7, p_passwords => $8)",
+        "SELECT context.set_agent_access($1,$2,$3,$4,$5,$6, p_connected_accounts => $7, p_passwords => $8)",
     )
     .bind(id.as_str())
     .bind(limits.revision)
@@ -136,7 +136,7 @@ pub async fn set_access(
     .bind(limits.level.as_str())
     .bind(limits.records.map(|records| to_raw_uuids(&records)))
     .bind(circles)
-    .bind(limits.use_plugins)
+    .bind(limits.use_connected_accounts)
     .bind(limits.use_passwords)
     .fetch_one(&mut **tx)
     .await
@@ -163,7 +163,7 @@ pub async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, ServiceErr
             "SELECT jsonb_build_object(
               'id',g.agent_id,'name',coalesce(g.custom_name,g.default_name,'Unidentified apps'),
               'client',g.client_id,'issuer',g.issuer,'seen',g.last_seen,
-              'revision',g.access_revision,'selected',g.selected_only,'level',g.level,'use_plugins',g.use_plugins,
+              'revision',g.access_revision,'selected',g.selected_only,'level',g.level,'use_connected_accounts',g.use_connected_accounts,
               'use_passwords',g.use_passwords,
               'tokens',ARRAY(
                 SELECT jsonb_build_object('until',s.expires_at,
@@ -284,7 +284,7 @@ mod tests {
             "revision": 3,
             "selected": true,
             "level": "find",
-            "use_plugins": false,
+            "use_connected_accounts": false,
             "use_passwords": false,
             "records": [doc_id],
             "circles": ["family"],

@@ -21,7 +21,7 @@ pub struct Orientation {
     /// What the person lets this assistant do with ordinary records without asking.
     pub level: RecordLevel,
     pub selected_only: bool,
-    pub use_plugins: bool,
+    pub use_connected_accounts: bool,
     pub use_passwords: bool,
     pub circles: Vec<MyCircleRow>,
     pub members_by_circle: HashMap<CircleName, Vec<CircleMemberRow>>,
@@ -44,7 +44,7 @@ pub async fn orientation(
     let who = load_whoami(tx).await?;
     let level = load_my_level(tx).await?;
     let selected_only = only_selected_in_tx(tx).await?;
-    let (use_plugins, use_passwords) = switches_in_tx(tx).await?;
+    let (use_connected_accounts, use_passwords) = switches_in_tx(tx).await?;
     let circles = load_my_circles(tx).await?;
     let (members_by_circle, _) =
         load_members_by_circle(tx, None, None, MemberOrder::UsernameAsc).await?;
@@ -56,7 +56,7 @@ pub async fn orientation(
         who,
         level,
         selected_only,
-        use_plugins,
+        use_connected_accounts,
         use_passwords,
         circles,
         members_by_circle,

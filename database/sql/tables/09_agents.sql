@@ -19,7 +19,7 @@ CREATE TABLE context.agents (
   -- When the person denied its last 5 requests. With 5 in a day it cannot ask for a day.
   denials timestamptz[] DEFAULT '{}' NOT NULL,
   -- Whether it may use the mailboxes and Paperless servers of the person.
-  use_plugins boolean DEFAULT false NOT NULL,
+  use_connected_accounts boolean DEFAULT false NOT NULL,
   -- Whether it may find logins in the password managers of the person.
   use_passwords boolean DEFAULT false NOT NULL,
   CONSTRAINT agent_names_pkey PRIMARY KEY (user_id, agent_id),
@@ -31,8 +31,8 @@ CREATE TABLE context.agents (
     AND coalesce(client_id, '') <> ''
     AND (client_id = 'external-as') = (default_name IS null)
   ),
-  CONSTRAINT agents_use_plugins CHECK (
-    NOT use_plugins OR NOT selected_only AND client_id IS DISTINCT FROM 'external-as'
+  CONSTRAINT agents_use_connected_accounts CHECK (
+    NOT use_connected_accounts OR NOT selected_only AND client_id IS DISTINCT FROM 'external-as'
   ),
   CONSTRAINT agents_use_passwords CHECK (
     NOT use_passwords OR NOT selected_only AND client_id IS DISTINCT FROM 'external-as'

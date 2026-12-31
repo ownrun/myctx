@@ -65,7 +65,7 @@ BEGIN
     RAISE EXCEPTION 'remembered without the switch' USING ERRCODE = 'P0002';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RESET ROLE;
-  UPDATE context.agents SET use_plugins = true WHERE agent_id = aid;
+  UPDATE context.agents SET use_connected_accounts = true WHERE agent_id = aid;
   SET LOCAL ROLE myctx_user;
   PERFORM pg_temp.mails(single, mails[5]);
   PERFORM set_config('myctx.agent_id', '', true), set_config('myctx.scopes', 'console:full', true);

@@ -198,10 +198,10 @@ pub async fn orient(
         recent_records,
         expiring_soon,
         expiring_has_more: found.expiring_has_more,
-        use_plugins: deps
+        use_connected_accounts: deps
             .connected_accounts
             .is_some()
-            .then_some(found.use_plugins),
+            .then_some(found.use_connected_accounts),
         use_passwords: deps
             .connected_accounts
             .is_some()
@@ -210,7 +210,7 @@ pub async fn orient(
         console_pages: console_pages(deps),
     };
 
-    if output.use_plugins == Some(true) || output.use_passwords == Some(true) {
+    if output.use_connected_accounts == Some(true) || output.use_passwords == Some(true) {
         let records = list_user_connected_accounts(&deps.connections, &auth.caller).await?;
         // Nobody can import from a password manager.
         let account_ids: Vec<ConnectedAccountUuid> = records

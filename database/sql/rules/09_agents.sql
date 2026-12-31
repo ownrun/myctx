@@ -162,12 +162,12 @@ GRANT EXECUTE ON FUNCTION context.agent_includes(text, uuid) TO myctx_user;
 -- passwords" as they are. A selection turns both off, and they stay off afterwards.
 CREATE FUNCTION context.set_agent_access(
   aid text, revision bigint, limited boolean, p_level text, p_records uuid[], groups text[],
-  p_plugins boolean DEFAULT null, p_passwords boolean DEFAULT null
+  p_connected_accounts boolean DEFAULT null, p_passwords boolean DEFAULT null
 ) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE uid uuid := context._acting_enabled_user_id();
 BEGIN
-  IF NOT context.is_console() OR limited IS NULL OR p_level IS NULL OR limited AND (p_plugins OR p_passwords)
+  IF NOT context.is_console() OR limited IS NULL OR p_level IS NULL OR limited AND (p_connected_accounts OR p_passwords)
      OR NOT limited AND coalesce(cardinality(p_records),0)+coalesce(cardinality(groups),0)>0
      THEN RETURN false; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
@@ -176,10 +176,10 @@ BEGIN
      THEN RETURN false; END IF;
   -- Apps that cannot be identified share one entry, so nobody knows which one would read the mail or the logins.
   UPDATE context.agents SET selected_only = limited, level = p_level, access_revision = access_revision+1,
-    use_plugins = NOT limited AND coalesce(p_plugins,use_plugins),
+    use_connected_accounts = NOT limited AND coalesce(p_connected_accounts,use_connected_accounts),
     use_passwords = NOT limited AND coalesce(p_passwords,use_passwords)
     WHERE user_id = uid AND agent_id = aid AND access_revision = revision AND last_seen IS NOT NULL
-      AND (client_id <> 'external-as' OR p_plugins IS NOT TRUE AND p_passwords IS NOT TRUE);
+      AND (client_id <> 'external-as' OR p_connected_accounts IS NOT TRUE AND p_passwords IS NOT TRUE);
   IF NOT FOUND THEN RETURN false; END IF;
   DELETE FROM context.agent_records WHERE user_id = uid AND agent_id = aid AND (p_records IS NOT NULL OR NOT limited);
   DELETE FROM context.agent_circles WHERE user_id = uid AND agent_id = aid AND (groups IS NOT NULL OR NOT limited);
@@ -193,7 +193,7 @@ BEGIN
   INSERT INTO mcp.auth_audit_log(occurred_at,user_id,action,actor,details)
     SELECT clock_timestamp(),uid,'agent.access','console',jsonb_build_object(
       'agent_id',aid,'selected_only',limited,'level',p_level,'records',p_records,'circles',groups,
-      'use_plugins',g.use_plugins,'use_passwords',g.use_passwords)
+      'use_connected_accounts',g.use_connected_accounts,'use_passwords',g.use_passwords)
     FROM context.agents g WHERE g.user_id = uid AND g.agent_id = aid;
   RETURN true;
 END;
