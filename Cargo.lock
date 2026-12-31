@@ -3479,7 +3479,6 @@ dependencies = [
  "sha2 0.11.3",
  "sqlx",
  "thiserror 2.0.24",
- "tokio",
  "tracing",
  "uuid",
 ]
@@ -3705,7 +3704,6 @@ dependencies = [
  "myctx-connector-paperless",
  "myctx-identity",
  "myctx-net-guard",
- "myctx-records",
  "myctx-schema",
  "myctx-schema-tests",
  "myctx-sealing",

@@ -16,7 +16,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 
-use super::{StoreFixture, begin_as, protect};
+use crate::{StoreFixture, begin_as, protect};
 
 pub async fn publication(env: &StoreFixture) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
@@ -58,7 +58,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
             ..Default::default()
         },
         env.pools.clone(),
-        env.signals.clone(),
+        Duration::from_secs(2),
         stop,
     );
     let race = async {
@@ -183,7 +183,7 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
             ..Default::default()
         },
         env.pools.clone(),
-        env.signals.clone(),
+        Duration::from_secs(2),
         stop,
     );
     let finished = async {
@@ -284,7 +284,7 @@ pub async fn long_text(env: &StoreFixture) -> Result<()> {
                 ..Default::default()
             },
             env.pools.clone(),
-            env.signals.clone(),
+            Duration::from_secs(2),
             stop.clone(),
         ))
     };

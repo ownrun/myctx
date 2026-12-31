@@ -17,9 +17,8 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
-use super::archive::{check_edit, lock_record};
 use crate::Records;
-use crate::signals::Signals;
+use crate::documents::archive::{check_edit, lock_record};
 use crate::texts::{StoredText, stored_text};
 
 /// Fields a save under a key may leave out. An omitted field keeps its stored value.
@@ -100,27 +99,6 @@ impl VersionedMutationError {
     }
 }
 
-/// What the caller keeps after a save. `tags_before` is empty for a new document.
-struct SavedRow {
-    document: SavedDocument,
-    tags_before: Vec<String>,
-    /// The title or text is new, so its vectors are out of date.
-    text_changed: bool,
-}
-
-/// Wake the indexers after the commit.
-fn finish_save(signals: &Signals, saved: SavedRow) -> SavedDocument {
-    let excluded = |tags: &[String]| tags.iter().any(|tag| tag == "no-embed");
-    if !excluded(&saved.document.tags) {
-        if excluded(&saved.tags_before) {
-            signals.wake_file_indexing();
-        } else if saved.text_changed {
-            signals.wake_embeddings();
-        }
-    }
-    saved.document
-}
-
 async fn load_saved(
     tx: &mut UserTx,
     id: RecordUuid,
@@ -161,19 +139,13 @@ async fn load_saved(
     })
 }
 
-#[derive(Clone, Copy)]
-struct Changes {
-    any: bool,
-    text: bool,
-}
-
-/// Change what the patch holds, of a record that `lock_record` returned.
+/// Change what the patch holds, of a record that `lock_record` returned. Returns whether anything is new.
 async fn save_fields(
     tx: &mut UserTx,
     before: &PgRow,
     patch: &RecordPatch,
     keys: &Keys,
-) -> Result<Changes, ServiceError> {
+) -> Result<bool, ServiceError> {
     let id: RecordUuid = before.entity_uuid("id")?;
     let revision: i32 = before.get("revision");
     let title = patch.title.as_ref().map(|title| title.as_str());
@@ -225,26 +197,7 @@ async fn save_fields(
             .fetch_one(&mut **tx)
             .await
             .map_err(from_sqlx)?;
-    if saved == revision {
-        return Ok(Changes {
-            any: new_aliases,
-            text: false,
-        });
-    }
-    // An assistant with an approval does not see the log.
-    let text: Option<bool> = sqlx::query_scalar(
-        "SELECT bool_or(changed_fields && '{title,body}') FROM context.audit_log
-         WHERE record_id = $1 AND revision = $2",
-    )
-    .bind(id.as_uuid())
-    .bind(saved)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(from_sqlx)?;
-    Ok(Changes {
-        any: true,
-        text: text.unwrap_or(true),
-    })
+    Ok(saved != revision || new_aliases)
 }
 
 async fn set_document_key(
@@ -262,16 +215,12 @@ async fn set_document_key(
 
 /// Update an active document or file at the revision that the caller has seen.
 pub async fn update_document(
-    Records {
-        pools,
-        keys,
-        signals,
-    }: &Records,
+    Records { pools, keys }: &Records,
     caller: &Caller,
     params: UpdateDocumentParams,
 ) -> Result<SavedDocument, VersionedMutationError> {
     let keys = keys.clone();
-    let out = pools
+    pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let UpdateDocumentParams {
@@ -289,7 +238,7 @@ pub async fn update_document(
                         "Nothing was saved. A file has no `external_key`.",
                     ));
                 }
-                let mut changes = save_fields(tx, &before, &patch, &keys).await?;
+                let mut changed = save_fields(tx, &before, &patch, &keys).await?;
 
                 if let Some(key) = external_key {
                     let (import_key, own_key) = split_key(key.as_ref());
@@ -300,23 +249,17 @@ pub async fn update_document(
                             .execute(&mut **tx)
                             .await
                             .map_err(from_sqlx)?;
-                        changes.any = true;
+                        changed = true;
                     }
                     if key.is_none() || own_key.is_some() {
-                        changes.any |= set_document_key(tx, id, own_key).await?;
+                        changed |= set_document_key(tx, id, own_key).await?;
                     }
                 }
-                Ok(SavedRow {
-                    document: load_saved(tx, id, false, changes.any).await?,
-                    tags_before: before.get("tags"),
-                    text_changed: changes.text,
-                })
+                load_saved(tx, id, false, changed).await
             })
         })
         .await
-        .map_err(VersionedMutationError::from_tx_error)?;
-
-    Ok(finish_save(signals, out))
+        .map_err(VersionedMutationError::from_tx_error)
 }
 
 /// Whether this sets another import key, or removes the one that the document has.
@@ -423,16 +366,12 @@ async fn document_to_update(
 
 /// Create a document, or update the active one that `external_key` already names in the space.
 pub async fn upsert_document(
-    Records {
-        pools,
-        keys,
-        signals,
-    }: &Records,
+    Records { pools, keys }: &Records,
     caller: &Caller,
     params: UpsertDocumentParams,
 ) -> Result<SavedDocument, ServiceError> {
     let keys = keys.clone();
-    let out = pools
+    pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let UpsertDocumentParams {
@@ -466,12 +405,8 @@ pub async fn upsert_document(
                         ends_on: fields.ends_on.map(Some),
                         search_aliases: fields.aliases,
                     };
-                    let changes = save_fields(tx, &before, &patch, &keys).await?;
-                    return Ok(SavedRow {
-                        document: load_saved(tx, id, false, changes.any).await?,
-                        tags_before: before.get("tags"),
-                        text_changed: changes.text,
-                    });
+                    let changed = save_fields(tx, &before, &patch, &keys).await?;
+                    return load_saved(tx, id, false, changed).await;
                 }
 
                 if sensitive && fields.aliases.as_ref().is_some_and(|aliases| !aliases.is_empty()) {
@@ -505,16 +440,10 @@ pub async fn upsert_document(
                 if let Some(key) = own_key {
                     set_document_key(tx, id, Some(key)).await?;
                 }
-                Ok(SavedRow {
-                    document: load_saved(tx, id, true, true).await?,
-                    tags_before: Vec::new(),
-                    text_changed: true,
-                })
+                load_saved(tx, id, true, true).await
             })
         })
-        .await?;
-
-    Ok(finish_save(signals, out))
+        .await
 }
 
 /// Aliases are phrases, independent of the catalog tag syntax.

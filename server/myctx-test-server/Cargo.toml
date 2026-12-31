@@ -26,7 +26,6 @@ myctx-connector-imap = { workspace = true }
 myctx-connector-paperless = { workspace = true }
 myctx-identity = { workspace = true }
 myctx-net-guard = { workspace = true }
-myctx-records = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-schema-tests = { workspace = true }
 myctx-sealing = { workspace = true }

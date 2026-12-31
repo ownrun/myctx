@@ -175,9 +175,9 @@ WHERE c.record_id = r.id AND r.space = :'space';
 
 ### 4.5 Check indexing
 
-A separate worker checks for changes every 15 seconds and for new files every 30 seconds. With `serve --with-worker`, saving a document wakes it at once. When extraction saves new pages, it wakes the embedding job.
+A worker that has nothing to do [looks for new work by itself](../decisions/0007-stateless-server.md#23-how-does-indexing-recover).
 
-PostgreSQL queues changes in the same transaction as the write, for vectors and for the text of files. Repeated edits to one document or file share a job, for vectors one per model profile. Workers poll the queue to catch changes from other instances and direct SQL writes. If a worker stops, its claim expires and another worker goes on from the last saved step. Membership changes revisit affected spaces and linked documents. A new profile can trigger a backfill across enrolled spaces.
+PostgreSQL queues changes in the same transaction as the write, for vectors and for the text of files. Repeated edits to one document or file share a job, for vectors one per model profile. If a worker stops, its claim expires and another worker goes on from the last saved step. Membership changes revisit affected spaces and linked documents. A new profile can trigger a backfill across enrolled spaces.
 
 Keep the provider settings, also whether an encoder is local, consistent across instances. When you change these settings with several servers, finish draining workers with the old settings so the new configuration can take over. A quota refusal delays the job and pauses that profile's worker. Check the document account and server budgets if indexing falls behind. A title match alone does not confirm that the encoder ran.
 

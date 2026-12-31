@@ -2,7 +2,6 @@ use myctx_caller::{AuthUser, Caller, ServiceError};
 use myctx_records::files::contents::{NewContents, UploadedFileResult, add_contents};
 use myctx_records::files::place::PlaceRequest;
 use myctx_records::quotas::check_upload;
-use myctx_records::signals::Signals;
 use myctx_sealing::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transactions::from_sqlx;
@@ -33,32 +32,17 @@ pub struct DirectUploadRequest {
 /// An upload in parts has reserved the ID of the version (`reserved`). Its lock keeps the sweeper from deleting the
 /// contents while they are published.
 pub async fn commit_direct_upload(
-    FileTransfers {
-        pools,
-        keys,
-        signals,
-        ..
-    }: &FileTransfers,
+    FileTransfers { pools, keys, .. }: &FileTransfers,
     caller: &Caller,
     new: NewContents,
     staged: Staged,
 ) -> Result<UploadedFileResult, ServiceError> {
-    commit_upload(
-        pools,
-        keys,
-        signals,
-        caller,
-        new,
-        staged,
-        UploadOrigin::Direct,
-    )
-    .await
+    commit_upload(pools, keys, caller, new, staged, UploadOrigin::Direct).await
 }
 
 pub async fn commit_multipart_upload(
     pools: &DbPools,
     keys: &Keys,
-    signals: &Signals,
     caller: &Caller,
     new: NewContents,
     staged: BlobPutResult,
@@ -75,7 +59,6 @@ pub async fn commit_multipart_upload(
         }
     };
     tx.commit().await?;
-    signals.wake_file_indexing();
     Ok(published)
 }
 
@@ -87,7 +70,6 @@ pub(crate) enum UploadOrigin {
 pub(crate) async fn commit_upload(
     pools: &DbPools,
     keys: &Keys,
-    signals: &Signals,
     caller: &Caller,
     new: NewContents,
     staged: Staged,
@@ -95,14 +77,12 @@ pub(crate) async fn commit_upload(
 ) -> Result<UploadedFileResult, ServiceError> {
     let keys = keys.clone();
     // The contents are stored already, so this gets more time than other work.
-    let published = pools
+    pools
         .with_file_timeout()
         .with_write_tx(caller, move |tx| {
             Box::pin(async move { publish_upload(tx, new, staged, origin, &keys).await })
         })
-        .await?;
-    signals.wake_file_indexing();
-    Ok(published)
+        .await
 }
 
 async fn publish_multipart_upload(
@@ -303,7 +283,6 @@ mod tests {
             Arc::new(options),
             pools,
             Keys::default(),
-            Signals::default(),
             FileStore::new(blobs.clone()),
         );
         Ok((transfers, blobs, auth, root))

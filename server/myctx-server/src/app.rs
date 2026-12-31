@@ -11,7 +11,6 @@ use myctx_identity::{OAuthState, SignIns};
 use myctx_mcp::ToolDeps;
 use myctx_records::Records;
 use myctx_records::changes::Changes;
-use myctx_records::signals::Signals;
 use myctx_sealing::Keys;
 use myctx_search::Search;
 use myctx_transactions::db::DbPools;
@@ -25,7 +24,6 @@ pub struct ServerComponents {
     pub config: Arc<Config>,
     pub pools: DbPools,
     pub keys: Keys,
-    pub signals: Signals,
     pub oauth: Arc<OAuthState>,
     pub files: Arc<FilesState>,
     pub connected_accounts: Option<ConnectedAccountsHandle>,
@@ -37,20 +35,14 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         config,
         pools,
         keys,
-        signals,
         oauth,
         files,
         connected_accounts,
     } = components;
 
     let access = Access::new(pools.clone());
-    let records = Records::new(pools.clone(), keys.clone(), signals.clone());
-    let changes = Changes::new(
-        pools.clone(),
-        keys.clone(),
-        signals,
-        config.server.trash_days,
-    );
+    let records = Records::new(pools.clone(), keys.clone());
+    let changes = Changes::new(pools.clone(), keys.clone(), config.server.trash_days);
     let search = Search::new(
         Arc::new(search_options(&config)),
         pools.clone(),
@@ -205,12 +197,10 @@ blob_dir = "{}"
             blob_dir.path().to_path_buf(),
         )?);
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
-        let signals = Signals::default();
         let files = Arc::new(FilesState::new(
             Arc::new(file_options(&config)),
             pools.clone(),
             Keys::default(),
-            signals.clone(),
             blobs,
         ));
 
@@ -218,7 +208,6 @@ blob_dir = "{}"
             config: config.clone(),
             pools,
             keys: Keys::default(),
-            signals,
             oauth,
             files,
             connected_accounts: None,
@@ -921,12 +910,10 @@ recipients = ["{pub_rec}"]
             std::time::Duration::from_secs(30),
         );
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
-        let signals = Signals::default();
         let files = Arc::new(FilesState::with_registry(
             Arc::new(file_options(&config)),
             pools.clone(),
             Keys::default(),
-            signals.clone(),
             registry.clone(),
         ));
 
@@ -934,7 +921,6 @@ recipients = ["{pub_rec}"]
             config,
             pools,
             keys: Keys::default(),
-            signals,
             oauth,
             files,
             connected_accounts: None,

@@ -31,7 +31,7 @@ use tokio::net::TcpListener;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use super::{patched, sign_jwt, with_database};
+use crate::{patched, sign_jwt, with_database};
 
 const ISSUER: &str = "http://localhost:8085/auth/v1";
 
@@ -159,11 +159,10 @@ fn protected(env: &TestServer, options: OAuthOptions) -> Result<Router> {
     router(WebServer {
         options: Arc::new(web),
         access: Access::new(pools.clone()),
-        records: Records::new(pools.clone(), env.keys.clone(), env.signals.clone()),
+        records: Records::new(pools.clone(), env.keys.clone()),
         changes: Changes::new(
             pools.clone(),
             env.keys.clone(),
-            env.signals.clone(),
             env.config.server.trash_days,
         ),
         search: Search::new(Arc::default(), pools.clone(), env.keys.clone()),

@@ -503,6 +503,34 @@ pub async fn connected_accounts_ui_and_sync(
         "a finished sync must set the next time"
     );
 
+    // Nobody tells the worker that it is due again.
+    let (_shutdown, stop) = tokio::sync::watch::channel(false);
+    let found = async {
+        // The first look finds nothing.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        sqlx::query(set_mode)
+            .bind(connected_account_id)
+            .bind("auto")
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
+        while sqlx::query_scalar::<_, bool>(
+            "SELECT next_sync_at IS NULL FROM ingest.connected_accounts WHERE id = $1",
+        )
+        .bind(connected_account_id)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        () = env.sync_engine.clone().run_background_loop(env.config.worker.poll_interval.into_inner(), stop) => anyhow::bail!("the loop stopped"),
+        found = tokio::time::timeout(Duration::from_secs(10), found) => {
+            found.context("the worker did not find the mailbox")??;
+        }
+    }
+
     // Re-sync is incremental & idempotent
     let sync_again_body = alice_web
         .post_json(

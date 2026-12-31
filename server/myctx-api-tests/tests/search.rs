@@ -11,7 +11,6 @@ use myctx_admin::embedding_models::{ModelAction, run_models};
 use myctx_api_tests::{with_configured_server, with_server};
 use myctx_config::EmbeddingDimensions;
 use myctx_config::search::search_options;
-use myctx_records::signals::Signals;
 use myctx_schema_tests::enroll_embeddings;
 use myctx_search::embeddings::{model_identity, run_indexer};
 use myctx_search::options::{EmbeddingBackend, EncoderPlace, SearchOptions};
@@ -27,61 +26,11 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
-pub async fn wakeups(env: &TestServer) -> Result<()> {
+pub async fn new_files(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
-    let alice = env.alice_web().await?;
-    let mut article = json!({"title":"Review", "external_key":"wakeups", "reason":"test indexing"});
-    let created = env.tool_ok(&jwt, "save_record", article.clone()).await?;
+    let article = json!({"title":"Review", "reason":"test indexing"});
+    let created = env.tool_ok(&jwt, "save_record", article).await?;
     let id = json_str(&created, "id")?;
-    env.check_indexing_wakeups(true, false)?;
-    env.tool_ok(&jwt, "save_record", article.clone()).await?;
-    env.check_indexing_wakeups(false, false)?;
-    article["text"] = json!("New body");
-    let updated = env.tool_ok(&jwt, "save_record", article).await?;
-    env.check_indexing_wakeups(true, false)?;
-
-    // The key fails after the new text is saved, so both are undone.
-    let other = json!({ "title": "Other", "text": "Other body", "reason": "test" });
-    let other = env.tool_ok(&jwt, "save_record", other).await?;
-    env.check_indexing_wakeups(true, false)?;
-    let both = json!({
-        "id": other["id"], "expected_revision": 1, "text": "Rolled back", "external_key": "wakeups",
-        "reason": "test"
-    });
-    env.tool_err(&jwt, "save_record", both, "EXTERNAL_KEY_CONFLICT")
-        .await?;
-    env.check_indexing_wakeups(false, false)?;
-    let open = json!({ "id": other["id"] });
-    let kept = env.tool_ok(&jwt, "get_record", open).await?;
-    assert_eq!(kept["text"], "Other body", "{kept}");
-
-    let mut revision = updated["revision"].clone();
-    for (patch, embeddings, extraction) in [
-        (json!({"tags":["notes"]}), false, false),
-        (json!({"title":"Review repo"}), true, false),
-        (json!({"tags":["no-embed"]}), false, false),
-        (json!({"text":"Updated while excluded"}), false, false),
-        (json!({"tags":[]}), true, true),
-    ] {
-        let mut args = patch;
-        args["id"] = json!(id);
-        args["expected_revision"] = revision;
-        args["reason"] = json!("test indexing");
-        revision = env.tool_ok(&jwt, "save_record", args).await?["revision"].clone();
-        env.check_indexing_wakeups(embeddings, extraction)?;
-    }
-
-    // A sensitive text never goes to an outside model. An ordinary one is indexed again.
-    alice.set_sensitive(id, true).await?;
-    env.check_indexing_wakeups(false, false)?;
-    alice.set_sensitive(id, false).await?;
-    env.check_indexing_wakeups(true, true)?;
-
-    for (action, extraction) in [("archive", false), ("restore", true)] {
-        let change = json!({"action":action, "ids":[id], "reason":"test indexing"});
-        env.tool_ok(&jwt, "manage_record", change).await?;
-        env.check_indexing_wakeups(true, extraction)?;
-    }
 
     let upload = |filename: &str, bytes: &str| {
         json!({
@@ -94,19 +43,25 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
         .await?;
     env.tool_ok(&jwt, "upload_file", upload("two.txt", "ZGVm"))
         .await?;
-    env.check_indexing_wakeups(true, true)?;
-    env.check_indexing_wakeups(false, false)?;
+    // The worker finds both, wherever it runs. As if it had read them already:
+    let queued = async || -> Result<u64> {
+        let jobs = sqlx::query("DELETE FROM context.file_text_work WHERE ready_at <= now()")
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
+        Ok(jobs.rows_affected())
+    };
+    assert_eq!(queued().await?, 2);
     let replacement = json!({
         "replace_file_id":file["id"], "expected_revision":file["revision"], "filename":"renamed.txt",
         "mime_type":"text/plain", "content_base64":"Z2hp", "reason":"test indexing"
     });
     env.tool_ok(&jwt, "upload_file", replacement.clone())
         .await?;
-    env.check_indexing_wakeups(true, true)?;
+    assert_eq!(queued().await?, 1);
     // The file has already been replaced.
     env.tool_err(&jwt, "upload_file", replacement, "VERSION_CONFLICT")
         .await?;
-    env.check_indexing_wakeups(false, false)?;
+    assert_eq!(queued().await?, 0);
 
     // A name is searchable before extraction. A replaced file keeps its name.
     for (query, expected) in [("one", vec![&file["id"]]), ("renamed", vec![])] {
@@ -119,7 +74,6 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
             .collect();
         assert_eq!(found, expected, "{query}");
     }
-    env.check_indexing_wakeups(false, false)?;
     Ok(())
 }
 
@@ -308,18 +262,12 @@ async fn check_parallel_search(env: &TestServer, jwt: &str) -> Result<()> {
 async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     let jwt = env.alice_jwt()?;
-    // Pause the first queue check. A save during initialization must
-    // reach the worker before the next idle poll.
-    let mut tx = env.ephemeral_admin_pool.begin().await?;
-    tx.execute("LOCK TABLE context.embedding_queue_state IN ACCESS EXCLUSIVE MODE")
-        .await?;
+    // The worker has looked once and found nothing. Nobody tells it about the document.
     let save = async {
         while !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
-             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-             AND relation = 'context.embedding_queue_state'::regclass)",
+            "SELECT EXISTS (SELECT FROM context.embedding_queue_state)",
         )
-        .fetch_one(&mut *tx)
+        .fetch_one(&env.ephemeral_admin_pool)
         .await?
         {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -330,11 +278,10 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
                 "save_record",
                 json!({
                     "title":"How to review a repository", "text":"Useful steps. ".repeat(80),
-                    "reason":"save while the indexer is busy"
+                    "reason":"save while the indexer waits"
                 }),
             )
             .await?;
-        tx.rollback().await?;
         json_uuid(&saved, "id")
     };
     let (_shutdown, stop) = watch::channel(false);
@@ -343,7 +290,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
         run_indexer(
             search_options(&env.config),
             env.pools.clone(),
-            env.signals.clone(),
+            env.config.worker.poll_interval.into_inner(),
             stop,
         ),
         "SELECT count(*) FROM context.record_chunks",
@@ -353,7 +300,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
         tokio::try_join!(save, index)
     })
     .await
-    .context("indexer missed the committed article before the next poll")??;
+    .context("the indexer did not find the article")??;
     take_inputs(inputs).await;
 
     // Full literal body hits can fill even the largest MCP page. Give the
@@ -530,7 +477,7 @@ async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result
                 ..Default::default()
             },
             replacement.clone(),
-            Signals::default(),
+            env.config.worker.poll_interval.into_inner(),
             stop,
         ),
         "SELECT count(*) FROM context.record_chunks
@@ -566,20 +513,21 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     let protected = add("private.txt", true, "boarding pass").await?;
     let public = add("public.txt", false, "purchase receipt").await?;
 
-    // Raw SQL seeds bypass application signals. Only the extractor can
-    // wake the embedding worker when its page inserts commit.
     let (_shutdown, stop) = watch::channel(false);
     let extractor = Extractor { embeddings: true };
     let store = env.files.transfers.store().clone();
     run_until(
         env,
-        extractor.run(env.pools.clone(), env.signals.clone(), store, stop.clone()),
+        extractor.run(
+            env.pools.clone(),
+            store,
+            env.config.worker.poll_interval.into_inner(),
+            stop.clone(),
+        ),
         "SELECT count(*) FROM context.record_pages",
         1,
     )
     .await?;
-
-    env.check_indexing_wakeups(true, false)?;
 
     // No service gets sensitive inputs, trusted or not.
     let trusted = search_options(&env.config)
@@ -598,7 +546,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
                 ..Default::default()
             },
             env.pools.clone(),
-            env.signals.clone(),
+            env.config.worker.poll_interval.into_inner(),
             stop.clone(),
         )
     };
@@ -704,7 +652,7 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
                 ..Default::default()
             },
             env.pools.clone(),
-            env.signals.clone(),
+            env.config.worker.poll_interval.into_inner(),
             stop.clone(),
         )
     };
@@ -969,11 +917,11 @@ async fn sorted_pages(env: &TestServer) -> Result<()> {
 }
 
 #[tokio::test]
-async fn indexing_wakeups() -> Result<()> {
-    with_server(wakeups).await
+async fn new_files_get_a_job() -> Result<()> {
+    with_server(new_files).await
 }
 
-/// The extractor waits 30 seconds once it has read all files. A new file must not wait for that.
+/// Nobody tells the extractor about a new file, also not when it has nothing to do.
 async fn idle_extractor(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let upload = async |filename: &str| {
@@ -983,8 +931,8 @@ async fn idle_extractor(env: &TestServer) -> Result<()> {
     let (_shutdown, stop) = watch::channel(false);
     let extractor = Extractor { embeddings: false }.run(
         env.pools.clone(),
-        env.signals.clone(),
         env.files.transfers.store().clone(),
+        env.config.worker.poll_interval.into_inner(),
         stop,
     );
     let read = async |expected: i64| -> Result<()> {
@@ -1000,12 +948,12 @@ async fn idle_extractor(env: &TestServer) -> Result<()> {
     let check = async {
         upload("first.txt").await?;
         read(1).await?;
-        // After a file it looks again, finds nothing and goes idle.
-        tokio::time::sleep(Duration::from_secs(4)).await;
+        // After a file it looks again, finds nothing and waits.
+        tokio::time::sleep(Duration::from_secs(1)).await;
         upload("second.txt").await?;
         tokio::time::timeout(Duration::from_secs(10), read(2))
             .await
-            .context("the signal did not wake the extractor")?
+            .context("the extractor did not find the file")?
     };
     tokio::select! {
         () = extractor => anyhow::bail!("the extractor stopped"),
@@ -1014,7 +962,7 @@ async fn idle_extractor(env: &TestServer) -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_new_file_wakes_an_idle_extractor() -> Result<()> {
+async fn an_idle_extractor_finds_a_new_file() -> Result<()> {
     with_server(idle_extractor).await
 }
 
@@ -1049,10 +997,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     let extractor = Extractor { embeddings: true };
     let store = env.files.transfers.store();
     let mut processed = 0;
-    while extractor
-        .index_next(&env.pools, &env.signals, store)
-        .await?
-    {
+    while extractor.index_next(&env.pools, store).await? {
         processed += 1;
     }
     assert_eq!(processed, 4);
@@ -1113,7 +1058,7 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
         queue_missing(&env.pools).await?;
         let mut failed = 0;
         loop {
-            match extractor.index_next(&env.pools, &env.signals, store).await {
+            match extractor.index_next(&env.pools, store).await {
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(_) => failed += 1,

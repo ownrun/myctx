@@ -358,6 +358,7 @@ impl Config {
             auth,
             files,
             connectors: one_table(raw.connectors, raw.plugins, raw.sources)?,
+            worker: raw.worker,
             embeddings: raw.embeddings,
             quotas: raw.quotas,
             secrets,

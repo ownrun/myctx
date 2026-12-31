@@ -5,7 +5,6 @@ use anyhow::{Context as _, Result};
 use myctx_caller::{Caller, ServiceError};
 use myctx_records::files::FileContents;
 use myctx_records::files::text::{FileText, save_text, saved_text};
-use myctx_records::signals::Signals;
 use myctx_transactions::RowEntityUuid as _;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::download::{find_contents, log_unreadable};
@@ -26,8 +25,6 @@ const RETRY_ERROR: Duration = Duration::from_secs(60 * 60);
 const RETRY_CHANGED: Duration = Duration::from_secs(60);
 /// How long the worker does nothing, so that a store that is down does not fail every job.
 const AFTER_ERROR: Duration = Duration::from_secs(60);
-/// Between two looks into the queue when nothing is due.
-const IDLE: Duration = Duration::from_secs(30);
 
 pub struct Extractor {
     /// Whether semantic search is on.
@@ -117,12 +114,7 @@ impl Read {
 
 impl Extractor {
     /// Take the next job of `context.file_text_work`. Returns false if none is due.
-    pub async fn index_next(
-        &self,
-        pools: &DbPools,
-        signals: &Signals,
-        store: &FileStore,
-    ) -> Result<bool> {
+    pub async fn index_next(&self, pools: &DbPools, store: &FileStore) -> Result<bool> {
         let job = sqlx::query("SELECT ticket, reader FROM mcp.claim_file_text_work($1, $2)")
             .bind(self.embeddings)
             .bind(FILE_EXTRACTOR_VERSION)
@@ -151,9 +143,7 @@ impl Extractor {
             tracing::warn!(error = %format!("{err:#}"), "file indexing failed");
         }
         finished?;
-        if matches!(read?, Read::Saved) {
-            signals.wake_embeddings();
-        }
+        read?;
         Ok(true)
     }
 
@@ -211,11 +201,12 @@ impl Extractor {
         Ok(if saved { Read::Saved } else { Read::Changed })
     }
 
+    /// Read all files that are queued until `shutdown`, and look for new ones each `poll_interval`.
     pub async fn run(
         self,
         pools: DbPools,
-        signals: Signals,
         store: FileStore,
+        poll_interval: Duration,
         mut shutdown: watch::Receiver<bool>,
     ) {
         let mut queued = false;
@@ -225,7 +216,7 @@ impl Extractor {
                     queue_missing(&pools).await?;
                     queued = true;
                 }
-                self.index_next(&pools, &signals, &store).await
+                self.index_next(&pools, &store).await
             };
             let pass = tokio::select! {
                 _ = shutdown.changed() => return,
@@ -233,7 +224,7 @@ impl Extractor {
             };
             let delay = match &pass {
                 Ok(true) => continue,
-                Ok(false) => IDLE,
+                Ok(false) => poll_interval,
                 Err(err) => {
                     tracing::warn!(error = %format!("{err:#}"), "file indexing failed");
                     AFTER_ERROR
@@ -241,7 +232,6 @@ impl Extractor {
             };
             tokio::select! {
                 _ = shutdown.changed() => return,
-                _ = signals.wait_for_extraction_work(), if pass.is_ok() => {},
                 _ = tokio::time::sleep(delay) => {}
             }
         }

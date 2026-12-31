@@ -13,10 +13,10 @@ use myctx_types::{
 use sqlx::Row;
 use sqlx::types::Json;
 
-use super::attempt::try_as_person;
-use super::perform::Outcome;
-use super::run::{Change, run_request};
-use super::{Changes, make_ordinary};
+use crate::changes::attempt::try_as_person;
+use crate::changes::perform::Outcome;
+use crate::changes::run::{Change, run_request};
+use crate::changes::{Changes, make_ordinary};
 
 /// Without the trash a deletion is final, so the person does it on the page of the record.
 fn only_a_link(changes: &Changes, action: &AssistantAction) -> bool {
@@ -155,7 +155,7 @@ pub async fn answer_request(
     let pools = &changes.pools;
     let (user, keys, allow) = (caller.user_id(), changes.keys.clone(), seen.is_some());
     let attempt = changes.clone();
-    let answered = pools
+    pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let Some(action) = answer(tx, id, allow).await? else {
@@ -186,12 +186,7 @@ pub async fn answer_request(
                 Ok(true)
             })
         })
-        .await?;
-    if answered && allow {
-        changes.signals.wake_file_indexing();
-        changes.signals.wake_embeddings();
-    }
-    Ok(answered)
+        .await
 }
 
 /// The inner error is why it cannot be done any more. The log says it too.
