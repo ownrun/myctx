@@ -117,12 +117,19 @@ Go through these questions in this order, with your whole diff and the code that
 
 - **Must a caller remember a step?** Then one function does both. For example, `myctx-net-guard` checks a host and connects.
 - **Must somebody who changes the code remember a step?** Then a test fails if they forget it. An example is a number to raise when a rule changes.
+- **Did a move make something public?** What only one module could call is now open to every crate that uses it, also without the check that came before. Let a type show that the check is done, such as `VerifiedKey`.
 - **Is text read twice?** Turn it into its type once, where it comes in. The check and the use then get the same value. For a key, whoever starts the program reads the file and checks it, and everything below gets the opened key, not the text or the path.
 - **Is a wrong value refused early?** Refuse it when somebody saves it, not when it is used. Check it with the code that uses it later, not with a copy of its rules: the copy accepts what then fails. A wrong setting stops the start. Never drop or ignore it.
 - **Does a stricter rule meet old values?** Refuse a value where somebody enters it. What is already saved must still open, or a migration corrects it. An ID from another system stays as that system wrote it.
 - **Can a default break its own rule?** Then it must not compile, or a test must fail.
 - **How long can it wait?** The caller sets a time limit or gets a default. It covers the whole call, not each step inside.
 - **How does the time grow with the input?** Try a very long one if it comes from others. Code that reads the rest of a line again for each character is fast in every short test.
+
+### What if something goes wrong?
+
+- **What is left if it stops here?** Ask this at each `.await` between two steps that belong together. Somebody can stop or kill the server, close the page, or lose the connection. The next try must work, and nothing may say that something still runs when it does not.
+- **What can change meanwhile?** Between looking and saving, somebody can edit, delete or hide the record, or another worker can take the job. Check it again in the transaction that saves the result.
+- **What does one that always fails do to the others?** A broken file or account must not hold them up, come first again and again, or fill the log.
 
 ### What does the reader see?
 
@@ -136,6 +143,7 @@ Go through these questions in this order, with your whole diff and the code that
 
 - **Does the new test fail without the change?** Try it. For a range, test the first and last value and the neighbours that exist. For a performance fix, count requests, database operations or tasks, because times depend on the machine.
 - **Does a test fail if you break the new code?** For code with many cases, run [`cargo mutants`](https://mutants.rs) on the functions that you changed. What no test notices needs a test, or can go.
+- **Which rule lost its test?** If you remove or change a test, find what it checked, and where that is checked now.
 - **Does a test depend on the machine in another way?** For example, compare the text of an error with `{error:#}`. `{error:?}` also has a backtrace if `RUST_BACKTRACE` is set, as in CI.
 - **Where else is the same mistake?** Search for it, and fix it everywhere or say where it stays.
 - **What does the fix itself change?** Review it like new code.
@@ -145,10 +153,10 @@ Go through these questions in this order, with your whole diff and the code that
 
 ## 5. Open a pull request
 
-1. **Bring your branch up to date** with the newest `main`. If another open pull request changes the same files, try a merge with it.
+1. **Bring your branch up to date** with the newest `main`. If another open pull request changes the same files, try a merge with it. Git does not notice a text that the other change made wrong, so search for old names and numbers again.
 2. **Answer the [questions](#review-the-change)** and fix what you find.
 3. **Run the [checks](docs/build-and-test.md#checks)** that match your change on the final commit.
 4. **Keep it to one topic.** If the behavior changes, include tests and updated guides.
-5. **Say in the text** what changed and why, what did not change, what you found and left, how you checked it, and which checks you did not run.
+5. **Say in the text** what changed and why, what did not change, what you found and left, how you checked it, and which checks you did not run. It becomes the commit message, so it must be as true as the code. For each "always", "never" and "at once", also in the changelog and in comments, find the code that makes it so.
 
 Maintainers squash-merge it when the job "All checks passed" succeeds. They also publish the [releases](.github/release/README.md).
