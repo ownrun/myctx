@@ -8,7 +8,7 @@ use myctx_age_keys::AgeIdentities;
 use myctx_file_encryption::{
     MAX_KEY_FILE_BYTES, RecoveredBlobInfo, RecoveryKey, decrypt_lcb2_reader_to_writer,
 };
-use myctx_pinned_dir::{PinnedDir, RemoveOnDrop, sync_fd};
+use myctx_pinned_dir::{NewFile, PinnedDir};
 use myctx_types::{BlobId, BlobRef, GenerationCommitment, StoreId};
 use tokio::io::AsyncWriteExt as _;
 use uuid::Uuid;
@@ -30,11 +30,9 @@ fn refuse_existing(output_path: &Path) -> Result<()> {
 /// The recovered file. Only its owner may read it, if the disk knows such rights (exFAT does not). It gets its name
 /// only in [`Self::commit`], never replaces another file, and is removed if anything fails before.
 struct NewOutputFile {
-    file: File,
+    new_file: NewFile,
     dir: PinnedDir,
-    tmp_name: String,
     name: String,
-    guard: RemoveOnDrop,
 }
 
 impl NewOutputFile {
@@ -59,40 +57,16 @@ impl NewOutputFile {
             .with_context(|| format!("failed finding output folder {}", parent.display()))?;
         let dir = PinnedDir::open_root(&parent, false)?;
 
-        let tmp_name = format!(".{name}.partial-{}", Uuid::now_v7());
-        let (file, guard) = dir
-            .create_exclusive_temp_file_0600(&tmp_name)
-            .with_context(|| {
-                format!(
-                    "failed creating temporary output file {}",
-                    parent.join(&tmp_name).display()
-                )
-            })?;
+        let new_file = dir.create_new_file(format!(".{name}.partial-{}", Uuid::now_v7()))?;
         Ok(Self {
-            file,
-            guard,
+            new_file,
             dir,
-            tmp_name,
             name,
         })
     }
 
     fn commit(self) -> Result<()> {
-        sync_fd(&self.file).with_context(|| {
-            format!(
-                "failed syncing recovered output file {}",
-                self.dir.path().join(&self.tmp_name).display()
-            )
-        })?;
-        drop(self.file);
-        PinnedDir::publish_no_replace(&self.dir, &self.tmp_name, &self.dir, &self.name)?;
-        drop(self.guard);
-        self.dir.sync().with_context(|| {
-            format!(
-                "the recovered file {} is complete, but a power cut may lose it, because its folder cannot be synced",
-                self.dir.path().join(&self.name).display()
-            )
-        })
+        Ok(self.new_file.publish(&self.dir, &self.name)?)
     }
 }
 
@@ -157,16 +131,20 @@ pub fn recover_blob_from_file(
         )
     })?;
 
-    let mut out_file = NewOutputFile::create(&opts.output_path)?;
-    let info =
-        decrypt_lcb2_reader_to_writer(&mut input_file, &mut out_file.file, key, opts.blob_id)
-            .with_context(|| {
-                format!(
-                    "failed recovering {} with key file {}",
-                    opts.input_path.display(),
-                    opts.key_file.display()
-                )
-            })?;
+    let out_file = NewOutputFile::create(&opts.output_path)?;
+    let info = decrypt_lcb2_reader_to_writer(
+        &mut input_file,
+        &mut out_file.new_file.file(),
+        key,
+        opts.blob_id,
+    )
+    .with_context(|| {
+        format!(
+            "failed recovering {} with key file {}",
+            opts.input_path.display(),
+            opts.key_file.display()
+        )
+    })?;
     out_file.commit()?;
     Ok(info)
 }
@@ -236,7 +214,7 @@ pub async fn recover_blob_from_store(
 
     let out_file = NewOutputFile::create(&wanted.output_path)?;
     // Reading the whole file checks its size and its SHA-256.
-    let mut file = tokio::fs::File::from_std(out_file.file.try_clone()?);
+    let mut file = tokio::fs::File::from_std(out_file.new_file.file().try_clone()?);
     tokio::io::copy(&mut stream.reader, &mut file)
         .await
         .with_context(|| {

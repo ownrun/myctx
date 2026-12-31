@@ -12,7 +12,7 @@ use myctx_file_encryption::{
     build_lcb2_decrypt_stream, encrypt_lcb2_stream_to_writer, open_lcb2_footer, plan_lcb2_range,
     verify_lcb2_blob_with_footer,
 };
-use myctx_pinned_dir::{DirError, PinnedDir, sync_fd};
+use myctx_pinned_dir::PinnedDir;
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
@@ -134,78 +134,35 @@ impl LocalEncryptedBlobStore {
         let part_name = format!("{blob_name}.part");
 
         let tmp_dir = self.tmp_dir.clone();
-        let part_name_open = part_name.clone();
-        let (std_part_file, mut tmp_guard) = tokio::task::spawn_blocking(move || {
-            tmp_dir.create_exclusive_temp_file_0600(part_name_open)
-        })
-        .await
-        .context("create staging file task failed")?
-        .map_err(BlobError::Io)?;
+        let new_file = tokio::task::spawn_blocking(move || tmp_dir.create_new_file(part_name))
+            .await
+            .context("create staging file task failed")?
+            .map_err(anyhow::Error::from)?;
 
-        let mut async_file = tokio::fs::File::from_std(std_part_file);
-
-        let summary = match encrypt_lcb2_stream_to_writer(
+        let mut async_file =
+            tokio::fs::File::from_std(new_file.file().try_clone().map_err(BlobError::Io)?);
+        let summary = encrypt_lcb2_stream_to_writer(
             reader,
             &mut async_file,
             encryption_key,
             blob_id,
             max_bytes,
         )
-        .await
-        {
-            Ok(s) => s,
-            Err(err) => {
-                drop(async_file);
-                return Err(err);
-            }
-        };
+        .await?;
+        // Waits until the last bytes are written.
+        drop(async_file.into_std().await);
 
-        // Sync staged ciphertext file durably via `sync_fd` (`fcntl_fullfsync` on macOS) and close.
-        let std_part_file = async_file.into_std().await;
-        tokio::task::spawn_blocking(move || {
-            sync_fd(&std_part_file)?;
-            drop(std_part_file);
-            Ok::<(), std::io::Error>(())
-        })
-        .await
-        .context("sync staging file task failed")?
-        .map_err(BlobError::Io)?;
-
-        // Ensure shard directories + concurrent shard durability barrier + atomic no-replace publish.
-        // Keep `tmp_guard` owned on the outer async future (disarming ONLY after publish succeeds)
-        // so cancellation before publish unlinks the `.part` file via `Drop`.
         let (hh, jj) = blob_id.shard_components();
         let blobs_dir = self.blobs_dir.clone();
-        let tmp_dir = self.tmp_dir.clone();
-        let part_name_pub = part_name.clone();
-        let blob_name_pub = blob_name.clone();
-
-        tokio::task::spawn_blocking(move || -> Result<(), BlobError> {
-            let hh_dir = blobs_dir
-                .ensure_child_dir_0700(&hh)
-                .map_err(anyhow::Error::from)?;
-            let jj_dir = hh_dir
-                .ensure_child_dir_0700(&jj)
-                .map_err(anyhow::Error::from)?;
-
-            match PinnedDir::publish_no_replace_and_sync(
-                &tmp_dir,
-                &part_name_pub,
-                &jj_dir,
-                &blob_name_pub,
-                None,
-            ) {
-                Ok(_method) => Ok(()),
-                Err(DirError::Exists(_)) => Err(BlobError::Internal(anyhow::anyhow!(
-                    "UUIDv7 collision publishing immutable encrypted blob {blob_name_pub}; refusing overwrite/dedup"
-                ))),
-                Err(err) => Err(BlobError::Internal(err.into())),
-            }
+        tokio::task::spawn_blocking(move || {
+            let shard = blobs_dir
+                .ensure_child_dir_0700(&hh)?
+                .ensure_child_dir_0700(&jj)?;
+            new_file.publish(&shard, &blob_name)
         })
         .await
-        .context("publish blob task failed")??;
-
-        tmp_guard.disarm();
+        .context("publish blob task failed")?
+        .with_context(|| format!("cannot save blob {blob_id} of store {}", self.store_name))?;
 
         Ok(BlobPutResult {
             blob_ref: BlobRef::StoreV1 {
