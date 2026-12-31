@@ -932,6 +932,7 @@ recipients = ["{pub_rec}"]
             .await?;
         let v1: serde_json::Value = serde_json::from_slice(&to_bytes(r1.into_body(), 4096).await?)?;
         assert_eq!(v1["blob_store"], "ok", "expected healthy blob_store: {v1}");
+        assert_eq!(v1["db"], "error", "{v1}");
 
         // 2. Tamper/remove `.myctx-store` -> blob_store == "error"
         let marker_path = enc_dir.join(".myctx-store");

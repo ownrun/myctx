@@ -1,6 +1,7 @@
 //! What needs a real database.
 mod auth;
 mod errors;
+mod self_check;
 mod transactions;
 
 use std::time::Duration;

@@ -59,6 +59,7 @@ const SERVICES: [&str; 7] = [
 
 /// Here `myctx-database` starts the transactions that it lends to the crates with queries of their own. Its topics, and
 /// the `Database` that web addresses have, must not hand one out.
+// The last step of decision 0021 makes transactions private and removes this list.
 const LENDS_TRANSACTIONS: [&str; 2] = ["myctx-database/src/db.rs", "myctx-database/src/tx.rs"];
 
 /// All Rust files below a folder, without the ones for tests, such as `tests.rs` and `test_support.rs`.
