@@ -234,18 +234,17 @@ fn not_there(err: sqlx::Error, message: &'static str) -> ServiceError {
 
 /// Restore a record, or one version, from the trash. Returns the revision of the record.
 pub async fn restore(
-    records: &Records,
+    Records { pools, signals }: &Records,
     caller: &Caller,
     id: RecordUuid,
     version: Option<VersionUuid>,
 ) -> Result<i32, ServiceError> {
-    let revision = records
-        .pools
+    let revision = pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move { restore_in_tx(tx, id, version).await })
         })
         .await?;
-    records.wake_file_indexing();
+    signals.wake_file_indexing();
     Ok(revision)
 }
 

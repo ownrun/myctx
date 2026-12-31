@@ -712,7 +712,7 @@ pub async fn an_assistant_never_deletes_for_good(env: &TestServer) -> Result<()>
         .fetch_one(&env.ephemeral_admin_pool)
         .await?;
     let open = QuestionUuid::from_non_nil(open)?;
-    let days = |days| Changes::new(env.files.transfers.records().clone(), days);
+    let days = |days| Changes::new(env.pools.clone(), env.signals.clone(), days);
     #[expect(
         clippy::disallowed_methods,
         reason = "the console of Alice, with other settings"

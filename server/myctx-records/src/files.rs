@@ -352,13 +352,13 @@ pub(crate) async fn own_attached_in_tx(
 
 /// Go back to an earlier version by adding a new one like it: title, text, tags, dates and the contents of a file.
 pub async fn restore_version(
-    records: &Records,
+    Records { pools, signals }: &Records,
     caller: &Caller,
     id: RecordUuid,
     expected_revision: i32,
     version: i32,
 ) -> Result<RecordChange, ServiceError> {
-    let mut tx = records.pools.begin_file_write_tx(caller).await?;
+    let mut tx = pools.begin_file_write_tx(caller).await?;
     let revision = restore_version_in_tx(&mut tx, id, expected_revision, version).await?;
     let row = sqlx::query("SELECT kind, title FROM context.records WHERE id = $1")
         .bind(id.as_uuid())
@@ -374,7 +374,7 @@ pub async fn restore_version(
     };
     tx.commit().await.map_err(from_sqlx)?;
     if restored.changed {
-        records.wake_file_indexing();
+        signals.wake_file_indexing();
     }
     Ok(restored)
 }

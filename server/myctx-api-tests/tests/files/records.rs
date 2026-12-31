@@ -568,7 +568,7 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
         while (Extractor { embeddings: true })
             .index_one(
                 &env.pools,
-                env.files.transfers.records(),
+                &env.signals,
                 store,
                 env.alice_id,
                 &mut cursor,

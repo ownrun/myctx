@@ -7,7 +7,8 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_db::{RowEntityUuid, collect_entity_uuids, from_sqlx};
-use myctx_records::{Records, quotas};
+use myctx_records::quotas;
+use myctx_records::signals::Signals;
 use myctx_types::{
     EffectiveScopes, EmbeddingModelKey, EmbeddingProfile, RecordUuid, UserId, VersionUuid,
 };
@@ -292,7 +293,7 @@ async fn publish(
 pub async fn run_indexer(
     profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
     pools: DbPools,
-    records: Records,
+    signals: Signals,
     shutdown: watch::Receiver<bool>,
 ) {
     let mut workers = tokio::task::JoinSet::new();
@@ -301,7 +302,7 @@ pub async fn run_indexer(
             name,
             provider,
             pools.clone(),
-            records.clone(),
+            signals.clone(),
             shutdown.clone(),
         ));
     });
@@ -316,7 +317,7 @@ async fn run_profile(
     name: EmbeddingProfile,
     provider: EmbeddingBackend,
     pools: DbPools,
-    records: Records,
+    signals: Signals,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let protected = provider.accepts_protected_inputs();
@@ -334,7 +335,7 @@ async fn run_profile(
     };
     let (provider, model) = describe(&worker.provider);
     tracing::info!(profile = %worker.name, provider, model, protected, "embedding worker started");
-    let mut work = records.subscribe_embedding_work();
+    let mut work = signals.subscribe_embedding_work();
     let mut paused = false;
     loop {
         work.mark_unchanged();

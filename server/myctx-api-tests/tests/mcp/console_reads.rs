@@ -11,7 +11,6 @@ use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
 use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_db::tx::UserTx;
-use myctx_records::Records;
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_server::fixtures::{
     NewFile, TestServer, WebClient, assert_no_store_headers, header_str, json_arr, json_str,
@@ -1564,25 +1563,25 @@ async fn verify_preview_disabled_connected_accounts_and_triage_check(
     alice_cookie: &str,
 ) -> Result<()> {
     let blobs = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
+    let files = Arc::new(FilesState::new(
+        env.files.transfers.options().clone(),
+        env.pools.clone(),
+        env.signals.clone(),
+        blobs,
+    ));
     // Session verification uses the normal OAuth pool. A lazy console pool lets
     // us detect any additional profile lookup without relying on request timing.
     let console_pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy_with((*env.pools.main_pool().connect_options()).clone());
-    let pools = myctx_db::db::DbPools::from_pools(
-        console_pool.clone(),
-        console_pool.clone(),
-        env.config.server.db_statement_timeout.into_inner(),
-        env.config.server.db_file_statement_timeout.into_inner(),
-    );
-    let files = Arc::new(FilesState::new(
-        env.files.transfers.options().clone(),
-        pools.clone(),
-        Records::new(pools.clone()),
-        blobs,
-    ));
     let disabled_app = build_app(ServerComponents {
         config: env.config.clone(),
-        pools,
+        pools: myctx_db::db::DbPools::from_pools(
+            console_pool.clone(),
+            console_pool.clone(),
+            env.config.server.db_statement_timeout.into_inner(),
+            env.config.server.db_file_statement_timeout.into_inner(),
+        ),
+        signals: env.signals.clone(),
         oauth: env.oauth.clone(),
         files,
         connected_accounts: None,

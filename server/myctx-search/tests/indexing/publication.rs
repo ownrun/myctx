@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
-use myctx_records::Records;
 use myctx_schema_tests::enroll_embeddings;
 use myctx_search::embeddings::{model_identity, run_indexer};
 use myctx_search::options::{EmbeddingBackend, EncoderPlace};
@@ -56,7 +55,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
     let worker = run_indexer(
         [("default".parse()?, backend)].into(),
         env.pools.clone(),
-        Records::new(env.pools.clone()),
+        env.signals.clone(),
         stop,
     );
     let race = async {
@@ -178,7 +177,7 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
     let worker = run_indexer(
         [("default".parse()?, backend)].into(),
         env.pools.clone(),
-        Records::new(env.pools.clone()),
+        env.signals.clone(),
         stop,
     );
     let finished = async {
@@ -276,7 +275,7 @@ pub async fn long_text(env: &StoreFixture) -> Result<()> {
         anyhow::Ok(run_indexer(
             [("default".parse()?, backend.clone())].into(),
             env.pools.clone(),
-            Records::new(env.pools.clone()),
+            env.signals.clone(),
             stop.clone(),
         ))
     };

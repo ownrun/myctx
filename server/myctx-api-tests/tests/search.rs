@@ -12,7 +12,7 @@ use myctx_api_tests::{with_configured_server, with_server};
 use myctx_config::EmbeddingDimensions;
 use myctx_config::search::search_options;
 use myctx_db::db::DbPools;
-use myctx_records::Records;
+use myctx_records::signals::Signals;
 use myctx_schema_tests::enroll_embeddings;
 use myctx_search::embeddings::{model_identity, run_indexer};
 use myctx_search::options::{EmbeddingBackend, EncoderPlace};
@@ -76,6 +76,12 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
     env.check_indexing_wakeups(false, false)?;
     alice.set_sensitive(id, false).await?;
     env.check_indexing_wakeups(true, true)?;
+
+    for (action, extraction) in [("archive", false), ("restore", true)] {
+        let change = json!({"action":action, "ids":[id], "reason":"test indexing"});
+        env.tool_ok(&jwt, "manage_record", change).await?;
+        env.check_indexing_wakeups(true, extraction)?;
+    }
 
     let upload = |filename: &str, bytes: &str| {
         json!({
@@ -337,7 +343,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
         run_indexer(
             search_options(&env.config).profiles,
             env.pools.clone(),
-            env.files.transfers.records().clone(),
+            env.signals.clone(),
             stop,
         ),
         "SELECT count(*) FROM context.record_chunks",
@@ -521,7 +527,7 @@ async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result
         run_indexer(
             [("default".parse()?, backend)].into(),
             replacement.clone(),
-            Records::new(replacement.clone()),
+            Signals::default(),
             stop,
         ),
         "SELECT count(*) FROM context.record_chunks
@@ -564,12 +570,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     let store = env.files.transfers.store().clone();
     run_until(
         env,
-        extractor.run(
-            env.pools.clone(),
-            env.files.transfers.records().clone(),
-            store,
-            stop.clone(),
-        ),
+        extractor.run(env.pools.clone(), env.signals.clone(), store, stop.clone()),
         "SELECT count(*) FROM context.record_pages",
         1,
     )
@@ -591,7 +592,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
         run_indexer(
             [(profile.clone(), backend)].into(),
             env.pools.clone(),
-            env.files.transfers.records().clone(),
+            env.signals.clone(),
             stop.clone(),
         )
     };
@@ -694,7 +695,7 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
         run_indexer(
             profiles.clone(),
             env.pools.clone(),
-            env.files.transfers.records().clone(),
+            env.signals.clone(),
             stop.clone(),
         )
     };
@@ -963,6 +964,51 @@ async fn indexing_wakeups() -> Result<()> {
     with_server(wakeups).await
 }
 
+/// The extractor waits 30 seconds once it has read all files. A new file must not wait for that.
+async fn idle_extractor(env: &TestServer) -> Result<()> {
+    let jwt = env.alice_jwt()?;
+    let upload = async |filename: &str| {
+        let file = json!({"filename":filename, "content_text":filename, "reason":"test indexing"});
+        env.tool_ok(&jwt, "upload_file", file).await
+    };
+    let (_shutdown, stop) = watch::channel(false);
+    let extractor = Extractor { embeddings: false }.run(
+        env.pools.clone(),
+        env.signals.clone(),
+        env.files.transfers.store().clone(),
+        stop,
+    );
+    let read = async |expected: i64| -> Result<()> {
+        while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM context.record_pages")
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?
+            < expected
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
+    };
+    let check = async {
+        upload("first.txt").await?;
+        read(1).await?;
+        // After a file it looks again in a second, finds nothing and goes idle.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        upload("second.txt").await?;
+        tokio::time::timeout(Duration::from_secs(10), read(2))
+            .await
+            .context("the signal did not wake the extractor")?
+    };
+    tokio::select! {
+        () = extractor => anyhow::bail!("the extractor stopped"),
+        result = check => result,
+    }
+}
+
+#[tokio::test]
+async fn a_new_file_wakes_an_idle_extractor() -> Result<()> {
+    with_server(idle_extractor).await
+}
+
 async fn unreadable_files(env: &TestServer) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     let mut tx = env.begin_user_tx(env.alice_id).await?;
@@ -985,7 +1031,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     while extractor
         .index_one(
             &env.pools,
-            env.files.transfers.records(),
+            &env.signals,
             store,
             env.alice_id,
             &mut cursor,
@@ -1005,7 +1051,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
         !extractor
             .index_one(
                 &env.pools,
-                env.files.transfers.records(),
+                &env.signals,
                 store,
                 env.alice_id,
                 &mut cursor,
@@ -1086,7 +1132,7 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
             match extractor
                 .index_one(
                     &env.pools,
-                    env.files.transfers.records(),
+                    &env.signals,
                     store,
                     env.alice_id,
                     &mut cursor,

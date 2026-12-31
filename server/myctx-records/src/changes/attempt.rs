@@ -16,7 +16,7 @@ pub(super) async fn try_as_person(
     let user = caller.user_id();
     #[expect(clippy::disallowed_methods, reason = "it is always undone")]
     let person = Caller::new(user, EffectiveScopes::console_full(), AUDIT_ACTOR_UI);
-    let mut tx = changes.records.pools.begin_write_tx(&person).await?;
+    let mut tx = changes.pools.begin_write_tx(&person).await?;
     let tried = run_request(&mut tx, user, action, changes.trash_days).await;
     let undone = tx.rollback().await.map_err(from_sqlx);
     tried?;

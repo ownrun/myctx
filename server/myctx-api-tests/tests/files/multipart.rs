@@ -17,9 +17,9 @@ use myctx_config::{Config, S3StoreCliConfig, StoreSecrets};
 use myctx_db::db::DbPools;
 use myctx_db::{RowValidated as _, StoredText};
 use myctx_identity::OAuthState;
-use myctx_records::Records;
 use myctx_records::files::contents::NewContents;
 use myctx_records::files::place::UploadPlace;
+use myctx_records::signals::Signals;
 use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_server::fixtures::{
@@ -191,13 +191,14 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let files = Arc::new(FilesState::with_registry(
         Arc::new(file_options(&config)),
         env.pools.clone(),
-        env.files.transfers.records().clone(),
+        env.signals.clone(),
         registry.clone(),
     ));
     let transfers = files.transfers.clone();
     let app = build_app(ServerComponents {
         config: config.clone(),
         pools: env.pools.clone(),
+        signals: env.signals.clone(),
         oauth,
         files,
         connected_accounts: None,
@@ -1808,7 +1809,8 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
     let caller = Caller::new(env.bob_id, EffectiveScopes::console_full(), "console")
         .with_reason("late publisher race test");
     let late_res = commit_multipart_upload(
-        &env.files.transfers,
+        &env.pools,
+        &env.signals,
         &caller,
         NewContents {
             place: UploadPlace::New {
@@ -3185,8 +3187,8 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         DbPools::from_pools(one.clone(), one, timeout, timeout).with_keys(env.pools.keys().clone());
     let files = FilesState::with_registry(
         srv.transfers.options().clone(),
-        pools.clone(),
-        Records::new(pools),
+        pools,
+        Signals::default(),
         srv.registry.clone(),
     );
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
@@ -3211,7 +3213,7 @@ async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<
     let files = FilesState::with_registry(
         Arc::new(options),
         env.pools.clone(),
-        env.files.transfers.records().clone(),
+        env.signals.clone(),
         srv.registry.clone(),
     );
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]

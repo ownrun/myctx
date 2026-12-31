@@ -18,6 +18,7 @@ use myctx_connector_host::Connections;
 use myctx_identity::audit::AuthAuditAction;
 use myctx_identity::options::{IntrospectionClientSecret, OAuthOptions};
 use myctx_identity::{OAuthState, SignIns};
+use myctx_records::Records;
 use myctx_records::changes::Changes;
 use myctx_search::Search;
 use myctx_server::options::{http_options, oauth_options};
@@ -155,12 +156,15 @@ fn protected(env: &TestServer, options: OAuthOptions) -> Result<Router> {
         }))
     };
     let pools = env.pools.clone();
-    let records = env.files.transfers.records().clone();
     router(WebServer {
         options: Arc::new(web),
         access: Access::new(pools.clone()),
-        records: records.clone(),
-        changes: Changes::new(records, env.config.server.trash_days),
+        records: Records::new(pools.clone(), env.signals.clone()),
+        changes: Changes::new(
+            pools.clone(),
+            env.signals.clone(),
+            env.config.server.trash_days,
+        ),
         search: Search::new(Arc::default(), pools.clone()),
         sign_ins: SignIns::new(pools.clone()),
         connections: Connections::new(pools.clone(), mock_connectors()),

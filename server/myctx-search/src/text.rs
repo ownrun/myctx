@@ -9,9 +9,9 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
-use myctx_records::Records;
 use myctx_records::files::FileContents;
 use myctx_records::files::text::{FileText, save_text, saved_text};
+use myctx_records::signals::Signals;
 use myctx_transfers::download::{find_contents, log_unreadable};
 use myctx_transfers::{FileStore, FileTransfers};
 use myctx_types::{
@@ -151,7 +151,7 @@ impl Extractor {
     pub async fn index_one(
         &self,
         pools: &DbPools,
-        records: &Records,
+        signals: &Signals,
         store: &FileStore,
         user: UserId,
         cursor: &mut Option<VersionUuid>,
@@ -196,7 +196,7 @@ impl Extractor {
             })
             .await?;
         if saved {
-            records.wake_embeddings();
+            signals.wake_embeddings();
         }
         Ok(true)
     }
@@ -204,7 +204,7 @@ impl Extractor {
     pub async fn run(
         self,
         pools: DbPools,
-        records: Records,
+        signals: Signals,
         store: FileStore,
         mut shutdown: watch::Receiver<bool>,
     ) {
@@ -225,7 +225,7 @@ impl Extractor {
                         let mut cursor = cursors.remove(&u.user_id).flatten();
                         tokio::select! {
                             _ = shutdown.changed() => return,
-                            result = self.index_one(&pools, &records, &store, u.user_id, &mut cursor, &mut unreadable) => match result {
+                            result = self.index_one(&pools, &signals, &store, u.user_id, &mut cursor, &mut unreadable) => match result {
                                 Ok(processed) => busy |= processed,
                                 Err(err) => {
                                     failed = true;
@@ -251,7 +251,7 @@ impl Extractor {
             };
             tokio::select! {
                 _ = shutdown.changed() => return,
-                _ = records.wait_for_extraction_work(), if !busy && !failed => {},
+                _ = signals.wait_for_extraction_work(), if !busy && !failed => {},
                 _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
             }
         }

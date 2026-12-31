@@ -32,7 +32,7 @@ pub async fn ask_action(
     action: &AssistantAction,
     why: &AuditReason,
 ) -> Result<AskedAction, ServiceError> {
-    let pools = &changes.records.pools;
+    let pools = &changes.pools;
     let seen = call_ask(pools, caller, action, why, false).await?;
     // A link asks nothing, so it does not matter what waits or was denied.
     if seen.status != RequestStatus::New && !only_a_link(changes, action) {
@@ -99,7 +99,7 @@ pub async fn open_request(
     caller: &Caller,
     id: QuestionUuid,
 ) -> Result<Option<Request>, ServiceError> {
-    let mut tx = changes.records.pools.begin_write_tx(caller).await?;
+    let mut tx = changes.pools.begin_write_tx(caller).await?;
     let Some(row) = sqlx::query(
         "SELECT context.request_action(q) AS action, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
                 q.reported_name, g.client_id, g.issuer, g.client_id = 'external-as' AS unidentified, q.why, q.asked_at, q.answer_until,
@@ -150,7 +150,7 @@ pub async fn answer_request(
     id: QuestionUuid,
     seen: Option<Sha256Hex>,
 ) -> Result<bool, ServiceError> {
-    let pools = &changes.records.pools;
+    let pools = &changes.pools;
     let (user, keys, allow) = (caller.user_id(), pools.keys().clone(), seen.is_some());
     let attempt = changes.clone();
     let answered = pools
@@ -186,8 +186,8 @@ pub async fn answer_request(
         })
         .await?;
     if answered && allow {
-        changes.records.wake_file_indexing();
-        changes.records.wake_embeddings();
+        changes.signals.wake_file_indexing();
+        changes.signals.wake_embeddings();
     }
     Ok(answered)
 }

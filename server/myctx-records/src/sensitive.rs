@@ -17,12 +17,11 @@ use crate::files::{AttachedRecord, own_attached_in_tx};
 /// Make records sensitive or ordinary, all or none, as an owner of each. An assistant can only make them sensitive.
 /// The files that are left out are those on the records that stay ordinary.
 pub async fn set_sensitive(
-    service: &Records,
+    Records { pools, signals }: &Records,
     caller: &Caller,
     records: &RecordsToChange,
     sensitive: bool,
 ) -> Result<ChangedRecords<AttachedRecord>, ServiceError> {
-    let pools = &service.pools;
     let mut tx = pools.begin_write_tx(caller).await?;
     let changes = set_sensitive_in_tx(&mut tx, records, sensitive, pools.keys()).await?;
     let mut files_left_out = Vec::new();
@@ -33,7 +32,7 @@ pub async fn set_sensitive(
     }
     tx.commit().await.map_err(from_sqlx)?;
     if !sensitive {
-        service.wake_file_indexing();
+        signals.wake_file_indexing();
     }
     Ok(ChangedRecords {
         records: changes,
