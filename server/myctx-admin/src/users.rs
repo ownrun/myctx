@@ -1135,11 +1135,12 @@ async fn reconcile_merge_memberships(
 /// The sign-ins of `src` belong to `dst` soon, and with them an assistant gets another ID. Give it there the limits and
 /// the settings for connected accounts that it has now. Approvals and questions stay behind.
 async fn copy_assistants(tx: &mut OwnerTx, src: &ResolvedUser, dst: &ResolvedUser) -> Result<()> {
-    // One without an issuer is from an old version and did not connect since. It has no limits.
+    // Only for the sign-ins that move. `dst` can have one that belonged to `src` before, with newer limits there.
     let assistants: Vec<(String, String)> = sqlx::query_as(
-        "SELECT agent_id::text, context.secret_agent_id($2, jsonb_build_object(
-           'issuer', issuer, 'subject', subject, 'client_id', client_id))
-         FROM context.agents WHERE user_id = $1 AND issuer IS NOT NULL ORDER BY agent_id",
+        "SELECT a.agent_id::text, context.secret_agent_id($2, jsonb_build_object(
+           'issuer', a.issuer, 'subject', a.subject, 'client_id', a.client_id))
+         FROM context.agents a JOIN mcp.user_identities i USING (user_id, issuer, subject)
+         WHERE a.user_id = $1 ORDER BY a.agent_id",
     )
     .bind(src.id.as_uuid())
     .bind(dst.id.as_uuid())

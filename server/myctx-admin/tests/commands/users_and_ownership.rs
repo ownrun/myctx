@@ -611,16 +611,17 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .execute(&mut *tx)
     .await?;
     // Two more are known by their sign-in. One is limited in every way, and `dave` uses its name already. The other one
-    // cannot be identified.
+    // cannot be identified. The sign-in of the last one was moved to `dave` before, who limited it.
     sqlx::query(
         "INSERT INTO context.agents (user_id, agent_id, issuer, subject, client_id, default_name, last_seen, selected_only, level)
-         SELECT u, context.secret_agent_id(u, jsonb_build_object('issuer', $3, 'subject', s, 'client_id', c)), $3, s, c, n, now(), l, v
-         FROM (VALUES ($1, 'sub-dave-old', 'limited', 'Claude', true, 'read'), ($1, 'sub-dave-old', 'external-as', NULL, true, 'find'),
-           ($2, 'sub-dave-p2', 'other', 'Claude', false, 'edit')) x (u, s, c, n, l, v)",
+         SELECT u, context.secret_agent_id(u, jsonb_build_object('issuer', i, 'subject', s, 'client_id', c)), i, s, c, n, now(), l, v
+         FROM (VALUES ($1, $3, 'sub-dave-old', 'limited', 'Claude', true, 'read'), ($1, $3, 'sub-dave-old', 'external-as', NULL, true, 'find'),
+           ($1, $4, 'sub-dave-p2', 'other', 'Before', false, 'edit'), ($2, $4, 'sub-dave-p2', 'other', 'Claude', true, 'find')) x (u, i, s, c, n, l, v)",
     )
     .bind(src_uid.as_uuid())
     .bind(dst_uid.as_uuid())
     .bind(&iss1)
+    .bind(iss2)
     .execute(&mut *tx)
     .await?;
     for limit in [
@@ -792,7 +793,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         [
             "external-as find selected".to_string(),
             format!("limited Claude 2 read selected {src_file_id} old_circle deny"),
-            "other Claude edit".to_string(),
+            "other Claude find selected".to_string(),
         ]
     );
     // A rename takes documents, files and the trash along, like the merge.
