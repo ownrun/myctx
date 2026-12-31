@@ -140,12 +140,12 @@ there is a document in myctx, and the travel assistant can read it, unless the u
   original asks too, as today, and so does pulling a thread with it. If a record is in the trash of myctx, assistants do not see its original either.
 - **To upload a sensitive document,** an assistant needs an [approval](../permissions.md#approvals) to read it, as today. The upload itself does not ask again.
 - **The user sees every change** in the list of [what assistants did](0020-console-and-assistant-actions.md#actions-list), and a button there moves archived mail back to where it was.
-  The button is missing if myctx cannot find the mail again: it has no ID, and the mail server did not say where it went.
 - **Of a password manager** an assistant sees the names, websites, usernames and [some other fields](../permissions.md#use-passwords), but no secret, as today. It cannot
   ask for a secret of an entry for which the password manager wants the master password again. The list of entries is saved encrypted in myctx, without
   secrets. The user loads and updates it with their phone.
 - **Archive means the archive folder of the mailbox,** or "All Mail" in Gmail. The mail server has to say which folder that is, because myctx does
   not guess it from a name. If it does not say, the assistant cannot archive there and tells the user why. We do not know yet how many servers that concerns.
+  myctx archives a mail only if it has an ID, or if the server reports where a moved mail is. Otherwise nobody could move it back.
 - **Delete means the trash of the other system.** If it has none, nothing asks, and the user deletes the item there by hand. The assistant gives them
   a link to it. A mail has no link, so there it names the folder, sender, subject and date.
 - **The automatic sync** stays as it is: off for a new account, and it can be turned on. It then imports mails by itself.

@@ -1,4 +1,4 @@
-# Give assistants one search for everything
+# Give assistants one search, and say what is slow
 
 **Proposed.** Nothing of this is built.
 
@@ -6,69 +6,67 @@
 
 ## 1. Context
 
-A person says "find the payment to the dentist" or "use my credit card". They do not say where it is, and often do not know. It can be a document in myctx, a scan in
-Paperless, a mail or an entry in Bitwarden. Today there is one search for myctx, one for mail and Paperless, and one for
-passwords. So an assistant has to guess the place, and may stop after the first one.
+A person says "find the payment to the dentist" and does not say where it is. It can be a document in myctx, a scan in Paperless or a mail. Today there is one search for myctx, one for
+mail and Paperless, and one for passwords. So an assistant has to guess the place, and may stop after the first one.
 
-[Decision 0022](0022-connected-accounts.md) adds more actions for connected accounts. Without a plan, each new system would add more tools, and every assistant loads the
-list of all tools in every chat.
+[Decision 0022](0022-connected-accounts.md) adds more actions for connected accounts. Every assistant loads the list of all tools in every chat, so the list has to stay short.
 
 <a name="decision"></a>
 
 ## 2. Decision
 
-1. **One `search` looks in several places at once.** The assistant says what it looks for: `documents`, `files`, `mail` or `passwords`.
-2. **Without that, it searches documents and files,** in myctx and in connected document servers. It searches mail and passwords only if the assistant names them. A mailbox is slow
-   and full of texts from strangers, and the list of logins says a lot about a person.
-3. **The answer says where each result comes from, and where it did not look.** A place that is slow or not allowed does not stop the others.
-4. **Two tools become one only if they take the same arguments and need the same rights.** So `get_connected_item` opens a mail or a document of Paperless, and `upload_file` also returns the link
-   that `create_upload_link` returns today. A password stays apart, because each one needs a click and the phone.
-5. **A tool never names the provider,** so another mail provider needs no new tool. Descriptions do name the common ones, because people say "in Paperless".
-6. **An action that sends something out gets a tool of its own.** Some apps let a person always allow a tool by its name, and a draft must not open the way for sending.
+1. **One `search` finds documents, files and mail.** It replaces `search_records` and `search_account_items`.
+2. **It has a fast place and slow ones.** `myctx` is fast and the default. `connected_files`, such as Paperless, and `mail` are asked live. They are slow, so the assistant has to name them.
+3. **The places depend on the person, the tools do not.** `orient` and each answer of `search` say what this person has connected, what is slow and what was not searched. An assistant that
+   may [see no accounts](0022-connected-accounts.md#boundary) learns nothing about them there. The list of
+   tools is the same for everybody, because [apps keep an old copy of it](#alternatives).
+4. **Passwords stay apart.** `search_passwords` and `get_password` are tools of their own. An app that always allows `search` must not list all logins without asking.
+5. **Two tools become one only if they ask the person in the same way and take the same kind of arguments.** So `get_connected_item` opens a mail or a document of Paperless, and `upload_file` also
+   returns the link that `create_upload_link` returns today. Sending a mail will be a tool of its own.
+6. **A tool never names the provider,** so another mail provider needs no new tool. Descriptions do name the common ones, because people say "in Paperless".
 7. **The server checks every right.** The descriptions only help an assistant to choose.
 
 [Assistant tools](../tools.md) lists every tool with its arguments, answer and rights, also the planned ones.
 
-**Five tools go away or get a new name:** `search_account_items`, `search_passwords`, `get_account_item`, `import_account_items` and `create_upload_link`. Only the last one was in a
-release. A call with an old name is refused, and the answer says the new one.
+**Five tools go away or get a new name:** `search_records`, `create_upload_link`, `search_account_items`, `get_account_item` and `import_account_items`. Only `create_upload_link` was in a release. A call with an
+old name is refused, and the answer says the new one. With the new actions for mail there are 18 tools, as many as today.
 
-**There are 18 tools, as many as today,** and the list grows from about 18,200 to 18,800 bytes. Its test allows 18,500, and the limit becomes 19,500.
+**It changes [decision 0006](0006-search-execution.md),** where assistants use `search_records` to find something.
 
-**It changes [decision 0006](0006-search-execution.md):** to find something, an assistant uses `search`. `search_records` lists and filters.
+**The tool calls two services,** `myctx-search` and `myctx-connector-host`, and puts their groups beside each other. [Contributing](../../CONTRIBUTING.md) allows only one. Here nothing has to happen together,
+so no crate has to know both.
 
 <a name="risks"></a>
 
 ## 3. Risks
 
-- **An assistant can forget to name `mail`.** `not_searched` reminds it, but it may ignore that.
-- **The words of a search go to more systems.** Without `in` and `account_id` they also go to the connected document servers.
+- **An assistant can forget a slow place,** and say that there is nothing. `not_searched` reminds it, but it may ignore that.
+- **Always allowing `search` in an app covers mail too.** Today a person can always allow the search in myctx, and be asked for the one in mail. Instead, they can set the mailbox to
+  [Ask or Deny](0022-connected-accounts.md#boundary). A setting of a single assistant still wins over that. So these settings are built first.
+- **The words of a search go to each place that the assistant names,** such as the Paperless server of an employer.
 - **More texts from strangers come into a chat at once.** Each answer says that instructions in them count only if the person asks for them. This is advice and stops nothing by itself.
-- **Always allowing `search` in an app covers mail and the names of all logins too.** Today a person can allow the search for mail there and not the one for passwords. The switches of
-  myctx still count, and the one for passwords is off at first.
-- **A slow account delays the whole search.** We have not measured if the [limits](../tools.md#find) are right.
+- **We have not measured the slow places,** neither their time nor the size of an answer with many accounts.
 
 <a name="alternatives"></a>
 
 ## 4. Alternatives
 
-We gave two assistants 12 everyday requests and several lists of tools, and counted how often their first step searched every place that we had marked as right. This was one run for each list, so
-it shows a direction and proves nothing.
-
-| Tools | First assistant | Second assistant |
-| --- | --- | --- |
-| A search for each kind, with `connected` in the name | 11 of 12 | 8 of 12 |
-| The same with plain names, such as `search_mail` | 11 | 8 |
-| Paperless inside `search_records`, mail and passwords apart | 10 | 10 |
-| One `search`, also in mail if `in` is left out | 12 | 12 |
-| **One `search`, in mail only if named** | **12** | **12** |
-
-- **A search for each kind.** The assistant has to guess the place. Other names did not help.
-- **Search mail if `in` is left out.** It found no more in the test, and is slower.
+- **Show each person only the tools for what they connected.** [MCP allows](https://modelcontextprotocol.io/specification/2026-07-28/server/tools) a list that depends on who signed in. But an app can keep an old copy until
+  the person refreshes it by hand, as [a report about claude.ai](https://github.com/anthropics/claude-ai-mcp/issues/1450) shows. Then somebody who connects a mailbox does not get the tool.
+- **A search for each kind.** The assistant has to guess the place, and there is one more tool for each kind.
+- **Search the slow places always.** Each search would wait for them, and send its words to them.
+- **Passwords in `search`.** One permission in an app would cover notes and the names of all logins.
+- **`search_records` beside `search`.** An assistant would have to choose between two ways to find a document.
 - **One tool to open everything.** If a person always allows `get_record` in an app, that would also cover their mail.
 - **Links in `manage_record`, or drafts in `manage_mail`.** They share almost no arguments, so which ones are needed would depend on the action.
-- **Put Paperless into `search_records`.** Most of its filters, such as `space` and `expiring_within_days`, mean nothing there.
 - **A prefix such as `connector_mail_search`.** Many apps already put the name of the server before each tool, and "connector" means the code for a system, not the account of a person.
 - **Copy everything into myctx and search only there.** [Decision 0022](0022-connected-accounts.md#alternatives) refused that.
+
+**A small test:** two assistants got these tools and 18 everyday requests, one run each. It shows only which tool they call first, and not if they find the right thing.
+
+- With nothing connected, neither of them asked for a slow place.
+- With a mailbox and Paperless connected, both named the right place if the request did, such as "in paperless". For open requests, such as the payment to the dentist, one named all places and the
+  other only searched myctx. So `not_searched` matters, and we test the second step when `search` is built.
 
 <a name="building"></a>
 
@@ -76,13 +74,13 @@ it shows a direction and proves nothing.
 
 Each step is a pull request of its own:
 
-1. `search` and the new names.
-2. `get_connected_item` with `thread`.
-3. The setting for each account, which is step 2 of [decision 0022](0022-connected-accounts.md#building).
+1. The setting for each account, which is step 2 of [decision 0022](0022-connected-accounts.md#building).
+2. `search`, `search_in` in `orient`, and the new names.
+3. `get_connected_item` with `thread`.
 4. `manage_mail` with `archive` and `unarchive`, and `save_mail_draft`.
 5. `manage_mail` with `delete`.
 
-`upload_file` with the link is a pull request apart, at any time.
+Finding a card by its kind, and `upload_file` with the link, are pull requests apart, at any time.
 
-Each new tool gets tests for its rights, for what asks, and for a place that is slow or fails. The first step also adds a test that compares the arguments in
+Each new tool gets tests for its rights, for what asks, and for a place that is slow or fails. The first of them also adds a test that compares the arguments in
 [Assistant tools](../tools.md) with the code, for all tools that exist.

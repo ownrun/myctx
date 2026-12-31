@@ -16,7 +16,7 @@ Every tool that myctx gives to assistants over MCP: what it takes, what it retur
 | To | Tools |
 | --- | --- |
 | Start | `orient` |
-| Find | `search`, `search_records` |
+| Find | `search`, `search_passwords` |
 | Open | `get_record`, `get_connected_item`, `get_password` |
 | Change what is in myctx | `save_record`, `manage_record`, `manage_record_links`, `upload_file` |
 | Change a mailbox | `manage_mail`, `save_mail_draft` |
@@ -27,8 +27,8 @@ Every tool that myctx gives to assistants over MCP: what it takes, what it retur
 
 | Today | Later |
 | --- | --- |
-| `search_account_items` | `search` with `in: [mail]` or `in: [files]` |
-| `search_passwords` | `search` with `in: [passwords]` |
+| `search_records` | `search` |
+| `search_account_items` | `search` with `in: [mail]` or `in: [connected_files]` |
 | `get_account_item` | `get_connected_item` |
 | `create_upload_link` | `upload_file` without contents |
 | `import_account_items` | `import_connected_items` |
@@ -43,7 +43,8 @@ The `reason` is saved with each change.
 
 ### `orient`
 
-**Built.** The first call. It lists the spaces, circles, prefixes, tags, recent records and the connected accounts that the assistant may use.
+**Changes.** The first call. It lists the spaces, circles, prefixes, tags, recent records and the connected accounts that the assistant may use. Later, `search_in` says what `search` can reach for this
+person, and if it is fast or slow. For example, without a mailbox there is no `mail` in it.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
@@ -57,67 +58,75 @@ The `reason` is saved with each change.
 
 ### `search`
 
-**Planned.** Looks in several places at the same time. It will replace `search_account_items` and `search_passwords`.
+**Planned.** Finds documents, files and mail. It will replace `search_records` and `search_account_items`.
+
+| `in` | Where | Speed |
+| --- | --- | --- |
+| `myctx`, also if left out | Documents and files in myctx | Fast |
+| `connected_files` | Document servers, such as Paperless | Slow |
+| `mail` | Mailboxes, such as Gmail | Slow |
+
+The slow ones are asked live, and only if the assistant names them.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
-| `query` | - | text | Without it, the newest of the mailboxes or of one document server. Needed for documents and files in myctx, and for passwords. |
-| `in` | - | list of `documents`, `files`, `mail`, `passwords` | Default `documents` and `files`. |
-| `account_id` | - | text | Only this account, also without `in`. |
-| `from` | - | text | Limits only mail, like the next three. |
-| `since` | - | text | `YYYY-MM-DD`, inclusive. |
-| `before` | - | text | `YYYY-MM-DD`, exclusive. |
-| `folder` | - | text | A folder of the mailbox. |
-| `status` | - | `all`, `new`, `imported`, `archived`, `dismissed` | Limits only mail and connected files. Default `all`. |
+| `query` | - | text | Without it, the newest. |
+| `in` | - | list of `myctx`, `connected_files`, `mail` | Default `myctx`. |
+| `account_id` | - | text | Only this account. `in` is then not needed. |
 | `cursor` | - | text | `next_cursor` of one group, with the same inputs. Continues only that group. |
 | `limit` | - | number | For each place, 1..=30 (default 10). |
+| `from` | - | text | Only `mail`. |
+| `since` | - | text | Only `mail`. `YYYY-MM-DD`, inclusive. |
+| `before` | - | text | Only `mail`. `YYYY-MM-DD`, exclusive. |
+| `folder` | - | text | Only `mail`. |
+| `status` | - | `all`, `new`, `imported`, `archived`, `dismissed` | Only `mail` and `connected_files`. |
+| `kind` | - | `document`, `file` | Default both. |
+| `space` | - | text | The personal space or a circle. |
+| `prefix` | - | text | This prefix and below. |
+| `tags` | - | list of texts | All of them. |
+| `archived` | - | `exclude`, `include`, `only` | Default `exclude`. With `shared_with` for somebody else, `include`. |
+| `expiring_within_days` | - | number | 1..=3650. Also what has ended, except travel. |
+| `file_type` | - | `pdf`, `image`, `text`, `other` | Leaves out files that need approval. |
+| `document_id` | - | text | Files on this document. |
+| `attached` | - | yes or no | Files on any document (true) or on none that you can find. |
+| `shared_with` | - | text | Person or circle: what they can open. Your own name: what others share with you. Only with `limit`, `cursor`, `archived`. |
 
-**Rights:** `context:read`, or `vault:read` for files in myctx. Mailboxes and Paperless also need **Use connected accounts**, password managers **Use passwords**.
+The arguments from `kind` on are only for `myctx`. A filter limits only the places that have it, and the groups of the others name it in `ignored`. A call is refused if none of the places in `in` has it.
 
-**Which places it searches:**
-
-| `in` | Places |
-| --- | --- |
-| Left out | With `account_id`, only that account. Else documents and files in myctx, and connected document servers |
-| `documents` | Documents in myctx |
-| `files` | Files in myctx, and connected document servers |
-| `mail` | Mailboxes |
-| `passwords` | The saved lists of the password managers: logins, cards, notes and personal details, without their secrets |
+**Rights:** for `myctx`, `context:read` or `vault:read`. With only `vault:read` it finds only files, and refuses the filters about documents and sharing. For the others, `context:read` and
+permission to use the account.
 
 **The answer:**
 
-- `groups`: one for each place, with `place` (`myctx`, or the name of the account), `account_id`, `state`, `hits`, `next_cursor` and `error`. Results of different places are
-  never mixed, because their order cannot be compared.
-- `state` is `ok`, `slow`, `failed` or `not_allowed`. The other groups still have their hits. `error` says what went wrong, and how to ask for access if the assistant may ask.
-- A hit has what opens it: `id` for `get_record`, `item` for `get_connected_item`, or `account_id`, `item_id` and `secrets` for `get_password`.
-- `not_searched`: the connected accounts that were left out, with their `name` and the value for `in`. So an assistant can say "it may be in Gmail" and look there. An account that
-  the assistant may not see is in neither list.
+- `groups`: one for each place, with `place` (`myctx`, or the name of the account), `account_id`, `state`, `hits`, `next_cursor` and `ignored`. Results of different places are never mixed, because their order
+  cannot be compared. The group of `myctx` also says if a narrower search is needed, as today.
+- `state`: `ok`, `timed_out`, `failed` or `not_allowed`. The other groups still have their hits. `error` says why, and how to ask for access if the assistant may ask.
+- `folder`: the folder of a mailbox that was searched. Without `folder` this is the first one that the person chose for the account.
+- A group can have no hits and still a `next_cursor`. Then there is more to search.
+- A hit has what opens it: `id` for `get_record`, or `item` for `get_connected_item`.
+- `not_searched`: the slow places that this person has, that the assistant may see and that were left out. So an assistant can say "it may be in Gmail" and look there.
 
-**Limits:** each account has 10 seconds. After that its `state` is `slow`. With `account_id` it has as long as a search of one account has today.
-
-**Refused:** a filter such as `from` if no searched place has it, an `account_id` whose kind is not in `in`, and a missing `query` where it is needed.
+**Limits:** all places together have one time limit, shorter than the one of the whole call. A place that is late is `timed_out`, and the others still answer.
+If a record is in the trash of myctx, its mail or document is not shown, and one deleted mail hides its whole conversation.
 
 ### `search_records`
 
-**Changes.** Lists and filters what is in myctx, such as by tag, space or end date, or what somebody shares. Only its description will change: to find something, it then points to `search`.
+**Goes away.** Finds and lists what is in myctx today. It has the arguments of `search` that are for `myctx`, without `in`.
+
+### `search_account_items`
+
+**Goes away.** Finds mails and documents of Paperless today. It has the arguments of `search` for those, and `kind` (`imap` or `paperless`) instead of `in`.
+
+### `search_passwords`
+
+**Changes.** Finds the entries of the password managers by name, website, username, folder or collection, without their secrets. Later also by kind, so that "credit card" finds a card with another name. It is
+not a part of `search`: an app that always allows `search` must not list all logins without asking.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
-| `archived` | - | `exclude`, `include`, `only` | Default exclude. |
-| `attached` | - | yes or no | Files on any document (true) or on none that you can find. |
-| `cursor` | - | text | `next_cursor`, with the same inputs. |
-| `document_id` | - | text | Files on this document. |
-| `expiring_within_days` | - | number | 1..=3650. Also what has ended, except travel. |
-| `file_type` | - | `pdf`, `image`, `text`, `other` | Leaves out files that need approval. |
-| `kind` | - | `document`, `file` | Default both. |
-| `limit` | - | number | 1..=30 (default 10). |
-| `prefix` | - | text | This prefix and below. |
-| `query` | - | text | Omit to browse, last changed first. |
-| `shared_with` | - | text | Person or circle: what they can open. Your own name: what others share with you. Only with `limit`, `cursor`, `archived`. |
-| `space` | - | text | The personal space or a circle. |
-| `tags` | - | list of texts | All of them. |
+| `query` | Yes | text | All its words have to match. |
 
-**Rights:** `context:read` or `vault:read`. With only `vault:read` it finds only files, and refuses the filters about documents and sharing.
+**Rights:** `context:read` and **Use passwords**.
 
 <a name="open"></a>
 
@@ -157,19 +166,20 @@ The `reason` is saved with each change.
 
 - `messages`: the oldest first. Each has `item`, `from`, `to`, `subject`, `date`, `folder`, `text`, `text_truncated`, `attachments` and `import_status`.
 - `without_text`: `item`, `from`, `subject` and `date` of the mails that did not fit.
-- `complete`: no if something was left out, a folder could not be searched or the time was over.
+- `complete`: `false` if something was left out, a folder could not be searched or the time was over.
 
-**Limits:** up to 100 mails, with the text of the newest 25. It does not look in the trash, spam or drafts. A mail whose record is in the trash of myctx is missing without a
-word. Mails belong together by the IDs in their headers, and the same subject alone is not enough. Reading does not mark a mail as read.
+**Limits:** up to 100 mails, with the text of the newest 25. It does not look in the trash, spam or drafts. If a mail of the conversation is in the trash of myctx, the whole
+thread is not found, as today. Mails belong together by the IDs in their headers, and the same subject alone is not enough. Reading does not mark a mail as read.
 
 ### `get_password`
 
-**Built.** Gets one secret, once. Today `search_passwords` finds the item, later `search`.
+**Built.** Gets one secret of an item that `search_passwords` found, once. The first call returns `approval_url` and `request_id`. After the click and the phone, the same call with `request_id` returns the secret.
+A credit card has several secrets, and each needs this.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
-| `account_id` | Yes | text | From `search` or `orient`. |
-| `item_id` | Yes | text | From `search`. |
+| `account_id` | Yes | text | From `search_passwords`. |
+| `item_id` | Yes | text | From `search_passwords`. |
 | `key` | Yes | text | Of one of its `secrets`. |
 | `reason` | Yes | text | Why, shown to the person. |
 | `request_id` | - | text | After the person allowed it. |
@@ -290,7 +300,7 @@ word. Mails belong together by the IDs in their headers, and the same subject al
 **`delete` first answers `PERSON_REQUIRED`** with `approval_url` and `request_id`. The person sees the list there, can take mails out and clicks **Move to trash**. The same call with
 `request_id` then gets the results.
 
-If the mail server does not say which folder is the archive or the trash, nothing moves and nothing asks. The answer says why. For `delete` it names the folder, sender, subject and date of
+If the mail server does not say which folder is the archive or the trash, nothing moves and nothing asks. The answer says why. `archive` also refuses a mail without an ID if the server does not report where a moved mail is. For `delete` it names the folder, sender, subject and date of
 each mail, so that the person can delete it by hand.
 
 ### `save_mail_draft`
@@ -384,7 +394,7 @@ each mail, so that the person can delete it by hand.
 | `circle` | Yes | text | Its name. |
 | `reason` | Yes | text | Why. |
 | `description` | - | text | For `create` and `update`. |
-| `joint_ownership` | - | yes or no | Owners of the circle also own what is shared with it for writing. |
+| `joint_ownership` | - | yes or no | Owners of the circle also own what is shared with it for writing from then on. |
 | `member` | - | text | Username, also one not in `known_users`. |
 | `request_id` | - | text | Only get the result. |
 | `role` | - | `read`, `write`, `owner` | For `add_member` and `set_role`. |
@@ -414,7 +424,7 @@ each mail, so that the person can delete it by hand.
 | `level` | - | `find`, `read`, `edit` | What an assistant may do with a record. Each level includes the one before it. |
 | `record_ids` | - | list of texts | Limit it to these records. |
 | `request_id` | - | text | Only get the result. |
-| `selected_only` | - | yes or no | Only `circles` and `record_ids`. Naming some turns it on and replaces the old ones. |
+| `selected_only` | - | yes or no | Only `circles` and `record_ids`. Naming some turns it on. Each of the two lists replaces only itself. |
 | `use_connected_accounts` | - | yes or no | Mail and Paperless. Not `true` with a selection. |
 | `use_passwords` | - | yes or no | Not `true` with a selection. |
 

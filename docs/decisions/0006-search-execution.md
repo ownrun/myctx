@@ -1,6 +1,6 @@
 # Unified, permission-aware search
 
-**Proposed.** [Decision 0023](0023-tools-for-assistants.md) proposes one `search` for assistants, also over connected accounts.
+**Proposed.** [Decision 0023](0023-tools-for-assistants.md) proposes one `search` for assistants, also over connected accounts, instead of `search_records`.
 
 ## 1. Context
 
