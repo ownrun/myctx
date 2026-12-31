@@ -4,8 +4,8 @@ use myctx_caller::{ErrorCode, ServiceError};
 use myctx_secret::SecretText;
 use myctx_types::{
     AccountAccess, ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind,
-    EmailImportStatus, ExternalKey, ImportEmailStatus, MailAction, MailChangeState, RecordUuid,
-    SyncMode, SyncPart,
+    EmailImportStatus, ExternalKey, ImportEmailStatus, MailAddress, MailChangeState, MailSubject,
+    MoveAction, RecordUuid, SyncMode, SyncPart,
 };
 use nutype::nutype;
 use schemars::JsonSchema;
@@ -282,7 +282,7 @@ pub struct ManageConnectedAccountInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManageMailInput {
-    pub action: MailAction,
+    pub action: MoveAction,
     /// 1..=100, of one account.
     pub items: Vec<String>,
     pub reason: String,
@@ -300,6 +300,38 @@ pub struct ManageMailResult {
     pub result: MailChangeState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_item: Option<ConnectedAccountItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SaveMailDraftInput {
+    /// For a new mail, with `to`.
+    pub account_id: Option<String>,
+    /// Or the mail to answer.
+    pub reply_to_item: Option<String>,
+    /// Only addresses, no names.
+    pub to: Option<Vec<String>>,
+    pub cc: Option<Vec<String>>,
+    pub subject: Option<String>,
+    /// Plain text.
+    pub text: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SaveMailDraftOutput {
+    pub account_name: ConnectedAccountName,
+    pub folder: SyncPart,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<MailAddress>,
+    pub to: Vec<MailAddress>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cc: Vec<MailAddress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<MailSubject>,
+    pub result: MailChangeState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

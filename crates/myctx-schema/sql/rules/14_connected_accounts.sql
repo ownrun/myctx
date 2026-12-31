@@ -433,7 +433,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     AND changes_explained_at IS NULL
 $$;
 
--- Refuse somebody who may not move mails in this account now, or if it is paused. An assistant needs the level Edit
+-- Refuse somebody who may not change mails in this account now, or if it is paused. An assistant needs the level Edit
 -- and may do it only after the person knows about it. A worker of the server never does it.
 CREATE FUNCTION context.check_mail_change(account uuid) RETURNS void
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$

@@ -9,6 +9,7 @@
 mod client;
 mod connector;
 mod conversation;
+mod drafts;
 mod email;
 mod explain;
 mod group;
@@ -22,6 +23,7 @@ pub use client::{
 };
 pub use connector::MailConnector;
 pub use conversation::{FoundConversation, FoundMail};
+pub use drafts::DraftPlace;
 pub use login::validate as check_login;
 pub use moves::{FindToMove, MailMove, MailMoved, MovableMail, WantedMail};
 pub use settings::{ImapCursor, settings_of, validate_and_normalize};

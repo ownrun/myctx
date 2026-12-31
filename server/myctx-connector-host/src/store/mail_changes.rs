@@ -9,9 +9,10 @@ use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid, RowValidated, from_sqlx};
 use myctx_sealing::{Keys, SealedValue};
 use myctx_types::{
-    CallUuid, ConnectedAccountUuid, ExternalKey, MailAction, MailChangeState, MailChangeUuid,
-    SyncPart,
+    CallUuid, ConnectedAccountUuid, ExternalKey, MailAction, MailAddress, MailChangeState,
+    MailChangeUuid, SyncPart,
 };
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -40,13 +41,15 @@ impl MovedMail {
     }
 }
 
+/// `M` is what stays of the mail for 90 days. [`ShownMail`] can read each form of it.
 #[derive(Debug)]
-pub(crate) struct MailChange {
+pub(crate) struct MailChange<M> {
     pub id: MailChangeUuid,
-    pub key: ExternalKey,
+    /// Missing for a draft.
+    pub key: Option<ExternalKey>,
     /// For a move back: [`ArchivedMail::id`].
     pub undoes: Option<MailChangeUuid>,
-    pub mail: MovedMail,
+    pub mail: M,
 }
 
 /// A move to the archive that nobody took back.
@@ -68,10 +71,14 @@ pub struct MailOfCall {
     pub can_move_back: bool,
 }
 
-#[derive(Debug)]
+/// A moved mail has a sender, and a draft has the others.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ShownMail {
     pub subject: String,
     pub sender: String,
+    pub to: Vec<MailAddress>,
+    pub cc: Vec<MailAddress>,
 }
 
 /// An archived mail that myctx has not moved back since.
@@ -99,16 +106,19 @@ pub(crate) async fn check_mail_change(
 
 /// Save what the server is about to do. Until [`end_mail_changes`] nobody knows if it happened. For `time` no other call
 /// moves the same mails.
-pub(crate) async fn begin_mail_changes(
+pub(crate) async fn begin_mail_changes<M: Serialize>(
     Connections { pools, keys, .. }: &Connections,
     caller: &Caller,
     connected_account_id: ConnectedAccountUuid,
     action: MailAction,
-    changes: &[MailChange],
+    changes: &[MailChange<M>],
     time: Duration,
 ) -> Result<(), ServiceError> {
     let (ids, sealed) = seal(keys, changes.iter().map(|one| (one.id, &one.mail)))?;
-    let external_keys: Vec<_> = changes.iter().map(|one| one.key.as_str()).collect();
+    let external_keys: Vec<_> = changes
+        .iter()
+        .map(|one| one.key.as_ref().map(|key| key.as_str()))
+        .collect();
     let undoes: Vec<_> = changes
         .iter()
         .map(|one| one.undoes.map(|id| id.as_uuid()))
@@ -128,10 +138,10 @@ pub(crate) async fn begin_mail_changes(
     tx.commit().await
 }
 
-pub(crate) async fn end_mail_changes(
+pub(crate) async fn end_mail_changes<M: Serialize>(
     Connections { pools, keys, .. }: &Connections,
     caller: &Caller,
-    results: &[(MailChange, MailChangeState)],
+    results: &[(MailChange<M>, MailChangeState)],
 ) -> Result<(), ServiceError> {
     let (ids, sealed) = seal(keys, results.iter().map(|(one, _)| (one.id, &one.mail)))?;
     let states: Vec<_> = results.iter().map(|(_, state)| state.as_ref()).collect();
@@ -219,20 +229,16 @@ pub async fn mails_of_calls(
     tx.commit().await?;
     rows.iter()
         .map(|row| {
-            let mail: Option<MovedMail> = row
-                .opt_sealed("sealed")?
-                .map(|sealed| open(keys, row, &sealed))
+            let sealed = row.opt_sealed("sealed")?;
+            let in_archive = sealed.as_ref().filter(|_| row.get("can_move_back"));
+            let moved: Option<MovedMail> = in_archive
+                .map(|sealed| open(keys, row, sealed))
                 .transpose()?;
-            let can_be_found = mail.as_ref().is_some_and(MovedMail::can_be_found);
             Ok(MailOfCall {
                 call_id: row.entity_uuid("call_id")?,
                 state: row.validated("state")?,
-                mail: mail.map(
-                    |MovedMail {
-                         subject, sender, ..
-                     }| ShownMail { subject, sender },
-                ),
-                can_move_back: can_be_found && row.get("can_move_back"),
+                mail: sealed.map(|sealed| open(keys, row, &sealed)).transpose()?,
+                can_move_back: moved.is_some_and(|mail| mail.can_be_found()),
             })
         })
         .collect()
@@ -265,9 +271,9 @@ pub async fn explain_mail_changes(
     tx.commit().await
 }
 
-fn seal<'a>(
+fn seal<'a, M: Serialize + 'a>(
     keys: &Keys,
-    mails: impl Iterator<Item = (MailChangeUuid, &'a MovedMail)>,
+    mails: impl Iterator<Item = (MailChangeUuid, &'a M)>,
 ) -> Result<(Vec<Uuid>, Vec<Vec<u8>>), ServiceError> {
     mails
         .map(|(id, mail)| {
@@ -279,7 +285,11 @@ fn seal<'a>(
         .collect()
 }
 
-fn open(keys: &Keys, row: &PgRow, sealed: &SealedValue) -> Result<MovedMail, ServiceError> {
+fn open<M: DeserializeOwned>(
+    keys: &Keys,
+    row: &PgRow,
+    sealed: &SealedValue,
+) -> Result<M, ServiceError> {
     let json = keys
         .open_mail_change(row.entity_uuid("id")?, sealed)
         .map_err(key_error)?;

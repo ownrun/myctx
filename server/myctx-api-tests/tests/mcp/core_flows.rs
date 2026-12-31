@@ -64,13 +64,13 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
     let tools = json_arr(&list_rpc["result"], "tools")?;
     assert_eq!(
         tools.len(),
-        18,
+        19,
         "expected all unified MCP tools with connected accounts enabled"
     );
     let tools_json_bytes = serde_json::to_string(&list_rpc["result"]["tools"])?.len();
     assert!(
-        tools_json_bytes < 18_500,
-        "tools/list payload must stay < 18,500 bytes (actual: {tools_json_bytes})"
+        tools_json_bytes < 19_500,
+        "tools/list payload must stay < 19,500 bytes (actual: {tools_json_bytes})"
     );
     assert_eq!(missing_in_the_list(tools)?, Vec::<String>::new());
     let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();

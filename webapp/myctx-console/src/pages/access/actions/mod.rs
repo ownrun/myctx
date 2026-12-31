@@ -10,7 +10,7 @@ use myctx_console_api::access::{
     ActionsResponse,
 };
 use myctx_console_api::records::ChangeRecordsRequest;
-use myctx_types::{AgentId, CallUuid, MailChangeState, RecordUuid};
+use myctx_types::{AgentId, CallAction, CallUuid, MailAddress, MailChangeState, RecordUuid};
 
 use self::model::Change;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -277,7 +277,7 @@ fn ActionRow(
 
 #[component]
 fn Sentence(change: Change, on_navigate: Callback<ConsoleRoute>) -> impl IntoView {
-    let (before, after) = (change.before(), change.after());
+    let (before, after, action) = (change.before(), change.after(), change.action);
     let mut records = change.records;
     let rest = records.split_off(records.len().min(SHOWN_RECORDS));
     let more = rest.len();
@@ -307,18 +307,26 @@ fn Sentence(change: Change, on_navigate: Callback<ConsoleRoute>) -> impl IntoVie
                     {record_links(rest, on_navigate)}
                 </details>
             })}
-            {mail_lines(mails)}
+            {mail_lines(action, mails)}
             {(!other_mails.is_empty()).then(|| view! {
                 <details>
                     <summary>{format!("Show {} more", other_mails.len())}</summary>
-                    {mail_lines(other_mails)}
+                    {mail_lines(action, other_mails)}
                 </details>
             })}
         </div>
     }
 }
 
-fn mail_lines(mails: Vec<ActionMailView>) -> impl IntoView {
+fn mail_lines(action: CallAction, mails: Vec<ActionMailView>) -> impl IntoView {
+    let (failed, unknown) = match action {
+        CallAction::DraftMail => (" (was not saved)", " (nobody knows if it was saved)"),
+        _ => (" (did not move)", " (nobody knows if it moved)"),
+    };
+    let addresses = |word: &'static str, list: Vec<MailAddress>| {
+        let list: Vec<_> = list.iter().map(ToString::to_string).collect();
+        (!list.is_empty()).then(|| view! { {word} <bdi>{list.join(", ")}</bdi> })
+    };
     mails
         .into_iter()
         .map(|mail| {
@@ -330,10 +338,12 @@ fn mail_lines(mails: Vec<ActionMailView>) -> impl IntoView {
                 <div class="row-sub">
                     <bdi>{subject.unwrap_or_else(|| "The details are gone after 90 days".to_string())}</bdi>
                     {mail.sender.filter(|sender| !sender.is_empty()).map(|sender| view! { " \u{00B7} " <bdi>{sender}</bdi> })}
+                    {addresses(" \u{00B7} to ", mail.to)}
+                    {addresses(" \u{00B7} copy to ", mail.cc)}
                     {match mail.state {
                         MailChangeState::Done => None,
-                        MailChangeState::Failed => Some(" (did not move)"),
-                        MailChangeState::Unknown => Some(" (nobody knows if it moved)"),
+                        MailChangeState::Failed => Some(failed),
+                        MailChangeState::Unknown => Some(unknown),
                     }}
                 </div>
             }

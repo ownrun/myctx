@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use futures_util::TryStreamExt;
 use jiff::civil::Date;
-use myctx_connector_api::{ConnectorError, FIND_NEW_TIMEOUT, Failure, Reason};
+use myctx_connector_api::{ConnectorError, FIND_NEW_TIMEOUT, Failure, Reason, SavedDraft};
 use myctx_net_guard::{ConnectError, Host, Port, connect_tcp};
 use myctx_types::{
     BoxFuture, ImapFolder, ImapMessageFetchRef, ImapTlsMode, ImapUid, ImapUidValidity, MailLogin,
@@ -22,6 +22,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::{self, pki_types::ServerName};
 
 use crate::conversation::{ConversationRequest, FoundConversation, find_conversation};
+use crate::drafts::{DraftPlace, find_drafts, save_draft};
 use crate::moves::{
     FindToMove, MailMove, MailMoved, MovableMail, find_to_move, move_mails, not_tried,
 };
@@ -198,6 +199,40 @@ pub trait ImapTransport: Send + Sync {
         Box::pin(async {
             Err(ConnectorError::Other(anyhow::anyhow!(
                 "find_conversation is not implemented for this ImapTransport"
+            )))
+        })
+    }
+
+    /// Only reads.
+    fn find_drafts<'a>(
+        &'a self,
+        _cfg: &'a MailSettings,
+        _creds: &'a MailLogin,
+        _answers: Option<&'a ImapMessageFetchRef>,
+        _max_message_bytes: usize,
+        _deadline: TokioInstant,
+        _allowed_private_hosts: &'a [Host],
+    ) -> BoxFuture<'a, Result<DraftPlace, ConnectorError>> {
+        Box::pin(async {
+            Err(ConnectorError::Other(anyhow::anyhow!(
+                "find_drafts is not implemented for this ImapTransport"
+            )))
+        })
+    }
+
+    /// Saves it at most once.
+    fn save_draft<'a>(
+        &'a self,
+        _cfg: &'a MailSettings,
+        _creds: &'a MailLogin,
+        _folder: &'a ImapFolder,
+        _raw: &'a [u8],
+        _deadline: TokioInstant,
+        _allowed_private_hosts: &'a [Host],
+    ) -> BoxFuture<'a, SavedDraft> {
+        Box::pin(async {
+            SavedDraft::Failed(ConnectorError::Other(anyhow::anyhow!(
+                "save_draft is not implemented for this ImapTransport"
             )))
         })
     }
@@ -502,6 +537,38 @@ impl ImapTransport for LiveImapTransport {
                 deadline,
             };
             find_conversation(&mut session, &request).await
+        })
+    }
+
+    fn find_drafts<'a>(
+        &'a self,
+        cfg: &'a MailSettings,
+        creds: &'a MailLogin,
+        answers: Option<&'a ImapMessageFetchRef>,
+        max_message_bytes: usize,
+        deadline: TokioInstant,
+        allowed_private_hosts: &'a [Host],
+    ) -> BoxFuture<'a, Result<DraftPlace, ConnectorError>> {
+        Box::pin(async move {
+            let mut session = connect_before(deadline, cfg, creds, allowed_private_hosts).await?;
+            find_drafts(&mut session, answers, max_message_bytes, deadline).await
+        })
+    }
+
+    fn save_draft<'a>(
+        &'a self,
+        cfg: &'a MailSettings,
+        creds: &'a MailLogin,
+        folder: &'a ImapFolder,
+        raw: &'a [u8],
+        deadline: TokioInstant,
+        allowed_private_hosts: &'a [Host],
+    ) -> BoxFuture<'a, SavedDraft> {
+        Box::pin(async move {
+            match connect_before(deadline, cfg, creds, allowed_private_hosts).await {
+                Ok(mut session) => save_draft(&mut session, folder, raw, deadline).await,
+                Err(error) => SavedDraft::Failed(error),
+            }
         })
     }
 

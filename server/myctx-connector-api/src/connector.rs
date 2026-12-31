@@ -4,14 +4,14 @@ use anyhow::Context as _;
 use myctx_net_guard::Host;
 use myctx_types::{
     BoxFuture, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, DocumentTitle,
-    ExternalKey, MailAction, SyncPart,
+    ExternalKey, MoveAction, SyncPart,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::{
     ConnectorError, Draft, ItemRef, Login, MailToFind, MailToMove, Moved, News, Page, Passwords,
-    PlannedMove, Preview, Query, Settings, Thread,
+    PlannedMove, Preview, Query, ReadyMail, SavedDraft, Settings, Thread, WrittenMail,
 };
 
 /// A sync gives up on a connector that needs longer for one part.
@@ -62,6 +62,11 @@ pub trait Connector: Send + Sync {
 
     /// If myctx can move its mails to an archive.
     fn moves(&self) -> Option<&dyn Moves> {
+        None
+    }
+
+    /// If myctx can save a new mail there without sending it.
+    fn saves_drafts(&self) -> Option<&dyn SavesDrafts> {
         None
     }
 
@@ -119,14 +124,14 @@ pub trait Threads: Send + Sync {
     ) -> BoxFuture<'a, Result<Thread, ConnectorError>>;
 }
 
-/// The only part of a connector that changes something in the other system.
+/// Only this and [`SavesDrafts`] change something in the other system.
 pub trait Moves: Send + Sync {
     /// Looks for mails that somebody wants to move, and changes nothing. Returns one result for each, in the same order.
     /// Fails if nothing can be moved there.
     fn find_to_move<'a>(
         &'a self,
         connection: &'a Connection<'a>,
-        action: MailAction,
+        action: MoveAction,
         mails: &'a [MailToFind],
         time: Duration,
     ) -> BoxFuture<'a, Result<Vec<Result<MailToMove, ConnectorError>>, ConnectorError>>;
@@ -139,6 +144,24 @@ pub trait Moves: Send + Sync {
         moves: &'a [PlannedMove],
         time: Duration,
     ) -> BoxFuture<'a, Vec<Moved>>;
+}
+
+pub trait SavesDrafts: Send + Sync {
+    /// Finds the folder for drafts and reads the mail that `mail` answers. It changes nothing.
+    fn prepare_draft<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        mail: &'a WrittenMail,
+        time: Duration,
+    ) -> BoxFuture<'a, Result<ReadyMail, ConnectorError>>;
+
+    /// Saves it once, and sends nothing.
+    fn save_draft<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        mail: &'a ReadyMail,
+        time: Duration,
+    ) -> BoxFuture<'a, SavedDraft>;
 }
 
 pub trait Usernames {

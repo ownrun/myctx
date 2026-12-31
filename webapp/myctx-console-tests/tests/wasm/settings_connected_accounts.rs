@@ -967,7 +967,7 @@ async fn a_pause_counts_also_after_leaving_the_page() -> Result<()> {
     page.close().await
 }
 
-/// The server lets assistants move mails only after this page told the person about it.
+/// The server lets assistants change mails only after this page told the person about it.
 #[tokio::test]
 async fn the_page_of_an_older_mailbox_says_what_is_new() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
@@ -1007,7 +1007,9 @@ async fn the_page_of_an_older_mailbox_says_what_is_new() -> Result<()> {
         page.locator(".connected-account-row-trigger")
             .filter_has_text(name)
     };
-    let news = page.get_by_text("move mails to the archive and back. They do not ask each time.");
+    let news = page.get_by_text(
+        "move mails to the archive and back, and save drafts. They do not ask each time",
+    );
     open("New mail").click().await?;
     page.locator("section[aria-label='What assistants may do']")
         .wait_for()

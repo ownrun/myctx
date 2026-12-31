@@ -7,7 +7,8 @@ use myctx_connector_host::store::{
     get_user_connected_account, insert_audit_event,
 };
 use myctx_connector_host::sync::{
-    ImportOptions, ImportOutcome, ImportRequest, NoPage, TestFailure, account_of_item,
+    DraftFor, ImportOptions, ImportOutcome, ImportRequest, NewDraft, NoPage, TestFailure,
+    account_of_item,
 };
 use myctx_connector_host::{
     ConnectedAccountDraft, ConnectedAccountRecord, ConnectedAccountsHandle, EmailFeedHit,
@@ -18,7 +19,7 @@ use myctx_database::records::imports::ImportLink;
 use myctx_types::{
     AccountAccess, AuditReason, AuthScope, ConnectedAccountItem, ConnectedAccountName,
     ConnectedAccountStatusFilter, ConnectedAccountUuid, ConnectorKind, DocumentTitle, ImapFolder,
-    MAX_QUERY_CHARS, RecordPrefix, SpaceName, SyncMode, Tag,
+    MAX_QUERY_CHARS, MailAddress, MailSubject, RecordPrefix, RecordText, SpaceName, SyncMode, Tag,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
@@ -30,8 +31,8 @@ use crate::schema::connected_accounts::{
     ManageConnectedAccountAction, ManageConnectedAccountInput,
     ManageConnectedAccountSetupLinkOutput, ManageConnectedAccountSyncOutput,
     ManageConnectedAccountTestOutput, ManageConnectedAccountTriageOutput, ManageMailInput,
-    ManageMailOutput, ManageMailResult, NotSearched, SetupUrl, parse_opt_imap_date_filter,
-    validate_imap_search_term,
+    ManageMailOutput, ManageMailResult, NotSearched, SaveMailDraftInput, SaveMailDraftOutput,
+    SetupUrl, parse_opt_imap_date_filter, validate_imap_search_term,
 };
 use crate::schema::records::read::MAX_GET_TEXT_CHARS;
 use crate::schema::search::{
@@ -428,6 +429,62 @@ pub async fn manage_mail(
                 error: one.error.map(|error| error.public_message().into_owned()),
             })
             .collect(),
+    })
+}
+
+pub async fn save_mail_draft(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    input: SaveMailDraftInput,
+) -> Result<CallToolResult, ServiceError> {
+    let (enabled, closed) = may_use(deps, auth, &WRITE).await?;
+    let account_id = parse_opt_uuid(input.account_id.as_deref(), "account_id")?;
+    let item = input.reply_to_item.map(ConnectedAccountItem::try_new);
+    let is_for = match (account_id, item.transpose()?) {
+        (Some(id), None) => {
+            closed.check(id)?;
+            DraftFor::Account(id)
+        }
+        (None, Some(item)) => {
+            closed.check(account_of_item(&item)?)?;
+            DraftFor::AnswerTo(item)
+        }
+        _ => {
+            return Err(ServiceError::tool(
+                ErrorCode::InvalidInput,
+                "Pass either `account_id` or `reply_to_item`.",
+            ));
+        }
+    };
+    let addresses = |list: Option<Vec<String>>| {
+        let list = list.unwrap_or_default().into_iter();
+        list.map(MailAddress::try_new).collect::<Result<_, _>>()
+    };
+    let draft = NewDraft {
+        is_for,
+        to: addresses(input.to)?,
+        cc: addresses(input.cc)?,
+        subject: input.subject.map(MailSubject::try_new).transpose()?,
+        text: RecordText::try_entered(input.text)?,
+    };
+    let reason = AuditReason::try_new(input.reason)?;
+    let auth = AuthUser {
+        caller: auth.caller.with_reason(reason.into_inner()),
+        ..auth.clone()
+    };
+    let saved = enabled
+        .sync
+        .save_draft(&auth, draft, deps.options.slow_search_time)
+        .await?;
+    json_success(&SaveMailDraftOutput {
+        account_name: saved.account_name,
+        folder: saved.folder,
+        from: saved.from,
+        to: saved.to,
+        cc: saved.cc,
+        subject: saved.subject,
+        result: saved.state,
+        error: saved.error.map(|error| error.public_message().into_owned()),
     })
 }
 

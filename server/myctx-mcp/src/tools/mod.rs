@@ -30,6 +30,7 @@ pub use self::access::{
 };
 pub use self::connected_accounts::{
     get_connected_item, import_connected_items, manage_connected_account, manage_mail,
+    save_mail_draft,
 };
 pub use self::passwords::{get_password, search_passwords};
 pub use self::records::{get_record, manage_record, manage_record_links, save_record};

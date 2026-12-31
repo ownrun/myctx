@@ -4,7 +4,7 @@
 
 [Operations hub](../operations.md) | [Sensitive notes and files](../sharing.md#vault-access-and-attachments) | [Upgrade](../operations.md#upgrade)
 
-The text of a [sensitive](../sharing.md#sensitive) record and the logins of connected accounts are encrypted in the database, and so are the subject, sender and place of mails that were [moved in a mailbox](../permissions.md#move-mails). For the logins and these mails the server needs one key, the main key, which the container setups make themselves. For sensitive records it also needs a restore key, which you make once.
+The text of a [sensitive](../sharing.md#sensitive) record and the logins of connected accounts are encrypted in the database, and so are the subject, sender and place of mails that were [moved in a mailbox](../permissions.md#move-mails), and the subject and addresses of drafts. For the logins and these mails the server needs one key, the main key, which the container setups make themselves. For sensitive records it also needs a restore key, which you make once.
 
 <a name="what-is-encrypted"></a>
 <a name="1-what-is-encrypted"></a>

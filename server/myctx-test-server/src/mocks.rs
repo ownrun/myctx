@@ -15,21 +15,21 @@ use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use myctx_connector_api::{
     Answer, Approval, Connection, Connector, ConnectorError, Login, PasswordItem, PasswordItemKind,
-    PasswordList, Passwords, Reason, Revealed, RevealedSecret, SecretInfo, Settings, SignIn,
-    Started, Tested, Usernames, WantedSecret, Wording,
+    PasswordList, Passwords, Reason, Revealed, RevealedSecret, SavedDraft, SecretInfo, Settings,
+    SignIn, Started, Tested, Usernames, WantedSecret, Wording,
 };
 use myctx_connector_bitwarden::BitwardenConnector;
 use myctx_connector_host::Connectors;
 use myctx_connector_imap::{
-    FetchedMessage, FetchedSingleMessage, FindToMove, FolderFetchResult, FoundConversation,
-    FoundMail, ImapCursor, ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapTransport,
-    MailConnector, MailMove, MailMoved, MovableMail, WantedMail,
+    DraftPlace, FetchedMessage, FetchedSingleMessage, FindToMove, FolderFetchResult,
+    FoundConversation, FoundMail, ImapCursor, ImapSearchHit, ImapSearchRequest, ImapSearchResult,
+    ImapTransport, MailConnector, MailMove, MailMoved, MovableMail, WantedMail,
 };
 use myctx_connector_paperless::PaperlessConnector;
 use myctx_net_guard::Host;
 use myctx_types::{
-    BoxFuture, ConnectorKind, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity,
-    MailAction, MailLogin, MailSettings, ValidationError,
+    BoxFuture, ConnectorKind, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MailLogin,
+    MailSettings, MoveAction, ValidationError,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -330,6 +330,9 @@ pub static WAITING_MAIL: (Notify, Notify) = (Notify::const_new(), Notify::const_
 /// The same two for its next move. They are its own, because the tests run at the same time.
 pub static MOVE_WAITS: AtomicBool = AtomicBool::new(false);
 pub static WAITING_MOVE: (Notify, Notify) = (Notify::const_new(), Notify::const_new());
+/// And for its next draft.
+pub static DRAFT_WAITS: AtomicBool = AtomicBool::new(false);
+pub static WAITING_DRAFT: (Notify, Notify) = (Notify::const_new(), Notify::const_new());
 
 async fn wait_if_told(
     cfg: &MailSettings,
@@ -722,6 +725,53 @@ impl ImapTransport for MockImapTransport {
         })
     }
 
+    fn find_drafts<'a>(
+        &'a self,
+        _cfg: &'a MailSettings,
+        creds: &'a MailLogin,
+        answers: Option<&'a ImapMessageFetchRef>,
+        _max_message_bytes: usize,
+        _deadline: Instant,
+        _allowed_private_hosts: &'a [Host],
+    ) -> BoxFuture<'a, Result<DraftPlace, ConnectorError>> {
+        Box::pin(async move {
+            check_mock_imap_creds(creds)?;
+            let answered = answers.map(|place| {
+                let raw = mock_message(place)?.raw_rfc822;
+                Ok::<_, ConnectorError>(FoundMail {
+                    place: place.clone(),
+                    raw_headers: raw.clone(),
+                    raw: Some(raw),
+                })
+            });
+            Ok(DraftPlace {
+                folder: ImapFolder::try_new("Drafts").map_err(ValidationError::from)?,
+                answered: answered.transpose()?,
+            })
+        })
+    }
+
+    fn save_draft<'a>(
+        &'a self,
+        cfg: &'a MailSettings,
+        _creds: &'a MailLogin,
+        _folder: &'a ImapFolder,
+        raw: &'a [u8],
+        _deadline: Instant,
+        _allowed_private_hosts: &'a [Host],
+    ) -> BoxFuture<'a, SavedDraft> {
+        Box::pin(async move {
+            wait_if_told(cfg, &DRAFT_WAITS, &WAITING_DRAFT).await;
+            let raw = String::from_utf8_lossy(raw).into_owned();
+            let saved = match raw.contains(NO_ANSWER_TO_DRAFT) {
+                true => SavedDraft::Unknown,
+                false => SavedDraft::Done,
+            };
+            SAVED_DRAFTS.lock().await.push(raw);
+            saved
+        })
+    }
+
     /// The inbox and the archive always have all mails, so this remembers nothing.
     fn find_to_move<'a>(
         &'a self,
@@ -735,8 +785,8 @@ impl ImapTransport for MockImapTransport {
             wait_if_told(cfg, &MAIL_WAITS, &WAITING_MAIL).await;
             let one = |wanted: &WantedMail| {
                 let (place, to) = match request.action {
-                    MailAction::Archive => (wanted.place.clone(), "Archive"),
-                    MailAction::Unarchive => {
+                    MoveAction::Archive => (wanted.place.clone(), "Archive"),
+                    MoveAction::Unarchive => {
                         if wanted.place.folder.as_str() != "Archive" && wanted.message_id.is_none()
                         {
                             return Err(ConnectorError::Invalid(
@@ -795,6 +845,10 @@ pub const ARCHIVED_UID: u32 = 10_000;
 pub const DELETED_FOLDER: &str = "Old school";
 /// The server refuses to move this mail.
 pub const STAYS: u32 = 204;
+/// The connection breaks while the server gets a draft with this text.
+pub const NO_ANSWER_TO_DRAFT: &str = "The line breaks";
+/// What the mail server got as drafts, from all tests of a program.
+pub static SAVED_DRAFTS: Mutex<Vec<String>> = Mutex::const_new(Vec::new());
 /// The connection breaks while the server moves this mail.
 pub const NO_ANSWER_TO_MOVE: u32 = 205;
 

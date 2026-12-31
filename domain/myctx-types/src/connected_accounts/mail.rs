@@ -1,11 +1,61 @@
 use std::time::Duration;
 
+use myctx_hidden_text::without_noise;
 use myctx_secret::SecretText;
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use zeroize::ZeroizeOnDrop;
 
 use crate::connected_accounts::{ImapFolder, ImapTlsMode, SyncMode};
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "An address must be only the address, such as alice@example.com: ASCII, without a name, and with at most {} characters.",
+    MailAddress::MAX_CHARS
+)]
+pub struct MailAddressError;
+
+/// An address that a new mail names. It has nothing that means something else in a header.
+#[nutype(
+    validate(with = MailAddress::validate, error = MailAddressError),
+    derive(Debug, Clone, PartialEq, Eq, Display, AsRef, Serialize, Deserialize)
+)]
+pub struct MailAddress(String);
+
+impl MailAddress {
+    const MAX_CHARS: usize = 254;
+
+    fn validate(s: &str) -> Result<(), MailAddressError> {
+        let in_name = |b: u8| b.is_ascii_alphanumeric() || b".!#$%&'*+-/=?^_`{|}~".contains(&b);
+        let in_domain = |b: u8| b.is_ascii_alphanumeric() || b".-".contains(&b);
+        match s.split_once('@') {
+            Some((name, domain))
+                if s.len() <= Self::MAX_CHARS
+                    && !name.is_empty()
+                    && !domain.is_empty()
+                    && name.bytes().all(in_name)
+                    && domain.bytes().all(in_domain) =>
+            {
+                Ok(())
+            }
+            _ => Err(MailAddressError),
+        }
+    }
+}
+
+name_validator!(MailSubject, MailSubjectError, "subject of a mail");
+
+/// The subject of a new mail, on one line.
+#[nutype(
+    sanitize(with = without_noise, trim),
+    validate(with = MailSubject::validate, error = MailSubjectError),
+    derive(Debug, Clone, PartialEq, Eq, Display, AsRef, Serialize, Deserialize)
+)]
+pub struct MailSubject(String);
+
+impl MailSubject {
+    const MAX_CHARS: usize = 500;
+}
 
 /// The settings of one mailbox, without its login. They are saved as JSON, so the names of the fields must stay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

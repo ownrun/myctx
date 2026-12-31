@@ -6,7 +6,8 @@ use crate::auth::{
 };
 use crate::connected_accounts::{
     ConnectedAccountItemError, ConnectedAccountNameError, ConnectedAccountPrefixError,
-    ImapFolderError, ImapUidError, ImapUidValidityError, PaperlessDocIdError, SyncPartError,
+    ImapFolderError, ImapUidError, ImapUidValidityError, MailAddressError, MailSubjectError,
+    PaperlessDocIdError, SyncPartError,
 };
 use crate::content::{
     AuditActionError, AuditReasonError, DocumentTitleError, ExternalKeyError, LinkRelationError,
@@ -99,6 +100,10 @@ pub enum ValidationError {
     ImapUid(#[from] ImapUidError),
     #[error(transparent)]
     ImapUidValidity(#[from] ImapUidValidityError),
+    #[error(transparent)]
+    MailAddress(#[from] MailAddressError),
+    #[error(transparent)]
+    MailSubject(#[from] MailSubjectError),
     #[error(transparent)]
     PaperlessDocId(#[from] PaperlessDocIdError),
     #[error(transparent)]

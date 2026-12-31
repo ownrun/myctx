@@ -9,7 +9,8 @@ use crate::visible::{marked, visible};
 
 const MAX_ADDRESSES_PER_HEADER: usize = 50;
 const MAX_NAME_CHARS: usize = 100;
-const MAX_ADDRESS_CHARS: usize = 180;
+/// An address that is this long can be a part of a longer one.
+pub const MAX_ADDRESS_CHARS: usize = 180;
 const MAX_IDS_PER_HEADER: usize = 100;
 
 /// What stands above the text of an email. What is missing or cannot be read is `None` or empty.

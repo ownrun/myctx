@@ -301,7 +301,7 @@ The rules for reading count here and for `save_mail_draft` too: a mail that is i
 
 ### `save_mail_draft`
 
-**Planned.** Saves a draft in the mailbox. It sends nothing. Either `account_id` or `reply_to_item` is needed, and not both.
+**Built.** Saves a draft in the mailbox. It sends nothing. Either `account_id` or `reply_to_item` is needed, and not both.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
@@ -309,13 +309,20 @@ The rules for reading count here and for `save_mail_draft` too: a mail that is i
 | `reason` | Yes | text | Why. |
 | `account_id` | - | text | For a new mail. |
 | `reply_to_item` | - | text | Or the mail that it answers. |
-| `to` | - | list of texts | Addresses. Needed for a new mail. For an answer, the address that the mail names for answers if left out. |
-| `cc` | - | list of texts | Addresses. |
-| `subject` | - | text | For an answer, `Re:` and the subject of the mail if left out. |
+| `to` | - | list of texts | Only addresses, such as `bob@example.com`, without names. Needed for a new mail. For an answer, the address that the mail names for answers if left out. |
+| `cc` | - | list of texts | The same. `to` and `cc` take 50 addresses together. |
+| `subject` | - | text | At most 500 characters. For an answer, `Re:` and the subject of the mail if left out. |
 
-**Rights:** `context:write`, the level Edit and permission to use the mailbox.
+**Rights:** the same as for `manage_mail`.
 
-**The answer:** `account_name`, `folder`, `from`, `subject` and `result`, as for `manage_mail`. A draft is plain text without attachments. A line break in an address or subject is refused, because it could add a header.
+**The answer:** `account_name`, `folder`, `from`, `to`, `cc`, `subject`, `result` and `error`:
+
+- `to` matters most for an answer: a stranger can name any address there, so the assistant tells the person who would get it.
+- `from` is the username of the account. It is missing if that is no address, and the mail program then fills it in.
+- `result` is `done`, `failed` or `unknown`. After `unknown` the draft can be there, and the person looks into the drafts first. A call that is repeated saves one more draft.
+
+A draft is plain text without attachments. A line break in an address or subject is refused, because it could add a header. Hidden characters are refused there and in the text.
+If the mail server does not say which folder is for drafts, nothing is saved and the answer says why. An answer has the ID of the other mail and those of its conversation, so that mail programs show it there.
 
 <a name="connected-accounts"></a>
 

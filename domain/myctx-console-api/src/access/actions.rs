@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AgentId, CallAction, CallUuid, CircleName, LinkRelation, MailChangeState, RecordKind,
-    RecordUuid, Username,
+    AgentId, CallAction, CallUuid, CircleName, LinkRelation, MailAddress, MailChangeState,
+    RecordKind, RecordUuid, Username,
 };
 use serde::{Deserialize, Serialize};
 
@@ -55,9 +55,13 @@ pub struct ActionView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionMailView {
-    /// Missing after 90 days, like the sender.
+    /// Missing after 90 days, like all that follows.
     pub subject: Option<String>,
+    /// Of a mail that moved.
     pub sender: Option<String>,
+    /// Of a draft.
+    pub to: Vec<MailAddress>,
+    pub cc: Vec<MailAddress>,
     pub state: MailChangeState,
     pub can_move_back: bool,
 }

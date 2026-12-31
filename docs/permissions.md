@@ -627,7 +627,7 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 
 | Setting | What an assistant can do | At first for |
 | --- | --- | --- |
-| **Allow** | Use the account without a question. In a mailbox or on a Paperless server it can search and read everything, and import as far as its level and sign-in allow. In a mailbox it can also [move mails to the archive and back](#move-mails), if its level is Edit. In a password manager it can [find items](#use-passwords) | Mailbox, Paperless server |
+| **Allow** | Use the account without a question. In a mailbox or on a Paperless server it can search and read everything, and import as far as its level and sign-in allow. In a mailbox it can also [move mails to the archive and back, and save drafts](#move-mails), if its level is Edit. In a password manager it can [find items](#use-passwords) | Mailbox, Paperless server |
 | **Ask** | Ask the person for this account. One click sets it to Allow for this assistant | Password manager |
 | **Deny** | Only see the name, the kind and the setting of the account. It cannot ask | - |
 
@@ -645,17 +645,17 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 
 <a name="move-mails"></a>
 
-**An assistant can move mails to the archive of the mailbox and back,** without a question. This changes the mailbox itself.
+**An assistant can move mails to the archive of the mailbox and back, and save drafts there,** without a question. This changes the mailbox itself. It cannot send a mail.
 
 | Rule | Enforced by |
 | --- | --- |
-| The assistant needs `context:write`, the level Edit, and the account set to Allow. This is checked before the server looks for the mails, and again before it moves them. | Function |
+| The assistant needs `context:write`, the level Edit, and the account set to Allow. This is checked before the server signs in to the mailbox, and again before it changes something. | Function |
 | In a mailbox that was connected before the upgrade, it can start only when the person has opened the page of the mailbox in the console. The page explains it. | Function |
-| It cannot move a mail whose record is in the trash of myctx. For a mail that is saved as something sensitive it needs an approval to read the record. | Server, with row rules |
+| It can neither move nor answer a mail whose record is in the trash of myctx. For a mail that is saved as something sensitive it needs an approval to read the record. | Server, with row rules |
 | Finding, reading and the sync open the mailbox only for reading. | Server |
-| In a paused account nothing moves. While one call moves a mail, another call for the same mail is refused. | Function |
-| The person sees each mail under [what assistants did](sharing.md#what-assistants-did) and can move it back there. Nobody else sees the list. | Row rule |
-| The server keeps the folder, ID, subject and sender of a moved mail encrypted for 90 days. The daily clean-up then removes them, and nobody can move the mail back in myctx. If the person deletes the connected account, they go at once. | Function. The encryption: server |
+| In a paused account nothing moves, and no draft is saved. While one call moves a mail, another call for the same mail is refused. | Function |
+| The person sees each moved mail and each draft under [what assistants did](sharing.md#what-assistants-did), a draft with its addresses, and can move a mail back there. Nobody else sees the list. | Row rule |
+| The server keeps the folder, ID, subject and sender of a moved mail encrypted for 90 days, and of a draft the subject and the addresses, but never its text. The daily clean-up then removes them, and nobody can move the mail back in myctx. If the person deletes the connected account, they go at once. | Function. The encryption: server |
 | When it was, which assistant did it, its reason and the name of the account stay for good. The result stays until the person deletes the account. None of this is encrypted. | Function |
 
 The automatic sync of a mailbox treats a move like one in a mail program. It can import a mail that was moved back as a new one, if it was never imported. It does not import a mail that was archived before the next sync, unless it also reads the archive.
@@ -701,7 +701,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `search` in `mail` and `connected_files`, `get_connected_item` | `context:read`, and the account set to [Allow](#use-connected-accounts) |
 | `search_passwords`, `get_password` | `context:read`, and the account set to [Allow](#use-connected-accounts). For `get_password` also a click and the phone |
 | `import_connected_items` | `context:write`, and the account set to Allow. Attachments that it may not add are left out and named |
-| `manage_mail` | `context:write`, the level Edit, and the account set to [Allow](#use-connected-accounts). [More rules](#move-mails) |
+| `manage_mail`, `save_mail_draft` | `context:write`, the level Edit, and the account set to [Allow](#use-connected-accounts). [More rules](#move-mails) |
 | `manage_connected_account` | `context:write`, and the account set to Allow, but not to prepare a new connection. To sync, also the level Edit, and `vault:write` if the connected account saves attachments |
 
 Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the connected account tools are hidden only when the server has them turned off. An assistant that you limit to a selection of records and circles has no right to share or to see connected accounts, and is told so.
@@ -803,7 +803,7 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 
 | Log | Records | Written by | Who can read it |
 | --- | --- | --- | --- |
-| `context.audit_log` | That a record was created, changed, shared, linked, archived, deleted or, if sensitive, opened, and that [`verify-blobs`](operations/storage.md#migrate-verify-and-collect-blobs) did not find its contents. Changes to circles and accounts. That an assistant [moved mails](#move-mails), with its reason and the name of the account. Never a text, a description or the note of a link | Triggers, functions and operator commands. Server roles cannot write to it directly | Row rules, [by type of entry](#who-can-read-contextaudit_log) |
+| `context.audit_log` | That a record was created, changed, shared, linked, archived, deleted or, if sensitive, opened, and that [`verify-blobs`](operations/storage.md#migrate-verify-and-collect-blobs) did not find its contents. Changes to circles and accounts. That an assistant [moved mails or saved a draft](#move-mails), with its reason and the name of the account. Never a text, a description or the note of a link | Triggers, functions and operator commands. Server roles cannot write to it directly | Row rules, [by type of entry](#who-can-read-contextaudit_log) |
 | `mcp.auth_audit_log` | Sign-ins, sessions, changes to an assistant's limits, questions, requests, answers and the end of approvals. Never the title or the words of the assistant | Server and functions | The person, for their own entries. Server checks |
 | `ingest.audit_log` | Connected account changes, syncs and imports | Server, only for the person it acts for | Database owner only |
 
@@ -833,7 +833,7 @@ Row rules decide this.
 | That a record was removed for good | The people who were its owners then, only in the console | All |
 | Circles and their members | Members, with `context:read`. A limited assistant only for its selected circles | All |
 | Accounts, invites and sign-ins | The person, only in the console | All |
-| Mails that an assistant [moved](#move-mails) | Nobody directly. The person sees them under [what assistants did](sharing.md#what-assistants-did) | All |
+| Mails that an assistant [moved, and drafts that it saved](#move-mails) | Nobody directly. The person sees them under [what assistants did](sharing.md#what-assistants-did) | All |
 
 <a name="checked-only-by-the-server"></a>
 

@@ -327,10 +327,13 @@ pub fn action_view(row: Action, mails: Vec<MailOfCall>) -> ActionView {
         mails: mails
             .into_iter()
             .map(|one| {
-                let (subject, sender) = one.mail.map(|mail| (mail.subject, mail.sender)).unzip();
+                let (subject, mail) = one.mail.map(|mail| (mail.subject.clone(), mail)).unzip();
+                let mail = mail.unwrap_or_default();
                 ActionMailView {
                     subject,
-                    sender,
+                    sender: Some(mail.sender).filter(|sender| !sender.is_empty()),
+                    to: mail.to,
+                    cc: mail.cc,
                     state: one.state,
                     can_move_back: one.can_move_back,
                 }

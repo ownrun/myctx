@@ -35,7 +35,7 @@ async fn get_actions(
         .filter(|one| {
             matches!(
                 one.action,
-                CallAction::ArchiveMail | CallAction::UnarchiveMail
+                CallAction::ArchiveMail | CallAction::UnarchiveMail | CallAction::DraftMail
             )
         })
         .map(|one| one.id)

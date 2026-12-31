@@ -15,14 +15,15 @@ mod passwords;
 mod settings;
 
 pub use connector::{
-    Asked, Connection, Connector, FIND_NEW_TIMEOUT, FindsNew, Items, Limits, Moves, Tested,
-    Threads, Usernames, Wish, Wording,
+    Asked, Connection, Connector, FIND_NEW_TIMEOUT, FindsNew, Items, Limits, Moves, SavesDrafts,
+    Tested, Threads, Usernames, Wish, Wording,
 };
 pub use draft::{Content, Draft, DraftFile, DraftMessage, Found, NewItem, News};
 pub use error::{ConnectorError, Failure, Reason};
 pub use items::{
     Conversation, DocumentDetails, FileInfo, ItemRef, ListedItem, MailToFind, MailToMove, Member,
-    Moved, Page, PlannedMove, Preview, Query, Thread, ThreadMessage,
+    Moved, Page, PlannedMove, Preview, Query, ReadyMail, SavedDraft, Thread, ThreadMessage,
+    WrittenMail,
 };
 pub use login::Login;
 pub use passwords::{
