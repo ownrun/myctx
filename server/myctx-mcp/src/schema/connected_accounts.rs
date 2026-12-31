@@ -99,7 +99,7 @@ pub struct GetConnectedItemInput {
     pub item: String,
     /// 100..=40000 in all (default 8000, for a thread 40000).
     pub max_text_chars: Option<u32>,
-    /// Only for a mail: its whole conversation, also from other folders.
+    /// Only for a mail: its whole conversation, also from the inbox, sent mails and archive.
     pub thread: Option<bool>,
 }
 

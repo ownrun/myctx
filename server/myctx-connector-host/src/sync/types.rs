@@ -231,7 +231,7 @@ pub struct ThreadOutcome {
     pub kind: ConnectorKind,
     /// Oldest first.
     pub messages: Vec<ThreadMail>,
-    /// False if a mail or a text can be missing.
+    /// False if a text is missing, or a mail of the searched folders can be missing.
     pub complete: bool,
 }
 

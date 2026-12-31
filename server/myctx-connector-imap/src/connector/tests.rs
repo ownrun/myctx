@@ -419,7 +419,7 @@ fn a_mail_of_a_thread_has_the_same_keys_without_its_text() -> Result<()> {
     assert_eq!(part.messages[0].item, headers.item);
     let unknown = thread(11, false)?;
     assert!(
-        matches!(unknown, Err(ConnectorError::TooLarge(_))),
+        matches!(unknown, Err(ConnectorError::Invalid(_))),
         "{unknown:?}"
     );
     Ok(())

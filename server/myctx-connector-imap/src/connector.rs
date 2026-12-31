@@ -526,8 +526,8 @@ fn read_thread(
     let messages = found.mails.into_iter().rev().filter_map(|mail| {
         let is_asked = mail.place == *asked;
         match thread_message(connected_account, mail, max_file_bytes).transpose() {
-            None if is_asked => Some(Err(ConnectorError::TooLarge(
-                "This mail has no ID, and its text could not be read, so myctx cannot check it."
+            None if is_asked => Some(Err(ConnectorError::Invalid(
+                "This mail has no ID, and its text could not be read together with the others, so myctx cannot check it. Open it alone."
                     .to_owned(),
             ))),
             message => message,

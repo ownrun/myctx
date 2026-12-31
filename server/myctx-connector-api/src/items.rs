@@ -130,7 +130,7 @@ pub struct Preview {
 pub struct Thread {
     /// Oldest first.
     pub messages: Vec<ThreadMessage>,
-    /// False if a message or a text can be missing.
+    /// False if a text is missing, or a message of the places that the connector searches can be missing.
     pub complete: bool,
 }
 

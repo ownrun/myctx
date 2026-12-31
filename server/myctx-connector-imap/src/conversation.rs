@@ -31,7 +31,7 @@ const MAX_SEARCH_BYTES: usize = 7_500;
 const MAX_SEARCHED_IDS: usize = 200;
 
 /// What to find, and how long that may take.
-pub struct ConversationRequest<'a> {
+pub(crate) struct ConversationRequest<'a> {
     pub mail: &'a ImapMessageFetchRef,
     /// The folders that the person chose for this mailbox.
     pub folders: &'a [ImapFolder],
@@ -51,7 +51,7 @@ pub struct FoundMail {
 pub struct FoundConversation {
     /// Newest first.
     pub mails: Vec<FoundMail>,
-    /// False if a mail can be missing.
+    /// False if a mail of the searched folders can be missing, or if none is marked for sent mails.
     pub complete: bool,
 }
 
@@ -108,7 +108,7 @@ impl From<Failed> for ConnectorError {
 
 /// Fails only if it does not find the mail itself. If the time is over or the connection breaks later, it returns what it
 /// has.
-pub async fn find_conversation<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+pub(crate) async fn find_conversation<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
     session: &mut async_imap::Session<S>,
     request: &ConversationRequest<'_>,
 ) -> Result<FoundConversation, ConnectorError> {
