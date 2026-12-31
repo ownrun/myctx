@@ -5,7 +5,7 @@ Every tool that myctx gives to assistants over MCP: what it takes, what it retur
 - **Built:** it works as described.
 - **Changes:** it works, but its name, arguments or description will change.
 - **Goes away:** it works, but another tool will do the same.
-- **Planned:** it does not exist yet. [Decision 0023](decisions/0023-tools-for-assistants.md) proposes it and says why.
+- **Planned:** it does not exist yet. [Decision 0023](decisions/0023-tools-for-assistants.md) says why.
 
 [Overview](#overview) | [Start](#start) | [Find](#find) | [Open](#open) | [Change what is in myctx](#change-records) | [Change a mailbox](#change-a-mailbox) | [Connected accounts](#connected-accounts) | [Share and ask](#share-and-ask) | [Later](#later)
 
@@ -227,7 +227,7 @@ A credit card has several secrets, and each needs this. If the password manager 
 | `id` | - | text | `restore_version` only, with `expected_revision` and `version`. |
 | `ids` | - | list of texts | All or none, 1..=100. Not for `restore_version`. |
 | `request_id` | - | text | Only get the result. |
-| `version` | - | number | With `delete`, only this earlier version goes. `ids` then has one record. |
+| `version` | - | number | With `delete`, only this earlier version of one record goes. With `restore_version`, the one to bring back. |
 
 **Rights:** `context:write` for documents, `vault:write` for files. Deleting, and making something ordinary, need a click.
 
@@ -261,7 +261,7 @@ A credit card has several secrets, and each needs this. If the password manager 
 | `expected_revision` | - | number | The revision that was read. If somebody changed the record since, the call is refused. |
 | `mime_type` | - | text | Such as `application/pdf`. |
 | `prefix` | - | text | Like `Travel/2026`. |
-| `replace_file_id` | - | text | Add a version (needs `expected_revision`). Not with `text` or `sensitive`. |
+| `replace_file_id` | - | text | Add a version (needs `expected_revision`). The file keeps its place, title, tags and all other details, so leave them out. |
 | `search_aliases` | - | list of texts | Other words to find it by. No secrets. |
 | `sensitive` | - | yes or no | New file only. Later reads need approval. |
 | `space` | - | text | The personal space or a circle. |
@@ -315,11 +315,11 @@ The rules for reading count here and for `save_mail_draft` too: a mail that is i
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
-| `to` | - | list of texts | Addresses. For an answer, the one that the mail asks to answer to, if left out. |
 | `text` | Yes | text | Plain text. |
 | `reason` | Yes | text | Why. |
 | `account_id` | - | text | For a new mail. |
 | `reply_to_item` | - | text | Or the mail that it answers. |
+| `to` | - | list of texts | Addresses. Needed for a new mail. For an answer, the address that the mail names for answers if left out. |
 | `cc` | - | list of texts | Addresses. |
 | `subject` | - | text | For an answer, `Re:` and the subject of the mail if left out. |
 

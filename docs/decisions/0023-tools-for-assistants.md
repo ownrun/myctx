@@ -1,6 +1,6 @@
 # Give assistants one search, and say what is slow
 
-**Proposed.** Nothing of this is built.
+**Accepted.** Nothing of this is built.
 
 [Decision](#decision) | [Risks](#risks) | [Alternatives](#alternatives) | [Building it](#building)
 
@@ -22,7 +22,8 @@ mail and Paperless, and one for passwords. So an assistant has to guess the plac
    tools is the same for everybody, because [apps keep an old copy of it](#alternatives).
 4. **Passwords stay apart.** `search_passwords` and `get_password` are tools of their own. An app that always allows `search` must not list all logins without asking.
 5. **Two tools become one only if they ask the person in the same way and take the same kind of arguments.** So `get_connected_item` opens a mail or a document of Paperless, and `upload_file` also
-   returns the link that `create_upload_link` returns today. Sending a mail will be a tool of its own.
+   returns the link that `create_upload_link` returns today. Sending a mail will be a tool of its own. The exception is `manage_mail`: `delete` needs a click and `archive` does not. myctx asks for that click itself, as in
+   `manage_record` today, so always allowing the tool in an app deletes nothing.
 6. **A tool never names the provider,** so another mail provider needs no new tool. Descriptions do name the common ones, because people say "in Paperless".
 7. **The server checks every right.** The descriptions only help an assistant to choose.
 

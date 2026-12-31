@@ -46,7 +46,7 @@ For example, a user writes in the chat:
 - **Asks first:** nothing happens until the user [allows it with a click](#12-what-does-asking-mean), every time.
 - **A dash:** the connector does not offer it.
 
-[Decision 0023](0023-tools-for-assistants.md) proposes the tools for these actions.
+[Decision 0023](0023-tools-for-assistants.md) names the tools for these actions.
 
 Another connector can offer other actions. If an action asks is a [fixed rule](#types) of myctx, and a connector cannot change it.
 
