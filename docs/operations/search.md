@@ -222,6 +222,8 @@ These messages appear at the default level. They never contain query text, docum
 
 An encoder error usually carries an HTTP status. 401 or 403 means a wrong key, 404 a wrong address or model, 429 too many requests or no credit, and 5xx a fault at the provider.
 
+`no reply within 900 ms` for a search and `the embedding provider did not answer in time` for indexing mean that the encoder is too slow or cannot be reached. A search waits 900 ms, and indexing 15 seconds for each request of up to 8 passages. No setting changes these limits. If your own encoder is always slower, use a faster machine or [a smaller model](#manage-embedding-models).
+
 For more detail, add `myctx::embeddings=debug` to `RUST_LOG`. After each encoding, the worker logs the document ID, the number of passages, and in `encode_us` how many microseconds it waited for the encoder. For a search, the [timing event](#measure-search-latency) has this time. A search over its embedding budget appears only in the timing event, as `quota`.
 
 <a name="measure-search-latency"></a>
