@@ -5,7 +5,6 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_types::{AuditAction, SessionUuid, UserId};
 use sqlx::Row;
 
-use crate::auth::require_person;
 use crate::db::DbPools;
 use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
@@ -107,7 +106,7 @@ pub async fn list_my_auth_audit_events(
     caller: &Caller,
     limit: i64,
 ) -> Result<Vec<AuthAuditEvent>, ServiceError> {
-    require_person(caller)?;
+    let system = pools.system_for_person(caller)?;
     let rows = sqlx::query(
         "SELECT id, occurred_at,
                 CASE WHEN c.event_id IS NULL THEN action ELSE 'secret.invalidate' END AS action,
@@ -120,7 +119,7 @@ pub async fn list_my_auth_audit_events(
     )
     .bind(caller.user_id().as_uuid())
     .bind(limit)
-    .fetch_all(pools.system())
+    .fetch_all(system)
     .await
     .map_err(from_sqlx)?;
 

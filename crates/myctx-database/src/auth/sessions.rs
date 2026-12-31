@@ -9,7 +9,6 @@ use nutype::nutype;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
-use crate::auth::require_person;
 use crate::db::DbPools;
 use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
@@ -176,7 +175,7 @@ pub async fn list_my_web_sessions(
     Database { pools }: &Database,
     caller: &Caller,
 ) -> Result<Vec<WebSessionSummary>, ServiceError> {
-    require_person(caller)?;
+    let system = pools.system_for_person(caller)?;
     let rows = sqlx::query(concat!(
         "SELECT
            id, identity_issuer, last_seen_at, idle_expires_at, absolute_expires_at,
@@ -187,7 +186,7 @@ pub async fn list_my_web_sessions(
         " ORDER BY last_seen_at DESC, created_at DESC"
     ))
     .bind(caller.user_id().as_uuid())
-    .fetch_all(pools.system())
+    .fetch_all(system)
     .await
     .map_err(from_sqlx)?;
 
@@ -213,7 +212,7 @@ pub async fn revoke_my_web_session(
     caller: &Caller,
     session_id: SessionUuid,
 ) -> Result<bool, ServiceError> {
-    require_person(caller)?;
+    let system = pools.system_for_person(caller)?;
     let res = sqlx::query(
         "UPDATE mcp.web_sessions
          SET revoked_at = now()
@@ -223,7 +222,7 @@ pub async fn revoke_my_web_session(
     )
     .bind(session_id.as_uuid())
     .bind(caller.user_id().as_uuid())
-    .execute(pools.system())
+    .execute(system)
     .await
     .map_err(from_sqlx)?;
     Ok(res.rows_affected() > 0)

@@ -5,7 +5,6 @@ use myctx_caller::{BrokenRule, Caller, ServiceError};
 use myctx_types::{OidcEmail, OidcSubject, StoredOidcIssuer, UserId};
 use sqlx::Row;
 
-use crate::auth::require_person;
 use crate::auth::users::EnabledUser;
 use crate::db::DbPools;
 use crate::{Database, RowTimestamp, RowValidated, from_sqlx};
@@ -127,7 +126,7 @@ pub async fn list_my_identities(
     Database { pools }: &Database,
     caller: &Caller,
 ) -> Result<Vec<LinkedIdentity>, ServiceError> {
-    require_person(caller)?;
+    let system = pools.system_for_person(caller)?;
     let rows = sqlx::query(
         "SELECT issuer, subject, email, email_verified, created_at, last_login_at
          FROM mcp.user_identities
@@ -135,7 +134,7 @@ pub async fn list_my_identities(
          ORDER BY created_at ASC, issuer ASC, subject ASC",
     )
     .bind(caller.user_id().as_uuid())
-    .fetch_all(pools.system())
+    .fetch_all(system)
     .await
     .map_err(from_sqlx)?;
 
@@ -212,12 +211,12 @@ pub async fn unlink_my_oidc_identity(
     issuer: &str,
     subject: &str,
 ) -> Result<(), ServiceError> {
-    require_person(caller)?;
+    let system = pools.system_for_person(caller)?;
     sqlx::query("SELECT mcp.unlink_oidc_identity($1, $2, $3)")
         .bind(caller.user_id().as_uuid())
         .bind(issuer)
         .bind(subject)
-        .execute(pools.system())
+        .execute(system)
         .await
         .map_err(from_sqlx)?;
     Ok(())
