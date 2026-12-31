@@ -1,7 +1,7 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
 use myctx_sealing::SealedValue;
-use myctx_types::{ConnectedAccountName, ConnectedAccountUuid};
+use myctx_types::{AccountAccess, ConnectedAccountName, ConnectedAccountUuid};
 use uuid::Uuid;
 
 use super::*;
@@ -32,6 +32,7 @@ async fn connected_account_view_serializes_expected_fields_without_credentials()
         )?,
         login: sealed_login()?,
         enabled: true,
+        assistant_access: AccountAccess::Ask,
         last_sync_at: Some(Timestamp::now()),
         last_success_at: Some(Timestamp::now()),
         next_sync_at: Some(Timestamp::now()),
@@ -41,7 +42,7 @@ async fn connected_account_view_serializes_expected_fields_without_credentials()
         created_at: Timestamp::now(),
         updated_at: Timestamp::now(),
     };
-    let view = connected_account_view(&src, Some("alice@gmail.com".to_string()))?;
+    let view = connected_account_view(&src, Some("alice@gmail.com".to_string()), &[])?;
     let json = serde_json::to_value(&view)?;
     assert_eq!(json["name"], "Personal Gmail");
     assert_eq!(json["username"], "alice@gmail.com");
@@ -64,6 +65,7 @@ async fn connected_account_view_serializes_expected_fields_without_credentials()
     assert_eq!(mail["poll_interval_secs"], 300);
     assert_eq!(mail["sync_mode"], "manual");
     assert_eq!(json["enabled"], true);
+    assert_eq!(json["assistant_access"], "ask");
     assert_eq!(json["last_sync_count"], 3);
     assert_eq!(json["consecutive_errors"], 0);
     assert!(
@@ -112,6 +114,7 @@ async fn paperless_connected_account_view_hides_credentials() -> anyhow::Result<
         )?,
         login: sealed_login()?,
         enabled: true,
+        assistant_access: AccountAccess::Ask,
         last_sync_at: None,
         last_success_at: None,
         next_sync_at: None,
@@ -121,7 +124,7 @@ async fn paperless_connected_account_view_hides_credentials() -> anyhow::Result<
         created_at: Timestamp::now(),
         updated_at: Timestamp::now(),
     };
-    let view = connected_account_view(&pl_src, None)?;
+    let view = connected_account_view(&pl_src, None, &[])?;
     let view_json = serde_json::to_value(&view)?;
     let server = &view_json["settings"]["paperless"];
     assert_eq!(server["base_url"], "https://paperless.example.com");

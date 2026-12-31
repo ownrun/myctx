@@ -1,15 +1,16 @@
-//! `manage_assistant`: an assistant can ask for other limits of its own. For everything else about assistants, logs and
+//! `manage_assistant`: an assistant can ask for other limits of its own, or to use a connected account. For everything else about assistants, logs and
 //! sign-ins `orient` and `get_record` have the addresses of the pages.
 use std::collections::BTreeSet;
 
-use myctx_access::{NoConnectedAccounts, Switch, no_connected_accounts};
-use myctx_caller::{AuthUser, ServiceError};
-use myctx_types::{AssistantAction, AuthScope, CircleName, MAX_BULK_ARCHIVE_IDS, NewLimits};
+use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_types::{
+    AccountAccess, AgentId, AssistantAction, AuthScope, CircleName, MAX_BULK_ARCHIVE_IDS, NewLimits,
+};
 use rmcp::model::CallToolResult;
 
 use crate::schema::access::assistants::ManageAssistantInput;
-use crate::schema::parse_ids;
-use crate::tools::connected_accounts::{connected_accounts_refused, require_connected_accounts};
+use crate::schema::{parse_ids, parse_uuid};
+use crate::tools::connected_accounts::{account_refused, visible_accounts};
 use crate::tools::{ToolDeps, ask_person, reject_if, request_result, require_scopes};
 
 pub async fn manage_assistant(
@@ -23,14 +24,23 @@ pub async fn manage_assistant(
     if !auth.caller.scopes().has(AuthScope::VaultRead) {
         require_scopes(auth, &[AuthScope::ContextRead])?;
     }
+    let own = auth
+        .caller
+        .scopes()
+        .agent_id()
+        .cloned()
+        .ok_or_else(|| ServiceError::Internal(anyhow::anyhow!("an assistant without an ID")))?;
+    let no_limits = input.level.is_none()
+        && input.selected_only.is_none()
+        && input.circles.is_none()
+        && input.record_ids.is_none();
+    if let Some(account) = &input.use_account {
+        reject_if(!no_limits, "`use_account` goes alone, with `reason`.")?;
+        return Err(use_account(deps, auth, own, account, &input.reason).await?);
+    }
     reject_if(
-        input.level.is_none()
-            && input.selected_only.is_none()
-            && input.circles.is_none()
-            && input.record_ids.is_none()
-            && input.use_connected_accounts.is_none()
-            && input.use_passwords.is_none(),
-        "Name one of `level`, `selected_only`, `circles`, `record_ids`, `use_connected_accounts` and `use_passwords`.",
+        no_limits,
+        "Name one of `level`, `selected_only`, `circles`, `record_ids` and `use_account`.",
     )?;
     reject_if(
         input.selected_only == Some(false)
@@ -44,31 +54,6 @@ pub async fn manage_assistant(
             .is_some_and(|names| names.len() > MAX_BULK_ARCHIVE_IDS),
         format!("Name up to {MAX_BULK_ARCHIVE_IDS} circles."),
     )?;
-    let wanted = [
-        (input.use_connected_accounts, Switch::ConnectedAccounts),
-        (input.use_passwords, Switch::Passwords),
-    ];
-    for (_, switch) in wanted.into_iter().filter(|(on, _)| *on == Some(true)) {
-        require_connected_accounts(deps)?;
-        reject_if(
-            input.selected_only == Some(true)
-                || input.circles.is_some()
-                || input.record_ids.is_some(),
-            "An assistant that is limited to a selection cannot use connected accounts or passwords.",
-        )?;
-        match no_connected_accounts(&deps.access, &auth.caller, switch).await? {
-            None | Some(NoConnectedAccounts::Off) => {}
-            Some(NoConnectedAccounts::Selected) if input.selected_only == Some(false) => {}
-            Some(why) => return Err(connected_accounts_refused(why, switch)),
-        }
-        require_scopes(auth, &[AuthScope::ContextRead])?;
-    }
-    let own = auth
-        .caller
-        .scopes()
-        .agent_id()
-        .cloned()
-        .ok_or_else(|| ServiceError::Internal(anyhow::anyhow!("an assistant without an ID")))?;
     let circles: Option<BTreeSet<CircleName>> = input
         .circles
         .map(|names| names.iter().map(CircleName::try_new).collect())
@@ -84,9 +69,33 @@ pub async fn manage_assistant(
                 Some(ids) if ids.is_empty() => Some(Vec::new()),
                 ids => ids.map(|ids| parse_ids(&ids)).transpose()?,
             },
-            use_connected_accounts: input.use_connected_accounts,
-            use_passwords: input.use_passwords,
         },
     };
     Err(ask_person(deps, auth, &input.reason, &action).await?)
+}
+
+/// Ask for one connected account. PostgreSQL checks the setting too.
+async fn use_account(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    assistant: AgentId,
+    account: &str,
+    reason: &str,
+) -> Result<ServiceError, ServiceError> {
+    let accounts = visible_accounts(deps, auth, &[AuthScope::ContextRead]).await?;
+    let id = parse_uuid(account, "use_account")?;
+    let account = accounts
+        .into_iter()
+        .find(|account| account.id == id)
+        .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Connected account not found."))?;
+    match account.access {
+        AccountAccess::Allow => reject_if(true, "You can use this account already.")?,
+        AccountAccess::Deny => return Err(account_refused(&account)),
+        AccountAccess::Ask => {}
+    }
+    let action = AssistantAction::UseAccount {
+        assistant,
+        connected_account_id: id,
+    };
+    ask_person(deps, auth, reason, &action).await
 }

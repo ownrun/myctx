@@ -610,7 +610,7 @@ pub async fn connected_accounts_ui_and_sync(
     );
 
     let bob_orient_src = env.tool_ok(bob_jwt, "orient", json!({})).await?;
-    assert_eq!(json_arr(&bob_orient_src, "connected_accounts")?.len(), 0);
+    assert_eq!(bob_orient_src["connected_accounts"], Value::Null);
 
     env.tool_err(
         bob_jwt,
@@ -680,7 +680,7 @@ pub async fn connected_accounts_ui_and_sync(
         connected_account_id.to_string()
     );
 
-    // The sign-in still counts for an assistant with "Use connected accounts".
+    // The sign-in still counts for an assistant that may use the account.
     let alice_ctx_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read")?;
     for (tool_name, args) in [
         (

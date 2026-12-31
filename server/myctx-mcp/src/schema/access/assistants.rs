@@ -2,7 +2,7 @@ use myctx_types::RecordLevel;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-/// The limits of the assistant that calls. What is left out stays.
+/// What the assistant that calls may do. What is left out stays.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManageAssistantInput {
@@ -11,10 +11,8 @@ pub struct ManageAssistantInput {
     pub selected_only: Option<bool>,
     pub circles: Option<Vec<String>>,
     pub record_ids: Option<Vec<String>>,
-    /// Mail and Paperless. Not with a selection.
-    pub use_connected_accounts: Option<bool>,
-    /// Not with a selection.
-    pub use_passwords: Option<bool>,
+    /// The ID of one connected account that is set to `ask`. Goes alone.
+    pub use_account: Option<String>,
     /// Why, shown to the person.
     pub reason: String,
     /// Only get the result.

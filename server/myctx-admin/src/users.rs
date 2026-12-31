@@ -1221,8 +1221,12 @@ async fn apply_merge_documents_connected_accounts_and_identities(
             dst.id,
             &connected_account.settings.endpoint,
         );
+        // The assistants start again without the settings that the person chose for single ones, so none of them may use
+        // the account before the person allows it again.
         sqlx::query(
-            "UPDATE ingest.connected_accounts SET owner_user_id = $2, login = $3, updated_at = now() WHERE id = $1",
+            "UPDATE ingest.connected_accounts SET owner_user_id = $2, login = $3, updated_at = now(),
+               assistant_access = CASE assistant_access WHEN 'allow' THEN 'ask' ELSE assistant_access END
+             WHERE id = $1",
         )
         .bind(connected_account.id.as_uuid())
         .bind(dst.id.as_uuid())

@@ -242,7 +242,7 @@ impl MyctxMcpServer {
 impl MyctxMcpServer {
     #[tool(
         name = "orient",
-        description = "Call once at start to list spaces, circles, prefixes, tags, recent records, expirations, connected accounts and pages for the person.",
+        description = "Call once at start to list spaces, circles, prefixes, tags, recent records, expirations, connected accounts (`access`: `allow`, `ask` or `deny`) and pages for the person.",
         annotations(
             title = "Orient",
             read_only_hint = true,
@@ -405,7 +405,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_assistant",
-        description = "Only when asked: change what you may do. The person allows it at `approval_url`. For other assistants, approvals and sign-ins give them the pages in `orient`.",
+        description = "Only when asked: change what you may do, or `use_account` to ask for a connected account. The person allows it at `approval_url`. For other assistants, approvals and sign-ins give them the pages in `orient`.",
         annotations(
             title = "Manage Assistants",
             read_only_hint = false,

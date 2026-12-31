@@ -40,7 +40,9 @@ pub async fn ask_action(
     }
     if matches!(
         action,
-        AssistantAction::SetAssistantAccess { .. } | AssistantAction::ShowPassword(_)
+        AssistantAction::SetAssistantAccess { .. }
+            | AssistantAction::UseAccount { .. }
+            | AssistantAction::ShowPassword(_)
     ) {
         return call_ask(pools, caller, action, why, true).await;
     }

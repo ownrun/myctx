@@ -95,8 +95,8 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 -- Until when an assistant cannot ask about any of these records, or about this circle, no matter if for an approval or
--- a click. With neither it is about requests of the same kind, for the same connected account or item of a password manager. NULL if
--- it can ask.
+-- a click. With neither it is about requests of the same kind, for the same connected account or item of a password
+-- manager. NULL if it can ask.
 CREATE FUNCTION context._denied_until(p_agent text, p_records uuid[], p_circle text, p_action jsonb) RETURNS timestamptz
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT max(d.until) FROM (
@@ -345,6 +345,7 @@ BEGIN
   IF (CASE WHEN what = 'show_password' THEN NOT context.may_use_account((p_action ->> 'connected_account_id')::uuid)
       -- Not for one that is set to Deny, and it needs no question for one that it can use.
       WHEN what = 'use_account' THEN context.my_account_access((p_action ->> 'connected_account_id')::uuid) IS DISTINCT FROM 'ask'
+        OR p_action ->> 'assistant' IS DISTINCT FROM agent.agent_id
       WHEN about_itself THEN
         NOT (context.has_scope('context:read') OR context.has_scope('vault:read'))
         OR p_action ->> 'assistant' IS DISTINCT FROM agent.agent_id

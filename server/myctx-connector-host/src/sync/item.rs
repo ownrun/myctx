@@ -25,6 +25,11 @@ pub(super) fn open_item(
     Ok(from_text(item.as_str()).ok_or(ConnectedAccountItemError)?)
 }
 
+/// The connected account that an item names. Anybody can write such a text, so this proves nothing.
+pub fn account_of_item(item: &ConnectedAccountItem) -> Result<ConnectedAccountUuid, ServiceError> {
+    Ok(open_item(item)?.0)
+}
+
 pub(super) fn to_text(value: &impl Serialize) -> Result<String, ServiceError> {
     let json = serde_json::to_vec(value).map_err(|err| ServiceError::Internal(err.into()))?;
     Ok(URL_SAFE_NO_PAD.encode(json))
@@ -49,6 +54,7 @@ mod tests {
         let item = ItemRef::of(&json!({ "folder": "Reisen/Süden", "uid": 7 }))?;
         let named = name_item(connected_account, &item)?;
         assert_eq!(open_item(&named)?, (connected_account, item));
+        assert_eq!(account_of_item(&named)?, connected_account);
         let cut = ConnectedAccountItem::try_new(&named.as_str()[1..])?;
         assert_eq!(
             open_item(&cut).err().map(|err| err.code()),

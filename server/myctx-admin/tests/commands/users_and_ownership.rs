@@ -21,7 +21,7 @@ use myctx_connector_host::{
 use myctx_schema_tests::begin_role_tx;
 use myctx_test_server::fixtures::TestServer;
 use myctx_test_server::mocks::mock_connectors;
-use myctx_types::{ConnectorKind, EffectiveScopes, RecordKind, TokenHash, UserId};
+use myctx_types::{AccountAccess, ConnectorKind, EffectiveScopes, RecordKind, TokenHash, UserId};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -331,6 +331,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
                 "password": password,
             }))?),
             enabled: true,
+            assistant_access: None,
         })
     };
     let refused = |result: Result<(), ServiceError>| {
@@ -704,6 +705,8 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     let moved = list_user_connected_accounts(&connections, &console_caller(dst_uid))
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    // The settings of single assistants do not move over, so nothing may stay open to all of them.
+    assert_eq!(moved[0].assistant_access, AccountAccess::Ask);
     let login: serde_json::Value = moved[0]
         .open_login(&env.keys)
         .map_err(|e| anyhow::anyhow!("{e:?}"))?

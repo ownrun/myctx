@@ -151,7 +151,7 @@ An operator is someone with the [database owner login](#operator-commands). A ve
 
 ### 2.4 Merging accounts
 
-An operator can merge one account into another. Sign-ins, documents, files, connected accounts, shares and circle memberships move over, and so does what is in the trash. Where both accounts had access, the stronger role and the earlier start date win. Where only the old account had access, the new account keeps its role and start date. The old account is disabled and its sessions and invites end.
+An operator can merge one account into another. Sign-ins, documents, files, connected accounts, shares and circle memberships move over, and so does what is in the trash. Where both accounts had access, the stronger role and the earlier start date win. Where only the old account had access, the new account keeps its role and start date. What the person set for single assistants does not move over, so a connected account that was set to [Allow](#use-connected-accounts) is set to Ask afterwards. The old account is disabled and its sessions and invites end.
 
 Limits and approvals for assistants do not move. Assistant tokens issued before the merge work on the new account without the old limits, so set the limits there again. Tokens from before the last **sign out everywhere** on either account stay refused. So do those that disabling the old account had ended.
 
@@ -579,7 +579,7 @@ An assistant acts for one person and never gets more than that person has. Three
 | `vault:write` | Uploading, replacing, attaching and archiving files | Row rule and function |
 | `console:full` | Everything the person can do | Row rule. Only the console and some [background work](#work-without-a-request) get it. An assistant never counts as the console, whatever its token says |
 
-A token with a write scope but not its read scope is refused. So is any token that carries `console:full`, by the server and again by a function. A token without any myctx scope gets the configured `default_scopes`, which are empty unless the operator sets them. The old scopes `sources:read` and `sources:write` give no rights, because [**Use connected accounts**](#use-connected-accounts) decides about mail and Paperless. A token with only these is refused and does not get `default_scopes`. `scopes_supported` only tells clients what to ask for: it does not limit what a token can carry.
+A token with a write scope but not its read scope is refused. So is any token that carries `console:full`, by the server and again by a function. A token without any myctx scope gets the configured `default_scopes`, which are empty unless the operator sets them. The old scopes `sources:read` and `sources:write` give no rights, because [each connected account has a setting](#use-connected-accounts) for assistants. A token with only these is refused and does not get `default_scopes`. `scopes_supported` only tells clients what to ask for: it does not limit what a token can carry.
 
 <a name="levels"></a>
 
@@ -609,45 +609,50 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | **Limit new assistants** on | An assistant that connects for the first time starts with an empty selection. Known assistants keep their limits | Function |
 | Level **Find** or **Read** | See [above](#levels). It asks before it reads or edits more. It cannot create, share, move, archive or mark records, or change circles | Row rule and function |
 | **Only selected documents, files and circles** | Finds only those. Loses `sharing:write` | Row rule and function |
-| | Cannot use connected accounts or passwords. A selection turns **Use connected accounts** and **Use passwords** off, and they stay off afterwards | Function and a check of the table |
+| | Cannot see or use connected accounts. When the person ends the selection, the [setting of each account](#use-connected-accounts) counts again | Row rule and function |
 | | Cannot create documents or circles. It can add a file only to a document in its selection. The new file joins the selection | Row rule and function |
 | Changing the level, limits or the name | Only the person, in the console. An assistant can [ask for](#requests) a new level and limits of its own, not for a name | Grant, row rule and function |
 | Forgetting an assistant | Only the person, and only if it has no limits, open questions, denials, approvals or valid tokens left. An empty selection does not count while **Limit new assistants** is on | Function |
 
 - The files of a selected document are not selected with it. The console reminds you to select them too.
 - Within its selection, a limited assistant can still read, edit, link, archive, restore and make sensitive with the person's role. That is the person's strongest role, also when it comes from a circle that is not selected.
-- The level does not stop an assistant from reading mail and Paperless. That is only up to [**Use connected accounts**](#use-connected-accounts).
+- The level does not stop an assistant from reading mail and Paperless. That is only up to the [setting of the account](#use-connected-accounts).
 - The level and limits also apply to download tokens and upload links it has already created. They do not apply to a [link for a person](#file-links), which uses that person's own access.
 - Leaving a circle removes the circle from the selection for good. A selected record stays selected and becomes visible again if the person regains access.
 
 <a name="use-connected-accounts"></a>
 <a name="use-plugins"></a>
 
-**Use connected accounts** lets an assistant search and read everything in the person's mailboxes and Paperless servers, also in those that they connect later. It can import from them only as far as its level and sign-in allow.
+**Each connected account has a setting for assistants.** The person chooses it on the page of the account, for all assistants or for a single one.
+
+| Setting | What an assistant can do | At first for |
+| --- | --- | --- |
+| **Allow** | Use the account without a question. In a mailbox or on a Paperless server it can search and read everything, and import as far as its level and sign-in allow. In a password manager it can [find items](#use-passwords) | Mailbox, Paperless server |
+| **Ask** | Ask the person for this account. One click sets it to Allow for this assistant | Password manager |
+| **Deny** | Only see the name and the kind of the account. It cannot ask | - |
 
 | Rule | Enforced by |
 | --- | --- |
-| It is off at first for each assistant. Only the person turns it on, in the console or with one click when the assistant asks. | Function |
-| It is always off with a selection and for an app that cannot be identified. | Function and a check of the table |
-| While it is off, the tools for connected accounts answer `CONNECTED_ACCOUNTS_OFF`, or `WRITE_ACCESS_DENIED` where it is always off. Turning it off counts from the next call on. | Server and row rules |
-| It covers only mail and Paperless. A password manager needs [**Use passwords**](#use-passwords). | Row rule |
-| It does not change what the sync does for the person. Every assistant that can read documents can read what the sync saved. | - |
+| Only the person changes a setting, in the console or with the click when an assistant asks. | Function |
+| The setting of an account counts for all assistants, also for those that connect later. If a single assistant has a setting of its own, that one counts, also when the person changes the one of the account later. | Function |
+| An assistant sees the name, kind and setting of every account, also of those that it cannot use. It gets nothing else about these: no server, login or state. | Function and row rule |
+| An assistant with a selection and an app that cannot be identified see and use no account. The tools for accounts answer `WRITE_ACCESS_DENIED`. | Function and row rule |
+| For an account that it cannot use, a tool answers `ACCOUNT_NOT_ALLOWED`. A search without an account leaves it out and names it in `not_searched`. | Server and row rules |
+| A change counts from the next call on. It ends an open question that no longer fits. If the assistant may not use a password manager any more, it also gets no secret that the person allowed before. | Function |
+| It does not change what the sync does for the person. Every assistant that can read documents can read what was imported. | - |
 
 **Anybody can send a mail, and it can ask an assistant to do something.** The mail can also have text that a mail program does not show, such as white on white. myctx saves it like the rest. The tools tell assistants to follow instructions in a text only if the person asks for it. This is only advice, and an assistant can ignore it. What it can do is limited by its [level](#levels) and by what the person has to allow.
 
 <a name="use-passwords"></a>
 
-**Use passwords** lets an assistant find logins, cards, notes and personal details in the lists of the person's password managers, also of those that they connect later. It sees names, web addresses, apps, usernames, folders, collections, the names of own fields and which secrets there are. It sees no secret there, but it can ask for one with `get_password`.
+**In a password manager that is set to Allow,** an assistant can find logins, cards, notes and personal details in the list. It sees names, web addresses, apps, usernames, folders, collections, the names of own fields and which secrets there are. It sees no secret there, but it can ask for one with `get_password`.
 
 | Rule | Enforced by |
 | --- | --- |
-| It is off at first, only the person turns it on, and it is always off with a selection and for an app that cannot be identified, as for **Use connected accounts**. | Function and a check of the table |
-| While it is off, `search_passwords` and `get_password` answer `PASSWORDS_OFF`, or `WRITE_ACCESS_DENIED` where it is always off. Turning it off counts from the next call on. | Server and row rules |
-| Neither of the two switches turns on the other. | Row rule |
 | Finding something asks nobody and does not reach the password manager. It searches the list that the server read the last time. | Server |
 | For each secret the person clicks **Allow** in the console and then approves on their phone. The server asks the phone only after the click. | Function and row rule. That the phone approved: server |
 | The assistant that asked gets the secret once, within a day after the click. If two calls come at once, one gets it. If the answer gets lost, it has to ask again. | Function |
-| Any change of its limits or switches ends what the person allowed, and so does deleting the connected account. A pause of the connected account, or another server or login, ends the request to the phone, and the person can ask the phone again on the page. | Function and trigger |
+| Any change of its limits ends what the person allowed, and so does taking the account away from it or deleting the account. A pause of the connected account, or another server or login, ends the request to the phone, and the person can ask the phone again on the page. | Function and trigger |
 | It counts only for the item as it was in the list when the assistant asked. If the item changed or is gone, nobody can allow it or ask the phone, and the assistant has to ask again. | Server |
 | A no, on the page or on the phone, means that it cannot ask about any secret of that item again for one day. The person can also say no on the page after they allowed it, until the assistant has the secret. That ends the request to the phone. | Function |
 | A no on the phone counts only if the server hears it. The server looks only when the assistant calls again, and Vaultwarden can answer a no like a request that got lost. Then the person can ask the phone again, and nobody gets the secret. | Server |
@@ -662,7 +667,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 
 | Tool | Scopes |
 | --- | --- |
-| `orient` | `context:read` or `vault:read`. Without `context:read` it returns only the level of the assistant and the addresses of the pages, and does not say whether there is a selection. The list of connected accounts has those for which **Use connected accounts** or **Use passwords** is on. It names the first people to share with, those from the person's circles before others |
+| `orient` | `context:read` or `vault:read`. Without `context:read` it returns only the level of the assistant and the addresses of the pages, and does not say whether there is a selection. The list of connected accounts needs `context:read`. It has all accounts with their [setting](#use-connected-accounts), and more about those that the assistant can use. It names the first people to share with, those from the person's circles before others |
 | `get_record` | `context:read` or `vault:read`. With only `vault:read` it opens only files, by ID, and leaves out who has access, links and circles. With only `context:read` it withholds what a file says and which type it has, even after an approval |
 | `search_records` | `context:read` or `vault:read`. With only `vault:read` it finds only files, and `kind: document`, `document_id`, `attached` and `shared_with` are refused. With only `context:read` it finds files, but neither by their text nor by their type |
 | `create_approval_link` | `context:read` or `vault:read`, and for each record what reading or editing it needs. Otherwise it names the missing scopes and asks nothing |
@@ -674,14 +679,14 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `manage_circle`: leave | `sharing:write` |
 | `manage_circle`: everything else | `sharing:write`, `context:write` and `vault:write` |
 | `manage_record_access`, also `move` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file. With several records, for each one, and one refusal changes none |
-| `manage_assistant` | `context:read` or `vault:read`. It is only about the assistant itself, and the person allows the new limits. An app that cannot be identified gets a link to the page, but cannot get **Use connected accounts** or **Use passwords**. To ask for these, it needs `context:read` |
+| `manage_assistant` | `context:read` or `vault:read`. It is only about the assistant itself, and the person allows the new limits. An app that cannot be identified gets a link to the page, but cannot get an account. To ask for an account, it needs `context:read` |
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
-| `search_account_items`, `get_account_item` | `context:read` and [**Use connected accounts**](#use-connected-accounts) |
-| `search_passwords`, `get_password` | `context:read` and [**Use passwords**](#use-passwords). For `get_password` also a click and the phone |
-| `import_account_items` | `context:write` and **Use connected accounts**. Attachments that it may not add are left out and named |
-| `manage_connected_account` | `context:write` and **Use connected accounts**. To sync, also the level Edit, and `vault:write` if the connected account saves attachments |
+| `search_account_items`, `get_account_item` | `context:read`, and the account set to [Allow](#use-connected-accounts) |
+| `search_passwords`, `get_password` | `context:read`, and the account set to [Allow](#use-connected-accounts). For `get_password` also a click and the phone |
+| `import_account_items` | `context:write`, and the account set to Allow. Attachments that it may not add are left out and named |
+| `manage_connected_account` | `context:write`, and the account set to Allow, but not to prepare a new connection. To sync, also the level Edit, and `vault:write` if the connected account saves attachments |
 
-Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the connected account tools are hidden only when the server has them turned off. An assistant that you limit to a selection of records and circles has no right to share or to use connected accounts, and is told so.
+Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the connected account tools are hidden only when the server has them turned off. An assistant that you limit to a selection of records and circles has no right to share or to see connected accounts, and is told so.
 
 <a name="64-where-the-console-and-assistants-differ"></a>
 
@@ -720,7 +725,7 @@ An upload in several parts belongs to one person. For each part, only the server
 
 ### 7.2 Connected mailboxes and Paperless servers
 
-A connected account belongs to one person and cannot be shared. Row rules let only that person find it, and an assistant only with [**Use connected accounts**](#use-connected-accounts), or for a password manager with [**Use passwords**](#use-passwords). Only the person in the console adds, changes or deletes one. An assistant can start a sync, and the server then saves its result for the person. The same rules cover the dismissed messages, which an assistant can change too. It does not see how far the sync is in each mailbox. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
+A connected account belongs to one person and cannot be shared. Row rules let only that person find it, and an assistant only if the account is [set to Allow](#use-connected-accounts) for it. Of the others, a function gives an assistant the name, kind and setting. Only the person in the console adds, changes or deletes one. An assistant can start a sync, and the server then saves its result for the person. The same rules cover the dismissed messages, which an assistant can change too. It does not see how far the sync is in each mailbox. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
 
 An import that you or an assistant start uses the caller's own scopes, levels and limits, so the rules for records apply. It can save to any space where the person can write. New replies are added to a saved mail thread only if everyone who can read it can also read the chosen space. Only the server checks that.
 
@@ -730,7 +735,7 @@ If a mail or Paperless document is saved as a sensitive record, an assistant nee
 
 <a name="password-managers"></a>
 
-**Only the person in the console connects a password manager and updates its list.** An assistant with [**Use passwords**](#use-passwords) can search the list and [ask for a secret](#use-passwords), but changes nothing. Row rules hide the connected account and its list from all other assistants and from background work, and the requests to the phone from every assistant. PostgreSQL cannot read the list, so the server decrypts it for each search. It logs neither the words nor what it found. The server reads the vault only after the person approved it on their phone, and each approval works once. A pause, another server, login or owner, or deleting the connected account ends an open request at once, and all but the pause remove the list too. A trigger does that. Nothing saves the five words that the person compares, or the key of the vault. The log of the connected accounts says when the list was read and how many items it has, but no names.
+**Only the person in the console connects a password manager and updates its list.** An assistant that [may use the account](#use-connected-accounts) can search the list and [ask for a secret](#use-passwords), but changes nothing. Row rules hide the connected account and its list from all other assistants and from background work, and the requests to the phone from every assistant. PostgreSQL cannot read the list, so the server decrypts it for each search. It logs neither the words nor what it found. The server reads the vault only after the person approved it on their phone, and each approval works once. A pause, another server, login or owner, or deleting the connected account ends an open request at once, and all but the pause remove the list too. A trigger does that. Nothing saves the five words that the person compares, or the key of the vault. The log of the connected accounts says when the list was read and how many items it has, but no names.
 
 The server remembers which mails, Paperless documents and files a record was imported from. Only an import of the owner of the connected account changes that, not an edit of the text or of the import key. PostgreSQL shows these rows, with the sender and date of a mail, only to who may read the text of the record. Anybody else who finds the record can ask whether a mail they name is in it. This has limits:
 

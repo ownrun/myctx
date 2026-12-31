@@ -4,10 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_transactions::tx::UserTx;
 use myctx_transactions::{from_sqlx, to_raw_uuids};
-use myctx_types::{
-    AgentId, CircleName, NewLimits, RecordLevel, RecordUuid, USE_CONNECTED_ACCOUNTS_ALLOWS,
-    USE_PASSWORDS_ALLOWS,
-};
+use myctx_types::{AgentId, CircleName, NewLimits, RecordLevel, RecordUuid};
 
 use super::{AgentDirectoryEntry, AgentLimits};
 use crate::readers::all;
@@ -33,12 +30,6 @@ pub fn merged(now: &AgentDirectoryEntry, new: &NewLimits) -> Result<AgentLimits,
             "Name circles and records only for an assistant that is limited to them.",
         ));
     }
-    if selected && (new.use_connected_accounts == Some(true) || new.use_passwords == Some(true)) {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "An assistant that is limited to a selection cannot use connected accounts or passwords.",
-        ));
-    }
     Ok(AgentLimits {
         revision: now.revision,
         selected,
@@ -46,14 +37,6 @@ pub fn merged(now: &AgentDirectoryEntry, new: &NewLimits) -> Result<AgentLimits,
         // What is missing stays, also if the person cannot see it now, such as an archived circle.
         records: new.records.clone(),
         circles: new.circles.clone(),
-        // PostgreSQL turns them off with a selection.
-        use_connected_accounts: Some(
-            !selected
-                && new
-                    .use_connected_accounts
-                    .unwrap_or(now.use_connected_accounts),
-        ),
-        use_passwords: Some(!selected && new.use_passwords.unwrap_or(now.use_passwords)),
     })
 }
 
@@ -99,6 +82,10 @@ pub async fn limit_changes(
                     "It can also create and share records, as far as its sign-in allows.".into(),
                 );
             }
+            lines.push(
+                "The settings of your connected accounts count again: it can use each account that is set to Allow for it."
+                    .into(),
+            );
         }
         // By ID, because two records can have the same title.
         (_, true) if !now.selected || was != will => {
@@ -113,11 +100,11 @@ pub async fn limit_changes(
             if now.selected && !was.is_empty() {
                 lines.push(format!("Until now it finds only {}.", all(&names(&was))));
             }
+            if !now.selected {
+                lines.push("It cannot see or use your connected accounts.".into());
+            }
         }
-        _ if now.level == next.level
-            && next.use_connected_accounts == Some(now.use_connected_accounts)
-            && next.use_passwords == Some(now.use_passwords) =>
-        {
+        _ if now.level == next.level => {
             return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
                 "It has these settings already.",
@@ -133,27 +120,6 @@ pub async fn limit_changes(
             all(&will.values().cloned().collect::<Vec<_>>())
         )),
     }
-    lines.extend(
-        match (
-            now.use_connected_accounts,
-            next.use_connected_accounts == Some(true),
-        ) {
-            (false, true) => Some(USE_CONNECTED_ACCOUNTS_ALLOWS),
-            (true, true) => Some("It can still use your mailboxes and Paperless servers."),
-            (true, false) => Some("It can no longer use your mailboxes and Paperless servers."),
-            (false, false) => None,
-        }
-        .map(String::from),
-    );
-    lines.extend(
-        match (now.use_passwords, next.use_passwords == Some(true)) {
-            (false, true) => Some(USE_PASSWORDS_ALLOWS),
-            (true, true) => Some("It can still find logins in your password managers."),
-            (true, false) => Some("It can no longer find logins in your password managers."),
-            (false, false) => None,
-        }
-        .map(String::from),
-    );
     Ok(lines)
 }
 

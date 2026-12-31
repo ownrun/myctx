@@ -586,6 +586,7 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
         json!([
             "It can find and read ordinary documents and files. Until now: find, read and change.",
             format!("It finds only \"Alarm\" in {}.", env.alice_space),
+            "It cannot see or use your connected accounts.",
         ])
     );
     // It still gets the result with its new limits.

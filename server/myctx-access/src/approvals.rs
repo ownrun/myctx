@@ -8,9 +8,9 @@ use myctx_transactions::{
     RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
 };
 use myctx_types::{
-    AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, CircleName, QuestionUuid,
-    RecordKind, RecordLevel, RecordPrefix, RecordText, RecordUuid, Sha256Hex, SpaceName,
-    StoredOidcIssuer, Username, VersionUuid,
+    AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, CircleName,
+    ConnectedAccountName, QuestionUuid, RecordKind, RecordLevel, RecordPrefix, RecordText,
+    RecordUuid, Sha256Hex, SpaceName, StoredOidcIssuer, Username, VersionUuid,
 };
 use serde::Deserialize;
 use sqlx::Row;
@@ -487,6 +487,8 @@ pub struct DeniedRequest {
     pub about_rights: bool,
     /// It was about a secret in a password manager.
     pub about_password: bool,
+    /// The connected account that the assistant wanted to use, if it is still there.
+    pub account: Option<ConnectedAccountName>,
     pub circle: Option<CircleName>,
     /// Those that the person can still see.
     pub titles: Vec<String>,
@@ -538,7 +540,10 @@ async fn approvals_in_tx(
     .map_err(from_sqlx)?;
     let denied_requests = sqlx::query(
         "SELECT q.circle, q.action ->> 'do' = 'set_assistant_access' AS about_rights,
-                q.action ->> 'do' = 'show_password' AS about_password, q.answer_until, ARRAY(
+                q.action ->> 'do' = 'show_password' AS about_password, (
+           SELECT c.name FROM ingest.connected_accounts c
+           WHERE q.action ->> 'do' = 'use_account' AND c.id::text = q.action ->> 'connected_account_id') AS account,
+           q.answer_until, ARRAY(
            SELECT r.title::text FROM unnest(q.records) WITH ORDINALITY x (id, position)
            JOIN context.records r ON r.id = x.id ORDER BY x.position) AS titles
          FROM context.action_requests q WHERE q.agent_id = $1 AND q.denied_at IS NOT NULL ORDER BY q.denied_at DESC",
@@ -552,6 +557,7 @@ async fn approvals_in_tx(
         Ok(DeniedRequest {
             about_rights: row.get("about_rights"),
             about_password: row.get("about_password"),
+            account: row.opt_validated("account")?,
             circle: row.opt_validated("circle")?,
             titles: row.get("titles"),
             ends_at: row.timestamp("answer_until"),

@@ -9,6 +9,9 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use myctx_access::accounts::{
+    AssistantSettings, assistant_settings, set_account_access, set_assistant_account,
+};
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_connector_host::Settings;
 use myctx_connector_host::draft::{ConnectedAccountDraft, DraftToken};
@@ -22,20 +25,22 @@ use myctx_connector_host::sync::{
     SyncAuditContext, SyncOutcome,
 };
 use myctx_console_api::DeletedResponse;
+use myctx_console_api::connected_accounts::{
+    AccountAccessRequest, AccountAssistantView, AssistantAccountRequest, ConnectedAccountDraftView,
+    ConnectedAccountEnvelope, ConnectedAccountToggleResponse, ConnectedAccountsListEnvelope,
+    DraftEnvelope, ImapTestResponse, ItemImportPayload, ItemPreviewPayload, ItemSearchPayload,
+    ItemsPayload, ItemsStatusResponse, PaperlessTestResponse, PasswordAnswerView,
+    PasswordListResponse, PasswordListView, PasswordRequestView, SyncOutcomeView, SyncResponse,
+};
 pub use myctx_console_api::connected_accounts::{
     ConnectedAccountDefaultsView, ConnectedAccountView,
-};
-use myctx_console_api::connected_accounts::{
-    ConnectedAccountDraftView, ConnectedAccountEnvelope, ConnectedAccountToggleResponse,
-    ConnectedAccountsListEnvelope, DraftEnvelope, ImapTestResponse, ItemImportPayload,
-    ItemPreviewPayload, ItemSearchPayload, ItemsPayload, ItemsStatusResponse,
-    PaperlessTestResponse, PasswordAnswerView, PasswordListResponse, PasswordListView,
-    PasswordRequestView, SyncOutcomeView, SyncResponse,
 };
 use myctx_console_api::endpoints;
 use myctx_identity::WebSessionUser;
 use myctx_records::changes::open_request;
-use myctx_types::{AssistantAction, ConnectorKind, ConnectorSettings, SyncMode, UserId};
+use myctx_types::{
+    AssistantAction, ConnectedAccountUuid, ConnectorKind, ConnectorSettings, SyncMode, UserId,
+};
 use serde::de::DeserializeOwned;
 
 use self::input::{
@@ -44,6 +49,7 @@ use self::input::{
 };
 use self::views::{feed_view, imported_view, preview_view};
 use crate::ConsoleState;
+use crate::access::agents::parse_agent_id;
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
 use crate::http::{ApiErr, ApiResult, api_error, api_json, bad_request, parse_json, parse_uuid};
@@ -112,6 +118,8 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
             endpoints::TOGGLE_CONNECTED_ACCOUNT,
             post_api_toggle_connected_account,
         )
+        .on(endpoints::SET_ACCOUNT_ACCESS, put_api_account_access)
+        .on(endpoints::SET_ASSISTANT_ACCOUNT, put_api_assistant_account)
         .on(endpoints::GET_PASSWORD_LIST, get_api_passwords);
     let guard = |routes: ConsoleRouter| {
         if state.connected_accounts.is_some() {
@@ -135,6 +143,7 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
 fn connected_account_view(
     src: &ConnectedAccountRecord,
     username: Option<String>,
+    assistants: &[AssistantSettings],
 ) -> Result<ConnectedAccountView, ServiceError> {
     Ok(ConnectedAccountView {
         id: src.id,
@@ -152,6 +161,16 @@ fn connected_account_view(
         last_sync_count: src.last_sync_count,
         consecutive_errors: src.consecutive_errors,
         last_error: src.last_error.clone(),
+        assistant_access: src.assistant_access,
+        assistants: assistants
+            .iter()
+            .map(|assistant| AccountAssistantView {
+                id: assistant.id.clone(),
+                name: assistant.name.clone(),
+                access: assistant.own.get(&src.id).copied(),
+                selected: assistant.selected,
+            })
+            .collect(),
     })
 }
 
@@ -263,19 +282,24 @@ pub async fn load_connected_account_views(
     sync: &ConnectedAccountSyncEngine,
     session: &WebSessionUser,
 ) -> Result<Vec<ConnectedAccountView>, Response> {
-    let records = list_user_connected_accounts(&state.connections, &session.caller())
+    let failed = |err: ServiceError| {
+        tracing::error!(error = %err, db_role = %session.db_role, "failed listing user connected accounts");
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed loading your connected accounts from the database.",
+        )
+    };
+    let caller = session.caller();
+    let records = list_user_connected_accounts(&state.connections, &caller)
         .await
-        .map_err(|err| {
-            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user connected accounts");
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed loading your connected accounts from the database.",
-            )
-        })?;
+        .map_err(failed)?;
+    let assistants = assistant_settings(&state.access, &caller)
+        .await
+        .map_err(failed)?;
 
     records
         .iter()
-        .map(|src| connected_account_view(src, connected_account_username(sync, src)))
+        .map(|src| connected_account_view(src, connected_account_username(sync, src), &assistants))
         .collect::<Result<_, _>>()
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed reading the settings of a connected account");
@@ -318,7 +342,8 @@ async fn post_api_create_connected_account(
     let (created, username_for_view) = sync
         .create_connected_account(&auth, parsed, ui_audit(&auth))
         .await?;
-    let view = connected_account_view(&created, username_for_view)?;
+    let assistants = assistant_settings(&state.access, &auth.caller).await?;
+    let view = connected_account_view(&created, username_for_view, &assistants)?;
     Ok(api_json(
         StatusCode::CREATED,
         &ConnectedAccountEnvelope {
@@ -348,11 +373,64 @@ async fn put_api_update_connected_account(
     let (updated, final_username) = sync
         .update_connected_account(&auth, connected_account_id, parsed, ui_audit(&auth))
         .await?;
-    let view = connected_account_view(&updated, final_username)?;
+    let assistants = assistant_settings(&state.access, &auth.caller).await?;
+    let view = connected_account_view(&updated, final_username, &assistants)?;
     Ok(api_json(
         StatusCode::OK,
         &ConnectedAccountEnvelope {
             connected_account: view,
+        },
+    ))
+}
+
+async fn put_api_account_access(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+    payload: Result<Json<AccountAccessRequest>, JsonRejection>,
+) -> ApiResult {
+    let id = parse_uuid(&raw_id, "connected account")?;
+    let access = parse_json(payload)?.access;
+    let caller = session
+        .caller()
+        .with_reason("Change what assistants may do with a connected account");
+    set_account_access(&state.access, &caller, id, access).await?;
+    saved_account(&state, &session, id).await
+}
+
+async fn put_api_assistant_account(
+    State(state): State<Arc<ConsoleState>>,
+    Path((raw_id, assistant)): Path<(String, String)>,
+    Session(session): Session,
+    payload: Result<Json<AssistantAccountRequest>, JsonRejection>,
+) -> ApiResult {
+    let id = parse_uuid(&raw_id, "connected account")?;
+    let assistant = parse_agent_id(assistant)?;
+    let access = parse_json(payload)?.access;
+    let caller = session
+        .caller()
+        .with_reason("Change what an assistant may do with a connected account");
+    set_assistant_account(&state.access, &caller, assistant, id, access).await?;
+    saved_account(&state, &session, id).await
+}
+
+/// What the page of the connected account shows after a change.
+async fn saved_account(
+    state: &ConsoleState,
+    session: &WebSessionUser,
+    id: ConnectedAccountUuid,
+) -> ApiResult {
+    let sync = require_sync(state)?;
+    let caller = session.caller();
+    let saved = get_user_connected_account(&state.connections, &caller, id)
+        .await?
+        .ok_or_else(connected_account_not_found)?;
+    let assistants = assistant_settings(&state.access, &caller).await?;
+    let username = connected_account_username(sync, &saved);
+    Ok(api_json(
+        StatusCode::OK,
+        &ConnectedAccountEnvelope {
+            connected_account: connected_account_view(&saved, username, &assistants)?,
         },
     ))
 }
@@ -452,7 +530,8 @@ async fn post_api_sync_connected_account(
             .flatten()
             .unwrap_or(src);
     let username = connected_account_username(sync, &refreshed);
-    let view = connected_account_view(&refreshed, username)?;
+    let assistants = assistant_settings(&state.access, &auth.caller).await?;
+    let view = connected_account_view(&refreshed, username, &assistants)?;
     Ok(api_json(
         StatusCode::OK,
         &SyncResponse {

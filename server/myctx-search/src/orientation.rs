@@ -1,10 +1,11 @@
 //! What an assistant needs to know first: who the person is, and what there is.
 use std::collections::HashMap;
 
+use myctx_access::accounts::{MyAccount, my_accounts_in_tx};
 use myctx_access::circles::{CircleMemberRow, load_members_by_circle};
 use myctx_access::{
     MemberOrder, MyCircleRow, WhoamiRow, load_my_circles, load_my_level, load_whoami,
-    only_selected_in_tx, switches_in_tx,
+    only_selected_in_tx,
 };
 use myctx_caller::{Caller, ServiceError};
 use myctx_types::{CircleName, RecordLevel};
@@ -21,8 +22,8 @@ pub struct Orientation {
     /// What the person lets this assistant do with ordinary records without asking.
     pub level: RecordLevel,
     pub selected_only: bool,
-    pub use_connected_accounts: bool,
-    pub use_passwords: bool,
+    /// Those of the person, also if the assistant may not use them.
+    pub accounts: Vec<MyAccount>,
     pub circles: Vec<MyCircleRow>,
     pub members_by_circle: HashMap<CircleName, Vec<CircleMemberRow>>,
     pub tags: Vec<CatalogRow>,
@@ -44,7 +45,7 @@ pub async fn orientation(
     let who = load_whoami(tx).await?;
     let level = load_my_level(tx).await?;
     let selected_only = only_selected_in_tx(tx).await?;
-    let (use_connected_accounts, use_passwords) = switches_in_tx(tx).await?;
+    let accounts = my_accounts_in_tx(tx).await?;
     let circles = load_my_circles(tx).await?;
     let (members_by_circle, _) =
         load_members_by_circle(tx, None, None, MemberOrder::UsernameAsc).await?;
@@ -56,8 +57,7 @@ pub async fn orientation(
         who,
         level,
         selected_only,
-        use_connected_accounts,
-        use_passwords,
+        accounts,
         circles,
         members_by_circle,
         tags,

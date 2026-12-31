@@ -3,7 +3,7 @@
 **Accepted.** The code follows it. This page has the rules and the reasons. What each action does is in
 [the list of actions](../actions.md), who may do it in [permissions](../permissions.md), and what an upgrade changes in the
 [changelog](../../CHANGELOG.md). [Decision 0022](0022-connected-accounts.md#replaced) changes parts of
-sections 1, 2.2, 2.5, 3 and 4, but is not built yet.
+sections 1, 2.2, 2.5, 3 and 4. Of these, only the setting of each account, which replaces the two switches in section 4, is built.
 
 [Decision](#decision) | [The rules in detail](#rules) | [One click](#one-click) | [Connected accounts and passwords](#connected-accounts) | [Limits](#limitations) |
 [Alternatives](#alternatives) | [What changed](#replaced)

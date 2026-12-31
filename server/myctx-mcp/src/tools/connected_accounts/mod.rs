@@ -1,22 +1,24 @@
 mod mail;
 mod paperless;
 
-use myctx_access::{NoConnectedAccounts, Switch, no_connected_accounts};
+use myctx_access::accounts::{MyAccount, SeesNoAccounts, my_accounts};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_host::store::{
     AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditActor, ConnectedAccountAuditMeta,
     get_user_connected_account, insert_audit_event,
 };
-use myctx_connector_host::sync::{ImportOptions, ImportOutcome, ImportRequest, TestFailure};
+use myctx_connector_host::sync::{
+    ImportOptions, ImportOutcome, ImportRequest, TestFailure, account_of_item,
+};
 use myctx_connector_host::{
     ConnectedAccountDraft, ConnectedAccountRecord, ConnectedAccountsHandle, EmailFeedHit,
     EmailFeedRequest, SyncAuditContext,
 };
 use myctx_records::imports::ImportLink;
 use myctx_types::{
-    AuditReason, AuthScope, ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid,
-    ConnectorKind, DocumentTitle, ImapFolder, MAX_QUERY_CHARS, RecordPrefix, SpaceName, SyncMode,
-    Tag,
+    AccountAccess, AuditReason, AuthScope, ConnectedAccountItem, ConnectedAccountName,
+    ConnectedAccountUuid, ConnectorKind, DocumentTitle, ImapFolder, MAX_QUERY_CHARS, RecordPrefix,
+    SpaceName, SyncMode, Tag,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
@@ -27,8 +29,9 @@ use crate::schema::connected_accounts::{
     ImportAccountItemsInput, ImportAccountItemsOutput, ItemDetails, ManageConnectedAccountAction,
     ManageConnectedAccountInput, ManageConnectedAccountSetupLinkOutput,
     ManageConnectedAccountSyncOutput, ManageConnectedAccountTestOutput,
-    ManageConnectedAccountTriageOutput, SearchAccountItemsInput, SearchAccountItemsOutput,
-    SearchConnectedAccountStatus, SetupUrl, parse_opt_imap_date_filter, validate_imap_search_term,
+    ManageConnectedAccountTriageOutput, NotSearched, SearchAccountItemsInput,
+    SearchAccountItemsOutput, SearchConnectedAccountStatus, SetupUrl, parse_opt_imap_date_filter,
+    validate_imap_search_term,
 };
 use crate::schema::records::read::MAX_GET_TEXT_CHARS;
 use crate::schema::{parse_opt_uuid, parse_uuid};
@@ -46,44 +49,97 @@ pub(super) fn require_connected_accounts(
     })
 }
 
-/// The scopes and the switch. PostgreSQL checks them too, but there a connected account is only not found.
+/// All accounts of the person, with what this assistant may do with each.
+pub(super) async fn visible_accounts(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    scopes: &[AuthScope],
+) -> Result<Vec<MyAccount>, ServiceError> {
+    require_connected_accounts(deps)?;
+    // First why it sees none, because another sign-in does not help against that.
+    let accounts = my_accounts(&deps.access, &auth.caller)
+        .await?
+        .map_err(|why| {
+            let message = match why {
+                SeesNoAccounts::Selected => {
+                    "The person lets you use only some records and circles, so you cannot see or use connected accounts. Signing in again does not help."
+                }
+                SeesNoAccounts::Unidentified => {
+                    "This server cannot identify your app, so it cannot see or use connected accounts."
+                }
+            };
+            ServiceError::tool(ErrorCode::WriteAccessDenied, message)
+        })?;
+    require_scopes(auth, scopes)?;
+    Ok(accounts)
+}
+
+/// The accounts that a tool may not use.
+pub(super) struct Closed(Vec<MyAccount>);
+
+impl Closed {
+    /// PostgreSQL checks it too, but there such an account is only not found.
+    pub(super) fn check(&self, id: ConnectedAccountUuid) -> Result<(), ServiceError> {
+        match self.0.iter().find(|account| account.id == id) {
+            Some(account) => Err(account_refused(account)),
+            None => Ok(()),
+        }
+    }
+
+    fn check_items(&self, items: &[ConnectedAccountItem]) -> Result<(), ServiceError> {
+        items
+            .iter()
+            .try_for_each(|item| self.check(account_of_item(item)?))
+    }
+
+    /// Those that a search left out, of the kinds that it is about.
+    pub(super) fn not_searched(self, of_kind: impl Fn(ConnectorKind) -> bool) -> Vec<NotSearched> {
+        self.0
+            .into_iter()
+            .filter(|account| of_kind(account.kind))
+            .map(|account| NotSearched {
+                message: why_not(account.access),
+                account_id: account.id,
+                account_name: account.name,
+                kind: account.kind,
+                access: account.access,
+            })
+            .collect()
+    }
+}
+
+/// The scopes, and which accounts are closed for this assistant.
 pub(super) async fn may_use<'a>(
-    switch: Switch,
     deps: &'a ToolDeps,
     auth: &AuthUser,
     scopes: &[AuthScope],
-) -> Result<&'a ConnectedAccountsHandle, ServiceError> {
-    let enabled = require_connected_accounts(deps)?;
-    let why = no_connected_accounts(&deps.access, &auth.caller, switch).await?;
-    // Another sign-in helps only against the switch, not against the other reasons.
-    if matches!(why, None | Some(NoConnectedAccounts::Off)) {
-        require_scopes(auth, scopes)?;
-    }
-    why.map_or(Ok(enabled), |why| {
-        Err(connected_accounts_refused(why, switch))
-    })
+) -> Result<(&'a ConnectedAccountsHandle, Closed), ServiceError> {
+    let mut accounts = visible_accounts(deps, auth, scopes).await?;
+    accounts.retain(|account| account.access != AccountAccess::Allow);
+    Ok((require_connected_accounts(deps)?, Closed(accounts)))
 }
 
-pub(super) fn connected_accounts_refused(why: NoConnectedAccounts, switch: Switch) -> ServiceError {
-    let (code, message) = match why {
-        NoConnectedAccounts::Off if switch == Switch::Passwords => (
-            ErrorCode::PasswordsOff,
-            "The person has not turned on \"Use passwords\" for you. If you need to find a login, ask with `manage_assistant` and `use_passwords: true`.",
-        ),
-        NoConnectedAccounts::Off => (
-            ErrorCode::ConnectedAccountsOff,
-            "The person has not turned on \"Use connected accounts\" for you. If you need mail or Paperless, ask with `manage_assistant` and `use_connected_accounts: true`.",
-        ),
-        NoConnectedAccounts::Selected => (
-            ErrorCode::WriteAccessDenied,
-            "The person lets you use only some records and circles, so you cannot use connected accounts or passwords. Signing in again does not help.",
-        ),
-        NoConnectedAccounts::Unidentified => (
-            ErrorCode::WriteAccessDenied,
-            "This server cannot identify your app, so it cannot use connected accounts or passwords.",
-        ),
-    };
-    ServiceError::tool(code, message)
+fn why_not(access: AccountAccess) -> &'static str {
+    match access {
+        AccountAccess::Ask => {
+            "You may not use this account yet. If you need it, ask the person with `manage_assistant` and its ID as `use_account`."
+        }
+        AccountAccess::Allow | AccountAccess::Deny => {
+            "The person does not let you use this account, and you cannot ask for it."
+        }
+    }
+}
+
+pub(super) fn account_refused(account: &MyAccount) -> ServiceError {
+    ServiceError::tool_with_details(
+        ErrorCode::AccountNotAllowed,
+        why_not(account.access),
+        json!({
+            "account_id": account.id,
+            "account_name": account.name,
+            "access": account.access,
+        }),
+    )
 }
 
 fn parse_items(items: Vec<String>) -> Result<Vec<ConnectedAccountItem>, ServiceError> {
@@ -116,14 +172,9 @@ pub async fn search_account_items(
     auth: &AuthUser,
     input: SearchAccountItemsInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = may_use(
-        Switch::ConnectedAccounts,
-        deps,
-        auth,
-        &[AuthScope::ContextRead],
-    )
-    .await?;
+    let (enabled, closed) = may_use(deps, auth, &[AuthScope::ContextRead]).await?;
     let account_id = parse_opt_uuid(input.account_id.as_deref(), "account_id")?;
+    account_id.map_or(Ok(()), |id| closed.check(id))?;
     let folder = ImapFolder::try_optional(input.folder.as_deref())?
         .map(|folder| folder.as_part())
         .transpose()?;
@@ -176,6 +227,11 @@ pub async fn search_account_items(
             .collect(),
         items: outcome.messages.into_iter().map(map_feed_hit).collect(),
         next_cursor: outcome.next_cursor,
+        not_searched: closed.not_searched(|kind| {
+            account_id.is_none()
+                && input.kind.is_none_or(|wanted| wanted == kind)
+                && deps.connections.has_items(kind)
+        }),
     })
 }
 
@@ -184,14 +240,9 @@ pub async fn get_account_item(
     auth: &AuthUser,
     input: GetAccountItemInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = may_use(
-        Switch::ConnectedAccounts,
-        deps,
-        auth,
-        &[AuthScope::ContextRead],
-    )
-    .await?;
+    let (enabled, closed) = may_use(deps, auth, &[AuthScope::ContextRead]).await?;
     let item = ConnectedAccountItem::try_new(input.item)?;
+    closed.check(account_of_item(&item)?)?;
     let max_text_chars = input.max_text_chars.unwrap_or(8_000);
     if !(100..=MAX_GET_TEXT_CHARS).contains(&max_text_chars) {
         return Err(ServiceError::tool(
@@ -231,7 +282,9 @@ pub async fn import_account_items(
     auth: &AuthUser,
     input: ImportAccountItemsInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = may_use(Switch::ConnectedAccounts, deps, auth, &WRITE).await?;
+    let (enabled, closed) = may_use(deps, auth, &WRITE).await?;
+    let items = parse_items(input.items)?;
+    closed.check_items(&items)?;
     let space = SpaceName::try_optional(input.space.as_deref())?;
     let title = input.title.map(DocumentTitle::try_new).transpose()?;
     let tags = match input.tags.as_deref() {
@@ -272,7 +325,7 @@ pub async fn import_account_items(
         .import_item(
             auth,
             ImportRequest {
-                items: parse_items(input.items)?,
+                items,
                 options,
                 files: input.save_files,
                 only_files: input.attachment_indices,
@@ -309,7 +362,10 @@ pub async fn manage_connected_account(
     auth: &AuthUser,
     input: ManageConnectedAccountInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = may_use(Switch::ConnectedAccounts, deps, auth, &WRITE).await?;
+    let (enabled, closed) = may_use(deps, auth, &WRITE).await?;
+    if let Some(id) = parse_opt_uuid(input.account_id.as_deref(), "account_id")? {
+        closed.check(id)?;
+    }
 
     match input.action {
         ManageConnectedAccountAction::SetupLink => {
@@ -322,7 +378,7 @@ pub async fn manage_connected_account(
             manage_connected_account_test(deps, enabled, auth, input).await
         }
         ManageConnectedAccountAction::Dismiss | ManageConnectedAccountAction::Undismiss => {
-            manage_connected_account_triage(enabled, auth, input).await
+            manage_connected_account_triage(enabled, &closed, auth, input).await
         }
     }
 }
@@ -463,8 +519,7 @@ async fn manage_connected_account_setup_link(
     })
 }
 
-/// With "Use passwords" an assistant finds a password manager too, but it only searches its list. Only the person
-/// changes one.
+/// An assistant can find a password manager too, but it only searches its list. Only the person changes one.
 async fn with_items(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -629,6 +684,7 @@ async fn manage_connected_account_test(
 
 async fn manage_connected_account_triage(
     enabled: &ConnectedAccountsHandle,
+    closed: &Closed,
     auth: &AuthUser,
     input: ManageConnectedAccountInput,
 ) -> Result<CallToolResult, ServiceError> {
@@ -647,6 +703,8 @@ async fn manage_connected_account_triage(
         input.items,
         format!("`items` is required for `action: \"{action}\"`."),
     )?;
+    let items = parse_items(items)?;
+    closed.check_items(&items)?;
     let audit_meta = ConnectedAccountAuditMeta {
         actor: ConnectedAccountAuditActor::McpClient(auth.caller.actor()),
         auth_key_id: auth.caller.credential_id(),
@@ -657,7 +715,7 @@ async fn manage_connected_account_triage(
         .sync
         .set_dismissed(
             auth,
-            &parse_items(items)?,
+            &items,
             input.action == ManageConnectedAccountAction::Dismiss,
             audit_meta,
         )

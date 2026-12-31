@@ -2,6 +2,7 @@
 use std::collections::BTreeSet;
 
 use jiff::Timestamp;
+use myctx_access::accounts::account_name;
 use myctx_access::agents::limits::{assistant_now, limit_changes, merged};
 use myctx_access::circles::{
     circle_has_sensitive, left_circle, lock_own_circle, lock_target, other_members,
@@ -18,7 +19,7 @@ use myctx_caller::{ErrorCode, ServiceError};
 use myctx_transactions::tx::UserTx;
 use myctx_transactions::{from_sqlx, to_raw_uuids};
 use myctx_types::{
-    AclRole, AssistantAction, CircleAccess, RecordUuid, Sha256Hex, ShareWith, UserId,
+    AccountAccess, AclRole, AssistantAction, CircleAccess, RecordUuid, Sha256Hex, ShareWith, UserId,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -149,6 +150,7 @@ async fn lock(tx: &mut UserTx, action: &AssistantAction) -> Result<(), ServiceEr
         | AssistantAction::RemoveCircleMember { .. }
         | AssistantAction::LeaveCircle { .. }
         | AssistantAction::SetAssistantAccess { .. }
+        | AssistantAction::UseAccount { .. }
         | AssistantAction::ShowPassword(_) => return Ok(()),
     };
     lock_access(tx, action.records(), into, out_of).await
@@ -511,6 +513,19 @@ pub(super) async fn run(
             let name = assistant_now(tx, assistant).await?.name;
             format!("Change what {name} may do")
         }
+        AssistantAction::UseAccount {
+            assistant,
+            connected_account_id,
+        } => {
+            let name = assistant_now(tx, assistant).await?.name;
+            let (account, kind) = account_name(tx, *connected_account_id).await?;
+            effects.push(AccountAccess::allows(kind).into());
+            effects.push(
+                "This stays until you change it on the page of the account, under Connected accounts."
+                    .into(),
+            );
+            format!("Let {name} use {account}")
+        }
         // The console adds which one, because this cannot read what the items are called.
         AssistantAction::ShowPassword(_) => {
             effects
@@ -551,6 +566,7 @@ pub(super) async fn run(
         | AssistantAction::RemoveCircleMember { .. }
         | AssistantAction::LeaveCircle { .. }
         | AssistantAction::SetAssistantAccess { .. }
+        | AssistantAction::UseAccount { .. }
         | AssistantAction::ShowPassword(_) => {}
         _ => {
             effects.extend(differences_or_none(&before, &after));
@@ -639,7 +655,7 @@ pub(super) async fn run(
 /// Why this needs a click.
 fn reason(action: &AssistantAction, sensitive: bool, new_owner: bool) -> &'static str {
     match action {
-        AssistantAction::SetAssistantAccess { .. } => {
+        AssistantAction::SetAssistantAccess { .. } | AssistantAction::UseAccount { .. } => {
             "It needs you, because only you decide what your assistants may do."
         }
         AssistantAction::ShowPassword(_) => {

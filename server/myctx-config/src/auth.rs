@@ -506,7 +506,7 @@ fn validate_external_as_default_scopes(raw_scopes: &[String]) -> Result<Effectiv
         .partition(|scope| AuthScope::is_old_connected_account_scope(scope));
     if !old.is_empty() {
         tracing::warn!(
-            "auth.external_as.default_scopes: sources:read and sources:write are ignored. A person turns on \"Use connected accounts\" for an assistant in the console"
+            "auth.external_as.default_scopes: sources:read and sources:write are ignored. A person decides on the page of a connected account what assistants may do with it"
         );
     }
     let parsed = scopes.into_iter().map(|scope| {

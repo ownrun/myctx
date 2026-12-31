@@ -170,7 +170,7 @@ Here "sensitive" means that something sensitive is shared with the circle, in us
 
 ### 2.6 Mail and Paperless
 
-An assistant can do these only if the person turned on [**Use connected accounts**](permissions.md#use-connected-accounts) for it.
+For all but the first and **Add a connected account**, the account has to be [set to Allow](permissions.md#use-connected-accounts) for the assistant.
 
 | Action | Console | Assistant | MCP | Server |
 | --- | --- | --- | --- | --- |
@@ -185,9 +185,10 @@ An assistant can do these only if the person turned on [**Use connected accounts
 | Sync now, only if it syncs by itself | At once | At once | `manage_connected_account: sync` | `POST /api/connected-accounts/{id}/sync` |
 | Hide an item | At once | At once | `manage_connected_account: dismiss` | `POST /api/connected-accounts/items/dismiss` |
 | Show it again | At once | At once | `manage_connected_account: undismiss` | `POST /api/connected-accounts/items/undismiss` |
+| Choose Allow, Ask or Deny for all assistants, or for one | At once | One click for itself, if the account is set to Ask. Otherwise it gives a link to the page | `manage_assistant: use_account`, `orient` | `PUT /api/connected-accounts/{id}/access`, `PUT /api/connected-accounts/{id}/assistants/{agent}` |
 | Delete a connected account | Dialog | It gives a link to the page | `orient` | `DELETE /api/connected-accounts/{id}` |
 
-An assistant can search a [password manager](permissions.md#password-managers) only if the person turned on [**Use passwords**](permissions.md#use-passwords) for it.
+An assistant can search a [password manager](permissions.md#password-managers) only if it is [set to Allow](permissions.md#use-connected-accounts) for it.
 
 | Action | Console | Assistant | MCP | Server |
 | --- | --- | --- | --- | --- |
@@ -203,7 +204,7 @@ An assistant can search a [password manager](permissions.md#password-managers) o
 | Ask to read or edit something sensitive | - | It gets a link for the person | `create_approval_link` | - |
 | See and answer what assistants ask | The answer is the confirmation | It gives a link to the page | `orient` | `GET /api/questions`, `GET /api/questions/{id}`, `POST /api/questions/{id}` |
 | See assistants, their limits and approvals | At once | It gives a link to the page | `orient` | `GET /api/agents`, `GET /api/agents/{agent}`, `GET /api/agents/{agent}/approvals`, `GET /api/content/records/{id}/agents` |
-| Change what an assistant may do, also **Use connected accounts** and **Use passwords** | At once | One click for itself. For another one it gives a link to the page | `manage_assistant`, `orient` | `PUT /api/agents/{agent}` |
+| Change what an assistant may do | At once | One click for itself. For another one it gives a link to the page | `manage_assistant`, `orient` | `PUT /api/agents/{agent}` |
 | End approvals | At once | It gives a link to the page | `orient` | `DELETE /api/agents/{agent}/approvals`, `DELETE /api/agents/{agent}/approvals/{record}` |
 | Let it ask again, for all denials at once | At once | It gives a link to the page | `orient` | `DELETE /api/agents/{agent}/denials` |
 | Rename an assistant | At once | It gives a link to the page | `orient` | `PUT /api/agents/{agent}/name` |

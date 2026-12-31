@@ -63,7 +63,7 @@ async fn put_agent_defaults(
     Ok(no_cache_json(&NewAgentDefaults { limited }))
 }
 
-pub(super) fn parse_agent_id(raw: String) -> Result<AgentId, ApiErr> {
+pub(crate) fn parse_agent_id(raw: String) -> Result<AgentId, ApiErr> {
     let Ok(id) = AgentId::try_new(raw) else {
         return Err(bad_request("Unknown agent."));
     };
@@ -102,8 +102,6 @@ async fn put_agent_access(
         level: req.level,
         records: req.records,
         circles: req.circles,
-        use_connected_accounts: req.use_connected_accounts,
-        use_passwords: req.use_passwords,
     };
     agents::save(&state.access, &caller, agent, limits).await?;
     Ok(no_cache_json(&OkResponse::OK))

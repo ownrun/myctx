@@ -23,7 +23,10 @@ SELECT
   a.user_id,
   a.agent_id,
   c.id,
-  CASE WHEN CASE c.kind WHEN 'bitwarden' THEN a.use_passwords ELSE a.use_connected_accounts END THEN 'allow' ELSE 'ask' END
+  CASE
+    WHEN CASE c.kind WHEN 'bitwarden' THEN a.use_passwords ELSE a.use_connected_accounts END THEN 'allow'
+    ELSE 'ask'
+  END
 FROM context.agents a JOIN ingest.connected_accounts c ON c.owner_user_id = a.user_id
 WHERE a.client_id IS DISTINCT FROM 'external-as';
 

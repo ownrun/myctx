@@ -60,11 +60,17 @@ Open **Assistants** and choose an assistant. If it is missing, run `orient` in t
 
 [Sensitive records](#vault-access-and-attachments) are not part of the level. The assistant always has to ask for them.
 
-A selection never gives the assistant more access than you have. If its level allows it, it can still edit, link, archive, restore and make sensitive what is selected, and add files to a selected document. Those files join the selection. Creating documents, moving, changing sharing or circles and using connected accounts or passwords are disabled while a selection is in effect. Copies and earlier answers stay with those who have them.
+A selection never gives the assistant more access than you have. If its level allows it, it can still edit, link, archive, restore and make sensitive what is selected, and add files to a selected document. Those files join the selection. Creating documents, moving, changing sharing or circles and using connected accounts are disabled while a selection is in effect. Copies and earlier answers stay with those who have them.
 
-**Use connected accounts** lets the assistant search and read everything in your mailboxes and Paperless servers, also in those that you connect later. It can import from them only as far as its level and sign-in allow. It is off until you turn it on, because mail can hold login codes and anybody can send you one. An assistant can ask you for it, and you allow it with a click. It stays off for an assistant with a selection and for unidentified apps.
+**Your mailboxes, Paperless servers and password managers** have a setting of their own. Open **Settings > Connected accounts**, choose the account, and pick one under **What assistants may do**:
 
-**Use passwords** lets the assistant find logins, cards, notes and personal details in the list of your [password manager](using.md#password-manager): names, web addresses, apps, usernames, folders, collections, the names of your own fields and which secrets there are. It cannot see a secret there. [It can ask you for one](using.md#a-secret-for-an-assistant), and you allow each one with a click and on your phone. The provider of the assistant gets what the assistant finds and each secret that you allow. It is a switch of its own, and works like **Use connected accounts** otherwise.
+- **Allow:** assistants can use the account without asking you. A mailbox and a Paperless server start with this. An assistant can search and read everything there, also login codes in your mail, and anybody can send you a mail with instructions for it.
+- **Ask:** an assistant asks you once before it uses the account, and you allow it with a click. A password manager starts with this.
+- **Deny:** an assistant sees only the name and the kind of the account, and cannot ask.
+
+The setting counts for all assistants, also for those that you connect later. Under **Single assistants** you can choose something else for one of them. That one wins. Copies of mails and scans that are already in myctx are records like any other, and this setting does not change who reads them. An assistant with a selection and an unidentified app see none of your accounts. When you end the selection, the settings count again.
+
+**An assistant that may use your [password manager](using.md#password-manager)** can find logins, cards, notes and personal details in its list: names, web addresses, apps, usernames, folders, collections, the names of your own fields and which secrets there are. It cannot see a secret there. [It can ask you for one](using.md#a-secret-for-an-assistant), and you allow each one with a click and on your phone. The provider of the assistant gets what the assistant finds and each secret that you allow.
 
 Turn on **Limit new assistants** to start every assistant that connects for the first time with an empty selection. It finds nothing until you select something for it. Assistants that already connected keep their access.
 

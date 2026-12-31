@@ -101,6 +101,7 @@ pub enum AssistantAction {
     },
     /// Set the assistant to Allow for a connected account that is set to Ask.
     UseAccount {
+        assistant: AgentId,
         connected_account_id: ConnectedAccountUuid,
     },
     /// Give the assistant one secret of a password manager, once. PostgreSQL never learns what the item is called.

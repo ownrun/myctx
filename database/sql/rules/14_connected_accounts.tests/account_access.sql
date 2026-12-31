@@ -1,4 +1,5 @@
--- What an assistant may do with each connected account: the setting of the account, its own one, and what a click changes.
+-- What an assistant may do with each connected account: the setting of the account, its own one, and what a click
+-- changes.
 BEGIN;
 \ir ../../helpers/records.sql
 \ir ../../helpers/assistants.sql
@@ -7,7 +8,8 @@ INSERT INTO context.users (username) VALUES ('a_mom'), ('a_dad');
 CREATE FUNCTION pg_temp.want(p_do text, p_account uuid) RETURNS text
 LANGUAGE sql AS $$
   SELECT status FROM context.ask_action(jsonb_build_object('do', p_do, 'connected_account_id', p_account)
-    || CASE p_do WHEN 'show_password' THEN '{"item_id":"1","key":"totp"}'::jsonb ELSE '{}' END, '{}', NULL, 'To help')
+    || CASE p_do WHEN 'show_password' THEN '{"item_id":"1","key":"totp"}'::jsonb
+      ELSE jsonb_build_object('assistant', current_setting('myctx.agent_id')) END, '{}', NULL, 'To help')
 $$;
 CREATE FUNCTION pg_temp.request(p_do text) RETURNS uuid
 LANGUAGE sql SECURITY DEFINER AS $$
@@ -47,6 +49,8 @@ BEGIN
     PERFORM pg_temp.same(format('may use %s with %s', item.account, item.own), context.may_use_account(mail)::text, (item.counts = 'allow')::text);
     PERFORM pg_temp.same(format('ask for %s with %s', item.account, item.own),
       pg_temp.attempt(format('SELECT pg_temp.want(''use_account'', %L)', mail)), CASE item.counts WHEN 'ask' THEN 'allowed' ELSE 'assistant_cannot_ask' END);
+    PERFORM pg_temp.same('ask for another assistant', pg_temp.attempt(format('SELECT context.ask_action(%L, ''{}'', NULL, ''x'')',
+      jsonb_build_object('do', 'use_account', 'connected_account_id', mail, 'assistant', repeat('0', 64)))), 'assistant_cannot_ask');
     -- Another assistant has the setting of the account.
     PERFORM pg_temp.assistant(mom, 'other');
     PERFORM pg_temp.same(format('another one with %s', item.account), context.my_account_access(mail), item.account);

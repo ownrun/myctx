@@ -1,5 +1,5 @@
--- The older server has only a switch for all accounts of a kind. It goes on if the assistant could use every one of them,
--- so that no assistant gets more than before. The settings are lost.
+-- The older server has only a switch for all accounts of a kind. It goes on if the assistant could use every one of
+-- them, so that no assistant gets more than before. The settings are lost.
 ALTER TABLE context.agents
 ADD COLUMN use_connected_accounts boolean DEFAULT false NOT NULL,
 ADD COLUMN use_passwords boolean DEFAULT false NOT NULL;

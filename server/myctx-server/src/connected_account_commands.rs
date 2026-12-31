@@ -288,6 +288,7 @@ pub async fn upsert_connected_account(
                 settings: settings_of(&imap_cfg)?,
                 login: LoginChange::New(Login::of(&creds)?),
                 enabled: true,
+                assistant_access: None,
             },
             audit_meta,
         )
@@ -311,6 +312,7 @@ pub async fn upsert_connected_account(
                 settings: settings_of(&imap_cfg)?,
                 login: LoginChange::New(Login::of(&creds)?),
                 enabled: true,
+                assistant_access: None,
             },
             audit_meta,
         )

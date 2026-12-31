@@ -66,13 +66,13 @@ Earlier versions that v0.2.0 or an older release saved do not know their tags an
 <a name="5-optional-email-or-paperless-ngx-invoice-to-searchable-pdf-page"></a>
 <a name="import"></a>
 
-**From email or Paperless-ngx**, first [check that connected accounts are on](operations.md#enable-imap-or-paperless-ngx). Open **Settings > Connected accounts > Add connected account** or ask your assistant for a single-use setup link. Keep credentials out of chat. An assistant can search and import there only after you turned on [**Use connected accounts**](sharing.md#agent-access) for it. Check the destination space. Paperless can supply searchable text even when you keep the PDF in Paperless. New replies are added to an already imported thread only when everyone who can read that document can also read the destination you chose. The import must also include every message the document already holds. Otherwise nothing changes and you can import the new messages one at a time.
+**From email or Paperless-ngx**, first [check that connected accounts are on](operations.md#enable-imap-or-paperless-ngx). Open **Settings > Connected accounts > Add connected account** or ask your assistant for a single-use setup link. Keep credentials out of chat. Your assistants can search and import there at once, unless you choose [**Ask** or **Deny**](sharing.md#agent-access) for the account. Check the destination space. Paperless can supply searchable text even when you keep the PDF in Paperless. New replies are added to an already imported thread only when everyone who can read that document can also read the destination you chose. The import must also include every message the document already holds. Otherwise nothing changes and you can import the new messages one at a time.
 
 <a name="password-manager"></a>
 
 **Nobody has tried the connection to Bitwarden or Vaultwarden with a real server and phone yet.** Only tests against a copy of the protocol exist.
 
-**The list of a password manager.** With Bitwarden or Vaultwarden, the server can know which logins, cards, notes and personal details you have. For each item it keeps, encrypted, what kind it is, its name, username, folder and collections, the names of your own fields, which secrets it has, and whether Bitwarden asks for the master password again before it shows them. It also keeps the web addresses and apps of a login, but of an address only the server and not the rest. It does not keep passwords, codes, the text of notes or any other secret. An assistant can search the list only after you turned on [**Use passwords**](sharing.md#agent-access) for it.
+**The list of a password manager.** With Bitwarden or Vaultwarden, the server can know which logins, cards, notes and personal details you have. For each item it keeps, encrypted, what kind it is, its name, username, folder and collections, the names of your own fields, which secrets it has, and whether Bitwarden asks for the master password again before it shows them. It also keeps the web addresses and apps of a login, but of an address only the server and not the rest. It does not keep passwords, codes, the text of notes or any other secret. An assistant has to [ask you once](sharing.md#agent-access) before it can search the list, unless you choose something else for the account.
 
 1. In the web vault, open the security settings of your account and show the personal API key. It signs in, but it cannot open the vault. Never enter your master password in myctx.
 2. In myctx, open **Settings > Connected accounts > Add connected account**. Enter the address of the server, the email of the account and the two parts of the key.
@@ -82,7 +82,7 @@ The server reads the list once and then forgets the key of the vault. It never u
 
 <a name="a-secret-for-an-assistant"></a>
 
-**A secret for an assistant.** An assistant with **Use passwords** can ask for one secret, such as the password of a login, and gives you a link. The page says which assistant asks, for which secret of which item, and with which username.
+**A secret for an assistant.** An assistant that [may use the account](sharing.md#agent-access) can ask for one secret, such as the password of a login, and gives you a link. The page says which assistant asks, for which secret of which item, and with which username.
 
 1. Choose **Allow**, or **Deny**. After a no, it cannot ask about this item again for a day. Until it has the secret, you can still open the link and choose **Deny**.
 2. Your phone shows a login request. Approve only if the page shows the same five words. If the request got lost or its time is over, choose **Ask the phone again** on the page. A no on the phone counts for a day too, but only if the server hears it. It looks when the assistant calls again, and Vaultwarden can answer a no as if the request got lost. To be sure, choose **Deny** on the page.

@@ -1,5 +1,6 @@
 //! Make the change: every action asks the service that has it.
 use jiff::Timestamp;
+use myctx_access::accounts::set_assistant_account_in_tx;
 use myctx_access::agents;
 use myctx_access::agents::limits::{assistant_now, merged};
 use myctx_access::circles::{self, InviteCircleMemberParams};
@@ -7,7 +8,9 @@ use myctx_access::rights::{RecordsToChange, lock_owned};
 use myctx_access::sharing::{AccessChange, FileLeftOut, change_access_in_tx};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_transactions::tx::UserTx;
-use myctx_types::{AssistantAction, RecordUuid, ShareWith, ShortDescription, UnshareWith, UserId};
+use myctx_types::{
+    AccountAccess, AssistantAction, RecordUuid, ShareWith, ShortDescription, UnshareWith, UserId,
+};
 
 use crate::trash::{attached_in_tx, delete_in_tx, delete_version_in_tx};
 
@@ -127,6 +130,13 @@ pub(super) async fn perform(
         AssistantAction::SetAssistantAccess { assistant, limits } => {
             let limits = merged(&assistant_now(tx, &assistant).await?, &limits)?;
             agents::set_access(tx, &assistant, limits).await?;
+        }
+        AssistantAction::UseAccount {
+            assistant,
+            connected_account_id,
+        } => {
+            let allow = Some(AccountAccess::Allow);
+            set_assistant_account_in_tx(tx, &assistant, connected_account_id, allow).await?;
         }
     }
     Ok(outcome)

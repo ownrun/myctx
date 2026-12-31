@@ -50,10 +50,8 @@ pub enum ErrorCode {
     ApprovalRequired,
     /// The person must allow it, and then the server does it. An assistant gets the link with this error.
     PersonRequired,
-    /// The person did not turn on "Use connected accounts" for this assistant. It can ask for that.
-    ConnectedAccountsOff,
-    /// The same for "Use passwords".
-    PasswordsOff,
+    /// The connected account is set to Ask or Deny for this assistant. With Ask it can ask with `manage_assistant`.
+    AccountNotAllowed,
     /// The person said no, so the assistant cannot ask about the same for a day.
     RequestDenied,
     /// Too many requests of this assistant wait for the person.
@@ -609,11 +607,10 @@ mod tests {
                 "PERSON_REQUIRED",
             ),
             (
-                ErrorCode::ConnectedAccountsOff,
-                "connected_accounts_off",
-                "CONNECTED_ACCOUNTS_OFF",
+                ErrorCode::AccountNotAllowed,
+                "account_not_allowed",
+                "ACCOUNT_NOT_ALLOWED",
             ),
-            (ErrorCode::PasswordsOff, "passwords_off", "PASSWORDS_OFF"),
             (ErrorCode::RequestDenied, "request_denied", "REQUEST_DENIED"),
             (
                 ErrorCode::TooManyRequests,

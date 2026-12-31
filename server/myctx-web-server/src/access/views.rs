@@ -50,8 +50,6 @@ pub fn agent_view(row: agents::AgentDirectoryEntry) -> AgentView {
         revision: row.revision,
         selected: row.selected,
         level: row.level,
-        use_connected_accounts: row.use_connected_accounts,
-        use_passwords: row.use_passwords,
         records: row.records,
         circles: row.circles,
         tokens: row
@@ -255,12 +253,13 @@ pub fn approvals_view(row: approvals::Approvals) -> AgentApprovalsResponse {
 }
 
 fn denied_request_view(row: approvals::DeniedRequest) -> DeniedRequestView {
-    let about = match (row.titles.as_slice(), row.circle) {
-        ([], _) if row.about_rights => "What an assistant may do".into(),
-        ([], _) if row.about_password => "A secret in a password manager".into(),
-        ([], Some(circle)) => format!("The circle {circle}"),
-        ([], None) => "Something that you can no longer see".into(),
-        (titles, _) => titles.join(", "),
+    let about = match (row.titles.as_slice(), row.circle, row.account) {
+        ([], _, _) if row.about_rights => "What an assistant may do".into(),
+        ([], _, _) if row.about_password => "A secret in a password manager".into(),
+        ([], Some(circle), _) => format!("The circle {circle}"),
+        ([], None, Some(account)) => format!("The connected account {account}"),
+        ([], None, None) => "Something that you can no longer see".into(),
+        (titles, ..) => titles.join(", "),
     };
     DeniedRequestView {
         about,

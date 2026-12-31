@@ -1,7 +1,7 @@
 -- Only the owner of a connected account can use it, and the assistants that the owner lets use it.
 
--- The connected accounts of the person for the calling assistant, also those that it cannot use, so that it can tell the
--- person where an answer may be. Nothing from inside: no server, login or state.
+-- The connected accounts of the person for the calling assistant, also those that it cannot use, so that it can tell
+-- the person where an answer may be. Nothing from inside: no server, login or state.
 CREATE FUNCTION context.my_accounts() RETURNS TABLE (id uuid, name text, kind text, access text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT c.id, c.name, c.kind, context.my_account_access(c.id) FROM ingest.connected_accounts c
@@ -11,7 +11,8 @@ $$;
 GRANT EXECUTE ON FUNCTION context.my_accounts() TO myctx_user;
 
 -- End the requests about a connected account that its new setting does not allow any more: a question to use it, and a
--- secret that the person allowed but the assistant did not get yet. A denial stays, and so does the result of an answer.
+-- secret that the person allowed but the assistant did not get yet. A denial stays, and so does the result of an
+-- answer.
 CREATE FUNCTION context._end_account_requests(uid uuid, account uuid) RETURNS void
 LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   DELETE FROM context.action_requests q
@@ -32,7 +33,8 @@ $$;
 CREATE TRIGGER end_requests_of_deleted_account AFTER DELETE ON ingest.connected_accounts
 FOR EACH ROW EXECUTE FUNCTION context.end_requests_of_deleted_account();
 
--- The person sets what assistants may do with a connected account. It does not change those with a setting of their own.
+-- The person sets what assistants may do with a connected account. It does not change those with a setting of
+-- their own.
 CREATE FUNCTION context.set_account_access(account uuid, p_access text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE uid uuid := context._acting_enabled_user_id();
@@ -395,8 +397,10 @@ WITH CHECK (
   owner_user_id = context.acting_user_id() AND context.has_scope('context:write')
   AND (SELECT context.may_see_accounts())
   -- Without an account it is about the link for a new one.
-  AND (NOT context.is_assistant() OR connected_account_id IS null
-    OR connected_account_id IN (SELECT s.id FROM ingest.connected_accounts s))
+  AND (
+    NOT context.is_assistant() OR connected_account_id IS null
+    OR connected_account_id IN (SELECT s.id FROM ingest.connected_accounts s)
+  )
 );
 
 -- updated_at is the revision observed by both sync and the header cache.
