@@ -26,13 +26,13 @@ http = { workspace = true }
 myctx-age-keys = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-config = { workspace = true }
+myctx-database = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-schema-tests = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-test-basics = { workspace = true }
 myctx-test-server = { workspace = true }
 myctx-test-stores = { workspace = true }
-myctx-transactions = { workspace = true }
 sqlx = { workspace = true, features = ["uuid"] }
 tokio = { workspace = true, features = ["process", "time"] }
 uuid = { workspace = true }

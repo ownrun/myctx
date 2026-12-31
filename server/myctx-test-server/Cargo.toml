@@ -24,6 +24,7 @@ myctx-connector-bitwarden = { workspace = true }
 myctx-connector-host = { workspace = true }
 myctx-connector-imap = { workspace = true }
 myctx-connector-paperless = { workspace = true }
+myctx-database = { workspace = true }
 myctx-identity = { workspace = true }
 myctx-net-guard = { workspace = true }
 myctx-schema = { workspace = true }
@@ -31,7 +32,6 @@ myctx-schema-tests = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-server = { workspace = true }
 myctx-test-basics = { workspace = true }
-myctx-transactions = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
 reqwest = { workspace = true }

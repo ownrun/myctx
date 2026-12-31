@@ -689,7 +689,7 @@ mod tests {
     use anyhow::Context as _;
     use http::{StatusCode, header};
     use myctx_blobs::BlobStore;
-    use myctx_transactions::db::DbPools;
+    use myctx_database::db::DbPools;
     use rstest::rstest;
     use sqlx::postgres::PgPoolOptions;
 

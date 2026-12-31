@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
-use myctx_transactions::db::DbPools;
-use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_database::db::DbPools;
+use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{AuditAction, SessionUuid, UserId};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;

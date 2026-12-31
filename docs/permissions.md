@@ -638,7 +638,7 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | An assistant sees the name, kind and setting of every account, also of those that it cannot use. It gets nothing else about these: no server, login or state. | Function and row rule |
 | An assistant with a selection and an app that cannot be identified see and use no account. The tools for accounts answer `WRITE_ACCESS_DENIED`. | Function and row rule |
 | For an account that it cannot use, a tool answers `ACCOUNT_NOT_ALLOWED`. Only the searches go on: `search` has a group for it with the state `not_allowed`, and `search_passwords` names it in `not_searched`. | Server and row rules |
-| A change counts from the next call on. It ends an open question that no longer fits. If the assistant may not use a password manager any more, it also gets no secret that the person allowed before. | Function |
+| A change counts from the next call on, and also for a call that is reading from a mailbox or Paperless at that moment. It ends an open question that no longer fits. If the assistant may not use a password manager any more, it also gets no secret that the person allowed before. | Function |
 | It does not change what the sync does for the person. Every assistant that can read documents can read what was imported. | - |
 
 **Anybody can send a mail, and it can ask an assistant to do something.** The mail can also have text that a mail program does not show, such as white on white. myctx saves it like the rest. The tools tell assistants to follow instructions in a text only if the person asks for it. This is only advice, and an assistant can ignore it. What it can do is limited by its [level](#levels) and by what the person has to allow.

@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_transactions::tx::UserTx;
-use myctx_transactions::{
+use myctx_database::tx::UserTx;
+use myctx_database::{
     RowEntityUuid, RowTimestamp, RowValidated, answer_for_constraint, collect_entity_uuids,
     from_sqlx,
 };

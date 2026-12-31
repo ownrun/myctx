@@ -11,9 +11,9 @@ jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
 myctx-access = { workspace = true }
 myctx-caller = { workspace = true }
+myctx-database = { workspace = true }
 myctx-hidden-text = { workspace = true }
 myctx-sealing = { workspace = true }
-myctx-transactions = { workspace = true }
 myctx-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

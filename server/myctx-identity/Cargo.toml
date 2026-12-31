@@ -15,9 +15,9 @@ jiff-sqlx = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-access = { workspace = true }
 myctx-caller = { workspace = true }
+myctx-database = { workspace = true }
 myctx-net-guard = { workspace = true }
 myctx-secret = { workspace = true }
-myctx-transactions = { workspace = true }
 myctx-types = { workspace = true }
 nutype = { workspace = true }
 reqwest = { workspace = true }

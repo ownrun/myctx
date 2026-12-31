@@ -4,7 +4,7 @@ use myctx_blobs::multipart_uploads::{
     PartSizes, ResumedUpload, RunningHash, StorePartError, StoredPart, UploadPart,
 };
 use myctx_caller::ServiceError;
-use myctx_transactions::from_sqlx;
+use myctx_database::from_sqlx;
 use myctx_types::{MultipartUploadStatus, UploadFilename, UploadUuid};
 use sqlx::Row as _;
 use uuid::Uuid;
