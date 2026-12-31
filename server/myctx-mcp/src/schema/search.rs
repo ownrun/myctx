@@ -48,16 +48,15 @@ pub struct SearchInput {
     pub cursor: Option<String>,
     /// For each place, 1..=30 (default 10).
     pub limit: Option<u32>,
-    /// Only `mail`, like the next three.
     pub from: Option<String>,
     /// `YYYY-MM-DD`, inclusive.
     pub since: Option<String>,
     /// Exclusive.
     pub before: Option<String>,
     pub folder: Option<String>,
-    /// Only `mail` and `connected_files`: the copy in myctx.
+    /// Of the copy in myctx.
     pub status: Option<ConnectedAccountStatusFilter>,
-    /// Only `myctx`, like all that follow.
+    /// Default both.
     pub kind: Option<RecordKind>,
     pub space: Option<String>,
     /// This prefix and below.
