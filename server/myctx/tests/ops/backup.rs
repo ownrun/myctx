@@ -131,7 +131,7 @@ prefix = "prod"
             let stored = if version == migrated {
                 readable.put(bytes, 1024).await?
             } else {
-                store.put_with_gen(bytes, 1024, GenerationId::FIRST).await?
+                store.put(bytes, 1024).await?
             };
             let blob = StoredBlob::from(&stored);
             let filename = format!("{contents}.txt");

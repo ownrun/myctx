@@ -352,9 +352,8 @@ async fn s3_blob_store_maps_footer_416_and_range_200_and_full_span_206_tamper_to
 }
 
 #[tokio::test]
-async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_invalid() -> Result<()>
-{
-    let fx = TestS3Fixture::open_default("put-with-gen-bucket", "myb2").await?;
+async fn a_new_file_gets_the_active_key() -> Result<()> {
+    let fx = TestS3Fixture::open_default("active-key", "myb2").await?;
     let with_first = MaintenanceOptions {
         store_name: fx.store_name.clone(),
         store: EncryptedStoreOptions::S3 {
@@ -373,60 +372,34 @@ async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_inva
         let name = fx.store_name.clone();
         S3EncryptedBlobStore::open(name, options, &fx.credentials, &fx.identities).await
     };
-    let store = open(options.clone()).await?;
-
-    // Even though active_gen == 1, put_with_gen(..., 2) encrypts under gen 2 with fresh BlobId.
-    let payload = b"explicit generation 2 payload".to_vec();
-    let put2 = store
-        .put_with_gen(
-            Box::pin(Cursor::new(payload.clone())),
-            1024 * 1024,
-            GenerationId::try_from(2)?,
-        )
-        .await?;
-    let BlobRef::StoreV1 {
-        blob_id: blob_id_2, ..
-    } = put2.blob_ref
-    else {
-        anyhow::bail!("expected StoreV1");
+    let put_and_verify = async |store: S3EncryptedBlobStore| {
+        let put = store.put(Box::pin(&b"a new file"[..]), 1024).await?;
+        let BlobRef::StoreV1 { blob_id, .. } = put.blob_ref else {
+            anyhow::bail!("expected StoreV1");
+        };
+        let size = Some(put.size_bytes);
+        let report = store
+            .verify_blob(blob_id, size, Some(&put.sha256_hex), false)
+            .await?;
+        assert!(report.full_payload_verified);
+        anyhow::Ok(report.gen_id)
     };
-    let rep = store
-        .verify_blob(
-            blob_id_2,
-            Some(put2.size_bytes),
-            Some(&put2.sha256_hex),
-            false,
-        )
-        .await?;
-    assert_eq!(rep.gen_id.get(), 2);
-    assert!(rep.full_payload_verified);
+    assert_eq!(
+        put_and_verify(open(options.clone()).await?).await?,
+        GenerationId::FIRST
+    );
+    options.encryption.active_gen = second.gen_id;
+    assert_eq!(
+        put_and_verify(open(options.clone()).await?).await?,
+        second.gen_id
+    );
 
-    // Missing generation fails closed.
-    let missing_err = store
-        .put_with_gen(
-            Box::pin(Cursor::new(payload.clone())),
-            1024 * 1024,
-            GenerationId::try_from(99)?,
-        )
-        .await
-        .err()
-        .context("unloaded target_gen_id must fail")?;
-    assert!(matches!(missing_err, BlobError::BadRequest(_)));
-
-    // LegacyReadOnly store rejects put_with_gen.
-    let mut ro_cfg = options;
-    ro_cfg.encryption.recipient_policy = RecipientPolicy::LegacyReadOnly;
-    let ro_store = open(ro_cfg).await?;
-    let ro_err = ro_store
-        .put_with_gen(
-            Box::pin(Cursor::new(payload)),
-            1024 * 1024,
-            GenerationId::try_from(2)?,
-        )
-        .await
-        .err()
-        .context("LegacyReadOnly store must reject put_with_gen")?;
-    assert!(matches!(ro_err, BlobError::Forbidden(_)));
+    options.encryption.recipient_policy = RecipientPolicy::LegacyReadOnly;
+    let refused = open(options)
+        .await?
+        .put(Box::pin(&b"a new file"[..]), 1024)
+        .await;
+    assert!(matches!(refused, Err(BlobError::Forbidden(_))));
     Ok(())
 }
 

@@ -362,27 +362,18 @@ impl StoreKeys {
         self.keys.get(&gen_id)
     }
 
-    /// The key for a new file: that of `gen_id`, or the active one. Refused in a read-only store.
+    /// The active key, for a new file. Refused in a read-only store.
     pub fn key_for_writing(
         &self,
         store_name: &StoreName,
         policy: RecipientPolicy,
-        gen_id: Option<GenerationId>,
     ) -> Result<(GenerationId, Arc<GenerationKey>), BlobError> {
         if policy == RecipientPolicy::LegacyReadOnly {
             return Err(BlobError::Forbidden(format!(
                 "Encrypted store {store_name:?} is legacy-read-only and cannot accept writes."
             )));
         }
-        let Some(gen_id) = gen_id else {
-            return Ok(self.active_key());
-        };
-        let generation_key = self.key(gen_id).ok_or_else(|| {
-            BlobError::BadRequest(format!(
-                "Generation {gen_id} is not loaded in encrypted store {store_name:?}."
-            ))
-        })?;
-        Ok((gen_id, Arc::clone(generation_key)))
+        Ok(self.active_key())
     }
 }
 

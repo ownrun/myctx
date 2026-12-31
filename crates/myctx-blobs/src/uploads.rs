@@ -161,7 +161,6 @@ impl S3EncryptedBlobStore {
         let (gen_id, generation_key) = self.keys().key_for_writing(
             self.store_name(),
             self.options().encryption.recipient_policy,
-            None,
         )?;
         let gen_commitment = generation_key
             .commitment(store_id, gen_id)

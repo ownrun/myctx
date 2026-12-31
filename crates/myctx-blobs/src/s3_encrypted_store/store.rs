@@ -254,33 +254,15 @@ impl S3EncryptedBlobStore {
         Ok(resp.into_async_read())
     }
 
-    /// Encrypt and upload a stream explicitly under `target_gen_id` (which must be loaded in this
-    /// store's `StoreKeys`), allocating a fresh `BlobId` (UUIDv7) and fresh `file_key`.
-    ///
-    /// Used by `keys rotate-gen --from <X> --to <Y>` so re-encryption targets `Y` cleanly even
-    /// when `active_gen != Y`. Always rejects `RecipientPolicy::LegacyReadOnly`.
-    pub async fn put_with_gen(
-        &self,
-        reader: Pin<Box<dyn AsyncRead + Send>>,
-        max_bytes: u64,
-        target_gen_id: GenerationId,
-    ) -> Result<BlobPutResult, BlobError> {
-        self.put_in_generation(reader, max_bytes, Some(target_gen_id))
-            .await
-    }
-
-    /// `gen_id` is `None` for the active generation.
-    async fn put_in_generation(
+    /// Encrypts the file with the active key. It gets a new ID and a key of its own.
+    async fn encrypt_and_store(
         &self,
         mut reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-        gen_id: Option<GenerationId>,
     ) -> Result<BlobPutResult, BlobError> {
-        let (gen_id, generation_key) = self.keys.key_for_writing(
-            &self.store_name,
-            self.options.encryption.recipient_policy,
-            gen_id,
-        )?;
+        let (gen_id, generation_key) = self
+            .keys
+            .key_for_writing(&self.store_name, self.options.encryption.recipient_policy)?;
         let store_id = self.keys.store_id();
         let blob_id = BlobId::now_v7();
         let cutoff_usize = usize::try_from(self.options.upload_cutoff_bytes).unwrap_or(usize::MAX);
@@ -479,7 +461,7 @@ impl BlobStore for S3EncryptedBlobStore {
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
     ) -> BoxFuture<'_, Result<BlobPutResult, BlobError>> {
-        Box::pin(self.put_in_generation(reader, max_bytes, None))
+        Box::pin(self.encrypt_and_store(reader, max_bytes))
     }
 
     fn open_range(

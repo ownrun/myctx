@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture, LCB2_FOOTER_BYTES};
-use myctx_types::{BlobId, GenerationId, Sha256Hex, StoreName};
+use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
@@ -108,30 +108,15 @@ impl LocalEncryptedBlobStore {
         Ok(())
     }
 
-    /// Encrypt and publish a stream explicitly under `target_gen_id`, allocating a fresh UUIDv7
-    /// `BlobId` and fresh 32-byte OS CSPRNG `file_key`.
-    pub async fn put_with_gen(
+    /// Encrypts the file with the active key. It gets a new ID and a key of its own.
+    async fn encrypt_and_store(
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-        target_gen_id: GenerationId,
     ) -> Result<BlobPutResult, BlobError> {
-        self.put_in_generation(reader, max_bytes, Some(target_gen_id))
-            .await
-    }
-
-    /// `gen_id` is `None` for the active generation.
-    async fn put_in_generation(
-        &self,
-        reader: Pin<Box<dyn AsyncRead + Send>>,
-        max_bytes: u64,
-        gen_id: Option<GenerationId>,
-    ) -> Result<BlobPutResult, BlobError> {
-        let (gen_id, generation_key) = self.keys.key_for_writing(
-            &self.store_name,
-            self.options.encryption.recipient_policy,
-            gen_id,
-        )?;
+        let (gen_id, generation_key) = self
+            .keys
+            .key_for_writing(&self.store_name, self.options.encryption.recipient_policy)?;
         let store_id = self.keys.store_id();
         let blob_id = BlobId::now_v7();
         let blob_name = blob_id.to_string();
@@ -343,7 +328,7 @@ impl BlobStore for LocalEncryptedBlobStore {
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
     ) -> BoxFuture<'_, Result<BlobPutResult, BlobError>> {
-        Box::pin(self.put_in_generation(reader, max_bytes, None))
+        Box::pin(self.encrypt_and_store(reader, max_bytes))
     }
 
     fn open_range(
