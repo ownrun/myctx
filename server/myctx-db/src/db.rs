@@ -163,7 +163,7 @@ impl DbPools {
     /// ```compile_fail,E0599
     /// async fn clean_up(pools: &myctx_db::db::DbPools) {
     ///     use sqlx::Acquire as _;
-    ///     let _tx = pools.system().begin().await;
+    ///     let _tx = pools.system().begin().await; // Expected error: this cannot start a transaction.
     /// }
     /// ```
     pub fn system(&self) -> impl PgExecutor<'_> + Copy + use<'_> {

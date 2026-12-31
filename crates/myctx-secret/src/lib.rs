@@ -25,13 +25,17 @@ use zeroize::{Zeroize, Zeroizing, zeroize_stack};
 /// It cannot be printed:
 ///
 /// ```compile_fail,E0277
-/// format!("{}", myctx_secret::SecretText::from("horse battery"));
+/// fn show(password: myctx_secret::SecretText) {
+///     println!("{password}"); // Expected error: nobody can print a secret.
+/// }
 /// ```
 ///
 /// Nor does it get into JSON by accident:
 ///
 /// ```compile_fail,E0277
-/// serde_json::to_string(&myctx_secret::SecretText::from("horse battery"));
+/// fn save(password: myctx_secret::SecretText) {
+///     serde_json::to_string(&password); // Expected error: a secret does not get into JSON.
+/// }
 /// ```
 pub struct Secret<T: Zeroize + ?Sized>(SecretBox<T>);
 
@@ -44,7 +48,9 @@ pub type SecretBytes = Secret<[u8]>;
 /// Such as a key for encryption, or the random bytes that a token is made of. It cannot be cloned: pass a reference, or share it in an `Arc`.
 ///
 /// ```compile_fail,E0599
-/// myctx_secret::SecretKey::<32>::generate().clone();
+/// fn copy(key: myctx_secret::SecretKey<32>) {
+///     key.clone(); // Expected error: nobody can clone a key.
+/// }
 /// ```
 pub type SecretKey<const N: usize> = Secret<[u8; N]>;
 
