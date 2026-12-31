@@ -27,6 +27,7 @@ These records explain why we chose a design. For current behavior see
 - [Keep documents and files in one table](0019-standalone-files.md)
 - [Let assistants do what the console does, and ask the person for what matters](0020-console-and-assistant-actions.md)
 - [Give each crate one question and one promise](0021-crate-layering.md)
+- [Let assistants work with connected accounts](0022-connected-accounts.md)
 
 Replaced by [Keep documents and files in one table](0019-standalone-files.md):
 
