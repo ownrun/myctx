@@ -64,7 +64,7 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
     let tools = json_arr(&list_rpc["result"], "tools")?;
     assert_eq!(
         tools.len(),
-        18,
+        17,
         "expected all unified MCP tools with connected accounts enabled"
     );
     let tools_json_bytes = serde_json::to_string(&list_rpc["result"]["tools"])?.len();
@@ -82,9 +82,9 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
         "manage_circle",
         "manage_record_access",
         "manage_record_links",
-        "search_account_items",
-        "get_account_item",
-        "import_account_items",
+        "search",
+        "get_connected_item",
+        "import_connected_items",
         "manage_connected_account",
         "search_passwords",
         "get_password",
@@ -221,14 +221,10 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
 
     // An identical upsert that omits the optional field keeps existing aliases.
     let query = json!({"query": "удостоверение"});
-    let found = env
-        .tool_ok(alice_jwt, "search_records", query.clone())
-        .await?;
+    let found = env.search_records(alice_jwt, query.clone()).await?;
     assert_eq!(found["records"][0]["id"], document_id);
     assert_eq!(found["records"][0]["tags"], json!(["alice", "passport"]));
-    let hidden = env
-        .tool_ok(bob_jwt, "search_records", query.clone())
-        .await?;
+    let hidden = env.search_records(bob_jwt, query.clone()).await?;
     assert_eq!(hidden["records"], json!([]));
 
     let upserted = env
@@ -268,9 +264,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
     assert_eq!(partial["ends_on"], upserted["ends_on"]);
 
     // The aliases stay when the body changes. Other ones make no version.
-    let kept = env
-        .tool_ok(alice_jwt, "search_records", query.clone())
-        .await?;
+    let kept = env.search_records(alice_jwt, query.clone()).await?;
     assert_eq!(kept["records"].as_array().map(Vec::len), Some(1));
     for (terms, changed) in [
         (json!(["Travel document", "удостоверение"]), false),
@@ -283,9 +277,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
         assert_eq!(refreshed["changed"], changed);
         assert_eq!(refreshed["updated_at"], upserted["updated_at"]);
     }
-    let cleared = env
-        .tool_ok(alice_jwt, "search_records", query.clone())
-        .await?;
+    let cleared = env.search_records(alice_jwt, query.clone()).await?;
     assert_eq!(cleared["records"], json!([]));
 
     let conflict = env
@@ -334,25 +326,17 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
     assert_eq!(updated["outcome"], "updated");
     assert_eq!(updated["version"], 3);
 
-    let refreshed = env.tool_ok(alice_jwt, "search_records", query).await?;
+    let refreshed = env.search_records(alice_jwt, query).await?;
     assert_eq!(refreshed["records"][0]["id"], document_id);
 
-    // 3.3 search_records (Russian FTS + expiring_within_days)
+    // 3.3 search (Russian FTS + expiring_within_days)
     let search_ru = env
-        .tool_ok(
-            alice_jwt,
-            "search_records",
-            json!({ "query": "загранпаспорт 4821" }),
-        )
+        .search_records(alice_jwt, json!({ "query": "загранпаспорт 4821" }))
         .await?;
     assert_eq!(search_ru["records"][0]["id"], document_id);
 
     let search_exp = env
-        .tool_ok(
-            alice_jwt,
-            "search_records",
-            json!({ "expiring_within_days": 3650 }),
-        )
+        .search_records(alice_jwt, json!({ "expiring_within_days": 3650 }))
         .await?;
     assert_eq!(search_exp["records"][0]["id"], document_id);
     assert!(search_exp["records"][0]["days_left"].is_i64());

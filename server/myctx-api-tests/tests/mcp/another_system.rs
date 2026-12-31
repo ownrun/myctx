@@ -15,7 +15,7 @@ use myctx_connector_host::store::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountChange,
     ConnectedAccountRecord, LoginChange, get_user_connected_account,
 };
-use myctx_connector_host::sync::{ImportOptions, ImportRequest};
+use myctx_connector_host::sync::{ImportOptions, ImportRequest, NoPage};
 use myctx_connector_host::{
     ConnectedAccountSyncEngine, Connections, Connectors, EmailFeedRequest, EmailImportStatus,
     SyncAuditContext,
@@ -62,6 +62,8 @@ struct Note {
 /// notebooks borrow those of a mailbox.
 const KIND: ConnectorKind = ConnectorKind::Imap;
 const SCHOOL: &str = "school.example.com";
+/// It never lists anything.
+const SLOW: &str = "slow.example.com";
 
 fn note_key(
     connected_account: ConnectedAccountUuid,
@@ -198,6 +200,9 @@ impl Items for Notebooks {
     ) -> BoxFuture<'a, Result<Page, ConnectorError>> {
         Box::pin(async move {
             let (settings, written) = self.open(connection)?;
+            if settings.address == SLOW {
+                std::future::pending::<()>().await;
+            }
             if settings.address == SCHOOL && self.school_is_closed.load(Ordering::SeqCst) {
                 return Err(anyhow::anyhow!("the school is closed").into());
             }
@@ -581,5 +586,41 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
         anyhow::ensure!(pages < 10, "the pages do not end");
     }
     assert_eq!(found, notes(&connected_account, &[3, 2, 1]));
+
+    // Each on its own: one that never answers, one that fails and one that is gone cost only their own part, also if there
+    // are more than it asks at once.
+    let slow = connect(&engine, &connections, auth, ("Slow", SLOW)).await?;
+    let (good, gone) = (connected_account.id, ConnectedAccountUuid::now_v7());
+    let requests = [slow.id, school.id, gone, good, good, good, good].map(|id| EmailFeedRequest {
+        connected_account_id: Some(id),
+        limit: 2,
+        ..EmailFeedRequest::default()
+    });
+    let found = engine
+        .search_each(auth, requests.to_vec(), Duration::from_secs(2))
+        .await?;
+    let found = found.into_iter().map(|found| {
+        found.map(|found| {
+            (
+                found.connected_accounts[0].ok,
+                found.messages.len(),
+                found.next_cursor.is_some(),
+            )
+        })
+    });
+    let found: Vec<_> = found.collect();
+    let hits = Ok((true, 2, true));
+    assert_eq!(
+        found,
+        [
+            Err(NoPage::Late),
+            Ok((false, 0, false)),
+            Err(NoPage::Gone),
+            hits,
+            hits,
+            hits,
+            hits
+        ]
+    );
     Ok(())
 }

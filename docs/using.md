@@ -95,7 +95,7 @@ The server does not save the secret, but the assistant and its provider have it 
 
 ## 4. Find things again
 
-The main search box looks for documents and files. It searches titles, filenames, tags, prefixes, the text of notes, descriptions of files and [indexed file text](operations/search.md#index-pdf-text-and-scans). Each file is a result of its own: a note is not found by the text of a file on it. Under **Filter** you can narrow the list, for example to documents, to files of one type, or to files on no document. Assistants use `search_records` for both.
+The main search box looks for documents and files. It searches titles, filenames, tags, prefixes, the text of notes, descriptions of files and [indexed file text](operations/search.md#index-pdf-text-and-scans). Each file is a result of its own: a note is not found by the text of a file on it. Under **Filter** you can narrow the list, for example to documents, to files of one type, or to files on no document. Assistants use `search` for both.
 
 You can search by title, filename and every word of a note as soon as you save, however long the note is. With results sorted by relevance, `review repo` puts "Review repo" ahead of "How to review a repository", even while indexing is in progress. Searching inside files and finding matches by meaning can take longer. If you just uploaded a file, try its name first.
 

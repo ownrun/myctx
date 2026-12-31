@@ -14,14 +14,14 @@ use super::access::sharing::{
     ManageRecordAccessInput,
 };
 use super::connected_accounts::{
-    ConnectedAccountSearchHit, EmailSearchThreadMember, GetAccountItemInput, HitDetails,
-    ImportAccountItemsInput, MailHit, ManageConnectedAccountAction, ManageConnectedAccountInput,
-    ScanHit, SearchAccountItemsInput, parse_imap_date_filter, validate_imap_search_term,
+    ConnectedAccountSearchHit, EmailSearchThreadMember, GetConnectedItemInput, HitDetails,
+    ImportConnectedItemsInput, MailHit, ManageConnectedAccountAction, ManageConnectedAccountInput,
+    ScanHit, parse_imap_date_filter, validate_imap_search_term,
 };
 use super::records::links::{ManageRecordLinksAction, ManageRecordLinksInput};
 use super::records::manage::{ManageRecordAction, ManageRecordInput};
 use super::records::read::validate_text_offset;
-use super::search::SearchRecordsInput;
+use super::search::{SearchInput, SearchPlace};
 use super::transfers::{UploadFileInput, decode_upload_content};
 use super::*;
 
@@ -161,13 +161,10 @@ fn registered_tool_inputs_are_flat_objects_that_reject_unknown_fields() {
 }
 
 #[test]
-fn search_records_rejects_misspelled_filters() -> anyhow::Result<()> {
-    let valid: SearchRecordsInput = serde_json::from_value(serde_json::json!({"space": "family"}))?;
+fn search_rejects_misspelled_filters() -> anyhow::Result<()> {
+    let valid: SearchInput = serde_json::from_value(serde_json::json!({"space": "family"}))?;
     assert_eq!(valid.space.as_deref(), Some("family"));
-    assert!(
-        serde_json::from_value::<SearchRecordsInput>(serde_json::json!({"spcae": "family"}))
-            .is_err()
-    );
+    assert!(serde_json::from_value::<SearchInput>(serde_json::json!({"spcae": "family"})).is_err());
     Ok(())
 }
 
@@ -395,9 +392,8 @@ fn validate_imap_folder_cases(#[case] raw: &str, #[case] ok: bool) {
 #[test]
 fn unified_connected_account_tool_inputs_reject_unknown_fields_and_control_chars()
 -> anyhow::Result<()> {
-    let search: SearchAccountItemsInput = serde_json::from_value(serde_json::json!({
+    let search: SearchInput = serde_json::from_value(serde_json::json!({
         "account_id": "00000000-0000-0000-0000-000000000001",
-        "kind": "imap",
         "folder": "INBOX",
         "query": "invoice",
         "from": "billing@example.com",
@@ -411,19 +407,18 @@ fn unified_connected_account_tool_inputs_reject_unknown_fields_and_control_chars
         search.status,
         Some(myctx_types::ConnectedAccountStatusFilter::New)
     );
-    assert_eq!(search.kind, Some(myctx_types::ConnectorKind::Imap));
 
     // Unified cross-connected-account search omits `account_id`
-    let unified_search: SearchAccountItemsInput = serde_json::from_value(serde_json::json!({
-        "kind": "paperless",
+    let unified_search: SearchInput = serde_json::from_value(serde_json::json!({
+        "in": ["connected_files"],
         "query": "passport",
         "status": "new",
         "limit": 15
     }))?;
     assert!(unified_search.account_id.is_none());
     assert_eq!(
-        unified_search.kind,
-        Some(myctx_types::ConnectorKind::Paperless)
+        unified_search.places,
+        Some(vec![SearchPlace::ConnectedFiles])
     );
 
     assert_eq!(
@@ -462,39 +457,39 @@ fn unified_connected_account_tool_inputs_reject_unknown_fields_and_control_chars
         Some(myctx_connector_host::EmailImportStatus::Dismissed)
     );
     assert!(
-        serde_json::from_value::<SearchAccountItemsInput>(serde_json::json!({
+        serde_json::from_value::<SearchInput>(serde_json::json!({
             "status": "bogus"
         }))
         .is_err()
     );
     assert!(
-        serde_json::from_value::<SearchAccountItemsInput>(serde_json::json!({
+        serde_json::from_value::<SearchInput>(serde_json::json!({
             "kind": "dropbox"
         }))
         .is_err()
     );
     assert!(
-        serde_json::from_value::<SearchAccountItemsInput>(serde_json::json!({
+        serde_json::from_value::<SearchInput>(serde_json::json!({
             "account_id": "00000000-0000-0000-0000-000000000001",
             "extra": true
         }))
         .is_err()
     );
 
-    let get: GetAccountItemInput = serde_json::from_value(serde_json::json!({
+    let get: GetConnectedItemInput = serde_json::from_value(serde_json::json!({
         "item": "WyJhIl0",
         "max_text_chars": 8000
     }))?;
     assert_eq!(get.item, "WyJhIl0");
     assert!(
-        serde_json::from_value::<GetAccountItemInput>(serde_json::json!({
+        serde_json::from_value::<GetConnectedItemInput>(serde_json::json!({
             "item": "WyJhIl0",
             "uid": 1
         }))
         .is_err()
     );
 
-    let thread: ImportAccountItemsInput = serde_json::from_value(serde_json::json!({
+    let thread: ImportConnectedItemsInput = serde_json::from_value(serde_json::json!({
         "items": ["WyJhIl0", "WyJiIl0"],
         "space": "home",
         "tags": ["tax", "2026"],
@@ -507,7 +502,7 @@ fn unified_connected_account_tool_inputs_reject_unknown_fields_and_control_chars
     assert_eq!(thread.items.len(), 2);
     assert_eq!(thread.link_relation.as_deref(), Some("evidence_for"));
     assert!(
-        serde_json::from_value::<ImportAccountItemsInput>(serde_json::json!({
+        serde_json::from_value::<ImportConnectedItemsInput>(serde_json::json!({
             "items": ["WyJhIl0"],
             "reason": "test",
             "bogus": "nope"
@@ -594,13 +589,10 @@ fn manage_record_input_accepts_all_actions_and_rejects_unknown_fields() -> anyho
 #[test]
 fn connected_account_search_hit_serializes_imap_threaded_and_paperless_variants()
 -> anyhow::Result<()> {
-    use myctx_types::{ConnectedAccountItem, ConnectedAccountName};
+    use myctx_types::ConnectedAccountItem;
 
     let src_id = myctx_types::ConnectedAccountUuid::now_v7();
     let standalone = ConnectedAccountSearchHit {
-        account_id: src_id,
-        account_name: ConnectedAccountName::try_new("Gmail")?,
-        kind: myctx_types::ConnectorKind::Imap,
         item: ConnectedAccountItem::try_new("WyJhIl0")?,
         import_status: myctx_connector_host::EmailImportStatus::New,
         existing_document_id: None,
@@ -620,7 +612,6 @@ fn connected_account_search_hit_serializes_imap_threaded_and_paperless_variants(
         }),
     };
     let standalone_json = serde_json::to_value(&standalone)?;
-    assert_eq!(standalone_json["kind"], "imap");
     assert_eq!(standalone_json["thread_count"], 1);
     assert!(standalone_json.get("thread_id").is_none());
 
@@ -673,7 +664,6 @@ fn connected_account_search_hit_serializes_imap_threaded_and_paperless_variants(
     assert_eq!(chain_json["thread_messages"][1]["matched"], true);
 
     let scan = ConnectedAccountSearchHit {
-        kind: myctx_types::ConnectorKind::Paperless,
         details: HitDetails::Scan(ScanHit {
             title: "Lease".to_string(),
             correspondent: None,
@@ -686,7 +676,6 @@ fn connected_account_search_hit_serializes_imap_threaded_and_paperless_variants(
         ..chain
     };
     let scan_json = serde_json::to_value(&scan)?;
-    assert_eq!(scan_json["kind"], "paperless");
     assert_eq!(scan_json["external_uri"], "paperless:doc/418");
     assert_eq!(scan_json["title"], "Lease");
     assert_eq!(scan_json["paperless_tags"], serde_json::json!(["home"]));

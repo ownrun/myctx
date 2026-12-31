@@ -104,7 +104,7 @@ pub async fn pages_and_versions(env: &TestServer) -> Result<()> {
         let mut search = json!({ "query": query, "kind": kind, "prefix": "Camping", "limit": 1 });
         let mut seen = std::collections::HashSet::new();
         for shown in 1..=expected {
-            let found = env.tool_ok(&jwt, "search_records", search.clone()).await?;
+            let found = env.search_records(&jwt, search.clone()).await?;
             assert_eq!(
                 found.get("next_cursor").is_some(),
                 shown < expected,
@@ -136,7 +136,7 @@ pub async fn pages_and_versions(env: &TestServer) -> Result<()> {
     let mut seen = std::collections::HashSet::new();
     let mut search = json!({ "query": "lantern", "limit": 5 });
     for _ in 0..4 {
-        let found = env.tool_ok(&jwt, "search_records", search.clone()).await?;
+        let found = env.search_records(&jwt, search.clone()).await?;
         search["cursor"] = found["next_cursor"].clone();
         seen.extend(
             json_arr(&found, "records")?
@@ -198,7 +198,7 @@ pub async fn pages_and_versions(env: &TestServer) -> Result<()> {
 async fn paging_while_records_change(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let search = json!({ "tags": ["lantern"], "limit": 3 });
-    let first = env.tool_ok(&jwt, "search_records", search.clone()).await?;
+    let first = env.search_records(&jwt, search.clone()).await?;
     let on = |mut search: Value, page: &Value| {
         search["cursor"] = page["next_cursor"].clone();
         search
@@ -208,7 +208,7 @@ async fn paging_while_records_change(env: &TestServer) -> Result<()> {
         json!({ "tags": ["lantern"], "query": "lantern" }),
         json!({ "tags": ["lantern"], "archived": "include" }),
     ] {
-        env.tool_err(&jwt, "search_records", on(other, &first), "INVALID_INPUT")
+        env.tool_err(&jwt, "search", on(other, &first), "INVALID_INPUT")
             .await?;
     }
     let of_first = |key: &str| -> Result<Vec<Value>> {
@@ -218,14 +218,12 @@ async fn paging_while_records_change(env: &TestServer) -> Result<()> {
     assert_eq!(of_first("title")?, ["Note 20", "Note 19", "Note 18"]);
     let archive = json!({ "ids": of_first("id")?, "action": "archive", "reason": "test" });
     env.tool_ok(&jwt, "manage_record", archive).await?;
-    let next = env
-        .tool_ok(&jwt, "search_records", on(search.clone(), &first))
-        .await?;
+    let next = env.search_records(&jwt, on(search.clone(), &first)).await?;
     assert_eq!(next["records"][0]["title"], "Note 17", "{next}");
 
     for (archived, count) in [("exclude", 5), ("include", 8), ("only", 3)] {
         let args = json!({ "tags": ["lantern"], "limit": 30, "archived": archived });
-        let found = env.tool_ok(&jwt, "search_records", args).await?;
+        let found = env.search_records(&jwt, args).await?;
         assert_eq!(json_arr(&found, "records")?.len(), count, "{archived}");
     }
     Ok(())
@@ -289,7 +287,7 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
             json!({ "kind": "document" }),
             json!({ "kind": "document", "space": space }),
         ] {
-            seen.push(env.tool_ok(&jwt, "search_records", args).await?);
+            seen.push(env.search_records(&jwt, args).await?);
         }
         Ok(seen)
     };
@@ -318,7 +316,7 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
         json!({ "prefix": "house" }),
         json!({ "expiring_within_days": 30 }),
     ] {
-        let found = env.tool_ok(&jwt, "search_records", args.clone()).await?;
+        let found = env.search_records(&jwt, args.clone()).await?;
         assert_eq!(kinds(&found, "records")?, (4, 3), "{args}");
     }
     let old = Seed {
@@ -331,7 +329,7 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
         .post_json("/api/content/records/archive", archive, StatusCode::OK)
         .await?;
     let args = json!({ "expiring_within_days": 30, "archived": "include" });
-    let found = env.tool_ok(&jwt, "search_records", args).await?;
+    let found = env.search_records(&jwt, args).await?;
     assert_eq!(kinds(&found, "records")?, (5, 4), "{found}");
     assert_eq!(found["records"][0]["id"], json!(old), "{found}");
 
@@ -443,7 +441,7 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
             let id = add(env, env.alice_id, seed).await?;
             let hits = async |jwt: &str, query: &str| -> Result<Vec<Value>> {
                 let args = json!({ "query": query, "kind": kind });
-                let found = env.tool_ok(jwt, "search_records", args).await?;
+                let found = env.search_records(jwt, args).await?;
                 let found = json_arr(&found, "records")?;
                 Ok(found
                     .iter()
@@ -516,7 +514,7 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
     for &kind in RecordKind::VARIANTS {
         let search = |query: &str| {
             let args = json!({ "query": query, "kind": kind });
-            env.tool_ok(&jwt, "search_records", args)
+            env.search_records(&jwt, args)
         };
         let word = format!("quokka{}false", kind.as_str());
         assert_eq!(search(&word).await?["records"], json!([]));
@@ -534,7 +532,7 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
     }
     set_level(1, "read").await?;
     let args = json!({ "query": "quokkafilefalse" });
-    let found = env.tool_ok(&jwt, "search_records", args).await?;
+    let found = env.search_records(&jwt, args).await?;
     assert_eq!(json_arr(&found, "records")?.len(), 1);
     Ok(())
 }
@@ -632,13 +630,11 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
         .into_iter()
         .for_each(|key| assert!(opened.get(key).is_none(), "{key} in {opened}"));
     let args = json!({ "query": "bilby" });
-    let found = env.tool_ok(&documents_only, "search_records", args).await?;
+    let found = env.search_records(&documents_only, args).await?;
     assert_eq!(found["records"], json!([]));
     // It finds the file on its document, but does not learn what kind of file it is.
     let on = json!({ "document_id": document });
-    let found = env
-        .tool_ok(&documents_only, "search_records", on.clone())
-        .await?;
+    let found = env.search_records(&documents_only, on.clone()).await?;
     let hit = &found["records"][0];
     assert_eq!(
         (&hit["id"], &hit["needs_approval"]),
@@ -654,7 +650,7 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     ] {
         for file_type in ["pdf", "image"] {
             let args = json!({ "file_type": file_type, "query": query });
-            let found = env.tool_ok(&documents_only, "search_records", args).await?;
+            let found = env.search_records(&documents_only, args).await?;
             assert_eq!(found["records"], json!([]));
             assert_eq!(
                 found["needs_approval_left_out"], left_out,
@@ -677,7 +673,7 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     let hits = Box::pin(query_search_documents(&search, &caller, payslips, 0..1)).await?;
     assert!(hits.rows.is_empty() && !hits.at_limit && hits.unreadable_left_out);
 
-    let found = env.tool_ok(&env.alice_jwt()?, "search_records", on).await?;
+    let found = env.search_records(&env.alice_jwt()?, on).await?;
     assert_eq!(json_arr(&found, "records")?.len(), 1, "{found}");
     assert_eq!(found["records"][0]["mime_type"], "application/pdf");
 
@@ -798,7 +794,7 @@ pub async fn many_files(env: &TestServer) -> Result<()> {
     assert!(has(files, "id", old), "{found}");
     // The newest files are on no document.
     let search = json!({ "document_id": document, "limit": 1 });
-    let on = env.tool_ok(&jwt, "search_records", search).await?;
+    let on = env.search_records(&jwt, search).await?;
     assert_eq!(on["records"][0]["attached_to"][0]["id"], json!(document));
     Ok(())
 }
@@ -873,7 +869,7 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
             alice
                 .get_json(&format!("/api/content/records?kind=file&query={query}"))
                 .await?,
-            env.tool_ok(&jwt, "search_records", args).await?,
+            env.search_records(&jwt, args).await?,
         ])
     };
     for (query, page, excerpt) in [
@@ -931,7 +927,7 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
                 "/api/content/records?kind=file&query={words}&archived=only"
             ))
             .await?,
-        env.tool_ok(&jwt, "search_records", args).await?,
+        env.search_records(&jwt, args).await?,
     ]
     .iter()
     .for_each(|found| {
@@ -955,7 +951,7 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
     assert_eq!(by_type["records"], json!([]));
     assert_eq!(by_type["needs_approval_left_out"], true, "{by_type}");
     let args = json!({ "query": "solo-proof.pdf" });
-    let by_name = env.tool_ok(&jwt, "search_records", args).await?;
+    let by_name = env.search_records(&jwt, args).await?;
     let hit = &by_name["records"][0];
     assert_eq!(
         (&hit["id"], &hit["needs_approval"]),
@@ -986,7 +982,7 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
                 .get_json(&format!("/api/content/records?kind={kind}&query=numbat"))
                 .await?;
             let assistant = env
-                .tool_ok(&jwt, "search_records", json!({ "query": "numbat" }))
+                .search_records(&jwt, json!({ "query": "numbat" }))
                 .await?;
             Ok([
                 has(json_arr(&listed, "records")?, "id", id),

@@ -122,7 +122,7 @@ pub async fn text_of_files(env: &TestServer) -> Result<()> {
     let describe = json!({ "id": scan, "expected_revision": 1, "text": says, "reason": "test" });
     env.tool_ok(&jwt, "save_record", describe).await?;
     let found = env
-        .tool_ok(&jwt, "search_records", json!({ "query": "lease flat" }))
+        .search_records(&jwt, json!({ "query": "lease flat" }))
         .await?;
     let hit = &found["records"][0];
     assert_eq!(hit["id"], json!(scan), "{found}");
@@ -325,7 +325,7 @@ pub async fn details_of_files(env: &TestServer) -> Result<()> {
     let archive = json!({ "ids": [archived], "action": "archive", "reason": "test" });
     env.tool_ok(&jwt, "manage_record", archive).await?;
     let names = async |filter: Value| -> Result<Vec<String>> {
-        let found = env.tool_ok(&jwt, "search_records", filter).await?;
+        let found = env.search_records(&jwt, filter).await?;
         json_arr(&found, "records")?
             .iter()
             .map(|file| Ok(json_str(file, "title")?.to_owned()))
@@ -347,8 +347,7 @@ pub async fn details_of_files(env: &TestServer) -> Result<()> {
         assert_eq!(names(filter.clone()).await?, [name], "{filter}");
     }
     let both = json!({ "attached": false, "document_id": document });
-    env.tool_err(&jwt, "search_records", both, "INVALID_INPUT")
-        .await?;
+    env.tool_err(&jwt, "search", both, "INVALID_INPUT").await?;
     // Files that are on a document are not among the recent records.
     let start = env.tool_ok(&jwt, "orient", json!({})).await?;
     let recent: Vec<_> = json_arr(&start, "recent_records")?
@@ -435,7 +434,7 @@ pub async fn overdue_travel(env: &TestServer) -> Result<()> {
             vec!["Flight insurance"],
         ),
     ] {
-        let found = env.tool_ok(&jwt, "search_records", args).await?;
+        let found = env.search_records(&jwt, args).await?;
         let titles: Vec<_> = json_arr(&found, "records")?
             .iter()
             .map(|hit| &hit["title"])

@@ -3,35 +3,13 @@ use jiff::civil::Date;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_secret::SecretText;
 use myctx_types::{
-    AccountAccess, ConnectedAccountItem, ConnectedAccountName, ConnectedAccountStatusFilter,
-    ConnectedAccountUuid, ConnectorKind, EmailImportStatus, ExternalKey, ImportEmailStatus,
-    RecordUuid, SyncMode, SyncPart,
+    AccountAccess, ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind,
+    EmailImportStatus, ExternalKey, ImportEmailStatus, RecordUuid, SyncMode, SyncPart,
 };
 use nutype::nutype;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::IntoStaticStr;
-
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SearchAccountItemsInput {
-    /// Default all.
-    pub account_id: Option<String>,
-    pub kind: Option<ConnectorKind>,
-    pub query: Option<String>,
-    /// IMAP only.
-    pub folder: Option<String>,
-    pub from: Option<String>,
-    /// IMAP date, inclusive.
-    pub since: Option<String>,
-    /// Exclusive.
-    pub before: Option<String>,
-    pub status: Option<ConnectedAccountStatusFilter>,
-    /// `next_cursor`, with the same inputs.
-    pub cursor: Option<String>,
-    /// 1..=30 (default 15).
-    pub limit: Option<u32>,
-}
 
 #[derive(Debug, Serialize)]
 pub struct EmailSearchThreadMember {
@@ -51,9 +29,6 @@ pub struct EmailSearchThreadMember {
 
 #[derive(Debug, Serialize)]
 pub struct ConnectedAccountSearchHit {
-    pub account_id: ConnectedAccountUuid,
-    pub account_name: ConnectedAccountName,
-    pub kind: ConnectorKind,
     pub item: ConnectedAccountItem,
     pub import_status: EmailImportStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -107,32 +82,7 @@ pub struct ScanHit {
     pub archive_serial_number: Option<i64>,
 }
 
-#[derive(Debug, Serialize)]
-pub struct SearchConnectedAccountStatus {
-    pub account_id: ConnectedAccountUuid,
-    pub account_name: ConnectedAccountName,
-    pub kind: ConnectorKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub folder: Option<SyncPart>,
-    pub ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    pub hit_count: usize,
-    pub new_count: usize,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SearchAccountItemsOutput {
-    pub connected_accounts: Vec<SearchConnectedAccountStatus>,
-    /// Can be empty although there is a next page, because of `status`.
-    pub items: Vec<ConnectedAccountSearchHit>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub not_searched: Vec<NotSearched>,
-}
-
-/// An account of the person that a search left out, because the assistant may not use it.
+/// An account of the person that `search_passwords` left out, because the assistant may not use it.
 #[derive(Debug, Serialize)]
 pub struct NotSearched {
     pub account_id: ConnectedAccountUuid,
@@ -144,7 +94,7 @@ pub struct NotSearched {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetAccountItemInput {
+pub struct GetConnectedItemInput {
     /// From a search.
     pub item: String,
     /// 100..=40000 (default 8000).
@@ -162,7 +112,7 @@ pub struct EmailAttachmentSummary {
 }
 
 #[derive(Debug, Serialize)]
-pub struct GetAccountItemOutput {
+pub struct GetConnectedItemOutput {
     pub account_id: ConnectedAccountUuid,
     pub account_name: ConnectedAccountName,
     pub kind: ConnectorKind,
@@ -221,7 +171,7 @@ pub struct ScanItem {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ImportAccountItemsInput {
+pub struct ImportConnectedItemsInput {
     /// One, or the mails of one thread as one document (max 25).
     pub items: Vec<String>,
     pub space: Option<String>,
@@ -240,7 +190,7 @@ pub struct ImportAccountItemsInput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ImportAccountItemsOutput {
+pub struct ImportConnectedItemsOutput {
     pub kind: ConnectorKind,
     pub outcome: ImportEmailStatus,
     pub id: RecordUuid,

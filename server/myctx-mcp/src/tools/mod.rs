@@ -30,11 +30,11 @@ pub use self::access::{
     create_approval_link, manage_assistant, manage_circle, manage_record_access,
 };
 pub use self::connected_accounts::{
-    get_account_item, import_account_items, manage_connected_account, search_account_items,
+    get_connected_item, import_connected_items, manage_connected_account,
 };
 pub use self::passwords::{get_password, search_passwords};
 pub use self::records::{get_record, manage_record, manage_record_links, save_record};
-pub use self::search::{orient, search_records};
+pub use self::search::{orient, search};
 pub use self::transfers::{create_upload_link, upload_file};
 use crate::options::McpOptions;
 use crate::schema::access::sharing::ChangeOutput;

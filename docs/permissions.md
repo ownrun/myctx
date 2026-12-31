@@ -637,7 +637,7 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | The setting of an account counts for all assistants, also for those that connect later. If a single assistant has a setting of its own, that one counts, also when the person changes the one of the account later. | Function |
 | An assistant sees the name, kind and setting of every account, also of those that it cannot use. It gets nothing else about these: no server, login or state. | Function and row rule |
 | An assistant with a selection and an app that cannot be identified see and use no account. The tools for accounts answer `WRITE_ACCESS_DENIED`. | Function and row rule |
-| For an account that it cannot use, a tool answers `ACCOUNT_NOT_ALLOWED`. A search without an account leaves it out and names it in `not_searched`. | Server and row rules |
+| For an account that it cannot use, a tool answers `ACCOUNT_NOT_ALLOWED`. Only the searches go on: `search` has a group for it with the state `not_allowed`, and `search_passwords` names it in `not_searched`. | Server and row rules |
 | A change counts from the next call on. It ends an open question that no longer fits. If the assistant may not use a password manager any more, it also gets no secret that the person allowed before. | Function |
 | It does not change what the sync does for the person. Every assistant that can read documents can read what was imported. | - |
 
@@ -669,7 +669,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | --- | --- |
 | `orient` | `context:read` or `vault:read`. Without `context:read` it returns only the level of the assistant and the addresses of the pages, and does not say whether there is a selection. The list of connected accounts needs `context:read`. It has all accounts with their [setting](#use-connected-accounts), and more about those that the assistant can use. It names the first people to share with, those from the person's circles before others |
 | `get_record` | `context:read` or `vault:read`. With only `vault:read` it opens only files, by ID, and leaves out who has access, links and circles. With only `context:read` it withholds what a file says and which type it has, even after an approval |
-| `search_records` | `context:read` or `vault:read`. With only `vault:read` it finds only files, and `kind: document`, `document_id`, `attached` and `shared_with` are refused. With only `context:read` it finds files, but neither by their text nor by their type |
+| `search` in `myctx` | `context:read` or `vault:read`. With only `vault:read` it finds only files, and `kind: document`, `document_id`, `attached` and `shared_with` are refused. With only `context:read` it finds files, but neither by their text nor by their type |
 | `create_approval_link` | `context:read` or `vault:read`, and for each record what reading or editing it needs. Otherwise it names the missing scopes and asks nothing |
 | `save_record` | `context:write`. For a file, `vault:write` is enough |
 | `manage_record` | `context:write` for documents, `vault:write` for files |
@@ -681,9 +681,9 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `manage_record_access`, also `move` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file. With several records, for each one, and one refusal changes none |
 | `manage_assistant` | `context:read` or `vault:read`. It is only about the assistant itself, and the person allows the new limits. An app that cannot be identified gets a link to the page, but cannot get an account. To ask for an account, it needs `context:read` |
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
-| `search_account_items`, `get_account_item` | `context:read`, and the account set to [Allow](#use-connected-accounts) |
+| `search` in `mail` and `connected_files`, `get_connected_item` | `context:read`, and the account set to [Allow](#use-connected-accounts) |
 | `search_passwords`, `get_password` | `context:read`, and the account set to [Allow](#use-connected-accounts). For `get_password` also a click and the phone |
-| `import_account_items` | `context:write`, and the account set to Allow. Attachments that it may not add are left out and named |
+| `import_connected_items` | `context:write`, and the account set to Allow. Attachments that it may not add are left out and named |
 | `manage_connected_account` | `context:write`, and the account set to Allow, but not to prepare a new connection. To sync, also the level Edit, and `vault:write` if the connected account saves attachments |
 
 Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the connected account tools are hidden only when the server has them turned off. An assistant that you limit to a selection of records and circles has no right to share or to see connected accounts, and is told so.

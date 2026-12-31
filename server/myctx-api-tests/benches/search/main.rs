@@ -276,10 +276,7 @@ async fn measure(env: &TestServer, mode: &str, case: &Case, samples: u32) -> Res
             )
             .await
         }
-        Some(jwt) => {
-            env.tool_ok(jwt, "search_records", json!({"query":query}))
-                .await
-        }
+        Some(jwt) => env.search_records(jwt, json!({"query":query})).await,
         None => web.get_json(&path).await,
     };
     for _ in 0..3 {
@@ -340,8 +337,7 @@ async fn selected_client(env: &TestServer, web: &WebClient<'_>) -> Result<String
         SCOPES,
         "bench-selected",
     )?;
-    env.tool_ok(&jwt, "search_records", json!({"query":"survey"}))
-        .await?;
+    env.search_records(&jwt, json!({"query":"survey"})).await?;
     let agents = web.get_json("/api/agents").await?;
     let agent = agents
         .as_array()

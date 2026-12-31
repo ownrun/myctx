@@ -1,6 +1,6 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use jiff::civil::Date;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
@@ -29,7 +29,8 @@ use crate::store::{
     list_user_connected_accounts, refuse_deleted_in_tx,
 };
 
-const MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS: usize = 4;
+/// The others wait until one of these is done.
+pub const MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS: usize = 4;
 const DEFAULT_FEED_LIMIT: usize = 30;
 const MAX_FEED_LIMIT: usize = 100;
 const MAX_FEED_PER_CONNECTED_ACCOUNT_LIMIT: usize = 50;
@@ -52,18 +53,24 @@ struct FeedFilterParams {
 /// Where a page ended. It comes back from outside, so its places can be anything.
 #[derive(Serialize, Deserialize)]
 struct FeedCursor {
+    /// The next page has the same size, because a system can count in pages. It cannot be larger than the request allows.
+    limit: usize,
     inputs: u64,
     places: Vec<Place>,
+}
+
+impl FeedCursor {
+    /// `None` if this is no cursor of a feed. One that is too long is not even read.
+    fn read(text: &str) -> Option<Self> {
+        (text.len() <= MAX_CURSOR_CHARS)
+            .then(|| from_text(text))
+            .flatten()
+    }
 }
 
 impl FeedFilterParams {
     fn from_request(req: &EmailFeedRequest) -> Result<Self, ServiceError> {
         let invalid = |text: &str| ServiceError::tool(ErrorCode::InvalidInput, text);
-        let limit = if req.limit == 0 {
-            DEFAULT_FEED_LIMIT
-        } else {
-            req.limit.clamp(1, MAX_FEED_LIMIT)
-        };
         let folder = req.folder.clone();
         let query = trim_non_empty(req.query.as_deref());
         let from = trim_non_empty(req.from.as_deref());
@@ -81,26 +88,28 @@ impl FeedFilterParams {
             req.since,
             req.before,
             req.status.map(EmailImportStatus::as_str),
-            limit,
         ))
         .map_err(|err| ServiceError::Internal(err.into()))?;
         let inputs = Sha256::digest(inputs)
             .iter()
             .take(8)
             .fold(0, |sum, byte| (sum << 8) | u64::from(*byte));
+        let limit = match req.limit {
+            0 => DEFAULT_FEED_LIMIT,
+            limit => limit.min(MAX_FEED_LIMIT),
+        };
         let cursor = req
             .cursor
             .as_deref()
             .map(|text| {
-                (text.len() <= MAX_CURSOR_CHARS)
-                    .then(|| from_text(text))
-                    .flatten()
-                    .filter(|cursor: &FeedCursor| cursor.inputs == inputs)
+                FeedCursor::read(text)
+                    .filter(|cursor| cursor.inputs == inputs && (1..=limit).contains(&cursor.limit))
                     .ok_or_else(|| {
                         invalid("`cursor` works only with the same inputs as the page before.")
                     })
             })
             .transpose()?;
+        let limit = cursor.as_ref().map_or(limit, |cursor| cursor.limit);
         Ok(Self {
             limit,
             folder,
@@ -317,6 +326,7 @@ impl ConnectedAccountSyncEngine {
             None
         } else {
             Some(to_text(&FeedCursor {
+                limit: filters.limit,
                 inputs: filters.inputs,
                 places: payload.next,
             })?)
@@ -329,6 +339,45 @@ impl ConnectedAccountSyncEngine {
             messages,
             next_cursor,
         })
+    }
+
+    /// One page of each connected account, in the order of the requests. Each has its own cursor, and a slow one costs only
+    /// its own answer. `time` counts for all of them together.
+    pub async fn search_each(
+        &self,
+        auth: &AuthUser,
+        requests: Vec<EmailFeedRequest>,
+        time: Duration,
+    ) -> Result<Vec<Result<EmailFeedOutcome, NoPage>>, ServiceError> {
+        use futures_util::{StreamExt as _, TryStreamExt as _};
+
+        let deadline = tokio::time::Instant::now() + time;
+        let mut found: Vec<_> = futures_util::stream::iter(requests.into_iter().enumerate())
+            .map(|(index, request)| async move {
+                let found = self.fetch_connected_accounts_feed(auth, &request);
+                match tokio::time::timeout_at(deadline, found).await {
+                    Ok(Ok(found)) => Ok((index, Ok(found))),
+                    Ok(Err(error)) if error.code() == ErrorCode::NotFound => {
+                        Ok((index, Err(NoPage::Gone)))
+                    }
+                    Ok(Err(error)) => Err(error),
+                    Err(_too_late) => {
+                        let connected_account_id =
+                            request.connected_account_id.map(tracing::field::display);
+                        tracing::warn!(
+                            connected_account_id,
+                            "a connected account did not answer a search in time"
+                        );
+                        Ok((index, Err(NoPage::Late)))
+                    }
+                }
+            })
+            // Not `buffered`: there, those that are done wait for the slow one before them, and no other one can start.
+            .buffer_unordered(MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS)
+            .try_collect::<Vec<_>>()
+            .await?;
+        found.sort_by_key(|(index, _)| *index);
+        Ok(found.into_iter().map(|(_, found)| found).collect())
     }
 
     /// The folder that a list shows, if the system has folders.
@@ -628,6 +677,20 @@ impl ConnectedAccountSyncEngine {
             existing_space,
         })
     }
+}
+
+/// Why a search has nothing of a connected account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPage {
+    /// It did not answer in time.
+    Late,
+    /// Somebody removed it, or closed it for the assistant, since the caller listed the accounts.
+    Gone,
+}
+
+/// The first connected account that a cursor goes on with. Anybody can write one, so this proves nothing.
+pub fn account_of_cursor(cursor: &str) -> Option<ConnectedAccountUuid> {
+    FeedCursor::read(cursor)?.places.first().map(|(id, _)| *id)
 }
 
 /// `error` is for the log, and `short` for the person.
@@ -932,8 +995,6 @@ pub fn truncate_preview_body(raw: &str, max_chars: usize) -> (String, usize, boo
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use anyhow::Result;
     use jiff::Timestamp;
     use myctx_connector_api::Settings;
@@ -1017,24 +1078,47 @@ mod tests {
             (place(12)?, Some(json!(5))),
             (place(15)?, Some(json!(7))),
         ];
-        request.cursor = Some(to_text(&FeedCursor { inputs, places })?);
+        request.cursor = Some(to_text(&FeedCursor {
+            limit: 2,
+            inputs,
+            places,
+        })?);
         let (_, shown, waiting) = numbers(&request, &[11, 13, 14, 15])?;
         assert_eq!(shown, [(13, None), (15, Some(json!(7)))]);
         assert_eq!(waiting, []);
 
-        // A cursor of another search does not fit, or of pages with another size.
-        [
-            EmailFeedRequest {
-                query: Some("lease".into()),
-                ..request.clone()
-            },
-            EmailFeedRequest {
-                limit: 3,
-                ..request.clone()
-            },
-        ]
-        .iter()
-        .for_each(|other| assert!(FeedFilterParams::from_request(other).is_err()));
+        // A cursor of another search does not fit. The pages keep their size.
+        let other = EmailFeedRequest {
+            query: Some("lease".into()),
+            ..request.clone()
+        };
+        assert!(FeedFilterParams::from_request(&other).is_err());
+        let larger = EmailFeedRequest {
+            limit: 3,
+            ..request.clone()
+        };
+        assert_eq!(FeedFilterParams::from_request(&larger)?.limit, 2);
+        [(0, false), (1, true), (3, true), (4, false)]
+            .into_iter()
+            .try_for_each(|(limit, fits)| -> Result<()> {
+                let places = vec![(place(13)?, None)];
+                let cursor = to_text(&FeedCursor {
+                    limit,
+                    inputs,
+                    places,
+                })?;
+                let request = EmailFeedRequest {
+                    cursor: Some(cursor),
+                    ..larger.clone()
+                };
+                assert_eq!(FeedFilterParams::from_request(&request).is_ok(), fits);
+                Ok(())
+            })?;
+        assert_eq!(
+            account_of_cursor(request.cursor.as_deref().unwrap_or_default()),
+            Some(place(13)?)
+        );
+        assert_eq!(account_of_cursor("7,n10"), None);
 
         // The longest one fits, and a longer one is not even read.
         let place = json!({ "uidvalidity": u32::MAX, "before_uid": u32::MAX });
@@ -1043,13 +1127,21 @@ mod tests {
             let places = ids
                 .map(|id| Ok((id?, Some(place.clone()))))
                 .collect::<Result<_>>()?;
-            Ok(to_text(&FeedCursor { inputs, places })?)
+            Ok(to_text(&FeedCursor {
+                limit: 2,
+                inputs,
+                places,
+            })?)
         };
         [(100, true), (200, false)]
             .into_iter()
             .try_for_each(|(count, fits)| -> Result<()> {
                 request.cursor = Some(places(count)?);
-                assert_eq!(FeedFilterParams::from_request(&request).is_ok(), fits);
+                let filters = FeedFilterParams::from_request(&request).ok();
+                let limit = filters.map(|filters| filters.limit);
+                assert_eq!(limit, fits.then_some(2));
+                let account = account_of_cursor(request.cursor.as_deref().unwrap_or_default());
+                assert_eq!(account.is_some(), fits);
                 Ok(())
             })
     }

@@ -94,13 +94,11 @@ async fn an_uploaded_file_can_be_searched_and_downloaded(
         .context("the text of the file is not searchable")??;
 
     let found = agent
-        .call(
-            "search_records",
-            json!({"query": "packing", "kind": "file"}),
-        )
+        .call("search", json!({"query": "packing", "kind": "file"}))
         .await?;
-    assert_eq!(found["records"][0]["id"], file);
-    assert_eq!(found["records"][0]["attached_to"][0]["id"], id);
+    let found = &found["groups"][0]["hits"][0];
+    assert_eq!(found["id"], file);
+    assert_eq!(found["attached_to"][0]["id"], id);
     assert_eq!(download(&agent, &file).await?, contents);
     Ok(())
 }
@@ -161,10 +159,10 @@ async fn save(agent: &Agent, title: &str, body: &str) -> Result<Value> {
 
 /// The IDs of the documents that the agent finds.
 async fn search(agent: &Agent, query: &str) -> Result<Vec<Value>> {
-    let found = agent
-        .call("search_records", json!({"query": query}))
-        .await?;
-    let documents = found["records"].as_array().context("no documents")?;
+    let found = agent.call("search", json!({"query": query})).await?;
+    let documents = found["groups"][0]["hits"]
+        .as_array()
+        .context("no documents")?;
     Ok(documents.iter().map(|found| found["id"].clone()).collect())
 }
 

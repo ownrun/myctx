@@ -8,32 +8,34 @@ use myctx_connector_host::store::{
     get_user_connected_account, insert_audit_event,
 };
 use myctx_connector_host::sync::{
-    ImportOptions, ImportOutcome, ImportRequest, TestFailure, account_of_item,
+    ImportOptions, ImportOutcome, ImportRequest, NoPage, TestFailure, account_of_item,
 };
 use myctx_connector_host::{
     ConnectedAccountDraft, ConnectedAccountRecord, ConnectedAccountsHandle, EmailFeedHit,
-    EmailFeedRequest, SyncAuditContext,
+    EmailFeedOutcome, EmailFeedRequest, SyncAuditContext,
 };
 use myctx_records::imports::ImportLink;
 use myctx_types::{
     AccountAccess, AuditReason, AuthScope, ConnectedAccountItem, ConnectedAccountName,
-    ConnectedAccountUuid, ConnectorKind, DocumentTitle, ImapFolder, MAX_QUERY_CHARS, RecordPrefix,
-    SpaceName, SyncMode, Tag,
+    ConnectedAccountStatusFilter, ConnectedAccountUuid, ConnectorKind, DocumentTitle, ImapFolder,
+    MAX_QUERY_CHARS, RecordPrefix, SpaceName, SyncMode, Tag,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
 use super::{ToolDeps, json_success, reject_if, require_field, require_scopes};
 use crate::schema::connected_accounts::{
-    ConnectedAccountSearchHit, GetAccountItemInput, GetAccountItemOutput, HitDetails,
-    ImportAccountItemsInput, ImportAccountItemsOutput, ItemDetails, ManageConnectedAccountAction,
-    ManageConnectedAccountInput, ManageConnectedAccountSetupLinkOutput,
-    ManageConnectedAccountSyncOutput, ManageConnectedAccountTestOutput,
-    ManageConnectedAccountTriageOutput, NotSearched, SearchAccountItemsInput,
-    SearchAccountItemsOutput, SearchConnectedAccountStatus, SetupUrl, parse_opt_imap_date_filter,
-    validate_imap_search_term,
+    ConnectedAccountSearchHit, GetConnectedItemInput, GetConnectedItemOutput, HitDetails,
+    ImportConnectedItemsInput, ImportConnectedItemsOutput, ItemDetails,
+    ManageConnectedAccountAction, ManageConnectedAccountInput,
+    ManageConnectedAccountSetupLinkOutput, ManageConnectedAccountSyncOutput,
+    ManageConnectedAccountTestOutput, ManageConnectedAccountTriageOutput, NotSearched, SetupUrl,
+    parse_opt_imap_date_filter, validate_imap_search_term,
 };
 use crate::schema::records::read::MAX_GET_TEXT_CHARS;
+use crate::schema::search::{
+    SearchGroup, SearchHits, SearchInput, SearchPlace, SearchState, SearchedAccount,
+};
 use crate::schema::{parse_opt_uuid, parse_uuid};
 
 const WRITE: [AuthScope; 2] = [AuthScope::ContextRead, AuthScope::ContextWrite];
@@ -152,9 +154,6 @@ fn parse_items(items: Vec<String>) -> Result<Vec<ConnectedAccountItem>, ServiceE
 fn map_feed_hit(mut h: EmailFeedHit) -> ConnectedAccountSearchHit {
     let document = h.document.take();
     ConnectedAccountSearchHit {
-        account_id: h.connected_account_id,
-        account_name: h.connected_account_name.clone(),
-        kind: h.kind,
         item: h.item.clone(),
         import_status: h.import_status,
         existing_document_id: h.existing_document_id,
@@ -167,81 +166,109 @@ fn map_feed_hit(mut h: EmailFeedHit) -> ConnectedAccountSearchHit {
     }
 }
 
-pub async fn search_account_items(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    input: SearchAccountItemsInput,
-) -> Result<CallToolResult, ServiceError> {
-    let (enabled, closed) = may_use(deps, auth, &[AuthScope::ContextRead]).await?;
-    let account_id = parse_opt_uuid(input.account_id.as_deref(), "account_id")?;
-    account_id.map_or(Ok(()), |id| closed.check(id))?;
-    let folder = ImapFolder::try_optional(input.folder.as_deref())?
-        .map(|folder| folder.as_part())
-        .transpose()?;
-    let query = validate_imap_search_term(input.query.as_deref(), "query", MAX_QUERY_CHARS)?;
-    let from = validate_imap_search_term(input.from.as_deref(), "from", 254)?;
-    let since = parse_opt_imap_date_filter(input.since.as_deref(), "since")?;
-    let before = parse_opt_imap_date_filter(input.before.as_deref(), "before")?;
-    let limit = input.limit.unwrap_or(15);
-    if !(1..=30).contains(&limit) {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "`limit` must be between 1 and 30.",
-        ));
-    }
-
-    let filtered = folder.is_some() || from.is_some() || since.is_some() || before.is_some();
+/// What `search` looks for in one connected account.
+pub(super) fn account_request(
+    account: &MyAccount,
+    input: &SearchInput,
+    limit: usize,
+) -> Result<EmailFeedRequest, ServiceError> {
     let request = EmailFeedRequest {
-        connected_account_id: account_id,
-        kind: input.kind,
-        folder,
-        query,
-        from,
-        since,
-        before,
+        connected_account_id: Some(account.id),
+        query: validate_imap_search_term(input.query.as_deref(), "query", MAX_QUERY_CHARS)?,
         status: input
             .status
-            .and_then(myctx_types::ConnectedAccountStatusFilter::into_status),
-        cursor: input.cursor,
-        limit: limit as usize,
+            .and_then(ConnectedAccountStatusFilter::into_status),
+        cursor: input.cursor.clone(),
+        limit,
         // Who asks for one mailbox wants to see what is new in it.
-        refresh: account_id.is_some(),
+        refresh: input.account_id.is_some(),
+        ..EmailFeedRequest::default()
     };
-    let outcome = enabled
-        .sync
-        .fetch_connected_accounts_feed(auth, &request)
-        .await?;
-    json_success(&SearchAccountItemsOutput {
-        connected_accounts: outcome
-            .connected_accounts
-            .into_iter()
-            .map(|s| SearchConnectedAccountStatus {
-                account_id: s.connected_account_id,
-                account_name: s.connected_account_name,
-                kind: s.kind,
-                folder: s.folder,
-                ok: s.ok,
-                error: s.error,
-                hit_count: s.hit_count,
-                new_count: s.new_count,
-            })
-            .collect(),
-        items: outcome.messages.into_iter().map(map_feed_hit).collect(),
-        next_cursor: outcome.next_cursor,
-        not_searched: closed.not_searched(|kind| {
-            account_id.is_none()
-                && input.kind.is_none_or(|wanted| wanted == kind)
-                && deps.connections.has_items(kind)
-                // The search skips a system without these filters anyway.
-                && (!filtered || deps.connections.can_filter(kind))
-        }),
+    if place_of(account.kind) != Some(SearchPlace::Mail) {
+        return Ok(request);
+    }
+    Ok(EmailFeedRequest {
+        folder: ImapFolder::try_optional(input.folder.as_deref())?
+            .map(|folder| folder.as_part())
+            .transpose()?,
+        from: validate_imap_search_term(input.from.as_deref(), "from", 254)?,
+        since: parse_opt_imap_date_filter(input.since.as_deref(), "since")?,
+        before: parse_opt_imap_date_filter(input.before.as_deref(), "before")?,
+        ..request
     })
 }
 
-pub async fn get_account_item(
+/// Where `search` looks for an account. A password manager has a tool of its own.
+pub(super) fn place_of(kind: ConnectorKind) -> Option<SearchPlace> {
+    match kind {
+        ConnectorKind::Imap => Some(SearchPlace::Mail),
+        ConnectorKind::Paperless => Some(SearchPlace::ConnectedFiles),
+        ConnectorKind::Bitwarden => None,
+    }
+}
+
+/// `waited`: the search asked others first, so this one can have more time alone.
+pub(super) fn account_group(
+    account: MyAccount,
+    place: SearchPlace,
+    found: Result<EmailFeedOutcome, NoPage>,
+    waited: bool,
+) -> SearchGroup {
+    let searched = SearchedAccount {
+        account_id: account.id,
+        account_name: account.name,
+        folder: None,
+    };
+    let found = match found {
+        Ok(found) => found,
+        Err(why) => {
+            let (state, error) = match (why, waited) {
+                (NoPage::Late, true) => (
+                    SearchState::TimedOut,
+                    "It did not answer in time. Try it alone with `account_id`.",
+                ),
+                (NoPage::Late, false) => (
+                    SearchState::TimedOut,
+                    "It did not answer in time. Try again later.",
+                ),
+                (NoPage::Gone, _) => (
+                    SearchState::Failed,
+                    "It was removed or closed for you during the search. See `orient`.",
+                ),
+            };
+            return SearchGroup::without_hits(place, searched, state, error.to_owned());
+        }
+    };
+    let status = found.connected_accounts.into_iter().next();
+    let (folder, error) = status.map(|status| (status.folder, status.error)).unzip();
+    let searched = SearchedAccount {
+        folder: folder.flatten(),
+        ..searched
+    };
+    if let Some(error) = error.flatten() {
+        return SearchGroup::without_hits(place, searched, SearchState::Failed, error);
+    }
+    SearchGroup {
+        hits: SearchHits::Items(found.messages.into_iter().map(map_feed_hit).collect()),
+        next_cursor: found.next_cursor,
+        ..SearchGroup::of(place, Some(searched))
+    }
+}
+
+pub(super) fn closed_group(account: MyAccount, place: SearchPlace) -> SearchGroup {
+    let why = why_not(account.access).to_owned();
+    let account = SearchedAccount {
+        account_id: account.id,
+        account_name: account.name,
+        folder: None,
+    };
+    SearchGroup::without_hits(place, account, SearchState::NotAllowed, why)
+}
+
+pub async fn get_connected_item(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: GetAccountItemInput,
+    input: GetConnectedItemInput,
 ) -> Result<CallToolResult, ServiceError> {
     let (enabled, closed) = may_use(deps, auth, &[AuthScope::ContextRead]).await?;
     let item = ConnectedAccountItem::try_new(input.item)?;
@@ -259,7 +286,7 @@ pub async fn get_account_item(
         .preview_item(auth, &item, max_text_chars as usize)
         .await?;
     let mut preview = outcome.preview;
-    json_success(&GetAccountItemOutput {
+    json_success(&GetConnectedItemOutput {
         account_id: outcome.connected_account_id,
         account_name: outcome.connected_account_name,
         kind: outcome.kind,
@@ -280,10 +307,10 @@ pub async fn get_account_item(
     })
 }
 
-pub async fn import_account_items(
+pub async fn import_connected_items(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: ImportAccountItemsInput,
+    input: ImportConnectedItemsInput,
 ) -> Result<CallToolResult, ServiceError> {
     let (enabled, closed) = may_use(deps, auth, &WRITE).await?;
     let items = parse_items(input.items)?;
@@ -339,12 +366,12 @@ pub async fn import_account_items(
     json_success(&map_import(outcome))
 }
 
-fn map_import(outcome: ImportOutcome) -> ImportAccountItemsOutput {
+fn map_import(outcome: ImportOutcome) -> ImportConnectedItemsOutput {
     let (external_uri, pdf_saved) = outcome
         .original
         .map(|original| (original.external_uri, original.file_saved))
         .unzip();
-    ImportAccountItemsOutput {
+    ImportConnectedItemsOutput {
         kind: outcome.kind,
         outcome: outcome.outcome,
         id: outcome.document_id,
@@ -575,7 +602,7 @@ async fn manage_connected_account_sync(
     reject_if(
         !enabled.sync.can_sync(src.kind),
         format!(
-            "Connected account '{}' never syncs. Use `search_account_items`, `get_account_item`, and `import_account_items` instead.",
+            "Connected account '{}' never syncs. Use `search`, `get_connected_item`, and `import_connected_items` instead.",
             src.name
         ),
     )?;
@@ -584,7 +611,7 @@ async fn manage_connected_account_sync(
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             format!(
-                "Connected account '{}' is configured for on-demand (manual) mode and does not bulk-sync. Use `search_account_items`, `get_account_item`, and `import_account_items` instead. The person can turn on automatic sync on the page `connected_accounts` of `orient.console_pages`.",
+                "Connected account '{}' is configured for on-demand (manual) mode and does not bulk-sync. Use `search`, `get_connected_item`, and `import_connected_items` instead. The person can turn on automatic sync on the page `connected_accounts` of `orient.console_pages`.",
                 src.name
             ),
         ));
@@ -727,4 +754,58 @@ async fn manage_connected_account_triage(
         action,
         import_statuses,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    fn mailbox() -> anyhow::Result<MyAccount> {
+        Ok(MyAccount {
+            id: ConnectedAccountUuid::now_v7(),
+            name: ConnectedAccountName::try_new("Gmail")?,
+            kind: ConnectorKind::Imap,
+            access: AccountAccess::Allow,
+        })
+    }
+
+    #[test]
+    fn only_a_search_in_one_account_does_not_use_the_cache() -> anyhow::Result<()> {
+        let account = mailbox()?;
+        let mut input = SearchInput::default();
+        assert!(!account_request(&account, &input, 10)?.refresh);
+        input.account_id = Some(account.id.to_string());
+        assert!(account_request(&account, &input, 10)?.refresh);
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::that_waited(NoPage::Late, true, "timed_out", "Try it alone")]
+    #[case::with_all_the_time(NoPage::Late, false, "timed_out", "Try again later")]
+    #[case::removed(NoPage::Gone, true, "failed", "was removed")]
+    fn an_account_without_a_page_says_why(
+        #[case] why: NoPage,
+        #[case] waited: bool,
+        #[case] state: &str,
+        #[case] says: &str,
+    ) -> anyhow::Result<()> {
+        let account = mailbox()?;
+        let group = account_group(account.clone(), SearchPlace::Mail, Err(why), waited);
+        let mut group = serde_json::to_value(group)?;
+        let error = group["error"].take();
+        assert!(
+            error.as_str().is_some_and(|error| error.contains(says)),
+            "{error}"
+        );
+        assert_eq!(
+            group,
+            json!({
+                "in": "mail", "account_id": account.id, "account_name": "Gmail",
+                "state": state, "error": null, "hits": []
+            })
+        );
+        Ok(())
+    }
 }

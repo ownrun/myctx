@@ -138,7 +138,14 @@ pub async fn the_list_of_a_password_manager(env: &TestServer) -> Result<()> {
     let start = env.tool_ok(&jwt, "orient", json!({})).await?;
     assert!(!start.to_string().contains("vault.example.com"), "{start}");
     let found = env
-        .tool_ok(&jwt, "search_account_items", json!({ "query": "shop" }))
+        .tool_ok(
+            &jwt,
+            "search",
+            json!({ "in": ["myctx", "mail", "connected_files"], "query": "shop" }),
+        )
+        .await?;
+    let logins = json!({ "account_id": connected_account["id"], "query": "shop" });
+    env.tool_err(&jwt, "search", logins, "INVALID_INPUT")
         .await?;
     assert!(!found.to_string().contains("Example shop"), "{found}");
     let manage = "manage_connected_account";

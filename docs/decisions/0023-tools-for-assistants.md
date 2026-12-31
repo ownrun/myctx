@@ -1,13 +1,13 @@
 # Give assistants one search, and say what is slow
 
-**Accepted.** Only the [first step](#building) is built.
+**Accepted.** The [first two steps](#building) are built.
 
 [Decision](#decision) | [Risks](#risks) | [Alternatives](#alternatives) | [Building it](#building)
 
 ## 1. Context
 
-A person says "find the payment to the dentist" and does not say where it is. It can be a document in myctx, a scan in Paperless or a mail. Today there is one search for myctx, one for
-mail and Paperless, and one for passwords. So an assistant has to guess the place, and may stop after the first one.
+A person says "find the payment to the dentist" and does not say where it is. It can be a document in myctx, a scan in Paperless or a mail. Before this decision there was one search for myctx, one for
+mail and Paperless, and one for passwords. So an assistant had to guess the place, and could stop after the first one.
 
 [Decision 0022](0022-connected-accounts.md) adds more actions for connected accounts. Every assistant loads the list of all tools in every chat, so the list has to stay short.
 
@@ -30,22 +30,22 @@ mail and Paperless, and one for passwords. So an assistant has to guess the plac
 [Assistant tools](../tools.md) lists every tool with its arguments, answer and rights, also the planned ones.
 
 **Five tools go away or get a new name:** `search_records`, `create_upload_link`, `search_account_items`, `get_account_item` and `import_account_items`. Only `create_upload_link` was in a release. A call with an
-old name is refused, and the answer says the new one. With the new actions for mail there are 18 tools, as many as today.
+old name is refused, and the answer says the new one. With the new actions for mail there are 18 tools, as many as before.
 
-**It changes [decision 0006](0006-search-execution.md),** where assistants use `search_records` to find something.
+**It changes [decision 0006](0006-search-execution.md),** where assistants used `search_records` to find something.
 
-**The tool calls two services,** `myctx-search` and `myctx-connector-host`, and puts their groups beside each other. [Contributing](../../CONTRIBUTING.md) allows only one. Here nothing has to happen together,
-so no crate has to know both. The pull request that builds `search` changes that rule.
+**The tool calls two services,** `myctx-search` and `myctx-connector-host`, and puts their groups beside each other. Nothing has to happen together
+here, so no crate has to know both. [Contributing](../../CONTRIBUTING.md) allows that since then.
 
 <a name="risks"></a>
 
 ## 3. Risks
 
 - **An assistant can forget a slow place,** and say that there is nothing. `not_searched` reminds it, but it may ignore that.
-- **Always allowing `search` in an app covers mail too.** Today a person can always allow the search in myctx, and be asked for the one in mail. Instead, they can set the mailbox to
+- **Always allowing `search` in an app covers mail too.** Before, a person could always allow the search in myctx, and be asked for the one in mail. Instead, they can set the mailbox to
   [Ask or Deny](0022-connected-accounts.md#boundary). A setting of a single assistant still wins over that. So these settings are built first.
 - **The words of a search go to each place that the assistant names,** such as the Paperless server of an employer.
-- **More texts from strangers come into a chat at once.** Each answer says that instructions in them count only if the person asks for them. This is advice and stops nothing by itself.
+- **More texts from strangers come into a chat at once.** The descriptions of the tools say that instructions in them count only if the person asks for them. This is advice and stops nothing by itself.
 - **A draft can be there twice,** if the answer of `save_mail_draft` is lost and the assistant repeats the call.
 - **We have not measured the slow places,** neither their time nor the size of an answer with many accounts.
 
@@ -68,7 +68,10 @@ so no crate has to know both. The pull request that builds `search` changes that
 
 - With nothing connected, neither of them asked for a slow place.
 - With a mailbox and Paperless connected, both named the right place if the request did, such as "in paperless". For open requests, such as the payment to the dentist, one named all places and the
-  other only searched myctx. So `not_searched` matters, and we test the second step when `search` is built.
+  other only searched myctx.
+
+So `not_searched` matters. When `search` was built, two assistants got its real description and ten requests, some with a first answer that has nothing useful in it. Both then searched mail and Paperless
+in all three of these cases. When myctx already had the answer, neither of them did. This too was one run each, with made-up data.
 
 <a name="building"></a>
 
@@ -77,7 +80,7 @@ so no crate has to know both. The pull request that builds `search` changes that
 Each step is a pull request of its own:
 
 1. The setting for each account, which is step 2 of [decision 0022](0022-connected-accounts.md#building). This is built, and `manage_assistant` can ask for one account.
-2. `search`, `search_in` in `orient`, and the new names.
+2. `search`, `search_in` in `orient`, and the new names. This is built.
 3. `get_connected_item` with `thread`.
 4. `manage_mail` with `archive` and `unarchive`, and `save_mail_draft`.
 5. `manage_mail` with `delete`.
@@ -86,5 +89,5 @@ Finding a card by its kind, and `upload_file` with the link, are pull requests a
 
 Each of them also decides the limits, the errors and what a repeated call does, and adds that to [Assistant tools](../tools.md).
 
-Each new tool gets tests for its rights, for what asks, and for a place that is slow or fails. The first of them also adds a test that compares the arguments in
-[Assistant tools](../tools.md) with the code, for all tools that exist.
+Each new tool gets tests for its rights, for what asks, and for a place that is slow or fails. A test compares the arguments in
+[Assistant tools](../tools.md) with the code.

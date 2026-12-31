@@ -4,6 +4,8 @@ use std::time::Duration;
 use anyhow::Context as _;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
+use myctx_connector_host::ConnectedAccountSyncEngine;
+use myctx_connector_host::options::SyncOptions;
 use myctx_sealing::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::FileStore;
@@ -22,7 +24,7 @@ use crate::schema::records::links::{ManageRecordLinksAction, ManageRecordLinksIn
 use crate::schema::records::manage::{ManageRecordAction, ManageRecordInput};
 use crate::schema::records::read::GetRecordInput;
 use crate::schema::records::save::SaveRecordInput;
-use crate::schema::search::{OrientInput, SearchRecordsInput};
+use crate::schema::search::{OrientInput, SearchInput};
 use crate::schema::transfers::{CreateUploadLinkInput, UploadFileInput};
 
 fn test_file_options() -> FileOptions {
@@ -63,6 +65,25 @@ pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
     }
 }
 
+pub fn with_accounts(deps: ToolDeps, pools: DbPools) -> ToolDeps {
+    let sync = Arc::new(ConnectedAccountSyncEngine::new(
+        SyncOptions {
+            max_message_bytes: 100_000,
+            max_blob_bytes: 1_000_000,
+            max_connected_accounts_per_user: 2,
+            allowed_private_hosts: Vec::new(),
+        },
+        pools,
+        Keys::default(),
+        deps.transfers.store().clone(),
+        myctx_connector_host::Connectors::new([]),
+    ));
+    ToolDeps {
+        connected_accounts: Some(ConnectedAccountsHandle { sync }),
+        ..deps
+    }
+}
+
 fn test_deps() -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
     let blob_dir = tempfile::Builder::new()
         .prefix("lc-mcp-tools-test-")
@@ -80,7 +101,7 @@ fn test_deps() -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
     let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
         blob_dir.path().to_path_buf(),
     )?);
-    Ok((deps_with(&pools, blobs), blob_dir))
+    Ok((with_accounts(deps_with(&pools, blobs), pools), blob_dir))
 }
 
 #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
@@ -176,7 +197,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     let vault_read = auth_with_scopes(&[AuthScope::VaultRead])?;
     let nothing = auth_with_scopes(&[])?;
 
-    // 1. get_record requires context:read, orient that or vault:read, and some filters of search_records too
+    // 1. get_record requires context:read, orient that or vault:read, and some filters of search too
     let err = orient(&deps, &nothing, OrientInput::default())
         .await
         .err()
@@ -186,27 +207,27 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     // Without the right to find documents, an empty list would look like a document without files.
     let document = Some(Uuid::now_v7().to_string());
     for input in [
-        SearchRecordsInput {
+        SearchInput {
             kind: Some(RecordKind::Document),
-            ..SearchRecordsInput::default()
+            ..SearchInput::default()
         },
-        SearchRecordsInput {
+        SearchInput {
             document_id: document,
-            ..SearchRecordsInput::default()
+            ..SearchInput::default()
         },
-        SearchRecordsInput {
+        SearchInput {
             attached: Some(false),
-            ..SearchRecordsInput::default()
+            ..SearchInput::default()
         },
-        SearchRecordsInput {
+        SearchInput {
             shared_with: Some("bob".into()),
-            ..SearchRecordsInput::default()
+            ..SearchInput::default()
         },
     ] {
-        let err = search_records(&deps, &vault_read, input)
+        let err = search(&deps, &vault_read, input)
             .await
             .err()
-            .context("search_records must not hide that the right is missing")?;
+            .context("search must not hide that the right is missing")?;
         assert_insufficient_scope(err, &["context:read"])?;
     }
 
@@ -406,10 +427,10 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("get_record must reject a token without a scope")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
-    let err = search_records(&deps, &nothing, SearchRecordsInput::default())
+    let err = search(&deps, &nothing, SearchInput::default())
         .await
         .err()
-        .context("search_records must reject a token without a scope")?;
+        .context("search must reject a token without a scope")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
     let upload_link = |document_id: Option<String>| CreateUploadLinkInput {

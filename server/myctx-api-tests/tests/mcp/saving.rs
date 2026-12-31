@@ -131,7 +131,7 @@ pub async fn a_long_text(env: &TestServer) -> Result<()> {
         .await?;
     let id = json_str(&saved, "id")?;
     let found = env
-        .tool_ok(&jwt, "search_records", json!({ "query": "lighthouse" }))
+        .search_records(&jwt, json!({ "query": "lighthouse" }))
         .await?;
     let hit = &json_arr(&found, "records")?[0];
     assert_eq!(hit["id"], id);

@@ -13,6 +13,7 @@ mod types;
 use std::sync::Mutex;
 
 use anyhow::Result;
+pub use feed::{MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS, NoPage, account_of_cursor};
 pub use import::query_connected_account_import_stats;
 pub use item::account_of_item;
 pub use management::TestFailure;

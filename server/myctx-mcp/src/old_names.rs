@@ -7,22 +7,26 @@ use serde_json::Value;
 type OldName = (&'static str, &'static str, &'static str);
 
 const TOOLS: &[(&str, &str)] = &[
-    ("search_documents", "search_records"),
-    ("search_files", "search_records"),
+    ("search_documents", "search"),
+    ("search_files", "search"),
+    ("search_records", "search"),
     ("get_document", "get_record"),
     ("get_file", "get_record"),
     ("save_document", "save_record"),
     ("manage_document", "manage_record"),
     ("manage_document_access", "manage_record_access"),
     ("manage_document_links", "manage_record_links"),
-    ("search_sources", "search_account_items"),
-    ("get_source_document", "get_account_item"),
-    ("import_source_document", "import_account_items"),
+    ("search_sources", "search"),
+    ("get_source_document", "get_connected_item"),
+    ("import_source_document", "import_connected_items"),
     ("manage_source", "manage_connected_account"),
-    ("search_plugin_items", "search_account_items"),
-    ("get_plugin_item", "get_account_item"),
-    ("import_plugin_items", "import_account_items"),
+    ("search_plugin_items", "search"),
+    ("get_plugin_item", "get_connected_item"),
+    ("import_plugin_items", "import_connected_items"),
     ("manage_plugin", "manage_connected_account"),
+    ("search_account_items", "search"),
+    ("get_account_item", "get_connected_item"),
+    ("import_account_items", "import_connected_items"),
 ];
 
 const ACTIONS: &[OldName] = &[
@@ -49,11 +53,11 @@ const SHARE_NEW: &str = "`manage_record_access` with `action: share` after you s
 const SET_ROLE: &str = "`set_role` with `ids`, `role`, and `member` or `circle`";
 const UNSHARE: &str = "`unshare` with `ids`, and `member` or `circle`";
 const ORIENT: &str = "`orient`, which lists the circles and the names of the archived ones";
-const LISTS: &str = "`search_records`, which has a `limit` and pages";
-const EXPIRING: &str = "`expiring_within_days` of `search_records`, which includes what is overdue";
+const LISTS: &str = "`search`, which has a `limit` and pages";
+const EXPIRING: &str = "`expiring_within_days` of `search`, which includes what is overdue";
 const USE_ACCOUNT: &str = "`use_account` with the ID of one account of `connected_accounts` in `orient`, to ask for it. Only the person can take an account away, on its page";
-const ITEM: &str = "`item` from `search_account_items`";
-const ITEMS: &str = "`items` from `search_account_items`";
+const ITEM: &str = "`item` from `search`";
+const ITEMS: &str = "`items` from `search`";
 
 const INPUTS: &[OldName] = &[
     ("orient", "recent_limit", LISTS),
@@ -63,8 +67,8 @@ const INPUTS: &[OldName] = &[
         "`orient` without it. The lists of tags and prefixes have a fixed length now",
     ),
     ("orient", "expiring_days", EXPIRING),
-    ("search_records", "include_overdue", EXPIRING),
-    ("search_records", "include_archived", "`archived`"),
+    ("search", "include_overdue", EXPIRING),
+    ("search", "include_archived", "`archived`"),
     ("get_record", "file_id", "`id`"),
     (
         "get_record",
@@ -84,25 +88,25 @@ const INPUTS: &[OldName] = &[
     ("manage_circle", "auto_co_own", "`joint_ownership`"),
     ("manage_record_access", "id", "`ids`"),
     ("manage_record_access", "access", "`role`"),
-    ("search_account_items", "source_id", "`account_id`"),
-    ("search_account_items", "plugin_id", "`account_id`"),
-    ("get_account_item", "source_id", ITEM),
-    ("get_account_item", "paperless_document_id", ITEM),
-    ("get_account_item", "folder", ITEM),
-    ("get_account_item", "uid", ITEM),
-    ("get_account_item", "uidvalidity", ITEM),
-    ("get_account_item", "max_body_chars", "`max_text_chars`"),
-    ("import_account_items", "source_id", ITEMS),
-    ("import_account_items", "paperless_document_id", ITEMS),
-    ("import_account_items", "folder", ITEMS),
-    ("import_account_items", "uid", ITEMS),
-    ("import_account_items", "uidvalidity", ITEMS),
-    ("import_account_items", "thread_messages", ITEMS),
-    ("import_account_items", "save_attachments", "`save_files`"),
+    ("search", "source_id", "`account_id`"),
+    ("search", "plugin_id", "`account_id`"),
+    ("get_connected_item", "source_id", ITEM),
+    ("get_connected_item", "paperless_document_id", ITEM),
+    ("get_connected_item", "folder", ITEM),
+    ("get_connected_item", "uid", ITEM),
+    ("get_connected_item", "uidvalidity", ITEM),
+    ("get_connected_item", "max_body_chars", "`max_text_chars`"),
+    ("import_connected_items", "source_id", ITEMS),
+    ("import_connected_items", "paperless_document_id", ITEMS),
+    ("import_connected_items", "folder", ITEMS),
+    ("import_connected_items", "uid", ITEMS),
+    ("import_connected_items", "uidvalidity", ITEMS),
+    ("import_connected_items", "thread_messages", ITEMS),
+    ("import_connected_items", "save_attachments", "`save_files`"),
     (
         "manage_connected_account",
         "source_id",
-        "`account_id`, but for `dismiss` and `undismiss` only `items` from `search_account_items`",
+        "`account_id`, but for `dismiss` and `undismiss` only `items` from `search`",
     ),
     ("manage_connected_account", "plugin_id", "`account_id`"),
     ("manage_connected_account", "external_key", ITEMS),
@@ -152,7 +156,9 @@ mod tests {
     #[rstest]
     #[case::tool("get_file", json!({ "file_id": "1" }), "`get_record`")]
     #[case::plugin_tool("manage_plugin", json!({ "action": "sync" }), "`manage_connected_account`")]
-    #[case::source_tool("search_sources", json!({ "query": "x" }), "`search_account_items`")]
+    #[case::source_tool("search_sources", json!({ "query": "x" }), "`search`")]
+    #[case::two_searches("search_account_items", json!({ "kind": "imap" }), "`search`")]
+    #[case::renamed("get_account_item", json!({ "item": "x" }), "`get_connected_item`")]
     #[case::plugin("get_password", json!({ "plugin_id": "1" }), "`account_id`")]
     #[case::switch("manage_assistant", json!({ "use_passwords": true }), "`use_account`")]
     #[case::action("manage_record", json!({ "action": "move_space" }), "`action: move`")]
@@ -161,8 +167,8 @@ mod tests {
     #[case::member("manage_circle", json!({ "action": "invite" }), "`add_member`")]
     #[case::dismiss("manage_connected_account", json!({ "action": "dismiss", "source_id": "1", "external_key": "x" }), "`undismiss` only `items`")]
     #[case::key("manage_connected_account", json!({ "action": "undismiss", "external_key": "x" }), "`items`")]
-    #[case::item("import_account_items", json!({ "uid": 1 }), "`items`")]
-    #[case::without_arguments("search_files", Value::Null, "`search_records`")]
+    #[case::item("import_connected_items", json!({ "uid": 1 }), "`items`")]
+    #[case::without_arguments("search_files", Value::Null, "`search`")]
     fn an_old_name_is_refused_with_the_new_one(
         #[case] tool: &str,
         #[case] arguments: Value,

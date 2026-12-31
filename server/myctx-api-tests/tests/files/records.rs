@@ -283,9 +283,7 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
         assert_eq!(shown["ends_on"], "2027-01-31T00:00:00Z", "{shown}");
         assert_eq!(shown["version"], 1, "{shown}");
     }
-    let found = env
-        .tool_ok(&jwt, "search_records", json!({"query": "flat"}))
-        .await?;
+    let found = env.search_records(&jwt, json!({"query": "flat"})).await?;
     assert_eq!(
         found["records"].as_array().map(Vec::len),
         Some(3),

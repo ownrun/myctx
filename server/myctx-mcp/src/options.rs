@@ -1,5 +1,7 @@
 //! What the tools need to know. The caller reads its settings, checks them and fills in this type.
 
+use std::time::Duration;
+
 #[derive(Debug, Clone)]
 pub struct McpOptions {
     /// The address of the server in the browser, without a slash at the end.
@@ -10,6 +12,9 @@ pub struct McpOptions {
     pub allowed_origins: Vec<String>,
     /// The limit for one request.
     pub max_request_body_bytes: usize,
+    /// How long a search may wait for the connected accounts, all together. Shorter than the limit for one request, or a
+    /// slow mailbox would cost the whole answer.
+    pub slow_search_time: Duration,
     /// Put an image into the answer if the assistant asks for it.
     pub allow_inline_images: bool,
     /// The limit for such an image.
@@ -24,6 +29,7 @@ pub fn test_options() -> McpOptions {
         allowed_host: "ctx.example.com".to_owned(),
         allowed_origins: vec!["https://chat.example.com:443".to_owned()],
         max_request_body_bytes: 400,
+        slow_search_time: Duration::from_secs(12),
         allow_inline_images: true,
         max_inline_image_bytes: 1_000,
     }

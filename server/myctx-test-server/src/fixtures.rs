@@ -16,7 +16,7 @@ use myctx_blobs::BlobStore;
 use myctx_caller::Caller;
 use myctx_config::stores::open_registry;
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
-use myctx_connector_host::ConnectedAccountSyncEngine;
+use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
 use myctx_identity::db::{NewWebSession, create_web_session};
 use myctx_identity::{CsrfSecret, OAuthState, SessionToken};
 use myctx_schema_tests::{
@@ -664,10 +664,14 @@ allowed_private_hosts = ["127.0.0.1"]
     }
 
     pub fn mcp_router(&self) -> Result<Router> {
-        self.mcp_router_with(self.config.clone())
+        self.mcp_router_with(self.config.clone(), None)
     }
 
-    fn mcp_router_with(&self, config: Arc<Config>) -> Result<Router> {
+    fn mcp_router_with(
+        &self,
+        config: Arc<Config>,
+        connected_accounts: Option<ConnectedAccountsHandle>,
+    ) -> Result<Router> {
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), self.pools.clone())?);
         build_app(ServerComponents {
             files: Arc::new(FilesState::new(
@@ -680,7 +684,7 @@ allowed_private_hosts = ["127.0.0.1"]
             pools: self.pools.clone(),
             keys: self.keys.clone(),
             oauth,
-            connected_accounts: None,
+            connected_accounts,
         })
     }
 
@@ -689,7 +693,7 @@ allowed_private_hosts = ["127.0.0.1"]
             .await
     }
 
-    // Independent auth cache and MCP service backed by the same deployment.
+    // Independent auth cache and MCP service backed by the same deployment, without connected accounts.
     pub async fn tool_on_replica(
         &self,
         config: Arc<Config>,
@@ -697,7 +701,24 @@ allowed_private_hosts = ["127.0.0.1"]
         name: &str,
         arguments: Value,
     ) -> Result<Value> {
-        let app = self.mcp_router_with(config)?;
+        let app = self.mcp_router_with(config, None)?;
+        self.tool_on(app, jwt, name, arguments).await
+    }
+
+    /// The same with connected accounts.
+    pub async fn tool_with_accounts(
+        &self,
+        config: Arc<Config>,
+        jwt: &str,
+        name: &str,
+        arguments: Value,
+    ) -> Result<Value> {
+        let sync = self.sync_engine.clone();
+        let app = self.mcp_router_with(config, Some(ConnectedAccountsHandle { sync }))?;
+        self.tool_on(app, jwt, name, arguments).await
+    }
+
+    async fn tool_on(&self, app: Router, jwt: &str, name: &str, arguments: Value) -> Result<Value> {
         let request = http::Request::post("/mcp")
             .header(header::HOST, self.config.server.public_host()?)
             .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
@@ -724,6 +745,15 @@ allowed_private_hosts = ["127.0.0.1"]
         let (is_err, payload, _) = self.call_tool(jwt, name, arguments).await?;
         assert!(!is_err, "tool {name} failed unexpectedly: {payload}");
         Ok(payload)
+    }
+
+    /// The group of myctx in the answer of `search`, with its hits as `records`, like in the answer of the console.
+    pub async fn search_records(&self, jwt: &str, arguments: Value) -> Result<Value> {
+        let mut found = self.tool_ok(jwt, "search", arguments).await?;
+        let mut group = found["groups"][0].take();
+        assert_eq!(group["in"], "myctx", "{group}");
+        group["records"] = group["hits"].take();
+        Ok(group)
     }
 
     pub async fn tool_err(

@@ -1,4 +1,8 @@
 //! Mail and Paperless documents become records, and their attachments become files in the same place.
+
+use std::sync::Arc;
+use std::time::Duration;
+
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -9,6 +13,7 @@ use myctx_records::texts::RowSealed as _;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,
 };
+use myctx_test_server::mocks::SLOW_MAIL_SERVER;
 use myctx_types::{
     ApprovalTime, ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, RecordUuid,
 };
@@ -391,7 +396,7 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     let refused = env
         .tool_err(
             &jwt,
-            "import_account_items",
+            "import_connected_items",
             more(&[202, 203, 204]),
             "APPROVAL_REQUIRED",
         )
@@ -406,7 +411,7 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
     let second = env
-        .tool_ok(&jwt, "import_account_items", more(&[202, 203, 204]))
+        .tool_ok(&jwt, "import_connected_items", more(&[202, 203, 204]))
         .await?;
     assert_eq!(second["id"], *id);
     assert_eq!(second["messages_imported"], 3);
@@ -428,7 +433,7 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     // The attachment was deleted. The next reply does not bring it back.
     delete(&alice, &file).await?;
     let third = env
-        .tool_ok(&jwt, "import_account_items", more(&[202, 203, 204, 205]))
+        .tool_ok(&jwt, "import_connected_items", more(&[202, 203, 204, 205]))
         .await?;
     assert_eq!(third["id"], *id);
     assert_eq!(third["messages_imported"], 4);
@@ -452,7 +457,7 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
 pub async fn replies_to_changed_conversations(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let connected_account = mail_connected_account(&alice, "manual").await?;
-    let save = "import_account_items";
+    let save = "import_connected_items";
     let import =
         |uids: &[u32]| json!({ "items": mails(&connected_account, uids), "reason": "test" });
     let first = env.tool_ok(&jwt, save, import(&[202, 203])).await?;
@@ -550,7 +555,7 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     for import in [&email, &lease] {
         env.tool_err(
             &jwt,
-            "import_account_items",
+            "import_connected_items",
             import.clone(),
             "WRITE_ACCESS_DENIED",
         )
@@ -578,7 +583,7 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     let mut left_out = Vec::new();
     for import in [&email, &lease] {
         let done = env
-            .tool_ok(&no_files, "import_account_items", import.clone())
+            .tool_ok(&no_files, "import_connected_items", import.clone())
             .await?;
         assert_eq!(done["outcome"], "created");
         assert_eq!(done["file_ids"], json!([]));
@@ -602,7 +607,7 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     assert_eq!(written, (true, 1));
     for ((import, prefix), left_out) in [(email, "Receipts"), (lease, "")].into_iter().zip(left_out)
     {
-        let done = env.tool_ok(&jwt, "import_account_items", import).await?;
+        let done = env.tool_ok(&jwt, "import_connected_items", import).await?;
         assert_eq!(done["attachments_not_allowed"], json!([]));
         let document = record(&alice, &done["id"]).await?;
         let file = attached(&alice, &done["id"]).await?;
@@ -631,12 +636,11 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     let item = mail(&mailbox, 202);
     let search = json!({ "account_id": mailbox });
     let link = json!({ "action": "setup_link", "kind": "imap" });
-    let (find, manage) = ("search_account_items", "manage_assistant");
+    let (find, manage) = ("search", "manage_assistant");
     let calls = [
-        (find, search.clone()),
-        ("get_account_item", json!({ "item": item })),
+        ("get_connected_item", json!({ "item": item })),
         (
-            "import_account_items",
+            "import_connected_items",
             json!({ "items": [item], "reason": "test" }),
         ),
         (
@@ -664,6 +668,16 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
                 assert_eq!(*named, json!(mailbox), "{tool}: {refused}");
             }
         }
+        // A search has other places too, so only the group of the mailbox says it.
+        if code != "ACCOUNT_NOT_ALLOWED" {
+            env.tool_err(jwt, find, search.clone(), code).await?;
+            return Ok(());
+        }
+        let found = env.tool_ok(jwt, find, search.clone()).await?;
+        let group = &found["groups"][0];
+        assert_eq!(group["account_id"], json!(mailbox), "{found}");
+        assert_eq!(group["state"], "not_allowed", "{found}");
+        assert_eq!(group["hits"], json!([]), "{found}");
         anyhow::Ok(())
     };
     let account = async |jwt: &str| {
@@ -695,17 +709,20 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
         account(&jwt).await?,
         json!({ "id": mailbox, "kind": "imap", "name": seen["name"], "access": "ask" })
     );
-    let found = env.tool_ok(&jwt, find, json!({})).await?;
-    assert_eq!(found["items"], json!([]));
-    assert_eq!(found["not_searched"][0]["account_id"], json!(mailbox));
-    assert_eq!(found["not_searched"][0]["access"], "ask");
-    let hint = json_str(&found["not_searched"][0], "message")?;
+    let found = env.tool_ok(&jwt, find, json!({ "in": ["mail"] })).await?;
+    let hint = json_str(&found["groups"][0], "error")?;
     assert!(hint.contains("`use_account`"), "{hint}");
-    let scans = env
-        .tool_ok(&jwt, find, json!({ "kind": "paperless" }))
-        .await?;
-    assert!(scans.get("not_searched").is_none(), "{scans}");
-    // Paperless cannot search by sender, so asking for it would not help.
+    assert!(found.get("not_searched").is_none(), "{found}");
+    // A search in myctx names the mailbox, and so does one for documents where the person has no Paperless.
+    let slow = json!([{ "in": "mail", "speed": "slow", "accounts": [seen["name"]] }]);
+    let found = env.tool_ok(&jwt, find, json!({})).await?;
+    assert_eq!(found["not_searched"], slow, "{found}");
+    assert!(found.get("not_connected").is_none(), "{found}");
+    let scans = json!({ "in": ["connected_files"] });
+    let scans = env.tool_ok(&jwt, find, scans).await?;
+    assert_eq!(scans["groups"], json!([]));
+    assert_eq!(scans["not_connected"], json!(["connected_files"]));
+    assert_eq!(scans["not_searched"], slow, "{scans}");
     let paperless = alice
         .post_json(
             "/api/connected-accounts",
@@ -722,17 +739,16 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
             StatusCode::OK,
         )
         .await?;
-    let left_out = async |search: Value| {
-        let found = env.tool_ok(&jwt, find, search).await?;
-        anyhow::Ok(json_arr(&found, "not_searched")?.len())
-    };
-    assert_eq!(left_out(json!({})).await?, 2);
-    assert_eq!(left_out(json!({ "from": "shop" })).await?, 1);
+    let found = env.tool_ok(&jwt, find, json!({})).await?;
+    assert_eq!(json_arr(&found, "not_searched")?.len(), 2, "{found}");
+    // Myctx does not know who sent a mail.
+    env.tool_err(&jwt, find, json!({ "from": "shop" }), "INVALID_INPUT")
+        .await?;
     alice.delete_json(&paperless, None, StatusCode::OK).await?;
     env.tool_ok(&jwt, "manage_connected_account", link.clone())
         .await?;
     let saved = env
-        .tool_ok(&jwt, "search_records", json!({ "kind": "document" }))
+        .search_records(&jwt, json!({ "kind": "document" }))
         .await?;
     let saved = json!({ "id": saved["records"][0]["id"] });
     env.tool_ok(&jwt, "get_record", saved).await?;
@@ -831,17 +847,25 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     env.tool_err(&jwt, manage, ask.clone(), "WRITE_ACCESS_DENIED")
         .await?;
     assert_eq!(account(&jwt).await?, Value::Null);
+    // It can still search in myctx, and hears nothing about the mailbox there or in `orient`.
+    let found = env.tool_ok(&jwt, find, json!({})).await?;
+    assert_eq!(found["groups"][0]["in"], "myctx");
+    assert!(found.get("not_searched").is_none(), "{found}");
+    let start = env.tool_ok(&jwt, "orient", json!({})).await?;
+    let only_myctx = json!([{ "in": "myctx", "speed": "fast" }]);
+    assert_eq!(start["search_in"], only_myctx);
     // Without it the settings count again, and the page of the request says so.
     let all = json!({ "selected_only": false, "reason": "find the ticket" });
     let asked = env.tool_err(&jwt, manage, all, "PERSON_REQUIRED").await?;
     let change = alice.answer_change(&asked, true).await?;
     let effects = change["effects"].to_string();
     assert!(effects.contains("accounts count again"), "{change}");
-    env.tool_ok(&jwt, find, search).await?;
+    env.tool_ok(&jwt, find, search.clone()).await?;
 
     // The sign-in still counts.
     let reads = sign_in("app", "context:read vault:read")?;
-    let (looks, changes) = calls.split_at(2);
+    env.tool_ok(&reads, find, search.clone()).await?;
+    let (looks, changes) = calls.split_at(1);
     for (tool, args) in looks {
         env.tool_ok(&reads, tool, args.clone()).await?;
     }
@@ -862,27 +886,122 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     Ok(())
 }
 
+/// The server has a short time limit here, and takes a sign-in that may only read files.
+pub async fn a_search_in_many_accounts(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let mut config = (*env.config).clone();
+    config.server.mcp_request_timeout = Duration::from_secs(3);
+    config.auth.external_as.required_scopes = vec!["vault:read".into()];
+    let config = Arc::new(config);
+    let search = async |jwt: &str, inputs: Value| {
+        env.tool_with_accounts(config.clone(), jwt, "search", inputs)
+            .await
+    };
+    let connect = async |name: &str, host: &str| -> Result<String> {
+        let mut mailbox = mail_payload(name, "super-secret-app-pw", "manual");
+        mailbox["system"]["imap"]["settings"]["host"] = json!(host);
+        let created = alice
+            .post_json("/api/connected-accounts", mailbox, StatusCode::CREATED)
+            .await?;
+        Ok(json_str(&created["connected_account"], "id")?.to_owned())
+    };
+    for number in 1..=14 {
+        connect(&format!("Mail {number:02}"), "imap.gmail.com").await?;
+    }
+    // They are asked by name, so this one has to wait for others.
+    let slow = connect("Slow", SLOW_MAIL_SERVER).await?;
+
+    // The slow one costs only its own part. 30 hits are for myctx, so each of the 15 mailboxes gives two.
+    let both = json!({ "in": ["myctx", "mail"], "query": "weekly", "limit": 30 });
+    let found = search(&jwt, both).await?;
+    let groups = json_arr(&found, "groups")?;
+    let seen: Vec<_> = groups
+        .iter()
+        .map(|group| {
+            let hits = group["hits"].as_array().map(Vec::len);
+            (
+                group["state"].as_str(),
+                hits,
+                group["next_cursor"].is_string(),
+            )
+        })
+        .collect();
+    let mut expected = vec![(Some("ok"), Some(2), true); 16];
+    expected[0] = (Some("ok"), Some(0), false);
+    expected[15] = (Some("timed_out"), Some(0), false);
+    assert_eq!(seen, expected, "{found}");
+    assert_eq!(groups[15]["account_id"], json!(slow));
+    assert!(json_str(&groups[15], "error")?.contains("Try it alone"));
+
+    // The next page goes on after these two, although one mailbox alone could give more.
+    let next = json!({
+        "in": ["mail"], "query": "weekly", "limit": 30, "cursor": groups[1]["next_cursor"]
+    });
+    let next = search(&jwt, next).await?;
+    assert_eq!(json_arr(&next, "groups")?.len(), 1, "{next}");
+    assert_eq!(json_arr(&next["groups"][0], "hits")?.len(), 1, "{next}");
+    assert_eq!(next["groups"][0]["hits"][0]["subject"], "Weekly 301");
+    let alone = json!({ "account_id": slow, "query": "weekly" });
+    let alone = search(&jwt, alone).await?;
+    assert_eq!(alone["groups"][0]["state"], "timed_out", "{alone}");
+    assert!(json_str(&alone["groups"][0], "error")?.contains("Try again later"));
+
+    // An app that may only read files does not hear of the mailboxes.
+    let files_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "vault:read")?;
+    let found = search(&files_only, json!({})).await?;
+    assert_eq!(found["groups"][0]["state"], "ok", "{found}");
+    assert!(found.get("not_searched").is_none(), "{found}");
+    let named = json!({ "in": ["mail"] });
+    let refused = search(&files_only, named).await?;
+    assert_eq!(refused["error"]["code"], "INSUFFICIENT_SCOPE", "{refused}");
+    Ok(())
+}
+
 /// Paging through a mailbox, choosing attachments and testing a connection.
 pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let connected_account = mail_connected_account(&alice, "manual").await?;
-    let search = async |inputs: Value| env.tool_ok(&jwt, "search_account_items", inputs).await;
+    let search = async |mut inputs: Value| {
+        if inputs["account_id"].is_null() {
+            inputs["in"] = json!(["mail"]);
+        }
+        let mut found = env.tool_ok(&jwt, "search", inputs).await?;
+        anyhow::Ok(found["groups"][0].take())
+    };
     let first = search(json!({ "query": "weekly", "limit": 2 })).await?;
-    assert_eq!(json_arr(&first, "items")?.len(), 2, "{first}");
+    assert_eq!(json_arr(&first, "hits")?.len(), 2, "{first}");
     let cursor = json_str(&first, "next_cursor")?;
     let second = search(json!({ "query": "weekly", "limit": 2, "cursor": cursor })).await?;
-    assert_eq!(json_arr(&second, "items")?.len(), 1, "{second}");
-    assert_eq!(second["items"][0]["subject"], "Weekly 301", "{second}");
+    assert_eq!(json_arr(&second, "hits")?.len(), 1, "{second}");
+    assert_eq!(second["hits"][0]["subject"], "Weekly 301", "{second}");
     assert!(second.get("next_cursor").is_none(), "{second}");
+    // Together with myctx, only the group of the cursor goes on.
+    let both = json!({ "in": ["mail", "myctx"], "query": "weekly", "cursor": cursor });
+    let both = env.tool_ok(&jwt, "search", both).await?;
+    assert_eq!(json_arr(&both, "groups")?.len(), 1, "{both}");
+    assert_eq!(both["groups"][0], second);
     // It goes on only with the search that it came from.
     for wrong in [
-        json!({ "query": "daily", "limit": 2, "cursor": cursor }),
-        json!({ "query": "weekly", "limit": 1, "cursor": cursor }),
-        json!({ "query": "weekly", "limit": 2, "cursor": "next" }),
+        json!({ "in": ["mail"], "query": "daily", "limit": 2, "cursor": cursor }),
+        json!({ "query": "weekly", "limit": 2, "cursor": cursor }),
+        json!({ "in": ["connected_files"], "query": "weekly", "limit": 2, "cursor": cursor }),
+        json!({ "in": ["mail"], "query": "weekly", "limit": 2, "cursor": "next" }),
     ] {
-        env.tool_err(&jwt, "search_account_items", wrong, "INVALID_INPUT")
-            .await?;
+        env.tool_err(&jwt, "search", wrong, "INVALID_INPUT").await?;
     }
+    for limit in [1, 30] {
+        search(json!({ "query": "weekly", "limit": limit })).await?;
+    }
+    for wrong in [
+        json!({ "limit": 0 }),
+        json!({ "limit": 31 }),
+        json!({ "in": ["mail"], "since": "2026-12-02", "before": "2026-12-02" }),
+        json!({ "account_id": connected_account, "in": ["myctx", "mail"] }),
+    ] {
+        env.tool_err(&jwt, "search", wrong, "INVALID_INPUT").await?;
+    }
+    let same = json!({ "account_id": connected_account, "in": ["mail"], "query": "daily" });
+    env.tool_ok(&jwt, "search", same).await?;
     // Somebody else hears about it what they hear about a connected account that does not exist.
     let bob = env.bob_jwt()?;
     let nowhere = "01950000-0000-7000-8000-00000000c404";
@@ -901,9 +1020,9 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
         ] {
             let item = item(id, &inside);
             for (tool, args) in [
-                ("get_account_item", json!({ "item": item })),
+                ("get_connected_item", json!({ "item": item })),
                 (
-                    "import_account_items",
+                    "import_connected_items",
                     json!({ "items": [item], "reason": "test" }),
                 ),
                 (
@@ -923,19 +1042,17 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
     assert_eq!(theirs, unknown);
     for cursor in [of_alice, &wrong] {
         let args = json!({ "account_id": connected_account, "query": "weekly", "limit": 2, "cursor": cursor });
-        env.tool_err(&bob, "search_account_items", args, "NOT_FOUND")
-            .await?;
+        env.tool_err(&bob, "search", args, "NOT_FOUND").await?;
     }
-    let args = json!({ "query": "weekly", "limit": 2, "cursor": cursor });
-    let nothing = env.tool_ok(&bob, "search_account_items", args).await?;
-    assert_eq!(nothing["items"], json!([]), "{nothing}");
+    let args = json!({ "in": ["mail"], "query": "weekly", "limit": 2, "cursor": cursor });
+    env.tool_err(&bob, "search", args, "INVALID_INPUT").await?;
     // The filter applies to one page, so an empty page does not mean that there is nothing more.
     let empty = search(json!({ "query": "weekly", "limit": 2, "status": "imported" })).await?;
-    assert_eq!(empty["items"], json!([]));
+    assert_eq!(empty["hits"], json!([]));
     assert!(empty["next_cursor"].is_string(), "{empty}");
 
     let read = json!({ "item": mail(&connected_account, 202) });
-    let shown = env.tool_ok(&jwt, "get_account_item", read).await?;
+    let shown = env.tool_ok(&jwt, "get_connected_item", read).await?;
     assert_eq!(shown["attachments"][0]["index"], 0);
     let import = |uid: u32, indices: Value| json!({ "items": [mail(&connected_account, uid)], "attachment_indices": indices, "reason": "test" });
     let mut without = import(202, json!([0]));
@@ -944,20 +1061,20 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
         "items": mails(&connected_account, &[202, 203]), "attachment_indices": [0], "reason": "test"
     });
     for wrong in [without, thread] {
-        env.tool_err(&jwt, "import_account_items", wrong, "INVALID_INPUT")
+        env.tool_err(&jwt, "import_connected_items", wrong, "INVALID_INPUT")
             .await?;
     }
     let imported = env
-        .tool_ok(&jwt, "import_account_items", import(202, json!([])))
+        .tool_ok(&jwt, "import_connected_items", import(202, json!([])))
         .await?;
     assert_eq!(imported["outcome"], "created");
     assert_eq!(imported["file_ids"], json!([]));
 
     // One of two attachments. A number that the email does not have imports nothing.
     let some = |index: usize| import(207, json!([index]));
-    env.tool_err(&jwt, "import_account_items", some(2), "INVALID_INPUT")
+    env.tool_err(&jwt, "import_connected_items", some(2), "INVALID_INPUT")
         .await?;
-    let imported = env.tool_ok(&jwt, "import_account_items", some(1)).await?;
+    let imported = env.tool_ok(&jwt, "import_connected_items", some(1)).await?;
     assert_eq!(imported["outcome"], "created", "{imported}");
     let file = attached(&alice, &imported["id"]).await?;
     assert_eq!(imported["file_ids"], json!([file["id"]]));
@@ -989,7 +1106,28 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
     let wrong = alice
         .post_json("/api/connected-accounts", wrong, StatusCode::CREATED)
         .await?;
-    let test = json!({ "action": "test", "account_id": wrong["connected_account"]["id"] });
+    let id = &wrong["connected_account"]["id"];
+    // The other mailbox still has its hits.
+    let found = json!({ "in": ["mail"], "query": "weekly" });
+    let found = env.tool_ok(&jwt, "search", found).await?;
+    json_arr(&found, "groups")?
+        .iter()
+        .try_for_each(|group| -> Result<()> {
+            let failed = group["account_id"] == *id;
+            assert_eq!(
+                group["state"],
+                if failed { "failed" } else { "ok" },
+                "{found}"
+            );
+            assert_eq!(group["error"].is_string(), failed, "{found}");
+            assert_eq!(json_arr(group, "hits")?.is_empty(), failed, "{found}");
+            Ok(())
+        })?;
+    // A cursor goes on with its own mailbox and asks no other.
+    let next = json!({ "in": ["mail"], "query": "weekly", "cursor": cursor });
+    let next = env.tool_ok(&jwt, "search", next).await?;
+    assert_eq!(next["groups"], json!([second]));
+    let test = json!({ "action": "test", "account_id": id });
     let refused = env
         .tool_err(&jwt, "manage_connected_account", test, "QUERY_TIMEOUT")
         .await?
@@ -1014,8 +1152,8 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     let email = |uid: u32| json!({ "item": mail(&mailbox, uid) });
     let import = |item: Value| json!({ "items": [item["item"]], "reason": "test" });
     let lease = json!({ "item": lease(paperless) });
-    let preview = "get_account_item";
-    let save = "import_account_items";
+    let preview = "get_connected_item";
+    let save = "import_connected_items";
 
     // While nothing is saved as sensitive, nobody asks.
     env.tool_ok(&jwt, preview, email(202)).await?;
@@ -1280,18 +1418,17 @@ pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
     let import = |items: &[&str]| json!({ "items": items, "reason": "test" });
     // The two items that the mailbox and Paperless list without a search.
     let listed = async |status: &str| -> Result<Vec<Value>> {
-        let found = env
-            .tool_ok(&jwt, "search_account_items", json!({ "status": status }))
-            .await?;
-        let counted: u64 = json_arr(&found, "connected_accounts")?
+        let both = json!({ "in": ["mail", "connected_files"], "status": status });
+        let found = env.tool_ok(&jwt, "search", both).await?;
+        let mut places = Vec::new();
+        json_arr(&found, "groups")?
             .iter()
-            .filter_map(|connected_account| connected_account["hit_count"].as_u64())
-            .sum();
-        let items = json_arr(&found, "items")?;
-        if status == "all" {
-            assert_eq!(items.len() as u64, counted, "{found}");
-        }
-        Ok(items.iter().map(|item| item["kind"].clone()).collect())
+            .try_for_each(|group| -> Result<()> {
+                assert_eq!(group["state"], "ok", "{found}");
+                places.extend(json_arr(group, "hits")?.iter().map(|_| group["in"].clone()));
+                Ok(())
+            })?;
+        Ok(places)
     };
     let saved = async |item: &str| -> Result<Value> {
         let done = alice
@@ -1307,7 +1444,7 @@ pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
     let unknown = env
         .tool_err(
             &jwt,
-            "get_account_item",
+            "get_connected_item",
             json!({ "item": mail(&mailbox, 999) }),
             "NOT_FOUND",
         )
@@ -1316,9 +1453,9 @@ pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
         // Another error would say how many attachments the mail has.
         let no_such_file = json!({ "items": [item], "attachment_indices": [99], "reason": "test" });
         for (tool, args) in [
-            ("get_account_item", json!({ "item": item })),
-            ("import_account_items", import(&[item])),
-            ("import_account_items", no_such_file),
+            ("get_connected_item", json!({ "item": item })),
+            ("import_connected_items", import(&[item])),
+            ("import_connected_items", no_such_file),
         ] {
             let refused = env.tool_err(&jwt, tool, args, "NOT_FOUND").await?;
             assert_eq!(refused, unknown, "{tool}");
@@ -1343,18 +1480,15 @@ pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
             "folder": "INBOX", "uid": 999, "uidvalidity": 9001, "hash": "0".repeat(24)
         }),
     );
-    let all = env.tool_ok(&jwt, "search_account_items", json!({})).await?;
-    let named = json_arr(&all, "items")?
-        .iter()
-        .find(|hit| hit["kind"] == "imap")
-        .context("no mail")?;
-    let named = json_str(named, "item")?;
+    let all = json!({ "account_id": mailbox });
+    let all = env.tool_ok(&jwt, "search", all).await?;
+    let named = json_str(&all["groups"][0]["hits"][0], "item")?;
     assert_eq!(listed("all").await?.len(), 2);
 
     let document = saved(&receipt).await?;
-    assert_eq!(listed("imported").await?, ["imap"]);
+    assert_eq!(listed("imported").await?, ["mail"]);
     delete(&alice, &document).await?;
-    assert_eq!(listed("all").await?, ["paperless"]);
+    assert_eq!(listed("all").await?, ["connected_files"]);
     assert_eq!(listed("dismissed").await?, [""; 0]);
     never_there(&receipt).await?;
     env.tool_err(
@@ -1369,7 +1503,7 @@ pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
     let refused = env
         .tool_err(
             &jwt,
-            "import_account_items",
+            "import_connected_items",
             import(&[&receipt, &mail(&mailbox, 203)]),
             "NOT_FOUND",
         )
@@ -1392,13 +1526,13 @@ pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
         )
         .await?;
     restore(&document).await?;
-    assert_eq!(listed("imported").await?, ["imap"]);
+    assert_eq!(listed("imported").await?, ["mail"]);
 
     // Only the file of the document from Paperless is in the trash.
     let document = saved(&scan).await?;
     let file = attached(&alice, &document["id"]).await?;
     delete(&alice, &file).await?;
-    assert_eq!(listed("all").await?, ["imap"]);
+    assert_eq!(listed("all").await?, ["mail"]);
     never_there(&scan).await?;
     let gone = item(paperless, &json!({ "doc_id": 999 }));
     same_as_gone(&scan, &gone).await?;
@@ -1414,8 +1548,8 @@ pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
     delete_now(&alice, &document).await?;
     never_there(&receipt).await?;
     assert_eq!(clean_up(env).await?, 1);
-    assert_eq!(listed("dismissed").await?, ["imap"]);
-    env.tool_ok(&jwt, "import_account_items", import(&[&receipt]))
+    assert_eq!(listed("dismissed").await?, ["mail"]);
+    env.tool_ok(&jwt, "import_connected_items", import(&[&receipt]))
         .await?;
     assert_eq!(listed("imported").await?.len(), 2);
 
@@ -1427,10 +1561,10 @@ pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
     assert_eq!(listed("imported").await?.len(), 2);
     let conversation = record(&alice, &both["document_id"]).await?;
     delete(&alice, &conversation).await?;
-    assert_eq!(listed("all").await?, ["paperless"]);
+    assert_eq!(listed("all").await?, ["connected_files"]);
     never_there(&mail(&mailbox, 203)).await?;
     let reply = json!({ "item": mail(&mailbox, 204) });
-    env.tool_ok(&jwt, "get_account_item", reply).await?;
+    env.tool_ok(&jwt, "get_connected_item", reply).await?;
     let shown = alice
         .post_json(
             "/api/connected-accounts/items/preview",
@@ -1442,15 +1576,15 @@ pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
     // The person imports one of its mails again, and the assistant sees that one.
     saved(&receipt).await?;
     assert_eq!(listed("imported").await?.len(), 2);
-    env.tool_ok(&jwt, "get_account_item", json!({ "item": receipt }))
+    env.tool_ok(&jwt, "get_connected_item", json!({ "item": receipt }))
         .await?;
     never_there(&mail(&mailbox, 203)).await?;
 
     // The items of somebody else are not there either.
     let bob = env.bob_jwt()?;
     for (tool, args) in [
-        ("get_account_item", json!({ "item": receipt })),
-        ("import_account_items", import(&[&receipt])),
+        ("get_connected_item", json!({ "item": receipt })),
+        ("import_connected_items", import(&[&receipt])),
         ("manage_connected_account", hide(&receipt)),
     ] {
         env.tool_err(&bob, tool, args, "NOT_FOUND").await?;

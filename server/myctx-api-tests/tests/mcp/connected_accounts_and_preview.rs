@@ -407,9 +407,7 @@ pub async fn connected_accounts_ui_and_sync(
 
     // Verify synced email landed in Alice's private userspace with school tag + PDF file
     let search_school = env
-        .tool_ok(
-            &alice_jwt,
-            "search_records",
+        .search_records(&alice_jwt,
             json!({ "query": "Field Trip Permission", "space": env.alice_role, "tags": ["school"] }),
         )
         .await?;
@@ -436,11 +434,7 @@ pub async fn connected_accounts_ui_and_sync(
 
     // Bob CANNOT see Alice's synced email
     let bob_search_school = env
-        .tool_ok(
-            bob_jwt,
-            "search_records",
-            json!({ "query": "Field Trip Permission" }),
-        )
+        .search_records(bob_jwt, json!({ "query": "Field Trip Permission" }))
         .await?;
     assert_eq!(json_arr(&bob_search_school, "records")?.len(), 0);
 
@@ -822,7 +816,7 @@ pub async fn connected_accounts_ui_and_sync(
         .unwrap_or_default();
     assert!(
         refused_msg.contains("configured for on-demand (manual) mode")
-            && refused_msg.contains("search_account_items"),
+            && refused_msg.contains("`search`"),
         "expected clear manual-mode refusal message, got: {refused_msg}"
     );
 
@@ -846,7 +840,7 @@ pub async fn connected_accounts_ui_and_sync(
     let alice_ctx_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read")?;
     for (tool_name, args) in [
         (
-            "import_account_items",
+            "import_connected_items",
             json!({ "items": [mail(&connected_account_id.to_string(), 1)], "reason": "scope check" }),
         ),
         (
@@ -863,7 +857,7 @@ pub async fn connected_accounts_ui_and_sync(
         .mcp_raw(
             &alice_no_baseline,
             "tools/call",
-            json!({ "name": "search_account_items", "arguments": { "query": "school" } }),
+            json!({ "name": "search", "arguments": { "query": "school" } }),
         )
         .await?;
     assert_eq!(no_baseline_resp.status(), StatusCode::FORBIDDEN);
@@ -871,11 +865,11 @@ pub async fn connected_accounts_ui_and_sync(
     let found = env
         .tool_ok(
             &alice_ctx_only,
-            "search_account_items",
-            json!({ "query": "school" }),
+            "search",
+            json!({ "in": ["mail"], "query": "school" }),
         )
         .await?;
-    assert!(found["items"].is_array());
+    assert_eq!(found["groups"][0]["state"], "ok", "{found}");
     let no_files = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read context:write")?;
     // A sync saves attachments, so it needs the scope for files too.
     let sync = json!({ "action": "sync", "account_id": connected_account_id.to_string() });

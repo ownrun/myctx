@@ -1289,7 +1289,7 @@ pub async fn many_at_once(env: &TestServer) -> Result<()> {
     let share = async |call: Value| env.tool_ok(&jwt, "manage_record_access", call).await;
     let with = async |jwt: &str, name: &str| -> Result<Vec<Value>> {
         let args = json!({ "shared_with": name });
-        let found = env.tool_ok(jwt, "search_records", args).await?;
+        let found = env.search_records(jwt, args).await?;
         Ok(json_arr(&found, "records")?
             .iter()
             .map(|hit| hit["id"].clone())
@@ -1315,7 +1315,7 @@ pub async fn many_at_once(env: &TestServer) -> Result<()> {
     let mut one = json!({ "shared_with": env.bob_role, "limit": 1 });
     let mut pages = Vec::new();
     for _ in 0..2 {
-        let found = env.tool_ok(&jwt, "search_records", one.clone()).await?;
+        let found = env.search_records(&jwt, one.clone()).await?;
         pages.push(found["records"][0]["id"].clone());
         one["cursor"] = found["next_cursor"].clone();
     }
@@ -1331,7 +1331,7 @@ pub async fn many_at_once(env: &TestServer) -> Result<()> {
             "INVALID_INPUT",
         ),
     ] {
-        env.tool_err(&jwt, "search_records", args, code).await?;
+        env.tool_err(&jwt, "search", args, code).await?;
     }
 
     // The circle shows the file to Bob too, so he keeps it when the assistant stops the direct share.
