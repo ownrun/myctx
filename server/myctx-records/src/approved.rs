@@ -18,8 +18,8 @@ pub async fn open_approved(
     let approved = read_approved(&mut tx, id, version)
         .await?
         .map(|approved| {
-            approved.open(|id, row| {
-                StoredText::from_row(row, "body")?.open(|sealed| keys.open_text(id, sealed))
+            approved.open(|id, sealed| {
+                StoredText::sealed(sealed)?.open(|sealed| keys.open_text(id, sealed))
             })
         })
         .transpose()?;

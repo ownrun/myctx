@@ -14,7 +14,6 @@ use myctx_types::{
 };
 use serde::Deserialize;
 use sqlx::Row;
-use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 
 use crate::Access;
@@ -144,16 +143,24 @@ pub struct ApprovedRecord {
 /// for an empty one.
 pub struct SealedApprovedRecord {
     record: ApprovedRecord,
-    row: PgRow,
+    text: ApprovedText,
+}
+
+enum ApprovedText {
+    Readable(RecordText),
+    Sealed(Vec<u8>),
 }
 
 impl SealedApprovedRecord {
-    /// `open_text` reads the text of the record with this ID from the columns `body` and `sealed`.
+    /// `open_sealed` opens the encrypted text of the record with this ID. A readable text does not need it.
     pub fn open(
         mut self,
-        open_text: impl FnOnce(RecordUuid, &PgRow) -> Result<RecordText, ServiceError>,
+        open_sealed: impl FnOnce(RecordUuid, Vec<u8>) -> Result<RecordText, ServiceError>,
     ) -> Result<ApprovedRecord, ServiceError> {
-        self.record.body = open_text(self.record.record_id, &self.row)?;
+        self.record.body = match self.text {
+            ApprovedText::Readable(text) => text,
+            ApprovedText::Sealed(sealed) => open_sealed(self.record.record_id, sealed)?,
+        };
         Ok(self.record)
     }
 }
@@ -192,7 +199,11 @@ pub async fn read_approved(
                     change_reason: row.get("change_reason"),
                     replaced_at: row.opt_timestamp("replaced_at"),
                 };
-                Ok::<_, ServiceError>(SealedApprovedRecord { record, row })
+                let text = match row.try_get("sealed").map_err(from_sqlx)? {
+                    Some(sealed) => ApprovedText::Sealed(sealed),
+                    None => ApprovedText::Readable(row.validated("body")?),
+                };
+                Ok::<_, ServiceError>(SealedApprovedRecord { record, text })
             })
             .transpose()?;
     if approved.is_none() && version.is_some() {
