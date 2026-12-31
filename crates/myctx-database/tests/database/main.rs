@@ -1,4 +1,5 @@
 //! What needs a real database.
+mod access;
 mod auth;
 mod errors;
 mod self_check;

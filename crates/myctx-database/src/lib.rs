@@ -7,7 +7,7 @@
 //! rights of one person or assistant, and a [`SystemTx`](tx::SystemTx) has no person. The caller must commit: a
 //! transaction that is dropped is undone.
 //!
-//! There are two values to call the functions of the topics with. Web addresses have a [`Database`], whose
+//! There are two values to call the functions of the topics with. Web addresses and tools have a [`Database`], whose
 //! functions check everything themselves. Only what `myctx-server` starts has [`DbPools`](db::DbPools), because those
 //! functions trust their caller.
 //!
@@ -38,8 +38,8 @@ pub use rule::BrokenRule;
 pub use time::RowTimestamp;
 pub use uuids::{RowEntityUuid, collect_entity_uuids, to_raw_uuids};
 
-/// What web addresses have of the database. They cannot reach the connection in it, so they can only call the
-/// functions that take it.
+/// What web addresses and tools have of the database. They cannot reach the connection in it, so they can only call
+/// the functions that take it.
 #[derive(Clone)]
 pub struct Database {
     pools: DbPools,

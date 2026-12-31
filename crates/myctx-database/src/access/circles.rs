@@ -12,7 +12,6 @@ use crate::access::rights::{
 };
 use crate::access::sharing::{FileToShare, files_by_share, lock_approvals};
 use crate::access::{MemberOrder, check_access_each, check_access_once, resolve_enabled_user_id};
-use crate::auth::users::list_enabled_users;
 use crate::tx::UserTx;
 use crate::{
     RowEntityUuid, RowTimestamp, RowValidated, answer_for_constraint, collect_entity_uuids,
@@ -109,18 +108,25 @@ pub struct KnownUser {
     pub display_name: String,
 }
 
-/// Enabled accounts by username.
+/// Enabled accounts by username. Nobody without `context:read`.
 pub async fn list_known_users(
     Database { pools }: &Database,
+    caller: &Caller,
 ) -> Result<Vec<KnownUser>, ServiceError> {
-    Ok(list_enabled_users(pools)
-        .await?
-        .into_iter()
-        .map(|user| KnownUser {
-            username: user.username,
-            display_name: user.display_name.into_inner(),
+    sqlx::query(
+        "SELECT username, display_name FROM context.user_directory WHERE enabled ORDER BY username COLLATE \"C\"",
+    )
+    .fetch_all(&mut *pools.begin_read_tx(caller).await?)
+    .await
+    .map_err(from_sqlx)?
+    .into_iter()
+    .map(|row| {
+        Ok(KnownUser {
+            username: row.validated("username")?,
+            display_name: row.get("display_name"),
         })
-        .collect())
+    })
+    .collect()
 }
 
 /// `Dad (dad)`. Anyone can choose a display name, so the username is always there.

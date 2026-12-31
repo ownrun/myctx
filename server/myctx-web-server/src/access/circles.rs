@@ -25,8 +25,8 @@ use serde::de::DeserializeOwned;
 use super::sharing::change;
 use crate::ConsoleState;
 use crate::http::EndpointRouter as _;
-use crate::http::{ApiErr, ApiResult, ConsoleRouter, parse_json, parse_query};
-use crate::http::{api_error, api_json};
+use crate::http::api_json;
+use crate::http::{ApiResult, ConsoleRouter, parse_json, parse_query};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -225,20 +225,13 @@ async fn get_api_circles(
 ) -> ApiResult {
     let query = parse_query(query)?;
     let include_archived = query.include_archived.unwrap_or(false);
-    let known_users = circles_domain::list_known_users(&state.database)
-        .await
-        .map_err(|err| {
-            tracing::error!(error = %err, "failed listing enabled users from mcp.users_ro");
-            ApiErr::from(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed loading known users.",
-            ))
-        })?
+    let caller = session.caller();
+    let known_users = circles_domain::list_known_users(&state.database, &caller)
+        .await?
         .into_iter()
         .map(|user| user.username)
         .collect();
 
-    let caller = session.caller();
     let circles = circles_domain::list_circles(
         &state.database,
         &caller,

@@ -70,7 +70,7 @@ pub async fn find_enabled_user_by_name(
 
 /// All of them by username.
 pub async fn list_enabled_users(pools: &DbPools) -> Result<Vec<EnabledUser>, ServiceError> {
-    sqlx::query(select_enabled_users!("ORDER BY username COLLATE \"C\""))
+    sqlx::query(select_enabled_users!("ORDER BY username"))
         .fetch_all(pools.system())
         .await
         .map_err(from_sqlx)?

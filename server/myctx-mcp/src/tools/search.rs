@@ -104,7 +104,7 @@ pub async fn orient(
         .flatten()
         .map(|member| member.member.as_str())
         .collect();
-    let known_users = list_known_users(&deps.database).await?;
+    let known_users = list_known_users(&deps.database, caller).await?;
     let (known_users, people_truncated) = first_people(known_users, &in_circles);
     let circles: Vec<CircleSummary> = found
         .circles
