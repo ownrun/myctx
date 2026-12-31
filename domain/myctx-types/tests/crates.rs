@@ -61,6 +61,17 @@ const SERVICES: [&str; 6] = [
 // The last step of decision 0021 makes transactions private and removes this list.
 const LENDS_TRANSACTIONS: [&str; 2] = ["myctx-database/src/db.rs", "myctx-database/src/tx.rs"];
 
+/// The topics of `myctx-database`. Each uses only those before it, as decision 0021 says.
+const TOPICS: [&str; 7] = [
+    "auth",
+    "access",
+    "records",
+    "transfers",
+    "connected_accounts",
+    "changes",
+    "search",
+];
+
 /// All Rust files below a folder, without the ones for tests, such as `tests.rs` and `test_support.rs`.
 fn files_in(folder: &Path) -> Result<Vec<PathBuf>> {
     let files: Vec<_> = fs::read_dir(folder)
@@ -368,6 +379,68 @@ fn crates_keep_their_promises() -> Result<()> {
         Ok(())
     })?;
     Ok(())
+}
+
+/// The topics after this one that its code uses.
+fn later_topics(topic: &str, code: &str) -> Vec<&'static str> {
+    let code: String = without_tests(code)
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let used: Vec<_> = code
+        .split("crate::")
+        .skip(1)
+        .flat_map(|path| {
+            let is_name = |c: char| c.is_alphanumeric() || c == '_';
+            // `crate::{` names several, up to the end of the import.
+            let end = if path.starts_with('{') {
+                path.find(';')
+            } else {
+                path.find(|c| !is_name(c))
+            };
+            path[..end.unwrap_or(path.len())].split(move |c| !is_name(c))
+        })
+        .collect();
+    TOPICS
+        .into_iter()
+        .skip_while(|other| *other != topic)
+        .skip(1)
+        .filter(|other| used.contains(other))
+        .collect()
+}
+
+#[rstest]
+#[case::before("use crate::auth::users;", &[])]
+#[case::itself("use crate::access::rights;", &[])]
+#[case::after("use crate::records::texts;", &["records"])]
+#[case::one_of_several("use crate::{\n    Database,\n    changes::run,\n};", &["changes"])]
+#[case::in_a_function("fn a() { crate::search::find() }", &["search"])]
+#[case::comment("    // crate::records does it", &[])]
+fn topics_in_the_wrong_order_are_found(#[case] code: &str, #[case] expected: &[&str]) {
+    assert_eq!(later_topics("access", code), expected);
+}
+
+#[test]
+fn topics_use_only_those_before_them() -> Result<()> {
+    let database = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/myctx-database/src");
+    let topics: Vec<_> = TOPICS
+        .into_iter()
+        .filter(|topic| database.join(topic).is_dir())
+        .collect();
+    assert!(topics.len() > 1, "{topics:?}");
+    topics.into_iter().try_for_each(|topic| {
+        files_in(&database.join(topic))?
+            .iter()
+            .try_for_each(|file| {
+                let later = later_topics(topic, &fs::read_to_string(file)?);
+                anyhow::ensure!(
+                    later.is_empty(),
+                    "{} uses {later:?}, which come after {topic}",
+                    file.display()
+                );
+                Ok(())
+            })
+    })
 }
 
 /// What all systems share must not know a single one of them. That belongs into the crate of the system.
