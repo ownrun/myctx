@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use myctx_age_keys::AgeIdentities;
 use myctx_blobs::options::{RecipientPolicy, S3Credentials, S3StoreOptions};
 use myctx_blobs::uploads::{
     CompletedPart, FinishedUpload, MultipartFraming, PartHash, ResumeUploadError, S3Error,
-    SavedUpload, StorePartError,
+    SavedUpload, StorePartError, Uploads,
 };
 use myctx_blobs::{BlobStore as _, S3EncryptedBlobStore, UploadCleanupError, lcb2_ciphertext_len};
 use myctx_test_stores::{
@@ -25,14 +26,14 @@ const PART: usize = 5 * 1024 * 1024;
 const MAX_PROXIED_CHUNKS: u32 = 64;
 const MIB: u64 = 1024 * 1024;
 
-struct Uploads {
+struct TestUploads {
     mock: MockS3Server,
     store: Arc<S3EncryptedBlobStore>,
     credentials: S3Credentials,
     identities: AgeIdentities,
 }
 
-impl Uploads {
+impl TestUploads {
     async fn open() -> Result<Self> {
         let fixture =
             TestS3Fixture::open_new("part-uploads", "my_s3", "prod", 1024 * 1024, 5, PART).await?;
@@ -42,6 +43,10 @@ impl Uploads {
             credentials: fixture.credentials,
             identities: fixture.identities,
         })
+    }
+
+    fn uploads(&self) -> Uploads {
+        Uploads::new(Arc::clone(&self.store))
     }
 
     /// Opens the store again, now only for reading.
@@ -63,14 +68,14 @@ impl Uploads {
     async fn start(&self, size: usize) -> Result<SavedUpload> {
         let framing =
             MultipartFraming::compute(size as u64, MAX_PROXIED_CHUNKS, self.store.options())?;
-        let mut saved = self.store.new_upload(&framing)?;
-        saved.s3_upload_id = Some(self.store.start_upload(&saved).await?);
+        let mut saved = self.uploads().new_upload(&framing)?;
+        saved.s3_upload_id = Some(self.uploads().start_upload(&saved).await?);
         Ok(saved)
     }
 
     /// Stores one part and saves what the next request needs.
     async fn send(&self, saved: &mut SavedUpload, number: u32, contents: &[u8]) -> Result<Sent> {
-        let upload = self.store.resume_upload(saved)?;
+        let upload = self.uploads().resume_upload(saved)?;
         let mut records = 0;
         let head = contents[..contents.len().min(12)].to_vec();
         let rest = chunks(&contents[head.len()..]);
@@ -107,7 +112,7 @@ impl Uploads {
     }
 
     async fn finish(&self, saved: &SavedUpload, parts: &[CompletedPart]) -> Result<FinishedUpload> {
-        Ok(self.store.resume_upload(saved)?.finish(parts).await)
+        Ok(self.uploads().resume_upload(saved)?.finish(parts).await)
     }
 
     fn upload_id<'a>(&self, saved: &'a SavedUpload) -> Result<&'a str> {
@@ -204,7 +209,7 @@ fn a_file_that_cannot_be_uploaded_in_parts_is_refused() -> Result<()> {
 
 #[tokio::test]
 async fn parts_of_separate_requests_become_one_readable_file() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let contents = payload(2 * PART + 1024 * 1024 + 37);
     let mut saved = uploads.start(contents.len()).await?;
     assert_eq!(saved.encrypted_dek.as_ref().map(Vec::len), Some(72));
@@ -248,6 +253,29 @@ async fn parts_of_separate_requests_become_one_readable_file() -> Result<()> {
     Ok(())
 }
 
+/// The caller renews the lease of an upload in `after_record`, also if the next contents take long.
+#[tokio::test]
+async fn a_full_record_does_not_wait_for_the_next_contents() -> Result<()> {
+    let uploads = TestUploads::open().await?;
+    let saved = uploads.start(PART).await?;
+    let records = Cell::new(0);
+    let chunk = Bytes::from(payload(1024 * 1024));
+    let rest = stream::iter(0..5).map(|before| {
+        assert_eq!(records.get(), before);
+        Ok::<_, Stopped>(chunk.clone())
+    });
+    let resumed = uploads.uploads().resume_upload(&saved)?;
+    resumed
+        .part(1)?
+        .store(Vec::new(), Some(rest), |_| {
+            records.set(records.get() + 1);
+            async { Ok(()) }
+        })
+        .await?;
+    assert_eq!(records.get(), 4);
+    Ok(())
+}
+
 #[rstest]
 #[case::one_byte(1)]
 #[case::one_full_chunk(1024 * 1024)]
@@ -257,7 +285,7 @@ async fn parts_of_separate_requests_become_one_readable_file() -> Result<()> {
 #[case::two_full_parts(2 * PART)]
 #[tokio::test]
 async fn an_upload_of_any_size_can_be_read(#[case] size: usize) -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let contents = payload(size);
     let mut saved = uploads.start(size).await?;
     let parts = uploads.send_all(&mut saved, &contents).await?;
@@ -282,12 +310,12 @@ async fn an_upload_of_any_size_can_be_read(#[case] size: usize) -> Result<()> {
 
 #[tokio::test]
 async fn sizes_of_all_parts_add_up_to_the_object() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let size = 2 * PART + 1;
     let framing =
         MultipartFraming::compute(size as u64, MAX_PROXIED_CHUNKS, uploads.store.options())?;
     let saved = uploads.start(size).await?;
-    let upload = uploads.store.resume_upload(&saved)?;
+    let upload = uploads.uploads().resume_upload(&saved)?;
 
     let total = (1..=framing.total_parts).try_fold(0, |total, number| {
         let sizes = upload.part(number)?.sizes();
@@ -311,7 +339,7 @@ async fn sizes_of_all_parts_add_up_to_the_object() -> Result<()> {
 
 #[tokio::test]
 async fn sizes_that_do_not_fit_together_are_refused() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let saved = uploads.start(2 * PART).await?;
     let mib = 1024 * 1024;
     let long_final_part = SavedUpload {
@@ -329,18 +357,18 @@ async fn sizes_that_do_not_fit_together_are_refused() -> Result<()> {
     [long_final_part, no_final_part, other_chunks]
         .iter()
         .try_for_each(|bad| {
-            let upload = uploads.store.resume_upload(bad)?;
+            let upload = uploads.uploads().resume_upload(bad)?;
             assert!(upload.part(1).is_err());
             assert!(upload.part(2).is_err());
             anyhow::Ok(())
         })?;
-    assert!(uploads.store.resume_upload(&saved)?.part(2).is_ok());
+    assert!(uploads.uploads().resume_upload(&saved)?.part(2).is_ok());
     Ok(())
 }
 
 #[tokio::test]
 async fn read_only_store_refuses_new_uploads_and_parts() -> Result<()> {
-    let mut uploads = Uploads::open().await?;
+    let mut uploads = TestUploads::open().await?;
     let contents = payload(PART);
     let mut saved = uploads.start(contents.len()).await?;
     let parts = uploads.send_all(&mut saved, &contents).await?;
@@ -351,12 +379,12 @@ async fn read_only_store_refuses_new_uploads_and_parts() -> Result<()> {
         MAX_PROXIED_CHUNKS,
         uploads.store.options(),
     )?;
-    assert!(!uploads.store.accepts_uploads());
+    assert!(!uploads.uploads().accepts_uploads());
     assert!(matches!(
-        uploads.store.new_upload(&framing),
+        uploads.uploads().new_upload(&framing),
         Err(BlobError::Forbidden(_))
     ));
-    assert!(uploads.store.resume_upload(&saved)?.part(1).is_err());
+    assert!(uploads.uploads().resume_upload(&saved)?.part(1).is_err());
     let finished = uploads.finish(&saved, &parts).await?;
     assert!(matches!(finished, FinishedUpload::Stored { .. }));
     Ok(())
@@ -364,10 +392,10 @@ async fn read_only_store_refuses_new_uploads_and_parts() -> Result<()> {
 
 #[tokio::test]
 async fn failed_part_says_why_and_can_be_sent_again() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let contents = payload(PART + 10);
     let mut saved = uploads.start(contents.len()).await?;
-    let upload = uploads.store.resume_upload(&saved)?;
+    let upload = uploads.uploads().resume_upload(&saved)?;
     let part = upload.part(1)?;
     let go_on = |_| async { Ok::<(), Stopped>(()) };
     uploads.mock.set_record_part_attempts(true);
@@ -449,9 +477,9 @@ async fn failed_part_says_why_and_can_be_sent_again() -> Result<()> {
 
 #[tokio::test]
 async fn a_part_that_s3_ends_does_not_wait_for_the_caller() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let saved = uploads.start(PART).await?;
-    let upload = uploads.store.resume_upload(&saved)?;
+    let upload = uploads.uploads().resume_upload(&saved)?;
     uploads.mock.set_refuse_parts_unread(true);
 
     let silent: Contents<'_> = stream::pending().boxed();
@@ -472,7 +500,7 @@ async fn a_part_that_s3_ends_does_not_wait_for_the_caller() -> Result<()> {
 
 #[tokio::test]
 async fn unusable_state_stops_a_part_before_s3() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let saved = uploads.start(2 * PART).await?;
     let go_on = |_| async { Ok::<(), Stopped>(()) };
     uploads.mock.reset_request_count();
@@ -486,7 +514,7 @@ async fn unusable_state_stops_a_part_before_s3() -> Result<()> {
         ..saved.clone()
     };
     for bad in [other_size, no_key] {
-        let upload = uploads.store.resume_upload(&bad)?;
+        let upload = uploads.uploads().resume_upload(&bad)?;
         let result = upload
             .part(1)?
             .store(Vec::new(), Some(chunks(&[0; 12])), go_on)
@@ -494,14 +522,14 @@ async fn unusable_state_stops_a_part_before_s3() -> Result<()> {
         assert!(matches!(result, Err(StorePartError::Internal(_))));
     }
 
-    let missing = uploads.store.resume_upload(&saved)?;
+    let missing = uploads.uploads().resume_upload(&saved)?;
     let missing = missing
         .part(2)?
         .store(Vec::new(), Some(chunks(&[0; 12])), go_on)
         .await;
     assert!(matches!(missing, Err(StorePartError::Internal(_))));
 
-    let corrupt = uploads.store.resume_upload(&SavedUpload {
+    let corrupt = uploads.uploads().resume_upload(&SavedUpload {
         sha256_checkpoint: Some(vec![0xFF; 106]),
         ..saved
     })?;
@@ -516,9 +544,9 @@ async fn unusable_state_stops_a_part_before_s3() -> Result<()> {
 
 #[tokio::test]
 async fn resume_refuses_another_store_prefix_or_key() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let saved = uploads.start(PART).await?;
-    let resume = |saved: SavedUpload| uploads.store.resume_upload(&saved).err();
+    let resume = |saved: SavedUpload| uploads.uploads().resume_upload(&saved).err();
 
     assert!(resume(saved.clone()).is_none());
     assert!(matches!(
@@ -554,7 +582,7 @@ async fn resume_refuses_another_store_prefix_or_key() -> Result<()> {
 
 #[tokio::test]
 async fn lost_answer_to_finish_is_settled_by_the_footer() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let contents = payload(PART + 10);
     let mut saved = uploads.start(contents.len()).await?;
     let parts = uploads.send_all(&mut saved, &contents).await?;
@@ -631,7 +659,7 @@ async fn lost_answer_to_finish_is_settled_by_the_footer() -> Result<()> {
 
 #[tokio::test]
 async fn a_footer_that_comes_too_slowly_does_not_end_the_upload() -> Result<()> {
-    let mut uploads = Uploads::open().await?;
+    let mut uploads = TestUploads::open().await?;
     let contents = payload(100);
     let mut saved = uploads.start(contents.len()).await?;
     let parts = uploads.send_all(&mut saved, &contents).await?;
@@ -663,7 +691,7 @@ async fn a_footer_that_comes_too_slowly_does_not_end_the_upload() -> Result<()> 
 
 #[tokio::test]
 async fn finish_says_what_went_wrong() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let contents = payload(PART);
     let mut saved = uploads.start(contents.len()).await?;
     let parts = uploads.send_all(&mut saved, &contents).await?;
@@ -700,29 +728,34 @@ async fn finish_says_what_went_wrong() -> Result<()> {
 
 #[tokio::test]
 async fn abort_drops_the_parts_and_can_be_repeated() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let contents = payload(PART);
     let mut saved = uploads.start(2 * PART).await?;
     uploads.send(&mut saved, 1, &contents).await?;
     assert_eq!(uploads.mock.active_multipart_uploads(), 1);
     let id = uploads.upload_id(&saved)?;
-    uploads
-        .store
-        .gc_store()
-        .abort_upload(&saved.s3_key, id)
-        .await?;
+    uploads.uploads().abort_upload(&saved.s3_key, id).await?;
     assert_eq!(uploads.mock.active_multipart_uploads(), 0);
+    uploads.uploads().abort_upload(&saved.s3_key, id).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_object_of_an_upload_can_be_deleted() -> Result<()> {
+    let uploads = TestUploads::open().await?;
+    let saved = uploads.start(PART).await?;
+    uploads.mock.put_raw_object(&saved.s3_key, vec![1]);
     uploads
-        .store
-        .gc_store()
-        .abort_upload(&saved.s3_key, id)
+        .uploads()
+        .delete_uploaded_object(&saved.s3_key)
         .await?;
+    assert_eq!(uploads.mock.get_raw_object(&saved.s3_key), None);
     Ok(())
 }
 
 #[tokio::test]
 async fn cleanup_refuses_everything_but_the_files_of_its_store() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let contents = payload(PART);
     let mut saved = uploads.start(2 * PART).await?;
     uploads.send(&mut saved, 1, &contents).await?;
@@ -745,7 +778,7 @@ async fn cleanup_refuses_everything_but_the_files_of_its_store() -> Result<()> {
     assert!(uploads.mock.get_raw_object(&key_file).is_some());
 
     uploads.mock.reset_request_count();
-    let cleanup = uploads.store.gc_store();
+    let cleanup = uploads.uploads();
     for key in &refused {
         let deleted = cleanup.delete_uploaded_object(key).await;
         assert!(

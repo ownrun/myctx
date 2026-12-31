@@ -127,7 +127,7 @@ Some pairs are easy to confuse:
 | `myctx-transfers` and `myctx-blobs` | Knows which upload or file of which person the bytes are | Encrypts and stores bytes |
 | `myctx-blobs` and `myctx-file-format` | Keeps files and their keys on a disk or in S3 | What the bytes of an encrypted file and a key file mean. It uses neither files nor the network |
 | `myctx-blobs` and `myctx-pinned-dir` | Which folders and files a store has | Opens, writes and deletes one file in a folder, without following a link |
-| `myctx-blobs` and `myctx-s3` | What is in a store, and where: files, keys, uploads | One request to S3 and its answer. It never knows what an object is for |
+| `myctx-blobs` and `myctx-s3` | What is in a store, and where: files, keys, uploads | Requests to S3 and their answers, also for an object that is sent in parts. It never knows what an object is for |
 
 `myctx-mcp` does not use `myctx-console-api`. Its tools have schemas of their own, written for
 assistants.

@@ -976,7 +976,7 @@ async fn parse_error_response(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use anyhow::{Context as _, Result};
     use futures_util::StreamExt as _;
     use myctx_test_stores::MockS3Server;
@@ -988,7 +988,7 @@ mod tests {
     use super::*;
     use crate::connection::{S3AccessKeyId, S3SecretAccessKey, S3SessionToken};
 
-    fn test_s3_connection_and_creds(
+    pub(crate) fn test_s3_connection_and_creds(
         endpoint: String,
         bucket: &str,
         request_timeout_secs: u64,

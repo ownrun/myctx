@@ -1,0 +1,235 @@
+use bytes::Bytes;
+
+use crate::client::S3Client;
+use crate::types::{CompletedPart, S3Error};
+
+/// Writes an object whose size nobody knows yet, in parts. A part is in memory until S3 has it, so that it can be sent
+/// again.
+///
+/// The object exists only after [`Self::finish`]. Without it, the parts are deleted: [`Self::abort`] waits for that, and
+/// dropping the writer starts it in the background.
+pub struct PartWriter {
+    client: S3Client,
+    key: String,
+    upload_id: String,
+    part_bytes: usize,
+    buffer: Vec<u8>,
+    sent: Vec<CompletedPart>,
+    /// Whether S3 may still have parts to delete.
+    is_open: bool,
+}
+
+/// Which request failed.
+#[derive(Debug, thiserror::Error)]
+pub enum PartWriterError {
+    #[error("S3 CreateMultipartUpload failed")]
+    Start(#[source] S3Error),
+    #[error("S3 UploadPart {number} failed")]
+    Part {
+        number: u32,
+        #[source]
+        source: S3Error,
+    },
+    #[error("S3 CompleteMultipartUpload failed")]
+    Join(#[source] S3Error),
+}
+
+impl PartWriter {
+    /// S3 refuses parts of less than 5 MiB, except the last one, and more than
+    /// [`MAX_UPLOAD_PARTS`](crate::MAX_UPLOAD_PARTS).
+    pub async fn start(
+        client: S3Client,
+        key: String,
+        part_bytes: usize,
+    ) -> Result<Self, PartWriterError> {
+        let upload_id = client
+            .create_multipart_upload(&key)
+            .await
+            .map_err(PartWriterError::Start)?;
+        Ok(Self {
+            client,
+            key,
+            upload_id,
+            part_bytes,
+            buffer: Vec::new(),
+            sent: Vec::new(),
+            is_open: true,
+        })
+    }
+
+    /// Append the next bytes to it, and then call [`Self::send_full_parts`]. So they need not be copied.
+    pub fn buffer(&mut self) -> &mut Vec<u8> {
+        &mut self.buffer
+    }
+
+    pub async fn send_full_parts(&mut self) -> Result<(), PartWriterError> {
+        while self.buffer.len() >= self.part_bytes {
+            let rest = self.buffer.split_off(self.part_bytes);
+            let part = std::mem::replace(&mut self.buffer, rest);
+            self.send(part).await?;
+        }
+        Ok(())
+    }
+
+    /// Sends all that is in the buffer as the last part, and joins the parts. Deletes them if that fails.
+    pub async fn finish(mut self) -> Result<(), PartWriterError> {
+        let joined = self.send_last_and_join().await;
+        if joined.is_ok() {
+            self.is_open = false;
+        } else {
+            self.abort().await;
+        }
+        joined
+    }
+
+    /// Deletes the parts. It logs an error, because the caller has one already.
+    pub async fn abort(mut self) {
+        abort_and_log(&self.client, &self.key, &self.upload_id).await;
+        // Only now, so that dropping this still aborts if nobody waits for the answer.
+        self.is_open = false;
+    }
+
+    async fn send_last_and_join(&mut self) -> Result<(), PartWriterError> {
+        let last = std::mem::take(&mut self.buffer);
+        self.send(last).await?;
+        self.client
+            .complete_multipart_upload(&self.key, &self.upload_id, &self.sent)
+            .await
+            .map_err(PartWriterError::Join)?;
+        Ok(())
+    }
+
+    async fn send(&mut self, part: Vec<u8>) -> Result<(), PartWriterError> {
+        let number = self.sent.last().map_or(1, |last| last.part_number + 1);
+        let sent = self
+            .client
+            .upload_part(&self.key, &self.upload_id, number, Bytes::from(part))
+            .await
+            .map_err(|source| PartWriterError::Part { number, source })?;
+        self.sent.push(sent);
+        Ok(())
+    }
+}
+
+impl Drop for PartWriter {
+    fn drop(&mut self) {
+        if !self.is_open {
+            return;
+        }
+        let client = self.client.clone();
+        let key = std::mem::take(&mut self.key);
+        let upload_id = std::mem::take(&mut self.upload_id);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move { abort_and_log(&client, &key, &upload_id).await });
+        } else {
+            tracing::warn!(%key, %upload_id, "cannot abort S3 multipart upload without a runtime");
+        }
+    }
+}
+
+async fn abort_and_log(client: &S3Client, key: &str, upload_id: &str) {
+    if let Err(err) = client.abort_multipart_upload(key, upload_id).await {
+        let error = format!("{:#}", anyhow::Error::from(err));
+        tracing::warn!(key, upload_id, error, "failed to abort S3 multipart upload");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use anyhow::Result;
+    use http::StatusCode;
+    use myctx_test_stores::MockS3Server;
+    use rstest::rstest;
+
+    use super::*;
+    use crate::client::tests::test_s3_connection_and_creds;
+
+    async fn start(part_bytes: usize) -> Result<(MockS3Server, PartWriter)> {
+        let mock = MockS3Server::start_with_min_part_bytes("part-writer", 0).await?;
+        let (connection, credentials) =
+            test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 10)?;
+        let client = S3Client::new(&connection, &credentials)?;
+        let writer = PartWriter::start(client, "a/file".to_string(), part_bytes).await?;
+        Ok((mock, writer))
+    }
+
+    #[rstest]
+    #[case::nothing(0, 1)]
+    #[case::less_than_a_part(9, 1)]
+    #[case::exactly_a_part(10, 2)]
+    #[case::two_parts_and_a_rest(23, 3)]
+    #[tokio::test]
+    async fn the_parts_give_the_object(#[case] size: u8, #[case] parts: usize) -> Result<()> {
+        let contents: Vec<u8> = (0..size).collect();
+        let (mock, mut writer) = start(10).await?;
+        for piece in contents.chunks(4) {
+            writer.buffer().extend_from_slice(piece);
+            writer.send_full_parts().await?;
+            assert!(writer.buffer().len() < 10);
+        }
+        assert_eq!(writer.sent.len() + 1, parts);
+        assert_eq!(mock.get_raw_object("a/file"), None);
+        writer.finish().await?;
+        assert_eq!(mock.get_raw_object("a/file"), Some(contents));
+        // Dropping a finished writer deletes nothing. To start, each part, and to join.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(mock.request_count(), 1 + parts + 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn many_parts_at_once_are_sent_one_by_one() -> Result<()> {
+        let (mock, mut writer) = start(10).await?;
+        writer.buffer().extend(0..35);
+        writer.send_full_parts().await?;
+        assert_eq!(writer.sent.len(), 3);
+        writer.finish().await?;
+        assert_eq!(mock.get_raw_object("a/file"), Some((0..35).collect()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_part_that_fails_is_named_and_the_parts_are_deleted() -> Result<()> {
+        let (mock, mut writer) = start(10).await?;
+        writer.buffer().extend(0..15);
+        writer.send_full_parts().await?;
+        mock.inject_next_error(StatusCode::FORBIDDEN, "AccessDenied", "not now");
+        let finished = writer.finish().await;
+        assert!(matches!(
+            finished,
+            Err(PartWriterError::Part { number: 2, .. })
+        ));
+        assert_eq!(mock.active_multipart_uploads(), 0);
+        assert_eq!(mock.get_raw_object("a/file"), None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn parts_that_cannot_be_joined_are_deleted() -> Result<()> {
+        let (mock, mut writer) = start(10).await?;
+        writer.buffer().extend(0..5);
+        mock.inject_complete_http200_error("InternalError", "not now");
+        assert!(matches!(
+            writer.finish().await,
+            Err(PartWriterError::Join(_))
+        ));
+        assert_eq!(mock.active_multipart_uploads(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dropping_the_writer_deletes_the_parts() -> Result<()> {
+        let (mock, writer) = start(10).await?;
+        assert_eq!(mock.active_multipart_uploads(), 1);
+        drop(writer);
+        let deleted = async {
+            while mock.active_multipart_uploads() > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), deleted).await?;
+        Ok(())
+    }
+}

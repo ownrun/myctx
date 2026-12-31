@@ -397,11 +397,11 @@ impl FileTransfers {
         session: &UploadSessionRow,
         stats: &mut MultipartSweepStats,
     ) {
-        let s3_store = self
+        let uploads = self
             .registry
             .as_ref()
-            .and_then(|reg| reg.s3_store(&session.store_name));
-        let Some(s3_store) = s3_store else {
+            .and_then(|reg| reg.uploads(&session.store_name));
+        let Some(uploads) = uploads else {
             tracing::warn!(
                 upload_id = %session.id,
                 store = %session.store_name,
@@ -413,8 +413,7 @@ impl FileTransfers {
 
         // Step 5a: Abort multipart upload if an s3_upload_id exists (tolerates NoSuchUpload).
         if let Some(ref s3_upload_id) = session.upload.s3_upload_id
-            && let Err(err) = s3_store
-                .gc_store()
+            && let Err(err) = uploads
                 .abort_upload(&session.upload.s3_key, s3_upload_id)
                 .await
         {
@@ -477,11 +476,7 @@ impl FileTransfers {
 
             match check_res {
                 Ok(Some(false)) => {
-                    if let Err(err) = s3_store
-                        .gc_store()
-                        .delete_uploaded_object(&session.upload.s3_key)
-                        .await
-                    {
+                    if let Err(err) = uploads.delete_uploaded_object(&session.upload.s3_key).await {
                         tracing::warn!(
                             upload_id = %session.id,
                             s3_key = %session.upload.s3_key,

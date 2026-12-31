@@ -1,8 +1,8 @@
 use anyhow::{Context as _, Result};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_records::files::place::UploadPlace;
-use myctx_test_stores::{test_encryption_options, test_s3_location, test_s3_store_options};
-use myctx_types::{EffectiveScopes, RecordLevel, RecordUuid, StoreId, UserId, Username};
+use myctx_test_stores::TestS3Fixture;
+use myctx_types::{EffectiveScopes, RecordLevel, RecordUuid, UserId, Username};
 use uuid::Uuid;
 
 use super::types::{compute_multipart_framing, is_definite_business_rejection};
@@ -11,24 +11,22 @@ use crate::error::{UploadError, UploadErrorCode};
 use crate::options::FileOptions;
 use crate::test_support::test_options;
 
-#[test]
-fn an_upload_in_parts_keeps_to_the_limits_of_the_settings() -> Result<()> {
+#[tokio::test]
+async fn an_upload_in_parts_keeps_to_the_limits_of_the_settings() -> Result<()> {
     let options = test_options();
-    let store = test_s3_store_options(
-        test_s3_location("https://s3.example.test", "test-bucket", "prod")?,
-        test_encryption_options(StoreId::now_v7(), &[], &[]),
-    );
-    let empty_file = compute_multipart_framing(0, &options, &store);
+    let s3 = TestS3Fixture::open_new("test-bucket", "my_s3", "prod", 1024, 5, 0).await?;
+    let uploads = Uploads::new(Arc::new(s3.store));
+    let empty_file = compute_multipart_framing(0, &options, &uploads);
     assert!(matches!(empty_file, Err(ServiceError::Invalid(_))));
-    compute_multipart_framing(options.max_blob_bytes, &options, &store)?;
-    let large_file = compute_multipart_framing(options.max_blob_bytes + 1, &options, &store);
+    compute_multipart_framing(options.max_blob_bytes, &options, &uploads)?;
+    let large_file = compute_multipart_framing(options.max_blob_bytes + 1, &options, &uploads);
     assert!(matches!(large_file, Err(ServiceError::TooLarge(_))));
 
     let options = FileOptions {
         max_proxied_chunks_per_part: 4,
         ..options
     };
-    let large_part = compute_multipart_framing(options.max_blob_bytes, &options, &store);
+    let large_part = compute_multipart_framing(options.max_blob_bytes, &options, &uploads);
     assert!(matches!(large_part, Err(ServiceError::TooLarge(_))));
     Ok(())
 }

@@ -18,7 +18,7 @@ use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::maintenance::{
     RecoverBlobFromStoreOptions, add_generation, init_keys, recover_blob_from_store,
 };
-use myctx_blobs::uploads::MultipartFraming;
+use myctx_blobs::uploads::Uploads;
 use myctx_blobs::{BlobStore as _, EncryptedStore, S3EncryptedBlobStore, qualify_s3_store};
 use myctx_config::stores;
 use myctx_config::{Config, RuntimeSecrets, StoreSecrets};
@@ -540,10 +540,10 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         // Create two non-terminal gen-1 `mcp.blob_uploads` rows:
         // (a) `open` with a live S3 multipart upload on `mock_b2`
         let open_size = 6 * 1024 * 1024;
-        let options = s3_b2_g12.options();
-        let framing = MultipartFraming::compute(open_size, options.chunks_per_part, options)?;
-        let open_upload = s3_b2_g12.new_upload(&framing)?;
-        let open_mpu_id = s3_b2_g12.start_upload(&open_upload).await?;
+        let uploads = Uploads::new(Arc::new(s3_b2_g12.clone()));
+        let framing = uploads.framing(open_size, s3_b2_g12.options().chunks_per_part)?;
+        let open_upload = uploads.new_upload(&framing)?;
+        let open_mpu_id = uploads.start_upload(&open_upload).await?;
         assert_eq!(mock_b2.active_multipart_uploads(), 1);
         let open_upload_id = insert_blob_upload_row(
             &context_pool,
@@ -1223,7 +1223,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     .await?;
 
     let mut all_store_reports = Vec::new();
-    for (sname, enc_store) in registry.encrypted_stores() {
+    for (sname, enc_store) in stores::open_encrypted_stores(&full_cfg).await? {
         let rep = run_verify_blobs_encrypted(
             &enc_store,
             &context_pool,
@@ -1422,8 +1422,10 @@ recipients = ["{pub_srv}"]
         );
         let gc_cfg_writer =
             build_full_config(env, "my_gc", false, &gc_store_block, gc_secrets_with_id)?;
-        let gc_reg = stores::open_registry(&gc_cfg_writer).await?;
-        let gc_s3 = gc_reg.s3_store(&gc_name).context("missing my_gc store")?;
+        let gc_stores = stores::open_encrypted_stores(&gc_cfg_writer).await?;
+        let [(_, EncryptedStore::S3(gc_s3))] = gc_stores.as_slice() else {
+            anyhow::bail!("expected only the store my_gc");
+        };
 
         // Upload 6 distinct blobs to `my_gc`:
         // 1. Active `context.record_versions` row

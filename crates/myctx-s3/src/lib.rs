@@ -8,12 +8,16 @@
 //! what happened, or try again. An answer that S3 may not give, such as another range than the one asked for, is an
 //! error.
 //!
-//! It uses the network, but no files. It logs a request that it sends again, and an error of S3 that it cannot read. The
-//! types of a login never show their value, and the header with the signature is marked as sensitive. The message of an
-//! error is the one of the server.
+//! [`PartWriter`] sends an object of unknown size in parts. If it is dropped before the end, it deletes them in the
+//! background.
+//!
+//! It uses the network, but no files. It logs a request that it sends again, an error of S3 that it cannot read, and
+//! parts that it could not delete. The types of a login never show their value, and the header with the signature is
+//! marked as sensitive. The message of an error is the one of the server.
 
 mod client;
 mod connection;
+mod part_writer;
 mod types;
 mod xml;
 
@@ -21,6 +25,7 @@ pub use client::S3Client;
 pub use connection::{
     S3AccessKeyId, S3Connection, S3Credentials, S3SecretAccessKey, S3SessionToken, S3SseMode,
 };
+pub use part_writer::{PartWriter, PartWriterError};
 pub use types::{
     ByteRange, CompletedPart, MAX_DELETE_OBJECTS_BATCH, MAX_UPLOAD_PARTS, PutCondition, S3Error,
 };

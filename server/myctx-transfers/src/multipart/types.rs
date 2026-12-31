@@ -1,7 +1,6 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
-use myctx_blobs::options::S3StoreOptions;
-use myctx_blobs::uploads::{CompletedPart, MultipartFraming, SavedUpload};
+use myctx_blobs::uploads::{CompletedPart, MultipartFraming, SavedUpload, Uploads};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_records::files::place::UploadPlace;
 use myctx_records::texts::StoredText;
@@ -227,10 +226,10 @@ pub struct MultipartSweepStats {
 }
 
 /// How to split a file of this size into parts, within the limit for one file.
-pub fn compute_multipart_framing(
+pub(crate) fn compute_multipart_framing(
     total_size_bytes: u64,
     options: &FileOptions,
-    store: &S3StoreOptions,
+    uploads: &Uploads,
 ) -> Result<MultipartFraming, ServiceError> {
     if total_size_bytes > options.max_blob_bytes {
         return Err(ServiceError::TooLarge(format!(
@@ -238,11 +237,7 @@ pub fn compute_multipart_framing(
             format_bytes(options.max_blob_bytes)
         )));
     }
-    Ok(MultipartFraming::compute(
-        total_size_bytes,
-        options.max_proxied_chunks_per_part,
-        store,
-    )?)
+    Ok(uploads.framing(total_size_bytes, options.max_proxied_chunks_per_part)?)
 }
 
 /// Lightweight ownership & routing projection loaded before taking row locks.

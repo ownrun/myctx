@@ -17,7 +17,7 @@ use futures_util::stream;
 use hkdf::Hkdf;
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::options::{EncryptionOptions, PinnedGeneration};
-use myctx_blobs::uploads::{CompletedPart, FinishedUpload, PartHash, SavedUpload};
+use myctx_blobs::uploads::{CompletedPart, FinishedUpload, PartHash, SavedUpload, Uploads};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, S3EncryptedBlobStore};
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{
@@ -313,6 +313,7 @@ async fn a_store_without_encryption_names_files_by_their_hash() -> Result<()> {
 async fn a_saved_upload_becomes_a_readable_file() -> Result<()> {
     let (mock, store) = open_s3_store("").await?;
     let store = Arc::new(store);
+    let uploads = Uploads::new(Arc::clone(&store));
     let id = "01950a1b-0000-7000-8000-00000000c5d6";
     let contents: Vec<u8> = (0..5 * CHUNK + 100)
         .map(|i| ((i * 31 + 7) & 0xFF) as u8)
@@ -339,7 +340,7 @@ async fn a_saved_upload_becomes_a_readable_file() -> Result<()> {
         )?),
         computed_sha256: None,
     };
-    let upload_id = store.start_upload(&saved).await?;
+    let upload_id = uploads.start_upload(&saved).await?;
     saved.s3_upload_id = Some(upload_id.clone());
 
     let (first, last) = contents.split_at(5 * CHUNK);
@@ -355,7 +356,7 @@ async fn a_saved_upload_becomes_a_readable_file() -> Result<()> {
             .context("no such upload")?,
     };
 
-    let upload = store.resume_upload(&saved)?;
+    let upload = uploads.resume_upload(&saved)?;
     let last = upload
         .part(2)?
         .store(

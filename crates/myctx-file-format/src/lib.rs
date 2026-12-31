@@ -15,18 +15,20 @@
 //! It uses neither the network nor files, and it does not log. It reads from and writes to what the caller has opened. No
 //! error or `Debug` shows a key.
 
+mod encryptor;
 mod key_file;
 mod lcb2;
 mod lcb2_stream;
 mod upload_state;
 
+pub use encryptor::Encryptor;
 pub use key_file::{
     KeyFileContents, KeyFileError, MAX_KEY_FILE_BYTES, MAX_STORE_RECIPIENTS, RecipientPolicy,
     RecoveryKey, StoreKeys, VerifiedKey, inspect_key_file,
 };
 pub use lcb2::{
     AuthenticatedLcb2Footer, FileKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
-    LCB2_RECORD_OVERHEAD_BYTES, Lcb2RangePlan, RecordSealer, RecoveredBlobInfo, decrypt_lcb2_bytes,
+    LCB2_RECORD_OVERHEAD_BYTES, Lcb2RangePlan, RecoveredBlobInfo, decrypt_lcb2_bytes,
     decrypt_lcb2_reader_to_writer, encrypt_lcb2_bytes, lcb2_ciphertext_len, open_lcb2_footer,
     plan_lcb2_range,
 };

@@ -3,9 +3,11 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
+use myctx_file_format::VerifiedBlobReport;
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
-use myctx_types::{Sha256Hex, StoreName};
+use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::AsyncRead;
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
@@ -14,7 +16,7 @@ use crate::key_files::OpenStoreError;
 use crate::local_plaintext_store::LocalPlaintextBlobStore;
 use crate::options::{EncryptedStoreOptions, RecipientPolicy, StoreOptions};
 use crate::overlap::{OverlapError, refuse_overlapping_stores};
-use crate::s3_encrypted_store::S3EncryptedBlobStore;
+use crate::uploads::Uploads;
 
 /// Concrete backend entry managed by [`StoreRegistry`].
 #[derive(Clone, Debug)]
@@ -257,25 +259,30 @@ impl StoreRegistry {
         target.put(reader, max_bytes).await
     }
 
-    /// Look up a named `S3EncryptedBlobStore`.
-    pub fn s3_store(&self, name: &StoreName) -> Option<Arc<S3EncryptedBlobStore>> {
+    /// For uploads in parts. Only a store in S3 has them.
+    pub fn uploads(&self, name: &StoreName) -> Option<Uploads> {
         match self.stores.get(name) {
-            Some(ManagedStore::Encrypted(EncryptedStore::S3(s3))) => Some(s3.clone()),
+            Some(ManagedStore::Encrypted(EncryptedStore::S3(s3))) => Some(Uploads::new(s3.clone())),
             _ => None,
         }
     }
 
-    /// Look up any encrypted store (`LocalEncrypted` or `S3Encrypted`) as an [`EncryptedStore`].
-    pub fn encrypted_store(&self, name: &StoreName) -> Option<EncryptedStore> {
-        self.stores.get(name)?.as_encrypted().cloned()
-    }
-
-    /// Return all registered encrypted stores (`LocalEncrypted` and `S3Encrypted`) in deterministic order.
-    pub fn encrypted_stores(&self) -> Vec<(StoreName, EncryptedStore)> {
-        self.stores
-            .iter()
-            .filter_map(|(name, store)| store.as_encrypted().map(|enc| (name.clone(), enc.clone())))
-            .collect()
+    /// See [`EncryptedStore::verify_blob`]. It checks the whole file.
+    pub async fn verify_blob(
+        &self,
+        store: &StoreName,
+        blob_id: BlobId,
+        expected_size: u64,
+        expected_sha256: &Sha256Hex,
+    ) -> Result<VerifiedBlobReport, BlobError> {
+        let encrypted = self
+            .stores
+            .get(store)
+            .and_then(ManagedStore::as_encrypted)
+            .with_context(|| format!("no encrypted store {store:?} on this server"))?;
+        encrypted
+            .verify_blob(blob_id, Some(expected_size), Some(expected_sha256), false)
+            .await
     }
 
     fn resolve_for_ref(&self, blob_ref: &BlobRef) -> Result<Arc<dyn BlobStore>, BlobError> {

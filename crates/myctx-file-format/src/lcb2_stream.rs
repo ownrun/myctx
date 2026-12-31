@@ -10,11 +10,11 @@ use myctx_types::{BlobId, GenerationId, Sha256Hex, StoreId};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_util::io::StreamReader;
 
+use crate::encryptor::Encryptor;
 use crate::key_file::VerifiedKey;
 use crate::lcb2::{
-    AuthenticatedLcb2Footer, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
-    Lcb2FooterHeader, Lcb2RangePlan, NextRecord, RecordOpener, RecordSealer, lcb2_ciphertext_len,
-    plan_lcb2_range,
+    AuthenticatedLcb2Footer, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, Lcb2FooterHeader,
+    Lcb2RangePlan, NextRecord, RecordOpener, lcb2_ciphertext_len, plan_lcb2_range,
 };
 
 /// Read buffer size for streaming `LCB2` encryption (`64 KiB` keeps RAM O(1)).
@@ -40,110 +40,55 @@ pub struct Lcb2EncryptedStreamSummary {
     pub plaintext_sha256_hex: Sha256Hex,
 }
 
-/// Shared O(1)-RAM streaming `LCB2` encryptor with 1-chunk final-record lookahead.
-///
-/// Holds at most `1 MiB` of pending plaintext so `is_final` is determined accurately without
-/// knowing plaintext length upfront, handles 0-byte empty blobs cleanly, enforces `max_bytes`,
-/// computes whole-object plaintext SHA-256, and seals the 160-byte authenticated EOF footer.
+/// An [`Encryptor`] for a whole file with a size limit.
 pub struct Lcb2StreamEncryptor {
-    sealer: RecordSealer,
+    encryptor: Encryptor,
     max_bytes: u64,
     plaintext_len: u64,
-    ciphertext_len: u64,
-    pending: Vec<u8>,
 }
 
 impl Lcb2StreamEncryptor {
-    /// Create a new streaming `LCB2` encryptor with a fresh 32-byte OS CSPRNG `file_key`.
     pub fn new(key: VerifiedKey, blob_id: BlobId, max_bytes: u64) -> Result<Self, BlobError> {
-        let sealer = RecordSealer::new(key, blob_id).map_err(anyhow::Error::from)?;
         Ok(Self {
-            sealer,
+            encryptor: Encryptor::new(key, blob_id).map_err(anyhow::Error::from)?,
             max_bytes,
             plaintext_len: 0,
-            ciphertext_len: 0,
-            pending: Vec::with_capacity(LCB2_CHUNK_BYTES as usize + STREAM_READ_CHUNK_BYTES),
         })
     }
 
-    /// Push plaintext bytes into the encryptor, enforcing `max_bytes` and appending any newly
-    /// sealed non-final `LCB2` records (`1_048_616` bytes each) into `out`.
-    ///
-    /// A record is only emitted once `pending.len() > LCB2_CHUNK_BYTES`, proving that at least
-    /// one subsequent byte follows and `is_final` is strictly `false`.
-    pub fn push_plaintext(&mut self, mut data: &[u8], out: &mut Vec<u8>) -> Result<(), BlobError> {
-        let chunk_len = LCB2_CHUNK_BYTES as usize;
-        std::iter::from_fn(|| {
-            if data.is_empty() {
-                return None;
-            }
-            let mut push_next = || {
-                // Copy up to enough bytes to either fill `chunk_len + 1` or consume `data`.
-                let target = chunk_len + 1;
-                let take = if self.pending.len() < target {
-                    (target - self.pending.len()).min(data.len())
-                } else {
-                    0
-                };
-                if take > 0 {
-                    let next_total =
-                        self.plaintext_len.checked_add(take as u64).ok_or_else(|| {
-                            BlobError::PayloadTooLarge("File exceeds maximum size.".to_string())
-                        })?;
-                    if next_total > self.max_bytes {
-                        return Err(BlobError::PayloadTooLarge(format!(
-                            "File exceeds maximum allowed size of {} bytes.",
-                            self.max_bytes
-                        )));
-                    }
-                    if lcb2_ciphertext_len(next_total).is_none() {
-                        return Err(BlobError::PayloadTooLarge(
-                            "File exceeds LCB2 maximum plaintext size.".to_string(),
-                        ));
-                    }
-                    self.plaintext_len = next_total;
-                    self.pending.extend_from_slice(&data[..take]);
-                    data = &data[take..];
-                }
-
-                if self.pending.len() > chunk_len {
-                    self.emit_one_non_final_chunk(out)?;
-                }
-                Ok(())
-            };
-            Some(push_next())
-        })
-        .collect()
-    }
-
-    fn emit_one_non_final_chunk(&mut self, out: &mut Vec<u8>) -> Result<(), BlobError> {
-        let chunk_len = LCB2_CHUNK_BYTES as usize;
-        let rec = self
-            .sealer
-            .seal(&self.pending[..chunk_len])
+    /// Like [`Encryptor::push`]. Refuses `data` if the file would be larger than the limit.
+    pub fn push_plaintext(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result<(), BlobError> {
+        let plaintext_len = self.plaintext_len.saturating_add(data.len() as u64);
+        if plaintext_len > self.max_bytes {
+            return Err(BlobError::PayloadTooLarge(format!(
+                "File exceeds maximum allowed size of {} bytes.",
+                self.max_bytes
+            )));
+        }
+        if lcb2_ciphertext_len(plaintext_len).is_none() {
+            return Err(BlobError::PayloadTooLarge(
+                "File exceeds LCB2 maximum plaintext size.".to_string(),
+            ));
+        }
+        self.encryptor
+            .push(data, out)
             .context("LCB2 record encryption failed")?;
-        self.pending.drain(..chunk_len);
-        out.extend_from_slice(&rec);
-        self.ciphertext_len = self.ciphertext_len.saturating_add(rec.len() as u64);
+        self.plaintext_len = plaintext_len;
         Ok(())
     }
 
-    /// Seal the final `LCB2` record (including 0-byte empty blobs) and 160-byte authenticated EOF
-    /// footer into `out`.
+    /// Like [`Encryptor::finish`].
     pub fn finish(self, out: &mut Vec<u8>) -> Result<Lcb2EncryptedStreamSummary, BlobError> {
-        let end = self
-            .sealer
-            .finish(&self.pending)
+        let plaintext_sha256 = self
+            .encryptor
+            .finish(out)
             .context("sealing the end of the LCB2 file failed")?;
-        out.extend_from_slice(&end.record);
-        out.extend_from_slice(&end.footer);
-
-        let plaintext_sha256_hex = Sha256Hex::try_new(hex::encode(end.plaintext_sha256))
-            .context("invalid computed sha256 hex")?;
         Ok(Lcb2EncryptedStreamSummary {
             plaintext_len: self.plaintext_len,
-            ciphertext_len: self.ciphertext_len + (end.record.len() + end.footer.len()) as u64,
-            plaintext_sha256_hex,
+            ciphertext_len: lcb2_ciphertext_len(self.plaintext_len)
+                .context("LCB2 file is too long")?,
+            plaintext_sha256_hex: Sha256Hex::try_new(hex::encode(plaintext_sha256))
+                .context("invalid computed sha256 hex")?,
         })
     }
 }

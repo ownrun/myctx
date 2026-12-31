@@ -4,8 +4,7 @@ use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_access::users::find_enabled_user;
-use myctx_blobs::S3EncryptedBlobStore;
-use myctx_blobs::uploads::{CompletedPart, FinishedUpload, ResumedUpload};
+use myctx_blobs::uploads::{CompletedPart, FinishedUpload, ResumedUpload, Uploads};
 use myctx_caller::{BrokenRule, Caller, ServiceError};
 use myctx_records::files::contents::{
     NewContents, PublishedUpload, UploadedFileResult, uploaded_file,
@@ -258,7 +257,7 @@ impl FileTransfers {
                 ServiceError::Conflict("Multipart link requires a current claim.".into()).into(),
             );
         }
-        let Some(s3_store) = self.default_s3_store() else {
+        let Some(uploads) = self.default_uploads() else {
             return Err(UploadError::coded(
                 UploadErrorCode::MultipartUnsupportedStore,
                 "Resumable multipart upload requires an encrypted S3 default_store.",
@@ -287,8 +286,7 @@ impl FileTransfers {
         };
         let reason = AuditReason::parse_or_default(Some(&input.reason), "Multipart file upload")?;
 
-        let framing =
-            compute_multipart_framing(input.total_size_bytes, &self.options, s3_store.options())?;
+        let framing = compute_multipart_framing(input.total_size_bytes, &self.options, &uploads)?;
 
         // Live preflight RLS, write permission, vault USAGE, and optional replace_file_id check.
         self.verify_live_write_authz(caller, &input.place).await?;
@@ -307,7 +305,7 @@ impl FileTransfers {
         let description = input
             .place
             .store_description(description, file_id, &self.keys)?;
-        let saved = s3_store.new_upload(&framing)?;
+        let saved = uploads.new_upload(&framing)?;
 
         let ttl = jiff::SignedDuration::try_from(self.options.multipart_session_ttl)
             .unwrap_or(jiff::SignedDuration::from_hours(24));
@@ -406,7 +404,7 @@ impl FileTransfers {
         .bind(input.place.attach_to().map(RecordUuid::into_uuid))
         .bind(input.place.replaced_version().map(VersionUuid::into_uuid))
         .bind(caller.capability_token_hash.map(TokenHash::to_bytes))
-        .bind(s3_store.store_name().as_str())
+        .bind(uploads.store_name().as_str())
         .bind(saved.store_id.as_uuid())
         .bind(saved.blob_id.as_uuid())
         .bind(&saved.s3_key)
@@ -441,12 +439,12 @@ impl FileTransfers {
         init_tx.commit().await?;
 
         // Call S3 CreateMultipartUpload outside any DB transaction.
-        let s3_upload_id = match s3_store.start_upload(&saved).await {
+        let s3_upload_id = match uploads.start_upload(&saved).await {
             Ok(uid) => uid,
             Err(s3_err) => {
                 tracing::error!(
                     upload_id = %upload_id,
-                    store = %s3_store.store_name(),
+                    store = %uploads.store_name(),
                     error = %format!("{:#}", anyhow::Error::from(s3_err)),
                     "S3 CreateMultipartUpload failed during multipart init"
                 );
@@ -518,7 +516,7 @@ impl FileTransfers {
             // COMMIT can fail on the wire after PostgreSQL has opened the
             // session. Never abort S3 on an unknown commit outcome.
             match self
-                .reconcile_open(upload_id, &s3_store, &saved.s3_key, &s3_upload_id)
+                .reconcile_open(upload_id, &uploads, &saved.s3_key, &s3_upload_id)
                 .await
             {
                 Ok(true) => {}
@@ -527,10 +525,7 @@ impl FileTransfers {
                     // Before COMMIT we know this attempt cannot publish, even
                     // if the database is still unreachable during cleanup.
                     if !commit_sent
-                        && let Err(err) = s3_store
-                            .gc_store()
-                            .abort_upload(&saved.s3_key, &s3_upload_id)
-                            .await
+                        && let Err(err) = uploads.abort_upload(&saved.s3_key, &s3_upload_id).await
                     {
                         tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed aborting unopened multipart upload");
                     }
@@ -543,7 +538,7 @@ impl FileTransfers {
             upload_id = %upload_id,
             file_id = %file_id,
             place = ?input.place,
-            store = %s3_store.store_name(),
+            store = %uploads.store_name(),
             total_size_bytes = input.total_size_bytes,
             part_size_bytes = framing.part_size_bytes,
             total_parts = framing.total_parts,
@@ -554,7 +549,7 @@ impl FileTransfers {
             upload_id,
             version_id: file_id,
             document_id: input.place.attach_to(),
-            store_name: s3_store.store_name().clone(),
+            store_name: uploads.store_name().clone(),
             filename: filename.into_inner(),
             total_size_bytes: input.total_size_bytes,
             part_size_bytes: framing.part_size_bytes,
@@ -571,7 +566,7 @@ impl FileTransfers {
     async fn reconcile_open(
         &self,
         upload_id: UploadUuid,
-        store: &S3EncryptedBlobStore,
+        uploads: &Uploads,
         key: &str,
         s3_id: &str,
     ) -> Result<bool, ServiceError> {
@@ -604,7 +599,7 @@ impl FileTransfers {
             // A cancellation or stale initialization cleanup may have already
             // closed this row before S3 returned its ID.
         }
-        if let Err(err) = store.gc_store().abort_upload(key, s3_id).await {
+        if let Err(err) = uploads.abort_upload(key, s3_id).await {
             tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed aborting unopened multipart upload");
         } else if pending {
             sqlx::query(
@@ -1443,9 +1438,9 @@ impl FileTransfers {
                 None => true,
                 Some(ref uid) => {
                     if let Some(ref registry) = self.registry
-                        && let Some(s3_store) = registry.s3_store(&store_name)
+                        && let Some(uploads) = registry.uploads(&store_name)
                     {
-                        s3_store.gc_store().abort_upload(&s3_key, uid).await.is_ok()
+                        uploads.abort_upload(&s3_key, uid).await.is_ok()
                     } else {
                         false
                     }

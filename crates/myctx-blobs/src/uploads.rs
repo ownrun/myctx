@@ -14,19 +14,19 @@ use futures_util::future::{Either, select};
 use futures_util::{Stream, StreamExt as _};
 pub use myctx_file_format::CheckpointError;
 use myctx_file_format::{
-    FileKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
-    LCB2_RECORD_OVERHEAD_BYTES, RecordSealer, SHA256_CHECKPOINT_BYTES, VerifiedKey,
+    Encryptor, FileKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
+    LCB2_RECORD_OVERHEAD_BYTES, SHA256_CHECKPOINT_BYTES, VerifiedKey,
     deserialize_sha256_checkpoint, lcb2_ciphertext_len, open_lcb2_footer,
     serialize_sha256_checkpoint, unwrap_file_key, wrap_file_key,
 };
 use myctx_s3::{ByteRange, MAX_UPLOAD_PARTS};
 pub use myctx_s3::{CompletedPart, S3Error};
 use myctx_types::blob::BlobError;
-use myctx_types::{BlobId, GenerationCommitment, GenerationId, Sha256Hex, StoreId};
+use myctx_types::{BlobId, GenerationCommitment, GenerationId, Sha256Hex, StoreId, StoreName};
 use sha2::{Digest as _, Sha256};
 
 use crate::options::{MIN_CHUNKS_PER_PART, RecipientPolicy, S3StoreOptions};
-use crate::s3_encrypted_store::S3EncryptedBlobStore;
+use crate::s3_encrypted_store::{S3EncryptedBlobStore, UploadCleanupError};
 
 /// How a file is divided into parts. Each part has whole chunks, only the last one can end earlier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,7 +105,7 @@ impl MultipartFraming {
 
 /// What the caller must save between the requests of one upload, in the form it is saved.
 ///
-/// The caller must protect it from changes. [`S3EncryptedBlobStore::resume_upload`] checks the store,
+/// The caller must protect it from changes. [`Uploads::resume_upload`] checks the store,
 /// its prefix and the key, and the wrapped key opens only for the same store, generation, blob and size. But
 /// a checkpoint of another upload is not noticed, and gives the file a wrong hash.
 #[derive(Clone)]
@@ -113,7 +113,7 @@ pub struct SavedUpload {
     pub store_id: StoreId,
     pub blob_id: BlobId,
     pub s3_key: String,
-    /// Empty until [`S3EncryptedBlobStore::start_upload`] returned it.
+    /// Empty until [`Uploads::start_upload`] returned it.
     pub s3_upload_id: Option<String>,
     pub chunks_per_part: u32,
     pub gen_id: GenerationId,
@@ -147,18 +147,49 @@ pub enum ResumeUploadError {
     Internal(anyhow::Error),
 }
 
-impl S3EncryptedBlobStore {
+/// The uploads in parts to one store in S3. It cannot list or read the files of the store, and deletes one only by its
+/// key.
+#[derive(Clone, Debug)]
+pub struct Uploads(Arc<S3EncryptedBlobStore>);
+
+impl Uploads {
+    pub fn new(store: Arc<S3EncryptedBlobStore>) -> Self {
+        Self(store)
+    }
+
+    pub fn store_name(&self) -> &StoreName {
+        self.0.store_name()
+    }
+
     /// Whether new files can be written. A store kept only for reading old files cannot.
     pub fn accepts_uploads(&self) -> bool {
-        self.options().encryption.recipient_policy != RecipientPolicy::LegacyReadOnly
+        self.0.options().encryption.recipient_policy != RecipientPolicy::LegacyReadOnly
+    }
+
+    /// The largest file that need not come in parts.
+    pub fn cutoff_bytes(&self) -> u64 {
+        self.0.options().upload_cutoff_bytes
+    }
+
+    /// See [`MultipartFraming::compute`].
+    pub fn framing(
+        &self,
+        total_size_bytes: u64,
+        max_proxied_chunks_per_part: u32,
+    ) -> Result<MultipartFraming, BlobError> {
+        MultipartFraming::compute(
+            total_size_bytes,
+            max_proxied_chunks_per_part,
+            self.0.options(),
+        )
     }
 
     /// Choose the blob and make its key. Save the result before [`Self::start_upload`].
     pub fn new_upload(&self, framing: &MultipartFraming) -> Result<SavedUpload, BlobError> {
-        let store_id = self.keys().store_id();
-        let encryption_key = self.keys().key_for_writing(
-            self.store_name(),
-            self.options().encryption.recipient_policy,
+        let store_id = self.0.keys().store_id();
+        let encryption_key = self.0.keys().key_for_writing(
+            self.0.store_name(),
+            self.0.options().encryption.recipient_policy,
         )?;
         let gen_commitment = encryption_key.commitment().map_err(anyhow::Error::from)?;
         let blob_id = BlobId::now_v7();
@@ -174,7 +205,7 @@ impl S3EncryptedBlobStore {
         Ok(SavedUpload {
             store_id,
             blob_id,
-            s3_key: self.options().location.blob_object_key(blob_id),
+            s3_key: self.0.options().location.blob_object_key(blob_id),
             s3_upload_id: None,
             chunks_per_part: framing.chunks_per_part,
             gen_id: encryption_key.gen_id(),
@@ -190,22 +221,20 @@ impl S3EncryptedBlobStore {
 
     /// Open the upload in S3 and return its `s3_upload_id`.
     pub async fn start_upload(&self, upload: &SavedUpload) -> Result<String, S3Error> {
-        self.s3_client()
+        self.0
+            .s3_client()
             .create_multipart_upload(&upload.s3_key)
             .await
     }
 
     /// Check that `saved` belongs to this store and its prefix, and to a key that is still loaded.
-    pub fn resume_upload(
-        self: &Arc<Self>,
-        saved: &SavedUpload,
-    ) -> Result<ResumedUpload, ResumeUploadError> {
-        let keys = self.keys();
+    pub fn resume_upload(&self, saved: &SavedUpload) -> Result<ResumedUpload, ResumeUploadError> {
+        let keys = self.0.keys();
         let store_id = keys.store_id();
         if store_id != saved.store_id {
             return Err(ResumeUploadError::OtherStore);
         }
-        if self.options().location.blob_object_key(saved.blob_id) != saved.s3_key {
+        if self.0.options().location.blob_object_key(saved.blob_id) != saved.s3_key {
             return Err(ResumeUploadError::OtherPrefix);
         }
         let Some(encryption_key) = keys.key(saved.gen_id) else {
@@ -218,16 +247,30 @@ impl S3EncryptedBlobStore {
             return Err(ResumeUploadError::OtherKey);
         }
         Ok(ResumedUpload {
-            store: Arc::clone(self),
+            uploads: self.clone(),
             saved: saved.clone(),
             encryption_key: encryption_key.clone(),
         })
+    }
+
+    /// See [`S3EncryptedGcStore::abort_upload`](crate::S3EncryptedGcStore::abort_upload).
+    pub async fn abort_upload(
+        &self,
+        s3_key: &str,
+        s3_upload_id: &str,
+    ) -> Result<(), UploadCleanupError> {
+        self.0.gc_store().abort_upload(s3_key, s3_upload_id).await
+    }
+
+    /// See [`S3EncryptedGcStore::delete_uploaded_object`](crate::S3EncryptedGcStore::delete_uploaded_object).
+    pub async fn delete_uploaded_object(&self, s3_key: &str) -> Result<(), UploadCleanupError> {
+        self.0.gc_store().delete_uploaded_object(s3_key).await
     }
 }
 
 /// A saved upload whose store and key were checked.
 pub struct ResumedUpload {
-    store: Arc<S3EncryptedBlobStore>,
+    uploads: Uploads,
     saved: SavedUpload,
     encryption_key: VerifiedKey,
 }
@@ -318,7 +361,7 @@ pub enum FinishedUpload {
 impl ResumedUpload {
     /// Prepare to store the 1-based `part_number`.
     pub fn part(&self, part_number: u32) -> anyhow::Result<UploadPart<'_>> {
-        if !self.store.accepts_uploads() {
+        if !self.uploads.accepts_uploads() {
             anyhow::bail!("the store is read-only and cannot accept parts");
         }
         let SavedUpload {
@@ -382,7 +425,8 @@ impl ResumedUpload {
             return FinishedUpload::NotStarted;
         };
         match self
-            .store
+            .uploads
+            .0
             .s3_client()
             .complete_multipart_upload(&self.saved.s3_key, s3_upload_id, parts)
             .await
@@ -416,7 +460,7 @@ impl ResumedUpload {
             last: expected_ct_len - 1,
             total: expected_ct_len,
         };
-        let client = self.store.s3_client();
+        let client = self.uploads.0.s3_client();
         let resp = match client.get_range(&saved.s3_key, range, None).await {
             Ok((resp, _)) => resp,
             Err(S3Error::NotFound { .. }) => return FinishedUpload::Absent,
@@ -442,7 +486,7 @@ impl ResumedUpload {
 
         let footer = match open_lcb2_footer(
             &footer_bytes,
-            self.store.keys(),
+            self.uploads.0.keys(),
             blob_id,
             expected_ct_len,
             Some(total_size_bytes),
@@ -490,7 +534,7 @@ impl UploadPart<'_> {
         F: Future<Output = Result<(), E>>,
     {
         let ResumedUpload {
-            store,
+            uploads,
             saved,
             encryption_key,
         } = self.upload;
@@ -525,7 +569,7 @@ impl UploadPart<'_> {
             };
             deserialize_sha256_checkpoint(cp).map_err(StorePartError::CorruptCheckpoint)?
         };
-        let mut sealer = RecordSealer::resume(
+        let mut encryptor = Encryptor::resume(
             encryption_key.clone(),
             blob_id,
             file_key,
@@ -540,7 +584,7 @@ impl UploadPart<'_> {
             rx.recv().await.map(|chunk| (chunk, rx))
         });
 
-        let s3_upload_fut = store.s3_client().upload_part_stream(
+        let s3_upload_fut = uploads.0.s3_client().upload_part_stream(
             &saved.s3_key,
             self.s3_upload_id,
             part_number,
@@ -555,67 +599,37 @@ impl UploadPart<'_> {
                     sent.map_err(|_closed| ProducerError::ChannelClosed)
                 };
                 let mut total_read = 0u64;
-                let mut total_emitted_pt = 0u64;
-                let mut pending = Vec::with_capacity(
-                    (LCB2_CHUNK_BYTES as usize).min(usize::try_from(expected_pt_len).unwrap_or(0)),
-                );
-
-                // Helper closure to feed incoming plaintext slices and flush full non-last chunks.
-                let mut process_slice =
-                    |mut slice: &[u8]| -> Result<Vec<Bytes>, StorePartError<E>> {
-                        std::iter::from_fn(|| {
-                            if slice.is_empty() {
-                                return None;
-                            }
-                            let mut next_record = || -> Result<Option<Bytes>, StorePartError<E>> {
-                                let next_total = total_read.saturating_add(slice.len() as u64);
-                                if next_total > expected_pt_len {
-                                    return Err(StorePartError::TooLong {
-                                        part_number,
-                                        expected: expected_pt_len,
-                                    });
-                                }
-                                let room =
-                                    (LCB2_CHUNK_BYTES as usize).saturating_sub(pending.len());
-                                let take = slice.len().min(room);
-                                pending.extend_from_slice(&slice[..take]);
-                                total_read += take as u64;
-                                slice = &slice[take..];
-
-                                // Flush immediately only when strictly more plaintext bytes remain in this part.
-                                // The final record of the part stays in `pending` until EOF is confirmed!
-                                if pending.len() == LCB2_CHUNK_BYTES as usize
-                                    && total_emitted_pt + LCB2_CHUNK_BYTES < expected_pt_len
-                                {
-                                    let rec = sealer
-                                        .seal(&pending)
-                                        .map_err(|err| StorePartError::Internal(err.into()))?;
-                                    total_emitted_pt += LCB2_CHUNK_BYTES;
-                                    pending.clear();
-                                    return Ok(Some(Bytes::from(rec)));
-                                }
-                                Ok(None)
-                            };
-                            Some(next_record())
-                        })
-                        .filter_map(Result::transpose)
-                        .collect()
-                    };
-
-                if !head.is_empty() {
-                    for rec in process_slice(&head)? {
-                        send(rec).await?;
+                // The records that these contents complete.
+                let mut encrypt = |contents: &[u8]| -> Result<Bytes, StorePartError<E>> {
+                    total_read = total_read.saturating_add(contents.len() as u64);
+                    if total_read > expected_pt_len {
+                        return Err(StorePartError::TooLong {
+                            part_number,
+                            expected: expected_pt_len,
+                        });
                     }
-                }
+                    let mut records = Vec::new();
+                    encryptor
+                        .push(contents, &mut records)
+                        .map_err(|err| StorePartError::Internal(err.into()))?;
+                    // `after_record` must hear of a full record before the next contents arrive.
+                    if total_read < expected_pt_len {
+                        encryptor
+                            .more_follows(&mut records)
+                            .map_err(|err| StorePartError::Internal(err.into()))?;
+                    }
+                    Ok(records.into())
+                };
 
+                let mut records = encrypt(&head)?;
+                while !records.is_empty() {
+                    send(records.split_to(LCB2_FULL_RECORD_BYTES as usize)).await?;
+                }
                 if let Some(mut rest) = rest {
-                    while let Some(part) = rest.next().await {
-                        let chunk = part.map_err(StorePartError::Caller)?;
-                        if chunk.is_empty() {
-                            continue;
-                        }
-                        for rec in process_slice(&chunk)? {
-                            send(rec).await?;
+                    while let Some(contents) = rest.next().await {
+                        let mut records = encrypt(&contents.map_err(StorePartError::Caller)?)?;
+                        while !records.is_empty() {
+                            send(records.split_to(LCB2_FULL_RECORD_BYTES as usize)).await?;
                             after_record(LCB2_CHUNK_BYTES)
                                 .await
                                 .map_err(StorePartError::Caller)?;
@@ -623,7 +637,7 @@ impl UploadPart<'_> {
                     }
                 }
 
-                // EOF reached: verify exact byte length before emitting the final record of this part.
+                // The last record of the part is sent only if its size is right.
                 if total_read != expected_pt_len {
                     return Err(StorePartError::TooShort {
                         part_number,
@@ -632,21 +646,19 @@ impl UploadPart<'_> {
                     }
                     .into());
                 }
+                let mut end = Vec::new();
                 if !is_final_part {
-                    let record = sealer
-                        .seal(&pending)
+                    let hasher = encryptor
+                        .finish_part(&mut end)
                         .map_err(|err| StorePartError::Internal(err.into()))?;
-                    send(record.into()).await?;
-                    return Ok(PartHash::Checkpoint(serialize_sha256_checkpoint(
-                        sealer.hasher(),
-                    )));
+                    send(end.into()).await?;
+                    return Ok(PartHash::Checkpoint(serialize_sha256_checkpoint(&hasher)));
                 }
-                let end = sealer
-                    .finish(&pending)
+                let sha256 = encryptor
+                    .finish(&mut end)
                     .map_err(|err| StorePartError::Internal(err.into()))?;
-                send(end.record.into()).await?;
-                send(Bytes::copy_from_slice(&end.footer)).await?;
-                let sha256 = Sha256Hex::try_new(hex::encode(end.plaintext_sha256))
+                send(end.into()).await?;
+                let sha256 = Sha256Hex::try_new(hex::encode(sha256))
                     .map_err(|err| StorePartError::Internal(err.into()))?;
                 Ok(PartHash::Final(sha256))
             }
