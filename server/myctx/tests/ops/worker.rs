@@ -261,7 +261,7 @@ async fn nothing_starts_without_the_main_key_of_the_database() -> Result<()> {
         };
         refused_because("MYCTX_MAIN_KEY_FILE and MYCTX_MAIN_KEY are missing").await?;
 
-        // An upgrade can still add or change the key, so the version comes first.
+        // An upgrade can still add the key, so the version comes first.
         sqlx::query("UPDATE public._sqlx_migrations SET success = false")
             .execute(&db.admin)
             .await?;

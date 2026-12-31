@@ -3,7 +3,7 @@
 use anyhow::{Context as _, Result};
 use myctx_sealing::{DataKey, SealedKey};
 use sqlx::migrate::{Migration, Migrator};
-use sqlx::{Connection as _, Executor as _, PgConnection, PgExecutor};
+use sqlx::{Connection as _, Executor as _, PgConnection, PgExecutor, Postgres, Transaction};
 
 use crate::access_rules::{access_problems, has_these_rules, load_rules, remove_rules};
 use crate::data_key::save_data_key;
@@ -107,7 +107,7 @@ pub enum UpgradeKey {
 pub async fn migrate(mut conn: PgConnection, key: Option<&UpgradeKey>) -> Result<()> {
     let mut tx = conn.begin().await?;
     wait_for_others(&mut tx).await?;
-    // Behind the lock, because the database can be another one after the wait.
+    // Behind the lock, because somebody can undo an upgrade during the wait.
     refuse_old_database(&mut tx).await?;
     let newest = newest_migration(&mut tx).await?;
     let outdated = newest != up_migrations().map(|m| m.version).max()
@@ -163,7 +163,11 @@ pub async fn revert(mut conn: PgConnection, target: i64) -> Result<()> {
 }
 
 /// Until the transaction ends, no other upgrade or way back runs in this database.
-async fn wait_for_others(tx: &mut PgConnection) -> Result<()> {
+#[expect(
+    clippy::disallowed_types,
+    reason = "without a transaction the lock would end at once, and only the owner gets here"
+)]
+async fn wait_for_others(tx: &mut Transaction<'_, Postgres>) -> Result<()> {
     tx.execute("SELECT pg_advisory_xact_lock(hashtextextended('myctx.migrate', 0))")
         .await
         .context("failed to wait for another migration")?;
