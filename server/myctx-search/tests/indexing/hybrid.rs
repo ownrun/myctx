@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use axum::{Json, Router, http::StatusCode, routing::post};
 use myctx_caller::Caller;
 use myctx_db::db::DbPools;
-use myctx_db::options::{DatabaseUrl, PoolOptions, QuotaOptions};
+use myctx_db::options::{DatabaseUrl, PoolOptions};
 use myctx_schema_tests::enroll_embeddings;
 use myctx_search::Search;
 use myctx_search::documents::{
@@ -298,13 +298,9 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
 async fn search_timing_and_fallback(#[case] text: &str, #[case] outcome: &str) -> Result<()> {
     with_search(async |env, options, gate, _, _| {
         let quotas = if outcome == "quota" {
-            QuotaOptions {
-                policy: json!({"server": {"embedding_bytes": 0}, "users": {}}).to_string(),
-                limits_embeddings: true,
-                limits_files: false,
-            }
+            json!({"server": {"embedding_bytes": 0}, "users": {}}).to_string()
         } else {
-            QuotaOptions::default()
+            String::new()
         };
         let pools = DbPools::connect(&PoolOptions {
             url: DatabaseUrl::try_new(env.proxy_url.as_str().into())?,

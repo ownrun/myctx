@@ -2,7 +2,7 @@
 
 use anyhow::{Context as _, Result};
 use myctx_config::{Config, QuotasConfig};
-use myctx_db::options::{DatabaseUrl, PoolOptions, QuotaOptions};
+use myctx_db::options::{DatabaseUrl, PoolOptions};
 
 /// The options for [`DbPools::connect`](myctx_db::db::DbPools::connect).
 pub fn pool_options(config: &Config) -> Result<PoolOptions> {
@@ -14,19 +14,16 @@ pub fn pool_options(config: &Config) -> Result<PoolOptions> {
         statement_timeout: config.server.db_statement_timeout.into_inner(),
         file_statement_timeout: config.server.db_file_statement_timeout.into_inner(),
         main_key: config.secrets.main_key.clone(),
-        quotas: quota_options(&config.quotas)?,
+        quotas: quotas_text(&config.quotas)?,
     })
 }
 
-fn quota_options(quotas: &QuotasConfig) -> Result<QuotaOptions> {
+/// Empty if there is no limit. PostgreSQL and `quotas` in `myctx-records` read it.
+fn quotas_text(quotas: &QuotasConfig) -> Result<String> {
     if quotas == &QuotasConfig::default() {
-        return Ok(QuotaOptions::default());
+        return Ok(String::new());
     }
-    Ok(QuotaOptions {
-        policy: serde_json::to_string(quotas)?,
-        limits_embeddings: quotas.any_limit(|limits| limits.embedding_bytes),
-        limits_files: quotas.any_limit(|limits| limits.file_bytes),
-    })
+    Ok(serde_json::to_string(quotas)?)
 }
 
 #[cfg(test)]
@@ -35,7 +32,6 @@ mod tests {
 
     use myctx_age_keys::{AgeIdentities, ClassicalKeys, new_identity};
     use myctx_config::RuntimeSecrets;
-    use rstest::rstest;
     use serde_json::json;
 
     use super::*;
@@ -96,12 +92,7 @@ content_bytes = 70
             statement_timeout,
             file_statement_timeout,
             main_key,
-            quotas:
-                QuotaOptions {
-                    policy,
-                    limits_embeddings,
-                    limits_files,
-                },
+            quotas,
         } = options(&AgeIdentities::parse(
             private.as_ref(),
             ClassicalKeys::Refused,
@@ -112,28 +103,18 @@ content_bytes = 70
         assert_eq!(file_statement_timeout, Duration::from_secs(47));
         let main_key = main_key.context("no main key")?;
         assert_eq!(main_key.recipients()?, [public]);
-        let policy: serde_json::Value = serde_json::from_str(&policy)?;
-        assert_eq!(policy["period"], "day");
-        assert_eq!(policy["server"]["file_bytes"], json!(1000));
-        assert_eq!(policy["per_user"]["documents"], json!(5));
-        assert_eq!(policy["users"]["alice"]["content_bytes"], json!(70));
-        assert_eq!((limits_embeddings, limits_files), (false, true));
+        let quotas: serde_json::Value = serde_json::from_str(&quotas)?;
+        assert_eq!(quotas["period"], "day");
+        assert_eq!(quotas["server"]["file_bytes"], json!(1000));
+        assert_eq!(quotas["per_user"]["documents"], json!(5));
+        assert_eq!(quotas["users"]["alice"]["content_bytes"], json!(70));
         Ok(())
     }
 
-    #[rstest]
-    #[case::none("", (false, false))]
-    #[case::embeddings("[quotas.per_user]\nembedding_bytes = 0", (true, false))]
-    #[case::one_person("[quotas.users.alice]\nfile_bytes = 0", (false, true))]
-    #[case::documents("[quotas.server]\ndocuments = 1", (false, false))]
-    fn a_limit_for_anybody_counts(
-        #[case] settings: &str,
-        #[case] expected: (bool, bool),
-    ) -> Result<()> {
-        let config = test_config("", settings, RuntimeSecrets::empty_for_db_url(URL.into()))?;
-        let quotas = pool_options(&config)?.quotas;
-        assert_eq!((quotas.limits_embeddings, quotas.limits_files), expected);
-        assert_eq!(quotas.policy.is_empty(), settings.is_empty());
+    #[test]
+    fn without_limits_the_text_is_empty() -> Result<()> {
+        let config = test_config("", "", RuntimeSecrets::empty_for_db_url(URL.into()))?;
+        assert_eq!(pool_options(&config)?.quotas, "");
         Ok(())
     }
 

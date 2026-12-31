@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use myctx_caller::{Caller, SecretClient, ServiceError};
 use myctx_db::db::DbPools;
-use myctx_db::options::{DatabaseUrl, PoolOptions, QuotaOptions};
+use myctx_db::options::{DatabaseUrl, PoolOptions};
 use myctx_db::tx::UserTx;
 use myctx_schema_tests::isolated;
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, UserId};
@@ -168,7 +168,7 @@ async fn the_pools_use_both_time_limits_of_their_options() -> Result<()> {
             statement_timeout: Duration::from_secs(11),
             file_statement_timeout: Duration::from_secs(47),
             main_key: None,
-            quotas: QuotaOptions::default(),
+            quotas: "{}".into(),
         })
         .await?;
         let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
@@ -176,6 +176,15 @@ async fn the_pools_use_both_time_limits_of_their_options() -> Result<()> {
         for (pools, expected) in [(pools.clone(), "11s"), (pools.with_file_timeout(), "47s")] {
             let seen = seen(&mut pools.begin_read_tx(&person).await?).await?;
             assert_eq!(seen.last().map(String::as_str), Some(expected));
+            for mut tx in [
+                pools.begin_read_tx(&person).await?,
+                pools.begin_file_read_tx(&person).await?,
+            ] {
+                let quotas: String = sqlx::query_scalar("SELECT current_setting('myctx.quotas')")
+                    .fetch_one(&mut *tx)
+                    .await?;
+                assert_eq!(quotas, "{}");
+            }
         }
         Ok(())
     })

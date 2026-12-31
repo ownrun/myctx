@@ -37,18 +37,8 @@ pub struct PoolOptions {
     pub file_statement_timeout: Duration,
     /// The private `age` key that opens the data key.
     pub main_key: Option<AgeIdentities>,
-    pub quotas: QuotaOptions,
-}
-
-/// How much people may store and use. PostgreSQL enforces it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct QuotaOptions {
-    /// All limits as JSON for `context._quota_limits`. Empty if there are none.
-    pub policy: String,
-    /// Whether the server or anybody has a limit for embeddings.
-    pub limits_embeddings: bool,
-    /// Whether the server or anybody has a limit for files.
-    pub limits_files: bool,
+    /// The setting `myctx.quotas` of each transaction of a person. Only PostgreSQL reads it. Empty if there is no limit.
+    pub quotas: String,
 }
 
 /// Makes an address for `psql` work in `sqlx`. [`check_login`] then says which ones are refused.
