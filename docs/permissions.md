@@ -785,7 +785,7 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 
 | Log | Records | Written by | Who can read it |
 | --- | --- | --- | --- |
-| `context.audit_log` | That a record was created, changed, shared, linked, archived, deleted or, if sensitive, opened. Changes to circles and accounts. Never a text, a description or the note of a link | Triggers, functions and operator commands. Server roles cannot write to it directly | Row rules, [by type of entry](#who-can-read-contextaudit_log) |
+| `context.audit_log` | That a record was created, changed, shared, linked, archived, deleted or, if sensitive, opened, and that [`verify-blobs`](operations/storage.md#migrate-verify-and-collect-blobs) did not find its contents. Changes to circles and accounts. Never a text, a description or the note of a link | Triggers, functions and operator commands. Server roles cannot write to it directly | Row rules, [by type of entry](#who-can-read-contextaudit_log) |
 | `mcp.auth_audit_log` | Sign-ins, sessions, changes to an assistant's limits, questions, requests, answers and the end of approvals. Never the title or the words of the assistant | Server and functions | The person, for their own entries. Server checks |
 | `ingest.audit_log` | Connected account changes, syncs and imports | Server, only for the person it acts for | Database owner only |
 
@@ -810,6 +810,7 @@ Row rules decide this.
 | --- | --- | --- |
 | Changes to a record, its shares and circle links | Everyone who may read the record. An assistant not for a sensitive one, also with an approval | Since access started |
 | Links between records | Who may read both records | Since access to both started |
+| That the contents of a file were missing | Owners, only in the console | Since access started |
 | Who opened a record | Owners, and each person their own, only in the console | Since access started |
 | That a record was removed for good | The people who were its owners then, only in the console | All |
 | Circles and their members | Members, with `context:read`. A limited assistant only for its selected circles | All |

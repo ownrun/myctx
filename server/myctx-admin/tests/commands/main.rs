@@ -2,6 +2,7 @@
 mod embedding_models;
 mod encrypted_local_store;
 mod local_files;
+mod missing_files;
 mod s3_stores;
 mod users_and_ownership;
 
@@ -52,6 +53,18 @@ async fn local_gc_preserves_active_and_archived_files() -> Result<()> {
         Default::default(),
         Some(TestServer::mcp_router),
         local_files::local_gc,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn missing_contents_are_in_the_audit_log() -> Result<()> {
+    with_fixture(
+        "",
+        Default::default(),
+        Some(TestServer::mcp_router),
+        missing_files::missing_contents,
     )
     .await
 }

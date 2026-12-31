@@ -9,7 +9,8 @@ CREATE TABLE context.audit_log (
   action text NOT NULL,
   record_id uuid,
   revision integer,
-  -- The version that this change made. It has the reason. Nobody checks that it still exists.
+  -- The version that this change made. It has the reason. For READ and MISSING, the version that was opened or whose
+  -- contents are missing. Nobody checks that it still exists.
   version_id uuid,
   space context.space_name NOT NULL,
   changed_by uuid REFERENCES context.users (id) ON DELETE RESTRICT,
@@ -24,7 +25,8 @@ CREATE TABLE context.audit_log (
   call_id uuid,
   call_action context.call_action,
   allowed boolean,
-  CONSTRAINT audit_log_action_check CHECK (action IN ('INSERT', 'UPDATE', 'DELETE', 'READ')),
+  -- MISSING changes nothing: `myctx verify-blobs` did not find the contents of this version in the store.
+  CONSTRAINT audit_log_action_check CHECK (action IN ('INSERT', 'UPDATE', 'DELETE', 'READ', 'MISSING')),
   CONSTRAINT audit_log_record CHECK (
     (record_id IS NULL) = (
       table_name IN (
