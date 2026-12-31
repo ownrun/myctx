@@ -101,6 +101,11 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
             tracing::error!("database connection pool timed out");
             ServiceError::Unavailable("Database busy; please retry shortly.".to_string())
         }
+        // Without the source of a decode error, because it can contain a value.
+        sqlx::Error::ColumnNotFound(column) | sqlx::Error::ColumnDecode { index: column, .. } => {
+            tracing::error!(%column, "cannot read a column");
+            ServiceError::Database(err.into())
+        }
         _ => {
             tracing::error!(error_kind = "sqlx", "unexpected database error");
             ServiceError::Database(err.into())

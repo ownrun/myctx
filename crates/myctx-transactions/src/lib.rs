@@ -7,8 +7,9 @@
 //! [`SystemTx`](tx::SystemTx) has no person. The caller chooses the right one, and whether it only reads. It must also
 //! commit: a transaction that is dropped is undone.
 //!
-//! It talks to PostgreSQL, because only a connection can have these rights. It logs what the caller does not hear: the
-//! cause behind the answer of [`from_sqlx`], and a failure to undo or unlock.
+//! It talks to PostgreSQL, because only a connection can have these rights. It logs what the
+//! answer of [`from_sqlx`] leaves out: that the database is down, which column cannot be read, or an error that has no
+//! answer of its own. It also logs a failure to undo or unlock.
 //!
 //! It promises that a disabled account gets no transaction, and that the next user of a connection has none of the
 //! rights of the last one.
