@@ -19,7 +19,10 @@ CREATE TABLE ingest.connected_accounts (
   -- The password or token, encrypted for this connected account, its owner and its server.
   login context.sealed_value NOT NULL,
   -- For all assistants without a setting of their own, also for those that come later.
-  assistant_access context.account_access DEFAULT 'ask' NOT NULL
+  assistant_access context.account_access DEFAULT 'ask' NOT NULL,
+  -- When the person saw that assistants can also change mails. Missing for an account from before that, until they open
+  -- its page. For a new one the page for connecting says it.
+  changes_explained_at timestamptz DEFAULT now()
 );
 CREATE INDEX idx_ingest_connected_accounts_due ON ingest.connected_accounts (next_sync_at NULLS FIRST) WHERE enabled;
 CREATE UNIQUE INDEX uq_ingest_connected_accounts_owner_name ON ingest.connected_accounts (owner_user_id, lower(name));
@@ -104,6 +107,27 @@ ON ingest.email_triage (owner_user_id, connected_account_id);
 ALTER TABLE ingest.email_triage ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.email_triage IS
 'Per-user hash-only triage state (dismissed/skipped feed items). Stores only connected-account-bound email:<connected_account32>:<hash24> or paperless:<connected_account32>:<doc_id> keys (zero subject, sender, title, or body). Row rules limit access to the owner.';
+
+CREATE TABLE ingest.mail_changes (
+  id uuid PRIMARY KEY,
+  connected_account_id uuid NOT NULL REFERENCES ingest.connected_accounts (id) ON DELETE CASCADE,
+  -- The entry in context.audit_log. Missing for what the person did.
+  call_id uuid,
+  action context.mail_action NOT NULL,
+  state context.mail_change_state DEFAULT 'unknown' NOT NULL,
+  changed_at timestamptz DEFAULT now() NOT NULL,
+  external_key context.external_key,
+  -- For a move back: the move to the archive that it takes back, if myctx knows it. Two copies of a mail have one key.
+  undoes uuid,
+  -- The folder, the ID and the subject of the mail, encrypted for this row. Missing after 90 days, like the key.
+  sealed context.sealed_value
+);
+CREATE INDEX mail_changes_key ON ingest.mail_changes (connected_account_id, external_key);
+CREATE INDEX mail_changes_call ON ingest.mail_changes (call_id);
+CREATE INDEX mail_changes_undoes ON ingest.mail_changes (undoes);
+ALTER TABLE ingest.mail_changes ENABLE ROW LEVEL SECURITY;
+COMMENT ON TABLE ingest.mail_changes IS
+'Mails that myctx moved in a mailbox, each saved before the mail server is asked. Row rules limit access to the owner of the connected account.';
 
 CREATE TABLE ingest.audit_log (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

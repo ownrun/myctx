@@ -1,7 +1,8 @@
 use myctx_caller::ServiceError;
+use myctx_connector_host::store::MailOfCall;
 use myctx_console_api::access as wire;
 use myctx_console_api::access::{
-    AccessChangedResponse, AccessRecordView, ActionAssistantView, ActionEffectView,
+    AccessChangedResponse, AccessRecordView, ActionAssistantView, ActionEffectView, ActionMailView,
     ActionRecordView, ActionView, AgentApprovalView, AgentApprovalsResponse, AgentRecordView,
     AgentRecordsView, AgentTokenView, AgentView, AskedPasswordView, ChangeView, ChangedRecordView,
     ConfirmView, DeniedRequestView, DocumentAccessSummary, DocumentCircleView, DocumentMemberView,
@@ -291,7 +292,7 @@ pub fn record_agent_view(row: approvals::RecordAgent) -> RecordAgentView {
     }
 }
 
-pub fn action_view(row: Action) -> ActionView {
+pub fn action_view(row: Action, mails: Vec<MailOfCall>) -> ActionView {
     ActionView {
         id: row.id,
         at: row.at,
@@ -323,6 +324,18 @@ pub fn action_view(row: Action) -> ActionView {
             .collect(),
         reason: row.reason,
         allowed: row.allowed,
+        mails: mails
+            .into_iter()
+            .map(|one| {
+                let (subject, sender) = one.mail.map(|mail| (mail.subject, mail.sender)).unzip();
+                ActionMailView {
+                    subject,
+                    sender,
+                    state: one.state,
+                    can_move_back: one.can_move_back,
+                }
+            })
+            .collect(),
     }
 }
 

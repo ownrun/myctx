@@ -966,3 +966,60 @@ async fn a_pause_counts_also_after_leaving_the_page() -> Result<()> {
     assert!(!button("Resume").is_disabled().await?);
     page.close().await
 }
+
+/// The server lets assistants move mails only after this page told the person about it.
+#[tokio::test]
+async fn the_page_of_an_older_mailbox_says_what_is_new() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let [old, new] = [
+        "01950000-0000-7000-8000-00000000c00d",
+        "01950000-0000-7000-8000-00000000c00e",
+    ]
+    .map(ConnectedAccountUuid::parse);
+    let mut account = imap_connected_account_view(old?, "Old mail", vec!["INBOX"]);
+    account.changes_explained = false;
+    let known = imap_connected_account_view(new?, "New mail", vec!["INBOX"]);
+    setup_connected_accounts_base_routes(&page, vec![account.clone(), known]).await?;
+    let told = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&told);
+    let heard = Arc::new(Notify::new());
+    let hears = Arc::clone(&heard);
+    page.route("**/api/connected-accounts/*/explained", move |req| {
+        if req.method != "POST"
+            || !req.url.contains(&account.id.to_string())
+            || !req.has_csrf(CONNECTED_ACCOUNTS_CSRF)
+        {
+            return std::future::ready(RouteAction::json_status(400, api_error("Not this one")));
+        }
+        count.fetch_add(1, Ordering::AcqRel);
+        hears.notify_one();
+        let mut connected_account = account.clone();
+        connected_account.changes_explained = true;
+        std::future::ready(RouteAction::json(ConnectedAccountEnvelope {
+            connected_account,
+        }))
+    })
+    .await?;
+
+    page.goto(&env.url("/?tab=connected-accounts")).await?;
+    let open = |name: &str| {
+        page.locator(".connected-account-row-trigger")
+            .filter_has_text(name)
+    };
+    let news = page.get_by_text("move mails to the archive and back. They do not ask each time.");
+    open("New mail").click().await?;
+    page.locator("section[aria-label='What assistants may do']")
+        .wait_for()
+        .await?;
+    assert_eq!((news.count().await?, told.load(Ordering::Acquire)), (0, 0));
+
+    page.goto(&env.url("/?tab=connected-accounts")).await?;
+    open("Old mail").click().await?;
+    news.wait_for().await?;
+    page.screenshots("account-news").await?;
+    tokio::time::timeout(Duration::from_secs(10), heard.notified()).await?;
+    // It stays to be read, and the server hears it once.
+    assert_eq!((news.count().await?, told.load(Ordering::Acquire)), (1, 1));
+    page.close().await
+}

@@ -47,6 +47,7 @@ pub fn parse_connected_account_row(
         login: row.sealed("login")?,
         enabled: row.get("enabled"),
         assistant_access: row.validated("assistant_access")?,
+        changes_explained: row.opt_timestamp("changes_explained_at").is_some(),
         last_sync_at: row.opt_timestamp("last_sync_at"),
         last_success_at: row.opt_timestamp("last_success_at"),
         next_sync_at: row.opt_timestamp("next_sync_at"),
@@ -63,7 +64,7 @@ macro_rules! connected_account_select_sql {
         concat!(
             "SELECT s.id, s.owner_user_id, s.name, s.kind, s.config, \
              s.login, \
-             s.enabled, s.assistant_access, s.last_sync_at, s.last_success_at, s.next_sync_at, \
+             s.enabled, s.assistant_access, s.changes_explained_at, s.last_sync_at, s.last_success_at, s.next_sync_at, \
              s.last_sync_count, s.consecutive_errors, s.last_error, s.created_at, s.updated_at\n",
             $rest
         )
@@ -138,7 +139,7 @@ macro_rules! connected_account_returning_cols {
     () => {
         "id, owner_user_id, name, kind, config, \
          login, \
-         enabled, assistant_access, last_sync_at, last_success_at, next_sync_at, \
+         enabled, assistant_access, changes_explained_at, last_sync_at, last_success_at, next_sync_at, \
          last_sync_count, consecutive_errors, last_error, created_at, updated_at"
     };
 }

@@ -7,7 +7,7 @@ use std::fmt;
 use async_imap::imap_proto::{
     AttributeValue, MailboxDatum, NameAttribute, Response, Status as AnswerStatus,
 };
-use async_imap::types::Flag;
+use async_imap::types::{Capabilities, Flag};
 use myctx_connector_api::{ConnectorError, Reason};
 use myctx_email::Headers;
 use myctx_types::{
@@ -83,7 +83,7 @@ struct OpenFolder {
 }
 
 /// Why a step brought nothing.
-enum Failed {
+pub(crate) enum Failed {
     /// The server said no. The session still works.
     Refused(String),
     /// The session is of no more use.
@@ -208,9 +208,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
             true => self.gmail_thread().await?,
             false => None,
         };
-        // RFC 6154: only then does a server have to know what to return.
-        let can_name_use =
-            capabilities.has_str("SPECIAL-USE") && capabilities.has_str("LIST-EXTENDED");
+        let can_name_use = can_name_use(&capabilities);
         let mut folders = self.folders(can_name_use, gmail_thread.is_some()).await?;
         let gmail_thread = gmail_thread.filter(|_| folders.all_mails);
         let mut searched = HashSet::new();
@@ -451,19 +449,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
     }
 
     async fn folders(&mut self, can_name_use: bool, is_gmail: bool) -> Result<Folders, Failed> {
-        let command = match can_name_use {
-            true => r#"LIST "" "*" RETURN (SPECIAL-USE)"#,
-            false => r#"LIST "" "*""#,
-        };
-        let listed = run(self.session, command, |answer| match answer {
-            Response::MailboxData(MailboxDatum::List(folder)) => {
-                let uses = folder.name_attributes.iter().filter_map(FolderUse::of);
-                Some((folder.name.to_string(), uses.collect()))
-            }
-            _ => None,
-        })
-        .await;
-        let listed = match listed {
+        let listed = match list_folders(self.session, can_name_use).await {
             Ok(listed) => Some(listed),
             Err(Failed::Refused(_)) => None,
             Err(broken) => return Err(broken),
@@ -536,7 +522,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FolderUse {
+pub(crate) enum FolderUse {
     All,
     Archive,
     Sent,
@@ -634,8 +620,33 @@ fn any_of(terms: impl AsRef<[String]>) -> String {
         .unwrap_or_default()
 }
 
-/// `async-imap` does not say if the server refuses a search or a list. Then it looks as if there was nothing.
-async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug, T>(
+/// RFC 6154: only then does a server have to know what to return.
+pub(crate) fn can_name_use(capabilities: &Capabilities) -> bool {
+    capabilities.has_str("SPECIAL-USE") && capabilities.has_str("LIST-EXTENDED")
+}
+
+/// All folders, and what the server says about each.
+pub(crate) async fn list_folders<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+    session: &mut async_imap::Session<S>,
+    can_name_use: bool,
+) -> Result<Vec<(String, Vec<FolderUse>)>, Failed> {
+    let command = match can_name_use {
+        true => r#"LIST "" "*" RETURN (SPECIAL-USE)"#,
+        false => r#"LIST "" "*""#,
+    };
+    run(session, command, |answer| match answer {
+        Response::MailboxData(MailboxDatum::List(folder)) => {
+            let uses = folder.name_attributes.iter().filter_map(FolderUse::of);
+            Some((folder.name.to_string(), uses.collect()))
+        }
+        _ => None,
+    })
+    .await
+}
+
+/// `async-imap` does not say if the server refuses a search or a list. Then it looks as if there was nothing. `pick` also
+/// sees the last answer, because it can say where a moved mail is.
+pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug, T>(
     session: &mut async_imap::Session<S>,
     command: &str,
     pick: impl Fn(&Response<'_>) -> Option<T>,
@@ -649,13 +660,16 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug, T>(
             .map_err(|error| Failed::Broken(error.into()))?
             .ok_or(async_imap::error::Error::ConnectionLost)?;
         match answer.parsed() {
-            Response::Done {
+            last @ Response::Done {
                 tag: done,
                 status,
                 outcome,
             } if *done == tag => {
                 return match status {
-                    AnswerStatus::Ok => Ok(picked),
+                    AnswerStatus::Ok => {
+                        picked.extend(pick(last));
+                        Ok(picked)
+                    }
                     _ => Err(Failed::Refused(format!("{outcome:?}"))),
                 };
             }

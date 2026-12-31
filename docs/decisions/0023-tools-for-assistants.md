@@ -82,8 +82,9 @@ Each step is a pull request of its own:
 1. The setting for each account, which is step 2 of [decision 0022](0022-connected-accounts.md#building). This is built, and `manage_assistant` can ask for one account.
 2. `search`, `search_in` in `orient`, and the new names. This is built.
 3. `get_connected_item` with `thread`. This is built.
-4. `manage_mail` with `archive` and `unarchive`, and `save_mail_draft`.
-5. `manage_mail` with `delete`.
+4. `manage_mail` with `archive` and `unarchive`. This is built.
+5. `save_mail_draft`.
+6. `manage_mail` with `delete`.
 
 Finding a card by its kind, and `upload_file` with the link, are pull requests apart, at any time.
 

@@ -4,16 +4,18 @@ use std::time::Duration;
 use anyhow::Context as _;
 use myctx_connector_api::{
     Asked, Connection, Connector, ConnectorError, Draft, Failure, FileInfo, FindsNew, Found,
-    ItemRef, Items, Login, NewItem, News, Page, Preview, Query, Reason, Settings, Tested, Thread,
-    ThreadMessage, Threads, Usernames, Wish, Wording,
+    ItemRef, Items, Login, MailToFind, MailToMove, Moved, Moves, NewItem, News, Page, PlannedMove,
+    Preview, Query, Reason, Settings, Tested, Thread, ThreadMessage, Threads, Usernames, Wish,
+    Wording,
 };
 use myctx_email::{Email, Headers};
 use myctx_types::{
     BoxFuture, ConnectedAccountUuid, ConnectorKind, ExternalKey, ImapFolder, ImapMessageFetchRef,
-    ImapUid, ImapUidValidity, MailLogin, MailSettings, SyncPart, ValidationError,
+    ImapUid, ImapUidValidity, MailAction, MailLogin, MailSettings, SyncPart, ValidationError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use tokio::time::Instant;
 
 use crate::client::{ImapSearchRequest, ImapTransport};
 use crate::conversation::{FoundConversation, FoundMail};
@@ -24,6 +26,7 @@ use crate::email::{
 };
 use crate::group::{Listed, MailItem, group_into_conversations};
 use crate::login::validate;
+use crate::moves::{FindToMove, MailMove, MailMoved, MovableMail, WantedMail};
 use crate::settings::{ImapCursor, settings_of, validate_and_normalize};
 
 static WORDING: Wording = Wording {
@@ -138,6 +141,10 @@ impl Connector for MailConnector {
     }
 
     fn threads(&self) -> Option<&dyn Threads> {
+        Some(self)
+    }
+
+    fn moves(&self) -> Option<&dyn Moves> {
         Some(self)
     }
 
@@ -397,6 +404,137 @@ impl Threads for MailConnector {
             parse_apart(move || read_thread(id, &asked, found, max_file_bytes)).await
         })
     }
+}
+
+impl Moves for MailConnector {
+    fn find_to_move<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        action: MailAction,
+        mails: &'a [MailToFind],
+        time: Duration,
+    ) -> BoxFuture<'a, Result<Vec<Result<MailToMove, ConnectorError>>, ConnectorError>> {
+        Box::pin(async move {
+            let deadline = Instant::now() + time;
+            let (settings, login) = open(connection)?;
+            let limits = connection.limits;
+            let wanted = mails
+                .iter()
+                .map(|one| {
+                    Ok(WantedMail {
+                        place: one.item.read()?,
+                        message_id: one.message_id.clone(),
+                        back_to: one.back_to.as_ref().map(folder_of).transpose()?,
+                    })
+                })
+                .collect::<Result<Vec<_>, ConnectorError>>()?;
+            let request = FindToMove {
+                action,
+                mails: &wanted,
+                max_message_bytes: limits.max_item_bytes,
+                deadline,
+            };
+            let found = self
+                .transport
+                .find_to_move(&settings, &login, &request, &limits.allowed_private_hosts)
+                .await?;
+            let (id, max_file_bytes) = (connection.id, limits.max_file_bytes);
+            parse_apart(move || {
+                let found = found.into_iter();
+                Ok(found
+                    .map(|one| mail_to_move(id, one?, max_file_bytes))
+                    .collect())
+            })
+            .await
+        })
+    }
+
+    fn move_mails<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        moves: &'a [PlannedMove],
+        time: Duration,
+    ) -> BoxFuture<'a, Vec<Moved>> {
+        Box::pin(async move {
+            let deadline = Instant::now() + time;
+            let planned = open(connection).and_then(|opened| {
+                let steps = moves.iter().map(mail_move);
+                Ok((opened, steps.collect::<Result<Vec<_>, _>>()?))
+            });
+            let ((settings, login), steps) = match planned {
+                Ok(planned) => planned,
+                Err(error) => {
+                    let why = error.to_string();
+                    let failed = |_| Moved::Failed(ConnectorError::Invalid(why.clone()));
+                    return moves.iter().map(failed).collect();
+                }
+            };
+            let hosts = &connection.limits.allowed_private_hosts;
+            let moved = self
+                .transport
+                .move_mails(&settings, &login, &steps, deadline, hosts)
+                .await;
+            moved
+                .into_iter()
+                .zip(moves)
+                .map(|(moved, plan)| match moved {
+                    MailMoved::Done(place) => {
+                        Moved::Done(place.and_then(|place| moved_item(&plan.item, place)))
+                    }
+                    MailMoved::Failed(error) => Moved::Failed(error),
+                    MailMoved::Unknown => Moved::Unknown,
+                })
+                .collect()
+        })
+    }
+}
+
+fn folder_of(part: &SyncPart) -> Result<ImapFolder, ConnectorError> {
+    Ok(ImapFolder::try_new(part.as_ref()).map_err(ValidationError::from)?)
+}
+
+fn mail_move(plan: &PlannedMove) -> Result<MailMove, ConnectorError> {
+    Ok(MailMove {
+        place: plan.item.read()?,
+        to: folder_of(&plan.to)?,
+        stays: plan.stays,
+    })
+}
+
+/// The move is done, so an error here only means that nobody learns the new place.
+fn moved_item(before: &ItemRef, place: ImapMessageFetchRef) -> Option<ItemRef> {
+    let item = before
+        .read::<MailItem>()
+        .and_then(|item| ItemRef::of(&item.moved_to(place)));
+    item.inspect_err(|error| tracing::warn!(%error, "the new place of a mail has no name"))
+        .ok()
+}
+
+fn mail_to_move(
+    connected_account: ConnectedAccountUuid,
+    found: MovableMail,
+    max_file_bytes: u64,
+) -> Result<MailToMove, ConnectorError> {
+    let from = &found.mail.place.folder;
+    let (from, to) = (from.as_part(), found.to.as_part());
+    let (from, to) = (
+        from.map_err(ValidationError::from)?,
+        to.map_err(ValidationError::from)?,
+    );
+    let place = found.mail.place.clone();
+    let message = thread_message(connected_account, found.mail, max_file_bytes)?
+        .ok_or_else(|| ConnectorError::Invalid("This mail cannot be read.".to_owned()))?;
+    Ok(MailToMove {
+        plan: PlannedMove {
+            // With the key also for a mail without an ID, because myctx finds the earlier move by it.
+            item: ItemRef::of(&MailItem::new(place, Some(&message.preview.key)))?,
+            from,
+            to,
+            stays: found.stays,
+        },
+        preview: message.preview,
+        message_id: found.message_id,
+    })
 }
 
 impl Usernames for MailConnector {

@@ -30,7 +30,7 @@ pub use self::access::{
     create_approval_link, manage_assistant, manage_circle, manage_record_access,
 };
 pub use self::connected_accounts::{
-    get_connected_item, import_connected_items, manage_connected_account,
+    get_connected_item, import_connected_items, manage_connected_account, manage_mail,
 };
 pub use self::passwords::{get_password, search_passwords};
 pub use self::records::{get_record, manage_record, manage_record_links, save_record};

@@ -38,6 +38,18 @@ fn AccessHint(kind: ConnectorKind) -> impl IntoView {
     }
 }
 
+/// What assistants can do since the person connected the mailbox. Until this was here, the server lets no assistant do it.
+#[component]
+pub(super) fn NewForAssistants(on_shown: Callback<()>) -> impl IntoView {
+    Effect::new(move || on_shown.run(()));
+    view! {
+        <p class="security-note" role="note">
+            <strong>"New: "</strong>
+            "Assistants with the level Edit that may use this mailbox can now also move mails to the archive and back. They do not ask each time. You see each move under What assistants did, and can move the mails back there. If you do not want that, choose another setting below."
+        </p>
+    }
+}
+
 /// The setting of an account that the person is about to connect.
 #[component]
 pub(super) fn NewAccountAccess(

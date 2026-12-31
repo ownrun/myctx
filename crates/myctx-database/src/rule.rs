@@ -21,6 +21,8 @@ pub enum BrokenRule {
     PersonRequired,
     AssistantCannotAdd,
     AssistantCannotAsk,
+    AssistantCannotChangeMail,
+    MailChangesNotExplained,
     SharingScopeRequired,
     VerifiedEmailExists,
     IdentityAlreadyLinked,
@@ -81,6 +83,14 @@ impl BrokenRule {
             Self::AssistantCannotAdd => (
                 ErrorCode::WriteAccessDenied,
                 "The person does not let this assistant add records here, and an approval cannot allow it. They can change this in the console, on the page of the assistant.",
+            ),
+            Self::AssistantCannotChangeMail => (
+                ErrorCode::WriteAccessDenied,
+                "To change mails you need the level `edit`. If the person wants that, ask them with `manage_assistant`.",
+            ),
+            Self::MailChangesNotExplained => (
+                ErrorCode::AccountNotAllowed,
+                "The person connected this mailbox before assistants could change mails. Ask them to open its page once, which explains it: `connected_accounts` in `orient.console_pages`. Then try again.",
             ),
             Self::AssistantCannotAsk => (
                 ErrorCode::WriteAccessDenied,

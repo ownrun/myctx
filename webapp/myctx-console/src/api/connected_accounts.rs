@@ -87,6 +87,17 @@ impl ConsoleApi {
         ))
     }
 
+    pub fn explain_mail_changes(
+        &self,
+        connected_account_id: ConnectedAccountUuid,
+    ) -> ApiCall<ConnectedAccountEnvelope> {
+        self.call(ApiRequest::send(
+            endpoints::EXPLAIN_MAIL_CHANGES,
+            connected_account_id,
+            &EmptyJson {},
+        ))
+    }
+
     /// Without `access` the setting of the account counts for this assistant again.
     pub fn set_assistant_account(
         &self,

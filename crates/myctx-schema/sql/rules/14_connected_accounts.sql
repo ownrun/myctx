@@ -416,6 +416,78 @@ $$;
 GRANT EXECUTE ON FUNCTION context.poll_password_request(uuid),
 context.end_password_sign_in(uuid, bytea, text) TO myctx_user;
 
+-- ingest.mail_changes
+GRANT SELECT ON ingest.mail_changes TO myctx_user;
+-- The subquery follows the rules of ingest.connected_accounts.
+CREATE POLICY own_connected_account ON ingest.mail_changes FOR SELECT
+USING (EXISTS (
+  SELECT FROM ingest.connected_accounts s
+  WHERE s.id = mail_changes.connected_account_id
+));
+
+-- The person has seen on the page of the account that assistants can also change mails.
+CREATE FUNCTION context.explain_mail_changes(account uuid) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  UPDATE ingest.connected_accounts SET changes_explained_at = now()
+  WHERE id = account AND owner_user_id = context._acting_enabled_user_id() AND context.is_console()
+    AND changes_explained_at IS NULL
+$$;
+
+-- Refuse somebody who may not move mails in this account now, or if it is paused. An assistant needs the level Edit
+-- and may do it only after the person knows about it. A worker of the server never does it.
+CREATE FUNCTION context.check_mail_change(account uuid) RETURNS void
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT (context.is_console() OR context.is_assistant()) OR context.may_use_account(account) IS NOT TRUE
+    OR NOT EXISTS (SELECT FROM ingest.connected_accounts c WHERE c.id = account AND c.enabled) THEN
+    RAISE EXCEPTION 'connected account not found' USING ERRCODE = 'P0002';
+  ELSIF context.my_level('document') < 3 THEN
+    RAISE EXCEPTION 'permission denied: this assistant cannot change mails'
+      USING ERRCODE = '42501', DETAIL = 'assistant_cannot_change_mail';
+  ELSIF context.is_assistant()
+    AND EXISTS (SELECT FROM ingest.connected_accounts c WHERE c.id = account AND c.changes_explained_at IS NULL) THEN
+    RAISE EXCEPTION 'permission denied: the person does not know yet that assistants can change mails'
+      USING ERRCODE = '42501', DETAIL = 'mail_changes_not_explained';
+  END IF;
+END;
+$$;
+
+-- Save what the server is about to do, before it asks the mail server. One entry in the log is for the whole call.
+CREATE FUNCTION context.begin_mail_changes(
+  account uuid, p_action text, p_ids uuid[], p_keys text[], p_undoes uuid[], p_sealed bytea[]
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  call uuid;
+BEGIN
+  PERFORM context.check_mail_change(account);
+  IF context.is_assistant() THEN
+    INSERT INTO context.audit_log (table_name, action, space, changed_by, actor_app, change_reason, new_data)
+    SELECT 'ingest.mail_changes', 'INSERT', context.acting_user(), context.acting_person(), context.acting_app(),
+      nullif(btrim(current_setting('myctx.reason', true)), ''), jsonb_build_object('action', p_action, 'account', c.name)
+    FROM ingest.connected_accounts c WHERE c.id = account
+    RETURNING call_id INTO call;
+  END IF;
+  INSERT INTO ingest.mail_changes (id, connected_account_id, call_id, action, external_key, undoes, sealed)
+  SELECT m.id, account, call, p_action, m.key, m.undoes, m.sealed
+  FROM unnest(p_ids, p_keys, p_undoes, p_sealed) m (id, key, undoes, sealed);
+END;
+$$;
+
+-- Save the results. This counts also if the person has just taken the account away from the assistant, because it
+-- happened. A result never changes again.
+CREATE FUNCTION context.end_mail_changes(p_ids uuid[], p_states text[], p_sealed bytea[]) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  UPDATE ingest.mail_changes m SET state = r.state, sealed = r.sealed
+  FROM unnest(p_ids, p_states, p_sealed) r (id, state, sealed), ingest.connected_accounts c
+  WHERE m.id = r.id AND m.state = 'unknown' AND c.id = m.connected_account_id
+    AND c.owner_user_id = context.acting_user_id()
+$$;
+GRANT EXECUTE ON FUNCTION context.explain_mail_changes(uuid),
+context.check_mail_change(uuid),
+context.begin_mail_changes(uuid, text, uuid[], text[], uuid[], bytea[]),
+context.end_mail_changes(uuid[], text[], bytea[]) TO myctx_user;
+
 -- ingest.email_triage
 GRANT SELECT, INSERT, DELETE ON ingest.email_triage TO myctx_user;
 CREATE POLICY own_read ON ingest.email_triage FOR SELECT

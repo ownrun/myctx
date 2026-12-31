@@ -176,6 +176,9 @@ For all but the first and **Add a connected account**, the account has to be [se
 | --- | --- | --- | --- | --- |
 | See the connected accounts | At once | At once | `orient` | `GET /api/connected-accounts` |
 | Browse and search | At once | At once | `search` | `POST /api/connected-accounts/items/search` |
+| Archive mails in the mailbox | - | At once. If a mail is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `manage_mail: archive` | - |
+| Move archived mails back | At once, under [what assistants did](sharing.md#what-assistants-did) | As to archive | `manage_mail: unarchive` | `POST /api/actions/{id}/move-back` |
+| See that assistants can also move mails | At once, by opening the page of the mailbox | It gives a link to the page | `orient` | `POST /api/connected-accounts/{id}/explained` |
 | Look at one message or document | At once | At once. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `get_connected_item` | `POST /api/connected-accounts/items/preview` |
 | Read the whole thread of a mail | One mail at a time | At once. If a mail of it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `get_connected_item` with `thread` | - |
 | Import | At once | At once. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `import_connected_items` | `POST /api/connected-accounts/items/import` |

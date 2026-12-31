@@ -271,24 +271,24 @@ A credit card has several secrets, and each needs this. If the password manager 
 
 ### `manage_mail`
 
-**Planned.** Changes mails in the mailbox itself, and not their copies in myctx.
+**Built,** but not `delete`. Changes mails in the mailbox itself, and not their copies in myctx.
 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
-| `action` | Yes | `archive`, `unarchive`, `delete` | `archive` moves to the archive, `unarchive` back to where it was, or else to the inbox, `delete` to the trash. |
+| `action` | Yes | `archive`, `unarchive` | `archive` moves to the archive, `unarchive` back to where it was, or else to the inbox. Planned: `delete`, to the trash. |
 | `items` | Yes | list of texts | 1..=100, of one account. |
 | `reason` | Yes | text | Why. |
-| `request_id` | - | text | Only get the result. |
+| `request_id` | - | text | **Planned.** Only get the result of `delete`. |
 
-**Rights:** `context:write`, the level Edit and permission to use the mailbox. `delete` also needs a click, each time.
+**Rights:** `context:write`, the level Edit, and the account set to [Allow](permissions.md#use-connected-accounts). For a mailbox from before this tool, the person first opens its page in the console, which explains it. Until then the answer is `ACCOUNT_NOT_ALLOWED`. `delete` will also need a click, each time.
 
 **The answer:** `results`, one for each item in the same order:
 
-- `item`, and `result`: `done`, `failed`, `unknown`, or `kept` if the person took the mail out of the list. After `unknown`, the assistant looks first and does not repeat the call.
+- `item`, and `result`: `done`, `failed` or `unknown`. After `unknown`, the assistant looks first and does not repeat the call. With `delete` there will also be `kept`, if the person took the mail out of the list.
 - `new_item`, if the mail moved and the mail server says where it is now.
 - `error`, with the reason.
 
-**`delete` first answers `PERSON_REQUIRED`** with `approval_url` and `request_id`. The person sees the list there, can take mails out and clicks **Move to trash**. The same call with
+**Planned: `delete` first answers `PERSON_REQUIRED`** with `approval_url` and `request_id`. The person sees the list there, can take mails out and clicks **Move to trash**. The same call with
 `request_id` then gets the results.
 
 If the mail server does not say which folder is the archive or the trash, nothing moves and nothing asks. The answer says why. For `delete` it names the folder, sender, subject and date of
@@ -296,7 +296,7 @@ each mail, so that the person can delete it by hand.
 
 `archive` refuses a mail without an ID if the server does not report where a moved mail is. `unarchive` moves nothing if it finds several mails with the same ID.
 
-The rules for reading count here and for `save_mail_draft` too: a mail that is in the trash of myctx is not found, and one that is sensitive there needs an approval.
+The rules for reading count here and for `save_mail_draft` too: a mail that is in the trash of myctx is not found, and one that is sensitive there needs an approval. If one mail of a call needs it, no mail of the call moves.
 
 ### `save_mail_draft`
 
@@ -354,7 +354,7 @@ The rules for reading count here and for `save_mail_draft` too: a mail that is i
 | `items` | - | list of texts | To dismiss or undismiss, of one connected account. |
 | `kind` | - | `imap`, `paperless` | For `setup_link`. |
 | `name` | - | text | For `setup_link`. |
-| `sync_mode` | - | `manual`, `auto` | Default `manual` (Feed triage); set `auto` only if user asks. |
+| `sync_mode` | - | `manual`, `auto` | Default `manual`. `auto` only if the person asks. |
 | `username` | - | text | IMAP login, no passwords. |
 
 **Rights:** `context:write`, and the account set to [Allow](permissions.md#use-connected-accounts), but not to connect a new one. To sync also the level Edit, and `vault:write` if the sync saves attachments.

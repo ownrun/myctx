@@ -3,9 +3,11 @@ use std::sync::Arc;
 
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
+use myctx_connector_host::store::mails_of_calls;
 use myctx_console_api::access::{ActionsQuery, ActionsResponse};
 use myctx_console_api::endpoints;
 use myctx_database::access::actions::{self, ActionsFilter};
+use myctx_types::CallAction;
 
 use super::views::action_view;
 use crate::ConsoleState;
@@ -28,7 +30,26 @@ async fn get_actions(
         before: query.cursor,
     };
     let (found, more) = actions::list(&state.database, &session.caller(), filter).await?;
-    let actions: Vec<_> = found.into_iter().map(action_view).collect();
+    let changed_mails: Vec<_> = found
+        .iter()
+        .filter(|one| {
+            matches!(
+                one.action,
+                CallAction::ArchiveMail | CallAction::UnarchiveMail
+            )
+        })
+        .map(|one| one.id)
+        .collect();
+    let mut mails = mails_of_calls(&state.connections, &session.caller(), &changed_mails).await?;
+    let actions: Vec<_> = found
+        .into_iter()
+        .map(|one| {
+            let of_call = mails
+                .extract_if(.., |mail| mail.call_id == one.id)
+                .collect();
+            action_view(one, of_call)
+        })
+        .collect();
     let next_cursor = actions.last().filter(|_| more).map(|last| last.id);
     Ok(no_cache_json(&ActionsResponse {
         actions,

@@ -4,8 +4,8 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use myctx_types::{
-    AgentId, CircleName, ConnectedAccountUuid, QuestionUuid, RecordOrVersionUuid, RecordUuid,
-    SessionUuid, UploadUuid, Username,
+    AgentId, CallUuid, CircleName, ConnectedAccountUuid, QuestionUuid, RecordOrVersionUuid,
+    RecordUuid, SessionUuid, UploadUuid, Username,
 };
 use serde::{Deserialize, Serialize};
 use url::form_urlencoded;
@@ -155,6 +155,7 @@ pub trait PathValue: fmt::Display {}
 impl PathValue for AgentId {}
 impl PathValue for CircleName {}
 impl PathValue for QuestionUuid {}
+impl PathValue for CallUuid {}
 impl PathValue for RecordOrVersionUuid {}
 impl PathValue for RecordUuid {}
 impl PathValue for SessionUuid {}

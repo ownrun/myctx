@@ -1,7 +1,9 @@
 mod input;
 mod views;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::DefaultBodyLimit;
@@ -14,14 +16,16 @@ use myctx_connector_host::Settings;
 use myctx_connector_host::draft::{ConnectedAccountDraft, DraftToken};
 use myctx_connector_host::store::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
-    ConnectedAccountRecord, delete_connected_account_with_audit, get_user_connected_account,
-    list_user_connected_accounts, toggle_connected_account_enabled_with_audit,
+    ConnectedAccountRecord, delete_connected_account_with_audit, explain_mail_changes,
+    get_user_connected_account, list_user_connected_accounts,
+    toggle_connected_account_enabled_with_audit,
 };
 use myctx_connector_host::sync::{
-    ConnectedAccountSyncEngine, PasswordAnswer, PasswordRequest, SavedPasswordList,
+    ChangedMail, ConnectedAccountSyncEngine, PasswordAnswer, PasswordRequest, SavedPasswordList,
     SyncAuditContext, SyncOutcome,
 };
 use myctx_console_api::DeletedResponse;
+use myctx_console_api::access::MovedBackResponse;
 use myctx_console_api::connected_accounts::{
     AccountAccessRequest, AccountAssistantView, AssistantAccountRequest, ConnectedAccountDraftView,
     ConnectedAccountEnvelope, ConnectedAccountToggleResponse, ConnectedAccountsListEnvelope,
@@ -39,7 +43,8 @@ use myctx_database::access::accounts::{
 use myctx_identity::WebSessionUser;
 use myctx_records::changes::open_request;
 use myctx_types::{
-    AssistantAction, ConnectedAccountUuid, ConnectorKind, ConnectorSettings, SyncMode, UserId,
+    AssistantAction, ConnectedAccountUuid, ConnectorKind, ConnectorSettings, MailChangeState,
+    SyncMode, UserId,
 };
 use serde::de::DeserializeOwned;
 
@@ -55,9 +60,10 @@ use crate::http::EndpointRouter as _;
 use crate::http::{ApiErr, ApiResult, api_error, api_json, bad_request, parse_json, parse_uuid};
 use crate::session::Session;
 
-pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
-    use std::time::Duration;
+/// Less than the limit of the route, so that the person gets an answer for each mail.
+const MOVE_BACK_TIME: Duration = Duration::from_secs(90);
 
+pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
     use axum::middleware;
 
     use crate::http::limited;
@@ -95,7 +101,8 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
         .on(
             endpoints::UNDISMISS_CONNECTED_ACCOUNT_ITEMS,
             post_api_undismiss_items,
-        );
+        )
+        .on(endpoints::MOVE_MAILS_BACK, post_api_move_back);
     let management = ConsoleRouter::new()
         .on(endpoints::TAKE_CONNECTED_ACCOUNT_DRAFT, get_api_draft)
         .on(
@@ -119,6 +126,7 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
             post_api_toggle_connected_account,
         )
         .on(endpoints::SET_ACCOUNT_ACCESS, put_api_account_access)
+        .on(endpoints::EXPLAIN_MAIL_CHANGES, post_api_explain)
         .on(endpoints::SET_ASSISTANT_ACCOUNT, put_api_assistant_account)
         .on(endpoints::GET_PASSWORD_LIST, get_api_passwords);
     let guard = |routes: ConsoleRouter| {
@@ -162,6 +170,7 @@ fn connected_account_view(
         consecutive_errors: src.consecutive_errors,
         last_error: src.last_error.clone(),
         assistant_access: src.assistant_access,
+        changes_explained: src.changes_explained,
         assistants: assistants
             .iter()
             .map(|assistant| AccountAssistantView {
@@ -396,6 +405,39 @@ async fn put_api_account_access(
         .with_reason("Change what assistants may do with a connected account");
     set_account_access(&state.database, &caller, id, access).await?;
     saved_account(&state, &session, id).await
+}
+
+async fn post_api_explain(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let id = parse_uuid(&raw_id, "connected account")?;
+    explain_mail_changes(&state.connections, &session.caller(), id).await?;
+    saved_account(&state, &session, id).await
+}
+
+async fn post_api_move_back(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let call = parse_uuid(&raw_id, "action")?;
+    let auth = web_session_auth_user(&session);
+    let results = sync.move_back(&auth, call, MOVE_BACK_TIME).await?;
+    let done = |one: &&ChangedMail| one.state == MailChangeState::Done;
+    let errors: BTreeSet<_> = results
+        .iter()
+        .filter_map(|one| Some(one.error.as_ref()?.public_message().into_owned()))
+        .collect();
+    Ok(api_json(
+        StatusCode::OK,
+        &MovedBackResponse {
+            moved: results.iter().filter(done).count(),
+            errors: errors.into_iter().collect(),
+        },
+    ))
 }
 
 async fn put_api_assistant_account(

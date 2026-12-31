@@ -1,0 +1,660 @@
+//! Moves mails to the archive and back. [`move_mails`] is the only code that opens a folder for writing.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+use async_imap::imap_proto::rfc4315::UidSetMember;
+use async_imap::imap_proto::{MailboxDatum, Response, ResponseCode};
+use myctx_connector_api::{ConnectorError, Reason};
+use myctx_email::Headers;
+use myctx_types::{ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MailAction};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time::{Instant, timeout_at};
+
+use crate::client::{
+    MAX_FOLDER_PASS_BYTES, SEARCH_FIELDS, encode_imap_search_string, format_uid_seq_set,
+    logout_best_effort, uid_fetch_bounded,
+};
+use crate::conversation::{Failed, FolderUse, FoundMail, can_name_use, list_folders, run};
+
+/// More mails than this with a part of one ID are no ordinary mails.
+const MAX_SAME_ID: usize = 20;
+/// RFC 2683 says that a server should accept a line of 8000 bytes.
+const MAX_ID_BYTES: usize = 2_000;
+
+#[derive(Debug, Clone)]
+pub struct WantedMail {
+    pub place: ImapMessageFetchRef,
+    /// To look for it in the archive, if it is not at `place`.
+    pub message_id: Option<String>,
+    /// Missing for the inbox.
+    pub back_to: Option<ImapFolder>,
+}
+
+/// What to look for, and how long that may take.
+pub struct FindToMove<'a> {
+    pub action: MailAction,
+    pub mails: &'a [WantedMail],
+    pub max_message_bytes: usize,
+    pub deadline: Instant,
+}
+
+#[derive(Debug, Clone)]
+pub struct MovableMail {
+    pub mail: FoundMail,
+    pub message_id: Option<String>,
+    pub to: ImapFolder,
+    /// See [`myctx_connector_api::PlannedMove::stays`].
+    pub stays: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct MailMove {
+    pub place: ImapMessageFetchRef,
+    pub to: ImapFolder,
+    pub stays: bool,
+}
+
+#[derive(Debug)]
+pub enum MailMoved {
+    Done(Option<ImapMessageFetchRef>),
+    Failed(ConnectorError),
+    Unknown,
+}
+
+/// What this server can do.
+struct Abilities {
+    moves: bool,
+    /// It says where a copy is, and can remove a single mail for good.
+    uid_plus: bool,
+    is_gmail: bool,
+}
+
+struct Archive {
+    folder: ImapFolder,
+    /// It is the folder of Gmail with all mails, so each mail is always in it.
+    has_all: bool,
+}
+
+/// Only reads. Fails if nothing can be moved here.
+pub(crate) async fn find_to_move<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+    session: &mut async_imap::Session<S>,
+    request: &FindToMove<'_>,
+) -> Result<Vec<Result<MovableMail, ConnectorError>>, ConnectorError> {
+    let found = timeout_at(request.deadline, async {
+        let capabilities = session.capabilities().await.map_err(Failed::from)?;
+        let can = Abilities {
+            moves: capabilities.has_str("MOVE"),
+            uid_plus: capabilities.has_str("UIDPLUS"),
+            is_gmail: capabilities.has_str("X-GM-EXT-1"),
+        };
+        if !can.moves && !can.uid_plus {
+            return Err(ConnectorError::Refused(
+                "This mail server cannot move a single mail safely, so nothing was moved."
+                    .to_owned(),
+            ));
+        }
+        let folders = list_folders(session, can_name_use(&capabilities)).await?;
+        let archive = Archive::of(&folders, can.is_gmail).ok_or_else(|| {
+            ConnectorError::Refused(
+                "This mail server does not say which folder is the archive, so nothing was moved. The person can move the mails in their mail program."
+                    .to_owned(),
+            )
+        })?;
+        let mut finder = Finder {
+            session,
+            request,
+            can,
+            archive,
+            folders: folders.into_iter().map(|(name, _)| name).collect(),
+            open: None,
+            headers: HashMap::new(),
+            bytes: 0,
+        };
+        finder.find_all().await
+    })
+    .await
+    .map_err(|_elapsed| {
+        ConnectorError::unavailable(Reason::TimedOut, "The mailbox did not answer in time.")
+    })??;
+    say_goodbye(session, request.deadline).await;
+    Ok(found)
+}
+
+impl Archive {
+    fn of(folders: &[(String, Vec<FolderUse>)], is_gmail: bool) -> Option<Self> {
+        let with = |wanted: FolderUse| {
+            folders
+                .iter()
+                .filter(|(_, uses)| uses.contains(&wanted) && !uses.contains(&FolderUse::LeftOut))
+                .find_map(|(name, _)| ImapFolder::try_new(name.as_str()).ok())
+        };
+        // With another server, the folder with all mails can also have the trash.
+        let all = || with(FolderUse::All).filter(|_| is_gmail);
+        with(FolderUse::Archive)
+            .map(|folder| Self {
+                folder,
+                has_all: false,
+            })
+            .or_else(|| {
+                all().map(|folder| Self {
+                    folder,
+                    has_all: true,
+                })
+            })
+    }
+}
+
+struct Finder<'a, S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> {
+    session: &'a mut async_imap::Session<S>,
+    request: &'a FindToMove<'a>,
+    can: Abilities,
+    archive: Archive,
+    folders: HashSet<String>,
+    open: Option<(ImapFolder, ImapUidValidity)>,
+    /// The headers and the size of the mails that are there.
+    headers: HashMap<ImapMessageFetchRef, (Vec<u8>, usize)>,
+    /// Of the whole mails so far.
+    bytes: usize,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
+    async fn find_all(
+        &mut self,
+    ) -> Result<Vec<Result<MovableMail, ConnectorError>>, ConnectorError> {
+        let request = self.request;
+        let mut seen = HashSet::new();
+        for wanted in request.mails {
+            let ImapMessageFetchRef {
+                folder,
+                uidvalidity,
+                ..
+            } = &wanted.place;
+            if seen.insert((folder, uidvalidity)) {
+                let places = request.mails.iter().map(|one| &one.place);
+                let same =
+                    places.filter(|one| one.folder == *folder && one.uidvalidity == *uidvalidity);
+                let uids: Vec<_> = same.map(|one| one.uid).collect();
+                match self.open(folder).await {
+                    Ok(actual) if actual == *uidvalidity => self.fetch_headers(&uids).await?,
+                    // Then these mails are not found.
+                    Ok(_) | Err(Failed::Refused(_)) => {}
+                    Err(broken) => return Err(broken.into()),
+                }
+            }
+        }
+        let mut found = Vec::with_capacity(request.mails.len());
+        for wanted in request.mails {
+            match self.find_one(wanted).await {
+                Err(broken @ ConnectorError::Unavailable(_)) => return Err(broken),
+                one => found.push(one),
+            }
+        }
+        Ok(found)
+    }
+
+    async fn find_one(&mut self, wanted: &WantedMail) -> Result<MovableMail, ConnectorError> {
+        let archive = self.archive.folder.clone();
+        let is_there = self.headers.contains_key(&wanted.place);
+        let (place, to) = match self.request.action {
+            MailAction::Archive => {
+                if !is_there {
+                    return Err(ConnectorError::NotFound);
+                }
+                (wanted.place.clone(), archive)
+            }
+            MailAction::Unarchive => {
+                let place = match (&wanted.message_id, wanted.place.folder == archive) {
+                    // After a change of the login, another mail can be there.
+                    (id, true)
+                        if is_there
+                            && id.as_ref().is_none_or(|id| self.has_id(&wanted.place, id)) =>
+                    {
+                        wanted.place.clone()
+                    }
+                    (Some(id), _) => self.find_in_archive(id).await?,
+                    (None, true) => return Err(ConnectorError::NotFound),
+                    (None, false) => {
+                        return Err(ConnectorError::Invalid(
+                            "This mail is not in the archive.".to_owned(),
+                        ));
+                    }
+                };
+                let back_to = wanted.back_to.clone();
+                let back_to = back_to.filter(|folder| self.folders.contains(folder.as_str()));
+                let to = back_to.map_or_else(inbox, Ok)?;
+                (place, to)
+            }
+        };
+        if place.folder == to {
+            return Err(ConnectorError::Invalid(
+                "This mail is in that folder already.".to_owned(),
+            ));
+        }
+        let from_archive = place.folder == self.archive.folder;
+        // Gmail would take away the label of the other folder and leave the mail in the inbox.
+        if self.archive.has_all && !from_archive && place.folder != inbox()? {
+            return Err(ConnectorError::Invalid(
+                "In Gmail, only a mail in the inbox can be archived.".to_owned(),
+            ));
+        }
+        let (raw_headers, size) = self.headers.get(&place).cloned().unwrap_or_default();
+        let headers = Headers::parse(&raw_headers);
+        let message_id = headers.message_id.as_ref().map(|id| id.as_ref().to_owned());
+        let message_id = message_id.filter(|id| can_be_searched(id));
+        if message_id.is_none() && !self.can.uid_plus {
+            return Err(ConnectorError::Refused(
+                "This mail has no ID, and the mail server does not say where a moved mail is. So nobody could move it back, and it was not moved."
+                    .to_owned(),
+            ));
+        }
+        // Its import key then comes from the text.
+        let raw = match headers.message_id {
+            Some(_) => None,
+            None => Some(self.fetch_text(&place, size).await?),
+        };
+        Ok(MovableMail {
+            mail: FoundMail {
+                place,
+                raw_headers,
+                raw,
+            },
+            message_id,
+            to,
+            stays: from_archive && self.archive.has_all,
+        })
+    }
+
+    async fn find_in_archive(&mut self, id: &str) -> Result<ImapMessageFetchRef, ConnectorError> {
+        if !can_be_searched(id) {
+            return Err(ConnectorError::NotFound);
+        }
+        let folder = self.archive.folder.clone();
+        let uidvalidity = self.open(&folder).await?;
+        let quoted = encode_imap_search_string(id, false)?;
+        let command = format!("UID SEARCH HEADER Message-ID {quoted}");
+        let answers = run(self.session, &command, |answer| match answer {
+            Response::MailboxData(MailboxDatum::Search(uids)) => Some(uids.clone()),
+            _ => None,
+        })
+        .await?;
+        let uids: Vec<_> = answers
+            .into_iter()
+            .flatten()
+            .filter_map(ImapUid::new)
+            .collect();
+        let several = || {
+            ConnectorError::Refused(
+                "Several mails in the archive have the ID of this one, so none was moved."
+                    .to_owned(),
+            )
+        };
+        if uids.is_empty() {
+            return Err(ConnectorError::NotFound);
+        }
+        if uids.len() > MAX_SAME_ID {
+            return Err(several());
+        }
+        self.fetch_headers(&uids).await?;
+        // A server also finds an ID that is only a part of another one.
+        let places = uids.into_iter().map(|uid| ImapMessageFetchRef {
+            folder: folder.clone(),
+            uid,
+            uidvalidity,
+        });
+        let same: Vec<_> = places.filter(|place| self.has_id(place, id)).collect();
+        match same.as_slice() {
+            [] => Err(ConnectorError::NotFound),
+            [one] => Ok(one.clone()),
+            _ => Err(several()),
+        }
+    }
+
+    fn has_id(&self, place: &ImapMessageFetchRef, id: &str) -> bool {
+        self.headers.get(place).is_some_and(|(raw, _)| {
+            let found = Headers::parse(raw).message_id;
+            found.is_some_and(|found| found.as_ref() == id)
+        })
+    }
+
+    async fn open(&mut self, folder: &ImapFolder) -> Result<ImapUidValidity, Failed> {
+        if let Some((_, uidvalidity)) = self.open.as_ref().filter(|(open, _)| open == folder) {
+            return Ok(*uidvalidity);
+        }
+        self.open = None;
+        let mailbox = self.session.examine(folder.as_str()).await?;
+        let uidvalidity = uidvalidity_of(&mailbox)?;
+        self.open = Some((folder.clone(), uidvalidity));
+        Ok(uidvalidity)
+    }
+
+    /// Of the open folder.
+    async fn fetch_headers(&mut self, uids: &[ImapUid]) -> Result<(), ConnectorError> {
+        let Some((folder, uidvalidity)) = self.open.clone() else {
+            return Ok(());
+        };
+        let fetched = fetch(self.session, uids, SEARCH_FIELDS, self.request.deadline).await?;
+        fetched.iter().for_each(|one| {
+            let uid = one.uid.and_then(ImapUid::new);
+            if let (Some(uid), Some(headers)) = (uid.filter(|uid| uids.contains(uid)), one.header())
+            {
+                let place = ImapMessageFetchRef {
+                    folder: folder.clone(),
+                    uid,
+                    uidvalidity,
+                };
+                let size = one.size.unwrap_or(0) as usize;
+                self.headers.insert(place, (headers.to_vec(), size));
+            }
+        });
+        Ok(())
+    }
+
+    async fn fetch_text(
+        &mut self,
+        place: &ImapMessageFetchRef,
+        size: usize,
+    ) -> Result<Vec<u8>, ConnectorError> {
+        let max = self.request.max_message_bytes;
+        let too_large = || {
+            ConnectorError::TooLarge(
+                "This mail has no ID and is too large to check, so it was not moved.".to_owned(),
+            )
+        };
+        if size > max || self.bytes + size > MAX_FOLDER_PASS_BYTES {
+            return Err(too_large());
+        }
+        if self.open(&place.folder).await? != place.uidvalidity {
+            return Err(ConnectorError::NotFound);
+        }
+        let fields = "(UID BODY.PEEK[])";
+        let fetched = fetch(self.session, &[place.uid], fields, self.request.deadline).await?;
+        let raw = fetched
+            .iter()
+            .filter(|one| one.uid == Some(place.uid.get()))
+            .find_map(|one| one.body())
+            .ok_or(ConnectorError::NotFound)?;
+        self.bytes += raw.len().max(size);
+        match raw.len() > max {
+            true => Err(too_large()),
+            false => Ok(raw.to_vec()),
+        }
+    }
+}
+
+/// Moves each mail once. If the connection breaks after a command was sent, it does not know if the server did it, and
+/// goes on with none of the others.
+pub(crate) async fn move_mails<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+    session: &mut async_imap::Session<S>,
+    moves: &[MailMove],
+    deadline: Instant,
+) -> Vec<MailMoved> {
+    let started = Instant::now();
+    // The rest of the time is for the move that has started.
+    let last_start = started + (deadline - started) * 3 / 4;
+    let mut results: Vec<Option<MailMoved>> = moves.iter().map(|_| None).collect();
+    let mut order: Vec<_> = moves.iter().enumerate().collect();
+    order.sort_by_key(|(_, one)| &one.place.folder);
+    let mut mover = None;
+    for (at, one) in order {
+        if Instant::now() >= last_start {
+            break;
+        }
+        if mover.is_none() {
+            let capabilities = timeout_at(deadline, session.capabilities()).await;
+            let Ok(Ok(capabilities)) = capabilities else {
+                break;
+            };
+            mover = Some(Mover {
+                session: &mut *session,
+                moves,
+                deadline,
+                can_move: capabilities.has_str("MOVE"),
+                can_expunge: capabilities.has_str("UIDPLUS"),
+                open: None,
+            });
+        }
+        let Some(mover) = mover.as_mut() else { break };
+        let moved = mover.move_one(one).await;
+        let goes_on = moved.is_ok();
+        results[at] = match moved {
+            Ok(done) => Some(done),
+            Err(Broken::Sent) => Some(MailMoved::Unknown),
+            Err(Broken::Before) => None,
+        };
+        if !goes_on {
+            break;
+        }
+    }
+    let all_answered = results
+        .iter()
+        .all(|one| matches!(one, Some(MailMoved::Done(_) | MailMoved::Failed(_))));
+    if all_answered {
+        say_goodbye(session, deadline).await;
+    }
+    results
+        .into_iter()
+        .map(|one| one.unwrap_or_else(not_tried))
+        .collect()
+}
+
+/// A slow goodbye takes nothing away from the answer.
+async fn say_goodbye<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+    session: &mut async_imap::Session<S>,
+    deadline: Instant,
+) {
+    if timeout_at(deadline, logout_best_effort(session))
+        .await
+        .is_err()
+    {
+        tracing::debug!("IMAP logout timed out");
+    }
+}
+
+/// For a mail that no command named.
+pub(crate) fn not_tried() -> MailMoved {
+    MailMoved::Failed(ConnectorError::unavailable(
+        Reason::Other,
+        "The mail server became too slow or broke the connection before this mail, so it was not moved.",
+    ))
+}
+
+/// The session is of no more use.
+enum Broken {
+    /// Before the server was told to change something.
+    Before,
+    Sent,
+}
+
+enum Answer {
+    /// With the new place of a mail, if the server says it.
+    Done(Option<(ImapUidValidity, ImapUid)>),
+    Refused(String),
+}
+
+struct OpenForWriting {
+    folder: ImapFolder,
+    uidvalidity: ImapUidValidity,
+    /// Those of the wanted mails that are there. A server says that it moved a mail even if there is none.
+    there: HashSet<ImapUid>,
+}
+
+struct Mover<'a, S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> {
+    session: &'a mut async_imap::Session<S>,
+    moves: &'a [MailMove],
+    deadline: Instant,
+    can_move: bool,
+    can_expunge: bool,
+    open: Option<OpenForWriting>,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Mover<'_, S> {
+    async fn move_one(&mut self, one: &MailMove) -> Result<MailMoved, Broken> {
+        let ImapMessageFetchRef {
+            folder,
+            uid,
+            uidvalidity,
+        } = &one.place;
+        if self.open.as_ref().is_none_or(|open| open.folder != *folder) {
+            match timeout_at(self.deadline, self.open_for_writing(folder)).await {
+                Ok(Ok(open)) => self.open = Some(open),
+                Ok(Err(Failed::Refused(why))) => return Ok(refused(&why)),
+                Ok(Err(Failed::Broken(error))) => {
+                    tracing::warn!(%error, "a mailbox broke before a move");
+                    return Err(Broken::Before);
+                }
+                Err(_elapsed) => return Err(Broken::Before),
+            }
+        }
+        let is_there = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.uidvalidity == *uidvalidity && open.there.contains(uid));
+        if !is_there {
+            return Ok(MailMoved::Failed(ConnectorError::NotFound));
+        }
+        let to = match encode_imap_search_string(one.to.as_str(), false) {
+            Ok(to) => to,
+            Err(error) => return Ok(MailMoved::Failed(error)),
+        };
+        if self.can_move && !one.stays {
+            return Ok(match self.send(&format!("UID MOVE {uid} {to}")).await? {
+                Answer::Done(place) => MailMoved::Done(new_place(one, place)),
+                Answer::Refused(why) => refused(&why),
+            });
+        }
+        if !one.stays && !self.can_expunge {
+            return Ok(refused("it can neither move nor remove a single mail"));
+        }
+        let place = match self.send(&format!("UID COPY {uid} {to}")).await? {
+            Answer::Done(place) => new_place(one, place),
+            Answer::Refused(why) => return Ok(refused(&why)),
+        };
+        if one.stays {
+            return Ok(MailMoved::Done(place));
+        }
+        // Only this mail. A plain EXPUNGE also removes what the person marked in another program.
+        let mark = format!(r"UID STORE {uid} +FLAGS.SILENT (\Deleted)");
+        let removed = match self.send(&mark).await? {
+            Answer::Done(_) => self.send(&format!("UID EXPUNGE {uid}")).await?,
+            refused @ Answer::Refused(_) => refused,
+        };
+        let Answer::Refused(why) = removed else {
+            return Ok(MailMoved::Done(place));
+        };
+        let unmark = format!(r"UID STORE {uid} -FLAGS.SILENT (\Deleted)");
+        if let Answer::Refused(why) = self.send(&unmark).await? {
+            tracing::warn!(why, "a mail that was only copied stays marked as deleted");
+        }
+        tracing::info!(why, "a mail server only copied a mail");
+        Ok(MailMoved::Failed(ConnectorError::Refused(
+            "The mail server copied the mail but did not remove it from its folder, so it is in both."
+                .to_owned(),
+        )))
+    }
+
+    async fn open_for_writing(&mut self, folder: &ImapFolder) -> Result<OpenForWriting, Failed> {
+        self.open = None;
+        let mailbox = self.session.select(folder.as_str()).await?;
+        let uidvalidity = uidvalidity_of(&mailbox)?;
+        let places = self.moves.iter().map(|one| &one.place);
+        let uids: Vec<_> = places
+            .filter(|place| place.folder == *folder)
+            .map(|place| place.uid)
+            .collect();
+        let fetched = fetch(self.session, &uids, "(UID FLAGS)", self.deadline).await?;
+        Ok(OpenForWriting {
+            folder: folder.clone(),
+            uidvalidity,
+            there: fetched
+                .iter()
+                .filter_map(|one| one.uid.and_then(ImapUid::new))
+                .collect(),
+        })
+    }
+
+    /// Tells the server to change something.
+    async fn send(&mut self, command: &str) -> Result<Answer, Broken> {
+        match timeout_at(self.deadline, run(self.session, command, copied_to)).await {
+            Ok(Ok(places)) => Ok(Answer::Done(places.first().copied())),
+            Ok(Err(Failed::Refused(why))) => Ok(Answer::Refused(why)),
+            Ok(Err(Failed::Broken(error))) => {
+                tracing::warn!(%error, "a mailbox broke during a move");
+                Err(Broken::Sent)
+            }
+            Err(_elapsed) => {
+                tracing::warn!("a mailbox did not answer a move in time");
+                Err(Broken::Sent)
+            }
+        }
+    }
+}
+
+fn refused(why: &str) -> MailMoved {
+    tracing::info!(why, "a mail server refused a move");
+    MailMoved::Failed(ConnectorError::Refused(
+        "The mail server refused to move this mail.".to_owned(),
+    ))
+}
+
+fn new_place(
+    one: &MailMove,
+    place: Option<(ImapUidValidity, ImapUid)>,
+) -> Option<ImapMessageFetchRef> {
+    place.map(|(uidvalidity, uid)| ImapMessageFetchRef {
+        folder: one.to.clone(),
+        uid,
+        uidvalidity,
+    })
+}
+
+/// `COPYUID` of RFC 4315. It comes with the last answer or, for a move, before it.
+fn copied_to(answer: &Response<'_>) -> Option<(ImapUidValidity, ImapUid)> {
+    let (Response::Done { outcome, .. } | Response::Data { outcome, .. }) = answer else {
+        return None;
+    };
+    let Some(ResponseCode::CopyUid(uidvalidity, _, uids)) = &outcome.code else {
+        return None;
+    };
+    let uid = match uids.as_slice() {
+        [UidSetMember::Uid(uid)] => *uid,
+        [UidSetMember::UidRange(uids)] if uids.start() == uids.end() => *uids.start(),
+        _ => return None,
+    };
+    Some((ImapUidValidity::new(*uidvalidity)?, ImapUid::new(uid)?))
+}
+
+fn uidvalidity_of(mailbox: &async_imap::types::Mailbox) -> Result<ImapUidValidity, Failed> {
+    mailbox
+        .uid_validity
+        .and_then(ImapUidValidity::new)
+        .ok_or_else(|| Failed::Refused("no UIDVALIDITY".to_owned()))
+}
+
+fn inbox() -> Result<ImapFolder, ConnectorError> {
+    Ok(ImapFolder::try_new("INBOX").map_err(myctx_types::ValidationError::from)?)
+}
+
+/// Anybody can write an ID, and only ASCII works without a character set.
+fn can_be_searched(id: &str) -> bool {
+    id.len() <= MAX_ID_BYTES
+        && id
+            .bytes()
+            .all(|byte| byte == b' ' || byte.is_ascii_graphic())
+}
+
+async fn fetch<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+    session: &mut async_imap::Session<S>,
+    uids: &[ImapUid],
+    fields: &str,
+    deadline: Instant,
+) -> Result<Vec<async_imap::types::Fetch>, Failed> {
+    let set = format_uid_seq_set(uids);
+    let (count, max) = (uids.len(), uids.len() * 2 + 16);
+    uid_fetch_bounded(session, &set, fields, count, max, "IMAP fetch", deadline)
+        .await
+        .map_err(Failed::Broken)
+}
+
+#[cfg(test)]
+mod tests;

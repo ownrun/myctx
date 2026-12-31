@@ -21,7 +21,7 @@ pub struct SaveRecordInput {
     pub expected_revision: Option<i32>,
     /// Create only (default personal).
     pub space: Option<String>,
-    /// Like `Travel/2026`. Reuse one from `orient`.
+    /// Like `Travel/2026`.
     pub prefix: Option<String>,
     /// Title or file name.
     pub title: Option<String>,

@@ -29,8 +29,9 @@ use crate::schema::connected_accounts::{
     ImportConnectedItemsInput, ImportConnectedItemsOutput, ItemDetails,
     ManageConnectedAccountAction, ManageConnectedAccountInput,
     ManageConnectedAccountSetupLinkOutput, ManageConnectedAccountSyncOutput,
-    ManageConnectedAccountTestOutput, ManageConnectedAccountTriageOutput, NotSearched, SetupUrl,
-    parse_opt_imap_date_filter, validate_imap_search_term,
+    ManageConnectedAccountTestOutput, ManageConnectedAccountTriageOutput, ManageMailInput,
+    ManageMailOutput, ManageMailResult, NotSearched, SetupUrl, parse_opt_imap_date_filter,
+    validate_imap_search_term,
 };
 use crate::schema::records::read::MAX_GET_TEXT_CHARS;
 use crate::schema::search::{
@@ -397,6 +398,37 @@ fn map_import(outcome: ImportOutcome) -> ImportConnectedItemsOutput {
         link_added: outcome.link_added,
         messages_imported: outcome.messages_imported,
     }
+}
+
+pub async fn manage_mail(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    input: ManageMailInput,
+) -> Result<CallToolResult, ServiceError> {
+    let (enabled, closed) = may_use(deps, auth, &WRITE).await?;
+    let items = parse_items(input.items)?;
+    closed.check_items(&items)?;
+    let reason = AuditReason::try_new(input.reason)?;
+    let auth = AuthUser {
+        caller: auth.caller.with_reason(reason.into_inner()),
+        ..auth.clone()
+    };
+    let changed = enabled
+        .sync
+        .change_mails(&auth, input.action, &items, deps.options.slow_search_time)
+        .await?;
+    json_success(&ManageMailOutput {
+        results: items
+            .into_iter()
+            .zip(changed)
+            .map(|(item, one)| ManageMailResult {
+                item,
+                result: one.state,
+                new_item: one.new_item,
+                error: one.error.map(|error| error.public_message().into_owned()),
+            })
+            .collect(),
+    })
 }
 
 pub async fn manage_connected_account(

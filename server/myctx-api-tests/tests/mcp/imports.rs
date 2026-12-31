@@ -45,7 +45,7 @@ pub fn paperless_payload(env: &TestServer, name: &str) -> Value {
     } } })
 }
 
-async fn mail_connected_account(web: &WebClient<'_>, sync_mode: &str) -> Result<String> {
+pub async fn mail_connected_account(web: &WebClient<'_>, sync_mode: &str) -> Result<String> {
     let name = format!("Mail {sync_mode}");
     let connected_account = mail_payload(&name, "super-secret-app-pw", sync_mode);
     let created = web
@@ -80,7 +80,7 @@ pub async fn sync_by_itself(web: &WebClient<'_>, connected_account: &str) -> Res
 }
 
 /// An item as a search names it. The lists of the test systems do not show all of them.
-fn item(connected_account: &str, inside: &Value) -> String {
+pub fn item(connected_account: &str, inside: &Value) -> String {
     URL_SAFE_NO_PAD.encode(json!([connected_account, inside]).to_string())
 }
 
@@ -137,7 +137,7 @@ async fn clean_up(env: &TestServer) -> Result<i32> {
     Ok(removed)
 }
 
-async fn record(web: &WebClient<'_>, id: &Value) -> Result<Value> {
+pub async fn record(web: &WebClient<'_>, id: &Value) -> Result<Value> {
     let id = id.as_str().context("id")?;
     web.get_json(&format!("/api/content/records/{id}")).await
 }
@@ -158,7 +158,7 @@ fn same_place(file: &Value, document: &Value) {
         });
 }
 
-async fn delete(web: &WebClient<'_>, record: &Value) -> Result<()> {
+pub async fn delete(web: &WebClient<'_>, record: &Value) -> Result<()> {
     let id = json_str(record, "id")?;
     let seen = shown([(id, record["revision"].clone())], json!({}));
     web.delete(seen).await?;
@@ -283,12 +283,12 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
     .execute(&owner)
     .await?;
 
-    // Everything that the mailbox has in the database, by the names that hold now, but not its setting for assistants,
+    // Everything that the mailbox has in the database, by the names that hold now, but not what is about assistants,
     // which the versions before did not have.
     let stored = async |connected_account: &str| -> Result<String> {
         let sql = format!(
             "SELECT jsonb_build_array(
-               (SELECT jsonb_agg(to_jsonb(p) - 'assistant_access') FROM ingest.{connected_account}s p),
+               (SELECT jsonb_agg(to_jsonb(p) - 'assistant_access' - 'changes_explained_at') FROM ingest.{connected_account}s p),
                (SELECT jsonb_agg(jsonb_build_array({connected_account}_id, part, place, updated_at)) FROM ingest.sync_places),
                (SELECT jsonb_agg(jsonb_build_array({connected_account}_id, external_key)) FROM ingest.email_triage),
                (SELECT jsonb_agg(jsonb_build_array({connected_account}_id, action, details) ORDER BY id) FROM ingest.audit_log),
@@ -772,7 +772,7 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     [
         "read everything in this mailbox",
         "login codes",
-        "import from it only as far as",
+        "move mails to the archive and back, only as far as",
         "until you change it",
     ]
     .into_iter()
@@ -1286,6 +1286,21 @@ pub async fn settings_count_when_the_mailbox_answers(env: &TestServer) -> Result
                 assert_eq!(refused?, missing, "{access} {call}");
                 set("allow").await?;
             }
+            let archive =
+                json!({ "action": "archive", "items": [mail(mailbox, 203)], "reason": "test" });
+            MAIL_WAITS.store(true, Ordering::Relaxed);
+            let (refused, changed) = tokio::join!(
+                env.tool_err(&jwt, "manage_mail", archive, "NOT_FOUND"),
+                async {
+                    WAITING_MAIL.0.notified().await;
+                    let changed = set(access).await;
+                    WAITING_MAIL.1.notify_one();
+                    changed
+                }
+            );
+            changed?;
+            refused?;
+            set("allow").await?;
             let list = json!({ "account_id": mailbox });
             MAIL_WAITS.store(true, Ordering::Relaxed);
             let (found, changed) = tokio::join!(env.tool_ok(&jwt, "search", list), async {
@@ -1300,6 +1315,10 @@ pub async fn settings_count_when_the_mailbox_answers(env: &TestServer) -> Result
             set("allow").await?;
         }
     }
+    let changes: i64 = sqlx::query_scalar("SELECT count(*) FROM ingest.mail_changes")
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(changes, 0);
     Ok(())
 }
 

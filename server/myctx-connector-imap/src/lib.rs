@@ -4,6 +4,7 @@
 //!
 //! The system is a mailbox. The caller gives the settings and the login of one mailbox, the private hosts that it may
 //! call and the last message it saw. It gets messages, and the documents that they become.
+//! `moves` also moves messages to the archive and back. Everything else only reads.
 
 mod client;
 mod connector;
@@ -12,6 +13,7 @@ mod email;
 mod explain;
 mod group;
 mod login;
+mod moves;
 mod settings;
 
 pub use client::{
@@ -21,4 +23,5 @@ pub use client::{
 pub use connector::MailConnector;
 pub use conversation::{FoundConversation, FoundMail};
 pub use login::validate as check_login;
+pub use moves::{FindToMove, MailMove, MailMoved, MovableMail, WantedMail};
 pub use settings::{ImapCursor, settings_of, validate_and_normalize};

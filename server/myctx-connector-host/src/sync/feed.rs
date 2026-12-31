@@ -1047,6 +1047,7 @@ mod tests {
             login: SealedValue::try_new([&[2][..], &[0; 48]].concat())?,
             enabled: true,
             assistant_access: myctx_types::AccountAccess::Allow,
+            changes_explained: true,
             last_sync_at: None,
             last_success_at: None,
             next_sync_at: None,

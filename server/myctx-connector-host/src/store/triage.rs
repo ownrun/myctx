@@ -73,17 +73,24 @@ pub async fn refuse_deleted_in_tx(
     tx: &mut UserTx,
     external_keys: &[String],
 ) -> Result<(), ServiceError> {
-    let deleted: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT FROM context.deleted_imports($1))")
-            .bind(external_keys)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(from_sqlx)?;
-    if deleted {
-        Err(service_error(ConnectorError::NotFound))
-    } else {
+    if deleted_imports_in_tx(tx, external_keys).await?.is_empty() {
         Ok(())
+    } else {
+        Err(service_error(ConnectorError::NotFound))
     }
+}
+
+/// The keys of records that are in the trash.
+pub async fn deleted_imports_in_tx(
+    tx: &mut UserTx,
+    external_keys: &[String],
+) -> Result<HashSet<String>, ServiceError> {
+    let deleted: Vec<String> = sqlx::query_scalar("SELECT context.deleted_imports($1)")
+        .bind(external_keys)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    Ok(deleted.into_iter().collect())
 }
 
 /// Show an item again, if somebody hid it.

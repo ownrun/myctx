@@ -57,6 +57,8 @@ pub struct ConnectedAccountRecord {
     pub login: SealedValue,
     pub enabled: bool,
     pub assistant_access: AccountAccess,
+    /// Whether the person has seen that assistants can also change mails in it.
+    pub changes_explained: bool,
     pub last_sync_at: Option<Timestamp>,
     pub last_success_at: Option<Timestamp>,
     pub next_sync_at: Option<Timestamp>,

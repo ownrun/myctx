@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::access::{
-    ActionAssistantView, ActionRecordView, ActionView, ActionsQuery, ActionsResponse,
+    ActionAssistantView, ActionMailView, ActionRecordView, ActionView, ActionsQuery,
+    ActionsResponse,
 };
 use myctx_console_api::records::ChangeRecordsRequest;
-use myctx_types::{AgentId, RecordUuid};
+use myctx_types::{AgentId, CallUuid, MailChangeState, RecordUuid};
 
 use self::model::Change;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -38,6 +39,25 @@ pub fn ActionsView(
     let busy = RwSignal::new(false);
     // The button that the person pressed goes away with its list, so the next list takes the focus, once.
     let take_focus = StoredValue::new(false);
+    let finish = move |res: Result<FlashMessage, ApiClientError>| {
+        let _ = busy.try_set(false);
+        match res {
+            Ok(done) => {
+                let _ = on_flash.try_run(done);
+                let _ = on_changed.try_run(());
+            }
+            Err(err) if err.requires_auth_redirect() => {
+                let _ = on_auth_err.try_run(err);
+                return;
+            }
+            Err(err) => {
+                let _ = on_flash.try_run(FlashMessage::err(err.message));
+            }
+        }
+        // Also after an error: somebody else may have changed one of them.
+        let _ = take_focus.try_set_value(true);
+        let _ = reload.try_update(|n| *n += 1);
+    };
     let restore = Callback::new(move |records: Vec<(RecordUuid, i32)>| {
         if busy.get_untracked() {
             return;
@@ -52,28 +72,29 @@ pub fn ActionsView(
             })
         });
         spawn_local(async move {
-            let res = call.await;
-            let _ = busy.try_set(false);
-            match res {
-                Ok(done) => {
-                    let text = match done.records.iter().filter(|record| record.changed).count() {
-                        0 => "Nothing to restore. All of them were back already.".to_string(),
-                        count => format!("Restored {count} from the archive."),
-                    };
-                    let _ = on_flash.try_run(FlashMessage::ok(text));
-                    let _ = on_changed.try_run(());
+            finish(call.await.map(|done| {
+                let count = done.records.iter().filter(|record| record.changed).count();
+                FlashMessage::ok(match count {
+                    0 => "Nothing to restore. All of them were back already.".to_string(),
+                    count => format!("Restored {count} from the archive."),
+                })
+            }));
+        });
+    });
+    let move_back = Callback::new(move |call: CallUuid| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        let call = api.with_value(|api| api.move_mails_back(call));
+        spawn_local(async move {
+            finish(call.await.map(|done| {
+                let moved = format!("Moved back: {}.", done.moved);
+                match done.errors.is_empty() {
+                    true => FlashMessage::ok(moved),
+                    false => FlashMessage::err(format!("{moved} {}", done.errors.join(" "))),
                 }
-                Err(err) if err.requires_auth_redirect() => {
-                    let _ = on_auth_err.try_run(err);
-                    return;
-                }
-                Err(err) => {
-                    let _ = on_flash.try_run(FlashMessage::err(err.message));
-                }
-            }
-            // Also after an error: somebody else may have changed one of them.
-            let _ = take_focus.try_set_value(true);
-            let _ = reload.try_update(|n| *n += 1);
+            }));
         });
     });
     view! {
@@ -118,7 +139,7 @@ pub fn ActionsView(
                         load=move || api.with_value(|api| query.with_value(|query| api.actions(query)))
                         on_auth_err
                         show=move |first: ActionsResponse| view! {
-                            <ActionList first query api take_focus access_only busy restore on_navigate on_auth_err />
+                            <ActionList first query api take_focus access_only busy restore move_back on_navigate on_auth_err />
                         }
                     />
                 }
@@ -136,6 +157,7 @@ fn ActionList(
     access_only: Signal<bool>,
     busy: RwSignal<bool>,
     restore: Callback<Vec<(RecordUuid, i32)>>,
+    move_back: Callback<CallUuid>,
     on_navigate: Callback<ConsoleRoute>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
@@ -160,7 +182,7 @@ fn ActionList(
                         each=move || rows.get()
                         key=|action| action.id
                         children=move |action| view! {
-                            <ActionRow action access_only busy restore on_navigate />
+                            <ActionRow action access_only busy restore move_back on_navigate />
                         }
                     />
                 </ul>
@@ -187,12 +209,15 @@ fn ActionRow(
     access_only: Signal<bool>,
     busy: RwSignal<bool>,
     restore: Callback<Vec<(RecordUuid, i32)>>,
+    move_back: Callback<CallUuid>,
     on_navigate: Callback<ConsoleRoute>,
 ) -> impl IntoView {
     let change = Change::of(&action);
     let restorable = StoredValue::new(change.restorable());
     let restore_label = change.restore_label();
     let restore_name = change.restore_name();
+    let move_back_label = change.move_back_label();
+    let call = action.id;
     let ActionAssistantView { id, name } = action.assistant;
     let only_this = ConsoleRoute::Actions {
         assistant: Some(id),
@@ -234,6 +259,18 @@ fn ActionRow(
                     </button>
                 </div>
             })}
+            {move_back_label.map(|label| view! {
+                <div class="record-row-actions">
+                    <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled=move || busy.get()
+                        on:click=move |_| move_back.run(call)
+                    >
+                        {label}
+                    </button>
+                </div>
+            })}
         </li>
     }
 }
@@ -244,6 +281,8 @@ fn Sentence(change: Change, on_navigate: Callback<ConsoleRoute>) -> impl IntoVie
     let mut records = change.records;
     let rest = records.split_off(records.len().min(SHOWN_RECORDS));
     let more = rest.len();
+    let mut mails = change.mails;
+    let other_mails = mails.split_off(mails.len().min(SHOWN_RECORDS));
     let circle = change.circle.filter(|_| records.is_empty());
     view! {
         <div>
@@ -268,8 +307,38 @@ fn Sentence(change: Change, on_navigate: Callback<ConsoleRoute>) -> impl IntoVie
                     {record_links(rest, on_navigate)}
                 </details>
             })}
+            {mail_lines(mails)}
+            {(!other_mails.is_empty()).then(|| view! {
+                <details>
+                    <summary>{format!("Show {} more", other_mails.len())}</summary>
+                    {mail_lines(other_mails)}
+                </details>
+            })}
         </div>
     }
+}
+
+fn mail_lines(mails: Vec<ActionMailView>) -> impl IntoView {
+    mails
+        .into_iter()
+        .map(|mail| {
+            let subject = mail.subject.map(|subject| match subject.is_empty() {
+                true => "No subject".to_string(),
+                false => subject,
+            });
+            view! {
+                <div class="row-sub">
+                    <bdi>{subject.unwrap_or_else(|| "The details are gone after 90 days".to_string())}</bdi>
+                    {mail.sender.map(|sender| view! { " \u{00B7} " <bdi>{sender}</bdi> })}
+                    {match mail.state {
+                        MailChangeState::Done => None,
+                        MailChangeState::Failed => Some(" (did not move)"),
+                        MailChangeState::Unknown => Some(" (nobody knows if it moved)"),
+                    }}
+                </div>
+            }
+        })
+        .collect_view()
 }
 
 fn record_links(
