@@ -3307,6 +3307,7 @@ dependencies = [
  "nutype",
  "percent-encoding",
  "rstest",
+ "serde_json",
  "sqlx",
  "thiserror 2.0.24",
  "tokio",

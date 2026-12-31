@@ -586,6 +586,16 @@ pub async fn get_circle(
     load_circle_detail(&mut tx, circle, caller.user_id(), detail_options).await
 }
 
+/// The answer to an insert that breaks the primary key `rule`, because the row is there already.
+fn taken(rule: &'static str, text: &'static str) -> impl FnOnce(sqlx::Error) -> ServiceError {
+    move |err| match err.as_database_error() {
+        Some(refused) if refused.constraint() == Some(rule) => {
+            ServiceError::tool(ErrorCode::ExternalKeyConflict, text)
+        }
+        _ => from_sqlx(err),
+    }
+}
+
 pub async fn create_circle(
     Access { pools }: &Access,
     caller: &Caller,
@@ -624,7 +634,7 @@ pub async fn create_circle(
                 .bind(auto_co_own)
                 .execute(&mut **tx)
                 .await
-                .map_err(from_sqlx)?;
+                .map_err(taken("circles_pkey", "A circle with this name already exists."))?;
                 load_circle_detail(tx, &name, caller_user_id, detail_options).await
             })
         })
@@ -767,7 +777,10 @@ pub async fn add_to_circle(
         .bind(role.as_str())
         .execute(&mut **tx)
         .await
-        .map_err(from_sqlx)?;
+        .map_err(taken(
+            "circle_members_pkey",
+            "Member is already in this circle.",
+        ))?;
     Ok(())
 }
 
@@ -1138,7 +1151,10 @@ pub(crate) async fn add_member(
     .bind(role.as_str())
     .execute(&mut **tx)
     .await
-    .map_err(from_sqlx)?;
+    .map_err(taken(
+        "record_members_pkey",
+        "Member already has direct access on this document.",
+    ))?;
 
     Ok(())
 }
@@ -1297,7 +1313,10 @@ pub(crate) async fn link_circle(
     .bind(access.as_str())
     .execute(&mut **tx)
     .await
-    .map_err(from_sqlx)?;
+    .map_err(taken(
+        "record_circles_pkey",
+        "Document is already linked to this circle.",
+    ))?;
 
     Ok(())
 }
