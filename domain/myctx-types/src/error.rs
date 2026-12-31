@@ -4,20 +4,21 @@ use crate::auth::{
     InviteTtlHoursError, OidcIssuerError, OidcProviderIdError, OidcSubjectError,
     StoredOidcIssuerError, UsernameError,
 };
+use crate::connected_accounts::{
+    ConnectedAccountItemError, ConnectedAccountNameError, ConnectedAccountPrefixError,
+    ImapFolderError, ImapUidError, ImapUidValidityError, PaperlessDocIdError, SyncPartError,
+};
 use crate::content::{
     AuditActionError, AuditReasonError, DocumentTitleError, ExternalKeyError, LinkRelationError,
     RecordPrefixError, RecordTextError, RecordTitleError, ShortDescriptionError, TagError,
 };
 use crate::embeddings::EmbeddingProfileError;
 use crate::ids::{
-    AuthTxUuidError, CallUuidError, PluginUuidError, QuestionUuidError, RecordOrVersionUuidError,
-    RecordUuidError, SessionUuidError, UploadUuidError, UserIdError, VersionUuidError,
+    AuthTxUuidError, CallUuidError, ConnectedAccountUuidError, QuestionUuidError,
+    RecordOrVersionUuidError, RecordUuidError, SessionUuidError, UploadUuidError, UserIdError,
+    VersionUuidError,
 };
 use crate::mime::MimeTypeError;
-use crate::plugins::{
-    ImapFolderError, ImapUidError, ImapUidValidityError, PaperlessDocIdError, PluginItemError,
-    PluginNameError, PluginPrefixError, SyncPartError,
-};
 use crate::storage::{
     BlobIdError, GenerationCommitmentError, S3BucketError, S3PrefixError, S3RegionError,
     Sha256HexError, StoreBlobUriError, StoreIdError, StoreNameError, UploadFilenameError,
@@ -37,7 +38,7 @@ pub enum ValidationError {
     #[error(transparent)]
     UploadUuid(#[from] UploadUuidError),
     #[error(transparent)]
-    PluginUuid(#[from] PluginUuidError),
+    ConnectedAccountUuid(#[from] ConnectedAccountUuidError),
     #[error(transparent)]
     SessionUuid(#[from] SessionUuidError),
     #[error(transparent)]
@@ -99,11 +100,11 @@ pub enum ValidationError {
     #[error(transparent)]
     PaperlessDocId(#[from] PaperlessDocIdError),
     #[error(transparent)]
-    PluginItem(#[from] PluginItemError),
+    ConnectedAccountItem(#[from] ConnectedAccountItemError),
     #[error(transparent)]
-    PluginName(#[from] PluginNameError),
+    ConnectedAccountName(#[from] ConnectedAccountNameError),
     #[error(transparent)]
-    PluginPrefix(#[from] PluginPrefixError),
+    ConnectedAccountPrefix(#[from] ConnectedAccountPrefixError),
     #[error(transparent)]
     UploadFilename(#[from] UploadFilenameError),
     #[error(transparent)]

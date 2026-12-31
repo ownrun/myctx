@@ -79,7 +79,7 @@
   <text x="44" y="164">Save notes, ask questions</text>
   <text class="title" x="116" y="265">Browser</text>
   <text x="116" y="292">Web console</text>
-  <text x="44" y="322">Check plugins and access</text>
+  <text x="44" y="322">Check your mail and access</text>
   <text class="title" x="895" y="107">PostgreSQL</text>
   <text x="895" y="134">Notes and history</text>
   <text x="825" y="164">Search and permissions</text>
@@ -97,7 +97,7 @@
     <rect class="box" x="20" y="375" width="1080" height="139" rx="15" stroke-dasharray="7 6" style="fill:#e3f2ec"/>
     <text class="label" x="556" y="407">OPTIONAL SERVICES</text>
     <path stroke="#9abbba" stroke-width="2" d="M559 426V495"/>
-    <text class="title" x="290" y="452">Plugins</text>
+    <text class="title" x="290" y="452">Connected accounts</text>
     <text x="290" y="485">Import mail and documents</text>
     <text class="title" x="829" y="452">Embedding model</text>
     <text x="829" y="485">Find notes by meaning</text>

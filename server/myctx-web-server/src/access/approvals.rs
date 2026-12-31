@@ -7,13 +7,13 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use myctx_access::approvals;
 use myctx_access::requests::asked_secret;
+use myctx_connector_host::sync::ITEM_CHANGED;
 use myctx_console_api::access::{
     AgentApprovalsQuery, AnswerQuestionRequest, AnswerQuestionResponse, AskedPasswordView,
     EndedApprovalsResponse, RecordReadView,
 };
 use myctx_console_api::endpoints;
 use myctx_identity::WebSessionUser;
-use myctx_plugin_host::sync::ITEM_CHANGED;
 use myctx_records::changes;
 use myctx_types::{AskedSecret, AssistantAction, QuestionUuid, RecordUuid};
 
@@ -22,11 +22,11 @@ use super::views::{
     approvals_view, open_question_view, question_view, read_view, record_agent_view, request_view,
 };
 use crate::ConsoleState;
+use crate::connected_accounts::web_session_auth_user;
 use crate::http::{
     ApiErr, ApiResult, ConsoleRouter, EndpointRouter as _, api_error, no_cache_json,
     parse_document_id, parse_json, parse_query, parse_uuid,
 };
-use crate::plugins::web_session_auth_user;
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -92,13 +92,13 @@ async fn asked_password(
     session: &WebSessionUser,
     asked: &AskedSecret,
 ) -> Result<Option<AskedPasswordView>, ApiErr> {
-    let Some(plugins) = &state.plugins else {
+    let Some(connected_accounts) = &state.connected_accounts else {
         return Ok(None);
     };
     let auth = web_session_auth_user(session);
-    let listed = plugins.sync.asked_secret(&auth, asked).await?;
+    let listed = connected_accounts.sync.asked_secret(&auth, asked).await?;
     Ok(listed.map(|found| AskedPasswordView {
-        plugin: found.plugin_name.into_inner(),
+        connected_account: found.connected_account_name.into_inner(),
         item: found.item.name,
         username: found.item.username,
         key: asked.key.clone(),

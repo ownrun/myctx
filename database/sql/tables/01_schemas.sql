@@ -18,7 +18,7 @@ CREATE DOMAIN context.display_name AS context.line CHECK (char_length(value) <= 
 CREATE DOMAIN context.short_description AS context.line CHECK (char_length(value) <= 500);
 CREATE DOMAIN context.audit_reason AS context.line CHECK (char_length(value) BETWEEN 1 AND 500);
 CREATE DOMAIN context.agent_name AS context.line CHECK (char_length(value) BETWEEN 1 AND 80);
-CREATE DOMAIN context.plugin_name AS context.line CHECK (char_length(value) BETWEEN 1 AND 120);
+CREATE DOMAIN context.connected_account_name AS context.line CHECK (char_length(value) BETWEEN 1 AND 120);
 CREATE DOMAIN context.upload_filename AS context.line CHECK (char_length(value) BETWEEN 1 AND 1024);
 CREATE DOMAIN context.external_key AS context.line CHECK (char_length(value) BETWEEN 1 AND 200);
 CREATE DOMAIN context.stored_oidc_issuer AS context.line CHECK (char_length(value) BETWEEN 1 AND 1024);
@@ -79,7 +79,7 @@ CREATE DOMAIN context.call_action AS text CHECK (
     'remove_member', 'mark_sensitive', 'mark_ordinary', 'archive', 'restore', 'delete', 'link', 'unlink'
   )
 );
-CREATE DOMAIN context.plugin_kind AS text CHECK (value IN ('imap', 'paperless', 'bitwarden'));
+CREATE DOMAIN context.connector_kind AS text CHECK (value IN ('imap', 'paperless', 'bitwarden'));
 CREATE DOMAIN context.multipart_upload_status AS text CHECK (
   value IN ('initializing', 'open', 'completing', 'object_committed', 'published', 'abort_requested', 'aborted')
 );

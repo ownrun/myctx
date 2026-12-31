@@ -1,5 +1,5 @@
 use leptos::prelude::*;
-use myctx_console_api::plugins::{EmailImportStatusWire, ItemPreviewView};
+use myctx_console_api::connected_accounts::{EmailImportStatusWire, ItemPreviewView};
 use myctx_types::{MAX_THREAD_IMPORT_MESSAGES, SpaceName};
 
 use super::previews::{
@@ -64,7 +64,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                 } else {
                     hit.subject.clone()
                 };
-                let hit_plugin_name = hit.plugin_name.clone();
+                let hit_connected_account_name = hit.connected_account_name.clone();
                 let hit_date_fallback = hit.date;
                 let feed_heading_label = "Feed";
 
@@ -301,7 +301,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
 
                                 {is_chain.then(|| {
                                     let participants = hit.thread_participants.join(", ");
-                                    let src_lbl = hit.plugin_name.clone();
+                                    let src_lbl = hit.connected_account_name.clone();
                                     view! {
                                         <div class="feed-thread-summary tabular">
                                             <span>{format!("{total_chain_msgs} messages")}</span>
@@ -361,7 +361,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                                             <PaperlessPreviewBody
                                                 state=state
                                                 pl=pl
-                                                hit_plugin_name=hit_plugin_name.clone()
+                                                hit_connected_account_name=hit_connected_account_name.clone()
                                                 hit_date_fallback=hit_date_fallback
                                                 is_already_saved=is_already_saved
                                             />
@@ -371,7 +371,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                                             <SingleEmailPreviewBody
                                                 state=state
                                                 prev=prev
-                                                hit_plugin_name=hit_plugin_name.clone()
+                                                hit_connected_account_name=hit_connected_account_name.clone()
                                                 hit_date_fallback=hit_date_fallback
                                                 is_already_saved=is_already_saved
                                             />

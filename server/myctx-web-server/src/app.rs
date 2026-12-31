@@ -28,7 +28,7 @@ use crate::{ConsoleState, WebServer, console, health, icons, log, mcp};
 /// - `/f/raw`, `/u/{tok}`, `/u/{tok}/raw` and the parts of large uploads, for programs and people with a link
 /// - `/healthz` and `/readyz`
 /// - the icons
-/// - the console: its files, `/login` and `/api/*`, also when plugins are off
+/// - the console: its files, `/login` and `/api/*`, also when connected accounts are off
 pub fn router<M>(web: WebServer<M>) -> Result<Router>
 where
     M: Service<Request<Body>, Error = Infallible> + Clone + Send + Sync + 'static,
@@ -45,7 +45,7 @@ where
         connections,
         oauth,
         files,
-        plugins,
+        connected_accounts,
         mcp,
         ready,
     } = web;
@@ -62,7 +62,7 @@ where
         sign_ins,
         connections,
         oauth,
-        plugins,
+        connected_accounts,
         transfers: files.transfers.clone(),
     });
     let routes = Router::new()

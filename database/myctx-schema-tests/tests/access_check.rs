@@ -25,7 +25,7 @@ async fn access_check_finds_every_wrong_right() -> Result<()> {
             ("GRANT USAGE ON SCHEMA context TO myctx_mcp", "myctx_mcp must not have USAGE on the schema context"),
             ("REVOKE USAGE ON SCHEMA context FROM myctx_user", "myctx_user lacks USAGE on the schema context"),
             ("CREATE SCHEMA vault", "the schema vault is left over"),
-            ("GRANT SELECT ON ingest.plugins TO myctx_mcp", "myctx_mcp must not have direct access to ingest.plugins"),
+            ("GRANT SELECT ON ingest.connected_accounts TO myctx_mcp", "myctx_mcp must not have direct access to ingest.connected_accounts"),
             ("GRANT SELECT (username) ON context.users TO myctx_user", "myctx_user must not have direct access to context.users"),
             ("GRANT INSERT ON mcp.blob_uploads TO myctx_user", "myctx_user must not have direct access to mcp.blob_uploads"),
             ("GRANT INSERT ON context.records TO myctx_user", "myctx_user has SELECT, INSERT, UPDATE on context.records instead of SELECT, UPDATE"),
@@ -36,7 +36,7 @@ async fn access_check_finds_every_wrong_right() -> Result<()> {
             ("REVOKE ALL ON mcp.web_sessions FROM myctx_mcp", "myctx_mcp has no rights on mcp.web_sessions"),
             ("ALTER VIEW mcp.users_ro RENAME TO other", "mcp.users_ro is missing"),
             ("GRANT EXECUTE ON FUNCTION mcp.check_file_published(uuid) TO myctx_user", "myctx_user must not run mcp.check_file_published(uuid)"),
-            ("REVOKE EXECUTE ON FUNCTION ingest.plugins_to_sync() FROM myctx_mcp", "myctx_mcp cannot run ingest.plugins_to_sync()"),
+            ("REVOKE EXECUTE ON FUNCTION ingest.connected_accounts_to_sync() FROM myctx_mcp", "myctx_mcp cannot run ingest.connected_accounts_to_sync()"),
             ("ALTER TABLE context.blobs DISABLE ROW LEVEL SECURITY", "row-level security is off for context.blobs"),
         ] {
             // Roles belong to the whole server. Other tests never see an open transaction.

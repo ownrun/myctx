@@ -1,6 +1,6 @@
 use jiff::Timestamp;
-use myctx_plugin_host::{PasswordItemKind, RevealedSecret};
-use myctx_types::{PluginName, PluginUuid};
+use myctx_connector_host::{PasswordItemKind, RevealedSecret};
+use myctx_types::{ConnectedAccountName, ConnectedAccountUuid};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -24,7 +24,7 @@ pub struct SearchPasswordsOutput {
 /// It names the secrets, but has none of them.
 #[derive(Debug, Serialize)]
 pub struct PasswordHit {
-    pub plugin_id: PluginUuid,
+    pub account_id: ConnectedAccountUuid,
     pub item_id: Uuid,
     pub kind: PasswordItemKind,
     pub name: String,
@@ -53,7 +53,7 @@ pub struct SecretHit {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetPasswordInput {
-    pub plugin_id: String,
+    pub account_id: String,
     pub item_id: String,
     /// Of one of its `secrets`.
     pub key: String,
@@ -74,8 +74,8 @@ pub struct GetPasswordOutput {
 
 #[derive(Debug, Serialize)]
 pub struct PasswordListStatus {
-    pub plugin_id: PluginUuid,
-    pub plugin_name: PluginName,
+    pub account_id: ConnectedAccountUuid,
+    pub account_name: ConnectedAccountName,
     /// `null` if nothing was read yet.
     pub read_at: Option<Timestamp>,
 }

@@ -197,7 +197,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         pools: env.pools.clone(),
         oauth,
         files,
-        plugins: None,
+        connected_accounts: None,
     })?;
 
     let task = tokio::spawn(async move {

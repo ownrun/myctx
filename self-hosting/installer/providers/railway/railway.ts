@@ -30,7 +30,7 @@ export default defineRailway(() => {
       MYCTX_MAIN_KEY: { description: "Private main key for sensitive records, from myctx db key new", isOptional: true },
       MYCTX_RESTORE_RECIPIENT: { description: "Public part of the restore key for sensitive records", isOptional: true },
       MYCTX_SECRETS_KEY: { description: "Only to upgrade a version that still has secret fields", isOptional: true },
-      MYCTX_SOURCES_KEY: { description: "Only to upgrade a version with plugins from v0.1.10 or earlier", isOptional: true },
+      MYCTX_SOURCES_KEY: { description: "Only to upgrade a version with connected accounts from v0.1.10 or earlier", isOptional: true },
     },
   });
 

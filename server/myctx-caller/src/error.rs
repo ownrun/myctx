@@ -3,17 +3,17 @@ use std::borrow::Cow;
 use myctx_types::blob::BlobError;
 use myctx_types::{
     AgentNameError, AllowedEmailError, AuditReasonError, AuthScope, AuthTxUuidError, BlobIdError,
-    CircleNameError, DisplayNameError, DocumentTitleError, EmailDomainError, EmbeddingProfileError,
-    ExternalKeyError, GenerationCommitmentError, ImapFolderError, ImapUidError,
-    ImapUidValidityError, InvalidScopeCombination, InviteTtlHoursError, LinkRelationError,
-    MimeTypeError, OidcIssuerError, OidcProviderIdError, OidcSubjectError, PaperlessDocIdError,
-    PluginItemError, PluginNameError, PluginPrefixError, PluginUuidError, QuestionUuidError,
-    QuotaResource, RecordLevel, RecordOrVersionUuidError, RecordPrefixError, RecordTextError,
-    RecordTitleError, RecordUuid, RecordUuidError, S3BucketError, S3PrefixError, S3RegionError,
-    SessionUuidError, Sha256HexError, ShortDescriptionError, SpaceNameError, StoreBlobUriError,
-    StoreIdError, StoreNameError, StoredOidcIssuerError, SyncPartError, TagError,
-    UploadFilenameError, UploadUuidError, UserIdError, UsernameError, ValidationError,
-    VersionUuidError,
+    CircleNameError, ConnectedAccountItemError, ConnectedAccountNameError,
+    ConnectedAccountPrefixError, ConnectedAccountUuidError, DisplayNameError, DocumentTitleError,
+    EmailDomainError, EmbeddingProfileError, ExternalKeyError, GenerationCommitmentError,
+    ImapFolderError, ImapUidError, ImapUidValidityError, InvalidScopeCombination,
+    InviteTtlHoursError, LinkRelationError, MimeTypeError, OidcIssuerError, OidcProviderIdError,
+    OidcSubjectError, PaperlessDocIdError, QuestionUuidError, QuotaResource, RecordLevel,
+    RecordOrVersionUuidError, RecordPrefixError, RecordTextError, RecordTitleError, RecordUuid,
+    RecordUuidError, S3BucketError, S3PrefixError, S3RegionError, SessionUuidError, Sha256HexError,
+    ShortDescriptionError, SpaceNameError, StoreBlobUriError, StoreIdError, StoreNameError,
+    StoredOidcIssuerError, SyncPartError, TagError, UploadFilenameError, UploadUuidError,
+    UserIdError, UsernameError, ValidationError, VersionUuidError,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -50,7 +50,7 @@ pub enum ErrorCode {
     ApprovalRequired,
     /// The person must allow it, and then the server does it. An assistant gets the link with this error.
     PersonRequired,
-    /// The person did not turn on "Use plugins" for this assistant. It can ask for that.
+    /// The person did not turn on "Use connected accounts" for this assistant. It can ask for that.
     PluginsOff,
     /// The same for "Use passwords".
     PasswordsOff,
@@ -126,7 +126,7 @@ pub enum ServiceError {
 
     /// The work with a connected system failed.
     #[error("{0}")]
-    PluginFailed(String),
+    ConnectedAccountFailed(String),
 
     #[error("database error")]
     Database(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -222,7 +222,7 @@ impl ServiceError {
             Self::NotFound(_) | Self::Ended(_) => ErrorCode::NotFound,
             Self::Conflict(_) => ErrorCode::ExternalKeyConflict,
             Self::LimitReached(_) => ErrorCode::LockTimeout,
-            Self::PluginFailed(_) | Self::Unavailable(_) => ErrorCode::QueryTimeout,
+            Self::ConnectedAccountFailed(_) | Self::Unavailable(_) => ErrorCode::QueryTimeout,
             Self::Database(_) | Self::Io(_) | Self::Internal(_) => ErrorCode::InternalError,
         }
     }
@@ -242,7 +242,7 @@ impl ServiceError {
             | Self::Unusable(message)
             | Self::LimitReached(message)
             | Self::Unavailable(message)
-            | Self::PluginFailed(message) => Cow::Borrowed(message),
+            | Self::ConnectedAccountFailed(message) => Cow::Borrowed(message),
             Self::Validation(err) => Cow::Owned(err.to_string()),
             Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
                 Cow::Borrowed("An internal server error occurred.")
@@ -289,7 +289,7 @@ impl_from_validation_error!(
     RecordUuidError,
     VersionUuidError,
     UploadUuidError,
-    PluginUuidError,
+    ConnectedAccountUuidError,
     SessionUuidError,
     RecordOrVersionUuidError,
     QuestionUuidError,
@@ -316,9 +316,9 @@ impl_from_validation_error!(
     ImapUidError,
     ImapUidValidityError,
     PaperlessDocIdError,
-    PluginItemError,
-    PluginNameError,
-    PluginPrefixError,
+    ConnectedAccountItemError,
+    ConnectedAccountNameError,
+    ConnectedAccountPrefixError,
     UploadFilenameError,
     EmbeddingProfileError,
     MimeTypeError,
@@ -431,7 +431,7 @@ mod tests {
                 None,
             ),
             (
-                ServiceError::PluginFailed("upstream timeout".into()),
+                ServiceError::ConnectedAccountFailed("upstream timeout".into()),
                 ErrorCode::QueryTimeout,
                 "upstream timeout",
                 None,
@@ -471,7 +471,7 @@ mod tests {
             | ServiceError::Unusable(_)
             | ServiceError::LimitReached(_)
             | ServiceError::Unavailable(_)
-            | ServiceError::PluginFailed(_)
+            | ServiceError::ConnectedAccountFailed(_)
             | ServiceError::Database(_)
             | ServiceError::Io(_)
             | ServiceError::Internal(_) => {}

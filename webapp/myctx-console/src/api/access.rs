@@ -8,8 +8,8 @@ use myctx_console_api::access::{
     OpenQuestionView, OptionalReasonRequest, QuestionView, RecordAgentView, RecordReadView,
     RemoveCircleMemberResponse, SetRoleRequest, UpdateCircleRequest,
 };
+use myctx_console_api::connected_accounts::PasswordRequestView;
 use myctx_console_api::endpoint::EmptyJson;
-use myctx_console_api::plugins::PasswordRequestView;
 use myctx_console_api::{OkResponse, endpoints};
 use myctx_types::{
     AgentId, AgentName, AuditReason, CircleName, QuestionUuid, RecordUuid, Username,

@@ -36,7 +36,7 @@ pub fn merged(now: &AgentDirectoryEntry, new: &NewLimits) -> Result<AgentLimits,
     if selected && (new.use_plugins == Some(true) || new.use_passwords == Some(true)) {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            "An assistant that is limited to a selection cannot use plugins or passwords.",
+            "An assistant that is limited to a selection cannot use connected accounts or passwords.",
         ));
     }
     Ok(AgentLimits {

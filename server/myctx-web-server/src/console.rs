@@ -11,7 +11,7 @@ use axum::extract::DefaultBodyLimit;
 
 use crate::http::limited;
 use crate::session::protected;
-use crate::{ConsoleState, access, assets, auth, plugins, records, search, transfers};
+use crate::{ConsoleState, access, assets, auth, connected_accounts, records, search, transfers};
 
 /// Compose the console with a separate concurrency budget for each class of work.
 pub fn router(state: Arc<ConsoleState>) -> Router {
@@ -28,7 +28,7 @@ pub fn router(state: Arc<ConsoleState>) -> Router {
 
     limited(public, 16, timeout)
         .merge(limited(api, 16, timeout))
-        .merge(plugins::router(&state))
+        .merge(connected_accounts::router(&state))
         .merge(transfers::router(&state))
         .with_state(state)
 }

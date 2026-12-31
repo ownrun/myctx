@@ -3,14 +3,14 @@ use std::collections::{HashMap, HashSet};
 use myctx_access::circles::{KnownUser, list_circles, list_known_users};
 use myctx_access::{MemberOrder, my_level};
 use myctx_caller::{AuthUser, ServiceError};
-use myctx_plugin_host::query_plugin_import_stats;
-use myctx_plugin_host::store::list_user_plugins;
+use myctx_connector_host::query_connected_account_import_stats;
+use myctx_connector_host::store::list_user_connected_accounts;
 use myctx_records::files::FileContents;
 use myctx_search::documents::DocumentListRow;
 use myctx_search::lists::{ListQuery, RecordFilter, SharedWith, list_records};
 use myctx_search::orientation::orientation;
 use myctx_types::{
-    AuthScope, PluginUuid, RecordKind, RecordPrefix, SnippetSegment, SpaceName, Tag,
+    AuthScope, ConnectedAccountUuid, RecordKind, RecordPrefix, SnippetSegment, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
@@ -19,9 +19,9 @@ use crate::schema::access::sharing::{CircleMemberSummary, CircleSummary};
 use crate::schema::parse_opt_uuid;
 use crate::schema::records::files::AttachedDocument;
 use crate::schema::search::{
-    ConsolePages, ExpiringDocumentSummary, FileHit, KnownUserEntry, OrientInput,
-    OrientLimitsOutput, OrientOutput, OrientPluginSummary, PrefixEntry, RecentRecordSummary,
-    SearchHit, SearchRecordsInput, SearchRecordsOutput, TagEntry,
+    ConsolePages, ExpiringDocumentSummary, FileHit, KnownUserEntry, OrientConnectedAccountSummary,
+    OrientInput, OrientLimitsOutput, OrientOutput, PrefixEntry, RecentRecordSummary, SearchHit,
+    SearchRecordsInput, SearchRecordsOutput, TagEntry,
 };
 
 /// Tags and prefixes in `orient`.
@@ -31,7 +31,10 @@ fn console_pages(deps: &ToolDeps) -> ConsolePages {
     let page = |tab: &str| format!("{}/?tab={tab}", deps.options.public_base_url);
     ConsolePages {
         trash: page("trash"),
-        plugins: deps.plugins.is_some().then(|| page("plugins")),
+        connected_accounts: deps
+            .connected_accounts
+            .is_some()
+            .then(|| page("connected-accounts")),
         // The open requests are above the list of assistants.
         requests: page("agents"),
         assistants: page("agents"),
@@ -195,32 +198,38 @@ pub async fn orient(
         recent_records,
         expiring_soon,
         expiring_has_more: found.expiring_has_more,
-        use_plugins: deps.plugins.is_some().then_some(found.use_plugins),
-        use_passwords: deps.plugins.is_some().then_some(found.use_passwords),
-        plugins: None,
+        use_plugins: deps
+            .connected_accounts
+            .is_some()
+            .then_some(found.use_plugins),
+        use_passwords: deps
+            .connected_accounts
+            .is_some()
+            .then_some(found.use_passwords),
+        connected_accounts: None,
         console_pages: console_pages(deps),
     };
 
     if output.use_plugins == Some(true) || output.use_passwords == Some(true) {
-        let records = list_user_plugins(&deps.connections, &auth.caller).await?;
+        let records = list_user_connected_accounts(&deps.connections, &auth.caller).await?;
         // Nobody can import from a password manager.
-        let plugin_ids: Vec<PluginUuid> = records
+        let account_ids: Vec<ConnectedAccountUuid> = records
             .iter()
-            .filter(|plugin| deps.connections.has_items(plugin.kind))
-            .map(|plugin| plugin.id)
+            .filter(|connected_account| deps.connections.has_items(connected_account.kind))
+            .map(|connected_account| connected_account.id)
             .collect();
-        let mut stats_by_plugin = if plugin_ids.is_empty() {
+        let mut stats_by_connected_account = if account_ids.is_empty() {
             HashMap::new()
         } else {
-            query_plugin_import_stats(&deps.connections, auth, &plugin_ids).await?
+            query_connected_account_import_stats(&deps.connections, auth, &account_ids).await?
         };
         let summaries = records
             .into_iter()
             .map(|src| {
-                let imported_count = stats_by_plugin
+                let imported_count = stats_by_connected_account
                     .remove(&src.id)
                     .map_or(0, |st| st.imported_count);
-                OrientPluginSummary {
+                OrientConnectedAccountSummary {
                     id: src.id,
                     kind: src.kind,
                     folders: deps
@@ -237,7 +246,7 @@ pub async fn orient(
                 }
             })
             .collect();
-        output.plugins = Some(summaries);
+        output.connected_accounts = Some(summaries);
     }
 
     json_success(&output)

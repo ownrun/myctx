@@ -1,7 +1,7 @@
 use leptos::prelude::*;
-use myctx_console_api::plugins::PluginView;
+use myctx_console_api::connected_accounts::ConnectedAccountView;
 use myctx_console_api::search::ContentOverviewResponse;
-use myctx_types::{PluginUuid, RecordUuid, SpaceName};
+use myctx_types::{ConnectedAccountUuid, RecordUuid, SpaceName};
 
 use super::auth_views::FlashBanner;
 use super::state::{ActivePage, AppState, SignedInSession};
@@ -38,7 +38,7 @@ pub(super) fn SignedInRouteView(
         let token = session.csrf_token.clone();
         move |()| state.load_overview(token.clone())
     });
-    let on_plugins_mutated = Callback::new({
+    let on_connected_accounts_mutated = Callback::new({
         let token = session.csrf_token.clone();
         move |()| state.load_overview(token.clone())
     });
@@ -68,16 +68,22 @@ pub(super) fn SignedInRouteView(
     })
     .into();
 
-    let feed_plugin_id: Signal<Option<PluginUuid>> = Memo::new(move |_| match state.route.get() {
-        // The feed has nothing of a password manager, so its ID in the address shows everything.
-        ConsoleRoute::Feed { plugin, .. } => plugin.filter(|id| {
-            let in_feed =
-                |plugin: &PluginView| plugin.id != *id || feed_of(plugin.kind()).is_some();
-            state.plugins.with(|plugins| plugins.iter().all(in_feed))
-        }),
-        _ => None,
-    })
-    .into();
+    let feed_connected_account_id: Signal<Option<ConnectedAccountUuid>> =
+        Memo::new(move |_| match state.route.get() {
+            // The feed has nothing of a password manager, so its ID in the address shows everything.
+            ConsoleRoute::Feed {
+                connected_account, ..
+            } => connected_account.filter(|id| {
+                let in_feed = |connected_account: &ConnectedAccountView| {
+                    connected_account.id != *id || feed_of(connected_account.kind()).is_some()
+                };
+                state
+                    .connected_accounts
+                    .with(|connected_accounts| connected_accounts.iter().all(in_feed))
+            }),
+            _ => None,
+        })
+        .into();
     let feed_status: Signal<FeedStatusFilter> = Memo::new(move |_| match state.route.get() {
         ConsoleRoute::Feed { status, .. } => status,
         _ => FeedStatusFilter::New,
@@ -142,7 +148,7 @@ pub(super) fn SignedInRouteView(
                     <RecordsView
                         api=api
                         overview=overview_ok
-                        plugins_enabled=session.plugins_enabled
+                        connectors_enabled=session.connectors_enabled
                         filter=list_filter
                         uploads=session.uploads.clone()
                         user_id=session.user_id
@@ -254,12 +260,12 @@ pub(super) fn SignedInRouteView(
                 }
                 .into_any(),
                 ActivePage::Feed => {
-                    if !session.plugins_enabled {
+                    if !session.connectors_enabled {
                         return view! {
                             <div class="collection-canvas">
                                 <EmptyState
-                                    title="Plugins are disabled"
-                                    description="Plugins are not enabled on this server."
+                                    title="Connected accounts are disabled"
+                                    description="Connected accounts are not enabled on this server."
                                 >
                                     <button
                                         type="button"
@@ -276,8 +282,8 @@ pub(super) fn SignedInRouteView(
                     view! {
                         <FeedView
                             api=api
-                            plugins=Signal::derive(move || state.feed_plugins())
-                            selected_plugin_id=feed_plugin_id
+                            connected_accounts=Signal::derive(move || state.feed_connected_accounts())
+                            selected_connected_account_id=feed_connected_account_id
                             status_filter=feed_status
                             route_query=feed_query
                             route_link_id=feed_link_id
@@ -285,17 +291,17 @@ pub(super) fn SignedInRouteView(
                             target_space=session.target_space.clone()
                             on_update_route=Callback::new(move |params: FeedRouteParams| {
                                 state.replace_route(ConsoleRoute::Feed {
-                                    plugin: params.plugin,
+                                    connected_account: params.connected_account,
                                     status: params.status,
                                     query: params.query,
                                     link: params.link,
                                 });
                             })
                             on_open_doc=Callback::new(move |id| state.navigate(ConsoleRoute::document(id)))
-                            on_open_plugins_settings=Callback::new(move |()| {
-                                state.navigate(ConsoleRoute::Settings(SettingsRoute::plugins(None)));
+                            on_open_connected_accounts_settings=Callback::new(move |()| {
+                                state.navigate(ConsoleRoute::Settings(SettingsRoute::connected_accounts(None)));
                             })
-                            on_imported_doc=on_plugins_mutated
+                            on_imported_doc=on_connected_accounts_mutated
                             on_flash=app_on_flash
                             on_auth_err=move |err| state.handle_auth_error(err)
                         />
@@ -322,10 +328,10 @@ pub(super) fn SignedInRouteView(
                         api=api
                         username=session.username.clone()
                         display_name=session.raw_display_name.clone()
-                        plugins_enabled=session.plugins_enabled
-                        plugins=state.plugins
-                        set_plugins=state.set_plugins
-                        plugin_defaults=session.plugin_defaults.clone()
+                        connectors_enabled=session.connectors_enabled
+                        connected_accounts=state.connected_accounts
+                        set_connected_accounts=state.set_connected_accounts
+                        connected_account_defaults=session.connected_account_defaults.clone()
                         target_space=session.target_space.clone()
                         pending_draft=state.pending_draft
                         set_pending_draft=state.set_pending_draft
@@ -335,15 +341,15 @@ pub(super) fn SignedInRouteView(
                             state.replace_route(ConsoleRoute::Settings(next));
                         })
                         on_navigate=on_navigate
-                        on_open_feed_plugin=Callback::new(move |plugin| {
+                        on_open_feed_connected_account=Callback::new(move |connected_account| {
                             state.navigate(ConsoleRoute::Feed {
-                                plugin,
+                                connected_account,
                                 status: FeedStatusFilter::New,
                                 query: None,
                                 link: None,
                             });
                         })
-                        on_plugins_synced=on_plugins_mutated
+                        on_connected_accounts_synced=on_connected_accounts_mutated
                         on_signed_out=on_signed_out
                         on_pending_count=Callback::new(move |count| state.set_open_question_count.set(count))
                         theme=state.theme
@@ -384,7 +390,7 @@ pub(super) fn AppOverlays(
     can_import: Signal<bool>,
 ) -> impl IntoView {
     let api_for_palette = session.api;
-    let plugins_enabled = session.plugins_enabled;
+    let connectors_enabled = session.connectors_enabled;
 
     view! {
         <Show when=move || state.palette_open.get()>
@@ -392,7 +398,7 @@ pub(super) fn AppOverlays(
                 api=api_for_palette.clone()
                 overview=overview_ok
                 recent_documents=state.recent_documents.into()
-                plugins_enabled=plugins_enabled
+                connectors_enabled=connectors_enabled
                 can_import=can_import
                 preview_handoff=state.preview_handoff
                 on_close=Callback::new(move |()| state.set_palette_open.set(false))
@@ -405,7 +411,7 @@ pub(super) fn AppOverlays(
                 })
                 on_search_email=Callback::new(move |q: String| {
                     state.navigate(ConsoleRoute::Feed {
-                        plugin: None,
+                        connected_account: None,
                         status: FeedStatusFilter::All,
                         query: Some(q),
                         link: None,

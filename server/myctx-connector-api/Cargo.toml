@@ -1,0 +1,21 @@
+[package]
+name = "myctx-connector-api"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "What the connectors of myctx for other systems have in common"
+
+[dependencies]
+anyhow = { workspace = true }
+jiff = { workspace = true }
+myctx-net-guard = { workspace = true }
+myctx-secret = { workspace = true }
+myctx-types = { workspace = true }
+nutype = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

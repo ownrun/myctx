@@ -136,7 +136,7 @@ BEGIN
   PERFORM pg_temp.assistant(mom, 'home', 'vault:read');
   PERFORM pg_temp.same('a sign-in for files', pg_temp.ask(ARRAY[scan, passport]), 'Passport not_found, Scan pending');
   PERFORM pg_temp.assistant(mom, 'home', 'sources:read');
-  PERFORM pg_temp.same('a sign-in for plugins', pg_temp.ask(ARRAY[scan, passport]), 'Passport not_found, Scan not_found');
+  PERFORM pg_temp.same('a sign-in for connected accounts', pg_temp.ask(ARRAY[scan, passport]), 'Passport not_found, Scan not_found');
 
   -- A level below what an ordinary record needs is a reason to ask too.
   RESET ROLE;

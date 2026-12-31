@@ -9,7 +9,7 @@ The words used here:
 - A **scope** is a permission on an assistant's token.
 - A **circle** is a group of people. A document or file lives in one **space**: a person's own space or one circle, its home circle. It can be shared with more circles.
 - A **record** is a document or a file. A **sensitive** record is one that an assistant can find, but not open without asking.
-- A **plugin** is a mailbox, Paperless server or password manager that a person connected.
+- A **connected account** is a mailbox, Paperless server or password manager that a person connected.
 
 <a name="the-whole-path"></a>
 
@@ -34,7 +34,7 @@ flowchart TB
 
 This is the path for documents, files and circles. If any check fails, the request is refused or the row stays hidden. In step 2, a new account can be created if [registration](#how-a-person-is-recognized) allows it.
 
-The server decides **who** is asking. For documents, files, circles and mail or Paperless plugins, PostgreSQL decides **what** that person and assistant can reach. It trusts the person, scopes and assistant that the server sets for the transaction. Sessions and sign-ins work differently: [the server filters them](#tables-without-row-rules).
+The server decides **who** is asking. For documents, files, circles and connected mailboxes and Paperless servers, PostgreSQL decides **what** that person and assistant can reach. It trusts the person, scopes and assistant that the server sets for the transaction. Sessions and sign-ins work differently: [the server filters them](#tables-without-row-rules).
 
 Opening a hidden record and a missing one give the same `NOT_FOUND` answer. Someone who can find a record but not open it learns that they may ask, or that the scope is missing.
 
@@ -43,7 +43,7 @@ Opening a hidden record and a missing one give the same `NOT_FOUND` answer. Some
 | Way in | What identifies the caller | Rules |
 | --- | --- | --- |
 | Download by a program, or an upload link | The token in it | [File links](#file-links) |
-| Mail and Paperless plugins | Being the person who connected it, checked by row rules | [Plugins](#mail-and-paperless-sources) |
+| Connected mailboxes and Paperless servers | Being the person who connected it, checked by row rules | [Connected accounts](#mail-and-paperless-sources) |
 | Sessions and sign-ins | A session or token. The server then filters the rows, without row rules | [Tables without row rules](#tables-without-row-rules) |
 | Work in the background | Nobody: the server picks the person | [Work without a request](#work-without-a-request) |
 | Operator commands | A database login or an encryption key | [Operator commands](#operator-commands) |
@@ -151,7 +151,7 @@ An operator is someone with the [database owner login](#operator-commands). A ve
 
 ### 2.4 Merging accounts
 
-An operator can merge one account into another. Sign-ins, documents, files, plugins, shares and circle memberships move over, and so does what is in the trash. Where both accounts had access, the stronger role and the earlier start date win. Where only the old account had access, the new account keeps its role and start date. The old account is disabled and its sessions and invites end.
+An operator can merge one account into another. Sign-ins, documents, files, connected accounts, shares and circle memberships move over, and so does what is in the trash. Where both accounts had access, the stronger role and the earlier start date win. Where only the old account had access, the new account keeps its role and start date. The old account is disabled and its sessions and invites end.
 
 Limits and approvals for assistants do not move. Assistant tokens issued before the merge work on the new account without the old limits, so set the limits there again. Tokens from before the last **sign out everywhere** on either account stay refused. So do those that disabling the old account had ended.
 
@@ -175,7 +175,7 @@ flowchart TD
 
 ### 3.1 Which role a request uses
 
-The server logs in to PostgreSQL as one role. For documents, files and plugins it switches to `myctx_user` in each transaction. When the connection returns to the pool, the role and all settings are reset.
+The server logs in to PostgreSQL as one role. For documents, files and connected accounts it switches to `myctx_user` in each transaction. When the connection returns to the pool, the role and all settings are reset.
 
 ```mermaid
 flowchart LR
@@ -183,26 +183,26 @@ flowchart LR
     accDescr: The server logs in as myctx_mcp, which cannot reach documents or files. For each transaction it switches to myctx_user, whose rows depend on the person and the scopes. The owner role context is used only for maintenance.
     M["myctx_mcp<br/>server login"] -->|"every request"| U["myctx_user"]
     U --> N["Schema context:<br/>documents, files, circles,<br/>sharing, approvals"]
-    U --> I["Schema ingest:<br/>mail and Paperless plugins"]
+    U --> I["Schema ingest:<br/>connected accounts"]
     M --> S["Schema mcp:<br/>sign-ins, sessions"]
     O["context<br/>owner login"] -->|"migrations and operator commands"| D["Everything, without row rules"]
 ```
 
-| Role | Can log in | Documents and files (`context`) | Plugins (`ingest`) | Sign-ins (`mcp`) |
+| Role | Can log in | Documents and files (`context`) | Connected accounts (`ingest`) | Sign-ins (`mcp`) |
 | --- | --- | --- | --- | --- |
 | `context` | Yes, for operators | All rows | All rows | All rows |
-| `myctx_mcp` | Yes, the server | No | Only which plugins to sync, whose they are, when they last changed and whether they are due | Yes, all people's rows |
+| `myctx_mcp` | Yes, the server | No | Only which connected accounts to sync, whose they are, when they last changed and whether they are due | Yes, all people's rows |
 | `myctx_user` | No | Rows the row rules allow | Rows the row rules allow | No |
 
 - `context` owns the tables, so the row rules do not apply to it. The same is true inside the functions it owns. Those functions must check access themselves.
 - Documents and files need different scopes. [A test](../database/sql/rules/01_access.tests/notes_only.sql) checks every table and function for what a token without file scopes gets.
 - `myctx_user` can change only the space, the import key and the archive date of a record directly. Everything else goes through functions that check the caller, the revision and the archive state, and write the version and the log.
 - No server role can delete a document, a file or a version for good. [The trash](#trash) says how that works. Circles can only be archived.
-- A transaction without a person or without scopes finds no documents, files, circles or plugins and cannot write. A few helper functions still answer, for example whether a username exists.
-- A transaction with scopes must also have an assistant ID, the console scope or the label for [background work](#73-work-without-a-request). Otherwise PostgreSQL stops it with an error when it reads or changes a record or plugin. Registering an assistant at sign-in is the exception, because that creates its ID.
+- A transaction without a person or without scopes finds no documents, files, circles or connected accounts and cannot write. A few helper functions still answer, for example whether a username exists.
+- A transaction with scopes must also have an assistant ID, the console scope or the label for [background work](#73-work-without-a-request). Otherwise PostgreSQL stops it with an error when it reads or changes a record or connected account. Registering an assistant at sign-in is the exception, because that creates its ID.
 - At startup the server checks the roles and rights in the database and refuses to run if they are wrong. `myctx db check` does [the same check](../database/sql/check.sql). The server also [tries](../server/myctx-server/src/self_check.rs) to read and write without a person.
 
-Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records and plugins, including sensitive ones. Sensitive texts and the logins of plugins are [encrypted](operations/secrets.md#what-is-encrypted), so they also need the main key to read those. The database owner can read everything else too. Protect both passwords like the data itself.
+Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records and connected accounts, including sensitive ones. Sensitive texts and the logins of connected accounts are [encrypted](operations/secrets.md#what-is-encrypted), so they also need the main key to read those. The database owner can read everything else too. Protect both passwords like the data itself.
 
 <a name="tables-without-row-rules"></a>
 
@@ -294,7 +294,7 @@ The **Assistant needs** column is about ordinary records. **Edit** there means t
 | [Delete, and restore from the trash](#trash) | `owner` | Delete with a [click](#requests) of the person. Restoring only in the console | Function |
 | See or use an `external_key` you set | `read` to see, `write` to save | Find to see, Edit to save | Row rule. Saving by function |
 | Set or remove your own `external_key` | `write` | Edit, or an approval to edit | Function |
-| Set a key reserved for mail or Paperless imports, or remove it | Owner of that plugin to set, `write` to remove | Edit, or an approval to edit | Function, row rule and trigger |
+| Set a key reserved for mail or Paperless imports, or remove it | Owner of that connected account to set, `write` to remove | Edit, or an approval to edit | Function, row rule and trigger |
 | Change an earlier version | Nobody | - | No right in the database |
 
 The console refuses a change if the record changed since the page showed it. That counts for the text, a replacement, an earlier version, moving, archiving, restoring, the sensitive mark and deleting, and for each file that you tick. Then nothing changes. Archiving several documents in the list skips this check. An assistant has to name the revision that it read to save by `id`, to replace a file and to go back to a version. It moves, archives, restores and marks records as they are at that moment, and so does saving again under your own `external_key`. If you allow a change that it asked for, it has to be as the page showed it to you.
@@ -544,7 +544,7 @@ Some changes matter so much that an assistant only starts them, and no approval 
 
 It does the opposite at once: it can stop sharing something sensitive, and let somebody edit it who can read it already. An assistant that tries one of the changes above gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
 
-In the same way an assistant can ask for another level or other limits of its own, at every level, and for [one secret of a password manager](#use-passwords). For everything else about assistants, logs, sign-ins, the trash and the settings of plugins that only the person can change, it has only the addresses of the pages, and the person sees or does it there. `orient` gives them to every assistant, and `get_record` gives the one of the log of a sensitive record that the person owns. They say nothing about what is there.
+In the same way an assistant can ask for another level or other limits of its own, at every level, and for [one secret of a password manager](#use-passwords). For everything else about assistants, logs, sign-ins, the trash and the settings of connected accounts that only the person can change, it has only the addresses of the pages, and the person sees or does it there. `orient` gives them to every assistant, and `get_record` gives the one of the log of a sensitive record that the person owns. They say nothing about what is there.
 
 | Rule | Enforced by |
 | --- | --- |
@@ -579,7 +579,7 @@ An assistant acts for one person and never gets more than that person has. Three
 | `vault:write` | Uploading, replacing, attaching and archiving files | Row rule and function |
 | `console:full` | Everything the person can do | Row rule. Only the console and some [background work](#work-without-a-request) get it. An assistant never counts as the console, whatever its token says |
 
-A token with a write scope but not its read scope is refused. So is any token that carries `console:full`, by the server and again by a function. A token without any myctx scope gets the configured `default_scopes`, which are empty unless the operator sets them. The old scopes `sources:read` and `sources:write` give no rights, because [**Use plugins**](#use-plugins) decides about mail and Paperless. A token with only these is refused and does not get `default_scopes`. `scopes_supported` only tells clients what to ask for: it does not limit what a token can carry.
+A token with a write scope but not its read scope is refused. So is any token that carries `console:full`, by the server and again by a function. A token without any myctx scope gets the configured `default_scopes`, which are empty unless the operator sets them. The old scopes `sources:read` and `sources:write` give no rights, because [**Use connected accounts**](#use-connected-accounts) decides about mail and Paperless. A token with only these is refused and does not get `default_scopes`. `scopes_supported` only tells clients what to ask for: it does not limit what a token can carry.
 
 <a name="levels"></a>
 
@@ -609,26 +609,27 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | **Limit new assistants** on | An assistant that connects for the first time starts with an empty selection. Known assistants keep their limits | Function |
 | Level **Find** or **Read** | See [above](#levels). It asks before it reads or edits more. It cannot create, share, move, archive or mark records, or change circles | Row rule and function |
 | **Only selected documents, files and circles** | Finds only those. Loses `sharing:write` | Row rule and function |
-| | Cannot use plugins or passwords. A selection turns **Use plugins** and **Use passwords** off, and they stay off afterwards | Function and a check of the table |
+| | Cannot use connected accounts or passwords. A selection turns **Use connected accounts** and **Use passwords** off, and they stay off afterwards | Function and a check of the table |
 | | Cannot create documents or circles. It can add a file only to a document in its selection. The new file joins the selection | Row rule and function |
 | Changing the level, limits or the name | Only the person, in the console. An assistant can [ask for](#requests) a new level and limits of its own, not for a name | Grant, row rule and function |
 | Forgetting an assistant | Only the person, and only if it has no limits, open questions, denials, approvals or valid tokens left. An empty selection does not count while **Limit new assistants** is on | Function |
 
 - The files of a selected document are not selected with it. The console reminds you to select them too.
 - Within its selection, a limited assistant can still read, edit, link, archive, restore and make sensitive with the person's role. That is the person's strongest role, also when it comes from a circle that is not selected.
-- The level does not stop an assistant from reading mail and Paperless. That is only up to [**Use plugins**](#use-plugins).
+- The level does not stop an assistant from reading mail and Paperless. That is only up to [**Use connected accounts**](#use-connected-accounts).
 - The level and limits also apply to download tokens and upload links it has already created. They do not apply to a [link for a person](#file-links), which uses that person's own access.
 - Leaving a circle removes the circle from the selection for good. A selected record stays selected and becomes visible again if the person regains access.
 
+<a name="use-connected-accounts"></a>
 <a name="use-plugins"></a>
 
-**Use plugins** lets an assistant search and read everything in the person's mailboxes and Paperless servers, also in those that they connect later. It can import from them only as far as its level and sign-in allow.
+**Use connected accounts** lets an assistant search and read everything in the person's mailboxes and Paperless servers, also in those that they connect later. It can import from them only as far as its level and sign-in allow.
 
 | Rule | Enforced by |
 | --- | --- |
 | It is off at first for each assistant. Only the person turns it on, in the console or with one click when the assistant asks. | Function |
 | It is always off with a selection and for an app that cannot be identified. | Function and a check of the table |
-| While it is off, the tools for plugins answer `PLUGINS_OFF`, or `WRITE_ACCESS_DENIED` where it is always off. Turning it off counts from the next call on. | Server and row rules |
+| While it is off, the tools for connected accounts answer `PLUGINS_OFF`, or `WRITE_ACCESS_DENIED` where it is always off. Turning it off counts from the next call on. | Server and row rules |
 | It covers only mail and Paperless. A password manager needs [**Use passwords**](#use-passwords). | Row rule |
 | It does not change what the sync does for the person. Every assistant that can read documents can read what the sync saved. | - |
 
@@ -640,13 +641,13 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 
 | Rule | Enforced by |
 | --- | --- |
-| It is off at first, only the person turns it on, and it is always off with a selection and for an app that cannot be identified, as for **Use plugins**. | Function and a check of the table |
+| It is off at first, only the person turns it on, and it is always off with a selection and for an app that cannot be identified, as for **Use connected accounts**. | Function and a check of the table |
 | While it is off, `search_passwords` and `get_password` answer `PASSWORDS_OFF`, or `WRITE_ACCESS_DENIED` where it is always off. Turning it off counts from the next call on. | Server and row rules |
 | Neither of the two switches turns on the other. | Row rule |
 | Finding something asks nobody and does not reach the password manager. It searches the list that the server read the last time. | Server |
 | For each secret the person clicks **Allow** in the console and then approves on their phone. The server asks the phone only after the click. | Function and row rule. That the phone approved: server |
 | The assistant that asked gets the secret once, within a day after the click. If two calls come at once, one gets it. If the answer gets lost, it has to ask again. | Function |
-| Any change of its limits or switches ends what the person allowed, and so does deleting the plugin. A pause of the plugin, or another server or login, ends the request to the phone, and the person can ask the phone again on the page. | Function and trigger |
+| Any change of its limits or switches ends what the person allowed, and so does deleting the connected account. A pause of the connected account, or another server or login, ends the request to the phone, and the person can ask the phone again on the page. | Function and trigger |
 | It counts only for the item as it was in the list when the assistant asked. If the item changed or is gone, nobody can allow it or ask the phone, and the assistant has to ask again. | Server |
 | A no, on the page or on the phone, means that it cannot ask about any secret of that item again for one day. The person can also say no on the page after they allowed it, until the assistant has the secret. That ends the request to the phone. | Function |
 | A no on the phone counts only if the server hears it. The server looks only when the assistant calls again, and Vaultwarden can answer a no like a request that got lost. Then the person can ask the phone again, and nobody gets the secret. | Server |
@@ -661,7 +662,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 
 | Tool | Scopes |
 | --- | --- |
-| `orient` | `context:read` or `vault:read`. Without `context:read` it returns only the level of the assistant and the addresses of the pages, and does not say whether there is a selection. The list of plugins has those for which **Use plugins** or **Use passwords** is on. It names the first people to share with, those from the person's circles before others |
+| `orient` | `context:read` or `vault:read`. Without `context:read` it returns only the level of the assistant and the addresses of the pages, and does not say whether there is a selection. The list of connected accounts has those for which **Use connected accounts** or **Use passwords** is on. It names the first people to share with, those from the person's circles before others |
 | `get_record` | `context:read` or `vault:read`. With only `vault:read` it opens only files, by ID, and leaves out who has access, links and circles. With only `context:read` it withholds what a file says and which type it has, even after an approval |
 | `search_records` | `context:read` or `vault:read`. With only `vault:read` it finds only files, and `kind: document`, `document_id`, `attached` and `shared_with` are refused. With only `context:read` it finds files, but neither by their text nor by their type |
 | `create_approval_link` | `context:read` or `vault:read`, and for each record what reading or editing it needs. Otherwise it names the missing scopes and asks nothing |
@@ -673,14 +674,14 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `manage_circle`: leave | `sharing:write` |
 | `manage_circle`: everything else | `sharing:write`, `context:write` and `vault:write` |
 | `manage_record_access`, also `move` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file. With several records, for each one, and one refusal changes none |
-| `manage_assistant` | `context:read` or `vault:read`. It is only about the assistant itself, and the person allows the new limits. An app that cannot be identified gets a link to the page, but cannot get **Use plugins** or **Use passwords**. To ask for these, it needs `context:read` |
+| `manage_assistant` | `context:read` or `vault:read`. It is only about the assistant itself, and the person allows the new limits. An app that cannot be identified gets a link to the page, but cannot get **Use connected accounts** or **Use passwords**. To ask for these, it needs `context:read` |
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
-| `search_plugin_items`, `get_plugin_item` | `context:read` and [**Use plugins**](#use-plugins) |
+| `search_account_items`, `get_account_item` | `context:read` and [**Use connected accounts**](#use-connected-accounts) |
 | `search_passwords`, `get_password` | `context:read` and [**Use passwords**](#use-passwords). For `get_password` also a click and the phone |
-| `import_plugin_items` | `context:write` and **Use plugins**. Attachments that it may not add are left out and named |
-| `manage_plugin` | `context:write` and **Use plugins**. To sync, also the level Edit, and `vault:write` if the plugin saves attachments |
+| `import_account_items` | `context:write` and **Use connected accounts**. Attachments that it may not add are left out and named |
+| `manage_connected_account` | `context:write` and **Use connected accounts**. To sync, also the level Edit, and `vault:write` if the connected account saves attachments |
 
-Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the plugin tools are hidden only when the server has them turned off. An assistant that you limit to a selection of records and circles has no right to share or to use plugins, and is told so.
+Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the connected account tools are hidden only when the server has them turned off. An assistant that you limit to a selection of records and circles has no right to share or to use connected accounts, and is told so.
 
 <a name="64-where-the-console-and-assistants-differ"></a>
 
@@ -717,27 +718,27 @@ An upload in several parts belongs to one person. For each part, only the server
 
 <a name="mail-and-paperless-sources"></a>
 
-### 7.2 Mail and Paperless plugins
+### 7.2 Connected mailboxes and Paperless servers
 
-A plugin belongs to one person and cannot be shared. Row rules let only that person find it, and an assistant only with [**Use plugins**](#use-plugins), or for a password manager with [**Use passwords**](#use-passwords). Only the person in the console adds, changes or deletes one. An assistant can start a sync, and the server then saves its result for the person. The same rules cover the dismissed messages, which an assistant can change too. It does not see how far the sync is in each mailbox. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
+A connected account belongs to one person and cannot be shared. Row rules let only that person find it, and an assistant only with [**Use connected accounts**](#use-connected-accounts), or for a password manager with [**Use passwords**](#use-passwords). Only the person in the console adds, changes or deletes one. An assistant can start a sync, and the server then saves its result for the person. The same rules cover the dismissed messages, which an assistant can change too. It does not see how far the sync is in each mailbox. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
 
 An import that you or an assistant start uses the caller's own scopes, levels and limits, so the rules for records apply. It can save to any space where the person can write. New replies are added to a saved mail thread only if everyone who can read it can also read the chosen space. Only the server checks that.
 
-If a mail or Paperless document is saved as a sensitive record, an assistant needs an approval to read that record before it opens or imports the original. If only a file on the record is sensitive, that counts for importing the mail and for the Paperless document, but not for the text of the mail. A function finds the record. If the assistant cannot find it, the original does not exist for it either. Each approved read is logged. That works for an archived record too. Importing the original of an archived record again changes nothing, so it needs no approval. Adding replies to a conversation does not ask because of its own files, because they stay as they are. The search in a plugin still finds the original, also by a word in its text, and shows sender, subject or title, and date.
+If a mail or Paperless document is saved as a sensitive record, an assistant needs an approval to read that record before it opens or imports the original. If only a file on the record is sensitive, that counts for importing the mail and for the Paperless document, but not for the text of the mail. A function finds the record. If the assistant cannot find it, the original does not exist for it either. Each approved read is logged. That works for an archived record too. Importing the original of an archived record again changes nothing, so it needs no approval. Adding replies to a conversation does not ask because of its own files, because they stay as they are. The search in a connected account still finds the original, also by a word in its text, and shows sender, subject or title, and date.
 
 **While a record is in the trash, an assistant does not see what it was imported from.** The mail or document is in no list, and to open, import or dismiss it gives the same answer as for one that never existed. One deleted mail hides its whole conversation, and a deleted file hides its Paperless document. To you the feed shows what you deleted as skipped. If you imported something again, the new record counts, unless the deleted one is sensitive. A function finds these items, because row rules hide the trash.
 
 <a name="password-managers"></a>
 
-**Only the person in the console connects a password manager and updates its list.** An assistant with [**Use passwords**](#use-passwords) can search the list and [ask for a secret](#use-passwords), but changes nothing. Row rules hide the plugin and its list from all other assistants and from background work, and the requests to the phone from every assistant. PostgreSQL cannot read the list, so the server decrypts it for each search. It logs neither the words nor what it found. The server reads the vault only after the person approved it on their phone, and each approval works once. A pause, another server, login or owner, or deleting the plugin ends an open request at once, and all but the pause remove the list too. A trigger does that. Nothing saves the five words that the person compares, or the key of the vault. The log of the plugins says when the list was read and how many items it has, but no names.
+**Only the person in the console connects a password manager and updates its list.** An assistant with [**Use passwords**](#use-passwords) can search the list and [ask for a secret](#use-passwords), but changes nothing. Row rules hide the connected account and its list from all other assistants and from background work, and the requests to the phone from every assistant. PostgreSQL cannot read the list, so the server decrypts it for each search. It logs neither the words nor what it found. The server reads the vault only after the person approved it on their phone, and each approval works once. A pause, another server, login or owner, or deleting the connected account ends an open request at once, and all but the pause remove the list too. A trigger does that. Nothing saves the five words that the person compares, or the key of the vault. The log of the connected accounts says when the list was read and how many items it has, but no names.
 
-The server remembers which mails, Paperless documents and files a record was imported from. Only an import of the owner of the plugin changes that, not an edit of the text or of the import key. PostgreSQL shows these rows, with the sender and date of a mail, only to who may read the text of the record. Anybody else who finds the record can ask whether a mail they name is in it. This has limits:
+The server remembers which mails, Paperless documents and files a record was imported from. Only an import of the owner of the connected account changes that, not an edit of the text or of the import key. PostgreSQL shows these rows, with the sender and date of a mail, only to who may read the text of the record. Anybody else who finds the record can ask whether a mail they name is in it. This has limits:
 
 - A message also counts as part of a sensitive conversation if its headers name the first message. A new message that only has the same subject does not count.
-- It is for one plugin. It no longer fits after you removed a mailbox or Paperless server and connected it again. Edit the connection instead.
+- It is for one connected account. It no longer fits after you removed a mailbox or Paperless server and connected it again. Edit the connection instead.
 - For a conversation that was imported before this version, the list comes from the line `Message-Keys` in one of its versions. If it is in none, the feed shows its messages as new, and you can import each new one alone.
 
-A sync in the background does not import a mail again while the first one is saved, archived or in the trash. When the daily clean-up removes the record, it dismisses the mail or document for the owner of the plugin. So the sync does not bring it back later either, and the person or an assistant can still import it on request. A mail that is saved as a part of a conversation gets no copy of its own. The sync leaves out what the person dismissed too, and new messages of a conversation that is sensitive or has a sensitive file. The feed shows them as new. To add one, import the whole conversation again while the feed shows all of it. A message that you import alone becomes an ordinary document of its own, so mark it as sensitive too. While a record is in the trash, only you can import its mail or document again. An assistant can do that once the clean-up has removed the record.
+A sync in the background does not import a mail again while the first one is saved, archived or in the trash. When the daily clean-up removes the record, it dismisses the mail or document for the owner of the connected account. So the sync does not bring it back later either, and the person or an assistant can still import it on request. A mail that is saved as a part of a conversation gets no copy of its own. The sync leaves out what the person dismissed too, and new messages of a conversation that is sensitive or has a sensitive file. The feed shows them as new. To add one, import the whole conversation again while the feed shows all of it. A message that you import alone becomes an ordinary document of its own, so mark it as sensitive too. While a record is in the trash, only you can import its mail or document again. An assistant can do that once the clean-up has removed the record.
 
 <a name="work-without-a-request"></a>
 
@@ -747,14 +748,14 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 
 | Work | Acts as | Scopes | Limited by |
 | --- | --- | --- | --- |
-| Mail sync | The plugin's owner | Read and write for `context` and `vault` | Own personal space only, by server. Row rules limit it to the owner's plugins. Function checks that the plugin is unchanged |
+| Mail sync | The connected account's owner | Read and write for `context` and `vault` | Own personal space only, by server. Row rules limit it to the owner's connected accounts. Function checks that the connected account is unchanged |
 | Reading text out of files | Each enabled person | `console:full` | Row rule: active files they can edit. Only the server leaves out sensitive files and encrypted stores that semantic search does not cover |
 | Indexing for semantic search | An enrolled person who can edit the record | `console:full` | Function and row rule. No model gets a sensitive record |
 | Cleaning up old sessions, links and uploads | No one: runs as the server login | - | Expired or stale entries |
 
 **Semantic search** covers only people and circles that an operator has enrolled, and never records tagged `no-embed`. Files need a separate enrolment. PostgreSQL checks this when indexing and again when searching.
 
-- A mail sync uses its own scopes. An assistant that starts one with `manage_plugin` therefore needs the level Edit and the scopes for what the sync creates: `context:write`, and `vault:write` if the plugin saves attachments. The server asks for both before it starts, and the sync itself does not check them again.
+- A mail sync uses its own scopes. An assistant that starts one with `manage_connected_account` therefore needs the level Edit and the scopes for what the sync creates: `context:write`, and `vault:write` if the connected account saves attachments. The server asks for both before it starts, and the sync itself does not check them again.
 - Background work has no assistant, so assistant limits do not apply to it. The server labels it, and PostgreSQL trusts the label.
 - `myctx gc` is not part of the worker. It runs as the [database owner](#operator-commands).
 
@@ -768,7 +769,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 | --- | --- | --- |
 | Database administrator (`postgres`) | Setting up the database. `myctx` commands for the database owner refuse it | No |
 | Database owner (`context`) | Migrations, accounts, invites, sign-ins, merging, assigning owners, enrolment, blob maintenance and removing what is due in the trash. It can read every text, but sensitive ones only encrypted | No |
-| Server login and the main key | `sync-plugins` and `upsert-plugin`: syncing, connecting or changing the mailboxes of any enabled person | Yes, as the owner of the plugin |
+| Server login and the main key | `sync-connected-accounts` and `upsert-connected-account`: syncing, connecting or changing the mailboxes of any enabled person | Yes, as the owner of the connected account |
 | Encryption keys and the blob store | Creating keys and decrypting any file in an encrypted store, without the database. Moving stored files to a new key also needs the database owner | No database involved |
 
 Assigning an owner adds one. It does not remove the previous owner. See `myctx --help` for the commands.
@@ -781,7 +782,7 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 | --- | --- | --- | --- |
 | `context.audit_log` | That a record was created, changed, shared, linked, archived, deleted or, if sensitive, opened. Changes to circles and accounts. Never a text, a description or the note of a link | Triggers, functions and operator commands. Server roles cannot write to it directly | Row rules, [by type of entry](#who-can-read-contextaudit_log) |
 | `mcp.auth_audit_log` | Sign-ins, sessions, changes to an assistant's limits, questions, requests, answers and the end of approvals. Never the title or the words of the assistant | Server and functions | The person, for their own entries. Server checks |
-| `ingest.audit_log` | Plugin changes, syncs and imports | Server, only for the person it acts for | Database owner only |
+| `ingest.audit_log` | Connected account changes, syncs and imports | Server, only for the person it acts for | Database owner only |
 
 - Server roles cannot change or delete entries in any of the three. The database owner can.
 - The texts are in the versions of a record, not in the log. The reason for a save is there too. When a version is removed for good, its text and reason go with it.
@@ -819,7 +820,7 @@ If the server code gets one of these wrong, PostgreSQL does not stop it.
 | --- | --- |
 | Identity | Token, session, CSRF and recent sign-in checks. `required_scopes`, `default_scopes` and `public_tool_list`. Registration mode and groups. That the person, scopes and assistant set for a transaction are true |
 | Assistants | That the assistant's ID is the right one, and that a request is not labelled as background work |
-| Plugins | That the phone approved before an assistant gets a secret, that the secret goes only into this one answer, and that items that ask for the master password again are left out. Who may read a mail thread that an import adds to. That the password is entered again when a plugin's address changes |
+| Connected accounts | That the phone approved before an assistant gets a secret, that the secret goes only into this one answer, and that items that ask for the master password again are left out. Who may read a mail thread that an import adds to. That the password is entered again when a connected account's address changes |
 | Sign-ins and sessions | That the person sees and changes only their own, and sees only their own log entries |
 | Records and circles | The numbers for size limits and for the days in the trash. The version check on archiving, restoring and moving. Moving or sharing [an archived record](#archived-documents). Settings and roles of an archived circle |
 | Sharing | The question before a person shares something sensitive. That the other account is enabled. Which usernames are listed |

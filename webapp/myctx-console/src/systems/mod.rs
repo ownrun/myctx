@@ -5,7 +5,9 @@ mod bitwarden;
 mod mail;
 mod paperless;
 
-use myctx_console_api::plugins::{EmailFeedHitView, PluginKindWire, PluginView, SyncModeWire};
+use myctx_console_api::connected_accounts::{
+    ConnectedAccountView, ConnectorKindWire, EmailFeedHitView, SyncModeWire,
+};
 
 pub use self::mail::{is_email_chain, sender_name};
 use crate::ui::IconName;
@@ -18,7 +20,7 @@ pub struct System {
     pub add_text: &'static str,
     pub delete_hint: &'static str,
     /// The line below the name of a connection.
-    pub subtitle: fn(&PluginView) -> String,
+    pub subtitle: fn(&ConnectedAccountView) -> String,
     /// A password manager has nothing for the feed.
     feed: Option<Feed>,
 }
@@ -34,15 +36,15 @@ pub struct Feed {
     can_import_by_itself: bool,
 }
 
-pub fn system(kind: PluginKindWire) -> &'static System {
+pub fn system(kind: ConnectorKindWire) -> &'static System {
     match kind {
-        PluginKindWire::Imap => &mail::SYSTEM,
-        PluginKindWire::Paperless => &paperless::SYSTEM,
-        PluginKindWire::Bitwarden => &bitwarden::SYSTEM,
+        ConnectorKindWire::Imap => &mail::SYSTEM,
+        ConnectorKindWire::Paperless => &paperless::SYSTEM,
+        ConnectorKindWire::Bitwarden => &bitwarden::SYSTEM,
     }
 }
 
-pub fn feed_of(kind: PluginKindWire) -> Option<&'static Feed> {
+pub fn feed_of(kind: ConnectorKindWire) -> Option<&'static Feed> {
     system(kind).feed.as_ref()
 }
 
@@ -52,22 +54,22 @@ pub fn feed_sender(hit: &EmailFeedHitView) -> String {
 }
 
 /// Whether new items become documents by themselves. `None` if the system cannot do that.
-pub fn imports_by_itself(plugin: &PluginView) -> Option<bool> {
-    feed_of(plugin.kind())
+pub fn imports_by_itself(connected_account: &ConnectedAccountView) -> Option<bool> {
+    feed_of(connected_account.kind())
         .filter(|feed| feed.can_import_by_itself)
-        .map(|_| plugin.sync_mode() == SyncModeWire::Auto)
+        .map(|_| connected_account.sync_mode() == SyncModeWire::Auto)
 }
 
-/// Somebody who has only mailboxes reads of mailboxes, and everybody else of plugins.
-pub fn only_mail(plugins: &[PluginView]) -> bool {
-    plugins
+/// Somebody who has only mailboxes reads of mailboxes, and everybody else of connected accounts.
+pub fn only_mail(connected_accounts: &[ConnectedAccountView]) -> bool {
+    connected_accounts
         .iter()
-        .all(|plugin| plugin.kind() == PluginKindWire::Imap)
+        .all(|connected_account| connected_account.kind() == ConnectorKindWire::Imap)
 }
 
-/// The icon for all plugins together.
-pub fn feed_icon(plugins: &[PluginView]) -> IconName {
-    if only_mail(plugins) {
+/// The icon for all connected accounts together.
+pub fn feed_icon(connected_accounts: &[ConnectedAccountView]) -> IconName {
+    if only_mail(connected_accounts) {
         mail::SYSTEM.icon
     } else {
         IconName::Layers
@@ -80,15 +82,15 @@ mod tests {
 
     #[test]
     fn every_system_describes_itself() {
-        PluginKindWire::VARIANTS.iter().for_each(|kind| {
+        ConnectorKindWire::VARIANTS.iter().for_each(|kind| {
             let it = system(*kind);
             let texts = [it.name, it.add_title, it.add_text, it.delete_hint];
             assert!(texts.iter().all(|text| !text.is_empty()), "{kind}");
-            let same_name = PluginKindWire::VARIANTS
+            let same_name = ConnectorKindWire::VARIANTS
                 .iter()
                 .filter(|other| system(**other).name == it.name);
             assert_eq!(same_name.count(), 1, "{kind}");
         });
-        assert!(feed_of(PluginKindWire::Bitwarden).is_none());
+        assert!(feed_of(ConnectorKindWire::Bitwarden).is_none());
     }
 }

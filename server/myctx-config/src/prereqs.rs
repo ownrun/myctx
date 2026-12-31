@@ -49,9 +49,9 @@ impl Config {
             }
         }
 
-        if self.plugins.enabled == Some(true) && self.secrets.main_key.is_none() {
+        if self.connectors.enabled == Some(true) && self.secrets.main_key.is_none() {
             anyhow::bail!(
-                "plugins.enabled = true requires MYCTX_MAIN_KEY_FILE or MYCTX_MAIN_KEY (before: MYCTX_SERVER_KEY)"
+                "connectors.enabled = true requires MYCTX_MAIN_KEY_FILE or MYCTX_MAIN_KEY (before: MYCTX_SERVER_KEY)"
             );
         }
 

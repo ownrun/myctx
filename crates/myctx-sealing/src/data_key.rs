@@ -5,7 +5,7 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::{Hkdf, InvalidLength};
 use hmac::{Hmac, Mac as _};
 use myctx_secret::{SecretBytes, SecretKey};
-use myctx_types::{PluginUuid, RecordText, RecordUuid, UserId, VersionUuid};
+use myctx_types::{ConnectedAccountUuid, RecordText, RecordUuid, UserId, VersionUuid};
 use nutype::nutype;
 use sha2::Sha256;
 
@@ -59,15 +59,15 @@ impl fmt::Debug for KeyId {
     }
 }
 
-/// Where a login belongs. Someone who changes the server or the owner of a plugin in the database cannot make
+/// Where a login belongs. Someone who changes the server or the owner of a connected account in the database cannot make
 /// myctx send the password there.
 #[derive(Debug, Clone, Copy)]
 pub struct LoginPlace<'a> {
-    pub plugin: PluginUuid,
+    pub connected_account: ConnectedAccountUuid,
     pub owner: UserId,
-    /// The one of the settings of the plugin. It must start with the kind of the plugin, such as `imap:`.
+    /// The one of the settings of the connected account. It must start with the kind of the connected account, such as `imap:`.
     pub endpoint: &'a str,
-    /// What else it is that belongs to the plugin, such as its list of passwords. Missing for the login itself.
+    /// What else it is that belongs to the connected account, such as its list of passwords. Missing for the login itself.
     pub part: Option<&'a str>,
 }
 
@@ -148,7 +148,7 @@ impl DataKey {
         readable(&self.open(&upload_place(file), sealed)?)
     }
 
-    /// Encrypt a login, or another part of a plugin.
+    /// Encrypt a login, or another part of a connected account.
     pub fn seal_login(
         &self,
         place: &LoginPlace<'_>,
@@ -243,8 +243,8 @@ fn upload_place(file: VersionUuid) -> Vec<u8> {
     format!("myctx:upload:{file}").into_bytes()
 }
 
-/// Two places never look the same as long as each address starts with the kind of its plugin, such as `imap:`, and no
-/// name of a part has that in it. The plugins write the addresses, and `myctx-plugin-host` the names of the parts.
+/// Two places never look the same as long as each address starts with the kind of its connected account, such as `imap:`, and no
+/// name of a part has that in it. The connectors write the addresses, and `myctx-connector-host` the names of the parts.
 ///
 /// The length of the owner is always the same. It stays, because saved logins only open with it.
 fn login_place(place: &LoginPlace<'_>) -> Vec<u8> {
@@ -255,7 +255,7 @@ fn login_place(place: &LoginPlace<'_>) -> Vec<u8> {
         .unwrap_or_default();
     format!(
         "myctx:login:{}:{}:{owner}:{part}{}",
-        place.plugin,
+        place.connected_account,
         owner.len(),
         place.endpoint
     )
@@ -366,10 +366,10 @@ mod tests {
     }
 
     #[test]
-    fn a_login_opens_only_for_its_plugin_owner_and_server() -> Result<()> {
+    fn a_login_opens_only_for_its_connected_account_owner_and_server() -> Result<()> {
         let key = data_key(7)?;
         let place = LoginPlace {
-            plugin: PluginUuid::parse("01a2d000-0000-7000-8000-000000000051")?,
+            connected_account: ConnectedAccountUuid::parse("01a2d000-0000-7000-8000-000000000051")?,
             owner: UserId::parse("01a2d000-0000-7000-8000-000000000001")?,
             endpoint: "imap:imap.example.com:993:implicit",
             part: None,
@@ -378,7 +378,9 @@ mod tests {
         assert_eq!(key.open_login(&place, &sealed)?.expose(), b"secret");
         [
             LoginPlace {
-                plugin: PluginUuid::parse("01a2d000-0000-7000-8000-000000000052")?,
+                connected_account: ConnectedAccountUuid::parse(
+                    "01a2d000-0000-7000-8000-000000000052",
+                )?,
                 ..place
             },
             LoginPlace {
@@ -412,7 +414,7 @@ mod tests {
             "022894b141ad2818b2fa0c8acf3b474a5d5a56e47e19296fadc200b0c5a325a8051e4d276d9a955f506e9ffebb016d33cc56570aef"
         );
         let place = LoginPlace {
-            plugin: PluginUuid::parse("01a2d000-0000-7000-8000-000000000051")?,
+            connected_account: ConnectedAccountUuid::parse("01a2d000-0000-7000-8000-000000000051")?,
             owner: UserId::parse("01a2d000-0000-7000-8000-000000000001")?,
             endpoint: "imap:imap.example.com:993:implicit",
             part: None,
@@ -452,11 +454,13 @@ mod tests {
     }
 
     #[test]
-    fn a_part_of_a_plugin_opens_only_as_itself() -> Result<()> {
+    fn a_part_of_a_connected_account_opens_only_as_itself() -> Result<()> {
         let key = data_key(7)?;
         let at = |part| -> Result<LoginPlace<'_>> {
             Ok(LoginPlace {
-                plugin: PluginUuid::parse("01a2d000-0000-7000-8000-000000000051")?,
+                connected_account: ConnectedAccountUuid::parse(
+                    "01a2d000-0000-7000-8000-000000000051",
+                )?,
                 owner: UserId::parse("01a2d000-0000-7000-8000-000000000001")?,
                 endpoint: "bitwarden:https://vault.example.com",
                 part,

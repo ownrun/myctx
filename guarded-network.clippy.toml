@@ -1,4 +1,4 @@
-# For the plugins. They connect to servers that a person entered, so only myctx-net-guard opens their connections
+# For the connectors. They connect to servers that a person entered, so only myctx-net-guard opens their connections
 # (decision 0021, section 2.3). Each has a link to this file as its clippy.toml, which replaces the one in the root folder.
 disallowed-methods = [
   # As in the root folder.

@@ -30,7 +30,7 @@ impl ConsoleLinks {
 impl LinkTarget {
     /// Where a link leads, if it is allowed. Every link goes through here. Only `https:`, `http:`,
     /// `mailto:` and `/?...` can be links. Of its own address, only a page that the console knows can be
-    /// one: not a link to upload a file or the secret of a plugin draft.
+    /// one: not a link to upload a file or the secret of a connected account draft.
     pub(crate) fn allowed(raw: &str, console: &ConsoleLinks) -> Option<Self> {
         let raw = mark_hidden(raw.trim());
         // With a mark in the place of a hidden character, it would be another address.

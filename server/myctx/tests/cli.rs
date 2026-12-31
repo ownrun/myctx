@@ -131,8 +131,8 @@ fn backup_manifest_needs_a_configuration_file() -> Result<()> {
 }
 
 #[test]
-fn turned_off_plugins_do_not_sync() -> Result<()> {
-    let dir = TestTempDir::new("cli-plugins-off")?;
+fn turned_off_connected_accounts_do_not_sync() -> Result<()> {
+    let dir = TestTempDir::new("cli-connected-accounts-off")?;
     let config = r#"
 [server]
 public_base_url = "https://ctx.example.com"
@@ -147,7 +147,7 @@ scopes_supported = ["context:read"]
 required_scopes = ["context:read"]
 [files]
 blob_dir = "blobs"
-[plugins]
+[connectors]
 enabled = false
 "#;
     let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
@@ -159,10 +159,13 @@ enabled = false
             "postgres://myctx_mcp:pw@127.0.0.1:1/context",
         )
         .current_dir(dir.path())
-        .arg("sync-plugins")
+        .arg("sync-connected-accounts")
         .output()?;
     let stderr = String::from_utf8(output.stderr)?;
     assert!(!output.status.success());
-    assert!(stderr.contains("plugins are turned off"), "{stderr}");
+    assert!(
+        stderr.contains("connected accounts are turned off"),
+        "{stderr}"
+    );
     Ok(())
 }

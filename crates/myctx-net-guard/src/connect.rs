@@ -236,7 +236,7 @@ mod tests {
 
     /// The server takes the connection, but never answers.
     #[tokio::test]
-    async fn a_plugin_can_set_its_own_timeout() -> anyhow::Result<()> {
+    async fn a_connected_account_can_set_its_own_timeout() -> anyhow::Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let url = Url::parse(&format!("http://{}", listener.local_addr()?))?;
         let client = http_client_builder(&url, &["127.0.0.1".parse()?])

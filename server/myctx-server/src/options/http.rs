@@ -1,5 +1,7 @@
 use myctx_config::Config;
-use myctx_web_server::options::{ExternalAsOptions, HttpOptions, PluginDefaults, SignInProvider};
+use myctx_web_server::options::{
+    ConnectedAccountDefaults, ExternalAsOptions, HttpOptions, SignInProvider,
+};
 
 pub fn http_options(config: &Config) -> HttpOptions {
     let Config { server, auth, .. } = config;
@@ -34,9 +36,9 @@ pub fn http_options(config: &Config) -> HttpOptions {
             .files
             .default_store_config()
             .is_some_and(|store| store.is_writable()),
-        plugin_defaults: PluginDefaults {
-            max_initial_messages: config.plugins.max_initial_messages.into_inner(),
-            poll_interval: config.plugins.default_poll_interval.into_inner(),
+        connected_account_defaults: ConnectedAccountDefaults {
+            max_initial_messages: config.connectors.max_initial_messages.into_inner(),
+            poll_interval: config.connectors.default_poll_interval.into_inner(),
         },
     }
 }
@@ -96,7 +98,7 @@ fresh_auth_ttl = "4m"
 [files]
 blob_dir = "/tmp/myctx-files"
 
-[plugins]
+[connectors]
 default_poll_interval = "7m"
 max_initial_messages = 44
 "#;
@@ -132,8 +134,8 @@ max_initial_messages = 44
             file_request_timeout,
             trash_days,
             accepts_files,
-            plugin_defaults:
-                PluginDefaults {
+            connected_account_defaults:
+                ConnectedAccountDefaults {
                     max_initial_messages,
                     poll_interval,
                 },

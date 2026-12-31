@@ -1,6 +1,6 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_console_api::plugins::{EmailFeedHitView, EmailImportStatusWire};
+use myctx_console_api::connected_accounts::{EmailFeedHitView, EmailImportStatusWire};
 
 use super::model::{
     FeedListEntry, FeedRouteParams, MAX_BATCH_SELECT, build_feed_list_entries_with, chain_count,
@@ -30,7 +30,11 @@ pub(super) fn FeedListPane(
     let split_entries = Signal::derive(move || {
         build_feed_list_entries_with(state.visible_messages.get(), feed_date_group_label)
     });
-    let only_mail = Signal::derive(move || state.plugins.with(|plugins| only_mail(plugins)));
+    let only_mail = Signal::derive(move || {
+        state
+            .connected_accounts
+            .with(|connected_accounts| only_mail(connected_accounts))
+    });
 
     view! {
         <section
@@ -92,10 +96,10 @@ pub(super) fn FeedListPane(
                                     <span role="columnheader" aria-label="Select"></span>
                                 </Show>
                                 <span role="columnheader">
-                                    {move || if only_mail.get() { "Sender / Subject" } else { "Plugin / Title" }}
+                                    {move || if only_mail.get() { "Sender / Subject" } else { "Connected account / Title" }}
                                 </span>
                                 <span role="columnheader">
-                                    {move || if only_mail.get() { "Mailbox" } else { "Plugin" }}
+                                    {move || if only_mail.get() { "Mailbox" } else { "Connected account" }}
                                 </span>
                                 <span role="columnheader">"Attach"</span>
                                 <span class="feed-col-right" role="columnheader">"Date"</span>
@@ -160,21 +164,21 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
             let att_only = state.has_attachments_only.get();
             let cur_status = state.status_filter.get();
             let imported_count = state.status_counts.get().imported;
-            let active_auto_plugins: Vec<String> = state
-                .plugins
+            let active_auto_connected_accounts: Vec<String> = state
+                .connected_accounts
                 .get()
                 .into_iter()
                 .filter(|s| {
                     s.enabled
                         && imports_by_itself(s) == Some(true)
                         && state
-                            .selected_plugin_id
+                            .selected_connected_account_id
                             .get()
                             .is_none_or(|id| id == s.id)
                 })
                 .map(|s| s.name)
                 .collect();
-            let has_auto = !active_auto_plugins.is_empty();
+            let has_auto = !active_auto_connected_accounts.is_empty();
             let (heading, body): (&str, Option<String>) = if state.next_cursor.with(Option::is_some) {
                 ("Nothing among the newest items", None)
             } else if !search_q.is_empty() {
@@ -185,7 +189,7 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
                 match cur_status {
                     FeedStatusFilter::New => {
                         if has_auto && imported_count > 0 {
-                            let names = active_auto_plugins.join(", ");
+                            let names = active_auto_connected_accounts.join(", ");
                             (
                                 "Auto-imported",
                                 Some(format!("{imported_count} auto-imported from {names}.")),
@@ -225,7 +229,7 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
                                     class="btn btn-sm"
                                     on:click=move |_| {
                                         let _ = state.on_update_route.try_run(FeedRouteParams {
-                                            plugin: state.selected_plugin_id.get_untracked(),
+                                            connected_account: state.selected_connected_account_id.get_untracked(),
                                             status: FeedStatusFilter::Imported,
                                             query: state.route_query.get_untracked(),
                                             link: state.route_link_id.get_untracked(),
@@ -239,10 +243,10 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
                                         type="button"
                                         class="btn btn-sm"
                                         on:click=move |_| {
-                                            let _ = state.on_open_plugins_settings.try_run(());
+                                            let _ = state.on_open_connected_accounts_settings.try_run(());
                                         }
                                     >
-                                        "Plugins"
+                                        "Connected accounts"
                                     </button>
                                 })}
                             </div>
@@ -289,8 +293,8 @@ fn FeedTableRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
     let file = feed.and_then(|feed| feed.file);
     let shown = system(hit.kind);
     let icon = shown.icon;
-    let src_name = hit.plugin_name.clone();
-    let src_name_col = hit.plugin_name.clone();
+    let src_name = hit.connected_account_name.clone();
+    let src_name_col = hit.connected_account_name.clone();
     let has_att = hit.has_attachments;
     let subject_aria = format!("Select {subject}");
     let hit_select = hit;
@@ -506,7 +510,7 @@ fn FeedSplitRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
     let date_title = hit.date.map(format_ts_iso).unwrap_or_default();
     let file = feed.and_then(|feed| feed.file);
     let icon = system(hit.kind).icon;
-    let src_name = hit.plugin_name.clone();
+    let src_name = hit.connected_account_name.clone();
     let has_att = hit.has_attachments;
     let hit_select = hit;
 

@@ -3,9 +3,9 @@ use rstest::rstest;
 use super::*;
 use crate::access::AgentName;
 use crate::auth::{DisplayName, OidcSubject, StoredOidcIssuer};
+use crate::connected_accounts::{ConnectedAccountName, ImapFolder};
 use crate::error::ValidationError;
 use crate::macros::assert_enum_roundtrip;
-use crate::plugins::{ImapFolder, PluginName};
 use crate::storage::UploadFilename;
 
 #[test]
@@ -135,14 +135,20 @@ fn tag_external_key_link_relation_description_and_reasons_cover_all_variants()
     let k = ExternalKey::try_new("  google_doc:123  ")?;
     assert_eq!(k.as_str(), "google_doc:123");
     assert!(!k.is_import());
-    let plugin = "0123456789abcdef".repeat(2);
+    let connected_account = "0123456789abcdef".repeat(2);
     [
-        (format!("email:{plugin}:1"), true),
-        (format!("thread:{plugin}:"), true),
-        (format!("paperless:{plugin}:7:detached:01234567"), true),
-        (format!("email:{plugin}"), false),
-        (format!("email:{}:1", plugin.to_uppercase()), false),
-        (format!("note:{plugin}:1"), false),
+        (format!("email:{connected_account}:1"), true),
+        (format!("thread:{connected_account}:"), true),
+        (
+            format!("paperless:{connected_account}:7:detached:01234567"),
+            true,
+        ),
+        (format!("email:{connected_account}"), false),
+        (
+            format!("email:{}:1", connected_account.to_uppercase()),
+            false,
+        ),
+        (format!("note:{connected_account}:1"), false),
         ("email:trip".to_string(), false),
     ]
     .into_iter()
@@ -271,7 +277,7 @@ fn no_name_or_text_hides_something(#[case] text: &str) {
     assert!(AuditReason::try_new(text).is_err());
     assert!(DisplayName::try_new(text).is_err());
     assert!(AgentName::try_new(text).is_err());
-    assert!(PluginName::try_new(text).is_err());
+    assert!(ConnectedAccountName::try_new(text).is_err());
     assert!(UploadFilename::try_new(text).is_err());
     assert!(RecordText::try_entered(text).is_err());
 }
@@ -293,7 +299,7 @@ fn a_name_loses_only_its_noise(#[case] text: &str, #[case] saved: &str) -> anyho
     assert_eq!(AuditReason::try_new(text)?.as_str(), saved);
     assert_eq!(DisplayName::try_new(text)?.as_str(), saved);
     assert_eq!(AgentName::try_new(text)?.as_str(), saved);
-    assert_eq!(PluginName::try_new(text)?.as_str(), saved);
+    assert_eq!(ConnectedAccountName::try_new(text)?.as_str(), saved);
     assert_eq!(UploadFilename::try_new(text)?.as_str(), saved);
     assert_eq!(
         RecordText::try_entered(text)?.as_ref().expose().trim(),

@@ -9,14 +9,14 @@
 //! - The old addresses `POST /api/logout` and `/api/auth/sessions/revoke-all`.
 
 use myctx_types::{
-    AgentId, CircleName, PluginUuid, QuestionUuid, RecordOrVersionUuid, RecordUuid, SessionUuid,
-    UploadUuid, Username,
+    AgentId, CircleName, ConnectedAccountUuid, QuestionUuid, RecordOrVersionUuid, RecordUuid,
+    SessionUuid, UploadUuid, Username,
 };
 
 use crate::access::*;
 use crate::auth::*;
+use crate::connected_accounts::*;
 use crate::endpoint::{Address, EmptyJson, Endpoint, NoBody, RawBytes};
-use crate::plugins::*;
 use crate::records::*;
 use crate::search::*;
 use crate::transfers::*;
@@ -277,54 +277,54 @@ endpoints! {
 
     // Mailboxes and Paperless
 
-    pub const LIST_PLUGINS:
-        Endpoint<(), (), NoBody, PluginsListEnvelope> =
-        Endpoint::get("/api/plugins");
-    pub const CREATE_PLUGIN:
-        Endpoint<(), (), PluginPayload, PluginEnvelope> =
-        Endpoint::post("/api/plugins");
-    pub const UPDATE_PLUGIN:
-        Endpoint<PluginUuid, (), PluginPayload, PluginEnvelope> =
-        Endpoint::put("/api/plugins/{id}");
-    pub const DELETE_PLUGIN:
-        Endpoint<PluginUuid, (), EmptyJson, DeletedResponse> =
-        Endpoint::delete("/api/plugins/{id}");
-    pub const TOGGLE_PLUGIN:
-        Endpoint<PluginUuid, (), EmptyJson, PluginToggleResponse> =
-        Endpoint::post("/api/plugins/{id}/toggle");
-    pub const TEST_PLUGIN:
-        Endpoint<PluginUuid, (), EmptyJson, PluginTestResponse> =
-        Endpoint::post("/api/plugins/{id}/test");
-    pub const SYNC_PLUGIN:
-        Endpoint<PluginUuid, (), EmptyJson, SyncResponse> =
-        Endpoint::post("/api/plugins/{id}/sync");
+    pub const LIST_CONNECTED_ACCOUNTS:
+        Endpoint<(), (), NoBody, ConnectedAccountsListEnvelope> =
+        Endpoint::get("/api/connected-accounts");
+    pub const CREATE_CONNECTED_ACCOUNT:
+        Endpoint<(), (), ConnectedAccountPayload, ConnectedAccountEnvelope> =
+        Endpoint::post("/api/connected-accounts");
+    pub const UPDATE_CONNECTED_ACCOUNT:
+        Endpoint<ConnectedAccountUuid, (), ConnectedAccountPayload, ConnectedAccountEnvelope> =
+        Endpoint::put("/api/connected-accounts/{id}");
+    pub const DELETE_CONNECTED_ACCOUNT:
+        Endpoint<ConnectedAccountUuid, (), EmptyJson, DeletedResponse> =
+        Endpoint::delete("/api/connected-accounts/{id}");
+    pub const TOGGLE_CONNECTED_ACCOUNT:
+        Endpoint<ConnectedAccountUuid, (), EmptyJson, ConnectedAccountToggleResponse> =
+        Endpoint::post("/api/connected-accounts/{id}/toggle");
+    pub const TEST_CONNECTED_ACCOUNT:
+        Endpoint<ConnectedAccountUuid, (), EmptyJson, ConnectedAccountTestResponse> =
+        Endpoint::post("/api/connected-accounts/{id}/test");
+    pub const SYNC_CONNECTED_ACCOUNT:
+        Endpoint<ConnectedAccountUuid, (), EmptyJson, SyncResponse> =
+        Endpoint::post("/api/connected-accounts/{id}/sync");
     pub const GET_PASSWORD_LIST:
-        Endpoint<PluginUuid, (), NoBody, PasswordListResponse> =
-        Endpoint::get("/api/plugins/{id}/passwords");
+        Endpoint<ConnectedAccountUuid, (), NoBody, PasswordListResponse> =
+        Endpoint::get("/api/connected-accounts/{id}/passwords");
     /// Asks the phone of the person.
     pub const REQUEST_PASSWORD_LIST:
-        Endpoint<PluginUuid, (), EmptyJson, PasswordRequestView> =
-        Endpoint::post("/api/plugins/{id}/passwords/request");
+        Endpoint<ConnectedAccountUuid, (), EmptyJson, PasswordRequestView> =
+        Endpoint::post("/api/connected-accounts/{id}/passwords/request");
     pub const CHECK_PASSWORD_REQUEST:
-        Endpoint<PluginUuid, (), EmptyJson, PasswordAnswerView> =
-        Endpoint::post("/api/plugins/{id}/passwords/check");
+        Endpoint<ConnectedAccountUuid, (), EmptyJson, PasswordAnswerView> =
+        Endpoint::post("/api/connected-accounts/{id}/passwords/check");
     /// Works only once for each draft.
-    pub const TAKE_PLUGIN_DRAFT:
+    pub const TAKE_CONNECTED_ACCOUNT_DRAFT:
         Endpoint<String, (), NoBody, DraftEnvelope> =
-        Endpoint::get("/api/plugins/draft/{tok}");
-    pub const SEARCH_PLUGIN_ITEMS:
+        Endpoint::get("/api/connected-accounts/draft/{tok}");
+    pub const SEARCH_CONNECTED_ACCOUNT_ITEMS:
         Endpoint<(), (), ItemSearchPayload, EmailFeedResponse> =
-        Endpoint::post("/api/plugins/items/search");
-    pub const PREVIEW_PLUGIN_ITEM:
+        Endpoint::post("/api/connected-accounts/items/search");
+    pub const PREVIEW_CONNECTED_ACCOUNT_ITEM:
         Endpoint<(), (), ItemPreviewPayload, ItemPreviewView> =
-        Endpoint::post("/api/plugins/items/preview");
-    pub const IMPORT_PLUGIN_ITEMS:
+        Endpoint::post("/api/connected-accounts/items/preview");
+    pub const IMPORT_CONNECTED_ACCOUNT_ITEMS:
         Endpoint<(), (), ItemImportPayload, ImportEmailOutcomeView> =
-        Endpoint::post("/api/plugins/items/import");
-    pub const DISMISS_PLUGIN_ITEMS:
+        Endpoint::post("/api/connected-accounts/items/import");
+    pub const DISMISS_CONNECTED_ACCOUNT_ITEMS:
         Endpoint<(), (), ItemsPayload, ItemsStatusResponse> =
-        Endpoint::post("/api/plugins/items/dismiss");
-    pub const UNDISMISS_PLUGIN_ITEMS:
+        Endpoint::post("/api/connected-accounts/items/dismiss");
+    pub const UNDISMISS_CONNECTED_ACCOUNT_ITEMS:
         Endpoint<(), (), ItemsPayload, ItemsStatusResponse> =
-        Endpoint::post("/api/plugins/items/undismiss");
+        Endpoint::post("/api/connected-accounts/items/undismiss");
 }

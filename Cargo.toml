@@ -2,11 +2,11 @@
 members = [
   "crates/myctx-age-keys",
   "crates/myctx-blobs",
+  "crates/myctx-connector-paperless",
   "crates/myctx-email",
   "crates/myctx-hidden-text",
   "crates/myctx-markdown",
   "crates/myctx-net-guard",
-  "crates/myctx-plugin-paperless",
   "crates/myctx-sealing",
   "crates/myctx-secret",
   "database/myctx-schema",
@@ -20,13 +20,13 @@ members = [
   "server/myctx-api-tests",
   "server/myctx-caller",
   "server/myctx-config",
+  "server/myctx-connector-api",
+  "server/myctx-connector-bitwarden",
+  "server/myctx-connector-host",
+  "server/myctx-connector-imap",
   "server/myctx-db",
   "server/myctx-identity",
   "server/myctx-mcp",
-  "server/myctx-plugin-api",
-  "server/myctx-plugin-bitwarden",
-  "server/myctx-plugin-host",
-  "server/myctx-plugin-imap",
   "server/myctx-records",
   "server/myctx-search",
   "server/myctx-server",
@@ -95,6 +95,11 @@ myctx-api-tests = { path = "server/myctx-api-tests" }
 myctx-blobs = { path = "crates/myctx-blobs" }
 myctx-caller = { path = "server/myctx-caller" }
 myctx-config = { path = "server/myctx-config" }
+myctx-connector-api = { path = "server/myctx-connector-api" }
+myctx-connector-bitwarden = { path = "server/myctx-connector-bitwarden" }
+myctx-connector-host = { path = "server/myctx-connector-host" }
+myctx-connector-imap = { path = "server/myctx-connector-imap" }
+myctx-connector-paperless = { path = "crates/myctx-connector-paperless" }
 myctx-console-api = { path = "domain/myctx-console-api" }
 myctx-console-tests = { path = "webapp/myctx-console-tests" }
 myctx-db = { path = "server/myctx-db" }
@@ -104,11 +109,6 @@ myctx-identity = { path = "server/myctx-identity" }
 myctx-markdown = { path = "crates/myctx-markdown" }
 myctx-mcp = { path = "server/myctx-mcp" }
 myctx-net-guard = { path = "crates/myctx-net-guard" }
-myctx-plugin-api = { path = "server/myctx-plugin-api" }
-myctx-plugin-bitwarden = { path = "server/myctx-plugin-bitwarden" }
-myctx-plugin-host = { path = "server/myctx-plugin-host" }
-myctx-plugin-imap = { path = "server/myctx-plugin-imap" }
-myctx-plugin-paperless = { path = "crates/myctx-plugin-paperless" }
 myctx-records = { path = "server/myctx-records" }
 myctx-schema = { path = "database/myctx-schema" }
 myctx-schema-tests = { path = "database/myctx-schema-tests" }

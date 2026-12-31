@@ -11,12 +11,12 @@ DECLARE
   mailbox uuid; scans uuid; removed uuid; box text; others text; mail text; talk text; secret text; scan text; later text; lost text;
   doc uuid; got text[]; n integer;
 BEGIN
-  INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login)
-    VALUES (dad, 'Mail', 'imap', '{}', decode('02' || repeat('00', 48), 'hex')) RETURNING plugins.id INTO mailbox;
-  INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login)
-    VALUES (dad, 'Scans', 'paperless', '{}', decode('02' || repeat('00', 48), 'hex')) RETURNING plugins.id INTO scans;
-  INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login)
-    VALUES (dad, 'Old mail', 'imap', '{}', decode('02' || repeat('00', 48), 'hex')) RETURNING plugins.id INTO removed;
+  INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
+    VALUES (dad, 'Mail', 'imap', '{}', decode('02' || repeat('00', 48), 'hex')) RETURNING connected_accounts.id INTO mailbox;
+  INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
+    VALUES (dad, 'Scans', 'paperless', '{}', decode('02' || repeat('00', 48), 'hex')) RETURNING connected_accounts.id INTO scans;
+  INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
+    VALUES (dad, 'Old mail', 'imap', '{}', decode('02' || repeat('00', 48), 'hex')) RETURNING connected_accounts.id INTO removed;
   box := replace(mailbox::text, '-', '') || ':' || repeat('a', 23);
   others := replace(removed::text, '-', '') || ':' || repeat('a', 24);
   mail := 'email:' || box || '1';
@@ -26,7 +26,7 @@ BEGIN
   scan := 'paperless:' || replace(scans::text, '-', '') || ':7';
   lost := 'email:' || others;
 
-  -- The circle has joint ownership, so Mom deletes what came from the plugins of Dad.
+  -- The circle has joint ownership, so Mom deletes what came from the connected accounts of Dad.
   PERFORM set_config('myctx.user_id', mom::text, true), set_config('myctx.scopes', 'console:full', true);
   SET LOCAL ROLE myctx_user;
   INSERT INTO context.circles (name, auto_co_own) VALUES ('i_home', true);
@@ -47,8 +47,8 @@ BEGIN
   END LOOP;
   RESET ROLE;
   -- Dad hid one of them before, and removed one mailbox.
-  INSERT INTO ingest.email_triage (plugin_id, owner_user_id, external_key) VALUES (mailbox, dad, 'email:' || box || '6');
-  DELETE FROM ingest.plugins p WHERE p.id = removed;
+  INSERT INTO ingest.email_triage (connected_account_id, owner_user_id, external_key) VALUES (mailbox, dad, 'email:' || box || '6');
+  DELETE FROM ingest.connected_accounts p WHERE p.id = removed;
 
   PERFORM set_config('myctx.user_id', '', true), set_config('myctx.scopes', '', true);
   SET LOCAL ROLE context;

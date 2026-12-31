@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_console_api::plugins::EmailImportStatusWire;
+use myctx_console_api::connected_accounts::EmailImportStatusWire;
 
 use super::model::mails;
 use super::state::{FeedState, check_wide_split};
@@ -11,10 +11,10 @@ use crate::ui::focus_inline_filter_input;
 use crate::ui::{has_blocking_dialog, is_typing_target};
 
 pub(super) fn install_feed_listeners(state: FeedState) {
-    // Auto-fetch whenever plugins, selected_plugin_id, kind, folder, or route_query change.
+    // Auto-fetch whenever connected accounts, selected_connected_account_id, kind, folder, or route_query change.
     Effect::new(move || {
-        let _ = state.plugins.get();
-        let _ = state.selected_plugin_id.get();
+        let _ = state.connected_accounts.get();
+        let _ = state.selected_connected_account_id.get();
         let _ = state.selected_kind.get();
         let _ = state.selected_folder.get();
         let _ = state.route_query.get();

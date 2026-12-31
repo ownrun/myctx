@@ -70,7 +70,7 @@ impl AuthScope {
 
     /// The names of scopes that once opened mail and Paperless. They give no rights, but a sign-in provider or an app can
     /// still use them.
-    pub fn is_old_plugin_scope(raw: &str) -> bool {
+    pub fn is_old_connected_account_scope(raw: &str) -> bool {
         matches!(raw.trim(), "sources:read" | "sources:write")
     }
 }
@@ -153,7 +153,7 @@ impl EffectiveScopes {
 
     /// Parse a whitespace-delimited external OAuth 2.1 `scope` string.
     /// Rejects `"console:full"` and bare write-only scope combinations; ignores standard OIDC
-    /// protocol scopes (`openid`, `profile`, `email`, `groups`, `offline_access`), the old scopes for plugins and
+    /// protocol scopes (`openid`, `profile`, `email`, `groups`, `offline_access`), the old scopes for connected accounts and
     /// unknown non-internal vendor scopes.
     pub fn from_external_scope_str(scope_str: &str) -> Result<Self, InvalidScopeCombination> {
         let set = scope_str

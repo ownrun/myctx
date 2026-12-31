@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use axum::http::{StatusCode, header};
 use myctx_caller::{ErrorCode, ServiceError};
+use myctx_connector_host::sync::ConnectedAccountSyncEngine;
 use myctx_identity::options::ProviderOptions;
-use myctx_plugin_host::sync::PluginSyncEngine;
 use myctx_types::ProviderRegistrationMode;
 use uuid::Uuid;
 
@@ -12,7 +12,7 @@ use crate::http::*;
 use crate::test_support::*;
 
 #[tokio::test]
-async fn email_routes_return_404_when_plugins_disabled_and_401_when_signed_out()
+async fn email_routes_return_404_when_connected_accounts_disabled_and_401_when_signed_out()
 -> anyhow::Result<()> {
     use axum::body::Body;
     use tower::ServiceExt as _;
@@ -20,14 +20,14 @@ async fn email_routes_return_404_when_plugins_disabled_and_401_when_signed_out()
     let mut state = test_state()?;
 
     let paths = [
-        "/api/plugins/items/search",
-        "/api/plugins/items/preview",
-        "/api/plugins/items/import",
-        "/api/plugins/items/dismiss",
-        "/api/plugins/items/undismiss",
+        "/api/connected-accounts/items/search",
+        "/api/connected-accounts/items/preview",
+        "/api/connected-accounts/items/import",
+        "/api/connected-accounts/items/dismiss",
+        "/api/connected-accounts/items/undismiss",
     ];
 
-    // 1. Disabled plugins -> fail-fast 404 before auth or body parsing
+    // 1. Disabled connected accounts -> fail-fast 404 before auth or body parsing
     let disabled_app = router(Arc::new(state.clone()));
     for path in paths {
         let resp = disabled_app
@@ -43,12 +43,12 @@ async fn email_routes_return_404_when_plugins_disabled_and_401_when_signed_out()
         assert_eq!(
             resp.status(),
             StatusCode::NOT_FOUND,
-            "disabled plugins must return 404 for {path}"
+            "disabled connected accounts must return 404 for {path}"
         );
     }
 
-    // 2. Enabled plugins, unauthenticated -> fail-fast 401 before body parsing
-    state.plugins = Some(plugins_handle(&state)?);
+    // 2. Enabled connected accounts, unauthenticated -> fail-fast 401 before body parsing
+    state.connected_accounts = Some(connected_accounts_handle(&state)?);
     let enabled_app = router(Arc::new(state));
     for path in paths {
         let resp = enabled_app
@@ -70,13 +70,15 @@ async fn email_routes_return_404_when_plugins_disabled_and_401_when_signed_out()
     Ok(())
 }
 
-fn plugins_handle(state: &ConsoleState) -> anyhow::Result<myctx_plugin_host::PluginsHandle> {
-    Ok(myctx_plugin_host::PluginsHandle {
-        sync: Arc::new(PluginSyncEngine::new(
+fn connected_accounts_handle(
+    state: &ConsoleState,
+) -> anyhow::Result<myctx_connector_host::ConnectedAccountsHandle> {
+    Ok(myctx_connector_host::ConnectedAccountsHandle {
+        sync: Arc::new(ConnectedAccountSyncEngine::new(
             test_sync_options(),
             lazy_pools(TEST_DB_URL)?,
             state.transfers.store().clone(),
-            crate::test_support::test_plugins(),
+            crate::test_support::test_connected_accounts(),
         )),
     })
 }
@@ -93,7 +95,7 @@ async fn serves_every_endpoint_of_the_console_only_with_a_session() -> anyhow::R
     use tower::ServiceExt as _;
 
     let mut state = test_state()?;
-    state.plugins = Some(plugins_handle(&state)?);
+    state.connected_accounts = Some(connected_accounts_handle(&state)?);
     let app = router(Arc::new(state))
         .method_not_allowed_fallback(|| async { StatusCode::METHOD_NOT_ALLOWED })
         .layer(from_fn(|request: Request<Body>, next: Next| async move {
@@ -439,7 +441,7 @@ async fn api_auth_providers_and_login_multi_provider_chooser_and_validation() ->
         .clone()
         .oneshot(
             axum::http::Request::builder()
-                .uri("/login?return_to=%2F%3Ftab%3Dplugins")
+                .uri("/login?return_to=%2F%3Ftab%3Dconnected_accounts")
                 .body(Body::empty())?,
         )
         .await?;
@@ -455,8 +457,14 @@ async fn api_auth_providers_and_login_multi_provider_chooser_and_validation() ->
         String::from_utf8(to_bytes(chooser_resp.into_body(), 32_768).await?.to_vec())?;
     assert!(chooser_html.contains("Continue with Rauthy"));
     assert!(chooser_html.contains("Continue with Pocket ID"));
-    assert!(chooser_html.contains("/login?provider=rauthy&amp;return_to=%2F%3Ftab%3Dplugins"));
-    assert!(chooser_html.contains("/login?provider=pocketid&amp;return_to=%2F%3Ftab%3Dplugins"));
+    assert!(
+        chooser_html
+            .contains("/login?provider=rauthy&amp;return_to=%2F%3Ftab%3Dconnected_accounts")
+    );
+    assert!(
+        chooser_html
+            .contains("/login?provider=pocketid&amp;return_to=%2F%3Ftab%3Dconnected_accounts")
+    );
 
     // 3. GET /login?provider=nonexistent returns HTTP 400.
     let bad_resp = app

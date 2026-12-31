@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context as _, Result};
-use myctx_types::PluginKind;
+use myctx_types::ConnectorKind;
 use rstest::rstest;
 use serde::Deserialize;
 
@@ -46,8 +46,8 @@ const DATABASE: [&str; 14] = [
 /// They have the database, but routes and tools hold them, so they must not hand it out.
 const SERVICES: [&str; 6] = [
     "myctx-access",
+    "myctx-connector-host",
     "myctx-identity",
-    "myctx-plugin-host",
     "myctx-records",
     "myctx-search",
     "myctx-transfers",
@@ -267,7 +267,7 @@ fn problems(found: &[FoundCrate]) -> Vec<String> {
         .flat_map(|c| {
             feature_problem(c)
                 .into_iter()
-                .chain(plugin_problem(c))
+                .chain(connector_problem(c))
                 .chain(database_problems(c))
                 .chain(exception_problems(c))
         })
@@ -305,17 +305,17 @@ fn feature_problem(found: &FoundCrate) -> Option<String> {
     })
 }
 
-/// A plugin connects to servers that a person entered, so Clippy must refuse connections that nobody checked.
-fn plugin_problem(found: &FoundCrate) -> Option<String> {
-    let is_plugin = found
+/// A connector connects to servers that a person entered, so Clippy must refuse connections that nobody checked.
+fn connector_problem(found: &FoundCrate) -> Option<String> {
+    let is_connector = found
         .name
-        .strip_prefix("myctx-plugin-")
+        .strip_prefix("myctx-connector-")
         .is_some_and(|name| !matches!(name, "api" | "host"));
     let is_guarded = found
         .clippy
         .as_deref()
         .is_some_and(|file| file.ends_with("guarded-network.clippy.toml"));
-    (is_plugin && !is_guarded).then(|| {
+    (is_connector && !is_guarded).then(|| {
         format!(
             "{} could connect to our own network. Add a link `clippy.toml` to guarded-network.clippy.toml in its folder.",
             found.name
@@ -349,9 +349,9 @@ fn crates_keep_their_promises() -> Result<()> {
 
 /// What all systems share must not know a single one of them. That belongs into the crate of the system.
 #[test]
-fn shared_plugin_code_names_no_system() -> Result<()> {
+fn shared_connector_code_names_no_system() -> Result<()> {
     let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server");
-    let sources = ["myctx-plugin-api", "myctx-plugin-host"]
+    let sources = ["myctx-connector-api", "myctx-connector-host"]
         .map(|name| files_in(&server.join(name).join("src")))
         .into_iter()
         .collect::<Result<Vec<_>>>()?
@@ -377,7 +377,7 @@ fn systems_in(source: &str) -> Option<&'static str> {
         .flat_map(|line| [line, "\n"])
         .collect::<String>()
         .to_lowercase();
-    PluginKind::VARIANTS
+    ConnectorKind::VARIANTS
         .iter()
         .map(|kind| kind.as_str())
         // Mail, but without that name in it.
@@ -392,13 +392,13 @@ fn systems_in(source: &str) -> Option<&'static str> {
 }
 
 #[rstest]
-#[case::kind("if kind == PluginKind::Imap {}", Some("imap"))]
+#[case::kind("if kind == ConnectorKind::Imap {}", Some("imap"))]
 #[case::settings("fn a(settings: &PaperlessSettings) {}", Some("paperless"))]
 #[case::login("use myctx_types::{MailLogin, SyncPart};", Some("maillogin"))]
 #[case::text("\"The mailbox changed.\"", Some("mailbox"))]
 #[case::comment("    // Such as Bitwarden\nfn a() {}", None)]
 #[case::in_tests("#[cfg(test)]\nmod tests {\n    use a::MailboxImap;\n}", None)]
-#[case::none("fn a(kind: PluginKind) {}", None)]
+#[case::none("fn a(kind: ConnectorKind) {}", None)]
 fn names_of_systems_are_found(#[case] code: &str, #[case] expected: Option<&str>) {
     assert_eq!(systems_in(code), expected);
 }
@@ -453,12 +453,12 @@ fn problems_are_reported(#[case] found: FoundCrate, #[case] expected: Option<&st
 }
 
 #[rstest]
-#[case::no_file("myctx-plugin-files", None, true)]
-#[case::other_file("myctx-plugin-files", Some("/a/clippy.toml"), true)]
-#[case::link("myctx-plugin-files", Some("/a/guarded-network.clippy.toml"), false)]
-#[case::shared_code("myctx-plugin-api", None, false)]
-#[case::no_plugin("files", None, false)]
-fn a_plugin_that_could_connect_anywhere_is_reported(
+#[case::no_file("myctx-connector-files", None, true)]
+#[case::other_file("myctx-connector-files", Some("/a/clippy.toml"), true)]
+#[case::link("myctx-connector-files", Some("/a/guarded-network.clippy.toml"), false)]
+#[case::shared_code("myctx-connector-api", None, false)]
+#[case::no_connector("files", None, false)]
+fn a_connector_that_could_connect_anywhere_is_reported(
     #[case] name: &str,
     #[case] clippy: Option<&str>,
     #[case] reported: bool,
@@ -467,7 +467,7 @@ fn a_plugin_that_could_connect_anywhere_is_reported(
         clippy: clippy.map(PathBuf::from),
         ..example(name)
     };
-    assert_eq!(plugin_problem(&found).is_some(), reported);
+    assert_eq!(connector_problem(&found).is_some(), reported);
 }
 
 #[rstest]

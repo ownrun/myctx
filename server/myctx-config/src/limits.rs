@@ -21,7 +21,7 @@ pub struct PoolConnections(u32);
     validate(with = usize_within::<1, 100>, error = NumberOutsideLimit),
     derive(Debug, Clone, Copy, Deserialize)
 )]
-pub struct PluginsPerUser(usize);
+pub struct ConnectedAccountsPerUser(usize);
 
 #[nutype(
     const_fn,

@@ -245,8 +245,8 @@ pub fn app_error_response(err: ServiceError) -> Response {
     };
     let message = err.public_message().into_owned();
     let details = err.details().cloned();
-    if matches!(err, ServiceError::PluginFailed(_)) {
-        tracing::warn!(error = %err, "request to the server of a plugin failed");
+    if matches!(err, ServiceError::ConnectedAccountFailed(_)) {
+        tracing::warn!(error = %err, "request to the server of a connected account failed");
     } else if matches!(err, ServiceError::Io(_) | ServiceError::Internal(_)) {
         err.log_hidden_cause();
     } else if status.is_server_error() {
@@ -325,9 +325,9 @@ mod tests {
                 "bad input",
             ),
             (
-                ServiceError::tool(ErrorCode::NotFound, "Email plugin not found."),
+                ServiceError::tool(ErrorCode::NotFound, "Connected mailbox not found."),
                 StatusCode::NOT_FOUND,
-                "Email plugin not found.",
+                "Connected mailbox not found.",
             ),
             (
                 ServiceError::Conflict("Mailbox UIDVALIDITY changed".into()),
@@ -340,7 +340,7 @@ mod tests {
                 "Space denied",
             ),
             (
-                ServiceError::PluginFailed("Remote connection timed out".into()),
+                ServiceError::ConnectedAccountFailed("Remote connection timed out".into()),
                 StatusCode::BAD_GATEWAY,
                 "Remote connection timed out",
             ),

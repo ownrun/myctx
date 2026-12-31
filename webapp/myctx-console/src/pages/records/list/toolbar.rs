@@ -39,7 +39,7 @@ fn file_type_label(file_type: FileKind) -> &'static str {
 
 fn origin_label(origin: OriginFilter) -> &'static str {
     match origin {
-        OriginFilter::Email => "From plugins",
+        OriginFilter::Email => "From connected accounts",
         OriginFilter::Note => "Notes & docs",
     }
 }
@@ -69,7 +69,7 @@ pub(super) fn filter_chips(now: &ListFilter) -> Vec<(String, ListFilter)> {
         origin,
         expiring,
         archived,
-        plugin_prefix,
+        connected_account_prefix,
         tags,
         // The title, the search field and the menu show these.
         space: _,
@@ -107,10 +107,13 @@ pub(super) fn filter_chips(now: &ListFilter) -> Vec<(String, ListFilter)> {
         let label = archived_label(*archived).to_string();
         chips.push(chip(label, &|f| f.archived = ArchivedFilter::Exclude));
     }
-    if let Some(plugin) = plugin_prefix {
-        chips.push(chip(format!("Plugin: {plugin}"), &|f| {
-            f.plugin_prefix = None;
-        }));
+    if let Some(connected_account) = connected_account_prefix {
+        chips.push(chip(
+            format!("Connected account: {connected_account}"),
+            &|f| {
+                f.connected_account_prefix = None;
+            },
+        ));
     }
     chips.extend(
         tags.iter()
@@ -138,7 +141,7 @@ pub(super) struct ToolbarMenuInputs {
     pub effective_sort: Memo<DocumentSortOrder>,
     pub overview: Signal<Option<ContentOverviewResponse>>,
     pub related_tags: ReadSignal<Vec<TagSummary>>,
-    pub plugins_enabled: bool,
+    pub connectors_enabled: bool,
     pub filter_input_ref: NodeRef<leptos::html::Input>,
     pub set_keyword_filter_open: WriteSignal<bool>,
     pub on_filter: Callback<(ListFilter, bool)>,
@@ -153,7 +156,7 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
         effective_sort,
         overview,
         related_tags,
-        plugins_enabled,
+        connectors_enabled,
         filter_input_ref,
         set_keyword_filter_open,
         on_filter,
@@ -233,7 +236,7 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
             }),
         );
         let show_origin_group = now.kind != Some(RecordKind::File)
-            && (plugins_enabled
+            && (connectors_enabled
                 || now.origin.is_some()
                 || overview.get().is_some_and(|o| o.email_count > 0));
         if show_origin_group {
@@ -255,7 +258,7 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
             now.prefix.as_ref(),
         ));
         if selected_tags.len() < Tag::MAX_PER_DOCUMENT {
-            let facet_plugin = {
+            let facet_connected_account = {
                 let rel = related_tags.get();
                 if !rel.is_empty() {
                     rel
@@ -263,7 +266,7 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
                     overview.get().map(|o| o.tags).unwrap_or_default()
                 }
             };
-            facet_plugin.into_iter().for_each(|t| {
+            facet_connected_account.into_iter().for_each(|t| {
                 if !selected_tags.contains(&t.tag)
                     && (space_lower.is_empty() || t.tag.to_ascii_lowercase() != space_lower)
                 {

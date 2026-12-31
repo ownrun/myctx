@@ -262,10 +262,10 @@ EXECUTE FUNCTION context.trg_guard_sharing_space_move();
 
 -- On-demand import matches records by external_key across every visible
 -- space, so a forged importer key would pull a private thread into someone
--- else's record. Only the owner of plugin <plugin32> may label a record
--- email|thread|paperless:<plugin32>:... SECURITY DEFINER because user roles
+-- else's record. Only the owner of connected account <connected_account32> may label a record
+-- email|thread|paperless:<connected_account32>:... SECURITY DEFINER because user roles
 -- have no access to ingest.
-CREATE FUNCTION context.trg_records_plugin_key_guard() RETURNS trigger
+CREATE FUNCTION context.trg_records_connected_account_key_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_src text := substring(NEW.external_key from '^(?:email|thread|paperless):([0-9a-f]{32}):');
@@ -281,11 +281,11 @@ BEGIN
     END IF;
   END IF;
   IF NOT EXISTS (
-    SELECT FROM ingest.plugins s
+    SELECT FROM ingest.connected_accounts s
     WHERE s.id = v_src::uuid AND s.owner_user_id = context.acting_user_id()
   ) THEN
-    RAISE EXCEPTION 'permission denied: external_key % is reserved for imports by the owner of that plugin', NEW.external_key
-      USING ERRCODE = '42501', DETAIL = 'plugin_key_reserved';
+    RAISE EXCEPTION 'permission denied: external_key % is reserved for imports by the owner of that connected account', NEW.external_key
+      USING ERRCODE = '42501', DETAIL = 'connected_account_key_reserved';
   END IF;
   -- An import key stays taken like a person's key, also for an assistant that cannot find its document. The answer is
   -- the same wherever that document is. Only add_record leaves a document in use in the same space to the unique index,
@@ -302,8 +302,8 @@ BEGIN
   RETURN NEW;
 END;
 $$;
-CREATE TRIGGER trg_records_plugin_key_guard BEFORE INSERT OR UPDATE ON context.records
-FOR EACH ROW EXECUTE FUNCTION context.trg_records_plugin_key_guard();
+CREATE TRIGGER trg_records_connected_account_key_guard BEFORE INSERT OR UPDATE ON context.records
+FOR EACH ROW EXECUTE FUNCTION context.trg_records_connected_account_key_guard();
 
 -- Change or remove the import key of a document. An approval to edit is enough, and the row rules do not count it.
 CREATE FUNCTION context.set_import_key(p_id uuid, p_key text) RETURNS void
@@ -335,7 +335,8 @@ FOR EACH ROW WHEN (new.external_key ~ '^(email|thread|paperless):[0-9a-f]{32}:')
 EXECUTE FUNCTION context.trg_records_remember_key();
 
 -- Remember the mails or the scan of an import that has just saved a document, and which of its files came with which
--- one. A file is named by its contents, because it can be there already. All keys belong to a plugin of the caller.
+-- one. A file is named by its contents, because it can be there already. All keys belong to a connected account of the
+-- caller.
 CREATE FUNCTION context.remember_import(
   p_id uuid, p_keys text[], p_senders text[], p_sealed bytea[], p_sent timestamptz[],
   p_contents text[], p_file_keys text[]
@@ -348,7 +349,7 @@ BEGIN
       AND (context.may_edit(r.id) OR r.created_at = now() AND r.created_by = context.acting_person())
   ) OR EXISTS (
     SELECT FROM unnest(p_keys || p_file_keys) k (key) WHERE NOT EXISTS (
-      SELECT FROM ingest.plugins p
+      SELECT FROM ingest.connected_accounts p
       WHERE p.id = substring(k.key FROM '^(?:email|thread|paperless):([0-9a-f]{32}):')::uuid
         AND p.owner_user_id = context._acting_enabled_user_id())
   ) THEN

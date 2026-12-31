@@ -170,7 +170,7 @@ pub(super) fn into_request(now: ListFilter, cursor: Option<String>) -> RecordsQu
         query,
         tags,
         origin,
-        plugin_prefix,
+        connected_account_prefix,
         sort: _,
         expiring,
         archived,
@@ -187,7 +187,7 @@ pub(super) fn into_request(now: ListFilter, cursor: Option<String>) -> RecordsQu
         query,
         tags: (!tags.is_empty()).then(|| tags.join("\n")),
         origin,
-        plugin_prefix,
+        connected_account_prefix,
         archived: (archived != ArchivedFilter::Exclude).then_some(archived),
         cursor,
         ..RecordsQuery::default()

@@ -27,7 +27,7 @@ pub struct SavedImport {
 }
 
 /// Find the document that this mail, scan or conversation was imported to, also if it is archived or was moved to
-/// another space. This is safe, because only the owner of a plugin can use its keys (`context.remember_import`).
+/// another space. This is safe, because only the owner of a connected account can use its keys (`context.remember_import`).
 pub async fn find_import(
     tx: &mut UserTx,
     external_key: &ExternalKey,

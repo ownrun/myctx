@@ -27,7 +27,7 @@ pub(super) fn PrimaryRail(
     drawer_mode: bool,
     is_settings_rail: Memo<bool>,
     can_import: Signal<bool>,
-    has_plugin_errors: Signal<bool>,
+    has_connected_account_errors: Signal<bool>,
     feed_icon: Signal<IconName>,
 ) -> impl IntoView {
     let api_for_space_tags = session.api.clone();
@@ -148,7 +148,7 @@ pub(super) fn PrimaryRail(
     let acc_initial = session.account_initial;
     let acc_label = session.account_label;
     let retry_tok = StoredValue::new(session.csrf_token);
-    let plugins_enabled = session.plugins_enabled;
+    let connectors_enabled = session.connectors_enabled;
     let rail_aside_ref = if drawer_mode {
         state.sidebar_ref
     } else {
@@ -207,7 +207,7 @@ pub(super) fn PrimaryRail(
                 </div>
             </div>
 
-            <nav class="rail-nav-scroll" aria-label="Library, spaces, plugins and AI access">
+            <nav class="rail-nav-scroll" aria-label="Library, spaces, connected accounts and AI access">
                 <div class="rail-group">
                     <div class="rail-group-label">"Library"</div>
                     <button
@@ -408,13 +408,13 @@ pub(super) fn PrimaryRail(
 
                 <Show when=move || can_import.get()>
                     <div class="rail-group">
-                        <div class="rail-group-label">"Plugins"</div>
+                        <div class="rail-group-label">"Connected accounts"</div>
                         <div class="rail-space-node">
                             <div
                                 class="rail-space-row"
                                 class:rail-nav-item-active=move || matches!(
                                     state.route.get(),
-                                    ConsoleRoute::Feed { plugin: None, .. }
+                                    ConsoleRoute::Feed { connected_account: None, .. }
                                 )
                             >
                                 <button
@@ -424,9 +424,9 @@ pub(super) fn PrimaryRail(
                                     aria-expanded=move || if state.feed_expanded.get() { "true" } else { "false" }
                                     aria-label=move || {
                                         if state.feed_expanded.get() {
-                                            "Collapse connected plugins"
+                                            "Collapse connected accounts"
                                         } else {
-                                            "Expand connected plugins"
+                                            "Expand connected accounts"
                                         }
                                     }
                                     on:click=move |_| state.set_feed_expanded.update(|v| *v = !*v)
@@ -437,7 +437,7 @@ pub(super) fn PrimaryRail(
                                     type="button"
                                     class="rail-space-trigger"
                                     on:click=move |_| state.navigate(ConsoleRoute::Feed {
-                                        plugin: None,
+                                        connected_account: None,
                                         status: FeedStatusFilter::New,
                                         query: None,
                                         link: None,
@@ -450,9 +450,9 @@ pub(super) fn PrimaryRail(
                                 </button>
                             </div>
                             <Show when=move || state.feed_expanded.get()>
-                                <div class="rail-space-children" role="group" aria-label="Connected plugins">
+                                <div class="rail-space-children" role="group" aria-label="Connected accounts">
                                     <For
-                                        each=move || state.feed_plugins()
+                                        each=move || state.feed_connected_accounts()
                                         key=|src| {
                                             (
                                                 src.id,
@@ -471,10 +471,10 @@ pub(super) fn PrimaryRail(
                                                     class="rail-child-item"
                                                     class:rail-nav-item-active=move || matches!(
                                                         state.route.get(),
-                                                        ConsoleRoute::Feed { plugin: Some(id), .. } if id == sid
+                                                        ConsoleRoute::Feed { connected_account: Some(id), .. } if id == sid
                                                     )
                                                     on:click=move |_| state.navigate(ConsoleRoute::Feed {
-                                                        plugin: Some(sid),
+                                                        connected_account: Some(sid),
                                                         status: FeedStatusFilter::New,
                                                         query: None,
                                                         link: None,
@@ -554,8 +554,8 @@ pub(super) fn PrimaryRail(
                         <span class="rail-account-name">{acc_label.clone()}</span>
                     </span>
                     <span class="rail-account-end">
-                        <Show when=move || plugins_enabled && has_plugin_errors.get()>
-                            <span class="status-dot status-dot-err" aria-label="Plugin has sync error"></span>
+                        <Show when=move || connectors_enabled && has_connected_account_errors.get()>
+                            <span class="status-dot status-dot-err" aria-label="Connected account has sync error"></span>
                         </Show>
                         <span class="rail-account-gear" aria-hidden="true">
                             <Icon name=IconName::Settings size=IconSize::Sm />
@@ -652,8 +652,8 @@ fn PrefixTree(state: AppState, space: SpaceName) -> impl IntoView {
 #[component]
 pub(super) fn SettingsRail(
     state: AppState,
-    plugins_enabled: bool,
-    has_plugin_errors: Signal<bool>,
+    connectors_enabled: bool,
+    has_connected_account_errors: Signal<bool>,
     on_logout: Callback<()>,
 ) -> impl IntoView {
     view! {
@@ -693,22 +693,22 @@ pub(super) fn SettingsRail(
                             <span class="rail-nav-label">"Account"</span>
                         </span>
                     </button>
-                    {plugins_enabled.then(|| view! {
+                    {connectors_enabled.then(|| view! {
                         <button
                             type="button"
                             class="rail-nav-item"
                             class:rail-nav-item-active=move || matches!(
                                 state.route.get(),
-                                ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Plugins, .. })
+                                ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::ConnectedAccounts, .. })
                             )
-                            on:click=move |_| state.navigate(ConsoleRoute::Settings(SettingsRoute::plugins(None)))
+                            on:click=move |_| state.navigate(ConsoleRoute::Settings(SettingsRoute::connected_accounts(None)))
                         >
                             <span class="rail-nav-left">
                                 <Icon name=IconName::Mail size=IconSize::Sm />
-                                <span class="rail-nav-label">"Plugins"</span>
+                                <span class="rail-nav-label">"Connected accounts"</span>
                             </span>
-                            <Show when=move || has_plugin_errors.get()>
-                                <span class="status-dot status-dot-err" aria-label="Plugin has sync error"></span>
+                            <Show when=move || has_connected_account_errors.get()>
+                                <span class="status-dot status-dot-err" aria-label="Connected account has sync error"></span>
                             </Show>
                         </button>
                     })}

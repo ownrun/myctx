@@ -299,7 +299,7 @@ CREATE FUNCTION context.search_records(
   q text DEFAULT NULL, p_space text DEFAULT NULL, p_prefix text DEFAULT NULL, p_kind text DEFAULT NULL,
   p_tags text[] DEFAULT NULL, p_archived text DEFAULT 'exclude', p_limit integer DEFAULT 10,
   p_sort text DEFAULT 'relevance', p_days integer DEFAULT NULL, p_origin text DEFAULT NULL,
-  p_plugin_prefix text DEFAULT NULL, p_extractor integer DEFAULT 1, p_file_type text DEFAULT NULL,
+  p_connected_account_prefix text DEFAULT NULL, p_extractor integer DEFAULT 1, p_file_type text DEFAULT NULL,
   p_document uuid DEFAULT NULL, p_attached boolean DEFAULT NULL, p_sensitive boolean DEFAULT NULL
 ) RETURNS TABLE (
   record_id uuid,
@@ -359,7 +359,7 @@ BEGIN
                  AND floor(extract(epoch FROM (r.ends_on-now()))/86400)::integer<=p_days
                  AND NOT ('travel'=ANY(r.tags) AND r.ends_on<now()))
             AND (p_origin IS NULL OR r.kind='document' AND (p_origin='email')=coalesce(starts_with(r.external_key,'email:'),false))
-            AND (p_plugin_prefix IS NULL OR starts_with(r.external_key,p_plugin_prefix))
+            AND (p_connected_account_prefix IS NULL OR starts_with(r.external_key,p_connected_account_prefix))
             AND (p_archived='include' OR (p_archived='only')=(r.archived_at IS NOT NULL))
             AND (p_sensitive IS NULL OR r.sensitive=p_sensitive)
             -- Only files fit from here on. A document that the caller cannot find has no files for them.

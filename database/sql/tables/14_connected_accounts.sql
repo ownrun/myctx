@@ -1,0 +1,116 @@
+-- Mailboxes, Paperless servers and password managers that people connected.
+
+-- The server works on connected accounts as the person who owns them. Its own login has no direct access.
+CREATE TABLE ingest.connected_accounts (
+  id uuid DEFAULT uuidv7() PRIMARY KEY,
+  name context.connected_account_name NOT NULL,
+  kind context.connector_kind NOT NULL,
+  config jsonb NOT NULL CHECK (jsonb_typeof(config) = 'object'),
+  enabled boolean DEFAULT true NOT NULL,
+  last_sync_at timestamptz,
+  last_success_at timestamptz,
+  next_sync_at timestamptz,
+  last_sync_count integer DEFAULT 0 NOT NULL CHECK (last_sync_count >= 0),
+  consecutive_errors smallint DEFAULT 0 NOT NULL CHECK (consecutive_errors >= 0),
+  last_error text,
+  created_at timestamptz DEFAULT now() NOT NULL,
+  updated_at timestamptz DEFAULT now() NOT NULL,
+  owner_user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
+  -- The password or token, encrypted for this connected account, its owner and its server.
+  login context.sealed_value NOT NULL
+);
+CREATE INDEX idx_ingest_connected_accounts_due ON ingest.connected_accounts (next_sync_at NULLS FIRST) WHERE enabled;
+CREATE UNIQUE INDEX uq_ingest_connected_accounts_owner_name ON ingest.connected_accounts (owner_user_id, lower(name));
+ALTER TABLE ingest.connected_accounts ENABLE ROW LEVEL SECURITY;
+COMMENT ON TABLE ingest.connected_accounts IS
+'Mailboxes, Paperless servers and password managers of a person. Row rules limit access to the owner.';
+
+CREATE TABLE ingest.sync_places (
+  connected_account_id uuid NOT NULL REFERENCES ingest.connected_accounts (id) ON DELETE CASCADE,
+  part context.sync_part NOT NULL,
+  place jsonb NOT NULL,
+  updated_at timestamptz DEFAULT now() NOT NULL,
+  PRIMARY KEY (connected_account_id, part)
+);
+ALTER TABLE ingest.sync_places ENABLE ROW LEVEL SECURITY;
+COMMENT ON TABLE ingest.sync_places IS
+'How far the sync came in each part of a connected account, such as a folder. Only the crate of its system reads the place.';
+
+CREATE TABLE ingest.password_lists (
+  connected_account_id uuid PRIMARY KEY REFERENCES ingest.connected_accounts (id) ON DELETE CASCADE,
+  -- Encrypted for this connected account, its owner and its server, like the login.
+  list context.sealed_value NOT NULL,
+  read_at timestamptz DEFAULT now() NOT NULL
+);
+ALTER TABLE ingest.password_lists ENABLE ROW LEVEL SECURITY;
+COMMENT ON TABLE ingest.password_lists IS
+'What the items of a password manager are called, encrypted. It holds no secrets of the items.';
+
+-- It can open the vault together with the answer of the phone, so it must not get into the write-ahead log and its
+-- backups. After a crash the table is empty, and the person is asked again.
+CREATE UNLOGGED TABLE ingest.password_sign_ins (
+  connected_account_id uuid NOT NULL REFERENCES ingest.connected_accounts (id) ON DELETE CASCADE,
+  sign_in context.sealed_value NOT NULL,
+  ends_at timestamptz NOT NULL,
+  polled_at timestamptz,
+  -- The secret that an assistant asked for and the person allowed. Without it, the phone was asked for the list.
+  request_id uuid REFERENCES context.action_requests (id) ON DELETE CASCADE,
+  CONSTRAINT password_sign_ins_one UNIQUE NULLS NOT DISTINCT (connected_account_id, request_id)
+);
+CREATE INDEX password_sign_ins_request ON ingest.password_sign_ins (request_id);
+ALTER TABLE ingest.password_sign_ins ENABLE ROW LEVEL SECURITY;
+COMMENT ON TABLE ingest.password_sign_ins IS
+'A password manager that waits until the person approves on their phone. It stays out of the write-ahead log.';
+
+CREATE TABLE ingest.email_triage (
+  connected_account_id uuid NOT NULL REFERENCES ingest.connected_accounts (id) ON DELETE CASCADE,
+  external_key context.external_key NOT NULL,
+  dismissed_at timestamptz DEFAULT now() NOT NULL,
+  owner_user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
+  PRIMARY KEY (connected_account_id, external_key),
+  CONSTRAINT chk_ingest_triage_external_key CHECK (
+    external_key ~ '^email:[0-9a-f]{32}:[0-9a-f]{24}$'
+    AND external_key ~~ (('email:' || replace(connected_account_id::text, '-', '')) || ':%')
+    OR external_key ~ '^paperless:[0-9a-f]{32}:[0-9]{1,12}$'
+    AND external_key ~~ (('paperless:' || replace(connected_account_id::text, '-', '')) || ':%')
+  )
+);
+CREATE INDEX idx_ingest_email_triage_owner_key ON ingest.email_triage (owner_user_id, external_key);
+CREATE INDEX idx_ingest_email_triage_owner_connected_account
+ON ingest.email_triage (owner_user_id, connected_account_id);
+ALTER TABLE ingest.email_triage ENABLE ROW LEVEL SECURITY;
+COMMENT ON TABLE ingest.email_triage IS
+'Per-user hash-only triage state (dismissed/skipped feed items). Stores only connected-account-bound email:<connected_account32>:<hash24> or paperless:<connected_account32>:<doc_id> keys (zero subject, sender, title, or body). Row rules limit access to the owner.';
+
+CREATE TABLE ingest.audit_log (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  occurred_at timestamptz DEFAULT now() NOT NULL,
+  owner_role text NOT NULL,
+  connected_account_id uuid,
+  action context.audit_action NOT NULL,
+  actor text NOT NULL CHECK (btrim(actor) <> ''),
+  auth_key_id text,
+  session_jti text,
+  enc_key_id text,
+  details jsonb DEFAULT '{}' NOT NULL CHECK (jsonb_typeof(details) = 'object'),
+  owner_user_id uuid REFERENCES context.users (id) ON DELETE RESTRICT
+);
+CREATE INDEX idx_ingest_audit_log_owner ON ingest.audit_log (owner_role, occurred_at DESC);
+CREATE INDEX idx_ingest_audit_log_owner_user_id ON ingest.audit_log (owner_user_id, occurred_at DESC);
+CREATE INDEX idx_ingest_audit_log_connected_account ON ingest.audit_log (connected_account_id, occurred_at DESC)
+WHERE connected_account_id IS NOT null;
+ALTER TABLE ingest.audit_log ENABLE ROW LEVEL SECURITY;
+COMMENT ON TABLE ingest.audit_log IS
+'Append-only audit log for connected account authentication, connected account mutations, and sync runs with non-secret key/session attribution. The server can only add entries; never logs passwords, cookies, or ciphertext.';
+
+CREATE TABLE mcp.setup_drafts (
+  digest context.token_hash PRIMARY KEY,
+  owner_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,
+  payload jsonb NOT NULL,
+  issued_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
+  CONSTRAINT setup_drafts_check CHECK (expires_at > issued_at)
+);
+CREATE INDEX setup_drafts_owner ON mcp.setup_drafts (owner_id, issued_at);
+CREATE INDEX setup_drafts_expiry ON mcp.setup_drafts (expires_at);
+ALTER TABLE mcp.setup_drafts ENABLE ROW LEVEL SECURITY;

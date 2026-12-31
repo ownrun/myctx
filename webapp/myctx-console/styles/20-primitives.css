@@ -34,9 +34,9 @@
 .empty-state p { margin: 0 auto 18px; max-width: 380px; font-size: 13px; color: var(--muted); }
 .quick-starts { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 
-.plugin-row { padding: 0 8px 0 0; transition: background-color 0.12s ease; }
+.connected-account-row { padding: 0 8px 0 0; transition: background-color 0.12s ease; }
 
-.plugin-row-trigger {
+.connected-account-row-trigger {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -190,7 +190,7 @@
 
 .btn:focus-visible,
 .toolbar-btn:focus-visible,
-.plugin-row-trigger:focus-visible,
+.connected-account-row-trigger:focus-visible,
 .related-row-trigger:focus-visible,
 .provenance-link:focus-visible,
 .search-clear:focus-visible,

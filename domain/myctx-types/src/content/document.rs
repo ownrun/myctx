@@ -338,7 +338,7 @@ impl ExternalKey {
         self.as_ref()
     }
 
-    /// `email|thread|paperless:<plugin id>:...` names a plugin record. Any other key is a
+    /// `email|thread|paperless:<connected_account id>:...` names a connected account record. Any other key is a
     /// person's own. Keep in step with `records_import_key`.
     pub fn is_import(&self) -> bool {
         let mut parts = self.as_str().splitn(3, ':');

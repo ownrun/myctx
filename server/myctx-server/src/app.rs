@@ -6,10 +6,10 @@ use axum::Router;
 use myctx_access::Access;
 use myctx_config::Config;
 use myctx_config::search::search_options;
+use myctx_connector_host::{ConnectedAccountsHandle, Connections};
 use myctx_db::db::DbPools;
 use myctx_identity::{OAuthState, SignIns};
 use myctx_mcp::ToolDeps;
-use myctx_plugin_host::{Connections, PluginsHandle};
 use myctx_records::Records;
 use myctx_records::changes::Changes;
 use myctx_search::Search;
@@ -24,7 +24,7 @@ pub struct ServerComponents {
     pub pools: DbPools,
     pub oauth: Arc<OAuthState>,
     pub files: Arc<FilesState>,
-    pub plugins: Option<PluginsHandle>,
+    pub connected_accounts: Option<ConnectedAccountsHandle>,
 }
 
 /// Create the services, and give them to the web server and to the tools of assistants.
@@ -34,7 +34,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         pools,
         oauth,
         files,
-        plugins,
+        connected_accounts,
     } = components;
 
     let access = Access::new(pools.clone());
@@ -42,7 +42,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let changes = Changes::new(pools.clone(), config.server.trash_days);
     let search = Search::new(Arc::new(search_options(&config)), pools.clone());
     let sign_ins = SignIns::new(pools.clone());
-    let connections = Connections::new(pools.clone(), crate::plugins::plugins());
+    let connections = Connections::new(pools.clone(), crate::connectors::connectors());
     let mcp = myctx_mcp::streamable_http_service(ToolDeps {
         options: Arc::new(mcp_options(&config)?),
         access: access.clone(),
@@ -51,7 +51,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         search: search.clone(),
         connections: connections.clone(),
         transfers: files.transfers.clone(),
-        plugins: plugins.clone(),
+        connected_accounts: connected_accounts.clone(),
     })?;
     let transfers = files.transfers.clone();
     let has_stores = !config.files.stores.is_empty();
@@ -65,7 +65,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         connections,
         oauth,
         files,
-        plugins,
+        connected_accounts,
         mcp,
         ready: Arc::new(move || Box::pin(readiness(pools.clone(), transfers.clone(), has_stores))),
     })
@@ -201,7 +201,7 @@ blob_dir = "{}"
             pools,
             oauth,
             files,
-            plugins: None,
+            connected_accounts: None,
         })?;
         Ok((app, config, blob_dir))
     }
@@ -530,7 +530,7 @@ blob_dir = "{}"
     {
         let (app, _config, _blob_dir) = test_app()?;
 
-        // 1. Root Console UI & assets are always mounted even when `[plugins] enabled = false`.
+        // 1. Root Console UI & assets are always mounted even when `[connectors] enabled = false`.
         let root_resp = app
             .clone()
             .oneshot(Request::builder().uri("/").body(Body::empty())?)
@@ -625,7 +625,7 @@ blob_dir = "{}"
         let me_body: serde_json::Value =
             serde_json::from_slice(&to_bytes(me_resp.into_body(), 4096).await?)?;
         assert_eq!(me_body["authenticated"], false);
-        assert_eq!(me_body["plugins_enabled"], false);
+        assert_eq!(me_body["connectors_enabled"], false);
         assert!(me_body.get("is_admin").is_none());
         assert!(me_body.get("can_access_vault").is_none());
         assert!(me_body.get("admin_ui_enabled").is_none());
@@ -676,12 +676,12 @@ blob_dir = "{}"
             assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{method} {path}");
         }
 
-        // 5. Plugin-specific endpoints return 404 JSON when plugins are disabled.
+        // 5. Connected account-specific endpoints return 404 JSON when connected accounts are disabled.
         let draft_resp = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/api/plugins/draft/test-tok")
+                    .uri("/api/connected-accounts/draft/test-tok")
                     .body(Body::empty())?,
             )
             .await?;
@@ -690,7 +690,7 @@ blob_dir = "{}"
             serde_json::from_slice(&to_bytes(draft_resp.into_body(), 4096).await?)?;
         assert_eq!(
             draft_json["error"]["message"],
-            "Plugins are not enabled on this server."
+            "Connected accounts are not enabled on this server."
         );
 
         // 6. /oauth/callback, /invite/*, and /f/* remain wired.
@@ -912,7 +912,7 @@ recipients = ["{pub_rec}"]
             pools,
             oauth,
             files,
-            plugins: None,
+            connected_accounts: None,
         })?;
 
         // 1. Both local stores healthy -> blob_store == "ok"

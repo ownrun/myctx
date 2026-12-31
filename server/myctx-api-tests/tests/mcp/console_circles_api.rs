@@ -182,7 +182,7 @@ async fn run_flow_15a_circles_api(
     );
     for csrf in [None, Some("forged-csrf-token")] {
         assert_eq!(
-            env.plugins_api(
+            env.connected_accounts_api(
                 Method::POST,
                 "/api/circles",
                 Some(&alice.cookie),
@@ -538,7 +538,7 @@ async fn run_flow_15b_document_access(
     let body = |with: Value| named([&sec_document_id], with);
     let bob_reads = body(json!({ "member": env.bob_role, "role": "read" }))?;
     assert_eq!(
-        env.plugins_api(
+        env.connected_accounts_api(
             Method::POST,
             RECORD_ACCESS,
             Some(&alice.cookie),
@@ -945,7 +945,7 @@ async fn run_flow_15e_document_links_api(
     // 2. Unauthenticated 401 & missing-CSRF 403 guards
     for method in [Method::POST, Method::DELETE] {
         assert_eq!(
-            env.plugins_api(
+            env.connected_accounts_api(
                 method.clone(),
                 &src_links_path,
                 None,
@@ -957,7 +957,7 @@ async fn run_flow_15e_document_links_api(
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(
-            env.plugins_api(
+            env.connected_accounts_api(
                 method,
                 &src_links_path,
                 Some(&alice.cookie),

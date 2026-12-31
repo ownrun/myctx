@@ -50,7 +50,7 @@ pub fn list_query(query: RecordsQuery, caller: &Username) -> Result<ListQuery, T
             attached: query.attached,
             sensitive: query.sensitive,
             origin: query.origin,
-            plugin_prefix: query.plugin_prefix,
+            connected_account_prefix: query.connected_account_prefix,
             shared_with: query.shared_with.map(|name| SharedWith::new(name, caller)),
         },
         sort: query.sort,

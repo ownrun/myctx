@@ -9,9 +9,9 @@ use crate::files::{
     DEFAULT_UPLOAD_CUTOFF_BYTES,
 };
 use crate::limits::{
-    BlobBytes, ChunksPerPart, ConcurrentTransfers, DirectUploadBytes, DownloadTtl,
-    EligibilityRecheckTtl, FreshAuthTtl, InitialMessages, MessageBytes, MultipartSessionTtl,
-    OpenUploads, PluginsPerUser, PollInterval, PollTick, PoolConnections, SessionAbsoluteTtl,
+    BlobBytes, ChunksPerPart, ConcurrentTransfers, ConnectedAccountsPerUser, DirectUploadBytes,
+    DownloadTtl, EligibilityRecheckTtl, FreshAuthTtl, InitialMessages, MessageBytes,
+    MultipartSessionTtl, OpenUploads, PollInterval, PollTick, PoolConnections, SessionAbsoluteTtl,
     SessionIdleTtl, StatementTimeout, UploadCutoff, unwrap_in_const,
 };
 
@@ -108,20 +108,20 @@ pub fn default_allow_inline_images() -> bool {
 pub fn default_max_capabilities() -> usize {
     10_000
 }
-pub fn default_plugins_poll_tick() -> PollTick {
+pub fn default_connectors_poll_tick() -> PollTick {
     const { unwrap_in_const(&PollTick::try_new(Duration::from_secs(30))) }
 }
-pub fn default_plugins_poll_interval() -> PollInterval {
+pub fn default_connectors_poll_interval() -> PollInterval {
     const { unwrap_in_const(&PollInterval::try_new(Duration::from_secs(300))) }
 }
-pub fn default_plugins_max_message_bytes() -> MessageBytes {
+pub fn default_connectors_max_message_bytes() -> MessageBytes {
     const { unwrap_in_const(&MessageBytes::try_new(26_214_400)) }
 }
-pub fn default_plugins_max_initial_messages() -> InitialMessages {
+pub fn default_connectors_max_initial_messages() -> InitialMessages {
     const { unwrap_in_const(&InitialMessages::try_new(50)) }
 }
-pub fn default_plugins_max_plugins_per_user() -> PluginsPerUser {
-    const { unwrap_in_const(&PluginsPerUser::try_new(10)) }
+pub fn default_connectors_max_connected_accounts_per_user() -> ConnectedAccountsPerUser {
+    const { unwrap_in_const(&ConnectedAccountsPerUser::try_new(10)) }
 }
 
 pub fn default_upload_cutoff_bytes() -> UploadCutoff {

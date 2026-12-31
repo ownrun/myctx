@@ -6,7 +6,7 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::auth::{AuthProviderView, MeResponse, UploadCapabilitiesView};
-use myctx_console_api::plugins::{PluginDefaultsView, PluginView};
+use myctx_console_api::connected_accounts::{ConnectedAccountDefaultsView, ConnectedAccountView};
 use myctx_console_api::search::{
     ContentDocumentSummary, ContentOverviewResponse, RecordsQuery, TagSummary,
 };
@@ -20,7 +20,9 @@ use super::browser::{
 use crate::api::transfers::upload::clear_stored_sessions;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::pages::records::trash::TrashDays;
-use crate::pages::settings::plugins::{BoundPluginDraft, bind_plugin_draft};
+use crate::pages::settings::connected_accounts::{
+    BoundConnectedAccountDraft, bind_connected_account_draft,
+};
 use crate::routes::{
     ConsoleRoute, FlashKind, FlashMessage, SettingsRoute, SettingsTab, ThemeMode,
     is_auth_redirect_error, is_safe_external_nav_url,
@@ -88,11 +90,11 @@ pub(super) struct SignedInSession {
     pub account_initial: String,
     pub target_space: SpaceName,
     pub csrf_token: String,
-    pub plugins_enabled: bool,
+    pub connectors_enabled: bool,
     pub oidc_display_name: String,
     pub uploads: UploadCapabilitiesView,
     pub trash_days: TrashDays,
-    pub plugin_defaults: PluginDefaultsView,
+    pub connected_account_defaults: ConnectedAccountDefaultsView,
     pub api: ConsoleApi,
 }
 
@@ -152,12 +154,12 @@ pub(super) struct AppState {
     pub set_flash_state: WriteSignal<Option<FlashMessage>>,
     pub editor_unsaved: ReadSignal<bool>,
     pub set_editor_unsaved: WriteSignal<bool>,
-    pub plugins: ReadSignal<Vec<PluginView>>,
-    pub set_plugins: WriteSignal<Vec<PluginView>>,
+    pub connected_accounts: ReadSignal<Vec<ConnectedAccountView>>,
+    pub set_connected_accounts: WriteSignal<Vec<ConnectedAccountView>>,
     pub pending_draft_token: ReadSignal<Option<String>>,
     pub set_pending_draft_token: WriteSignal<Option<String>>,
-    pub pending_draft: ReadSignal<Option<BoundPluginDraft>>,
-    pub set_pending_draft: WriteSignal<Option<BoundPluginDraft>>,
+    pub pending_draft: ReadSignal<Option<BoundConnectedAccountDraft>>,
+    pub set_pending_draft: WriteSignal<Option<BoundConnectedAccountDraft>>,
     pub sidebar_ref: NodeRef<leptos::html::Aside>,
     pub drawer_close_ref: NodeRef<leptos::html::Button>,
     pub mobile_menu_btn_ref: NodeRef<leptos::html::Button>,
@@ -211,9 +213,10 @@ impl AppState {
             signal(Vec::<(ConsoleRoute, String)>::new());
         let (flash, set_flash_state) = signal(initial_flash);
         let (editor_unsaved, set_editor_unsaved) = signal(false);
-        let (plugins, set_plugins) = signal(Vec::<PluginView>::new());
+        let (connected_accounts, set_connected_accounts) =
+            signal(Vec::<ConnectedAccountView>::new());
         let (pending_draft_token, set_pending_draft_token) = signal(initial_draft_token);
-        let (pending_draft, set_pending_draft) = signal(Option::<BoundPluginDraft>::None);
+        let (pending_draft, set_pending_draft) = signal(Option::<BoundConnectedAccountDraft>::None);
 
         let sidebar_ref = NodeRef::<leptos::html::Aside>::new();
         let drawer_close_ref = NodeRef::<leptos::html::Button>::new();
@@ -280,8 +283,8 @@ impl AppState {
             set_flash_state,
             editor_unsaved,
             set_editor_unsaved,
-            plugins,
-            set_plugins,
+            connected_accounts,
+            set_connected_accounts,
             pending_draft_token,
             set_pending_draft_token,
             pending_draft,
@@ -358,15 +361,15 @@ impl AppState {
                 Ok(MeResponse::SignedIn {
                     user,
                     csrf_token,
-                    plugins_enabled,
-                    plugins: initial_plugins,
+                    connectors_enabled,
+                    connected_accounts: initial_connected_accounts,
                     ..
                 }) => {
                     set_document_title(&format!("myctx - {user}"));
                     Some((
                         csrf_token.clone(),
-                        *plugins_enabled,
-                        initial_plugins.clone(),
+                        *connectors_enabled,
+                        initial_connected_accounts.clone(),
                     ))
                 }
                 Ok(MeResponse::SignedOut { .. }) => {
@@ -386,11 +389,13 @@ impl AppState {
                     None
                 }
             };
-            if let Some((_, _, initial_plugins)) = &signed_in_info {
-                let _ = self.set_plugins.try_set(initial_plugins.clone());
+            if let Some((_, _, initial_connected_accounts)) = &signed_in_info {
+                let _ = self
+                    .set_connected_accounts
+                    .try_set(initial_connected_accounts.clone());
             }
             let _ = self.set_me.try_set(Some(res));
-            if let Some((token, plugins_enabled, initial_plugins)) = signed_in_info {
+            if let Some((token, connectors_enabled, initial_connected_accounts)) = signed_in_info {
                 self.load_overview(token.clone());
                 let cur_route = self.route.get_untracked();
                 if !matches!(
@@ -409,7 +414,7 @@ impl AppState {
                             .as_ref()
                             .is_some_and(|(seq, arc)| arc.load(Ordering::Acquire) == *seq)
                     };
-                    if !plugins_enabled {
+                    if !connectors_enabled {
                         if nav_unchanged() {
                             let fallback = ConsoleRoute::all_records();
                             replace_browser_route_indexed(&fallback, self.history_idx.get_value());
@@ -417,21 +422,27 @@ impl AppState {
                         }
                         self.show_flash(
                             FlashKind::Err,
-                            "Plugins are not enabled on this server.".to_string(),
+                            "Connected accounts are not enabled on this server.".to_string(),
                         );
                     } else {
                         let authed_client = ConsoleApi::new(token);
-                        match authed_client.consume_plugin_draft(&draft_tok).await {
+                        match authed_client
+                            .consume_connected_account_draft(&draft_tok)
+                            .await
+                        {
                             Ok(env) => {
                                 if !nav_unchanged() {
                                     return;
                                 }
-                                match bind_plugin_draft(env.draft, &initial_plugins) {
+                                match bind_connected_account_draft(
+                                    env.draft,
+                                    &initial_connected_accounts,
+                                ) {
                                     Ok(bound) => {
                                         let target = bound.target;
-                                        let next = ConsoleRoute::Settings(SettingsRoute::plugins(
-                                            Some(target),
-                                        ));
+                                        let next = ConsoleRoute::Settings(
+                                            SettingsRoute::connected_accounts(Some(target)),
+                                        );
                                         let _ = self.set_pending_draft.try_set(Some(bound));
                                         replace_browser_route_indexed(
                                             &next,
@@ -470,7 +481,7 @@ impl AppState {
         self.dismiss_flash();
         self.set_editor_unsaved.set(false);
         self.set_overview.set(None);
-        self.set_plugins.set(Vec::new());
+        self.set_connected_accounts.set(Vec::new());
         self.set_expanded_spaces.set(BTreeSet::new());
         self.set_space_tags.set(BTreeMap::new());
         self.set_loading_space_tags.set(BTreeSet::new());
@@ -494,14 +505,14 @@ impl AppState {
 
     pub(super) fn complete_sign_out(
         self,
-        plugins_enabled: bool,
+        connectors_enabled: bool,
         oidc_display_name: String,
         logout_url: Option<String>,
     ) {
         self.forget_person();
         self.set_me.set(Some(Ok(MeResponse::SignedOut {
             authenticated: false,
-            plugins_enabled,
+            connectors_enabled,
             oidc_display_name,
         })));
         // Provider navigation can fail or leave this document loaded.
@@ -589,11 +600,11 @@ impl AppState {
         self.set_shortcuts_open.set(true);
     }
 
-    /// The plugins that have something for the feed.
-    pub(super) fn feed_plugins(self) -> Vec<PluginView> {
-        let mut plugins = self.plugins.get();
-        plugins.retain(|plugin| feed_of(plugin.kind()).is_some());
-        plugins
+    /// The connected accounts that have something for the feed.
+    pub(super) fn feed_connected_accounts(self) -> Vec<ConnectedAccountView> {
+        let mut connected_accounts = self.connected_accounts.get();
+        connected_accounts.retain(|connected_account| feed_of(connected_account.kind()).is_some());
+        connected_accounts
     }
 
     pub(super) fn navigate_checked(self, next: ConsoleRoute) -> bool {
@@ -811,12 +822,14 @@ impl AppState {
                             self.navigate(ConsoleRoute::Circles { circle: None });
                         }
                         ConsoleRoute::Settings(SettingsRoute {
-                            tab: SettingsTab::Plugins,
-                            plugin: Some(_),
+                            tab: SettingsTab::ConnectedAccounts,
+                            connected_account: Some(_),
                             ..
                         }) => {
                             ev.prevent_default();
-                            self.navigate(ConsoleRoute::Settings(SettingsRoute::plugins(None)));
+                            self.navigate(ConsoleRoute::Settings(
+                                SettingsRoute::connected_accounts(None),
+                            ));
                         }
                         r if r.is_settings_rail_route() => {
                             ev.prevent_default();
@@ -900,7 +913,8 @@ mod tests {
 
     use super::*;
     use crate::routes::{
-        CircleRouteTarget, DocPanel, FeedStatusFilter, HistoryMode, ListFilter, PluginRouteTarget,
+        CircleRouteTarget, ConnectedAccountRouteTarget, DocPanel, FeedStatusFilter, HistoryMode,
+        ListFilter,
     };
 
     #[test]
@@ -972,7 +986,7 @@ mod tests {
 
         assert_eq!(
             ActivePage::from_route(&ConsoleRoute::Feed {
-                plugin: Some(myctx_types::PluginUuid::from_non_nil(
+                connected_account: Some(myctx_types::ConnectedAccountUuid::from_non_nil(
                     uuid::Uuid::from_u128(3),
                 )?),
                 status: FeedStatusFilter::New,
@@ -998,9 +1012,9 @@ mod tests {
             ActivePage::Settings
         );
         assert_eq!(
-            ActivePage::from_route(&ConsoleRoute::Settings(SettingsRoute::plugins(Some(
-                PluginRouteTarget::New
-            )))),
+            ActivePage::from_route(&ConsoleRoute::Settings(SettingsRoute::connected_accounts(
+                Some(ConnectedAccountRouteTarget::New)
+            ))),
             ActivePage::Settings
         );
         assert_eq!(

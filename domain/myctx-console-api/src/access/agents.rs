@@ -160,7 +160,7 @@ pub struct QuestionView {
 /// The secret that an assistant asks for, as the saved list of the password manager names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskedPasswordView {
-    pub plugin: String,
+    pub connected_account: String,
     pub item: String,
     pub username: Option<String>,
     /// Such as `password`, `totp` or `custom.1`.

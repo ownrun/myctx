@@ -14,7 +14,9 @@ use crate::access::{
     InviteCircleMemberRequest, MoveRecordsRequest, QuestionView, RecordLevel, RecordReadView,
 };
 use crate::auth::{ConsoleFlashError, LinkIdentityPayload, MeResponse, UploadCapabilitiesView};
-use crate::plugins::{EmailImportStatusWire, ImapTlsModeWire, PluginPayload, SyncModeWire};
+use crate::connected_accounts::{
+    ConnectedAccountPayload, EmailImportStatusWire, ImapTlsModeWire, SyncModeWire,
+};
 use crate::records::{CreateDocumentLinkRequest, UpdateContentDocumentRequest};
 use crate::search::RecordsQuery;
 use crate::transfers::{FileStorageKind, MultipartInitRequest, UploadFileQuery, UploadedFileView};
@@ -51,7 +53,7 @@ fn mail_settings(folder: &str) -> Result<serde_json::Value, serde_json::Error> {
 }
 
 #[test]
-fn plugin_debug_redacts_sensitive_fields() -> TestResult {
+fn connected_account_debug_redacts_sensitive_fields() -> TestResult {
     [
         serde_json::json!({ "imap": {
             "settings": mail_settings("INBOX")?,
@@ -72,7 +74,7 @@ fn plugin_debug_redacts_sensitive_fields() -> TestResult {
     .into_iter()
     .try_for_each(|system| {
         let sent = serde_json::json!({ "name": "Mine", "enabled": true, "system": system });
-        let payload: PluginPayload = serde_json::from_value(sent)?;
+        let payload: ConnectedAccountPayload = serde_json::from_value(sent)?;
         let shown = format!("{payload:?}");
         assert!(shown.contains("Mine") && !shown.contains("the-secret"), "{shown}");
         // The secret still reaches the server.
@@ -110,7 +112,7 @@ fn request_structs_reject_unknown_fields() {
 fn me_response_distinguishes_signed_in_and_signed_out() -> TestResult {
     let signed_out = MeResponse::SignedOut {
         authenticated: false,
-        plugins_enabled: false,
+        connectors_enabled: false,
         oidc_display_name: "Dex".to_string(),
     };
     let json = serde_json::to_string(&signed_out)?;
@@ -119,7 +121,7 @@ fn me_response_distinguishes_signed_in_and_signed_out() -> TestResult {
 
     let signed_in = MeResponse::SignedIn {
         authenticated: true,
-        plugins_enabled: true,
+        connectors_enabled: true,
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
         user: Username::try_new("alice")?,
         display_name: myctx_types::DisplayName::try_new("Alice")?,
@@ -134,7 +136,7 @@ fn me_response_distinguishes_signed_in_and_signed_out() -> TestResult {
         },
         trash_days: 30,
         defaults: None,
-        plugins: Vec::new(),
+        connected_accounts: Vec::new(),
     };
     let in_json = serde_json::to_string(&signed_in)?;
     let in_back: MeResponse = serde_json::from_str(&in_json)?;
@@ -145,7 +147,7 @@ fn me_response_distinguishes_signed_in_and_signed_out() -> TestResult {
 }
 
 #[test]
-fn plugin_wire_enums_match_expected_json_values() -> TestResult {
+fn connected_account_wire_enums_match_expected_json_values() -> TestResult {
     assert_eq!(
         serde_json::to_string(&ImapTlsModeWire::StartTls)?,
         "\"starttls\""
@@ -203,24 +205,28 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
         .is_err()
     );
 
-    let hidden: crate::plugins::ItemsPayload = serde_json::from_value(serde_json::json!({
-        "items": ["  WyJhIl0  "]
-    }))?;
+    let hidden: crate::connected_accounts::ItemsPayload =
+        serde_json::from_value(serde_json::json!({
+            "items": ["  WyJhIl0  "]
+        }))?;
     assert_eq!(hidden.items[0].as_str(), "WyJhIl0");
     ["   ", "a b", "WyJhIl0=", "a/b"]
         .into_iter()
         .for_each(|bad| {
             let bad = serde_json::json!({ "items": [bad] });
-            assert!(serde_json::from_value::<crate::plugins::ItemsPayload>(bad).is_err());
+            assert!(
+                serde_json::from_value::<crate::connected_accounts::ItemsPayload>(bad).is_err()
+            );
         });
 
-    let prefix = myctx_types::PluginPrefix::from_email_external_key("email:0194F0A01111:42");
+    let prefix =
+        myctx_types::ConnectedAccountPrefix::from_email_external_key("email:0194F0A01111:42");
     assert_eq!(prefix.as_ref().map(|p| p.as_str()), Some("0194f0a01111"));
     assert_eq!(
         prefix.map(|p| p.email_external_key_prefix()).as_deref(),
         Some("email:0194f0a01111:")
     );
-    assert!(myctx_types::PluginPrefix::try_new("xyz").is_err());
+    assert!(myctx_types::ConnectedAccountPrefix::try_new("xyz").is_err());
 
     let renamed: AgentNameRequest = serde_json::from_value(serde_json::json!({
         "name": "  Work Bot  "
@@ -391,39 +397,41 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
 }
 
 #[test]
-fn plugin_feed_preview_and_import_views_deserialize_cleanly()
+fn connected_account_feed_preview_and_import_views_deserialize_cleanly()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::plugins::{
-        EmailFeedResponse, ImportEmailOutcomeView, ImportEmailStatusWire, ItemPreviewView,
-        ItemsStatusResponse, PluginTestResponse,
+    use crate::connected_accounts::{
+        ConnectedAccountTestResponse, EmailFeedResponse, ImportEmailOutcomeView,
+        ImportEmailStatusWire, ItemPreviewView, ItemsStatusResponse,
     };
 
     let src_id = Uuid::now_v7();
     let doc_id = Uuid::now_v7();
 
-    let imap_test: PluginTestResponse =
+    let imap_test: ConnectedAccountTestResponse =
         serde_json::from_value(serde_json::json!({ "folders": ["INBOX", "Sent"] }))?;
     assert!(
-        matches!(imap_test, PluginTestResponse::Imap(mail) if mail.folders == ["INBOX", "Sent"])
+        matches!(imap_test, ConnectedAccountTestResponse::Imap(mail) if mail.folders == ["INBOX", "Sent"])
     );
 
-    let pl_test: PluginTestResponse = serde_json::from_value(serde_json::json!({
+    let pl_test: ConnectedAccountTestResponse = serde_json::from_value(serde_json::json!({
         "ok": true,
         "document_count": 12,
         "tags": ["tax", "medical"]
     }))?;
-    assert!(matches!(pl_test, PluginTestResponse::Paperless(server)
-        if server.document_count == 12 && server.tags.len() == 2));
+    assert!(
+        matches!(pl_test, ConnectedAccountTestResponse::Paperless(server)
+        if server.document_count == 12 && server.tags.len() == 2)
+    );
 
     // Empty objects must not be accepted as valid test or feed responses.
-    assert!(serde_json::from_value::<PluginTestResponse>(serde_json::json!({})).is_err());
+    assert!(serde_json::from_value::<ConnectedAccountTestResponse>(serde_json::json!({})).is_err());
     assert!(serde_json::from_value::<EmailFeedResponse>(serde_json::json!({})).is_err());
 
     let feed: EmailFeedResponse = serde_json::from_value(serde_json::json!({
         "cached": false,
-        "plugins": [{
-            "plugin_id": src_id,
-            "plugin_name": "Personal Gmail",
+        "connected_accounts": [{
+            "connected_account_id": src_id,
+            "connected_account_name": "Personal Gmail",
             "kind": "imap",
             "folder": "INBOX",
             "ok": true,
@@ -433,8 +441,8 @@ fn plugin_feed_preview_and_import_views_deserialize_cleanly()
         }],
         "counts": { "new": 1, "imported": 0, "dismissed": 0, "archived": 0, "total": 1 },
         "messages": [{
-            "plugin_id": src_id,
-            "plugin_name": "Personal Gmail",
+            "connected_account_id": src_id,
+            "connected_account_name": "Personal Gmail",
             "kind": "imap",
             "item": "WyJhIl0",
             "from": "Lee <lee@example.com>",
@@ -461,8 +469,8 @@ fn plugin_feed_preview_and_import_views_deserialize_cleanly()
 
     let email_prev: ItemPreviewView = serde_json::from_value(serde_json::json!({
         "kind": "imap",
-        "plugin_id": src_id,
-        "plugin_name": "Personal Gmail",
+        "connected_account_id": src_id,
+        "connected_account_name": "Personal Gmail",
         "folder": "INBOX",
         "from": "Lee <lee@example.com>",
         "subject": "Quarterly receipt",
@@ -483,8 +491,8 @@ fn plugin_feed_preview_and_import_views_deserialize_cleanly()
 
     let pl_prev: ItemPreviewView = serde_json::from_value(serde_json::json!({
         "kind": "paperless",
-        "plugin_id": src_id,
-        "plugin_name": "Home Paperless",
+        "connected_account_id": src_id,
+        "connected_account_name": "Home Paperless",
         "title": "Clinic Bill",
         "correspondent": "City Clinic",
         "document_type": "Invoice",
@@ -527,7 +535,7 @@ fn enum_string_and_serde_representations_stay_in_lockstep() -> Result<(), Box<dy
     use serde::Serialize;
     use serde::de::DeserializeOwned;
 
-    use crate::plugins::{ImportEmailStatusWire, PluginKindWire};
+    use crate::connected_accounts::{ConnectorKindWire, ImportEmailStatusWire};
 
     fn assert_lockstep_variants<T>(variants: &[T]) -> Result<(), Box<dyn std::error::Error>>
     where
@@ -559,7 +567,7 @@ fn enum_string_and_serde_representations_stay_in_lockstep() -> Result<(), Box<dy
         })
     }
 
-    assert_lockstep_variants(PluginKindWire::VARIANTS)?;
+    assert_lockstep_variants(ConnectorKindWire::VARIANTS)?;
     assert_lockstep_variants(ImapTlsModeWire::VARIANTS)?;
     assert_lockstep_variants(SyncModeWire::VARIANTS)?;
     assert_lockstep_variants(EmailImportStatusWire::VARIANTS)?;
@@ -575,7 +583,7 @@ fn enum_string_and_serde_representations_stay_in_lockstep() -> Result<(), Box<dy
     assert_lockstep_variants(myctx_types::DocumentSortOrder::VARIANTS)?;
     assert_lockstep_variants(myctx_types::DocumentLinkDirection::VARIANTS)?;
     assert_lockstep_variants(myctx_types::RelatedDocumentKind::VARIANTS)?;
-    assert_lockstep_variants(myctx_types::PluginStatusFilter::VARIANTS)?;
+    assert_lockstep_variants(myctx_types::ConnectedAccountStatusFilter::VARIANTS)?;
     assert_lockstep_variants(ApprovalTime::VARIANTS)?;
     assert_lockstep_variants(RecordLevel::VARIANTS)?;
     assert_lockstep_variants(myctx_types::RecordKind::VARIANTS)?;
@@ -619,7 +627,7 @@ fn an_import_key_marks_an_email() -> TestResult {
 fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResult {
     use crate::access::{DocumentCircleView, DocumentMemberView};
     use crate::auth::{AuthProviderView, ProviderRegistrationMode};
-    use crate::plugins::{PluginKindWire, PluginView};
+    use crate::connected_accounts::{ConnectedAccountView, ConnectorKindWire};
     use crate::transfers::{MultipartStatusResponse, MultipartUploadStatus};
 
     let member: DocumentMemberView = serde_json::from_value(serde_json::json!({
@@ -710,7 +718,7 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
     );
 
     let view = |system: &str| {
-        serde_json::from_value::<PluginView>(serde_json::json!({
+        serde_json::from_value::<ConnectedAccountView>(serde_json::json!({
             "id": id,
             "name": "Archive",
             "username": "",
@@ -721,9 +729,9 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
         }))
     };
     let src = view("paperless")?;
-    assert_eq!(src.kind(), PluginKindWire::Paperless);
+    assert_eq!(src.kind(), ConnectorKindWire::Paperless);
     assert!(src.folders().is_empty());
-    assert_eq!(view("bitwarden")?.kind(), PluginKindWire::Bitwarden);
+    assert_eq!(view("bitwarden")?.kind(), ConnectorKindWire::Bitwarden);
     assert!(view("dropbox").is_err());
     Ok(())
 }
@@ -935,7 +943,7 @@ fn auth_wire_views_validate_typed_oidc_and_display_fields() -> TestResult {
     // Control characters in MeResponse::SignedIn.display_name prevent SignedIn deserialization.
     let mut me = serde_json::json!({
         "authenticated": true,
-        "plugins_enabled": false,
+        "connectors_enabled": false,
         "user_id": user_id,
         "user": "alice",
         "display_name": "Alice",
@@ -949,7 +957,7 @@ fn auth_wire_views_validate_typed_oidc_and_display_fields() -> TestResult {
             "max_blob_bytes": 0
         },
         "defaults": null,
-        "plugins": [],
+        "connected_accounts": [],
         "trash_days": 30
     });
     let read = |me: &serde_json::Value| serde_json::from_value::<MeResponse>(me.clone());
@@ -962,7 +970,7 @@ fn auth_wire_views_validate_typed_oidc_and_display_fields() -> TestResult {
 #[test]
 fn entity_uuid_wire_fields_reject_nil_and_invalid_uuids() -> TestResult {
     use crate::auth::WebSessionView;
-    use crate::plugins::ItemSearchPayload;
+    use crate::connected_accounts::ItemSearchPayload;
     use crate::records::ChangeRecordsRequest;
     use crate::transfers::MultipartInitResponse;
 
@@ -1022,10 +1030,12 @@ fn entity_uuid_wire_fields_reject_nil_and_invalid_uuids() -> TestResult {
         .is_err()
     );
 
-    // PluginUuid in ItemSearchPayload
+    // ConnectedAccountUuid in ItemSearchPayload
     assert!(
-        serde_json::from_value::<ItemSearchPayload>(serde_json::json!({ "plugin_id": nil }))
-            .is_err()
+        serde_json::from_value::<ItemSearchPayload>(
+            serde_json::json!({ "connected_account_id": nil })
+        )
+        .is_err()
     );
 
     // Links to a question
@@ -1035,11 +1045,11 @@ fn entity_uuid_wire_fields_reject_nil_and_invalid_uuids() -> TestResult {
 }
 
 #[test]
-fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
+fn typed_handles_connected_account_ids_and_poll_interval_roundtrip() -> TestResult {
     use crate::access::{CircleView, CirclesListResponse};
     use crate::access::{DocumentCircleView, DocumentMemberView};
-    use crate::plugins::{
-        EmailFeedHitView, ItemImportPayload, PluginDefaultsView, SyncOutcomeView,
+    use crate::connected_accounts::{
+        ConnectedAccountDefaultsView, EmailFeedHitView, ItemImportPayload, SyncOutcomeView,
     };
     use crate::records::ContentDocumentLinkMutationResponse;
     use crate::search::{CircleSummary, ContentDocumentLinkView, SpaceSummary};
@@ -1189,8 +1199,8 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
 
     let src_id = Uuid::now_v7();
     let paperless_hit: EmailFeedHitView = serde_json::from_value(serde_json::json!({
-        "plugin_id": src_id,
-        "plugin_name": "Home Paperless",
+        "connected_account_id": src_id,
+        "connected_account_name": "Home Paperless",
         "kind": "paperless",
         "item": "WyJhIl0",
         "subject": "Clinic Bill",
@@ -1207,7 +1217,7 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
     );
 
     // Duration serialized as integer seconds under `poll_interval_secs`.
-    let defaults: PluginDefaultsView = serde_json::from_value(serde_json::json!({
+    let defaults: ConnectedAccountDefaultsView = serde_json::from_value(serde_json::json!({
         "max_initial_messages": 50,
         "poll_interval_secs": 300
     }))?;
@@ -1255,7 +1265,7 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
 
     // SyncOutcomeView.owner_role and AgentView.issuer validation.
     let sync_outcome: SyncOutcomeView = serde_json::from_value(serde_json::json!({
-        "plugin_name": "Inbox",
+        "connected_account_name": "Inbox",
         "owner_role": "alice",
         "fetched_messages": 1,
         "imported_documents": 1,
@@ -1289,46 +1299,50 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
 #[test]
 fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     use myctx_types::{
-        ArchivedFilter, AuditReason, AuthScope, DocumentSortOrder, FileKind, ImapFolder,
-        OidcProviderId, OriginFilter, PluginName, PluginPrefix, SyncPart,
+        ArchivedFilter, AuditReason, AuthScope, ConnectedAccountName, ConnectedAccountPrefix,
+        DocumentSortOrder, FileKind, ImapFolder, OidcProviderId, OriginFilter, SyncPart,
     };
 
     use crate::access::AgentTokenView;
     use crate::access::{CirclesListQuery, OptionalReasonRequest};
     use crate::auth::WebSessionView;
-    use crate::plugins::{EmailFeedPluginStatusView, ItemImportPayload, ItemSearchPayload};
+    use crate::connected_accounts::{
+        EmailFeedConnectedAccountStatusView, ItemImportPayload, ItemSearchPayload,
+    };
     use crate::records::DocumentDetailQuery;
     use crate::search::{OverviewQuery, RecordsQuery};
     use crate::transfers::FileDownloadQuery;
 
     // Only a mailbox has a folder.
     let src_id = Uuid::now_v7();
-    let imap_status: EmailFeedPluginStatusView = serde_json::from_value(serde_json::json!({
-        "plugin_id": src_id,
-        "plugin_name": "Inbox",
-        "kind": "imap",
-        "folder": "INBOX",
-        "ok": true
-    }))?;
+    let imap_status: EmailFeedConnectedAccountStatusView =
+        serde_json::from_value(serde_json::json!({
+            "connected_account_id": src_id,
+            "connected_account_name": "Inbox",
+            "kind": "imap",
+            "folder": "INBOX",
+            "ok": true
+        }))?;
     assert_eq!(imap_status.folder, Some(SyncPart::try_new("INBOX")?));
     assert_eq!(serde_json::to_value(&imap_status)?["folder"], "INBOX");
 
-    let zero_status: EmailFeedPluginStatusView = serde_json::from_value(serde_json::json!({
-        "plugin_id": src_id,
-        "plugin_name": "Paperless",
-        "kind": "paperless",
-        "folder": "",
-        "ok": true
-    }))?;
+    let zero_status: EmailFeedConnectedAccountStatusView =
+        serde_json::from_value(serde_json::json!({
+            "connected_account_id": src_id,
+            "connected_account_name": "Paperless",
+            "kind": "paperless",
+            "folder": "",
+            "ok": true
+        }))?;
     assert_eq!(zero_status.folder, None);
     let sent = serde_json::to_value(&zero_status)?;
     assert_eq!(sent.get("folder"), None);
     assert_eq!(
-        serde_json::from_value::<EmailFeedPluginStatusView>(sent)?,
+        serde_json::from_value::<EmailFeedConnectedAccountStatusView>(sent)?,
         zero_status
     );
 
-    // PluginPayload checks the name and the folders. An open page of an older version still sends one flat list.
+    // ConnectedAccountPayload checks the name and the folders. An open page of an older version still sends one flat list.
     let sent = |name: &str, folder: &str| {
         Ok::<_, serde_json::Error>(
             serde_json::json!({ "name": name, "enabled": true, "system": { "imap": {
@@ -1337,10 +1351,11 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
             } } }),
         )
     };
-    let read = serde_json::from_value::<PluginPayload>;
+    let read = serde_json::from_value::<ConnectedAccountPayload>;
     let payload = read(sent("  Family Inbox  ", "inbox")?)?;
-    assert_eq!(payload.name, PluginName::try_new("Family Inbox")?);
-    let crate::plugins::PluginForm::Imap { settings, .. } = payload.system else {
+    assert_eq!(payload.name, ConnectedAccountName::try_new("Family Inbox")?);
+    let crate::connected_accounts::ConnectedAccountForm::Imap { settings, .. } = payload.system
+    else {
         return Err("expected a mailbox".into());
     };
     assert_eq!(settings.folders, [ImapFolder::try_new("INBOX")?]);
@@ -1366,7 +1381,7 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     misplaced["system"]["imap"]["sync_mode"] = serde_json::json!("manual");
     assert!(read(misplaced).is_err());
 
-    // Folder, link_note and AuditReason of plugins.
+    // Folder, link_note and AuditReason of connected accounts.
     let folder = |folder: &str| {
         serde_json::from_value::<ItemSearchPayload>(serde_json::json!({ "folder": folder }))
             .map(|search| search.folder)
@@ -1470,7 +1485,7 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     let docs_q: RecordsQuery = serde_json::from_value(serde_json::json!({
         "space": " Family ",
         "origin": " EMAIL ",
-        "plugin_prefix": "019A2B3C4D5E",
+        "connected_account_prefix": "019A2B3C4D5E",
         "expiring_within_days": "30",
         "archived": " Only ",
         "file_type": " PDF ",
@@ -1482,8 +1497,8 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     assert_eq!(docs_q.space, Some(SpaceName::try_new("family")?));
     assert_eq!(docs_q.origin, Some(OriginFilter::Email));
     assert_eq!(
-        docs_q.plugin_prefix,
-        Some(PluginPrefix::try_new("019a2b3c4d5e")?)
+        docs_q.connected_account_prefix,
+        Some(ConnectedAccountPrefix::try_new("019a2b3c4d5e")?)
     );
     assert_eq!(docs_q.expiring_within_days, Some(30));
     assert_eq!(docs_q.archived, Some(ArchivedFilter::Only));
@@ -1498,7 +1513,7 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     let docs_blank: RecordsQuery = serde_json::from_value(serde_json::json!({
         "space": "",
         "origin": " ",
-        "plugin_prefix": "",
+        "connected_account_prefix": "",
         "expiring_within_days": "",
         "archived": "",
         "file_type": "",

@@ -5,20 +5,20 @@ use anyhow::{Context, Result};
 use myctx_config::Config;
 use myctx_config::search::search_options;
 use myctx_config::stores;
+use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
 use myctx_db::db::DbPools;
 use myctx_db::options::PoolOptions;
 use myctx_identity::OAuthState;
-use myctx_plugin_host::{PluginSyncEngine, PluginsHandle};
 use myctx_search::options::EmbeddingMode;
 use myctx_transfers::{FileTransfers, FilesState};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
 use crate::app::{ServerComponents, build_app};
+use crate::connectors::connectors;
 use crate::doctor::format_zero_users_hint;
 use crate::options::pool_options;
 use crate::options::{file_options, oauth_options, sync_options};
-use crate::plugins::plugins;
 use crate::self_check::boot_self_check;
 
 // Only repeat read-only initialization. Never replay a migration or serve
@@ -71,7 +71,7 @@ struct Runtime {
     enabled_users: Vec<myctx_db::db::DbUser>,
     oauth: Arc<OAuthState>,
     files: Arc<FilesState>,
-    sync: Option<Arc<PluginSyncEngine>>,
+    sync: Option<Arc<ConnectedAccountSyncEngine>>,
 }
 
 impl Runtime {
@@ -100,12 +100,12 @@ impl Runtime {
             pools.clone(),
             store_registry,
         ));
-        let sync = if config.plugins.are_on(pools.keys().id().is_some()) {
-            Some(Arc::new(PluginSyncEngine::new(
+        let sync = if config.connectors.are_on(pools.keys().id().is_some()) {
+            Some(Arc::new(ConnectedAccountSyncEngine::new(
                 sync_options(&config),
                 pools.clone(),
                 files.transfers.store().clone(),
-                plugins(),
+                connectors(),
             )))
         } else {
             None
@@ -235,13 +235,13 @@ pub async fn serve(
         sync,
     } = runtime;
 
-    let plugins_enabled = sync.is_some();
+    let connectors_enabled = sync.is_some();
     let app = build_app(ServerComponents {
         config: config.clone(),
         pools: pools.clone(),
         oauth,
         files,
-        plugins: sync.map(|sync| PluginsHandle { sync }),
+        connected_accounts: sync.map(|sync| ConnectedAccountsHandle { sync }),
     })?;
 
     let bind_addr = config.server.bind_addr;
@@ -258,7 +258,7 @@ pub async fn serve(
         public_base_url = %config.server.public_base_url_trimmed(),
         external_as_issuer = %config.auth.external_as.issuer,
         enabled_users = enabled_users.len(),
-        plugins_enabled,
+        connectors_enabled,
         "myctx listening"
     );
 

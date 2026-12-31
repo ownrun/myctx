@@ -181,7 +181,7 @@ pub async fn only_selected_in_tx(tx: &mut UserTx) -> Result<bool, ServiceError> 
         .map_err(from_sqlx)
 }
 
-/// Whether the person turned on "Use plugins" and "Use passwords" for this assistant.
+/// Whether the person turned on "Use connected accounts" and "Use passwords" for this assistant.
 pub async fn switches_in_tx(tx: &mut UserTx) -> Result<(bool, bool), ServiceError> {
     sqlx::query_as("SELECT context.may_use_plugins(), context.may_use_passwords()")
         .fetch_one(&mut **tx)
@@ -193,14 +193,14 @@ pub async fn switches_in_tx(tx: &mut UserTx) -> Result<(bool, bool), ServiceErro
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Switch {
     /// Mailboxes and Paperless servers.
-    Plugins,
+    ConnectedAccounts,
     /// Password managers.
     Passwords,
 }
 
-/// Why an assistant cannot use the plugins of the person.
+/// Why an assistant cannot use the connected accounts of the person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoPlugins {
+pub enum NoConnectedAccounts {
     /// The person did not turn on the switch. It can ask for that.
     Off,
     /// The person lets it use only a selection of records and circles.
@@ -209,12 +209,12 @@ pub enum NoPlugins {
     Unidentified,
 }
 
-/// `None` if the caller may use the plugins of this switch.
-pub async fn no_plugins(
+/// `None` if the caller may use the connected accounts of this switch.
+pub async fn no_connected_accounts(
     Access { pools }: &Access,
     caller: &Caller,
     switch: Switch,
-) -> Result<Option<NoPlugins>, ServiceError> {
+) -> Result<Option<NoConnectedAccounts>, ServiceError> {
     let (on, selected, unidentified): (bool, bool, bool) = sqlx::query_as(
         "SELECT CASE WHEN $1 THEN context.may_use_passwords() ELSE context.may_use_plugins() END,
            NOT context.agent_allows_circle(NULL::text),
@@ -226,9 +226,9 @@ pub async fn no_plugins(
     .map_err(from_sqlx)?;
     Ok(match (on, unidentified, selected) {
         (true, ..) => None,
-        (_, true, _) => Some(NoPlugins::Unidentified),
-        (_, _, true) => Some(NoPlugins::Selected),
-        _ => Some(NoPlugins::Off),
+        (_, true, _) => Some(NoConnectedAccounts::Unidentified),
+        (_, _, true) => Some(NoConnectedAccounts::Selected),
+        _ => Some(NoConnectedAccounts::Off),
     })
 }
 

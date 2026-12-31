@@ -1,0 +1,669 @@
+mod input;
+mod views;
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::DefaultBodyLimit;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use myctx_caller::{AuthUser, ServiceError};
+use myctx_connector_host::Settings;
+use myctx_connector_host::draft::{ConnectedAccountDraft, DraftToken};
+use myctx_connector_host::store::{
+    ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
+    ConnectedAccountRecord, delete_connected_account_with_audit, get_user_connected_account,
+    list_user_connected_accounts, toggle_connected_account_enabled_with_audit,
+};
+use myctx_connector_host::sync::{
+    ConnectedAccountSyncEngine, PasswordAnswer, PasswordRequest, SavedPasswordList,
+    SyncAuditContext, SyncOutcome,
+};
+use myctx_console_api::DeletedResponse;
+pub use myctx_console_api::connected_accounts::{
+    ConnectedAccountDefaultsView, ConnectedAccountView,
+};
+use myctx_console_api::connected_accounts::{
+    ConnectedAccountDraftView, ConnectedAccountEnvelope, ConnectedAccountToggleResponse,
+    ConnectedAccountsListEnvelope, DraftEnvelope, ImapTestResponse, ItemImportPayload,
+    ItemPreviewPayload, ItemSearchPayload, ItemsPayload, ItemsStatusResponse,
+    PaperlessTestResponse, PasswordAnswerView, PasswordListResponse, PasswordListView,
+    PasswordRequestView, SyncOutcomeView, SyncResponse,
+};
+use myctx_console_api::endpoints;
+use myctx_identity::WebSessionUser;
+use myctx_records::changes::open_request;
+use myctx_types::{AssistantAction, ConnectorKind, ConnectorSettings, SyncMode, UserId};
+use serde::de::DeserializeOwned;
+
+use self::input::{
+    ConnectedAccountPayload, parse_connected_account_payload, parse_item_import, parse_item_search,
+    preview_limit,
+};
+use self::views::{feed_view, imported_view, preview_view};
+use crate::ConsoleState;
+use crate::http::ConsoleRouter;
+use crate::http::EndpointRouter as _;
+use crate::http::{ApiErr, ApiResult, api_error, api_json, bad_request, parse_json, parse_uuid};
+use crate::session::Session;
+
+pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
+    use std::time::Duration;
+
+    use axum::middleware;
+
+    use crate::http::limited;
+    use crate::session::protected;
+
+    let slow = ConsoleRouter::new()
+        .on(
+            endpoints::SEARCH_CONNECTED_ACCOUNT_ITEMS,
+            post_api_search_items,
+        )
+        .on(
+            endpoints::TEST_CONNECTED_ACCOUNT,
+            post_api_test_connected_account,
+        )
+        .on(
+            endpoints::SYNC_CONNECTED_ACCOUNT,
+            post_api_sync_connected_account,
+        )
+        .on(
+            endpoints::PREVIEW_CONNECTED_ACCOUNT_ITEM,
+            post_api_preview_item,
+        )
+        .on(
+            endpoints::IMPORT_CONNECTED_ACCOUNT_ITEMS,
+            post_api_import_items,
+        )
+        .on(endpoints::REQUEST_PASSWORD_LIST, post_api_request_passwords)
+        .on(endpoints::CHECK_PASSWORD_REQUEST, post_api_check_passwords)
+        .on(endpoints::ASK_PHONE_FOR_PASSWORD, post_api_ask_phone)
+        // An item whose list did not know its import key is fetched.
+        .on(
+            endpoints::DISMISS_CONNECTED_ACCOUNT_ITEMS,
+            post_api_dismiss_items,
+        )
+        .on(
+            endpoints::UNDISMISS_CONNECTED_ACCOUNT_ITEMS,
+            post_api_undismiss_items,
+        );
+    let management = ConsoleRouter::new()
+        .on(endpoints::TAKE_CONNECTED_ACCOUNT_DRAFT, get_api_draft)
+        .on(
+            endpoints::LIST_CONNECTED_ACCOUNTS,
+            get_api_connected_accounts,
+        )
+        .on(
+            endpoints::CREATE_CONNECTED_ACCOUNT,
+            post_api_create_connected_account,
+        )
+        .on(
+            endpoints::UPDATE_CONNECTED_ACCOUNT,
+            put_api_update_connected_account,
+        )
+        .on(
+            endpoints::DELETE_CONNECTED_ACCOUNT,
+            delete_api_connected_account,
+        )
+        .on(
+            endpoints::TOGGLE_CONNECTED_ACCOUNT,
+            post_api_toggle_connected_account,
+        )
+        .on(endpoints::GET_PASSWORD_LIST, get_api_passwords);
+    let guard = |routes: ConsoleRouter| {
+        if state.connected_accounts.is_some() {
+            protected(routes, state).layer(DefaultBodyLimit::max(64 * 1024))
+        } else {
+            routes.route_layer(middleware::from_fn(
+                |_: axum::extract::Request, _: middleware::Next| async {
+                    connected_accounts_disabled_response()
+                },
+            ))
+        }
+    };
+
+    limited(guard(slow), 4, Duration::from_secs(120)).merge(limited(
+        guard(management),
+        16,
+        Duration::from_secs(30),
+    ))
+}
+
+fn connected_account_view(
+    src: &ConnectedAccountRecord,
+    username: Option<String>,
+) -> Result<ConnectedAccountView, ServiceError> {
+    Ok(ConnectedAccountView {
+        id: src.id,
+        name: src.name.as_str().to_string(),
+        username: username.unwrap_or_default(),
+        settings: match src.kind {
+            ConnectorKind::Imap => ConnectorSettings::Imap(read_settings(&src.settings)?),
+            ConnectorKind::Paperless => ConnectorSettings::Paperless(read_settings(&src.settings)?),
+            ConnectorKind::Bitwarden => ConnectorSettings::Bitwarden(read_settings(&src.settings)?),
+        },
+        enabled: src.enabled,
+        last_sync_at: src.last_sync_at,
+        last_success_at: src.last_success_at,
+        next_sync_at: src.next_sync_at,
+        last_sync_count: src.last_sync_count,
+        consecutive_errors: src.consecutive_errors,
+        last_error: src.last_error.clone(),
+    })
+}
+
+fn read_settings<T: DeserializeOwned>(settings: &Settings) -> Result<T, ServiceError> {
+    T::deserialize(&settings.saved).map_err(|err| ServiceError::Internal(err.into()))
+}
+
+fn connected_account_draft_view(draft: ConnectedAccountDraft) -> ConnectedAccountDraftView {
+    ConnectedAccountDraftView {
+        connected_account_id: draft.connected_account_id,
+        kind: draft.kind,
+        name: draft.name,
+        base_url: draft.base_url,
+        host: draft.host,
+        username: draft.username,
+        sync_mode: draft.sync_mode,
+        enabled: draft.enabled,
+    }
+}
+
+fn sync_outcome_view(o: &SyncOutcome) -> SyncOutcomeView {
+    SyncOutcomeView {
+        connected_account_name: o.connected_account_name.as_str().to_string(),
+        owner_role: o.owner_role.clone(),
+        fetched_messages: o.fetched_messages,
+        imported_documents: o.imported_documents,
+        attached_files: o.attached_files,
+        skipped_filtered: o.skipped_filtered,
+        skipped_oversized: o.skipped_oversized,
+    }
+}
+
+fn connected_account_username(
+    sync: &ConnectedAccountSyncEngine,
+    src: &ConnectedAccountRecord,
+) -> Option<String> {
+    sync.connected_account_username(src)
+        .unwrap_or_else(|_| Some("(unable to decrypt username)".to_string()))
+}
+
+fn ui_sync_audit(auth: &AuthUser) -> SyncAuditContext<'_> {
+    SyncAuditContext {
+        actor: ConnectedAccountAuditActor::Ui,
+        auth_key_id: None,
+        session_jti: auth.caller.credential_id(),
+    }
+}
+
+fn ui_audit(auth: &AuthUser) -> ConnectedAccountAuditMeta<'_> {
+    ConnectedAccountAuditMeta {
+        actor: ConnectedAccountAuditActor::Ui,
+        auth_key_id: None,
+        session_jti: auth.caller.credential_id(),
+        enc_key_id: None,
+    }
+}
+
+fn connected_accounts_disabled_response() -> Response {
+    api_error(
+        StatusCode::NOT_FOUND,
+        "Connected accounts are not enabled on this server.",
+    )
+}
+
+fn require_sync(state: &ConsoleState) -> Result<&Arc<ConnectedAccountSyncEngine>, ApiErr> {
+    state
+        .connected_accounts
+        .as_ref()
+        .map(|s| &s.sync)
+        .ok_or_else(|| connected_accounts_disabled_response().into())
+}
+
+fn connected_account_not_found() -> ApiErr {
+    api_error(StatusCode::NOT_FOUND, "Connected account not found.").into()
+}
+
+pub fn invalidate_feed_cache(state: &ConsoleState, user_id: UserId) {
+    if let Some(services) = &state.connected_accounts {
+        services.sync.invalidate_feed_cache(user_id);
+    }
+}
+
+async fn get_api_draft(
+    State(state): State<Arc<ConsoleState>>,
+    Path(tok): Path<DraftToken>,
+    Session(session): Session,
+) -> ApiResult {
+    state
+        .connected_accounts
+        .as_ref()
+        .ok_or_else(connected_accounts_disabled_response)?;
+    match ConnectedAccountDraft::consume(&state.connections, session.user_id, &tok).await? {
+        Some(draft) => Ok(api_json(
+            StatusCode::OK,
+            &DraftEnvelope {
+                draft: connected_account_draft_view(draft),
+            },
+        )),
+        None => Err(api_error(
+            StatusCode::NOT_FOUND,
+            "Setup link expired, already used, or belongs to a different account.",
+        )
+        .into()),
+    }
+}
+
+pub async fn load_connected_account_views(
+    state: &ConsoleState,
+    sync: &ConnectedAccountSyncEngine,
+    session: &WebSessionUser,
+) -> Result<Vec<ConnectedAccountView>, Response> {
+    let records = list_user_connected_accounts(&state.connections, &session.caller())
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user connected accounts");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed loading your connected accounts from the database.",
+            )
+        })?;
+
+    records
+        .iter()
+        .map(|src| connected_account_view(src, connected_account_username(sync, src)))
+        .collect::<Result<_, _>>()
+        .map_err(|err| {
+            tracing::error!(error = %err, db_role = %session.db_role, "failed reading the settings of a connected account");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed loading your connected accounts from the database.",
+            )
+        })
+}
+
+async fn get_api_connected_accounts(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+
+    let connected_accounts = load_connected_account_views(&state, sync, &session).await?;
+    Ok(api_json(
+        StatusCode::OK,
+        &ConnectedAccountsListEnvelope { connected_accounts },
+    ))
+}
+
+async fn post_api_create_connected_account(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
+    payload: Result<Json<ConnectedAccountPayload>, JsonRejection>,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let payload = parse_json(payload)?;
+
+    let parsed = parse_connected_account_payload(
+        &state.connections,
+        payload,
+        &state.options.connected_account_defaults,
+        true,
+    )?;
+
+    let auth = web_session_auth_user(&session);
+    let (created, username_for_view) = sync
+        .create_connected_account(&auth, parsed, ui_audit(&auth))
+        .await?;
+    let view = connected_account_view(&created, username_for_view)?;
+    Ok(api_json(
+        StatusCode::CREATED,
+        &ConnectedAccountEnvelope {
+            connected_account: view,
+        },
+    ))
+}
+
+async fn put_api_update_connected_account(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+    payload: Result<Json<ConnectedAccountPayload>, JsonRejection>,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let payload = parse_json(payload)?;
+    let connected_account_id = parse_uuid(&raw_id, "connected account")?;
+
+    let parsed = parse_connected_account_payload(
+        &state.connections,
+        payload,
+        &state.options.connected_account_defaults,
+        false,
+    )?;
+
+    let auth = web_session_auth_user(&session);
+    let (updated, final_username) = sync
+        .update_connected_account(&auth, connected_account_id, parsed, ui_audit(&auth))
+        .await?;
+    let view = connected_account_view(&updated, final_username)?;
+    Ok(api_json(
+        StatusCode::OK,
+        &ConnectedAccountEnvelope {
+            connected_account: view,
+        },
+    ))
+}
+
+async fn post_api_toggle_connected_account(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let connected_account_id = parse_uuid(&raw_id, "connected account")?;
+
+    let auth = web_session_auth_user(&session);
+    let audit_meta = ui_audit(&auth);
+
+    let Some(enabled) = toggle_connected_account_enabled_with_audit(
+        &state.connections,
+        &session.caller().with_reason("Toggle connected account"),
+        ConnectedAccountOwner::from(&auth),
+        connected_account_id,
+        audit_meta,
+    )
+    .await?
+    else {
+        return Err(connected_account_not_found());
+    };
+    sync.invalidate_feed_cache(session.user_id);
+    if enabled {
+        sync.wake_scheduler();
+    }
+    Ok(api_json(
+        StatusCode::OK,
+        &ConnectedAccountToggleResponse { enabled },
+    ))
+}
+
+async fn post_api_test_connected_account(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let connected_account_id = parse_uuid(&raw_id, "connected account")?;
+
+    let auth = web_session_auth_user(&session);
+    let outcome = sync
+        .test_connected_account(&auth, connected_account_id, ui_audit(&auth))
+        .await
+        .map_err(|failure| failure.error)?;
+    Ok(match outcome.folders {
+        Some(folders) => api_json(StatusCode::OK, &ImapTestResponse { folders }),
+        None => api_json(
+            StatusCode::OK,
+            &PaperlessTestResponse {
+                ok: true,
+                document_count: outcome.document_count.unwrap_or_default(),
+                tags: outcome.tags,
+            },
+        ),
+    })
+}
+
+async fn post_api_sync_connected_account(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let connected_account_id = parse_uuid(&raw_id, "connected account")?;
+
+    let src =
+        get_user_connected_account(&state.connections, &session.caller(), connected_account_id)
+            .await?
+            .ok_or_else(connected_account_not_found)?;
+    if src.settings.sync_mode == SyncMode::Manual {
+        return Err(bad_request(format!(
+            "{:?} does not sync by itself. Turn on automatic sync first, or import single items.",
+            src.name
+        )));
+    }
+
+    let auth = web_session_auth_user(&session);
+    let outcome = sync
+        .sync_connected_account_record_with_audit(&src, ui_sync_audit(&auth))
+        .await
+        .map_err(|err| {
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                format!("Sync failed for {:?}: {err}", src.name),
+            )
+        })?;
+    sync.invalidate_feed_cache(session.user_id);
+    let refreshed =
+        get_user_connected_account(&state.connections, &session.caller(), connected_account_id)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(src);
+    let username = connected_account_username(sync, &refreshed);
+    let view = connected_account_view(&refreshed, username)?;
+    Ok(api_json(
+        StatusCode::OK,
+        &SyncResponse {
+            outcome: sync_outcome_view(&outcome),
+            connected_account: view,
+        },
+    ))
+}
+
+fn password_list_view(saved: &SavedPasswordList) -> PasswordListView {
+    PasswordListView {
+        items: saved.list.items.len(),
+        unreadable: saved.list.unreadable,
+        read_at: saved.read_at,
+    }
+}
+
+async fn get_api_passwords(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let auth = web_session_auth_user(&session);
+    let saved = sync
+        .password_list(&auth, parse_uuid(&raw_id, "connected account")?)
+        .await?;
+    Ok(api_json(
+        StatusCode::OK,
+        &PasswordListResponse {
+            list: saved.as_ref().map(password_list_view),
+        },
+    ))
+}
+
+async fn post_api_request_passwords(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let auth = web_session_auth_user(&session);
+    let request = sync
+        .request_password_list(&auth, parse_uuid(&raw_id, "connected account")?)
+        .await?;
+    Ok(phone_asked(request))
+}
+
+fn phone_asked(request: PasswordRequest) -> Response {
+    api_json(
+        StatusCode::OK,
+        &PasswordRequestView {
+            words: request.words,
+            ends_at: request.ends_at,
+        },
+    )
+}
+
+/// Only for a request that the person allowed and whose secret nobody got yet.
+async fn post_api_ask_phone(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let id = parse_uuid(&raw_id, "request")?;
+    let allowed = open_request(&state.changes, &session.caller(), id)
+        .await?
+        .filter(|request| request.allowed);
+    let Some(AssistantAction::ShowPassword(asked)) = allowed.map(|request| request.action) else {
+        return Err(api_error(StatusCode::NOT_FOUND, "Request not found.").into());
+    };
+    let auth = web_session_auth_user(&session);
+    let request = sync.request_password(&auth, id, asked).await?;
+    Ok(phone_asked(request))
+}
+
+async fn post_api_check_passwords(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let auth = web_session_auth_user(&session);
+    let answer = sync
+        .check_password_request(
+            &auth,
+            parse_uuid(&raw_id, "connected account")?,
+            ui_audit(&auth),
+        )
+        .await?;
+    Ok(api_json(
+        StatusCode::OK,
+        &match answer {
+            PasswordAnswer::Waiting => PasswordAnswerView::Waiting,
+            PasswordAnswer::Updated(saved) => PasswordAnswerView::Updated {
+                list: password_list_view(&saved),
+            },
+            PasswordAnswer::Denied => PasswordAnswerView::Denied,
+            PasswordAnswer::Gone => PasswordAnswerView::Gone,
+        },
+    ))
+}
+
+async fn post_api_search_items(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
+    payload: Result<Json<ItemSearchPayload>, JsonRejection>,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let request = parse_item_search(parse_json(payload)?)?;
+    let auth = web_session_auth_user(&session);
+    let outcome = sync.fetch_connected_accounts_feed(&auth, &request).await?;
+    Ok(api_json(StatusCode::OK, &feed_view(outcome)))
+}
+
+async fn post_api_preview_item(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
+    payload: Result<Json<ItemPreviewPayload>, JsonRejection>,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let payload = parse_json(payload)?;
+    let auth = web_session_auth_user(&session);
+    let outcome = sync
+        .preview_item(&auth, &payload.item, preview_limit(payload.max_body_chars))
+        .await?;
+    Ok(api_json(StatusCode::OK, &preview_view(outcome)?))
+}
+
+async fn post_api_import_items(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
+    payload: Result<Json<ItemImportPayload>, JsonRejection>,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let request = parse_item_import(parse_json(payload)?)?;
+    let auth = web_session_auth_user(&session);
+    let outcome = sync
+        .import_item(&auth, request, ui_sync_audit(&auth))
+        .await?;
+    Ok(api_json(StatusCode::OK, &imported_view(outcome)))
+}
+
+async fn post_api_dismiss_items(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
+    payload: Result<Json<ItemsPayload>, JsonRejection>,
+) -> ApiResult {
+    set_dismissed(&state, &session, payload, true).await
+}
+
+async fn post_api_undismiss_items(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
+    payload: Result<Json<ItemsPayload>, JsonRejection>,
+) -> ApiResult {
+    set_dismissed(&state, &session, payload, false).await
+}
+
+async fn set_dismissed(
+    state: &ConsoleState,
+    session: &WebSessionUser,
+    payload: Result<Json<ItemsPayload>, JsonRejection>,
+    dismiss: bool,
+) -> ApiResult {
+    let sync = require_sync(state)?;
+    let items = parse_json(payload)?.items;
+    let auth = web_session_auth_user(session);
+    let import_statuses = sync
+        .set_dismissed(&auth, &items, dismiss, ui_audit(&auth))
+        .await?;
+    Ok(api_json(
+        StatusCode::OK,
+        &ItemsStatusResponse { import_statuses },
+    ))
+}
+
+async fn delete_api_connected_account(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let connected_account_id = parse_uuid(&raw_id, "connected account")?;
+
+    let auth = web_session_auth_user(&session);
+    let audit_meta = ui_audit(&auth);
+
+    let deleted = delete_connected_account_with_audit(
+        &state.connections,
+        &session.caller().with_reason("Delete connected account"),
+        ConnectedAccountOwner::from(&auth),
+        connected_account_id,
+        audit_meta,
+    )
+    .await?;
+    if !deleted {
+        return Err(connected_account_not_found());
+    }
+    invalidate_feed_cache(&state, session.user_id);
+    Ok(api_json(StatusCode::OK, &DeletedResponse { deleted: true }))
+}
+
+pub(crate) fn web_session_auth_user(session: &WebSessionUser) -> AuthUser {
+    AuthUser {
+        caller: session
+            .caller()
+            .with_credential_id(Some(session.session_id.to_string())),
+        db_role: session.db_role.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

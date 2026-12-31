@@ -32,11 +32,11 @@ Background work runs in [its own process](operations.md#background-jobs), the wo
 PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the server:
 
 - **Identity provider** (required): OIDC login and MCP OAuth 2.1 tokens ([Decision 0002](decisions/0002-external-authorization.md)).
-- **Plugins** (optional): IMAP, Paperless-ngx and Bitwarden.
+- **Connected accounts** (optional): IMAP, Paperless-ngx and Bitwarden.
 - **Embedding encoder** (optional): model for [semantic search](operations/search.md#optional-semantic-search).
 
 Any replica can handle the next request. File links, multipart uploads
-and setup drafts of plugins survive a server restart. Replicas must share
+and setup drafts of connected accounts survive a server restart. Replicas must share
 configuration, keys, PostgreSQL and blob storage. Use encrypted S3 across
 hosts. Local stores require the same persistent directory on one host.
 See [Decision 0007](decisions/0007-stateless-server.md) for recovery rules.
@@ -46,7 +46,7 @@ See [Decision 0007](decisions/0007-stateless-server.md) for recovery rules.
 
 ## 2. From sign-in to a database transaction
 
-PostgreSQL row-level security (RLS) enforces the [document permissions and client scopes](sharing.md#two-locks) on each request for documents, files, circles and mail or Paperless plugins. The [permissions reference](permissions.md) lists the access rules, where each is enforced and [what only the server checks](permissions.md#checked-only-by-the-server).
+PostgreSQL row-level security (RLS) enforces the [document permissions and client scopes](sharing.md#two-locks) on each request for documents, files, circles and connected mailboxes and Paperless servers. The [permissions reference](permissions.md) lists the access rules, where each is enforced and [what only the server checks](permissions.md#checked-only-by-the-server).
 
 ```mermaid
 sequenceDiagram
@@ -126,7 +126,7 @@ A rejected write changes nothing. Changes such as moving, archiving or marking a
 
 The [console and MCP](using.md#find-a-source) share a coordinator for
 document search. The [search entry points](decisions/0006-search-execution.md#11-which-search-to-use)
-include separate paths for the Files library and live plugins.
+include separate paths for the Files library and live connected accounts.
 
 <a name="save-and-worker"></a>
 
@@ -155,7 +155,7 @@ flowchart LR
 
 | | In the save | By the worker, from the queue | By the worker, on a timer |
 | --- | --- | --- | --- |
-| What | Everything for search by words, and the job for the worker | Vectors for [semantic search](#semantic-search), nothing else | Text out of files, syncs of plugins, deleting of expired sessions, links and uploads |
+| What | Everything for search by words, and the job for the worker | Vectors for [semantic search](#semantic-search), nothing else | Text out of files, syncs of connected accounts, deleting of expired sessions, links and uploads |
 | When | At once. If it fails, nothing is saved | Seconds to minutes later, a long text in several steps | See [background jobs](operations.md#background-jobs) |
 | If no worker runs | Works | Vectors that exist are still used. New and changed texts are found by their words only | New files are found by name and description only |
 
@@ -227,7 +227,7 @@ and the [search quality research](research/search-quality.md).
 
 - **`context`**: users, circles, [records](decisions/0019-standalone-files.md#27-tables) (documents and files) with their versions, extracted text, sharing, links, the words and vectors for search, the queue of the worker, assistants with their approvals, and the change log.
 - **`mcp`**: identities, invites, sessions, auth audit.
-- **`ingest`**: plugins, their encrypted logins, feed triage.
+- **`ingest`**: connected accounts, their encrypted logins, feed triage.
 - **Blob stores**: immutable contents, [shared by all files that have them](decisions/0015-shared-contents.md), on local disk (plaintext or [encrypted](operations/storage.md#operate-encrypted-local-blob-stores)) or in [encrypted S3](operations/storage.md#operate-encrypted-s3-blob-stores).
 
 PostgreSQL tracks link and draft lifetimes, upload attempts and issuance limits. It stores digests of link tokens. Opening a sensitive file is logged before the download starts. If PostgreSQL is unavailable, the server returns HTTP 503. Retry after recovery.
@@ -247,7 +247,7 @@ The standalone [blob engine](../crates/myctx-blobs/src/) encrypts local and S3 p
 | Boundary | Enforced | Outside server control |
 | --- | --- | --- |
 | Access and revocation | Every request re-checks RLS, scopes, and session. | Delivered copies cannot be recalled. |
-| AI model providers | Scopes separate documents (`context:*`) and files (`vault:*`). The person decides for each assistant if it can [use plugins](permissions.md#use-plugins) and [find logins](permissions.md#use-passwords), and allows each secret of a password manager. No scope opens a [sensitive record](permissions.md#files-and-secrets). Each one needs an approval. | An assistant with `context:read` sees the titles, tags and prefixes of sensitive records and of files, and can ask for them. Providers may retain anything an MCP client receives. |
+| AI model providers | Scopes separate documents (`context:*`) and files (`vault:*`). The person decides for each assistant if it can [use connected accounts](permissions.md#use-connected-accounts) and [find logins](permissions.md#use-passwords), and allows each secret of a password manager. No scope opens a [sensitive record](permissions.md#files-and-secrets). Each one needs an approval. | An assistant with `context:read` sees the titles, tags and prefixes of sensitive records and of files, and can ask for them. Providers may retain anything an MCP client receives. |
 | Encrypted blob storage | `LCB2` protects stolen disks, buckets, and backups if `age` identities are stored separately. | A running server, compromised host, or TLS-terminating proxy sees plaintext. Small files that older versions kept in PostgreSQL are not encrypted until you [move them](operations/storage.md#migrate-verify-and-collect-blobs). |
 | Sensitive notes and files | Assistants need the person's approval for each record, and each read is logged. | People with access read them without a question. [The text is encrypted](operations/secrets.md#what-is-encrypted) in PostgreSQL and its backups, but titles and tags are not. A compromised server can open every text. |
 | Text of files | Results obey file RLS. | Extracted text is plaintext in PostgreSQL, even for encrypted blobs. |

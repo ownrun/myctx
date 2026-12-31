@@ -10,9 +10,9 @@
 
 pub mod access;
 pub mod auth;
+pub mod connected_accounts;
 pub mod endpoint;
 pub mod endpoints;
-pub mod plugins;
 mod query;
 pub mod records;
 pub mod search;

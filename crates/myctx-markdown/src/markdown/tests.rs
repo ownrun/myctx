@@ -273,7 +273,7 @@ fn only_known_targets_are_links_however_they_are_written() -> anyhow::Result<()>
         "[label](&#47;/evil.example/path)",
         r"[label](https:\\evil.example)",
         "[label](https:&#92;evil.example)",
-        "[label](/api/plugins/draft/tok)",
+        "[label](/api/connected-accounts/draft/tok)",
         "[label](/?draft=secret)",
         "[label](other.md)",
         "[label](#part)",
@@ -282,7 +282,7 @@ fn only_known_targets_are_links_however_they_are_written() -> anyhow::Result<()>
         "[label][]\n\n[label]: data:text/html,x",
         "[label]\n\n[label]: //evil.example",
         "[label][ref]\n\n[ref]: https://console.example.com/?draft=secret",
-        "[label](https://console.example.com/&#97;pi/plugins/draft/tok)",
+        "[label](https://console.example.com/&#97;pi/connected-accounts/draft/tok)",
         "[label](https://console.example.com/docs/1?draft&#61;secret)",
     ]
     .into_iter()
@@ -293,7 +293,7 @@ fn only_known_targets_are_links_however_they_are_written() -> anyhow::Result<()>
         nodes.retain(|node| !matches!(node, InlineNode::Address { .. }));
         assert_eq!(nodes, shown, "{source}");
     });
-    let own = "https://console.example.com/api/plugins/draft/tok";
+    let own = "https://console.example.com/api/connected-accounts/draft/tok";
     assert_eq!(parse_inlines(own), [text(own)]);
     assert_eq!(
         parse_inlines("<javascript:alert(1)>"),

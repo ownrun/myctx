@@ -36,7 +36,7 @@ mod record_pages;
 mod settings_account;
 #[path = "wasm/settings_agents.rs"]
 mod settings_agents;
-#[path = "wasm/settings_plugins.rs"]
-mod settings_plugins;
+#[path = "wasm/settings_connected_accounts.rs"]
+mod settings_connected_accounts;
 #[path = "wasm/sign_in.rs"]
 mod sign_in;

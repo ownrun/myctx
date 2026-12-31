@@ -808,7 +808,7 @@ async fn reader_expands_parent_h2_on_h3_toc_click_copies_link_and_handles_narrow
 }
 
 #[tokio::test]
-async fn reader_filters_by_the_plugin_of_a_synced_email() -> Result<()> {
+async fn reader_filters_by_the_connected_account_of_a_synced_email() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f401")?;
@@ -841,7 +841,7 @@ async fn reader_filters_by_the_plugin_of_a_synced_email() -> Result<()> {
                 doc_list_requests_route
                     .lock()
                     .await
-                    .push(req.query_param("plugin_prefix"));
+                    .push(req.query_param("connected_account_prefix"));
                 return RouteAction::json(empty_records_response());
             }
             RouteAction::Continue
@@ -859,7 +859,7 @@ async fn reader_filters_by_the_plugin_of_a_synced_email() -> Result<()> {
 
     page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
 
-    // Clicking Synced email provenance navigates with normalized lowercase hex plugin_prefix.
+    // Clicking Synced email provenance navigates with normalized lowercase hex connected_account_prefix.
     let wait_filtered_docs = page.watch_response(|url, _| url.path() == "/api/content/records");
     page.get_by_role("button", Some(NameMatch::regex("Synced email")))
         .click()

@@ -10,8 +10,9 @@ use myctx_types::{RecordKind, RecordUuid, SpaceName};
 
 use super::email::ParsedEmailBody;
 use super::model::{
-    DocPanel, build_heading_ancestors, default_inspector_open, load_initial_inspector_open,
-    plugin_prefix_from_external_key, save_inspector_open_pref, table_of_contents,
+    DocPanel, build_heading_ancestors, connected_account_prefix_from_external_key,
+    default_inspector_open, load_initial_inspector_open, save_inspector_open_pref,
+    table_of_contents,
 };
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{ConsoleRoute, ListFilter};
@@ -331,7 +332,7 @@ pub(super) fn ReaderInspector(
                             let ext_key = doc.external_key;
                             let src_prefix = ext_key
                                 .as_deref()
-                                .and_then(plugin_prefix_from_external_key);
+                                .and_then(connected_account_prefix_from_external_key);
                             view! {
                                 <>
                                     {(file_count > 0).then(|| view! {
@@ -511,7 +512,7 @@ pub(super) fn ReaderInspector(
                                             {ext_key.map(|ek| {
                                                 let is_email_key = ek.starts_with("email:");
                                                 let pfx_opt = is_email_key.then(|| src_prefix.clone()).flatten();
-                                                let prop_key = if pfx_opt.is_some() { "Plugin" } else { "Item key" };
+                                                let prop_key = if pfx_opt.is_some() { "Connected account" } else { "Item key" };
                                                 view! {
                                                     <div class="insp-prop-row">
                                                         <span class="insp-prop-key">{prop_key}</span>
@@ -523,7 +524,7 @@ pub(super) fn ReaderInspector(
                                                                         class="provenance-link"
                                                                         on:click=move |_| {
                                                                             let _ = on_navigate.try_run(ConsoleRoute::Records(ListFilter {
-                                                                                plugin_prefix: Some(pfx.clone()),
+                                                                                connected_account_prefix: Some(pfx.clone()),
                                                                                 ..ListFilter::default()
                                                                             }));
                                                                         }
@@ -664,7 +665,7 @@ pub(super) fn ReaderInspector(
                                                         })}
                                                         {env.source.map(|v| view! {
                                                             <div class="insp-email-row">
-                                                                <span class="insp-prop-key">"Plugin"</span>
+                                                                <span class="insp-prop-key">"Connected account"</span>
                                                                 <span class="insp-prop-muted">{v}</span>
                                                             </div>
                                                         })}

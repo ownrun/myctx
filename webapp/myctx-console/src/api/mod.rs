@@ -1,7 +1,7 @@
 mod access;
 mod auth;
+mod connected_accounts;
 mod error;
-mod plugins;
 mod records;
 mod request;
 mod search;

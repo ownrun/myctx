@@ -27,7 +27,7 @@ use myctx_test_server::fixtures::{
     TestServer, default_test_runtime_secrets, extract_html_input_value, extract_location_url,
     extract_query_params, extract_set_cookie_pair, header_str, with_fixture,
 };
-use myctx_test_server::mocks::{ed25519_test_key, mock_plugins};
+use myctx_test_server::mocks::{ed25519_test_key, mock_connectors};
 use myctx_transfers::FilesState;
 use myctx_types::{TokenHash, UserId};
 use reqwest::Client;
@@ -344,7 +344,7 @@ blob_dir = "{blob_dir}"
             pools: env.pools.clone(),
             oauth: oauth.clone(),
             files,
-            plugins: None,
+            connected_accounts: None,
         })?;
 
         let task = tokio::spawn(async move {
@@ -679,7 +679,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
             dry_run: false,
         },
         None,
-        &mock_plugins(),
+        &mock_connectors(),
     )
     .await?;
     owner.close().await;

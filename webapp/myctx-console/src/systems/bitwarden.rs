@@ -1,4 +1,4 @@
-use myctx_console_api::plugins::PluginView;
+use myctx_console_api::connected_accounts::ConnectedAccountView;
 
 use super::System;
 use crate::ui::IconName;
@@ -13,7 +13,7 @@ pub(super) const SYSTEM: System = System {
     feed: None,
 };
 
-fn subtitle(src: &PluginView) -> String {
+fn subtitle(src: &ConnectedAccountView) -> String {
     let paused = if src.enabled { "" } else { " \u{00B7} Paused" };
     format!("{}{paused}", src.username)
 }

@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use myctx_plugin_host::draft::DraftToken;
+use myctx_connector_host::draft::DraftToken;
 use myctx_types::QuestionUuid;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha384};
@@ -21,8 +21,8 @@ pub fn router() -> ConsoleRouter {
             .route("/assets/{name}", get(get_console_asset))
             .route("/a/{id}", get(get_approval_redirect)),
     )
-    .route("/sources", get(get_plugins_legacy_redirect))
-    .route("/sources/", get(get_plugins_legacy_redirect))
+    .route("/sources", get(get_connected_accounts_legacy_redirect))
+    .route("/sources/", get(get_connected_accounts_legacy_redirect))
 }
 
 const UI_WASM_JS: &str = include_str!(env!("MYCTX_WEB_JS_PATH"));
@@ -136,7 +136,7 @@ static ASSETS: LazyLock<EmbeddedAssets> = LazyLock::new(|| {
 });
 
 #[derive(Debug, Deserialize)]
-struct LegacyPluginsQuery {
+struct LegacyConnectedAccountsQuery {
     draft: Option<DraftToken>,
 }
 
@@ -245,7 +245,9 @@ async fn get_approval_redirect(Path(id): Path<String>) -> Response {
     resp
 }
 
-async fn get_plugins_legacy_redirect(Query(query): Query<LegacyPluginsQuery>) -> Response {
+async fn get_connected_accounts_legacy_redirect(
+    Query(query): Query<LegacyConnectedAccountsQuery>,
+) -> Response {
     if let Some(draft) = query
         .draft
         .as_ref()
@@ -257,7 +259,7 @@ async fn get_plugins_legacy_redirect(Query(query): Query<LegacyPluginsQuery>) ->
             .finish();
         return redirect_see_other(&format!("/?{encoded}"));
     }
-    redirect_see_other("/?tab=plugins")
+    redirect_see_other("/?tab=connected-accounts")
 }
 
 #[cfg(test)]

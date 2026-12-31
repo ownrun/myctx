@@ -5,15 +5,15 @@ use std::sync::LazyLock;
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use myctx_config::{OldSourcesKey, load_old_secrets_key, load_old_sources_key};
+use myctx_connector_host::{Connectors, LoginBinding};
 pub use myctx_db::options::DatabaseUrl;
-use myctx_plugin_host::{LoginBinding, Plugins};
 use myctx_schema::{
     MIGRATOR, OldLogin, SETUP_SQL, SecretField, Secrets, applied_migrations, check_access,
     check_version, up_migrations,
 };
 use myctx_sealing::{DataKey, SealedValue};
 use myctx_secret::SecretText;
-use myctx_types::{PluginUuid, UserId};
+use myctx_types::{ConnectedAccountUuid, UserId};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 use zeroize::Zeroizing;
@@ -57,17 +57,17 @@ pub enum DbCommand {
 }
 
 impl DbCommand {
-    /// `plugins` say to which server an old login goes.
-    pub async fn run(self, plugins: &Plugins) -> Result<()> {
+    /// `connected_accounts` say to which server an old login goes.
+    pub async fn run(self, connected_accounts: &Connectors) -> Result<()> {
         match self {
-            Self::Bootstrap(args) => cmd_bootstrap(args, plugins).await,
+            Self::Bootstrap(args) => cmd_bootstrap(args, connected_accounts).await,
             Self::SetupSql => {
                 print!("{SETUP_SQL}");
                 Ok(())
             }
             Self::Migrate(args) => {
                 with_owner_pool(args.database.database_url.as_ref(), async |pool| {
-                    cmd_migrate(pool, &args.keys, plugins).await
+                    cmd_migrate(pool, &args.keys, connected_accounts).await
                 })
                 .await
             }
@@ -216,7 +216,11 @@ pub(super) fn owner_pool_options() -> PgPoolOptions {
         })
 }
 
-pub async fn cmd_migrate(pool: &PgPool, keys: &UpgradeKeyArgs, plugins: &Plugins) -> Result<()> {
+pub async fn cmd_migrate(
+    pool: &PgPool,
+    keys: &UpgradeKeyArgs,
+    connected_accounts: &Connectors,
+) -> Result<()> {
     // Read the key only for a field. Later upgrades must not fail because the key is gone.
     let cipher = LazyLock::new(|| {
         let key = load_old_secrets_key(keys.secrets_key_file.as_deref())?;
@@ -250,7 +254,7 @@ pub async fn cmd_migrate(pool: &PgPool, keys: &UpgradeKeyArgs, plugins: &Plugins
             ),
             Err(error) => anyhow::bail!("{error:#}"),
         };
-        reseal_login(key, old_key, old, plugins)
+        reseal_login(key, old_key, old, connected_accounts)
     };
     let (new_key, data_key) = keys_for_upgrade(pool, &keys.restore).await?;
     let secrets = Secrets {
@@ -268,10 +272,10 @@ fn reseal_login(
     key: &DataKey,
     old_key: &OldSourcesKey,
     old: &OldLogin,
-    plugins: &Plugins,
+    connected_accounts: &Connectors,
 ) -> Result<SealedValue> {
-    let source = PluginUuid::try_from(old.id)?;
-    let endpoint = plugins
+    let source = ConnectedAccountUuid::try_from(old.id)?;
+    let endpoint = connected_accounts
         .read_settings(old.kind.parse()?, old.config.clone())?
         .endpoint;
     let login = OpenOldLogin {

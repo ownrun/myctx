@@ -9,8 +9,8 @@ use myctx_types::{
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 
+use crate::connected_accounts::{ConnectedAccountDefaultsView, ConnectedAccountView};
 use crate::deserialize_opt_blank_as_none;
-use crate::plugins::{PluginDefaultsView, PluginView};
 
 /// Closed set of URL flash error codes emitted by server redirects (`?err=<code>`)
 /// and mapped to fixed messages in the web console. Unknown query values are ignored
@@ -160,7 +160,7 @@ pub struct UploadCapabilitiesView {
 pub enum MeResponse {
     SignedIn {
         authenticated: bool,
-        plugins_enabled: bool,
+        connectors_enabled: bool,
         user_id: UserId,
         user: Username,
         display_name: DisplayName,
@@ -170,12 +170,12 @@ pub enum MeResponse {
         uploads: UploadCapabilitiesView,
         /// How long something deleted can be restored. Zero deletes it for good at once.
         trash_days: u16,
-        defaults: Option<PluginDefaultsView>,
-        plugins: Vec<PluginView>,
+        defaults: Option<ConnectedAccountDefaultsView>,
+        connected_accounts: Vec<ConnectedAccountView>,
     },
     SignedOut {
         authenticated: bool,
-        plugins_enabled: bool,
+        connectors_enabled: bool,
         oidc_display_name: String,
     },
 }

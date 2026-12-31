@@ -25,6 +25,9 @@ use myctx_types::{AgentId, RecordUuid, SessionUuid, SpaceName};
 use serde::Deserialize;
 
 use crate::ConsoleState;
+use crate::connected_accounts::{
+    ConnectedAccountDefaultsView, invalidate_feed_cache, load_connected_account_views,
+};
 use crate::cookies::{AuthCookie, read_session_token, set_auth_tx_token};
 use crate::headers::verify_same_origin;
 use crate::http::ApiResult;
@@ -32,7 +35,6 @@ use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
 use crate::http::{api_error, api_json, api_reauth_error, redirect_found, redirect_with_err};
 use crate::options::HttpOptions;
-use crate::plugins::{PluginDefaultsView, invalidate_feed_cache, load_plugin_views};
 use crate::session::{Session, verify_csrf};
 
 pub fn router() -> ConsoleRouter {
@@ -348,7 +350,7 @@ async fn get_api_auth(
 }
 
 async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) -> Response {
-    let plugins_enabled = state.plugins.is_some();
+    let connectors_enabled = state.connected_accounts.is_some();
     let oidc_display_name = state.options.default_provider().display_name.clone();
 
     let session = match read_session_token(&state.options, &headers) {
@@ -357,7 +359,7 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
                 StatusCode::OK,
                 &MeResponse::SignedOut {
                     authenticated: false,
-                    plugins_enabled,
+                    connectors_enabled,
                     oidc_display_name,
                 },
             );
@@ -369,7 +371,7 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
                     StatusCode::OK,
                     &MeResponse::SignedOut {
                         authenticated: false,
-                        plugins_enabled,
+                        connectors_enabled,
                         oidc_display_name,
                     },
                 );
@@ -397,16 +399,19 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
             );
         }
     };
-    let (defaults, plugins) = if let Some(services) = &state.plugins {
-        let views = match load_plugin_views(&state, &services.sync, &session).await {
+    let (defaults, connected_accounts) = if let Some(services) = &state.connected_accounts {
+        let views = match load_connected_account_views(&state, &services.sync, &session).await {
             Ok(views) => views,
             Err(response) => return response,
         };
 
         (
-            Some(PluginDefaultsView {
-                max_initial_messages: state.options.plugin_defaults.max_initial_messages,
-                poll_interval: state.options.plugin_defaults.poll_interval,
+            Some(ConnectedAccountDefaultsView {
+                max_initial_messages: state
+                    .options
+                    .connected_account_defaults
+                    .max_initial_messages,
+                poll_interval: state.options.connected_account_defaults.poll_interval,
             }),
             views,
         )
@@ -418,7 +423,7 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
         StatusCode::OK,
         &MeResponse::SignedIn {
             authenticated: true,
-            plugins_enabled,
+            connectors_enabled,
             user_id: session.user_id,
             user: username,
             display_name: session.display_name,
@@ -428,7 +433,7 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
             uploads: build_upload_capabilities(&state),
             trash_days: state.options.trash_days,
             defaults,
-            plugins,
+            connected_accounts,
         },
     )
 }

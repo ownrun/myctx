@@ -2,14 +2,14 @@
 //! sign-ins `orient` and `get_record` have the addresses of the pages.
 use std::collections::BTreeSet;
 
-use myctx_access::{NoPlugins, Switch, no_plugins};
+use myctx_access::{NoConnectedAccounts, Switch, no_connected_accounts};
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_types::{AssistantAction, AuthScope, CircleName, MAX_BULK_ARCHIVE_IDS, NewLimits};
 use rmcp::model::CallToolResult;
 
 use crate::schema::access::assistants::ManageAssistantInput;
 use crate::schema::parse_ids;
-use crate::tools::plugins::{plugins_refused, require_plugins};
+use crate::tools::connected_accounts::{connected_accounts_refused, require_connected_accounts};
 use crate::tools::{ToolDeps, ask_person, reject_if, request_result, require_scopes};
 
 pub async fn manage_assistant(
@@ -45,21 +45,21 @@ pub async fn manage_assistant(
         format!("Name up to {MAX_BULK_ARCHIVE_IDS} circles."),
     )?;
     let wanted = [
-        (input.use_plugins, Switch::Plugins),
+        (input.use_plugins, Switch::ConnectedAccounts),
         (input.use_passwords, Switch::Passwords),
     ];
     for (_, switch) in wanted.into_iter().filter(|(on, _)| *on == Some(true)) {
-        require_plugins(deps)?;
+        require_connected_accounts(deps)?;
         reject_if(
             input.selected_only == Some(true)
                 || input.circles.is_some()
                 || input.record_ids.is_some(),
-            "An assistant that is limited to a selection cannot use plugins or passwords.",
+            "An assistant that is limited to a selection cannot use connected accounts or passwords.",
         )?;
-        match no_plugins(&deps.access, &auth.caller, switch).await? {
-            None | Some(NoPlugins::Off) => {}
-            Some(NoPlugins::Selected) if input.selected_only == Some(false) => {}
-            Some(why) => return Err(plugins_refused(why, switch)),
+        match no_connected_accounts(&deps.access, &auth.caller, switch).await? {
+            None | Some(NoConnectedAccounts::Off) => {}
+            Some(NoConnectedAccounts::Selected) if input.selected_only == Some(false) => {}
+            Some(why) => return Err(connected_accounts_refused(why, switch)),
         }
         require_scopes(auth, &[AuthScope::ContextRead])?;
     }

@@ -181,10 +181,10 @@ non_nil_uuid_type! {
 }
 
 non_nil_uuid_type! {
-    /// Validated non-nil external plugin primary key (`ingest.plugins.id`).
-    pub struct PluginUuid,
-    error = PluginUuidError,
-    field = "plugin_id"
+    /// Validated non-nil connected account primary key (`ingest.connected_accounts.id`).
+    pub struct ConnectedAccountUuid,
+    error = ConnectedAccountUuidError,
+    field = "connected_account_id"
 }
 
 non_nil_uuid_type! {
@@ -221,7 +221,7 @@ impl_json_schema_delegate! {
     VersionUuid => String,
     RecordOrVersionUuid => String,
     UploadUuid => String,
-    PluginUuid => String,
+    ConnectedAccountUuid => String,
     SessionUuid => String,
     QuestionUuid => String,
     CallUuid => String,

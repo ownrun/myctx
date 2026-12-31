@@ -480,7 +480,7 @@ fn validate_external_as_scope_list(raw_scopes: &[String], label: &str) -> Result
         }
         if AuthScope::parse_external(trimmed).is_none()
             && !AuthScope::is_oidc_protocol_scope(trimmed)
-            && !AuthScope::is_old_plugin_scope(trimmed)
+            && !AuthScope::is_old_connected_account_scope(trimmed)
         {
             anyhow::bail!(
                 "invalid {label} entry {scope:?}: must be a canonical external scope (context:read, context:write, sharing:write, vault:read, vault:write) or OIDC protocol scope (openid, profile, email, groups, offline_access)"
@@ -503,10 +503,10 @@ fn validate_external_as_default_scopes(raw_scopes: &[String]) -> Result<Effectiv
     }
     let (old, scopes): (Vec<_>, Vec<_>) = raw_scopes
         .iter()
-        .partition(|scope| AuthScope::is_old_plugin_scope(scope));
+        .partition(|scope| AuthScope::is_old_connected_account_scope(scope));
     if !old.is_empty() {
         tracing::warn!(
-            "auth.external_as.default_scopes: sources:read and sources:write are ignored. A person turns on \"Use plugins\" for an assistant in the console"
+            "auth.external_as.default_scopes: sources:read and sources:write are ignored. A person turns on \"Use connected accounts\" for an assistant in the console"
         );
     }
     let parsed = scopes.into_iter().map(|scope| {

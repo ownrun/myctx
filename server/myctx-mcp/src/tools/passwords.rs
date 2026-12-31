@@ -3,13 +3,13 @@
 use myctx_access::Switch;
 use myctx_access::requests::{RequestAnswer, request_answer};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_plugin_host::PluginSyncEngine;
-use myctx_plugin_host::sync::PasswordForAssistant;
+use myctx_connector_host::ConnectedAccountSyncEngine;
+use myctx_connector_host::sync::PasswordForAssistant;
 use myctx_types::{AskedSecret, AssistantAction, AuthScope, MAX_QUERY_CHARS, QuestionUuid};
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
-use super::plugins::may_use;
+use super::connected_accounts::may_use;
 use super::{ToolDeps, ask_person, denied, json_success, no_request, reject_if, waits};
 use crate::schema::parse_uuid;
 use crate::schema::passwords::{
@@ -37,8 +37,8 @@ pub async fn search_passwords(
             .items
             .into_iter()
             .take(MAX_HITS)
-            .map(|(plugin_id, item)| PasswordHit {
-                plugin_id,
+            .map(|(account_id, item)| PasswordHit {
+                account_id,
                 item_id: item.id,
                 kind: item.kind,
                 name: item.name,
@@ -61,12 +61,12 @@ pub async fn search_passwords(
             .lists
             .into_iter()
             .map(|list| PasswordListStatus {
-                plugin_id: list.plugin_id,
-                plugin_name: list.plugin_name,
+                account_id: list.connected_account_id,
+                account_name: list.connected_account_name,
                 read_at: list.read_at,
             })
             .collect(),
-        update_page: format!("{}/?tab=plugins", deps.options.public_base_url),
+        update_page: format!("{}/?tab=connected-accounts", deps.options.public_base_url),
     })
 }
 
@@ -79,23 +79,23 @@ pub async fn get_password(
     if let Some(id) = &input.request_id {
         return allowed_password(deps, &enabled.sync, auth, parse_uuid(id, "request_id")?).await;
     }
-    let (plugin_id, item_id) = (
-        parse_uuid(&input.plugin_id, "plugin_id")?,
+    let (account_id, item_id) = (
+        parse_uuid(&input.account_id, "account_id")?,
         parse_uuid(&input.item_id, "item_id")?,
     );
     let found = enabled
         .sync
-        .listed_secret(auth, plugin_id, item_id, &input.key)
+        .listed_secret(auth, account_id, item_id, &input.key)
         .await?
         .ok_or_else(|| {
             ServiceError::tool(
                 ErrorCode::NotFound,
-                "No list has such a secret. Use the `plugin_id`, `item_id` and `key` that `search_passwords` returns.",
+                "No list has such a secret. Use the `account_id`, `item_id` and `key` that `search_passwords` returns.",
             )
         })?;
     reject_if(found.item.reprompt, NEVER_SHOWN)?;
     let action = AssistantAction::ShowPassword(AskedSecret {
-        plugin_id,
+        connected_account_id: account_id,
         item_id,
         key: input.key,
         revision: found.item.revision,
@@ -106,7 +106,7 @@ pub async fn get_password(
 /// The secret of a request, once, if the person allowed it on the page and on their phone.
 async fn allowed_password(
     deps: &ToolDeps,
-    sync: &PluginSyncEngine,
+    sync: &ConnectedAccountSyncEngine,
     auth: &AuthUser,
     id: QuestionUuid,
 ) -> Result<CallToolResult, ServiceError> {
@@ -138,7 +138,7 @@ async fn allowed_password(
         PasswordForAssistant::ItemChanged => {
             return Err(ServiceError::tool(
                 ErrorCode::NotFound,
-                "The item changed since you asked, the list does not have it any more, or its plugin is paused. Look with `search_passwords`, and call again without `request_id`.",
+                "The item changed since you asked, the list does not have it any more, or its connected account is paused. Look with `search_passwords`, and call again without `request_id`.",
             ));
         }
         PasswordForAssistant::TooEarly(seconds) => {

@@ -36,7 +36,7 @@ use crate::ui::{
 #[component]
 pub fn AgentsSettingsView(
     api: ConsoleApi,
-    plugins_enabled: bool,
+    connectors_enabled: bool,
     route: Signal<SettingsRoute>,
     on_pending_count: Callback<usize>,
     on_select_route: Callback<SettingsRoute>,
@@ -875,7 +875,7 @@ pub fn AgentsSettingsView(
                             agent_id
                             agents
                             set_agents
-                            plugins_enabled
+                            connectors_enabled
                             now_ms
                             saving
                             set_saving
@@ -1032,7 +1032,7 @@ pub fn AgentsSettingsView(
                                             {move || edit_selected_only.get().then(|| {
                                                 view! {
                                                     <>
-                                                        <p>"It also gets what is shared with these circles later. It cannot create documents, share, or use plugins."</p>
+                                                        <p>"It also gets what is shared with these circles later. It cannot create documents, share, or use connected accounts."</p>
                                                         <p>"Files of a selected document are not included. Select them too."</p>
                                                         <div class="row">
                                                             {available_circles.clone().into_iter().map(|cname| {

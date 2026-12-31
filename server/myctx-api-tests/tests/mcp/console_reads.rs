@@ -37,7 +37,7 @@ struct PreviewFixtures {
 /// What the console shows of documents and files, and what it hides from others.
 pub async fn console_previews(env: &TestServer) -> Result<()> {
     let alice_jwt = &env.alice_jwt()?;
-    // The page after the sign-in reads the settings of the plugin, which the one in the fixtures does not have.
+    // The page after the sign-in reads the settings of the connected account, which the one in the fixtures does not have.
     let (alice, bob) = &tokio::try_join!(env.alice_web(), env.bob_web())?;
     let fx = seed_preview_fixtures(env, alice_jwt).await?;
     let alice_private_email_id = &fx.email_document_id.to_string();
@@ -98,8 +98,8 @@ pub async fn console_previews(env: &TestServer) -> Result<()> {
     )
     .await?;
 
-    // 6. Verify root Console `/` + `/api/content/*` + `/api/auth` work when `[plugins] enabled = false`
-    verify_preview_disabled_plugins_and_triage_check(env, &alice.cookie).await?;
+    // 6. Verify root Console `/` + `/api/content/*` + `/api/auth` work when `[connectors] enabled = false`
+    verify_preview_disabled_connected_accounts_and_triage_check(env, &alice.cookie).await?;
     Ok(())
 }
 
@@ -194,12 +194,12 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
     let (inline_file_id, paperless_file_id) = (attached[0], attached[1]);
 
     // An imported email of Alice with one attachment.
-    let plugin = Uuid::now_v7();
+    let connected_account = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO ingest.plugins (id, owner_user_id, name, kind, config, login)
+        "INSERT INTO ingest.connected_accounts (id, owner_user_id, name, kind, config, login)
          VALUES ($1, $2, 'Mail', 'imap', '{}', '\\x02' || decode(repeat('00', 48), 'hex'))",
     )
-    .bind(plugin)
+    .bind(connected_account)
     .bind(env.alice_id.as_uuid())
     .execute(&env.ephemeral_admin_pool)
     .await?;
@@ -208,7 +208,7 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
         "SELECT context.add_record('document', $1, 'Field Trip Permission Slip', p_body => 'Please sign.', p_key => $2)",
     )
     .bind(&env.alice_space)
-    .bind(format!("email:{}:0123456789abcdef01234567", plugin.simple()))
+    .bind(format!("email:{}:0123456789abcdef01234567", connected_account.simple()))
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -986,7 +986,7 @@ async fn verify_preview_facets_versions_and_relations(
     fx: &PreviewFixtures,
     alice_private_email_id: &str,
 ) -> Result<(Uuid, Uuid)> {
-    // 5c. Hierarchy: multi-tag facets, related_tags, origin=email|note, plugin_prefix
+    // 5c. Hierarchy: multi-tag facets, related_tags, origin=email|note, connected_account_prefix
     let facet_resp = alice
         .get_json("/api/content/records?kind=document&tags=preview-test")
         .await?;
@@ -1024,7 +1024,7 @@ async fn verify_preview_facets_versions_and_relations(
         .await?;
     alice
         .get_status(
-            "/api/content/records?kind=document&plugin_prefix=not-hex",
+            "/api/content/records?kind=document&connected_account_prefix=not-hex",
             StatusCode::BAD_REQUEST,
         )
         .await?;
@@ -1558,7 +1558,7 @@ async fn verify_preview_sorting(
     Ok(())
 }
 
-async fn verify_preview_disabled_plugins_and_triage_check(
+async fn verify_preview_disabled_connected_accounts_and_triage_check(
     env: &TestServer,
     alice_cookie: &str,
 ) -> Result<()> {
@@ -1582,7 +1582,7 @@ async fn verify_preview_disabled_plugins_and_triage_check(
         ),
         oauth: env.oauth.clone(),
         files,
-        plugins: None,
+        connected_accounts: None,
     })?;
 
     let oneshot_get = |uri: String, with_cookie: bool| {
@@ -1612,9 +1612,9 @@ async fn verify_preview_disabled_plugins_and_triage_check(
         0,
         "session already supplies the profile"
     );
-    assert_eq!(me_json["plugins_enabled"], false);
+    assert_eq!(me_json["connectors_enabled"], false);
     assert!(me_json["defaults"].is_null());
-    assert_eq!(json_arr(&me_json, "plugins")?.len(), 0);
+    assert_eq!(json_arr(&me_json, "connected_accounts")?.len(), 0);
 
     let auth_resp = oneshot_get("/api/auth".to_string(), true).await?;
     assert_eq!(auth_resp.status(), StatusCode::OK);
@@ -1640,12 +1640,12 @@ async fn verify_preview_disabled_plugins_and_triage_check(
     );
 
     let disabled_post_paths = [
-        "/api/plugins",
-        "/api/plugins/items/search",
-        "/api/plugins/items/preview",
-        "/api/plugins/items/import",
-        "/api/plugins/items/dismiss",
-        "/api/plugins/items/undismiss",
+        "/api/connected-accounts",
+        "/api/connected-accounts/items/search",
+        "/api/connected-accounts/items/preview",
+        "/api/connected-accounts/items/import",
+        "/api/connected-accounts/items/dismiss",
+        "/api/connected-accounts/items/undismiss",
     ];
     for uri in disabled_post_paths {
         let resp = disabled_app
@@ -1662,47 +1662,47 @@ async fn verify_preview_disabled_plugins_and_triage_check(
         assert_eq!(
             resp.status(),
             StatusCode::NOT_FOUND,
-            "disabled plugins must return 404 for {uri}"
+            "disabled connected accounts must return 404 for {uri}"
         );
     }
 
     // Verify Paperless triage CHECK constraint (MIGRATION_11)
-    let pl_plugin_id = Uuid::now_v7();
-    let other_plugin_id = Uuid::now_v7();
-    let valid_pl_key = format!("paperless:{}:418", pl_plugin_id.simple());
-    let cross_pl_key = format!("paperless:{}:418", other_plugin_id.simple());
-    let bad_pl_key = format!("paperless:{}:notanumber", pl_plugin_id.simple());
+    let pl_connected_account_id = Uuid::now_v7();
+    let other_connected_account_id = Uuid::now_v7();
+    let valid_pl_key = format!("paperless:{}:418", pl_connected_account_id.simple());
+    let cross_pl_key = format!("paperless:{}:418", other_connected_account_id.simple());
+    let bad_pl_key = format!("paperless:{}:notanumber", pl_connected_account_id.simple());
     sqlx::query(
-        "INSERT INTO ingest.plugins (id, owner_user_id, name, kind, config, login)
+        "INSERT INTO ingest.connected_accounts (id, owner_user_id, name, kind, config, login)
          VALUES ($1, $2, 'E2E Paperless Triage Check', 'paperless', '{\"base_url\":\"https://paperless.example.com\"}'::jsonb,
                  '\\x02' || decode(repeat('00', 48), 'hex'))",
     )
-    .bind(pl_plugin_id)
+    .bind(pl_connected_account_id)
     .bind(env.alice_id.as_uuid())
     .execute(&env.ephemeral_admin_pool)
     .await?;
 
     sqlx::query(
-        "INSERT INTO ingest.email_triage (owner_user_id, plugin_id, external_key)
+        "INSERT INTO ingest.email_triage (owner_user_id, connected_account_id, external_key)
          VALUES ($1, $2, $3)",
     )
     .bind(env.alice_id.as_uuid())
-    .bind(pl_plugin_id)
+    .bind(pl_connected_account_id)
     .bind(&valid_pl_key)
     .execute(&env.ephemeral_admin_pool)
     .await?;
 
     for (key, label) in [
-        (&cross_pl_key, "cross-plugin paperless key"),
+        (&cross_pl_key, "cross-connected-account paperless key"),
         (&bad_pl_key, "malformed paperless key"),
     ] {
         assert!(
             sqlx::query(
-                "INSERT INTO ingest.email_triage (owner_user_id, plugin_id, external_key)
+                "INSERT INTO ingest.email_triage (owner_user_id, connected_account_id, external_key)
                  VALUES ($1, $2, $3)",
             )
             .bind(env.alice_id.as_uuid())
-            .bind(pl_plugin_id)
+            .bind(pl_connected_account_id)
             .bind(key)
             .execute(&env.ephemeral_admin_pool)
             .await
@@ -1710,8 +1710,8 @@ async fn verify_preview_disabled_plugins_and_triage_check(
             "{label} must be rejected by chk_ingest_triage_external_key"
         );
     }
-    sqlx::query("DELETE FROM ingest.plugins WHERE id = $1")
-        .bind(pl_plugin_id)
+    sqlx::query("DELETE FROM ingest.connected_accounts WHERE id = $1")
+        .bind(pl_connected_account_id)
         .execute(&env.ephemeral_admin_pool)
         .await?;
 

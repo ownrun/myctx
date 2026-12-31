@@ -1,8 +1,8 @@
 use myctx_console_api::auth::ConsoleFlashError;
 use myctx_types::{
-    AgentId, ArchivedFilter, CircleName, DocumentSortOrder, FileKind, LinkRelation,
-    LinkRelationError, OidcProviderId, OriginFilter, PluginPrefix, PluginUuid, QuestionUuid,
-    RecordKind, RecordPrefix, RecordUuid, SpaceName, Tag,
+    AgentId, ArchivedFilter, CircleName, ConnectedAccountPrefix, ConnectedAccountUuid,
+    DocumentSortOrder, FileKind, LinkRelation, LinkRelationError, OidcProviderId, OriginFilter,
+    QuestionUuid, RecordKind, RecordPrefix, RecordUuid, SpaceName, Tag,
 };
 use strum::{AsRefStr, EnumString, IntoStaticStr, VariantArray};
 use url::{Url, form_urlencoded};
@@ -16,9 +16,9 @@ pub enum CircleRouteTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PluginRouteTarget {
+pub enum ConnectedAccountRouteTarget {
     New,
-    Edit(PluginUuid),
+    Edit(ConnectedAccountUuid),
 }
 
 #[derive(
@@ -58,7 +58,7 @@ impl FeedStatusFilter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     Account,
-    Plugins,
+    ConnectedAccounts,
     Agents,
 }
 
@@ -100,7 +100,7 @@ impl AuditFilter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsRoute {
     pub tab: SettingsTab,
-    pub plugin: Option<PluginRouteTarget>,
+    pub connected_account: Option<ConnectedAccountRouteTarget>,
     pub agent: Option<AgentId>,
     /// All approvals of the agent instead of its page.
     pub approvals: bool,
@@ -115,17 +115,17 @@ impl SettingsRoute {
     pub fn account_with_audit(audit_filter: AuditFilter) -> Self {
         Self {
             tab: SettingsTab::Account,
-            plugin: None,
+            connected_account: None,
             agent: None,
             approvals: false,
             audit_filter,
         }
     }
 
-    pub fn plugins(plugin: Option<PluginRouteTarget>) -> Self {
+    pub fn connected_accounts(connected_account: Option<ConnectedAccountRouteTarget>) -> Self {
         Self {
-            tab: SettingsTab::Plugins,
-            plugin,
+            tab: SettingsTab::ConnectedAccounts,
+            connected_account,
             agent: None,
             approvals: false,
             audit_filter: AuditFilter::All,
@@ -135,7 +135,7 @@ impl SettingsRoute {
     pub fn agents(agent: Option<AgentId>) -> Self {
         Self {
             tab: SettingsTab::Agents,
-            plugin: None,
+            connected_account: None,
             agent,
             approvals: false,
             audit_filter: AuditFilter::All,
@@ -254,7 +254,7 @@ pub struct ListFilter {
     pub tags: Vec<String>,
     /// Finds only documents, so not with `RecordKind::File`.
     pub origin: Option<OriginFilter>,
-    pub plugin_prefix: Option<PluginPrefix>,
+    pub connected_account_prefix: Option<ConnectedAccountPrefix>,
     pub sort: Option<DocumentSortOrder>,
     pub expiring: bool,
     pub archived: ArchivedFilter,
@@ -374,7 +374,7 @@ pub enum ConsoleRoute {
         id: QuestionUuid,
     },
     Feed {
-        plugin: Option<PluginUuid>,
+        connected_account: Option<ConnectedAccountUuid>,
         status: FeedStatusFilter,
         query: Option<String>,
         link: Option<RecordUuid>,
@@ -395,8 +395,8 @@ fn is_on(raw: &str) -> bool {
     raw == "1" || raw.eq_ignore_ascii_case("true")
 }
 
-fn normalize_plugin_prefix(raw: Option<&str>) -> Option<PluginPrefix> {
-    PluginPrefix::try_new(raw?).ok()
+fn normalize_connected_account_prefix(raw: Option<&str>) -> Option<ConnectedAccountPrefix> {
+    ConnectedAccountPrefix::try_new(raw?).ok()
 }
 
 impl ConsoleRoute {
@@ -448,7 +448,7 @@ impl ConsoleRoute {
                 query,
                 tags,
                 origin,
-                plugin_prefix,
+                connected_account_prefix,
                 sort,
                 expiring,
                 archived,
@@ -491,7 +491,7 @@ impl ConsoleRoute {
                 if let Some(orig) = origin {
                     ser.append_pair("origin", orig.as_str());
                 }
-                if let Some(src) = plugin_prefix {
+                if let Some(src) = connected_account_prefix {
                     ser.append_pair("src", src.as_str());
                 }
                 if let Some(s) = sort {
@@ -556,14 +556,14 @@ impl ConsoleRoute {
                 ser.append_pair("question", &id.to_string());
             }
             Self::Feed {
-                plugin,
+                connected_account,
                 status,
                 query,
                 link,
             } => {
                 ser.append_pair("tab", "feed");
-                if let Some(src_id) = plugin {
-                    ser.append_pair("plugin", &src_id.to_string());
+                if let Some(src_id) = connected_account {
+                    ser.append_pair("connected_account", &src_id.to_string());
                 }
                 if let Some(st) = status.query_value() {
                     ser.append_pair("status", st);
@@ -594,14 +594,14 @@ impl ConsoleRoute {
                         ser.append_pair("audit", audit);
                     }
                 }
-                SettingsTab::Plugins => {
-                    ser.append_pair("tab", "plugins");
-                    match settings.plugin {
-                        Some(PluginRouteTarget::New) => {
-                            ser.append_pair("plugin", "new");
+                SettingsTab::ConnectedAccounts => {
+                    ser.append_pair("tab", "connected-accounts");
+                    match settings.connected_account {
+                        Some(ConnectedAccountRouteTarget::New) => {
+                            ser.append_pair("connected_account", "new");
                         }
-                        Some(PluginRouteTarget::Edit(id)) => {
-                            ser.append_pair("plugin", &id.to_string());
+                        Some(ConnectedAccountRouteTarget::Edit(id)) => {
+                            ser.append_pair("connected_account", &id.to_string());
                         }
                         None => {}
                     }
@@ -652,7 +652,7 @@ impl ConsoleRoute {
         let mut view: Option<String> = None;
         let mut approval: Option<String> = None;
         let mut audit: Option<String> = None;
-        let mut plugin: Option<String> = None;
+        let mut connected_account: Option<String> = None;
         let mut status: Option<String> = None;
         let mut link: Option<String> = None;
         let mut tag: Option<String> = None;
@@ -700,8 +700,8 @@ impl ConsoleRoute {
             "view" => view = Some(v.into_owned()),
             "approval" => approval = Some(v.into_owned()),
             "audit" => audit = Some(v.into_owned()),
-            // Links from before plugins were called plugins say source.
-            "plugin" | "source" => plugin = Some(v.into_owned()),
+            // Older links say plugin or source.
+            "connected_account" | "plugin" | "source" => connected_account = Some(v.into_owned()),
             "status" => status = Some(v.into_owned()),
             "link" => link = Some(v.into_owned()),
             _ => {}
@@ -773,21 +773,24 @@ impl ConsoleRoute {
                 access_only: show.as_deref() == Some("access"),
             },
             Some("feed") => Self::Feed {
-                plugin: plugin.and_then(|s| PluginUuid::parse(s.trim()).ok()),
+                connected_account: connected_account
+                    .and_then(|s| ConnectedAccountUuid::parse(s.trim()).ok()),
                 status: FeedStatusFilter::from_query(status.as_deref()),
                 query: cleaned_query,
                 link: link.and_then(|s| RecordUuid::parse(s.trim()).ok()),
             },
-            Some("plugins" | "sources") => {
-                let parsed_plugin = plugin.and_then(|raw| {
+            Some("connected-accounts" | "plugins" | "sources") => {
+                let parsed_connected_account = connected_account.and_then(|raw| {
                     let trimmed = raw.trim();
                     if trimmed.eq_ignore_ascii_case("new") {
-                        Some(PluginRouteTarget::New)
+                        Some(ConnectedAccountRouteTarget::New)
                     } else {
-                        PluginUuid::parse(trimmed).ok().map(PluginRouteTarget::Edit)
+                        ConnectedAccountUuid::parse(trimmed)
+                            .ok()
+                            .map(ConnectedAccountRouteTarget::Edit)
                     }
                 });
-                Self::Settings(SettingsRoute::plugins(parsed_plugin))
+                Self::Settings(SettingsRoute::connected_accounts(parsed_connected_account))
             }
             Some("circles") => {
                 let parsed_circle = if action
@@ -882,7 +885,9 @@ impl ConsoleRoute {
                     origin: origin
                         .as_deref()
                         .and_then(OriginFilter::parse_case_insensitive),
-                    plugin_prefix: normalize_plugin_prefix(src_prefix.as_deref()),
+                    connected_account_prefix: normalize_connected_account_prefix(
+                        src_prefix.as_deref(),
+                    ),
                     sort: sort
                         .as_deref()
                         .and_then(DocumentSortOrder::parse_case_insensitive),
@@ -906,13 +911,13 @@ impl ConsoleRoute {
         (href != "/").then_some(href)
     }
 
-    /// True when the route belongs to the dedicated Settings sidebar rail (Account, Plugins, Circles).
+    /// True when the route belongs to the dedicated Settings sidebar rail (Account, Connected accounts, Circles).
     pub const fn is_settings_rail_route(&self) -> bool {
         matches!(
             self,
             Self::Circles { .. }
                 | Self::Settings(SettingsRoute {
-                    tab: SettingsTab::Account | SettingsTab::Plugins,
+                    tab: SettingsTab::Account | SettingsTab::ConnectedAccounts,
                     ..
                 })
         )
@@ -984,7 +989,7 @@ pub fn is_auth_redirect_error(err: &ApiClientError) -> bool {
     err.requires_auth_redirect()
 }
 
-/// Extract a one-time agent plugin setup draft token (`?draft=<tok>`) from `window.location.search`.
+/// Extract a one-time agent connected account setup draft token (`?draft=<tok>`) from `window.location.search`.
 /// Intentionally separate from `ConsoleRoute` so untrusted Markdown links canonicalized via
 /// `ConsoleRoute::canonicalize_search` never smuggle `?draft=` tokens.
 pub fn extract_draft_token(search: &str) -> Option<String> {
@@ -1137,7 +1142,7 @@ mod tests {
     fn route_roundtrips_lists_circles_and_settings() -> anyhow::Result<()> {
         let family = SpaceName::try_new("family")?;
         let doc_id = RecordUuid::now_v7();
-        let plugin_id = PluginUuid::now_v7();
+        let connected_account_id = ConnectedAccountUuid::now_v7();
         let cases = [
             ConsoleRoute::all_records(),
             ConsoleRoute::Records(ListFilter {
@@ -1145,7 +1150,7 @@ mod tests {
                 query: Some("boiler".to_string()),
                 tags: vec!["home".to_string(), "heating, water".to_string()],
                 origin: Some(OriginFilter::Note),
-                plugin_prefix: Some(PluginPrefix::try_new("0194f0a01111")?),
+                connected_account_prefix: Some(ConnectedAccountPrefix::try_new("0194f0a01111")?),
                 sort: Some(DocumentSortOrder::Version),
                 ..ListFilter::default()
             }),
@@ -1191,13 +1196,13 @@ mod tests {
                 compare_from: Some(1),
             },
             ConsoleRoute::Feed {
-                plugin: None,
+                connected_account: None,
                 status: FeedStatusFilter::New,
                 query: None,
                 link: None,
             },
             ConsoleRoute::Feed {
-                plugin: Some(plugin_id),
+                connected_account: Some(connected_account_id),
                 status: FeedStatusFilter::All,
                 query: Some("invoice".to_string()),
                 link: Some(doc_id),
@@ -1216,11 +1221,13 @@ mod tests {
             },
             ConsoleRoute::Settings(SettingsRoute::account()),
             ConsoleRoute::Settings(SettingsRoute::account_with_audit(AuditFilter::Sessions)),
-            ConsoleRoute::Settings(SettingsRoute::plugins(None)),
-            ConsoleRoute::Settings(SettingsRoute::plugins(Some(PluginRouteTarget::New))),
-            ConsoleRoute::Settings(SettingsRoute::plugins(Some(PluginRouteTarget::Edit(
-                plugin_id,
-            )))),
+            ConsoleRoute::Settings(SettingsRoute::connected_accounts(None)),
+            ConsoleRoute::Settings(SettingsRoute::connected_accounts(Some(
+                ConnectedAccountRouteTarget::New,
+            ))),
+            ConsoleRoute::Settings(SettingsRoute::connected_accounts(Some(
+                ConnectedAccountRouteTarget::Edit(connected_account_id),
+            ))),
             ConsoleRoute::Settings(SettingsRoute::agents(Some(AgentId::try_new(AGENT_DIGEST)?))),
             ConsoleRoute::Settings(SettingsRoute::agent_approvals(AgentId::try_new(
                 AGENT_DIGEST,
@@ -1311,8 +1318,8 @@ mod tests {
         [
             ("?tab=trash".into(), ConsoleRoute::Trash),
             (
-                "?tab=plugins".into(),
-                ConsoleRoute::Settings(SettingsRoute::plugins(None)),
+                "?tab=connected-accounts".into(),
+                ConsoleRoute::Settings(SettingsRoute::connected_accounts(None)),
             ),
             (
                 "?tab=agents".into(),
@@ -1355,11 +1362,31 @@ mod tests {
             ConsoleRoute::Settings(SettingsRoute::agents(Some(AgentId::try_new(AGENT_DIGEST)?)))
         );
 
+        let mailbox = ConnectedAccountUuid::now_v7();
+        ["connected_account", "plugin", "source"]
+            .into_iter()
+            .for_each(|name| {
+                assert_eq!(
+                    ConsoleRoute::from_search(&format!("?tab=feed&{name}={mailbox}")).to_href(),
+                    format!("/?tab=feed&connected_account={mailbox}")
+                );
+            });
+
         let id = QuestionUuid::now_v7();
-        assert_eq!(
-            ConsoleRoute::from_search("?tab=sources&source=new"),
-            ConsoleRoute::Settings(SettingsRoute::plugins(Some(PluginRouteTarget::New)))
-        );
+        [
+            "?tab=connected-accounts&connected_account=new",
+            "?tab=plugins&plugin=new",
+            "?tab=sources&source=new",
+        ]
+        .into_iter()
+        .for_each(|search| {
+            assert_eq!(
+                ConsoleRoute::from_search(search),
+                ConsoleRoute::Settings(SettingsRoute::connected_accounts(Some(
+                    ConnectedAccountRouteTarget::New
+                )))
+            );
+        });
         ["", "?tab=secrets", "?tab=auth"]
             .into_iter()
             .for_each(|search| {
@@ -1575,7 +1602,10 @@ mod tests {
         );
 
         assert!(ConsoleRoute::Settings(SettingsRoute::account()).is_settings_rail_route());
-        assert!(ConsoleRoute::Settings(SettingsRoute::plugins(None)).is_settings_rail_route());
+        assert!(
+            ConsoleRoute::Settings(SettingsRoute::connected_accounts(None))
+                .is_settings_rail_route()
+        );
         assert!(ConsoleRoute::Circles { circle: None }.is_settings_rail_route());
         assert!(!ConsoleRoute::Settings(SettingsRoute::agents(None)).is_settings_rail_route());
         assert!(!ConsoleRoute::all_records().is_settings_rail_route());
