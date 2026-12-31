@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use jiff::fmt::friendly::SpanPrinter;
 use myctx_blobs::options::{MIN_CHUNKS_PER_PART, MIN_PROVIDER_MAX_PART_BYTES};
+use myctx_embeddings::Embedding;
 use nutype::nutype;
 
 use crate::duration::deserialize_duration;
@@ -94,7 +95,7 @@ pub struct ProviderPartBytes(u64);
 /// The column `context.embedding_models.dimensions` has the same limit.
 #[nutype(
     const_fn,
-    validate(with = usize_within::<2, 4096>, error = NumberOutsideLimit),
+    validate(with = usize_within::<{ Embedding::MIN_DIMENSIONS as u64 }, { Embedding::MAX_DIMENSIONS as u64 }>, error = NumberOutsideLimit),
     derive(Debug, Clone, Copy, PartialEq, Eq)
 )]
 pub struct EmbeddingDimensions(usize);

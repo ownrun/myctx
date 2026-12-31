@@ -216,7 +216,9 @@ mod tests {
     // Never change these values. Everybody would have to index everything again.
     #[test]
     fn the_keys_of_saved_vectors_stay() -> Result<()> {
-        assert_eq!(cloudflare()?.model_key()?.as_str(), "cloudflare/bge-m3/v1");
+        let bge_m3 = cloudflare()?;
+        assert_eq!(bge_m3.model_key()?.as_str(), "cloudflare/bge-m3/v1");
+        assert_eq!(bge_m3.dimensions(), 1024);
         assert_eq!(
             EmbeddingProvider::OpenAiCompatible {
                 endpoint: "http://127.0.0.1:8080/v1/embeddings".parse()?,

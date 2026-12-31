@@ -13,7 +13,7 @@ impl TryFrom<Vec<f32>> for Embedding {
     type Error = InvalidEmbedding;
 
     fn try_from(values: Vec<f32>) -> Result<Self, Self::Error> {
-        if !(2..=4096).contains(&values.len())
+        if !(Self::MIN_DIMENSIONS..=Self::MAX_DIMENSIONS).contains(&values.len())
             || !values.iter().all(|v| v.is_finite())
             || !values.iter().any(|v| *v != 0.0)
         {
@@ -24,6 +24,10 @@ impl TryFrom<Vec<f32>> for Embedding {
 }
 
 impl Embedding {
+    /// The columns for vectors and for the dimensions of a model have the same limits.
+    pub const MIN_DIMENSIONS: usize = 2;
+    pub const MAX_DIMENSIONS: usize = 4096;
+
     pub fn as_slice(&self) -> &[f32] {
         &self.0
     }
@@ -50,6 +54,16 @@ mod tests {
         assert!(v(1.0, 0.0)?.distance(&v(5.0, 0.0)?).abs() < 1e-9);
         assert!((v(1.0, 0.0)?.distance(&v(0.0, 2.0)?) - 1.0).abs() < 1e-9);
         Ok(())
+    }
+
+    #[test]
+    fn a_vector_has_2_to_4096_numbers() {
+        [(1, false), (2, true), (4096, true), (4097, false)]
+            .into_iter()
+            .for_each(|(numbers, valid)| {
+                let vector = Embedding::try_from(vec![1.0; numbers]);
+                assert_eq!(vector.is_ok(), valid, "{numbers}");
+            });
     }
 
     #[test]
