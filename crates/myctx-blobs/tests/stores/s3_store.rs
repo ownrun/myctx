@@ -519,6 +519,16 @@ async fn files_at_the_borders_can_be_read(
     Ok(())
 }
 
+async fn wait_until(done: impl Fn() -> bool) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_cancelled_put_to_s3_leaves_no_parts() -> Result<()> {
     let (mock, store) = setup_s3_store(MIB, 5, 5 * 1024 * 1024).await?;
@@ -530,13 +540,33 @@ async fn a_cancelled_put_to_s3_leaves_no_parts() -> Result<()> {
         sent = sender.write_all(&contents) => sent?,
     }
     assert_eq!(mock.active_multipart_uploads(), 1);
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while mock.active_multipart_uploads() > 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .context("the upload stays open")
+    wait_until(|| mock.active_multipart_uploads() == 0)
+        .await
+        .context("the upload stays open")
+}
+
+#[tokio::test]
+async fn a_put_to_s3_that_is_cancelled_while_it_cleans_up_leaves_no_parts() -> Result<()> {
+    let (mock, store) = setup_s3_store(MIB, 5, 5 * 1024 * 1024).await?;
+    let contents = vec![7; 2 * 1024 * 1024];
+    let (mut sender, reader) = tokio::io::duplex(64 * 1024);
+    let part_and_first_abort_fail = async {
+        // The store reads the second MiB only after it has started the upload.
+        sender.write_all(&contents).await?;
+        mock.inject_next_error(StatusCode::FORBIDDEN, "AccessDenied", "no part");
+        mock.inject_next_error(StatusCode::SERVICE_UNAVAILABLE, "SlowDown", "no abort yet");
+        mock.reset_request_count();
+        sender.shutdown().await?;
+        wait_until(|| mock.request_count() == 2).await
+    };
+    tokio::select! {
+        _ = store.put(Box::pin(reader), 16 * MIB) => anyhow::bail!("ended before it was cancelled"),
+        failed = part_and_first_abort_fail => failed?,
+    }
+    assert_eq!(mock.active_multipart_uploads(), 1);
+    wait_until(|| mock.active_multipart_uploads() == 0)
+        .await
+        .context("the upload stays open")
 }
 
 #[tokio::test]
