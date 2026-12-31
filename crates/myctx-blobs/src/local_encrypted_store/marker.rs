@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use jiff::Timestamp;
+use myctx_pinned_dir::PinnedDir;
 use myctx_types::{StoreId, StoreName};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -9,7 +10,6 @@ use crate::layout::{
     LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LOCAL_STORE_MARKER_FILE, LocalStoreError,
     refuse_plaintext_store,
 };
-use crate::pinned_dir::PinnedDir;
 
 /// Maximum accepted byte size of `.myctx-store` JSON marker (`16 KiB`).
 const MAX_MARKER_BYTES: usize = 16 * 1024;

@@ -7,6 +7,7 @@ use myctx_age_keys::AgeIdentities;
 use myctx_file_format::{
     KeyFileContents, MAX_KEY_FILE_BYTES, RecoveredBlobInfo, decrypt_lcb2_reader_to_writer,
 };
+use myctx_pinned_dir::{PinnedDir, RemoveOnDrop, sync_fd};
 use myctx_types::{BlobId, BlobRef, GenerationCommitment, StoreId};
 use tokio::io::AsyncWriteExt as _;
 use uuid::Uuid;
@@ -14,7 +15,6 @@ use uuid::Uuid;
 use crate::blob_store::BlobStore as _;
 use crate::encrypted_store::EncryptedStore;
 use crate::options::MaintenanceOptions;
-use crate::pinned_dir::{PinnedDir, RemoveOnDrop, sync_fd};
 
 fn refuse_existing(output_path: &Path) -> Result<()> {
     if output_path.exists() {

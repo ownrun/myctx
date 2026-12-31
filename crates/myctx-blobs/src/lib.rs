@@ -13,12 +13,13 @@
 //! [`uploads`] saves a large file in parts, also after a restart. [`maintenance`] makes and replaces keys, and gets
 //! files back without a server.
 //!
-//! Keeping files is the task of this crate, so it uses the disk itself, and S3 through `myctx-s3`. It logs only what it
+//! Keeping files is the task of this crate, so it uses the disk, and S3 through `myctx-s3`. It logs only what it
 //! does not return, such as a cleanup that failed.
 
 mod backup;
 mod blob_store;
 mod encrypted_store;
+mod file_age;
 mod key_files;
 mod layout;
 mod local_encrypted_store;
@@ -26,7 +27,6 @@ mod local_plaintext_store;
 pub mod maintenance;
 pub mod options;
 mod overlap;
-mod pinned_dir;
 mod qualify;
 mod registry;
 mod s3_encrypted_store;

@@ -4,9 +4,8 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use myctx_pinned_dir::{DirError, DirIdentity, PinnedDir};
 use myctx_types::StoreName;
-
-use crate::pinned_dir::{DirError, DirIdentity, PinnedDir};
 
 /// The name of a local store and its folder.
 #[derive(Debug)]
@@ -306,10 +305,10 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use anyhow::Result;
+    use myctx_pinned_dir::create_root_dir_0700_and_sync_parent;
     use myctx_test_basics::TestTempDir;
 
     use super::*;
-    use crate::pinned_dir::create_root_dir_0700_and_sync_parent;
 
     #[test]
     fn stage2_overlap_detects_identical_nested_and_symlink_aliases() -> Result<()> {

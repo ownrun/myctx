@@ -1,4 +1,5 @@
 use myctx_file_format::MAX_KEY_FILE_BYTES;
+use myctx_pinned_dir::{DirError, PinnedDir};
 use myctx_types::GenerationId;
 use myctx_types::blob::BoxFuture;
 use rustix::fs::FileType;
@@ -10,7 +11,6 @@ use crate::key_files::{
     KeyFileVersion, KeyFiles, KeyStoreError, ListedGenerations, VersionedKeyFile,
     classify_key_file_name,
 };
-use crate::pinned_dir::{DirError, PinnedDir};
 
 /// [`KeyFiles`] implementation backed by `<blob_dir>/keys/` via [`PinnedDir`].
 ///

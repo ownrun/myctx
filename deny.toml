@@ -16,6 +16,9 @@ deny = [
   { crate = "myctx-file-format", reason = "only the file stores encrypt files and have their keys", wrappers = [
     "myctx-blobs",
   ] },
+  { crate = "myctx-pinned-dir", reason = "only the file stores work in folders that somebody could replace", wrappers = [
+    "myctx-blobs",
+  ] },
   { crate = "myctx-s3", reason = "only the file stores talk to S3", wrappers = [
     "myctx-blobs",
   ] },
@@ -89,6 +92,7 @@ deny = [
     "myctx-e2e-tests",
     "myctx-identity",
     "myctx-mcp",
+    "myctx-pinned-dir",
     "myctx-records",
     "myctx-s3",
     "myctx-search",

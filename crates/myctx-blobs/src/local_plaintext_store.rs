@@ -7,6 +7,7 @@ use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Context as _;
+use myctx_pinned_dir::{DirError, PinnedDir};
 use myctx_types::Sha256Hex;
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use rustix::fs::OFlags;
@@ -18,8 +19,8 @@ use uuid::Uuid;
 use crate::blob_store::{
     BlobDeleteBatchResult, BlobListEntry, BlobListPage, BlobRangeStream, BlobStore, BlobStoreGc,
 };
+use crate::file_age::checked_metadata_effective_timestamp;
 use crate::layout::{LocalStoreError, is_shard_name, refuse_encrypted_store};
-use crate::pinned_dir::{DirError, PinnedDir, checked_metadata_effective_timestamp};
 
 /// Chunk size for streaming uploads to `.tmp/` (`64 KiB` keeps RAM O(1)).
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;

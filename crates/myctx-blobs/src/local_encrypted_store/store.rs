@@ -10,6 +10,7 @@ use myctx_file_format::{
     build_lcb2_decrypt_stream, encrypt_lcb2_stream_to_writer, open_and_validate_lcb2_footer,
     plan_lcb2_range, verify_lcb2_blob_with_footer,
 };
+use myctx_pinned_dir::{DirError, PinnedDir, sync_fd};
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
@@ -22,7 +23,6 @@ use crate::local_encrypted_store::marker::{
     LocalStoreMarker, open_store_folder, open_verified_local_root, read_and_validate_marker,
 };
 use crate::options::LocalEncryptedOptions;
-use crate::pinned_dir::{DirError, PinnedDir, sync_fd};
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) local filesystem blob store.
 #[derive(Clone, Debug)]

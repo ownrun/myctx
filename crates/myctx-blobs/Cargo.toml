@@ -13,6 +13,7 @@ hex = { workspace = true }
 jiff = { workspace = true }
 myctx-age-keys = { workspace = true }
 myctx-file-format = { workspace = true }
+myctx-pinned-dir = { workspace = true }
 myctx-s3 = { workspace = true }
 myctx-types = { workspace = true }
 rustix = { workspace = true }
