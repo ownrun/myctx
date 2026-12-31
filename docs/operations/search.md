@@ -175,7 +175,7 @@ WHERE c.record_id = r.id AND r.space = :'space';
 
 ### 4.5 Check indexing
 
-A worker that has nothing to do [looks for new work every two seconds](../decisions/0007-stateless-server.md#23-how-does-indexing-recover).
+A worker that has nothing to do [looks for new work by itself](../decisions/0007-stateless-server.md#23-how-does-indexing-recover).
 
 PostgreSQL queues changes in the same transaction as the write, for vectors and for the text of files. Repeated edits to one document or file share a job, for vectors one per model profile. If a worker stops, its claim expires and another worker goes on from the last saved step. Membership changes revisit affected spaces and linked documents. A new profile can trigger a backfill across enrolled spaces.
 

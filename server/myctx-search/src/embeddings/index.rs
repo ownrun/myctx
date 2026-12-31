@@ -14,7 +14,6 @@ use sqlx::Row;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::LOOK_FOR_WORK;
 use crate::embeddings::provider::{BATCH_SIZE, EmbeddingProvider, describe};
 use crate::embeddings::vector::Embedding;
 use crate::options::{EmbeddingBackend, SearchOptions};
@@ -291,8 +290,13 @@ async fn publish(
 }
 
 /// Each profile has independent leases and retry delays. Dropping the
-/// supervisor also cancels workers waiting for their next inference.
-pub async fn run_indexer(options: SearchOptions, pools: DbPools, shutdown: watch::Receiver<bool>) {
+/// supervisor also cancels workers waiting for their next inference. An idle worker looks for work each `poll_interval`.
+pub async fn run_indexer(
+    options: SearchOptions,
+    pools: DbPools,
+    poll_interval: Duration,
+    shutdown: watch::Receiver<bool>,
+) {
     let mut workers = tokio::task::JoinSet::new();
     let limits_embeddings = options.limits_embeddings;
     options.profiles.into_iter().for_each(|(name, provider)| {
@@ -301,6 +305,7 @@ pub async fn run_indexer(options: SearchOptions, pools: DbPools, shutdown: watch
             provider,
             limits_embeddings,
             pools.clone(),
+            poll_interval,
             shutdown.clone(),
         ));
     });
@@ -316,6 +321,7 @@ async fn run_profile(
     provider: EmbeddingBackend,
     limits_embeddings: bool,
     pools: DbPools,
+    poll_interval: Duration,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let protected = provider.accepts_protected_inputs();
@@ -368,16 +374,16 @@ async fn run_profile(
         }
         tokio::select! {
             _ = shutdown.changed() => return,
-            _ = tokio::time::sleep(wait_after(&pass)) => {}
+            _ = tokio::time::sleep(wait_after(&pass, poll_interval)) => {}
         }
     }
 }
 
-fn wait_after(pass: &Result<Option<Progress>>) -> Duration {
+fn wait_after(pass: &Result<Option<Progress>>, poll_interval: Duration) -> Duration {
     match pass {
         Ok(Some(Progress::Complete)) => Duration::ZERO,
         Ok(Some(Progress::Indexed)) => Duration::from_secs(1),
-        Ok(None) => LOOK_FOR_WORK,
+        Ok(None) => poll_interval,
         Ok(Some(Progress::Deferred)) => Duration::from_secs(15),
         Err(_) => Duration::from_secs(60),
     }
@@ -431,9 +437,9 @@ mod tests {
 
     #[test]
     fn a_refusal_of_the_budget_waits_longer_than_an_empty_queue() {
-        let refused = wait_after(&Ok(Some(Progress::Deferred)));
-        assert!(wait_after(&Ok(None)) < refused);
-        assert!(refused < wait_after(&Err(anyhow::anyhow!("offline"))));
+        let refused = wait_after(&Ok(Some(Progress::Deferred)), Duration::from_secs(2));
+        assert!(wait_after(&Ok(None), Duration::from_secs(2)) < refused);
+        assert!(refused < wait_after(&Err(anyhow::anyhow!("offline")), Duration::from_secs(2)));
     }
 
     #[test]

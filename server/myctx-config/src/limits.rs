@@ -106,6 +106,14 @@ pub struct EmbeddingDimensions(usize);
 )]
 pub struct PollInterval(#[serde(deserialize_with = "deserialize_duration")] Duration);
 
+/// Well below a minute: after that time without a look, a worker with another model takes over the queue for vectors.
+#[nutype(
+    const_fn,
+    validate(with = seconds::<1, 30>, error = TimeOutsideLimit),
+    derive(Debug, Clone, Copy, Deserialize)
+)]
+pub struct WorkerPollInterval(#[serde(deserialize_with = "deserialize_duration")] Duration);
+
 #[nutype(
     const_fn,
     validate(with = seconds::<1, NO_MAX>, error = TimeOutsideLimit),

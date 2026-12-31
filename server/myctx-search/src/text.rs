@@ -14,7 +14,7 @@ use sqlx::Row as _;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::{LOOK_FOR_WORK, Search};
+use crate::Search;
 
 const MAX_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_TEXT: usize = 2 * 1024 * 1024;
@@ -201,7 +201,14 @@ impl Extractor {
         Ok(if saved { Read::Saved } else { Read::Changed })
     }
 
-    pub async fn run(self, pools: DbPools, store: FileStore, mut shutdown: watch::Receiver<bool>) {
+    /// Read all files that are queued until `shutdown`, and look for new ones each `poll_interval`.
+    pub async fn run(
+        self,
+        pools: DbPools,
+        store: FileStore,
+        poll_interval: Duration,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
         let mut queued = false;
         loop {
             let pass = async {
@@ -217,7 +224,7 @@ impl Extractor {
             };
             let delay = match &pass {
                 Ok(true) => continue,
-                Ok(false) => LOOK_FOR_WORK,
+                Ok(false) => poll_interval,
                 Err(err) => {
                     tracing::warn!(error = %format!("{err:#}"), "file indexing failed");
                     AFTER_ERROR

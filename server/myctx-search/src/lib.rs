@@ -10,15 +10,11 @@ pub mod orientation;
 pub mod text;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use myctx_sealing::Keys;
 use myctx_transactions::db::DbPools;
 
 use crate::options::SearchOptions;
-
-/// Between two looks into a queue when nothing is due.
-const LOOK_FOR_WORK: Duration = Duration::from_secs(2);
 
 /// Searches and lists.
 ///

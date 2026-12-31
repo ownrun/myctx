@@ -12,7 +12,7 @@ use crate::limits::{
     BlobBytes, ChunksPerPart, ConcurrentTransfers, ConnectedAccountsPerUser, DirectUploadBytes,
     DownloadTtl, EligibilityRecheckTtl, FreshAuthTtl, InitialMessages, MessageBytes,
     MultipartSessionTtl, OpenUploads, PollInterval, PoolConnections, SessionAbsoluteTtl,
-    SessionIdleTtl, StatementTimeout, UploadCutoff, unwrap_in_const,
+    SessionIdleTtl, StatementTimeout, UploadCutoff, WorkerPollInterval, unwrap_in_const,
 };
 
 pub fn default_true() -> bool {
@@ -110,6 +110,9 @@ pub fn default_max_capabilities() -> usize {
 }
 pub fn default_connectors_poll_interval() -> PollInterval {
     const { unwrap_in_const(&PollInterval::try_new(Duration::from_secs(300))) }
+}
+pub fn default_worker_poll_interval() -> WorkerPollInterval {
+    const { unwrap_in_const(&WorkerPollInterval::try_new(Duration::from_secs(2))) }
 }
 pub fn default_connectors_max_message_bytes() -> MessageBytes {
     const { unwrap_in_const(&MessageBytes::try_new(26_214_400)) }

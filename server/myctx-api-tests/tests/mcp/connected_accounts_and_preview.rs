@@ -525,7 +525,7 @@ pub async fn connected_accounts_ui_and_sync(
         anyhow::Ok(())
     };
     tokio::select! {
-        () = env.sync_engine.clone().run_background_loop(stop) => anyhow::bail!("the loop stopped"),
+        () = env.sync_engine.clone().run_background_loop(env.config.worker.poll_interval.into_inner(), stop) => anyhow::bail!("the loop stopped"),
         found = tokio::time::timeout(Duration::from_secs(10), found) => {
             found.context("the worker did not find the mailbox")??;
         }

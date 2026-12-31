@@ -27,8 +27,6 @@ use crate::store::{
     record_sync_success, save_place,
 };
 
-/// Between two looks for connected accounts whose turn it is.
-const LOOK_FOR_WORK: Duration = Duration::from_secs(2);
 /// A connected account that cannot be loaded stays due, so this keeps it from filling the log.
 const AFTER_ERROR: Duration = Duration::from_secs(60);
 
@@ -83,7 +81,11 @@ impl ConnectedAccountSyncEngine {
     }
 
     /// Background polling loop spawned by `myctx worker` when connected accounts are on.
-    pub async fn run_background_loop(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+    pub async fn run_background_loop(
+        self: Arc<Self>,
+        poll_interval: Duration,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
         tracing::info!("connected accounts background sync loop started");
 
         loop {
@@ -95,7 +97,7 @@ impl ConnectedAccountSyncEngine {
                 .sync_due_connected_accounts_with_shutdown(Some(&shutdown))
                 .await
             {
-                Ok((_, 0)) => LOOK_FOR_WORK,
+                Ok((_, 0)) => poll_interval,
                 Ok(_) => AFTER_ERROR,
                 Err(err) => {
                     tracing::warn!(error = %format!("{err:#}"), "background connected accounts sweep encountered an error");
