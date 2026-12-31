@@ -97,7 +97,7 @@ pub fn write_marker_exclusive(root: &PinnedDir, marker: &LocalStoreMarker) -> an
     let tmp_name = format!("{LOCAL_STORE_MARKER_FILE}.tmp-{}", Uuid::now_v7());
     let mut payload = serde_json::to_vec_pretty(marker)?;
     payload.push(b'\n');
-    let _ = root.write_and_publish_no_replace_0600(&tmp_name, LOCAL_STORE_MARKER_FILE, &payload)?;
+    root.write_and_publish_no_replace_0600(&tmp_name, LOCAL_STORE_MARKER_FILE, &payload)?;
     Ok(())
 }
 

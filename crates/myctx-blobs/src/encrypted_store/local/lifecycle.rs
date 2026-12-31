@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result};
 use jiff::Timestamp;
 use myctx_age_keys::AgeIdentities;
 use myctx_file_encryption::inspect_key_file;
-use myctx_pinned_dir::{PinnedDir, open_or_create_root_dir_and_sync_parent};
+use myctx_pinned_dir::PinnedDir;
 use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
 
 use crate::encrypted_store::key_files::{KeyFileVersion, KeyFiles, LocalKeyFiles};
@@ -61,26 +61,19 @@ pub async fn init_local_encrypted_store(
 ) -> Result<(String, KeyFileVersion)> {
     refuse_plaintext_store(root)?;
 
-    let mut opened_root = open_or_create_root_dir_and_sync_parent(root)?;
+    let root_dir = PinnedDir::open_or_create_root(root)?;
 
     // Post-open overlap check on the pinned `root_dir` descriptor BEFORE chmod or
     // creating any store subdirectories, `keys/gen-1.age`, or `.myctx-store`.
-    if let Err(err) = refuse_overlap_of_opened(store_name, &opened_root.dir, sibling_local_roots) {
-        if let Err(err) = opened_root.remove_created_leaf()
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(path = %root.display(), error = %err, "failed to remove the new folder");
-        }
-        return Err(err).with_context(|| {
-            format!(
-                "refusing to initialize local encrypted store {:?} at {}: post-open overlap check failed",
-                store_name,
-                root.display()
-            )
-        });
-    }
+    refuse_overlap_of_opened(store_name, &root_dir, sibling_local_roots).with_context(|| {
+        format!(
+            "refusing to initialize local encrypted store {:?} at {}: post-open overlap check failed",
+            store_name,
+            root.display()
+        )
+    })?;
 
-    let root_dir = opened_root.finalize_0700()?;
+    root_dir.ensure_mode_0700()?;
 
     let keys_dir = root_dir.ensure_child_dir_0700("keys")?;
     let _blobs_dir = root_dir.ensure_child_dir_0700("blobs")?;
@@ -327,10 +320,7 @@ mod tests {
             format!("{err_new:#}").contains("post-open overlap check failed"),
             "unexpected error: {err_new:#}"
         );
-        assert!(
-            !nested_new.exists(),
-            "failed post-open check must remove newly created empty leaf dir"
-        );
+        assert!(fs::read_dir(&nested_new)?.next().is_none());
 
         // 2. Existing non-0700 target aliasing a sibling store fails post-open validation
         //    BEFORE chmodding or creating store artifacts.

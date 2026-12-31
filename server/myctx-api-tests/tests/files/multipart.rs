@@ -474,6 +474,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 #[case::approved_replacement(approved_replacement)]
 #[case::limits_of_a_person(limits_of_a_person)]
 #[case::finish_after_an_error_of_s3(finish_after_an_error_of_s3)]
+#[case::finish_after_a_final_answer_of_s3(finish_after_a_final_answer_of_s3)]
 #[case::finish_after_the_page_is_closed(finish_after_the_page_is_closed)]
 #[case::finish_under_another_prefix(finish_under_another_prefix)]
 #[case::finish_while_the_trash_is_emptied(finish_while_the_trash_is_emptied)]
@@ -2633,7 +2634,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
         assert_eq!(status, expected);
     }
 
-    // R2 (P1-2a): Dropped handler future releases fenced lease immediately via RAII LeaseGuard.
+    // R2 (P1-2a): Dropped handler future releases fenced lease immediately.
     let init_r2: Value = env
         .http
         .post(format!("{}/api/content/files/multipart/init", srv.base_url))
@@ -2698,7 +2699,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
         }
         assert!(
             lease_released,
-            "RAII LeaseGuard must release fenced lease immediately when handler future is dropped"
+            "a dropped handler future must release its lease at once"
         );
     }
 
@@ -3399,6 +3400,139 @@ async fn finish_after_an_error_of_s3(env: &TestServer, fixture: UploadFixture) -
     Ok(())
 }
 
+/// The request and the sweeper draw the same conclusion from an answer that S3 will not change.
+async fn finish_after_a_final_answer_of_s3(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        mock_s3,
+        srv,
+        alice_cookie,
+        alice_csrf,
+        document_a,
+        ..
+    } = fixture;
+    let alice = Console {
+        env,
+        base_url: &srv.base_url,
+        cookie: &alice_cookie,
+        csrf: &alice_csrf,
+    };
+    let contents = make_pdf_payload(MIB, 0xD3);
+    let send = || alice.send_parts(json!({ "attach_to": document_a }), &contents);
+    let saved = async |upload: Uuid| {
+        sqlx::query(
+            "SELECT status, s3_key, s3_upload_id, encrypted_dek IS NULL AS key_is_gone
+             FROM mcp.blob_uploads WHERE id = $1",
+        )
+        .bind(upload)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await
+    };
+    for (answer, status, code, expected) in [
+        (
+            "damaged",
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Value::Null,
+            "aborted",
+        ),
+        (
+            "absent",
+            StatusCode::CONFLICT,
+            json!("UPLOAD_ABORTED"),
+            "abort_requested",
+        ),
+        (
+            "rejected",
+            StatusCode::CONFLICT,
+            json!("UPLOAD_CONFLICT"),
+            "abort_requested",
+        ),
+    ] {
+        let prepare = async |upload: Uuid| -> Result<String> {
+            let row = saved(upload).await?;
+            let key: String = row.get("s3_key");
+            match answer {
+                "damaged" => {
+                    mock_s3
+                        .finalize_multipart_upload_out_of_band(row.get("s3_upload_id"))
+                        .context("no such upload")?;
+                    assert!(mock_s3.mutate_object_bytes(&key, true, |bytes| {
+                        if let Some(last) = bytes.last_mut() {
+                            *last ^= 1;
+                        }
+                    }));
+                }
+                "absent" => {
+                    mock_s3.inject_next_error(StatusCode::NOT_FOUND, "NoSuchUpload", "gone");
+                }
+                _ => mock_s3.inject_next_error(StatusCode::BAD_REQUEST, "InvalidPart", "no"),
+            }
+            Ok(key)
+        };
+        let check = async |upload: Uuid, key: &str| -> Result<()> {
+            let row = saved(upload).await?;
+            assert_eq!(row.get::<String, _>("status"), expected, "{answer}");
+            assert_eq!(row.get::<bool, _>("key_is_gone"), expected == "aborted");
+            // Somebody may want to look at a damaged object.
+            assert_eq!(mock_s3.get_raw_object(key).is_some(), answer == "damaged");
+            Ok(())
+        };
+
+        let asked = send().await?;
+        let key = prepare(asked).await?;
+        let refused = alice.complete(asked, status).await?;
+        assert_eq!(refused["code"], code, "{refused}");
+        check(asked, &key).await?;
+
+        // The sweeper cleans up an upload with `abort_requested` in the same pass.
+        sqlx::query("DELETE FROM mcp.blob_uploads WHERE id = $1")
+            .bind(asked)
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
+        let stalled = send().await?;
+        let key = prepare(stalled).await?;
+        sqlx::query(
+            "UPDATE mcp.blob_uploads
+             SET status = 'completing', updated_at = now() - interval '20 minutes' WHERE id = $1",
+        )
+        .bind(stalled)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+        let swept = srv.transfers.run_sweeper_once().await?;
+        assert_eq!(
+            (swept.completing_quarantined, swept.completing_aborted),
+            if answer == "damaged" { (1, 0) } else { (0, 1) },
+            "{answer}"
+        );
+        assert_eq!(saved(stalled).await?.get::<String, _>("status"), "aborted");
+        assert_eq!(mock_s3.get_raw_object(&key).is_some(), answer == "damaged");
+    }
+
+    // S3 refuses to cancel: the upload is over for the user, and the sweeper tries again.
+    let cancelled = send().await?;
+    sqlx::query(
+        "UPDATE mcp.blob_uploads SET next_part_number = 1, computed_sha256 = NULL, resolved_mime_type = NULL WHERE id = $1",
+    )
+    .bind(cancelled)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    let path = format!("/api/content/files/multipart/{cancelled}");
+    mock_s3.inject_next_error(StatusCode::FORBIDDEN, "AccessDenied", "key revoked");
+    let (status, _) = alice
+        .send(reqwest::Method::DELETE, &path, "", "application/json")
+        .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        saved(cancelled).await?.get::<String, _>("status"),
+        "abort_requested"
+    );
+    srv.transfers.run_sweeper_once().await?;
+    assert_eq!(
+        saved(cancelled).await?.get::<String, _>("status"),
+        "aborted"
+    );
+    Ok(())
+}
+
 /// The user closes the page before S3 answers. The server goes on without the request.
 async fn finish_after_the_page_is_closed(env: &TestServer, fixture: UploadFixture) -> Result<()> {
     let UploadFixture {
@@ -3432,6 +3566,12 @@ async fn finish_after_the_page_is_closed(env: &TestServer, fixture: UploadFixtur
     };
     let closed = finish_and_close(false).await?;
     reaches(closed, "published").await?;
+    let has_etag: bool =
+        sqlx::query_scalar("SELECT s3_etag <> '' FROM mcp.blob_uploads WHERE id = $1")
+            .bind(closed)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    assert!(has_etag);
     let file = alice.complete(closed, StatusCode::OK).await?;
     let id = file["file_id"].as_str().context("file_id")?;
     assert!(alice.contents(id).await?.1 == contents);

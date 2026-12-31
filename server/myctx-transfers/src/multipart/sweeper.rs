@@ -7,19 +7,18 @@ use myctx_transactions::{RowEntityUuid, RowValidated, from_sqlx};
 use myctx_types::{MultipartUploadStatus, UploadUuid};
 use sqlx::Row as _;
 
-use super::FileTransfers;
-use super::types::{
-    MultipartSweepStats, SWEEPER_BATCH_LIMIT, UploadSessionRow, load_completed_parts,
-    parse_session_row, upload_lock,
+use crate::FileTransfers;
+use crate::multipart::types::{
+    MultipartSweepStats, UploadSessionRow, load_completed_parts, parse_session_row, upload_lock,
 };
 
+/// How many uploads of each kind one pass looks at.
+const SWEEPER_BATCH_LIMIT: i64 = 100;
+
 /// A failed update leaves the row as it was, so a later sweep retries it.
-fn rows_or_warn(
-    upload_id: UploadUuid,
-    updated: Result<sqlx::postgres::PgQueryResult, sqlx::Error>,
-) -> u64 {
-    match updated {
-        Ok(done) => done.rows_affected(),
+fn rows_or_warn(upload_id: UploadUuid, saved: Result<u64, sqlx::Error>) -> u64 {
+    match saved {
+        Ok(rows) => rows,
         Err(err) => {
             tracing::warn!(%upload_id, error = %err, "sweeper failed to record upload state");
             0
@@ -167,70 +166,20 @@ impl FileTransfers {
                 return;
             }
         };
-        match upload.finish(&parts).await {
+        let (outcome, saved) = self.finish_in_s3(session, &upload, &parts).await;
+        let changed = rows_or_warn(session.id, saved);
+        match outcome {
             FinishUploadOutcome::NotStarted => {}
-            FinishUploadOutcome::Stored { etag } => {
-                let updated = sqlx::query(
-                    "UPDATE mcp.blob_uploads
-                     SET status = 'object_committed',
-                         s3_etag = COALESCE($2, s3_etag),
-                         updated_at = now()
-                     WHERE id = $1 AND status = 'completing'",
-                )
-                .bind(session.id.as_uuid())
-                .bind(etag.as_deref())
-                .execute(self.pools.system())
-                .await;
-                stats.completing_reconciled_committed += rows_or_warn(session.id, updated);
-            }
-            FinishUploadOutcome::Absent => {
-                let updated = sqlx::query(
-                    "UPDATE mcp.blob_uploads
-                     SET status = 'abort_requested',
-                         updated_at = now()
-                     WHERE id = $1 AND status = 'completing'",
-                )
-                .bind(session.id.as_uuid())
-                .execute(self.pools.system())
-                .await;
-                stats.completing_aborted += rows_or_warn(session.id, updated);
-            }
-            FinishUploadOutcome::Damaged(reason) => {
-                tracing::error!(
-                    upload_id = %session.id,
-                    blob_id = %session.upload.blob_id,
-                    s3_key = %session.upload.s3_key,
-                    reason = %format!("{reason:#}"),
-                    "CRITICAL: the check of a completed S3 object failed; copy the object to inspect it, because gc-blobs deletes it after the grace period"
-                );
-                let updated = sqlx::query(
-                    "UPDATE mcp.blob_uploads
-                     SET status = 'aborted',
-                         encrypted_dek = NULL,
-                         updated_at = now()
-                     WHERE id = $1 AND status = 'completing'",
-                )
-                .bind(session.id.as_uuid())
-                .execute(self.pools.system())
-                .await;
-                stats.completing_quarantined += rows_or_warn(session.id, updated);
-            }
+            FinishUploadOutcome::Stored { .. } => stats.completing_reconciled_committed += changed,
+            FinishUploadOutcome::Absent => stats.completing_aborted += changed,
+            FinishUploadOutcome::Damaged(_) => stats.completing_quarantined += changed,
             FinishUploadOutcome::Rejected(s3_err) => {
                 tracing::warn!(
                     upload_id = %session.id,
                     error = %format!("{:#}", anyhow::Error::from(s3_err)),
-                    "sweeper moving completing session to abort_requested: S3 can never join its parts"
+                    "sweeper ends an upload: S3 can never join its parts"
                 );
-                let updated = sqlx::query(
-                    "UPDATE mcp.blob_uploads
-                     SET status = 'abort_requested',
-                         updated_at = now()
-                     WHERE id = $1 AND status = 'completing'",
-                )
-                .bind(session.id.as_uuid())
-                .execute(self.pools.system())
-                .await;
-                stats.completing_aborted += rows_or_warn(session.id, updated);
+                stats.completing_aborted += changed;
             }
             FinishUploadOutcome::Unchecked(s3_err)
             | FinishUploadOutcome::NotFinished(s3_err)
@@ -259,7 +208,8 @@ impl FileTransfers {
         )
         .bind(upload_id.as_uuid())
         .execute(self.pools.system())
-        .await;
+        .await
+        .map(|done| done.rows_affected());
         stats.completing_aborted += rows_or_warn(upload_id, updated);
     }
 
