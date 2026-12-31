@@ -1492,6 +1492,17 @@ async fn new_names_for_connected_accounts_keep_every_row() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
+        let to = async |version| {
+            let args = RevertArgs {
+                database_url: None,
+                steps: None,
+                to: Some(version),
+                dry_run: false,
+                yes: true,
+            };
+            cmd_revert(&owner, &args).await
+        };
+        to(20270116000001).await?;
         sqlx::raw_sql(
             "INSERT INTO context.users (username) VALUES ('alice');
              INSERT INTO context.agents (user_id, agent_id, default_name, use_connected_accounts)
@@ -1513,31 +1524,97 @@ async fn new_names_for_connected_accounts_keep_every_row() -> Result<()> {
         )
         .execute(&owner)
         .await?;
-        let rows = async |owner: &PgPool, name: &str| -> Result<String> {
+        // A later upgrade replaces the switch, so the last check leaves out who has it and who asks for it.
+        let switch = "UNION ALL SELECT to_jsonb(t) FROM context.agents t UNION ALL SELECT to_jsonb(t) FROM context.action_requests t";
+        let rows = async |owner: &PgPool, name: &str, switch: &str| -> Result<String> {
             let all = format!(
                 "SELECT string_agg(r::text, chr(10) ORDER BY r) FROM (
                    SELECT replace(replace(r::text, '{name}_id', 'ID'), 'use_{name}s', 'USE')::jsonb FROM (
-                     SELECT to_jsonb(t) FROM ingest.{name}s t UNION ALL SELECT to_jsonb(t) FROM ingest.password_lists t
+                     SELECT to_jsonb(t) - 'assistant_access' FROM ingest.{name}s t UNION ALL SELECT to_jsonb(t) FROM ingest.password_lists t
                      UNION ALL SELECT to_jsonb(t) FROM ingest.password_sign_ins t UNION ALL SELECT to_jsonb(t) FROM mcp.setup_drafts t
-                     UNION ALL SELECT to_jsonb(t) FROM context.agents t UNION ALL SELECT to_jsonb(t) FROM context.action_requests t) AS t (r)) AS t (r)"
+                     {switch}) AS t (r)) AS t (r)"
             );
             Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(all)).fetch_one(owner).await?)
         };
-        let before = rows(&owner, "connected_account").await?;
+        let before = rows(&owner, "connected_account", switch).await?;
         assert_eq!(before.lines().count(), 8);
-        let to_plugins = RevertArgs {
-            database_url: None,
-            steps: None,
-            to: Some(20270114000001),
-            dry_run: false,
-            yes: true,
-        };
-        cmd_revert(&owner, &to_plugins).await?;
-        assert_eq!(rows(&owner, "plugin").await?, before);
+        let others = rows(&owner, "connected_account", "").await?;
+        assert_eq!(others.lines().count(), 5);
+        to(20270114000001).await?;
+        assert_eq!(rows(&owner, "plugin", switch).await?, before);
         owner.close().await;
         db.prepare().await?;
         let owner = connect_owner(db).await?;
-        assert_eq!(rows(&owner, "connected_account").await?, before);
+        assert_eq!(rows(&owner, "connected_account", "").await?, others);
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
+// Each account got a setting instead of the two switches. No assistant gets more than it had, in both directions.
+#[tokio::test]
+async fn the_switches_become_a_setting_of_each_account() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect_owner(db).await?;
+        let before = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20270116000001),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &before).await?;
+        sqlx::raw_sql(
+            "INSERT INTO context.users (username) VALUES ('alice');
+             INSERT INTO context.agents (user_id, agent_id, default_name, use_connected_accounts, use_passwords, selected_only)
+               SELECT id, repeat(a, 64), a, mail, passwords, selected FROM context.users, (VALUES
+                 ('a', true, false, false), ('b', false, true, false), ('c', false, false, true), ('d', true, true, false)
+               ) x (a, mail, passwords, selected);
+             INSERT INTO context.agents (user_id, agent_id, issuer, subject, client_id)
+               SELECT id, repeat('e', 64), 'https://id.example', 'someone', 'external-as' FROM context.users;
+             INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
+               SELECT id, kind, kind, '{}', decode('02' || repeat('00', 48), 'hex')
+               FROM context.users, unnest(ARRAY['imap', 'paperless', 'bitwarden']) kind;
+             INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records)
+               SELECT user_id, agent_id, 0, jsonb_build_object('do', 'set_assistant_access', 'limits', l::jsonb), '{}'
+               FROM context.agents, (VALUES ('{\"level\":\"read\"}'), ('{\"level\":\"read\",\"use_passwords\":true}'),
+                 ('{\"use_connected_accounts\":true}')) v (l) WHERE default_name = 'a'",
+        )
+        .execute(&owner)
+        .await?;
+        owner.close().await;
+        db.prepare().await?;
+        let owner = connect_owner(db).await?;
+        let text = async |query: &'static str| -> Result<String> {
+            Ok(sqlx::query_scalar(query).fetch_one(&owner).await?)
+        };
+        let accounts = "SELECT string_agg(kind || ' ' || assistant_access, ', ' ORDER BY kind) FROM ingest.connected_accounts";
+        assert_eq!(
+            text(accounts).await?,
+            "bitwarden ask, imap allow, paperless allow"
+        );
+        let own = "SELECT string_agg(left(o.agent_id, 1) || ' ' || c.kind || ' ' || o.access, ', ' ORDER BY o.agent_id, c.kind)
+                   FROM context.agent_accounts o JOIN ingest.connected_accounts c ON c.id = o.connected_account_id";
+        assert_eq!(
+            text(own).await?,
+            "a bitwarden ask, a imap allow, a paperless allow, b bitwarden allow, b imap ask, b paperless ask, \
+             c bitwarden ask, c imap ask, c paperless ask, d bitwarden allow, d imap allow, d paperless allow"
+        );
+        let requests = "SELECT string_agg(action ->> 'limits', ', ') FROM context.action_requests";
+        assert_eq!(text(requests).await?, r#"{"level": "read"}"#);
+        // The older server opens all accounts of a kind or none, so one account with Ask closes them all.
+        sqlx::raw_sql(
+            "UPDATE context.agent_accounts SET access = 'ask' WHERE agent_id = repeat('d', 64)
+             AND connected_account_id = (SELECT id FROM ingest.connected_accounts WHERE kind = 'paperless')",
+        )
+        .execute(&owner)
+        .await?;
+        cmd_revert(&owner, &before).await?;
+        let switches = "SELECT string_agg(concat_ws(' ', left(agent_id, 1), CASE WHEN use_connected_accounts THEN 'mail' END,
+                          CASE WHEN use_passwords THEN 'passwords' END), ', ' ORDER BY agent_id) FROM context.agents";
+        assert_eq!(text(switches).await?, "a mail, b passwords, c, d passwords, e");
         owner.close().await;
         Ok(())
     })
