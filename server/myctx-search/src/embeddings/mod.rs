@@ -13,7 +13,6 @@ use myctx_records::quotas;
 use myctx_types::{EmbeddingModelKey, RecordKind, RecordPrefix};
 use sqlx::Row;
 use tokio::sync::Semaphore;
-use tokio::time::error::Elapsed;
 
 pub use self::index::run_indexer;
 use crate::documents::{
@@ -52,16 +51,6 @@ fn unavailable(stage: &'static str, profile: Option<&str>, error: &dyn std::fmt:
         error = %error,
         "semantic search failed, using keyword results"
     );
-}
-
-/// Leaves out an answer that came too late, no matter who noticed it: the deadline of the search and the one of the
-/// request end at almost the same time.
-fn in_time<T>(
-    encoded: Result<Result<T, EmbeddingError>, Elapsed>,
-) -> Option<Result<T, EmbeddingError>> {
-    encoded
-        .ok()
-        .filter(|result| !matches!(result, Err(EmbeddingError::Timeout)))
 }
 
 /// Check enrollment and accessible vectors before sending any query text.
@@ -193,16 +182,15 @@ async fn try_search(
         return None;
     }
     let started = Instant::now();
-    let encoded =
-        tokio::time::timeout(QUERY_TIMEOUT, provider.embed(&[query], QUERY_TIMEOUT)).await;
+    let encoded = provider.embed(&[query], QUERY_TIMEOUT).await;
     times.encode = Some(started.elapsed());
     drop(permit);
     times.outcome = Some("timeout");
-    let Some(encoded) = in_time(encoded) else {
+    if let Err(EmbeddingError::Timeout) = encoded {
         let error = format!("no reply within {} ms", QUERY_TIMEOUT.as_millis());
         unavailable("encoder", Some(&name), &error);
         return None;
-    };
+    }
     times.outcome = Some("encoder_error");
     let vector = encoded
         .map_err(|e| {
@@ -434,18 +422,6 @@ mod tests {
         assert_eq!(fuse(rows()?, vec![], 1).len(), 1);
         assert_eq!(fuse(vec![], rows()?, 1).len(), 1);
         Ok(())
-    }
-
-    #[tokio::test]
-    async fn both_deadlines_are_the_same_outcome() {
-        let limit = Duration::ZERO;
-        let search = tokio::time::timeout(limit, std::future::pending()).await;
-        assert!(search.is_err() && in_time::<()>(search).is_none());
-        assert!(in_time::<()>(Ok(Err(EmbeddingError::Timeout))).is_none());
-        // Any other error is one of the provider.
-        let failed = EmbeddingError::Failed(anyhow::anyhow!("no key"));
-        assert!(in_time::<()>(Ok(Err(failed))).is_some_and(|e| e.is_err()));
-        assert!(in_time(Ok(Ok(()))).is_some_and(|vectors| vectors.is_ok()));
     }
 
     #[test]

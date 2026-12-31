@@ -26,8 +26,7 @@ pub enum BgeM3Provider {
 impl BgeM3Provider {
     pub const NAMES: &'static [&'static str] = <Self as VariantNames>::VARIANTS;
 
-    /// The address, and the name that the model has there.
-    pub(crate) fn endpoint(self) -> (&'static str, &'static str) {
+    pub(crate) fn address_and_model(self) -> (&'static str, &'static str) {
         match self {
             Self::DeepInfra => (
                 "https://api.deepinfra.com/v1/openai/embeddings",
@@ -54,7 +53,7 @@ pub struct Endpoint {
 #[derive(Debug, thiserror::Error)]
 pub enum EndpointError {
     #[error("must be HTTPS or loopback HTTP, without credentials, query or fragment")]
-    Unsafe,
+    NotPlainHttpsOrLoopback,
     #[error("must be a loopback endpoint")]
     NotLocal,
 }
@@ -67,7 +66,7 @@ impl Endpoint {
             && url.query().is_none()
             && url.fragment().is_none();
         if !private || !only_an_address {
-            return Err(EndpointError::Unsafe);
+            return Err(EndpointError::NotPlainHttpsOrLoopback);
         }
         Ok(Self {
             url,
@@ -149,7 +148,7 @@ impl EmbeddingProvider {
     pub fn model(&self) -> &str {
         match self {
             Self::Cloudflare { .. } => BGE_M3_AT_CLOUDFLARE,
-            Self::BgeM3 { provider, .. } => provider.endpoint().1,
+            Self::BgeM3 { provider, .. } => provider.address_and_model().1,
             Self::OpenAiCompatible { model, .. } => model.as_ref(),
         }
     }
@@ -236,7 +235,8 @@ pub(crate) mod tests {
         })
     }
 
-    // Never change the keys in these two tests. Everybody would have to index everything again.
+    // Change the keys in these two tests only together with the texts that the model gets. Everything is indexed again
+    // then.
     #[test]
     fn the_key_of_bge_m3_stays() -> Result<()> {
         assert_eq!(cloudflare()?.model_key()?.as_str(), "cloudflare/bge-m3/v1");

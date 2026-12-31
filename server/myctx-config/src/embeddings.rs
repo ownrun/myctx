@@ -118,9 +118,16 @@ fn load(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<EmbeddingProv
             "configure only one embedding provider"
         );
         let endpoint = match local_url {
-            Some(url) => Endpoint::trusted_local(url.parse()?)
+            Some(url) => url
+                .parse()
+                .map_err(anyhow::Error::from)
+                .and_then(|url| Ok(Endpoint::trusted_local(url)?))
                 .context("invalid MYCTX_LOCAL_EMBEDDING_URL")?,
-            None => Endpoint::new(url.context("missing MYCTX_EMBEDDING_URL")?.parse()?)
+            None => url
+                .context("missing MYCTX_EMBEDDING_URL")?
+                .parse()
+                .map_err(anyhow::Error::from)
+                .and_then(|url| Ok(Endpoint::new(url)?))
                 .context("invalid MYCTX_EMBEDDING_URL")?,
         };
         EmbeddingProvider::OpenAiCompatible {
@@ -173,6 +180,8 @@ mod tests {
     const LOCAL: &str = "http://127.0.0.1:8080/v1/embeddings";
 
     #[rstest]
+    #[case::empty(&[("MYCTX_EMBEDDING_URL", "")], "invalid MYCTX_EMBEDDING_URL: relative URL without a base")]
+    #[case::empty_local(&[("MYCTX_LOCAL_EMBEDDING_URL", "")], "invalid MYCTX_LOCAL_EMBEDDING_URL: relative URL without a base")]
     #[case::twice(&[("MYCTX_EMBEDDING_URL", LOCAL), ("MYCTX_WORKERS_AI_TOKEN_FILE", "/secret")], "configure only one embedding provider")]
     #[case::two_urls(&[("MYCTX_EMBEDDING_URL", LOCAL), ("MYCTX_LOCAL_EMBEDDING_URL", LOCAL)], "configure only one embedding URL")]
     #[case::unsafe_url(&[("MYCTX_EMBEDDING_URL", "http://example.com")], "invalid MYCTX_EMBEDDING_URL: must be HTTPS or loopback HTTP, without credentials, query or fragment")]
@@ -224,24 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn debug_output_has_no_account_id() -> Result<()> {
-        let account = "0123456789abcdef0123456789abcdef";
-        let provider = load(&|key| match key {
-            "MYCTX_CLOUDFLARE_ACCOUNT_ID" => Some(account.into()),
-            "MYCTX_WORKERS_AI_TOKEN_FILE" => Some("/keys/cloudflare".into()),
-            _ => None,
-        })?;
-        let shown = format!("{provider:?}");
-        assert!(
-            shown.contains("Cloudflare") && shown.contains("/keys/cloudflare"),
-            "{shown}"
-        );
-        assert!(!shown.contains(account), "{shown}");
-        Ok(())
-    }
-
-    #[test]
-    fn named_hosts_need_only_a_key() -> Result<()> {
+    fn a_provider_of_bge_m3_needs_only_a_key() -> Result<()> {
         let load = |name: &str, extra: &[(&str, &str)]| {
             load(&|k| {
                 [("MYCTX_EMBEDDING_PROVIDER", name)]

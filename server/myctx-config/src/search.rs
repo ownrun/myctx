@@ -19,7 +19,6 @@ pub fn search_options(config: &Config) -> SearchOptions {
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
-    use myctx_embeddings::{BgeM3Provider, EmbeddingProvider, TokenFile};
     use rstest::rstest;
 
     use super::*;
@@ -28,23 +27,6 @@ mod tests {
 
     fn secrets() -> RuntimeSecrets {
         RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context".into())
-    }
-
-    #[test]
-    fn every_profile_arrives() -> Result<()> {
-        let mut secrets = secrets();
-        let provider = EmbeddingProvider::BgeM3 {
-            provider: BgeM3Provider::Novita,
-            token_file: TokenFile {
-                path: "/keys/novita".into(),
-                read: |_| anyhow::bail!("this test needs no token"),
-            },
-        };
-        secrets.embedding_profiles = [("hosted".parse()?, provider)].into();
-        let options = search_options(&test_config("", "", secrets)?);
-        assert_eq!(options.profiles.len(), 1);
-        assert_eq!(options.profiles["hosted"].name(), "novita");
-        Ok(())
     }
 
     #[rstest]

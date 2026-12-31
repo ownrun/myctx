@@ -1,3 +1,5 @@
+//! In a file of its own, because `nutype` makes an `EmbeddingError` here too.
+
 use nutype::nutype;
 
 /// The vector of one text. It has no `Debug`, because it tells what the text is about.

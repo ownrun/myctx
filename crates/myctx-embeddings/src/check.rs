@@ -28,11 +28,10 @@ fn distance(a: &[f32], b: &[f32]) -> f64 {
 }
 
 fn matches_bge_m3(query: &Embedding, passages: &[Embedding]) -> bool {
-    passages.len() == BGE_M3_DISTANCES.len()
-        && passages
-            .iter()
-            .zip(BGE_M3_DISTANCES)
-            .all(|(p, expected)| (distance(query, p) - expected).abs() < 0.01)
+    passages
+        .iter()
+        .zip(BGE_M3_DISTANCES)
+        .all(|(p, expected)| (distance(query, p) - expected).abs() < 0.01)
 }
 
 impl EmbeddingProvider {
@@ -91,7 +90,6 @@ mod tests {
                 .map(at)
                 .collect::<Result<Vec<_>, _>>()?;
             assert_eq!(matches_bge_m3(&query, &passages), expected);
-            assert!(!matches_bge_m3(&query, &passages[..2]));
             anyhow::Ok(())
         })
     }

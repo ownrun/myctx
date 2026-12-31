@@ -17,12 +17,12 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 strum = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "time"] }
 
 [dev-dependencies]
 axum = { workspace = true }
 rstest = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "net", "process", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "process"] }
 
 [lints]
 workspace = true

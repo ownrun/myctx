@@ -5,9 +5,11 @@
 //! A provider is whoever runs the model: Cloudflare, another company, or a program of one's own.
 //!
 //! The caller asks [`EmbeddingProvider::accepts_protected_inputs`] before it sends a protected text, and keeps vectors
-//! only as long as [`EmbeddingProvider::model_key`] stays the same.
+//! only as long as [`EmbeddingProvider::model_key`] stays the same. It also gives the function that reads the file with
+//! the token.
 //!
-//! No error has a text, an answer, a token or an account ID.
+//! It uses the network, to send the texts to that one provider. One on this machine is asked without a proxy. It logs
+//! nothing. No error has a text, an answer, a token or an account ID.
 
 mod answer;
 mod check;
@@ -22,6 +24,7 @@ pub use credentials::{CloudflareAccountId, EmbeddingToken, TokenFile};
 pub use embedding::Embedding;
 pub use error::EmbeddingError;
 pub use provider::{
-    BgeM3Provider, EmbeddingDimensions, EmbeddingProvider, Endpoint, EndpointError, ModelName,
+    BgeM3Provider, DimensionsOutsideLimit, EmbeddingDimensions, EmbeddingProvider, Endpoint,
+    EndpointError, ModelName,
 };
 pub use request::BATCH_SIZE;

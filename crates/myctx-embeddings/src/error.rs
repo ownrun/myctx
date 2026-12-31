@@ -13,6 +13,7 @@ pub enum EmbeddingError {
 
 impl From<reqwest::Error> for EmbeddingError {
     fn from(error: reqwest::Error) -> Self {
+        // The system can give up on a connection before our deadline.
         if error.is_timeout() {
             Self::Timeout
         } else {

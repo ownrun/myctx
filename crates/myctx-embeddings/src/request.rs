@@ -49,7 +49,7 @@ impl EmbeddingProvider {
                     // By default it may pass the text on to a company that stores it.
                     body["provider"] = json!({"data_collection": "deny"});
                 }
-                client.post(provider.endpoint().0).json(&body)
+                client.post(provider.address_and_model().0).json(&body)
             }
             Self::OpenAiCompatible { endpoint, .. } => {
                 client.post(endpoint.url().clone()).json(&body)
@@ -57,13 +57,19 @@ impl EmbeddingProvider {
         }
     }
 
-    /// One vector for each text, in the same order. The caller cuts the texts, because a request takes at most
-    /// [`BATCH_SIZE`] of them.
+    /// One vector for each text, in the same order. A request takes at most [`BATCH_SIZE`] texts. The caller cuts them,
+    /// and nothing here checks it. The deadline is for all of it, also for reading the token.
     pub async fn embed(
         &self,
         texts: &[&str],
         deadline: Duration,
     ) -> Result<Vec<Embedding>, EmbeddingError> {
+        tokio::time::timeout(deadline, self.send(texts))
+            .await
+            .unwrap_or(Err(EmbeddingError::Timeout))
+    }
+
+    async fn send(&self, texts: &[&str]) -> Result<Vec<Embedding>, EmbeddingError> {
         let mut request = self.request(&client(self.is_local())?, texts);
         if let Some(file) = self.token_file().cloned() {
             let token = tokio::task::spawn_blocking(move || (file.read)(&file.path))
@@ -73,7 +79,7 @@ impl EmbeddingProvider {
                 .map_err(EmbeddingError::Failed)?;
             request = request.bearer_auth(token.as_ref().expose());
         }
-        let mut response = request.timeout(deadline).send().await?;
+        let mut response = request.send().await?;
         let status = response.status();
         if !status.is_success() {
             return Err(EmbeddingError::Failed(anyhow!(
@@ -126,7 +132,8 @@ mod tests {
         ))
     }
 
-    // The saved vectors belong to exactly these requests. If one changes, the key of the model has to change too.
+    // If the model gets other texts, or gives other vectors for them, its key has to change too. A new address or name of
+    // the same model needs no new key.
     #[test]
     fn cloudflare_and_ones_own_provider_get_only_the_model_and_the_texts() -> Result<()> {
         assert_eq!(
@@ -175,6 +182,9 @@ mod tests {
             token_file: token_file(),
         };
         assert_eq!(provider.name(), name);
+        // The saved vectors stay valid if somebody changes to another provider.
+        assert_eq!(provider.model_key(), cloudflare()?.model_key());
+        assert_eq!(provider.dimensions(), cloudflare()?.dimensions());
         let mut body = json!({"model": model, "input": ["a", "b"], "encoding_format": "float"});
         if name == "openrouter" {
             body["provider"] = json!({"data_collection": "deny"});
@@ -284,6 +294,23 @@ mod tests {
         }
         assert!(provider.embed(&["text"], DEADLINE).await.is_err());
         assert!(fake.seen().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_deadline_includes_the_token() -> Result<()> {
+        let mut provider = own("http://localhost/v1")?;
+        if let EmbeddingProvider::OpenAiCompatible { token_file, .. } = &mut provider {
+            *token_file = Some(TokenFile {
+                path: "/token".into(),
+                read: |_| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    anyhow::bail!("too late")
+                },
+            });
+        }
+        let answer = provider.embed(&["text"], Duration::from_millis(50)).await;
+        assert!(matches!(answer, Err(EmbeddingError::Timeout)));
         Ok(())
     }
 
