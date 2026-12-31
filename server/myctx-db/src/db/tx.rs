@@ -19,7 +19,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 /// async fn save(_tx: &mut UserTx) {}
 ///
 /// async fn clean_up(tx: &mut SystemTx) {
-///     save(tx).await;
+///     save(tx).await; // Expected error: this needs the rights of a person.
 /// }
 /// ```
 #[derive(Debug)]
