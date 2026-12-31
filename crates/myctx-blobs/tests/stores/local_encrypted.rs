@@ -693,7 +693,7 @@ async fn warnings_name_keys_that_are_not_regular_files() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_file_from_before_1970_is_listed_without_a_date() -> Result<()> {
+async fn a_file_from_before_1970_is_listed_without_a_date_and_never_deleted() -> Result<()> {
     let fx = TestLocalEncFixture::open_new(
         "local-enc-no-date",
         "local_enc",
@@ -714,5 +714,11 @@ async fn a_file_from_before_1970_is_listed_without_a_date() -> Result<()> {
         matches!(&listed[..], [file] if file.modified_at.is_none()),
         "{listed:?}"
     );
+    let done = cleanup.delete_batch(&listed).await?;
+    assert!(
+        done.deleted.is_empty() && done.failed.is_empty(),
+        "{done:?}"
+    );
+    assert_eq!(fx.store.size(&put.blob_ref).await?, Some(4));
     Ok(())
 }

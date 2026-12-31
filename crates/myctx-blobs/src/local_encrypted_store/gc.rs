@@ -161,7 +161,9 @@ impl BlobStoreGc for LocalEncryptedGcStore {
     ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
         let blobs_dir = self.blobs_dir.clone();
         let store_name = self.store_name.clone();
-        let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
+        // Nobody knows the age of a file without a date, so it stays.
+        let dated = blobs.iter().filter(|b| b.modified_at.is_some());
+        let blobs: Vec<BlobRef> = dated.map(|b| b.blob_ref.clone()).collect();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 delete_local_encrypted_blobs_batch_sync(&blobs_dir, &store_name, &blobs)

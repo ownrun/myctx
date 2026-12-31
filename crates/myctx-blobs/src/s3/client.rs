@@ -185,7 +185,12 @@ impl S3Client {
     /// `GetObject`: `GET /<key>` of a whole object.
     pub async fn get_object(&self, key: &str) -> Result<GetObjectOutput, S3Error> {
         let resp = self.send_get(key, &[], StatusCode::OK).await?;
-        self.read_get_headers(resp)
+        Ok(GetObjectOutput::new(
+            extract_optional_etag(resp.headers())?,
+            parse_content_length(resp.headers())?,
+            self.request_timeout,
+            resp,
+        ))
     }
 
     /// `GetObject` with `Range`, and with `If-Match` if there is an ETag. Also returns the size of the whole object.
@@ -204,27 +209,20 @@ impl S3Client {
         let resp = self
             .send_get(key, &headers, StatusCode::PARTIAL_CONTENT)
             .await?;
-        let found = parse_content_range(resp.headers())?;
+        // First what cannot be read, so that the caller can try again. Another range is final for an upload.
+        let etag = extract_optional_etag(resp.headers())?;
         let length = parse_content_length(resp.headers())?;
-        match found {
-            Some(found) if range.is(found, length) => {
-                Ok((self.read_get_headers(resp)?, found.total))
-            }
-            _ => Err(S3Error::OtherRange {
+        match parse_content_range(resp.headers())? {
+            Some(found) if range.is(found, length) => Ok((
+                GetObjectOutput::new(etag, length, self.request_timeout, resp),
+                found.total,
+            )),
+            found => Err(S3Error::OtherRange {
                 wanted: range,
                 found,
                 length,
             }),
         }
-    }
-
-    fn read_get_headers(&self, resp: reqwest::Response) -> Result<GetObjectOutput, S3Error> {
-        Ok(GetObjectOutput::new(
-            extract_optional_etag(resp.headers())?,
-            parse_content_length(resp.headers())?,
-            self.request_timeout,
-            resp,
-        ))
     }
 
     /// Any other status than `wanted` is an error.
