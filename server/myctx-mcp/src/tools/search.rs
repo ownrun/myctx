@@ -335,12 +335,12 @@ fn slow_places<'a>(accounts: impl Iterator<Item = &'a MyAccount> + Clone) -> Vec
         .collect()
 }
 
-/// The accounts for a search that needs none. It says nothing about them to an assistant that may not see them.
+/// The accounts for a search that needs none. PostgreSQL gives none to an assistant that may not see them.
 async fn accounts_to_mention(
     deps: &ToolDeps,
     auth: &AuthUser,
 ) -> Result<Vec<MyAccount>, ServiceError> {
-    if deps.connected_accounts.is_none() || !auth.caller.scopes().has(AuthScope::ContextRead) {
+    if deps.connected_accounts.is_none() {
         return Ok(Vec::new());
     }
     Ok(my_accounts(&deps.access, &auth.caller)
