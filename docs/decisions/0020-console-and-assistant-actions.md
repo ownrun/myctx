@@ -5,7 +5,7 @@
 [changelog](../../CHANGELOG.md). [Decision 0022](0022-connected-accounts.md#replaced) changes parts of
 sections 1, 2.2, 2.5, 3 and 4, but is not built yet.
 
-[Decision](#decision) | [The rules in detail](#rules) | [One click](#one-click) | [Plugins and passwords](#plugins) | [Limits](#limitations) |
+[Decision](#decision) | [The rules in detail](#rules) | [One click](#one-click) | [Connected accounts and passwords](#connected-accounts) | [Limits](#limitations) |
 [Alternatives](#alternatives) | [What changed](#replaced)
 
 <a name="decision"></a>
@@ -26,7 +26,7 @@ assistant could make somebody an owner without a question, although nobody can u
    | 2 | Read or edit something sensitive | **approval:** the person allows it for a time that they choose. A new sensitive record needs none |
    | 3 | Give somebody more: share or move something sensitive, invite somebody to a circle that holds it, restore such a circle, make it ordinary, add an owner to a record or circle that exists, turn on [joint ownership](../sharing.md#joint-ownership) of a circle that exists. Or change the rights of the assistant, or show it one secret of a password manager | **click:** the page shows this one change, and the person allows or denies it |
    | 4 | Lose something: delete (only a link if the server has no trash), leave, step down as an owner, remove a member of a circle, or take a record that the person does not own out of a circle | **click** |
-   | 5 | Enter a password for a plugin, settings of plugins, everything else about assistants, the trash, logs and the account | **link:** the person does it there |
+   | 5 | Enter a password for a connected account, settings of connected accounts, everything else about assistants, the trash, logs and the account | **link:** the person does it there |
 
 4. **Nothing else asks**, because people stop reading questions that come often.
 5. **The person can see [what their assistants did](#actions-list).**
@@ -34,11 +34,11 @@ assistant could make somebody an owner without a question, although nobody can u
 ```mermaid
 flowchart LR
     accTitle: What happens when an assistant calls a tool
-    accDescr: When an assistant calls a tool, there are three outcomes. Finding records, reading, editing and sharing what is ordinary, archiving and making something sensitive happen at once. For what is sensitive, new owners, leaving, deleting and the rights of the assistant, the tool returns a link and the person allows it in the console. For passwords, plugins, the trash, deleting for good, other assistants, logs and the account, the tool returns a link and the person does it in the console.
+    accDescr: When an assistant calls a tool, there are three outcomes. Finding records, reading, editing and sharing what is ordinary, archiving and making something sensitive happen at once. For what is sensitive, new owners, leaving, deleting and the rights of the assistant, the tool returns a link and the person allows it in the console. For passwords, connected accounts, the trash, deleting for good, other assistants, logs and the account, the tool returns a link and the person does it in the console.
     A(["Assistant<br/>calls a tool"])
     A --> B["<b>It happens at once</b><br/>Find records<br/>Read, edit and share<br/>what is ordinary<br/>Archive, make sensitive"]
     A -- "returns a link" --> K["<b>The person allows it</b><br/>Read or edit what is<br/>sensitive, for some time<br/>Share it, once<br/>Make somebody an owner<br/>Leave, or delete<br/>Change its own rights"]
-    A -- "returns a link" --> L["<b>The person does it</b><br/>Enter a password<br/>Set up a plugin<br/>Restore from the trash<br/>Delete for good<br/>Manage other assistants<br/>See logs and sign-ins<br/>Change the account"]
+    A -- "returns a link" --> L["<b>The person does it</b><br/>Enter a password<br/>Connect an account<br/>Restore from the trash<br/>Delete for good<br/>Manage other assistants<br/>See logs and sign-ins<br/>Change the account"]
     K --> C(["Console"])
     L --> C
     classDef now fill:#dcfce7,stroke:#15803d,color:#111827
@@ -83,8 +83,8 @@ The person sees all of it afterwards in [the list](#actions-list), except change
 
 - **A lower level:** with Find, reading and editing something ordinary needs an approval too. With Read, only editing does. Every other change is refused. There is
   one level for documents and files. What an assistant should not read without asking can be sensitive, no matter which of the two it is.
-- **A selection of records and circles:** it works only with these. It cannot write new documents, share, move, change circles or use plugins and passwords.
-- **An app that cannot be identified** counts as one assistant with all others like it. So it cannot use plugins or passwords, an approval lasts 10 minutes at
+- **A selection of records and circles:** it works only with these. It cannot write new documents, share, move, change circles or use connected accounts and passwords.
+- **An app that cannot be identified** counts as one assistant with all others like it. So it cannot use connected accounts or passwords, an approval lasts 10 minutes at
   most and works only for the connection that asked, and for some clicks it gets a link to the page instead.
 
 The level and the selection are a choice of the person, so a call beyond them is refused. The assistant can always ask for more rights.
@@ -167,23 +167,24 @@ name is refused, not ignored. From 1.0 on, MCP only gets additions, and somethin
 announced before. A program has to expect new fields, actions and values, and must not treat an unknown one as one that it knows. Some apps let a person allow a
 tool forever by its name. So the search and read tools change nothing, and no rule here depends on what the app asks.
 
+<a name="connected-accounts"></a>
 <a name="plugins"></a>
 <a name="plugins-and-mail"></a>
 
-## 4. Plugins and passwords
+## 4. Connected accounts and passwords
 
-A plugin is one connection that a person made, such as the mailbox of Mom. "Source" and "connector" mean the same in older texts. The person connects it and
-enters the password in the console, and it belongs only to them.
+A connected account is one mailbox or server that a person connected, such as the mailbox of Mom. "Source" and "plugin" mean the same in older texts, and so does
+"connector" in texts from before [decision 0022](0022-connected-accounts.md). The person connects it and enters the password in the console, and it belongs only to them.
 
-- **"Use plugins" is off at first for each assistant**, because mail holds login codes, and anybody can send one. One click turns it on for all mailboxes and
+- **"Use connected accounts" is off at first for each assistant**, because mail holds login codes, and anybody can send one. One click turns it on for all mailboxes and
   Paperless servers of the person, also later ones.
-- **All settings of a plugin are a link.** An assistant can search, import, test and sync.
-- **Automatic sync** runs for the person, not for an assistant. Every assistant that can read documents can read what it saved, also with "Use plugins" off.
+- **All settings of a connected account are a link.** An assistant can search, import, test and sync.
+- **Automatic sync** runs for the person, not for an assistant. Every assistant that can read documents can read what it saved, also with "Use connected accounts" off.
 - **What is saved as something sensitive** needs the approval of that record, also to open the mail or scan it came from.
 
 <a name="password-managers"></a>
 
-**A password manager is a plugin with a switch of its own**, "Use passwords", off at first. Who lets an assistant read mail did not agree to show it all their
+**A password manager is a connected account with a switch of its own**, "Use passwords", off at first. Who lets an assistant read mail did not agree to show it all their
 logins. An assistant with the switch on can find an item by its name, website or username, but sees no secret. For one secret all of this is needed:
 
 1. The assistant asks, and gets a link.
@@ -232,7 +233,7 @@ again, no assistant ever gets a secret of it. PostgreSQL has the list of items o
 - An assistant cannot withdraw a request or end its own approval, and lowers its own level only with a click. If the person denies a mistaken one, they have to let it ask again in the console, or make the change themselves.
 - Without the `request_id`, or after a day, the assistant has to look at the record to learn what happened.
 - Apps that cannot be identified share their requests and denials.
-- A link opens a page, but not always at the one plugin or entry that it is about.
+- A link opens a page, but not always at the one connected account or entry that it is about.
 
 **Left out for now, not on purpose:** the console cannot write a new document, or change the `external_key` of one.
 
@@ -248,7 +249,7 @@ again, no assistant ever gets a secret of it. PostgreSQL has the list of items o
   can get the record. If the list shows wrong shares, a setting for each assistant is the next step.
 - **Refuse what only the person may decide.** The assistant would say that it cannot do it, and the person would have to find the page and start again.
 - **Let an assistant delete without a click, because the trash keeps it.** Nobody may notice before the days are over, and the others lose the record at once.
-- **One click to delete for good.** Nothing brings that back, so the person does it in the trash, where they see what is there. The same goes for a plugin: its
+- **One click to delete for good.** Nothing brings that back, so the person does it in the trash, where they see what is there. The same goes for a connected account: its
   login and the list of hidden items are gone, and a mailbox that is connected again can import the same mails twice.
 - **One click to change, rename or forget another assistant.** The assistant that asks does not know the limits of the other one, and with another name it could
   look like one that the person trusts. The page shows all of it.
@@ -297,7 +298,7 @@ again, no assistant ever gets a secret of it. PostgreSQL has the list of items o
 - **A public web API with versions, tokens and an OpenAPI description.** It would be a second interface to keep stable. The code does not have to rule it out
   for later.
 
-**Plugins**
+**Connected accounts**
 
 - **Keep the word source, or use plugin only in the console.** People, assistants and contributors would have several words for one thing. "Source" also does
   not fit a later kind that holds no documents, such as a password manager.
@@ -306,7 +307,7 @@ again, no assistant ever gets a secret of it. PostgreSQL has the list of items o
   to connect the assistants again. A switch does the same with one click.
 - **A click to sync a mailbox without automatic sync.** The person chose that not everything is imported. An assistant that needs more can import single items, or
   give the person the page to turn automatic sync on.
-- **"Use plugins" on from the start, or a question when a mailbox is connected.** Every new assistant could read login codes without a question. A question
+- **"Use connected accounts" on from the start, or a question when a mailbox is connected.** Every new assistant could read login codes without a question. A question
   while connecting does not cover assistants that come later.
 - **One switch for mail and password managers.** Everybody who turned it on for mail would have shown all their logins with it.
 - **An approval for some time instead of a click for each secret.** One click would open many logins, and the person would no longer know which.
@@ -324,7 +325,7 @@ again, no assistant ever gets a secret of it. PostgreSQL has the list of items o
 | Going back to an earlier version of something sensitive | One click, if somebody got access since | Part of an approval to edit | An assistant that may edit can save the old text anyway |
 | Letting somebody edit something sensitive that they can read | One click | At once | They see nothing new, and an owner can take it back |
 | Search aliases after a new title or text | Removed | They stay | They were lost without a word |
-| Turning on a plugin or its automatic sync | One click | A link | One rule for all settings of a plugin |
+| Turning on a connected account or its automatic sync | One click | A link | One rule for all settings of a connected account |
 | Removing a member of a circle | One click, if records leave with them | Always one click | Nobody could predict the question |
 | An assistant that lowers its own rights | At once | One click | It would need a rule for what is lower, for a rare case |
 | Levels of an assistant | One for documents, one for files | One for both | What matters is if something is sensitive |

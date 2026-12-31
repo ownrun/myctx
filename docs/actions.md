@@ -170,7 +170,7 @@ Here "sensitive" means that something sensitive is shared with the circle, in us
 
 ### 2.6 Mail and Paperless
 
-An assistant can do these only if the person turned on [**Use connected accounts**](permissions.md#use-plugins) for it.
+An assistant can do these only if the person turned on [**Use connected accounts**](permissions.md#use-connected-accounts) for it.
 
 | Action | Console | Assistant | MCP | Server |
 | --- | --- | --- | --- | --- |

@@ -1,6 +1,6 @@
 # Give each crate one question and one promise
 
-**Accepted.** The top of each `lib.rs` has the question of the crate and what it never knows. [#390](https://github.com/ownrun/myctx/issues/390) has the work. [Decision 0022](0022-connected-accounts.md#replaced) changes parts of 2.2, 2.3, 2.4, 2.9 and 3, but is not built yet.
+**Accepted.** The top of each `lib.rs` has the question of the crate and what it never knows. [#390](https://github.com/ownrun/myctx/issues/390) has the work. [Decision 0022](0022-connected-accounts.md#replaced) changes parts of 2.2, 2.3, 2.4, 2.9 and 3. So far only its words are built.
 
 ## 1. Goal
 
@@ -44,7 +44,7 @@ flowchart TB
         MCP["myctx-mcp"]
     end
     subgraph P3["3 Services"]
-        PLG["myctx-plugin-host"] --> TRA["myctx-transfers"] --> REC["myctx-records"] --> ACC["myctx-access"]
+        PLG["myctx-connector-host"] --> TRA["myctx-transfers"] --> REC["myctx-records"] --> ACC["myctx-access"]
         SEA["myctx-search"] --> TRA
         IDN["myctx-identity"] --> ACC
     end
@@ -53,8 +53,8 @@ flowchart TB
         SCH["myctx-schema"]
     end
     subgraph P1["1 Engines: no database, no settings"]
-        PIM["myctx-plugin-imap"] --> EML["myctx-email"]
-        PIM & PPA["myctx-plugin-paperless"] & PBW["myctx-plugin-bitwarden"] --> PAPI["myctx-plugin-api"]
+        PIM["myctx-connector-imap"] --> EML["myctx-email"]
+        PIM & PPA["myctx-connector-paperless"] & PBW["myctx-connector-bitwarden"] --> PAPI["myctx-connector-api"]
         BLOBS["myctx-blobs"] --> AGE["myctx-age-keys"]
         SEAL["myctx-sealing"] --> AGE
         PIM & PPA & PBW & PAPI --> GUARD["myctx-net-guard"]
@@ -117,10 +117,10 @@ Some pairs are easy to confuse:
 | `myctx-console-api` and `myctx-web-server` | The form: paths, requests and answers as plain types. Both the browser and the server use it | The work: checks the session, calls a service, answers. Also serves sign-in and file links, which are not part of the console. Only the server has it |
 | `myctx-web-server` and `myctx-mcp` | Every web address with its limits. For `/mcp` it also checks the token and which websites may call it | What assistants can do there: the tools and their instructions |
 | `myctx-web-server` and `myctx-server` | What the server answers | Reads the settings, creates the services and starts everything. It adds no address and no limit |
-| `myctx-plugin-imap` and `myctx-plugin-host` | Everything special to IMAP. It gets one login, talks to the mailbox and returns messages | The same for every system: keeps the logins, runs the sync, creates the records |
-| `myctx-plugin-api` and `myctx-plugin-host` | What a plugin must be able to do, as a trait. Each plugin uses it | Has the connections and calls the plugins through that trait. It does not use the crates of the plugins |
-| `myctx-plugin-host` and `myctx-transfers` | Data between myctx and another system | Files between myctx and a person or an assistant. A plugin also saves its files with it |
-| `myctx-plugin-imap` and `myctx-email` | Gets the bytes of a message | Reads these bytes |
+| `myctx-connector-imap` and `myctx-connector-host` | Everything special to IMAP. It gets one login, talks to the mailbox and returns messages | The same for every system: keeps the logins, runs the sync, creates the records |
+| `myctx-connector-api` and `myctx-connector-host` | What a connector must be able to do, as a trait. Each connector uses it | Has the connections and calls the connectors through that trait. It does not use the crates of the connectors |
+| `myctx-connector-host` and `myctx-transfers` | Data between myctx and another system | Files between myctx and a person or an assistant. A connector also saves its files with it |
+| `myctx-connector-imap` and `myctx-email` | Gets the bytes of a message | Reads these bytes |
 | `myctx-transfers` and `myctx-records` | An upload while it runs: its parts, its link, who has it open | The file once it exists: name, space, versions |
 | `myctx-transfers` and `myctx-blobs` | Knows which upload or file of which person the bytes are | Encrypts and stores bytes |
 
@@ -138,13 +138,13 @@ Each promise needs only the crates in the last column, not the whole code.
 | All that takes a record out of sight or brings it back is in one place | Only one service archives, deletes and restores. PostgreSQL decides who sees it then | `myctx-records`, `database/sql/rules/` |
 | The server makes a change for an assistant with the rights of the person only if the person allowed that change | One private function has these rights. It is alone in its file, and it always undoes what it tries. The click of the person makes the change, in the transaction that answers the request. PostgreSQL lets only the console answer. A file that makes a `Caller` needs an exception from Clippy, and a test refuses one that covers more than one function or statement | `changes/attempt.rs` in `myctx-records`, `context.answer_request` in `10_approvals.sql`, a search for `clippy::disallowed_methods` |
 | Routes and tools cannot open a transaction | They cannot use `myctx-db`. They only know `myctx-caller` and the services | `deny.toml` |
-| An address that a person enters cannot reach our own network | Plugins open every connection through one crate | `myctx-net-guard` |
+| An address that a person enters cannot reach our own network | Connectors open every connection through one crate | `myctx-net-guard` |
 | All tools for assistants are in one place | One crate, without SQL | `myctx-mcp` |
 | Routes and tools cannot open a stored file without a check of who asks | They have no access to the file stores. They save new bytes and get files through one service, which asks PostgreSQL first | `myctx-transfers`, `database/sql/rules/` |
 | The code for documents cannot touch stored bytes | It has no access to the file store | `myctx-records` |
 | A file link does only what it was made for | All that works with a file link, also without sign-in, is in one crate | `myctx-transfers` |
 | A web address or a tool cannot use a key | Only services get the opened keys | `myctx-sealing`, `myctx-db` |
-| A plugin sees neither our records nor the login of another plugin | It has no way to the database. It gets one login for one call | The crate of that plugin |
+| A connector sees neither our records nor another login | It has no way to the database. It gets one login for one call | The crate of that connector |
 | Text from others cannot run code in the console | One crate turns it into plain parts and drops unsafe links. The console never inserts HTML | `myctx-markdown` |
 | A text that somebody saves shows a person the same as an assistant reads | The shared types refuse the rest, and an import marks it | `myctx-hidden-text`, `myctx-types` |
 | Reading a strange email cannot load anything from the network | The parser has neither network nor database | `myctx-email` |
@@ -152,8 +152,8 @@ Each promise needs only the crates in the last column, not the whole code.
 
 The compiler cannot stop a crate from using the network or files through the standard library.
 Clippy refuses its direct use in the crates that promise to use neither: each links to
-[one list](../../no-network-or-files.clippy.toml). In the same way, Clippy refuses that a plugin opens a
-connection without `myctx-net-guard`: each plugin links to [another list](../../guarded-network.clippy.toml).
+[one list](../../no-network-or-files.clippy.toml). In the same way, Clippy refuses that a connector opens a
+connection without `myctx-net-guard`: each connector links to [another list](../../guarded-network.clippy.toml).
 
 PostgreSQL stays the security boundary ([decision 0011](0011-database-boundary.md)). These
 borders make mistakes hard to write and easy to see.
@@ -200,7 +200,7 @@ and nobody has to search:
 | `records` | `04_records`, `06_links`, `07_history`, `08_files`, `13_quotas`, `16_trash` | `records` |
 | `transfers` | `15_transfers` | `transfers` |
 | `search` | `11_search`, `12_embeddings` | `search` |
-| `plugins` | `14_plugins` | `plugins` |
+| `connected_accounts` | `14_connected_accounts` | `connected_accounts` |
 
 **Each topic has one owner.** Only that service changes its tables or calls its functions
 that change something. No tool checks this, so look at it in a review. Everyone may read. Only `myctx-admin` may change all of them, because
@@ -216,7 +216,7 @@ belong to `access`, although `myctx-records` makes the change.
   It does not count what only tests use.
 - **Clippy** refuses to make a `Caller`, and the network and files where a crate promises to use neither.
 - **One test of ours** (`domain/myctx-types/tests/crates.rs`) has what these tools cannot check: no Cargo features, a guarded
-  network for each plugin, no service that hands out the database, and no exception for Clippy that covers too much.
+  network for each connector, no service that hands out the database, and no exception for Clippy that covers too much.
 - **A review looks at the rest:** the layers, the question of a crate, and who changes which tables.
 
 ### 2.7 Settings, errors and tests
@@ -258,43 +258,46 @@ record: if the record is sensitive, PostgreSQL has it only encrypted.
 Then the import key and the attached files are ordinary data, and
 [decision 0020](0020-console-and-assistant-actions.md) needs no special rule for changing them.
 
-### 2.9 Plugins
+<a name="29-plugins"></a>
 
-**Sources are now called plugins.** A source only gives. A plugin can also send something to the
-other system, or show a password from it without saving it. [Decision 0020](0020-console-and-assistant-actions.md#plugins)
-says what assistants may do with plugins.
+### 2.9 Connectors
 
-- **Each system is one crate**, such as `myctx-plugin-imap`. It holds all that is special to it:
+**A connector knows one kind of system,** such as mailboxes, and **a connected account** is one mailbox or server that a person connected.
+Both were called sources before, and then plugins. A source only gives. A connector can also send something to the
+other system, or show a password from it without saving it. [Decision 0020](0020-console-and-assistant-actions.md#connected-accounts)
+says what assistants may do with connected accounts.
+
+- **Each system is one crate**, such as `myctx-connector-imap`. It holds all that is special to it:
   the protocol, the checks of its settings, and how a message becomes a document.
 - **What a person enters for a system is one type in `myctx-types`:** its settings and its login. So the console, the
-  server and the plugin cannot disagree about them.
-- **`myctx-plugin-host` does the rest once, for all of them.** It keeps the connections and their
+  server and the connector cannot disagree about them.
+- **`myctx-connector-host` does the rest once, for all of them.** It keeps the connections and their
   logins, decides when to sync, checks for duplicates and creates the records. It cannot use the
-  crate of a system, only `myctx-plugin-api`. So the compiler refuses special cases there.
-- **A plugin saves nothing itself.** It returns what has to be kept, such as the list of a password manager, and
-  `myctx-plugin-host` saves it encrypted without knowing what is inside.
-- **`myctx-server` has the list of plugins** and hands it to `myctx-plugin-host`.
+  crate of a system, only `myctx-connector-api`. So the compiler refuses special cases there.
+- **A connector saves nothing itself.** It returns what has to be kept, such as the list of a password manager, and
+  `myctx-connector-host` saves it encrypted without knowing what is inside.
+- **`myctx-server` has the list of connectors** and hands it to `myctx-connector-host`.
 
 For example, a message with a PDF arrives in Mom's mailbox:
 
 | Step | Crate |
 | --- | --- |
-| Take Mom's login and ask for new messages | `myctx-plugin-host` |
-| Sign in to the mailbox and fetch the message | `myctx-plugin-imap` |
+| Take Mom's login and ask for new messages | `myctx-connector-host` |
+| Sign in to the mailbox and fetch the message | `myctx-connector-imap` |
 | Read subject, text and attachments | `myctx-email` |
-| Return them as a draft of a document with a file | `myctx-plugin-imap` |
-| See that it is new and choose Mom's space | `myctx-plugin-host` |
+| Return them as a draft of a document with a file | `myctx-connector-imap` |
+| See that it is new and choose Mom's space | `myctx-connector-host` |
 | Save the bytes of the PDF | `myctx-transfers` |
 | Create the document and the file | `myctx-records` |
 
 **Names and rights:**
 
-- **The new name is used everywhere:** in the crates, the modules, the SQL files, the tables, the
+- **The names are used everywhere:** in the crates, the modules, the SQL files, the tables, the
   settings, the console and the tools.
-- **Sending needs a permission of its own.** The first plugins change nothing in the other system, and
-  who turned on "Use plugins" for an assistant only agreed to search and import. The first plugin that
+- **Sending needs a permission of its own.** The first connectors change nothing in the other system, and
+  who turned on "Use connected accounts" for an assistant only agreed to search and import. The first connector that
   sends decides how a person allows it, and when they have to confirm.
-- **Records never call a plugin.** If a change of a record has to go out, `myctx-plugin-host` looks for
+- **Records never call a connector.** If a change of a record has to go out, `myctx-connector-host` looks for
   it, as search does for its index. So the arrows stay as they are, although data goes both ways.
 
 ### 2.10 What each crate offers
@@ -319,8 +322,8 @@ refuses a service with a public field or function that hands the connection out.
 | Upload a new version | `myctx-transfers` stores the bytes, `myctx-records` adds the version |
 | Limit an assistant to three documents | `myctx-access` |
 | Read the text of a PDF for search | `myctx-search` reads it, `myctx-records` keeps it |
-| Connect a calendar | A new crate `myctx-plugin-calendar`, one line in `myctx-server`, its kind, settings and login in `myctx-types`, its kind in SQL, and its form in the console |
-| Show one password from Bitwarden | The protocol in `myctx-plugin-bitwarden`, the steps in `myctx-plugin-host`, the request in `myctx-access`, what the person reads and allows in `changes` of `myctx-records` |
+| Connect a calendar | A new crate `myctx-connector-calendar`, one line in `myctx-server`, its kind, settings and login in `myctx-types`, its kind in SQL, and its form in the console |
+| Show one password from Bitwarden | The protocol in `myctx-connector-bitwarden`, the steps in `myctx-connector-host`, the request in `myctx-access`, what the person reads and allows in `changes` of `myctx-records` |
 | Let an assistant ask for one more change with a click | `changes` in `myctx-records` tries it and makes it. `myctx-access` keeps the question and the answer, and says who can do more or less then |
 | Merge two people, clean up old files | `myctx-admin` |
 | Give assistants a new tool | `myctx-mcp`, and one function of a service |
@@ -349,10 +352,10 @@ refuses a service with a public field or function that hands the connection out.
   sees in its dependencies that access can change records.
 - **Requests as a crate.** We had this and removed it. It also said who can open a record, so it answered
   the question of `myctx-access` a second time.
-- **The name connector for the crates**, such as `myctx-connector-imap`. Contributors would have two words for
-  one topic.
-- **One crate for all protocols and one for all plugins.** Then each system has code in both, and
-  every plugin can reach the others.
+- **The name connector only for the crates**, such as `myctx-connector-imap`. Contributors would have two words for
+  one topic. [Decision 0022](0022-connected-accounts.md#alternatives) uses it everywhere instead of plugin.
+- **One crate for all protocols and one for all connectors.** Then each system has code in both, and
+  every connector can reach the others.
 - **The widgets of the console as a crate.** We had this and removed it in
   [#185](https://github.com/ownrun/myctx/pull/185), because the compiler could not find unused
   code. They stay a module that knows neither the API nor the pages.

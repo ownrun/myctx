@@ -1,6 +1,6 @@
 # Let assistants work with connected accounts
 
-**Accepted.** Not built yet. This page says how it will work. [Building it](#building) says what is there already and what is missing.
+**Accepted.** Only the new words are built so far. This page says how the rest will work. [Building it](#building) says what is there already and what is missing.
 
 A user connects a mailbox, a Paperless server or a password manager to myctx once. From then on they work with it through their assistants, in the
 chat, and not by hand. The assistants never get the password that
@@ -174,15 +174,15 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 
 | Decision | Rule until now | New rule |
 | --- | --- | --- |
-| [0020, 1 and 4](0020-console-and-assistant-actions.md#plugins) | "Use plugins" and "Use passwords" each open all accounts of their kind to an assistant, and are off at first | Each account has a setting of its own: Allow, Ask or Deny. An assistant sees all accounts, unless it is [limited to some records or unknown](#boundary) |
+| [0020, 1 and 4](0020-console-and-assistant-actions.md#connected-accounts) | "Use connected accounts" and "Use passwords" each open all accounts of their kind to an assistant, and are off at first | Each account has a setting of its own: Allow, Ask or Deny. An assistant sees all accounts, unless it is [limited to some records or unknown](#boundary) |
 | [0020, 1](0020-console-and-assistant-actions.md#decision) | Nothing else asks than what the five rules name | Sending a mail and saving a login ask too |
 | [0020, 2.2](0020-console-and-assistant-actions.md#limited) | An assistant can always ask for more rights | Not for an account that is set to Deny |
 | [0020, 2.5](0020-console-and-assistant-actions.md#actions-list) | Each entry in the list leads to where it can be undone | A mail that was sent cannot be taken back |
 | [0020, 3](0020-console-and-assistant-actions.md#one-click) | For most changes, the page shows what the server tried, and all of it happens or nothing | A change in another system cannot be tried, and each item has its own result |
-| [0021, 2.3](0021-crate-layering.md#23-what-a-person-can-check) | A plugin never sees our records | It gets the one text or file that goes to the other system |
+| [0021, 2.3](0021-crate-layering.md#23-what-a-person-can-check) | A connector never sees our records | It gets the one text or file that goes to the other system |
 | [0021, 2.3, 2.4 and 3](0021-crate-layering.md#24-the-type-says-whose-rights-apply) | `myctx-records` makes every change that an assistant asks for, in the transaction of the click | For another system, the crate that runs the connectors makes the change. The click is one transaction and each result another |
-| [0021, 2.2 and 2.9](0021-crate-layering.md#22-one-question-for-each-crate) | A trait says what a plugin must be able to do | [Types](#types) say which actions each system has. The host chooses the system by the type of the action |
-| [0021, 2.9](0021-crate-layering.md#29-plugins) | Giving something to another system needs a permission of its own. The word is "plugin" | An assistant that can use the account and has the level Edit can do that. The table in [1.1](#11-what-a-connector-offers) says when it asks. The words are "connector" and "account" |
+| [0021, 2.2 and 2.9](0021-crate-layering.md#22-one-question-for-each-crate) | A trait says what a connector must be able to do | [Types](#types) say which actions each system has. The host chooses the system by the type of the action |
+| [0021, 2.9](0021-crate-layering.md#29-connectors) | Giving something to another system needs a permission of its own. The word was "plugin" | An assistant that can use the account and has the level Edit can do that. The table in [1.1](#11-what-a-connector-offers) says when it asks. The words are "connector" and "account" |
 
 **After an upgrade,** for the accounts that are connected already:
 
@@ -216,7 +216,8 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 Assistants can already find, read and import, hide items or show them again, test, start the sync of a mailbox, and
 read a secret after the user allowed it. The rest is missing. Each step is useful alone:
 
-1. **The new words,** before version 1.0. The old names of the tools are refused, and the answer says the new ones.
+1. **The new words.** This is built. The old names of the tools are refused, and the answer says the new ones. In the settings, the commands and the links they still
+   work. The two switches keep `use_plugins`, `use_passwords`, `PLUGINS_OFF` and `PASSWORDS_OFF` as their names in the code and the tools until step 2 removes them.
 2. **Assistants see the accounts, and each account has Allow, Ask or Deny.** The two switches go away. The boundary in
    [1.3](#boundary) then moves to [permissions](../permissions.md), which says what is true today.
 3. **Mail:** pull a whole thread, archive, delete, save a draft. Today an assistant reads a thread mail by mail.
@@ -283,7 +284,7 @@ The names are a draft. Hiding an item, the test and the sync are left out here.
 - **A mail or a password that waits for a click is saved encrypted.** The kind of the action and the IDs stay readable, because PostgreSQL checks them. Today
   a request is saved as plain JSON.
 - **The setting of an account is a column,** and a table has the assistants with a setting of their own.
-- **`myctx-plugin-host` checks and prepares each action.** For an upload it reads the record with the rights of the assistant and hands over only the text or
+- **`myctx-connector-host` checks and prepares each action.** For an upload it reads the record with the rights of the assistant and hands over only the text or
   the file. It also searches the saved list of a password manager.
 - **One small trait stays for each system,** because the host does not use the crates of the systems. Mail and Paperless take their action and return the
   results. A password manager keeps its steps for the phone, as today.

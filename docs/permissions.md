@@ -579,7 +579,7 @@ An assistant acts for one person and never gets more than that person has. Three
 | `vault:write` | Uploading, replacing, attaching and archiving files | Row rule and function |
 | `console:full` | Everything the person can do | Row rule. Only the console and some [background work](#work-without-a-request) get it. An assistant never counts as the console, whatever its token says |
 
-A token with a write scope but not its read scope is refused. So is any token that carries `console:full`, by the server and again by a function. A token without any myctx scope gets the configured `default_scopes`, which are empty unless the operator sets them. The old scopes `sources:read` and `sources:write` give no rights, because [**Use connected accounts**](#use-plugins) decides about mail and Paperless. A token with only these is refused and does not get `default_scopes`. `scopes_supported` only tells clients what to ask for: it does not limit what a token can carry.
+A token with a write scope but not its read scope is refused. So is any token that carries `console:full`, by the server and again by a function. A token without any myctx scope gets the configured `default_scopes`, which are empty unless the operator sets them. The old scopes `sources:read` and `sources:write` give no rights, because [**Use connected accounts**](#use-connected-accounts) decides about mail and Paperless. A token with only these is refused and does not get `default_scopes`. `scopes_supported` only tells clients what to ask for: it does not limit what a token can carry.
 
 <a name="levels"></a>
 
@@ -616,10 +616,11 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 
 - The files of a selected document are not selected with it. The console reminds you to select them too.
 - Within its selection, a limited assistant can still read, edit, link, archive, restore and make sensitive with the person's role. That is the person's strongest role, also when it comes from a circle that is not selected.
-- The level does not stop an assistant from reading mail and Paperless. That is only up to [**Use connected accounts**](#use-plugins).
+- The level does not stop an assistant from reading mail and Paperless. That is only up to [**Use connected accounts**](#use-connected-accounts).
 - The level and limits also apply to download tokens and upload links it has already created. They do not apply to a [link for a person](#file-links), which uses that person's own access.
 - Leaving a circle removes the circle from the selection for good. A selected record stays selected and becomes visible again if the person regains access.
 
+<a name="use-connected-accounts"></a>
 <a name="use-plugins"></a>
 
 **Use connected accounts** lets an assistant search and read everything in the person's mailboxes and Paperless servers, also in those that they connect later. It can import from them only as far as its level and sign-in allow.
@@ -675,7 +676,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `manage_record_access`, also `move` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file. With several records, for each one, and one refusal changes none |
 | `manage_assistant` | `context:read` or `vault:read`. It is only about the assistant itself, and the person allows the new limits. An app that cannot be identified gets a link to the page, but cannot get **Use connected accounts** or **Use passwords**. To ask for these, it needs `context:read` |
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
-| `search_account_items`, `get_account_item` | `context:read` and [**Use connected accounts**](#use-plugins) |
+| `search_account_items`, `get_account_item` | `context:read` and [**Use connected accounts**](#use-connected-accounts) |
 | `search_passwords`, `get_password` | `context:read` and [**Use passwords**](#use-passwords). For `get_password` also a click and the phone |
 | `import_account_items` | `context:write` and **Use connected accounts**. Attachments that it may not add are left out and named |
 | `manage_connected_account` | `context:write` and **Use connected accounts**. To sync, also the level Edit, and `vault:write` if the connected account saves attachments |
@@ -719,7 +720,7 @@ An upload in several parts belongs to one person. For each part, only the server
 
 ### 7.2 Connected mailboxes and Paperless servers
 
-A connected account belongs to one person and cannot be shared. Row rules let only that person find it, and an assistant only with [**Use connected accounts**](#use-plugins), or for a password manager with [**Use passwords**](#use-passwords). Only the person in the console adds, changes or deletes one. An assistant can start a sync, and the server then saves its result for the person. The same rules cover the dismissed messages, which an assistant can change too. It does not see how far the sync is in each mailbox. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
+A connected account belongs to one person and cannot be shared. Row rules let only that person find it, and an assistant only with [**Use connected accounts**](#use-connected-accounts), or for a password manager with [**Use passwords**](#use-passwords). Only the person in the console adds, changes or deletes one. An assistant can start a sync, and the server then saves its result for the person. The same rules cover the dismissed messages, which an assistant can change too. It does not see how far the sync is in each mailbox. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
 
 An import that you or an assistant start uses the caller's own scopes, levels and limits, so the rules for records apply. It can save to any space where the person can write. New replies are added to a saved mail thread only if everyone who can read it can also read the chosen space. Only the server checks that.
 
