@@ -11,10 +11,10 @@ members = [
   "crates/myctx-net-guard",
   "crates/myctx-pinned-dir",
   "crates/myctx-s3",
+  "crates/myctx-schema",
+  "crates/myctx-schema-tests",
   "crates/myctx-sealing",
   "crates/myctx-secret",
-  "database/myctx-schema",
-  "database/myctx-schema-tests",
   "domain/myctx-console-api",
   "domain/myctx-types",
   "e2e",
@@ -116,8 +116,8 @@ myctx-net-guard = { path = "crates/myctx-net-guard" }
 myctx-pinned-dir = { path = "crates/myctx-pinned-dir" }
 myctx-records = { path = "server/myctx-records" }
 myctx-s3 = { path = "crates/myctx-s3" }
-myctx-schema = { path = "database/myctx-schema" }
-myctx-schema-tests = { path = "database/myctx-schema-tests" }
+myctx-schema = { path = "crates/myctx-schema" }
+myctx-schema-tests = { path = "crates/myctx-schema-tests" }
 myctx-sealing = { path = "crates/myctx-sealing" }
 myctx-search = { path = "server/myctx-search" }
 myctx-secret = { path = "crates/myctx-secret" }

@@ -299,11 +299,11 @@ pub async fn describe(admin: &PgPool) -> Result<Vec<(String, String)>> {
     let mut conn = admin.acquire().await?.detach();
     // Print every name with its schema.
     conn.execute("SET search_path = pg_catalog").await?;
-    Ok(
-        sqlx::query_as(include_str!("../../sql/helpers/list_objects.sql"))
-            .fetch_all(&mut conn)
-            .await?,
-    )
+    Ok(sqlx::query_as(include_str!(
+        "../../../database/sql/helpers/list_objects.sql"
+    ))
+    .fetch_all(&mut conn)
+    .await?)
 }
 
 /// Whether a down migration always refuses. One that only refuses for some data says `RAISE feature_not_supported`,

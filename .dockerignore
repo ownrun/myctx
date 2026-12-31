@@ -1,6 +1,7 @@
 .git
 target
 crates/myctx-blobs/tests
+crates/myctx-schema-tests/tests
 server/myctx-api-tests/tests
 server/myctx-transfers/tests
 server/myctx-search/tests
