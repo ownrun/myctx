@@ -153,7 +153,7 @@ process, but has to ask for it with `serve --with-worker`.
 and the time of the next sync of a connected account. A worker that has nothing to do looks for due
 rows every two seconds. Nothing in memory tells it to look, so it makes no difference whether the worker runs in the
 same process as the server. A lease reserves a job for one worker. A sync still has a
-[lock](0018-locking.md#22-slow-work) instead.
+[lock](0018-locking.md#5-what-is-left) instead.
 
 The clean-up of expired sessions, links and uploads has no jobs. It runs on a timer, because nothing
 waits for it and the expired rows are the list of its work.
@@ -197,9 +197,11 @@ job, the next worker can reuse any committed vectors after the lease
 expires. During a rolling upgrade, this guarantee applies to all writes
 once every indexer runs the new claim check.
 
-[Text extraction](../../server/myctx-search/src/text.rs) needs no such lock.
-It checks the version of the file and the access again when it saves the pages, and a second
-worker that read the same version saves nothing.
+[Text extraction](../../server/myctx-search/src/text.rs) protects two things:
+
+- **The pages.** It checks the version of the file and the access again when it saves them.
+- **The job.** Each claim has a ticket, and only with it can a worker finish the job or try again later. A new version or a
+  new claim takes the ticket away. So a worker that ends late cannot delete the job of a newer version.
 
 ### 2.4 What changes for email search and sync?
 
@@ -257,8 +259,8 @@ For the [work of the worker](#23-how-does-indexing-recover):
   most two seconds.
 - **Search all files of each person for missing texts,** without jobs. We had this. It costs more with every
   file, so it cannot run every two seconds, and the worker had to remember in memory which files it could not read.
-- **One table for all kinds of jobs.** The jobs for vectors belong to a model, and those for texts to a person
-  who may have the file read. Retries and claims differ too. One table would need columns that only one kind uses.
+- **One table for all kinds of jobs.** The jobs for vectors belong to a model and a record, those for texts only
+  to a record. Retries and claims differ too. One table would need columns that only one kind uses.
 
 ## 4. Consequences
 
@@ -289,5 +291,6 @@ Restart the issuer and test recovery on another worker.
 | Drop the sync lock connection, reset the mailbox and let the old worker finish | No duplicate active import or stale cursor update. |
 | Save on A, disconnect B after it claims the embedding job and start C | C waits for lease expiry, indexes the current revision and clears the job. B cannot clear C's job or publish vectors, even for an unchanged document. |
 | Stop a worker while it reads the text of a file, and replace the file before another one takes the job | The other worker reads the new contents. Nothing saves the old text. |
+| Read version 1 on A, save version 2, then let A finish | The job of version 2 stays, and the next claim reads version 2. |
 
 </details>
