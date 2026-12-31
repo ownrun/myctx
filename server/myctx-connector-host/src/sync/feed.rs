@@ -350,11 +350,11 @@ impl ConnectedAccountSyncEngine {
         use futures_util::{StreamExt as _, TryStreamExt as _};
 
         let deadline = tokio::time::Instant::now() + time;
-        futures_util::stream::iter(requests)
-            .map(|request| async move {
+        let mut found: Vec<_> = futures_util::stream::iter(requests.into_iter().enumerate())
+            .map(|(index, request)| async move {
                 let found = self.fetch_connected_accounts_feed(auth, &request);
                 match tokio::time::timeout_at(deadline, found).await {
-                    Ok(found) => found.map(Some),
+                    Ok(found) => found.map(|found| (index, Some(found))),
                     Err(_too_late) => {
                         let connected_account_id =
                             request.connected_account_id.map(tracing::field::display);
@@ -362,13 +362,16 @@ impl ConnectedAccountSyncEngine {
                             connected_account_id,
                             "a connected account did not answer a search in time"
                         );
-                        Ok(None)
+                        Ok((index, None))
                     }
                 }
             })
-            .buffered(MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS)
-            .try_collect()
-            .await
+            // Not `buffered`: there, those that are done wait for the slow one before them, and no other one can start.
+            .buffer_unordered(MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS)
+            .try_collect::<Vec<_>>()
+            .await?;
+        found.sort_by_key(|(index, _)| *index);
+        Ok(found.into_iter().map(|(_, found)| found).collect())
     }
 
     /// The folder that a list shows, if the system has folders.

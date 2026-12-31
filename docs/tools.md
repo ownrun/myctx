@@ -100,7 +100,8 @@ the account set to [Allow](permissions.md#use-connected-accounts).
 - `not_searched`: the slow places that this person has, that the assistant may see and that were left out, with the names of their accounts. So an assistant can say "it may be in Gmail" and look there.
 - `not_connected`: places from `in` where the person has no account.
 
-**Limits:** the slow places together may take two thirds of the time for the whole call. What is late is `timed_out`, and the others still answer. An answer has up to 60 hits. With many accounts each
+**Limits:** the slow places together may take two thirds of the time for the whole call. What is late is `timed_out`, and the others still answer. myctx asks four accounts at once, so only if
+four are late, others can be too. An answer has up to 60 hits. With many accounts each
 gives fewer, but at least one. If the search in `myctx` fails, the whole call fails.
 If a record is in the trash of myctx, its mail or document is not shown, and one deleted mail hides its whole conversation. Repeating a search is safe, because it changes nothing.
 

@@ -588,9 +588,11 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     }
     assert_eq!(found, notes(&connected_account, &[3, 2, 1]));
 
-    // Each on its own: one that never answers and one that fails cost only their own part.
+    // Each on its own: one that never answers and one that fails cost only their own part, also if there are more than it
+    // asks at once.
     let slow = connect(&engine, &connections, auth, ("Slow", SLOW)).await?;
-    let requests = [slow.id, school.id, connected_account.id].map(|id| EmailFeedRequest {
+    let good = connected_account.id;
+    let requests = [slow.id, school.id, good, good, good, good].map(|id| EmailFeedRequest {
         connected_account_id: Some(id),
         limit: 2,
         ..EmailFeedRequest::default()
@@ -608,9 +610,10 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
         })
     });
     let found: Vec<_> = found.collect();
+    let hits = Some((true, 2, true));
     assert_eq!(
         found,
-        [None, Some((false, 0, false)), Some((true, 2, true))]
+        [None, Some((false, 0, false)), hits, hits, hits, hits]
     );
     Ok(())
 }
