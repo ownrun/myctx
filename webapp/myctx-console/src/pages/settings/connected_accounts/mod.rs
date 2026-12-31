@@ -1,3 +1,4 @@
+mod access;
 mod actions;
 mod bitwarden_form;
 mod imap_form;
@@ -16,8 +17,9 @@ use myctx_console_api::connected_accounts::{
     ConnectedAccountDefaultsView, ConnectedAccountPayload, ConnectedAccountTestResponse,
     ConnectedAccountView, ConnectorKindWire,
 };
-use myctx_types::{ConnectedAccountUuid, ConnectorSettings, SpaceName};
+use myctx_types::{AccountAccess, AgentId, ConnectedAccountUuid, ConnectorSettings, SpaceName};
 
+use self::access::{AccountAccessSection, NewAccountAccess};
 use self::bitwarden_form::BitwardenConnectedAccountEditor;
 use self::imap_form::ImapConnectedAccountEditor;
 pub use self::model::*;
@@ -367,8 +369,61 @@ pub fn ConnectedAccountsSettingsView(
         });
     };
 
+    let pick_access = Callback::new(
+        move |(src, assistant, access): (
+            ConnectedAccountView,
+            Option<AgentId>,
+            Option<AccountAccess>,
+        )| {
+            let id = src.id;
+            if busy_by_connected_account.get_untracked().contains_key(&id) {
+                return;
+            }
+            let (Some(client), Some(alive_tok)) = (api_store.try_get_value(), alive.token()) else {
+                return;
+            };
+            let call = match (assistant, access) {
+                (Some(assistant), access) => client.set_assistant_account(id, assistant, access),
+                (None, Some(access)) => client.set_account_access(id, access),
+                (None, None) => return,
+            };
+            set_busy(id, Some(BusyAction::Access));
+            spawn_local(async move {
+                let res = call.await;
+                let failed = |err: &ApiClientError| {
+                    let _ = on_flash.try_run(FlashMessage::err(format!(
+                        "Could not change what assistants may do with \"{}\": {}",
+                        src.name, err.message
+                    )));
+                };
+                if !alive_tok.load(Ordering::Acquire) {
+                    if let Err(err) = &res {
+                        failed(err);
+                    }
+                    return;
+                }
+                set_busy(id, None);
+                match res {
+                    Ok(env) => {
+                        let _ = set_connected_accounts.try_update(|list| {
+                            if let Some(slot) = list.iter_mut().find(|s| s.id == id) {
+                                *slot = env.connected_account;
+                            }
+                        });
+                    }
+                    Err(err) if is_auth_redirect_error(&err) => on_auth_err(err),
+                    Err(err) => failed(&err),
+                }
+            });
+        },
+    );
+
+    let new_access = RwSignal::new(AccountAccess::Ask);
     let submit_payload = Callback::new(
-        move |(edit_id, payload): (Option<ConnectedAccountUuid>, ConnectedAccountPayload)| {
+        move |(edit_id, mut payload): (Option<ConnectedAccountUuid>, ConnectedAccountPayload)| {
+            if edit_id.is_none() {
+                payload.assistant_access = Some(new_access.get_untracked());
+            }
             if saving.get_untracked() {
                 return;
             }
@@ -724,6 +779,7 @@ pub fn ConnectedAccountsSettingsView(
                             .get()
                             .is_some_and(|b| b.target == ConnectedAccountRouteTarget::New && b.kind == kind)
                     });
+                    new_access.set(AccountAccess::default_of(kind));
                     match kind {
                         ConnectorKindWire::Paperless => view! {
                             <PaperlessConnectedAccountEditor
@@ -744,7 +800,9 @@ pub fn ConnectedAccountsSettingsView(
                                 on_delete=request_delete
                                 on_dismiss_draft=Callback::new(move |()| set_pending_draft.set(None))
                                 on_unsaved=on_unsaved
-                            />
+                            >
+                                <NewAccountAccess kind access=new_access saving />
+                            </PaperlessConnectedAccountEditor>
                         }.into_any(),
                         ConnectorKindWire::Bitwarden => api_store.try_get_value().map(|client| view! {
                             <BitwardenConnectedAccountEditor
@@ -763,7 +821,9 @@ pub fn ConnectedAccountsSettingsView(
                                 on_delete=request_delete
                                 on_unsaved=on_unsaved
                                 on_auth_err=Callback::new(on_auth_err)
-                            />
+                            >
+                                <NewAccountAccess kind access=new_access saving />
+                            </BitwardenConnectedAccountEditor>
                         }).into_any(),
                         ConnectorKindWire::Imap => view! {
                             <ImapConnectedAccountEditor
@@ -787,7 +847,9 @@ pub fn ConnectedAccountsSettingsView(
                                 on_delete=request_delete
                                 on_dismiss_draft=Callback::new(move |()| set_pending_draft.set(None))
                                 on_unsaved=on_unsaved
-                            />
+                            >
+                                <NewAccountAccess kind access=new_access saving />
+                            </ImapConnectedAccountEditor>
                         }.into_any(),
                     }
                 }
@@ -809,7 +871,7 @@ pub fn ConnectedAccountsSettingsView(
                     });
                     let busy_sig = Signal::derive(move || busy_by_connected_account.get().get(&edit_id).copied());
                     let should_focus_secret = focus_secret_target.get_untracked() == Some(edit_id);
-                    match src.settings.clone() {
+                    let editor = match src.settings.clone() {
                         ConnectorSettings::Paperless(settings) => {
                             let tags_sig = Signal::derive(move || {
                                 discovered.with(|found| found.get(&edit_id).cloned())
@@ -884,7 +946,21 @@ pub fn ConnectedAccountsSettingsView(
                                 />
                             }.into_any()
                         }
-                    }
+                    };
+                    view! {
+                        {editor}
+                        <AccountAccessSection
+                            kind
+                            account=live_connected_account
+                            busy=busy_sig
+                            saving
+                            on_pick=Callback::new(move |(assistant, access)| {
+                                if let Some(src) = live_connected_account.get_untracked() {
+                                    let _ = pick_access.try_run((src, assistant, access));
+                                }
+                            })
+                        />
+                    }.into_any()
                 }
                 ActiveEditorView::MissingEdit(_) => view! {
                     <div class="surface-box surface-pad">

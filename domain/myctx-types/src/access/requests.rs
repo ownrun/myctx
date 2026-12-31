@@ -99,6 +99,10 @@ pub enum AssistantAction {
         assistant: AgentId,
         limits: NewLimits,
     },
+    /// Set the assistant to Allow for a connected account that is set to Ask.
+    UseAccount {
+        connected_account_id: ConnectedAccountUuid,
+    },
     /// Give the assistant one secret of a password manager, once. PostgreSQL never learns what the item is called.
     ShowPassword(AskedSecret),
 }
@@ -124,19 +128,7 @@ pub struct NewLimits {
     pub selected: Option<bool>,
     pub circles: Option<Vec<CircleName>>,
     pub records: Option<Vec<RecordUuid>>,
-    /// Whether it can use the mailboxes and Paperless servers.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub use_connected_accounts: Option<bool>,
-    /// Whether it can find logins in the password managers and ask for a secret of one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub use_passwords: Option<bool>,
 }
-
-/// What "Use connected accounts" allows, for the switch in the console and for the page of a request.
-pub const USE_CONNECTED_ACCOUNTS_ALLOWS: &str = "It can search and read everything in your mailboxes and Paperless servers, also in those that you connect later. It can import from them only as far as its level and sign-in allow. Mail can hold login codes, and anybody can send you one.";
-
-/// What "Use passwords" allows, for the same two places.
-pub const USE_PASSWORDS_ALLOWS: &str = "It can find logins, cards, notes and personal details in the lists of your password managers, also of those that you connect later: names, web addresses, apps, usernames, folders, collections, the names of your own fields and which secrets there are. It can ask you for a secret, and you allow each one here and on your phone.";
 
 impl AssistantAction {
     pub fn records(&self) -> &[RecordUuid] {
@@ -157,6 +149,7 @@ impl AssistantAction {
             | Self::RemoveCircleMember { .. }
             | Self::LeaveCircle { .. }
             | Self::SetAssistantAccess { .. }
+            | Self::UseAccount { .. }
             | Self::ShowPassword(_) => &[],
         }
     }
@@ -180,6 +173,7 @@ impl AssistantAction {
             | Self::SetCircleAccess { .. }
             | Self::Leave { .. }
             | Self::SetAssistantAccess { .. }
+            | Self::UseAccount { .. }
             | Self::ShowPassword(_) => None,
         }
     }

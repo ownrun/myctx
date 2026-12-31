@@ -1,13 +1,13 @@
 use myctx_console_api::connected_accounts::{
-    ConnectedAccountEnvelope, ConnectedAccountPayload, ConnectedAccountTestResponse,
-    ConnectedAccountToggleResponse, DraftEnvelope, EmailFeedResponse, ImportEmailOutcomeView,
-    ItemImportPayload, ItemPreviewPayload, ItemPreviewView, ItemSearchPayload, ItemsPayload,
-    ItemsStatusResponse, PasswordAnswerView, PasswordListResponse, PasswordRequestView,
-    SyncResponse,
+    AccountAccessRequest, AssistantAccountRequest, ConnectedAccountEnvelope,
+    ConnectedAccountPayload, ConnectedAccountTestResponse, ConnectedAccountToggleResponse,
+    DraftEnvelope, EmailFeedResponse, ImportEmailOutcomeView, ItemImportPayload,
+    ItemPreviewPayload, ItemPreviewView, ItemSearchPayload, ItemsPayload, ItemsStatusResponse,
+    PasswordAnswerView, PasswordListResponse, PasswordRequestView, SyncResponse,
 };
 use myctx_console_api::endpoint::EmptyJson;
 use myctx_console_api::{DeletedResponse, endpoints};
-use myctx_types::ConnectedAccountUuid;
+use myctx_types::{AccountAccess, AgentId, ConnectedAccountUuid};
 
 use super::error::Effect;
 use super::request::{ApiRequest, RouteGroup};
@@ -67,6 +67,32 @@ impl ConsoleApi {
             endpoints::TOGGLE_CONNECTED_ACCOUNT,
             connected_account_id,
             &EmptyJson {},
+        ))
+    }
+
+    pub fn set_account_access(
+        &self,
+        connected_account_id: ConnectedAccountUuid,
+        access: AccountAccess,
+    ) -> ApiCall<ConnectedAccountEnvelope> {
+        self.call(ApiRequest::send(
+            endpoints::SET_ACCOUNT_ACCESS,
+            connected_account_id,
+            &AccountAccessRequest { access },
+        ))
+    }
+
+    /// Without `access` the setting of the account counts for this assistant again.
+    pub fn set_assistant_account(
+        &self,
+        connected_account_id: ConnectedAccountUuid,
+        assistant: AgentId,
+        access: Option<AccountAccess>,
+    ) -> ApiCall<ConnectedAccountEnvelope> {
+        self.call(ApiRequest::send(
+            endpoints::SET_ASSISTANT_ACCOUNT,
+            (connected_account_id, assistant),
+            &AssistantAccountRequest { access },
         ))
     }
 

@@ -478,6 +478,7 @@ pub fn build_imap_payload(
     Ok(ConnectedAccountPayload {
         name,
         enabled: input.enabled,
+        assistant_access: None,
         system: ConnectedAccountForm::Imap {
             settings: MailSettings {
                 host: host.to_string(),
@@ -557,6 +558,7 @@ pub fn build_paperless_payload(
     Ok(ConnectedAccountPayload {
         name,
         enabled: input.enabled,
+        assistant_access: None,
         system: ConnectedAccountForm::Paperless {
             settings: PaperlessSettings {
                 base_url,
@@ -578,6 +580,7 @@ pub(super) enum BusyAction {
     Test,
     Sync,
     Toggle,
+    Access,
     Delete,
 }
 

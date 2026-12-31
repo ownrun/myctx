@@ -456,8 +456,6 @@ pub fn AgentsSettingsView(
             level: agent.level,
             records: limits.selected.then_some(limits.records),
             circles: limits.selected.then_some(limits.circles),
-            use_connected_accounts: None,
-            use_passwords: None,
         };
         set_saving.set(true);
         set_action_error.set(None);
@@ -1029,6 +1027,13 @@ pub fn AgentsSettingsView(
                                                 </label>
                                             </div>
 
+                                            {move || {
+                                                let ends_limit = !edit_selected_only.get()
+                                                    && edit_snapshot.with(|snap| snap.as_ref().is_some_and(|s| s.initial.selected));
+                                                (connectors_enabled && ends_limit).then(|| view! {
+                                                    <p>"The settings of your connected accounts count again: it can use each account that is set to Allow for it."</p>
+                                                })
+                                            }}
                                             {move || edit_selected_only.get().then(|| {
                                                 view! {
                                                     <>

@@ -4,10 +4,10 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_types::{
-    AuditReason, BitwardenLogin, BitwardenSettings, ConnectedAccountItem, ConnectedAccountName,
-    ConnectedAccountUuid, ConnectorSettings, DocumentTitle, ExternalKey, ImapFolder, LinkRelation,
-    MailLogin, MailSettings, PaperlessLogin, PaperlessSettings, RecordPrefix, RecordUuid,
-    ShortDescription, SpaceName, SyncPart, Username,
+    AccountAccess, AgentId, AuditReason, BitwardenLogin, BitwardenSettings, ConnectedAccountItem,
+    ConnectedAccountName, ConnectedAccountUuid, ConnectorSettings, DocumentTitle, ExternalKey,
+    ImapFolder, LinkRelation, MailLogin, MailSettings, PaperlessLogin, PaperlessSettings,
+    RecordPrefix, RecordUuid, ShortDescription, SpaceName, SyncPart, Username,
 };
 pub use myctx_types::{
     ConnectorKind as ConnectorKindWire, EmailImportStatus as EmailImportStatusWire,
@@ -74,7 +74,24 @@ where
 pub struct ConnectedAccountPayload {
     pub name: ConnectedAccountName,
     pub enabled: bool,
+    /// What assistants may do with it. Without a value a new account gets the default of its kind, and a saved one keeps
+    /// what it has.
+    pub assistant_access: Option<AccountAccess>,
     pub system: ConnectedAccountForm,
+}
+
+/// The new setting of an account, for all assistants without one of their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountAccessRequest {
+    pub access: AccountAccess,
+}
+
+/// The new setting of one assistant for an account. Without a value the one of the account counts again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssistantAccountRequest {
+    pub access: Option<AccountAccess>,
 }
 
 /// The settings and the login of one system. When a connection changes, a login without its secret keeps the saved one.
@@ -215,6 +232,20 @@ pub struct ConnectedAccountView {
     pub last_sync_count: i32,
     pub consecutive_errors: i16,
     pub last_error: Option<String>,
+    pub assistant_access: AccountAccess,
+    /// Every assistant that can have a setting of its own. An app that cannot be identified is not here.
+    pub assistants: Vec<AccountAssistantView>,
+}
+
+/// An assistant, on the page of a connected account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountAssistantView {
+    pub id: AgentId,
+    pub name: String,
+    /// Its own setting. Without one, the setting of the account counts.
+    pub access: Option<AccountAccess>,
+    /// While it is limited to a selection of records, it sees no account.
+    pub selected: bool,
 }
 
 impl ConnectedAccountView {

@@ -29,6 +29,9 @@ pub(super) fn PaperlessConnectedAccountEditor(
     on_delete: Callback<ConnectedAccountView>,
     on_dismiss_draft: Callback<()>,
     on_unsaved: Callback<bool>,
+    /// What a new account needs besides the login, above the buttons.
+    #[prop(optional)]
+    children: Option<Children>,
 ) -> impl IntoView {
     let is_edit = initial.is_some();
     let edit_id = initial.as_ref().map(|(src, _)| src.id);
@@ -345,6 +348,7 @@ pub(super) fn PaperlessConnectedAccountEditor(
                         </div>
                     </section>
 
+                    {children.map(|children| children())}
                     <div class="paperless-form-footer">
                         <button
                             type="button"

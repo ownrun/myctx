@@ -33,6 +33,9 @@ pub(super) fn BitwardenConnectedAccountEditor(
     on_delete: Callback<ConnectedAccountView>,
     on_unsaved: Callback<bool>,
     on_auth_err: Callback<ApiClientError>,
+    /// What a new account needs besides the login, above the buttons.
+    #[prop(optional)]
+    children: Option<Children>,
 ) -> impl IntoView {
     let edit_id = initial.as_ref().map(|(src, _)| src.id);
     let is_edit = edit_id.is_some();
@@ -89,6 +92,7 @@ pub(super) fn BitwardenConnectedAccountEditor(
                 let payload = ConnectedAccountPayload {
                     name: connected_account_name,
                     enabled: live_connected_account.get().is_none_or(|src| src.enabled),
+                    assistant_access: None,
                     system: ConnectedAccountForm::Bitwarden {
                         settings: BitwardenSettings {
                             base_url: base_url.get().trim().to_string(),
@@ -247,6 +251,7 @@ pub(super) fn BitwardenConnectedAccountEditor(
                         "Your personal API key, from the security settings of the web vault. It cannot open the vault. Encrypted; hidden from assistants. Never enter your master password here."
                     </p>
 
+                    {children.map(|children| children())}
                     <div class="paperless-form-footer">
                         <button
                             type="button"

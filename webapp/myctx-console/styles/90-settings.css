@@ -221,7 +221,10 @@
 .page-header h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -0.025em; line-height: 1.25; }
 .page-subtitle { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
 .page-subtitle code { background: var(--surface-subtle); padding: 1px 5px; border-radius: 4px; color: var(--fg); font-size: 12px; }
-.section-block + .section-block { margin-top: 24px; }
+.section-block + .section-block, .section-after-form { margin-top: 24px; }
+/* On a phone the choice goes below the name. */
+.account-assistant { flex-wrap: wrap; }
+.account-assistant .row-main { flex: 1 1 260px; }
 
 .section-head {
   display: flex;

@@ -292,6 +292,12 @@ endpoints! {
     pub const TOGGLE_CONNECTED_ACCOUNT:
         Endpoint<ConnectedAccountUuid, (), EmptyJson, ConnectedAccountToggleResponse> =
         Endpoint::post("/api/connected-accounts/{id}/toggle");
+    pub const SET_ACCOUNT_ACCESS:
+        Endpoint<ConnectedAccountUuid, (), AccountAccessRequest, ConnectedAccountEnvelope> =
+        Endpoint::put("/api/connected-accounts/{id}/access");
+    pub const SET_ASSISTANT_ACCOUNT:
+        Endpoint<(ConnectedAccountUuid, AgentId), (), AssistantAccountRequest, ConnectedAccountEnvelope> =
+        Endpoint::put("/api/connected-accounts/{id}/assistants/{agent}");
     pub const TEST_CONNECTED_ACCOUNT:
         Endpoint<ConnectedAccountUuid, (), EmptyJson, ConnectedAccountTestResponse> =
         Endpoint::post("/api/connected-accounts/{id}/test");

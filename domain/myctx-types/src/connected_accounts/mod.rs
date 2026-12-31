@@ -61,6 +61,66 @@ impl ConnectorKind {
     }
 }
 
+/// What assistants may do with a connected account. The person sets it for the account, and can set it for one assistant.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    AsRefStr,
+    IntoStaticStr,
+    Display,
+    EnumString,
+    VariantArray,
+    schemars::JsonSchema,
+)]
+#[schemars(inline)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum AccountAccess {
+    /// Use it without asking.
+    Allow,
+    /// Ask the person first. One click sets the assistant to [`Self::Allow`].
+    Ask,
+    /// Only know that it is there.
+    Deny,
+}
+
+impl AccountAccess {
+    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+
+    /// For a new account, if the person does not choose. The names of all logins say a lot about a person.
+    pub fn default_of(kind: ConnectorKind) -> Self {
+        match kind {
+            ConnectorKind::Imap | ConnectorKind::Paperless => Self::Allow,
+            ConnectorKind::Bitwarden => Self::Ask,
+        }
+    }
+
+    /// What [`Self::Allow`] means, for the page of the account and for the page of a request.
+    pub fn allows(kind: ConnectorKind) -> &'static str {
+        match kind {
+            ConnectorKind::Imap => {
+                "An assistant can search and read everything in this mailbox. It can import from it only as far as its level and sign-in allow. Mail can hold login codes, and anybody can send you one."
+            }
+            ConnectorKind::Paperless => {
+                "An assistant can search and read everything on this Paperless server. It can import from it only as far as its level and sign-in allow."
+            }
+            ConnectorKind::Bitwarden => {
+                "An assistant can find logins, cards, notes and personal details in the list of this password manager: names, web addresses, apps, usernames, folders, collections, the names of your own fields and which secrets there are. It can ask you for a secret, and you allow each one here and on your phone."
+            }
+        }
+    }
+}
+
 /// The server that gets the login of a connected account, such as `imap:imap.example.com:993:implicit`. Every saved login
 /// names it and opens only with the same text. It starts with a kind, so different connectors never have the same one.
 /// Nothing checks that a connector gives its own kind.
