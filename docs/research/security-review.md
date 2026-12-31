@@ -19,7 +19,7 @@ The fixes for the high and medium findings were designed against the code and ch
 | Moving a record into a circle shared it without `sharing:write`, and a limited agent could move a selected record out of its selection | high | Fixed in #142 |
 | An on-demand import could write a private mail thread into a record another user planted with the importer's key | high | Key guard in #142. The related thread steering is closed in #145 |
 | An agent can rename a record before asking to read its secret, so the approval card shows a misleading title | medium | The request shows the [earlier title](#31-approval-card-shows-the-live-title). Renames are still allowed |
-| A failed multipart completion locked the upload for 15 minutes and the Console discarded it | medium | Clients keep the upload in #143. The server side is [open](#32-upload-completion-on-the-server) |
+| A failed multipart completion locked the upload for 15 minutes and the Console discarded it | medium | Clients keep the upload in #143. The server side is fixed in #662 and #671, except for [two cases](#32-upload-completion-on-the-server) |
 | Unauthenticated `GET /login` writes a row per request | medium | Pruned every minute in #142. Rate limiting is left to the proxy |
 | One download link could hold every transfer permit until restart | medium | Released on stall in #143, HTTP/1.1 only in #145. The [per-user cap](#33-transfer-slots-per-user) is open |
 | A few large mails stopped background mail sync | medium | Fixed in #143 |
@@ -42,10 +42,10 @@ The approval card names the record by its current title (`crates/myctx-store/src
 
 ### 3.2 Upload completion on the server
 
-If S3 answers the completion of an upload with an error, or cannot be reached, the upload is open again, and the user can try again or press **Cancel** at once. In these cases the server still answers `409 COMPLETION_IN_PROGRESS` for about 15 minutes, also to Cancel:
+If S3 answers the completion of an upload with an error, or cannot be reached, the upload is open again, and the user can try again or press **Cancel** at once. In these cases the server still answers `409 COMPLETION_IN_PROGRESS` to a new attempt for about 15 minutes. It refuses Cancel until a new attempt or the hourly clean-up has found out what happened to the upload:
 
 - **S3 gave no clear answer,** such as a time limit, a `504` or a `503` of a proxy. It may still be joining the parts, and until then it may know neither the upload nor the file. A second attempt in this time could take the upload for lost. What the stores do then was not measured. If the next attempt gets an error, the wait starts again, because this error says nothing about the first attempt.
-- **The request ended before S3 answered,** because the user closed the page or the server stopped. A task that goes on without the request would fix the first of these. Build it when the wait hurts.
+- **The server stopped before S3 answered.** It waits for open requests when it stops, but not for an upload whose request has ended, for example because the user closed the page. While the server runs, such an upload goes on as if the page were still open.
 
 ### 3.3 Transfer slots per user
 
@@ -231,7 +231,7 @@ Every finding that survived verification, as a backlog. Severity is the verifier
 
 | ID | Severity | Verdict | Finding | Location | Suggested fix |
 | --- | --- | --- | --- | --- | --- |
-| G111 | medium | confirmed | A transient failure or dropped request during completion locks the upload for 15 minutes: retries and abort both return 409 | `crates/myctx-files/src/multipart/session.rs:697` | Make the `completing` claim releasable. On the transient branches, set `updated_at = now() - interval '15 minutes'` before returning 503. Add a drop guard, as `LeaseGuard` does for parts, to cover cancelled requests. Have both clients treat 409 COMPLETION_IN_PROGRESS as retryable with backoff. Add an e2e test that retries immediately after the injected 503. |
+| G111 | medium | confirmed | A transient failure or dropped request during completion locks the upload for 15 minutes: retries and abort both return 409 | `crates/myctx-files/src/multipart/session.rs:697` | Fixed in #662 and #671, except for [two cases](#32-upload-completion-on-the-server). |
 | G110 | low | partly | Failed-checksum multipart sessions free their open-upload slot but keep S3 parts until an hourly, 100-row sweeper: uncharged storage and cleanup backlog grow without bound | `crates/myctx-files/src/multipart/session.rs:379` | Add `'abort_requested'` to the status list in the `active_count` query, so a slot is released only once S3 cleanup is confirmed. On CHECKSUM_MISMATCH, run the same best-effort inline AbortMultipartUpload that `abort_upload` already does. In the sweeper, loop until the batch comes back short and bump `updated_at` on deferred rows. Add a test for all three. |
 | G112 | low | partly | `keys init` on S3 relies only on the provider honouring `If-None-Match: *`; a provider that ignores it overwrites the generation 1 key | `crates/myctx/src/blobs_cli/keys.rs:224` | Fixed in #669: the command looks for the key first and refuses if it exists. Two commands that run at the same moment are still told apart only by `If-None-Match`. |
 | G113 | low | confirmed | Several multipart rejection paths have no test: open-upload cap, checksum mismatch, completion with missing parts, completion in progress, abort after commit | `server/myctx-api-tests/tests/files/multipart.rs` | Add one e2e scenario that asserts each code: a ninth init returns 429; complete after part 1 of 2 returns 400; a wrong `expected_sha256` returns 422 and leaves `abort_requested`; an immediate second complete during `completing` returns the intended result; DELETE after publish returns 409. |

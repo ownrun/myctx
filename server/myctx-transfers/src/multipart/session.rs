@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
@@ -18,15 +20,15 @@ use myctx_types::{
 use sqlx::Row as _;
 use sqlx::types::Json;
 use subtle::ConstantTimeEq as _;
+use tracing::Instrument as _;
 use uuid::Uuid;
 
 use super::FileTransfers;
 use super::UploadCompletion;
 use super::types::{
-    CompletePhaseAction, MultipartCaller, MultipartInitInput, MultipartInitResponse,
-    MultipartStatusResponse, SessionAccessRow, UploadSessionRow, acquire_upload_advisory_lock,
-    compute_multipart_framing, is_definite_business_rejection, load_completed_parts, parse_place,
-    parse_session_row,
+    MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartStatusResponse,
+    SessionAccessRow, UploadSessionRow, acquire_upload_advisory_lock, compute_multipart_framing,
+    is_definite_business_rejection, load_completed_parts, parse_place, parse_session_row,
 };
 use crate::capability::UploadToken;
 use crate::error::{UploadError, UploadErrorCode};
@@ -688,8 +690,11 @@ impl FileTransfers {
     /// 4. `POST .../multipart/{upload_id}/complete`: durable completion state machine
     ///    (`open -> completing -> object_committed -> published`), returning `201 Created` on
     ///    publication or idempotent `200 OK` if already `published`.
+    ///
+    ///    Once the upload is `completing`, it goes on also if the caller drops the future, for example because
+    ///    the user closed the page.
     pub async fn complete_upload(
-        &self,
+        self: &Arc<Self>,
         caller: &MultipartCaller,
         upload_id: UploadUuid,
     ) -> Result<(UploadCompletion, UploadedFileResult), UploadError> {
@@ -698,8 +703,8 @@ impl FileTransfers {
             self.verify_live_write_authz(caller, &access.place).await?;
         }
 
-        // Brief FOR UPDATE transition step.
-        let action = {
+        // Brief FOR UPDATE transition step. `claim` makes the upload `completing` when it is committed.
+        let (claim, session, upload, parts) = {
             let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
             let row = sqlx::query(session_select_sql!("WHERE id = $1 FOR UPDATE"))
                 .bind(upload_id.as_uuid())
@@ -747,9 +752,13 @@ impl FileTransfers {
                         "Upload session has been aborted.",
                     ));
                 }
-                MultipartUploadStatus::ObjectCommitted => CompletePhaseAction::RunPublish {
-                    session: Box::new(session),
-                },
+                MultipartUploadStatus::ObjectCommitted => {
+                    // Publishing locks the row again. If it is dropped, the next attempt can do it at once.
+                    tx.commit().await.map_err(from_sqlx)?;
+                    return self
+                        .publish_object_committed_session(caller, &session)
+                        .await;
+                }
                 MultipartUploadStatus::Completing => {
                     if !session.is_stale_15m {
                         return Err(UploadError::coded(
@@ -767,12 +776,7 @@ impl FileTransfers {
                     .map_err(from_sqlx)?;
                     session.updated_at = claimed.timestamp("updated_at");
                     let parts = load_completed_parts(&mut *tx, upload_id).await?;
-                    tx.commit().await.map_err(from_sqlx)?;
-                    CompletePhaseAction::RunS3Complete {
-                        session: Box::new(session),
-                        upload: Box::new(upload),
-                        parts,
-                    }
+                    (tx, session, upload, parts)
                 }
                 MultipartUploadStatus::Open => {
                     if session.is_expired {
@@ -856,33 +860,43 @@ impl FileTransfers {
                     .await
                     .map_err(from_sqlx)?;
                     session.updated_at = claimed.timestamp("updated_at");
-                    tx.commit().await.map_err(from_sqlx)?;
 
-                    CompletePhaseAction::RunS3Complete {
-                        session: Box::new(session),
-                        upload: Box::new(upload),
-                        parts,
-                    }
+                    (tx, session, upload, parts)
                 }
             }
         };
 
-        let session = match action {
-            CompletePhaseAction::RunPublish { session } => session,
-            CompletePhaseAction::RunS3Complete {
-                session,
-                upload,
-                parts,
-            } => {
-                self.advance_completing_to_object_committed(&session, &upload, &parts)
-                    .await?;
-                session
+        // Dropping this future must not separate the claim from the work, or the upload would be
+        // `completing` for 15 minutes with nobody working on it. A task runs to its end.
+        let (answer, finished) = tokio::sync::oneshot::channel();
+        let (transfers, caller) = (Arc::clone(self), caller.clone());
+        tokio::spawn(
+            async move {
+                let result = async {
+                    claim.commit().await.map_err(from_sqlx)?;
+                    transfers
+                        .advance_completing_to_object_committed(&session, &upload, &parts)
+                        .await?;
+                    // Phase B: Authoritative publication (`object_committed -> published`).
+                    transfers
+                        .publish_object_committed_session(&caller, &session)
+                        .await
+                }
+                .await;
+                if let Err(Err(err)) = answer.send(result) {
+                    tracing::warn!(
+                        upload_id = %upload_id,
+                        error = %format!("{:#}", anyhow::Error::from(err)),
+                        "failed to finish an upload whose request had ended"
+                    );
+                }
             }
-        };
-
-        // Phase B: Authoritative publication (`object_committed -> published`).
-        self.publish_object_committed_session(caller, &session)
+            .in_current_span(),
+        );
+        finished
             .await
+            .context("the task that finishes the upload stopped")
+            .map_err(ServiceError::Internal)?
     }
 
     async fn advance_completing_to_object_committed(
