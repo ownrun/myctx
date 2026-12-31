@@ -27,10 +27,16 @@ struct FakeServer {
     /// Of all folders. The tests ask for mails of 42.
     uidvalidity: u32,
     folders: Vec<FakeFolder>,
+    /// It does not say where a copy is.
+    hides_copies: bool,
     /// It says no to a command with this text.
     refuses: Option<&'static str>,
     /// It does what this command says and closes the connection without an answer.
     breaks_after: Option<&'static str>,
+    /// The person removes this mail in another program when a move starts.
+    vanishes: Option<u32>,
+    /// Before each answer to a move.
+    delay: Duration,
     /// It never answers this command.
     hangs_at: Option<&'static str>,
 }
@@ -58,8 +64,11 @@ fn server(capabilities: &'static str, uses: &'static str) -> FakeServer {
             folder("School", "", vec![mail(5, "five@example.com")]),
             folder("Old mails", uses, vec![mail(70, "seventy@example.com")]),
         ],
+        hides_copies: false,
         refuses: None,
         breaks_after: None,
+        vanishes: None,
+        delay: Duration::ZERO,
         hangs_at: None,
     }
 }
@@ -81,8 +90,8 @@ impl FakeServer {
         let new = mails.iter().map(|one| one.uid).max().unwrap_or(0) + 1;
         mails.push(FakeMail { uid: new, ..found });
         Some(match self.capabilities.contains("UIDPLUS") {
-            true => format!("[COPYUID 42 {uid} {new}] "),
-            false => String::new(),
+            true if !self.hides_copies => format!("[COPYUID 42 {uid} {new}] "),
+            _ => String::new(),
         })
     }
 
@@ -132,12 +141,20 @@ impl FakeServer {
                         said(wanted.map(|one| one.answer(command)).collect())
                     }
                     "MOVE" => {
+                        let vanishes = self.vanishes == Some(uid);
+                        let mails = &mut self.folders[from].mails;
+                        mails.retain(|one| !vanishes || one.uid != uid);
+                        let is_there = mails.iter().any(|one| one.uid == uid);
                         let place = self.copy(from, uid, command.splitn(4, ' ').nth(3)?)?;
                         self.folders[from].mails.retain(|one| one.uid != uid);
-                        said(match place.is_empty() {
+                        let place = match place.is_empty() {
                             true => String::new(),
                             false => format!("* OK {place}moved\r\n"),
-                        })
+                        };
+                        // Real servers also report here what another program removed.
+                        let reports = is_there || self.capabilities.contains("UIDPLUS");
+                        let gone = if reports { "* 1 EXPUNGE\r\n" } else { "" };
+                        said(format!("{place}{gone}"))
                     }
                     "COPY" => {
                         let place = self.copy(from, uid, command.splitn(4, ' ').nth(3)?)?;
@@ -173,6 +190,9 @@ impl FakeServer {
                 commands.push(command.to_owned());
                 if self.hangs_at.is_some_and(|text| command.contains(text)) {
                     continue;
+                }
+                if command.starts_with("UID MOVE") {
+                    tokio::time::sleep(self.delay).await;
                 }
                 let answer = match self.answer(&mut opened, command) {
                     Some((lines, code)) => format!("{lines}{tag} OK {code}done\r\n"),
@@ -321,13 +341,54 @@ async fn what_cannot_be_archived_says_why() -> Result<()> {
     let marked = || server(MOVE, r"\Archive");
     let there = archive(marked(), wanted("Old mails", 70)?).await?;
     assert_eq!(there, "This mail is in that folder already.");
+    let nobody = archive(marked(), wanted("Old mails", 99)?).await?;
+    assert_eq!(nobody, there);
     // Another program made the folder new, so the number can be another mail.
     let mut old = wanted("INBOX", 1)?;
     old.place.uidvalidity = ImapUidValidity::try_new(41)?;
     let gone = archive(marked(), old).await?;
     assert_eq!(gone, "This mail or document was not found.");
+    let gmail = |mails: &[FakeMail]| {
+        let mut server = server(GMAIL, r"\All");
+        server.folders[2].mails.extend_from_slice(mails);
+        server
+    };
+    let all_mail = archive(
+        gmail(&[mail(71, "one@example.com")]),
+        wanted("Old mails", 71)?,
+    )
+    .await?;
+    assert_eq!(all_mail, "INBOX 1 to Old mails");
+    let not_in_inbox = archive(gmail(&[]), wanted("Old mails", 70)?).await?;
+    assert!(
+        not_in_inbox.contains("not found in the inbox"),
+        "{not_in_inbox}"
+    );
     let label = archive(server(GMAIL, r"\All"), wanted("School", 5)?).await?;
     assert_eq!(label, "In Gmail, only a mail in the inbox can be archived.");
+    Ok(())
+}
+
+/// A conversation also has the answers of the person.
+#[rstest]
+#[tokio::test]
+async fn a_mail_in_a_folder_with_its_own_use_stays(
+    #[values(r"\Sent", r"\Drafts", r"\Trash", r"\Junk")] uses: &'static str,
+) -> Result<()> {
+    let mut server = server(MOVE, r"\Archive");
+    server.folders[1].uses = uses;
+    let plan = plan(server, MailAction::Archive, wanted("School", 5)?).await?;
+    assert!(plan.contains("so it stays there"), "{plan}");
+    Ok(())
+}
+
+/// The person archived it in another program.
+#[tokio::test]
+async fn a_mail_without_an_id_can_leave_the_archive() -> Result<()> {
+    let mut server = server("MOVE", r"\Archive");
+    server.folders[2].mails.push(mail(71, ""));
+    let plan = plan(server, MailAction::Unarchive, wanted("Old mails", 71)?).await?;
+    assert_eq!(plan, "Old mails 71 to INBOX");
     Ok(())
 }
 
@@ -371,7 +432,7 @@ async fn a_mail_without_an_id(
     Some("seventy@example.com"),
     None,
     Some("seventy@example.com"),
-    "Several mails in the archive"
+    "Several mails there"
 )]
 #[case::unknown_id(
     9,
@@ -405,7 +466,20 @@ async fn a_mail_is_found_in_the_archive(
 async fn only_the_archive_gives_mails_back() -> Result<()> {
     let marked = server(MOVE, r"\Archive");
     let other = plan(marked, MailAction::Unarchive, wanted("School", 5)?).await?;
-    assert_eq!(other, "This mail is not in the archive.");
+    assert_eq!(
+        other,
+        "This mail is still in its folder and not in the archive."
+    );
+    // It never moved, and the archive has another mail with this ID.
+    let mut copies = server(MOVE, r"\Archive");
+    copies.folders[2].mails.push(mail(71, "five@example.com"));
+    let mut unmoved = wanted("School", 5)?;
+    unmoved.message_id = Some("five@example.com".to_owned());
+    let unmoved = plan(copies, MailAction::Unarchive, unmoved).await?;
+    assert_eq!(
+        unmoved,
+        "This mail is still in its folder and not in the archive."
+    );
     // All Mail keeps every mail, so it gets back only the label of the inbox.
     let gmail = server(GMAIL, r"\All");
     let label = plan(gmail, MailAction::Unarchive, wanted("Old mails", 70)?).await?;
@@ -526,12 +600,64 @@ async fn a_refused_move_changes_nothing() -> Result<()> {
 
 /// Otherwise the next program that empties the folder removes a mail that nobody wanted to delete.
 #[tokio::test]
+async fn without_the_place_of_the_copy_the_mail_stays() -> Result<()> {
+    let mut server = server("UIDPLUS", r"\Archive");
+    server.hides_copies = true;
+    let (results, server, commands) = moved(server, &[ONE]).await?;
+    assert_eq!((results, commands.len()), (vec!["unknown".to_owned()], 1));
+    assert_eq!(server.uids("INBOX"), [1, 2]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn too_large_headers_stay() -> Result<()> {
+    let mut server = server(MOVE, r"\Archive");
+    let id: &'static str = Box::leak("x".repeat(MAX_HEADER_BYTES).into_boxed_str());
+    server.folders[0].mails.push(mail(3, id));
+    let plan = plan(server, MailAction::Archive, wanted("INBOX", 3)?).await?;
+    assert_eq!(
+        plan,
+        "The headers of this mail are too large, so it was not moved."
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_mail_that_was_only_copied_is_not_left_as_deleted() -> Result<()> {
     let mut server = server("UIDPLUS", r"\Archive");
     server.refuses = Some("UID EXPUNGE");
     let (results, server, _) = moved(server, &[ONE]).await?;
     assert_eq!(results, ["failed"]);
     assert!(server.folders[0].mails.iter().all(|one| !one.deleted));
+    Ok(())
+}
+
+/// The server says yes also for a mail that is not there any more.
+#[rstest]
+#[case::it_can_say_the_new_place(MOVE, "done Old mails 71")]
+#[case::it_only_says_that_a_mail_is_gone("MOVE", "done")]
+#[tokio::test]
+async fn a_mail_that_vanishes_during_the_call_is_unknown(
+    #[case] capabilities: &'static str,
+    #[case] first: &str,
+) -> Result<()> {
+    let mut server = server(capabilities, r"\Archive");
+    server.vanishes = Some(2);
+    let (results, server, _) = moved(server, &[ONE, TWO]).await?;
+    assert_eq!(results, [first, "unknown"]);
+    assert_eq!(server.uids("Old mails"), [70, 71]);
+    Ok(())
+}
+
+/// The last quarter of the time is for the move that has started.
+#[tokio::test(start_paused = true)]
+async fn when_the_time_ends_the_other_mails_are_not_sent() -> Result<()> {
+    let mut server = server(MOVE, r"\Archive");
+    server.delay = Duration::from_millis(3200);
+    let (results, server, commands) = moved(server, &[ONE, TWO]).await?;
+    assert_eq!(results, ["done Old mails 71", "failed"]);
+    assert_eq!(commands, [r#"UID MOVE 1 "Old mails""#]);
+    assert_eq!(server.uids("INBOX"), [2]);
     Ok(())
 }
 

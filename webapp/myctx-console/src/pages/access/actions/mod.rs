@@ -329,7 +329,7 @@ fn mail_lines(mails: Vec<ActionMailView>) -> impl IntoView {
             view! {
                 <div class="row-sub">
                     <bdi>{subject.unwrap_or_else(|| "The details are gone after 90 days".to_string())}</bdi>
-                    {mail.sender.map(|sender| view! { " \u{00B7} " <bdi>{sender}</bdi> })}
+                    {mail.sender.filter(|sender| !sender.is_empty()).map(|sender| view! { " \u{00B7} " <bdi>{sender}</bdi> })}
                     {match mail.state {
                         MailChangeState::Done => None,
                         MailChangeState::Failed => Some(" (did not move)"),

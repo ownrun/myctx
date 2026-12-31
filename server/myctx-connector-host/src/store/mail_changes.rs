@@ -1,5 +1,7 @@
 //! What myctx did with mails in a mailbox. No transaction here waits for a mail server.
 
+use std::time::Duration;
+
 use myctx_caller::{Caller, ServiceError};
 use myctx_connector_api::ItemRef;
 use myctx_database::tx::UserTx;
@@ -29,6 +31,13 @@ pub(crate) struct MovedMail {
     pub item: ItemRef,
     /// To find it if it is not there.
     pub message_id: Option<String>,
+}
+
+impl MovedMail {
+    /// Without a new place and an ID, nobody can find it in the archive.
+    fn can_be_found(&self) -> bool {
+        self.item != self.before || self.message_id.is_some()
+    }
 }
 
 #[derive(Debug)]
@@ -88,13 +97,15 @@ pub(crate) async fn check_mail_change(
     tx.commit().await
 }
 
-/// Save what the server is about to do. Until [`end_mail_changes`] nobody knows if it happened.
+/// Save what the server is about to do. Until [`end_mail_changes`] nobody knows if it happened. For `time` no other call
+/// moves the same mails.
 pub(crate) async fn begin_mail_changes(
     Connections { pools, keys, .. }: &Connections,
     caller: &Caller,
     connected_account_id: ConnectedAccountUuid,
     action: MailAction,
     changes: &[MailChange],
+    time: Duration,
 ) -> Result<(), ServiceError> {
     let (ids, sealed) = seal(keys, changes.iter().map(|one| (one.id, &one.mail)))?;
     let external_keys: Vec<_> = changes.iter().map(|one| one.key.as_str()).collect();
@@ -103,13 +114,14 @@ pub(crate) async fn begin_mail_changes(
         .map(|one| one.undoes.map(|id| id.as_uuid()))
         .collect();
     let mut tx = pools.begin_write_tx(caller).await?;
-    sqlx::query("SELECT context.begin_mail_changes($1, $2, $3, $4, $5, $6)")
+    sqlx::query("SELECT context.begin_mail_changes($1, $2, $3, $4, $5, $6, $7)")
         .bind(connected_account_id.as_uuid())
         .bind(action.as_ref())
         .bind(ids)
         .bind(external_keys)
         .bind(undoes)
         .bind(sealed)
+        .bind(i32::try_from(time.as_secs() + 1).unwrap_or(i32::MAX))
         .execute(&mut *tx)
         .await
         .map_err(from_sqlx)?;
@@ -184,9 +196,11 @@ pub(crate) async fn mails_to_move_back(
     tx.commit().await?;
     rows.iter()
         .map(|row| {
-            let mail = open(keys, row, &row.sealed("sealed")?)?;
-            Ok((row.entity_uuid("connected_account_id")?, mail.item))
+            let mail: MovedMail = open(keys, row, &row.sealed("sealed")?)?;
+            let account = row.entity_uuid("connected_account_id")?;
+            Ok(mail.can_be_found().then_some((account, mail.item)))
         })
+        .filter_map(Result::transpose)
         .collect()
 }
 
@@ -205,10 +219,11 @@ pub async fn mails_of_calls(
     tx.commit().await?;
     rows.iter()
         .map(|row| {
-            let mail = row
+            let mail: Option<MovedMail> = row
                 .opt_sealed("sealed")?
                 .map(|sealed| open(keys, row, &sealed))
                 .transpose()?;
+            let can_be_found = mail.as_ref().is_some_and(MovedMail::can_be_found);
             Ok(MailOfCall {
                 call_id: row.entity_uuid("call_id")?,
                 state: row.validated("state")?,
@@ -217,7 +232,7 @@ pub async fn mails_of_calls(
                          subject, sender, ..
                      }| ShownMail { subject, sender },
                 ),
-                can_move_back: row.get("can_move_back"),
+                can_move_back: can_be_found && row.get("can_move_back"),
             })
         })
         .collect()
@@ -275,4 +290,26 @@ fn open(keys: &Keys, row: &PgRow, sealed: &SealedValue) -> Result<MovedMail, Ser
             "a saved mail does not read as one: {why:?}"
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn move_back_needs_a_new_place_or_an_id() -> anyhow::Result<()> {
+        let can_be_found = |uid: u32, message_id: Option<&str>| {
+            let mail: MovedMail = serde_json::from_value(json!({
+                "subject": "Offer", "sender": "", "from": "INBOX",
+                "before": { "uid": 1 }, "item": { "uid": uid }, "message_id": message_id,
+            }))?;
+            anyhow::Ok(mail.can_be_found())
+        };
+        assert!(can_be_found(2, None)?);
+        assert!(can_be_found(1, Some("one@example.com"))?);
+        assert!(!can_be_found(1, None)?);
+        Ok(())
+    }
 }

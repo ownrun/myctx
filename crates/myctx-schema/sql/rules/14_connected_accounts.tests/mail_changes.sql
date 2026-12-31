@@ -6,7 +6,7 @@ INSERT INTO context.users (username) VALUES ('m_mom'), ('m_dad');
 
 CREATE FUNCTION pg_temp.begin(p_account uuid, p_id uuid) RETURNS text
 LANGUAGE sql AS $$
-  SELECT pg_temp.attempt(format('SELECT context.begin_mail_changes(%L, %L, ARRAY[%L]::uuid[], ARRAY[%L], ARRAY[NULL]::uuid[], ARRAY[%L]::bytea[])',
+  SELECT pg_temp.attempt(format('SELECT context.begin_mail_changes(%L, %L, ARRAY[%L]::uuid[], ARRAY[%L], ARRAY[NULL]::uuid[], ARRAY[%L]::bytea[], 60)',
     p_account, 'archive', p_id,
     'email:' || replace(p_account::text, '-', '') || ':' || repeat('a', 24), '\x02' || repeat('00', 48)))
 $$;
@@ -24,7 +24,7 @@ DECLARE
   dad uuid := context.resolve_user_id('m_dad');
   sealed bytea := decode('02' || repeat('00', 48), 'hex');
   mail uuid; foreign_mail uuid; aid text; rev bigint; item record;
-  first uuid := uuidv7(); second uuid := uuidv7(); third uuid := uuidv7();
+  first uuid := uuidv7(); second uuid := uuidv7(); third uuid := uuidv7(); keys text[];
 BEGIN
   INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login) VALUES (mom, 'Mail', 'imap', '{}', sealed) RETURNING id INTO mail;
   INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login) VALUES (dad, 'Dad', 'imap', '{}', sealed) RETURNING id INTO foreign_mail;
@@ -88,8 +88,10 @@ BEGIN
   -- One call, and then its result.
   PERFORM pg_temp.assistant(mom, 'app');
   PERFORM set_config('myctx.reason', 'Old news', true);
-  PERFORM context.begin_mail_changes(mail, 'archive', ARRAY[first, second], ARRAY[NULL, NULL], ARRAY[NULL, NULL]::uuid[], ARRAY[sealed, sealed]);
+  keys := ARRAY['email:' || replace(mail::text, '-', '') || ':' || repeat('a', 24), 'email:' || replace(mail::text, '-', '') || ':' || repeat('b', 24)];
+  PERFORM context.begin_mail_changes(mail, 'archive', ARRAY[first, second], keys, ARRAY[NULL, NULL]::uuid[], ARRAY[sealed, sealed], 60);
   PERFORM pg_temp.same('before the answer', pg_temp.changes(), 'archive unknown, archive unknown');
+  PERFORM pg_temp.same('a second call for the same mail', pg_temp.begin(mail, third), '55P03');
   PERFORM pg_temp.console(dad);
   PERFORM context.end_mail_changes(ARRAY[first], ARRAY['failed'], ARRAY[sealed]);
   PERFORM pg_temp.same('somebody else sees nothing', pg_temp.changes(), NULL);
@@ -115,15 +117,21 @@ BEGIN
 
   -- The person moves it back. That is nothing that an assistant did.
   PERFORM pg_temp.console(mom);
-  PERFORM context.begin_mail_changes(mail, 'unarchive', ARRAY[third], ARRAY[NULL], ARRAY[first], ARRAY[sealed]);
+  PERFORM context.begin_mail_changes(mail, 'unarchive', ARRAY[third], keys[1:1], ARRAY[first], ARRAY[sealed], 0);
   PERFORM pg_temp.same('moved back', pg_temp.changes(), 'archive done, archive unknown, unarchive unknown by the person');
   PERFORM pg_temp.same('no entry of its own', (SELECT count(*) FROM context.assistant_actions())::text, '1');
 
+  -- The server stopped before the result. After its time another call may go on.
+  PERFORM pg_temp.same('after the time of the call', pg_temp.attempt(format(
+    'SELECT context.begin_mail_changes(%L, ''unarchive'', ARRAY[%L]::uuid[], %L, ARRAY[%L]::uuid[], ARRAY[%L]::bytea[], 60)',
+    mail, uuidv7(), keys[1:1], first, sealed)), 'allowed');
+
   -- After 90 days the details go, and the entry stays.
   RESET ROLE;
-  UPDATE ingest.mail_changes SET changed_at = now() - interval '91 days' WHERE id = first;
+  UPDATE ingest.mail_changes SET changed_at = now() - CASE id WHEN first THEN interval '91 days' ELSE interval '89 days' END;
   PERFORM context.purge_trash();
   PERFORM pg_temp.same('after 90 days', pg_temp.changes(), 'archive done empty, archive unknown, unarchive unknown by the person');
+  PERFORM pg_temp.same('and the keys', (SELECT string_agg((external_key IS NULL)::text, ', ' ORDER BY id) FROM ingest.mail_changes), 'true, false, false');
 END;
 $$;
 ROLLBACK;

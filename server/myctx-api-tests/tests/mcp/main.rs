@@ -379,6 +379,11 @@ async fn copies_of_a_mail_go_back_to_their_own_folders() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_move_ends_without_its_caller() -> Result<()> {
+    with_server(async |env| mail_changes::a_move_ends_without_its_caller(env).await).await
+}
+
+#[tokio::test]
 async fn who_may_change_a_mailbox() -> Result<()> {
     with_server(async |env| mail_changes::who_may_change_a_mailbox(env).await).await
 }

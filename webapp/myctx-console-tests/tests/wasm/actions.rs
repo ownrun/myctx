@@ -346,7 +346,15 @@ async fn archived_mails_move_back() -> Result<()> {
     sign_in(&page).await?;
     let mail = |subject: &str, state, can_move_back| ActionMailView {
         subject: Some(subject.to_string()),
-        sender: Some("news@example.com".to_string()),
+        // A mail without a subject has no sender here either.
+        sender: Some(
+            if subject.is_empty() {
+                ""
+            } else {
+                "news@example.com"
+            }
+            .to_string(),
+        ),
         state,
         can_move_back,
     };
@@ -398,6 +406,8 @@ async fn archived_mails_move_back() -> Result<()> {
     ] {
         row.get_by_text(text).wait_for().await?;
     }
+    let text = row.inner_text().await?;
+    assert!(!text.contains("No subject \u{00B7}"), "{text}");
     page.screenshots("actions-mails").await?;
     let back = page.get_by_role("button", Some(NameMatch::exact("Move 2 of 3 back")));
     back.click().await?;

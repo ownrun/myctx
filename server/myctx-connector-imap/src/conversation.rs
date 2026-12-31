@@ -670,7 +670,11 @@ pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug, T
                         picked.extend(pick(last));
                         Ok(picked)
                     }
-                    _ => Err(Failed::Refused(format!("{outcome:?}"))),
+                    _ => {
+                        // Its text can name a folder.
+                        tracing::info!(code = ?outcome.code, "a mail server refused a command");
+                        Err(Failed::Refused(format!("{outcome:?}")))
+                    }
                 };
             }
             other => picked.extend(pick(other)),

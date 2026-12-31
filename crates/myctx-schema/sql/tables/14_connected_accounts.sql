@@ -116,6 +116,8 @@ CREATE TABLE ingest.mail_changes (
   action context.mail_action NOT NULL,
   state context.mail_change_state DEFAULT 'unknown' NOT NULL,
   changed_at timestamptz DEFAULT now() NOT NULL,
+  -- Until then myctx may still move it. Missing once the result is saved.
+  runs_until timestamptz,
   external_key context.external_key,
   -- For a move back: the move to the archive that it takes back, if myctx knows it. Two copies of a mail have one key.
   undoes uuid,

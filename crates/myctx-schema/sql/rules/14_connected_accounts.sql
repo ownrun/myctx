@@ -454,13 +454,20 @@ $$;
 
 -- Save what the server is about to do, before it asks the mail server. One entry in the log is for the whole call.
 CREATE FUNCTION context.begin_mail_changes(
-  account uuid, p_action text, p_ids uuid[], p_keys text[], p_undoes uuid[], p_sealed bytea[]
+  account uuid, p_action text, p_ids uuid[], p_keys text[], p_undoes uuid[], p_sealed bytea[], p_seconds integer
 ) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   call uuid;
 BEGIN
   PERFORM context.check_mail_change(account);
+  -- Two calls at once could copy the same mail twice.
+  PERFORM FROM ingest.connected_accounts c WHERE c.id = account FOR NO KEY UPDATE;
+  IF EXISTS (
+    SELECT FROM ingest.mail_changes m
+    WHERE m.connected_account_id = account AND m.external_key = ANY(p_keys) AND m.runs_until > clock_timestamp()) THEN
+    RAISE EXCEPTION 'another call moves one of these mails now' USING ERRCODE = '55P03';
+  END IF;
   IF context.is_assistant() THEN
     INSERT INTO context.audit_log (table_name, action, space, changed_by, actor_app, change_reason, new_data)
     SELECT 'ingest.mail_changes', 'INSERT', context.acting_user(), context.acting_person(), context.acting_app(),
@@ -468,8 +475,8 @@ BEGIN
     FROM ingest.connected_accounts c WHERE c.id = account
     RETURNING call_id INTO call;
   END IF;
-  INSERT INTO ingest.mail_changes (id, connected_account_id, call_id, action, external_key, undoes, sealed)
-  SELECT m.id, account, call, p_action, m.key, m.undoes, m.sealed
+  INSERT INTO ingest.mail_changes (id, connected_account_id, call_id, action, external_key, undoes, sealed, runs_until)
+  SELECT m.id, account, call, p_action, m.key, m.undoes, m.sealed, clock_timestamp() + make_interval(secs => p_seconds)
   FROM unnest(p_ids, p_keys, p_undoes, p_sealed) m (id, key, undoes, sealed);
 END;
 $$;
@@ -478,14 +485,14 @@ $$;
 -- happened. A result never changes again.
 CREATE FUNCTION context.end_mail_changes(p_ids uuid[], p_states text[], p_sealed bytea[]) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  UPDATE ingest.mail_changes m SET state = r.state, sealed = r.sealed
+  UPDATE ingest.mail_changes m SET state = r.state, sealed = r.sealed, runs_until = NULL
   FROM unnest(p_ids, p_states, p_sealed) r (id, state, sealed), ingest.connected_accounts c
-  WHERE m.id = r.id AND m.state = 'unknown' AND c.id = m.connected_account_id
+  WHERE m.id = r.id AND m.runs_until IS NOT NULL AND c.id = m.connected_account_id
     AND c.owner_user_id = context.acting_user_id()
 $$;
 GRANT EXECUTE ON FUNCTION context.explain_mail_changes(uuid),
 context.check_mail_change(uuid),
-context.begin_mail_changes(uuid, text, uuid[], text[], uuid[], bytea[]),
+context.begin_mail_changes(uuid, text, uuid[], text[], uuid[], bytea[], integer),
 context.end_mail_changes(uuid[], text[], bytea[]) TO myctx_user;
 
 -- ingest.email_triage

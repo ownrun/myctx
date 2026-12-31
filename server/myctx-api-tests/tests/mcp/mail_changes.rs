@@ -1,14 +1,20 @@
 //! An assistant moves mails in the mailbox itself, and the person sees it and takes it back.
 
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
 use anyhow::{Context as _, Result};
 use http::StatusCode;
 use myctx_test_server::fixtures::{TestServer, WebClient, json_arr, json_str};
-use myctx_test_server::mocks::{NO_ANSWER_TO_MOVE, STAYS};
+use myctx_test_server::mocks::{
+    ARCHIVED_UID, MAIL_WAITS, NO_ANSWER_TO_MOVE, STAYS, WAITING_MAIL, WAITING_MAIL_SERVER,
+};
 use myctx_types::ApprovalTime;
 use serde_json::{Value, json};
 
 use crate::imports::{
-    delete, item, lease, mail, mail_connected_account, mails, paperless_payload, record,
+    delete, item, lease, mail, mail_connected_account, mail_payload, mails, paperless_payload,
+    record,
 };
 use crate::saving::{set_level, set_limits};
 
@@ -47,7 +53,11 @@ pub async fn mails_go_to_the_archive_and_back(env: &TestServer) -> Result<()> {
     let saved = env.tool_ok(&jwt, "import_connected_items", import).await?;
 
     // Nobody is asked, and each mail has a result of its own.
-    let items = mails(&mailbox, &[203, STAYS, NO_ANSWER_TO_MOVE, 299, 203, 206]);
+    let mut items = mails(&mailbox, &[203, STAYS, NO_ANSWER_TO_MOVE, 299, 206]);
+    // Another name for the first one.
+    let same =
+        json!({ "folder": "INBOX", "uid": 203, "uidvalidity": 9001, "hash": "a".repeat(24) });
+    items.insert(4, item(&mailbox, &same));
     let answer = env.tool_ok(&jwt, TOOL, archive(&items)).await?;
     let expected = ["done", "failed", "unknown", "failed", "failed", "done"];
     assert_eq!(results(&answer)?, expected, "{answer}");
@@ -185,6 +195,16 @@ pub async fn copies_of_a_mail_go_back_to_their_own_folders(env: &TestServer) -> 
     );
     assert_eq!(can_move().await?, [false, false]);
 
+    // The name of a mail without an ID has no key, also in a list of the archive.
+    env.tool_ok(&jwt, TOOL, copies.clone()).await?;
+    let listed = json!({ "folder": "Archive", "uid": 206 + 2 * ARCHIVED_UID, "uidvalidity": 9001 });
+    let listed = unarchive([item(&mailbox, &listed)]);
+    assert_eq!(
+        folder(&env.tool_ok(&jwt, TOOL, listed).await?).await?,
+        "School"
+    );
+    assert_eq!(can_move().await?, [true, false]);
+
     env.tool_ok(&jwt, TOOL, copies).await?;
     let entry = entries(&alice).await?.swap_remove(0);
     let button = format!("/api/actions/{}/move-back", json_str(&entry, "id")?);
@@ -192,6 +212,58 @@ pub async fn copies_of_a_mail_go_back_to_their_own_folders(env: &TestServer) -> 
     assert_eq!(done, json!({ "moved": 2, "errors": [] }));
     assert_eq!(can_move().await?, [false, false]);
     Ok(())
+}
+
+/// The mail server is still working when the assistant or the person goes away.
+pub async fn a_move_ends_without_its_caller(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let mut payload = mail_payload("Waits", "super-secret-app-pw", "manual");
+    payload["system"]["imap"]["settings"]["host"] = json!(WAITING_MAIL_SERVER);
+    let created = alice
+        .post_json("/api/connected-accounts", payload, StatusCode::CREATED)
+        .await?;
+    let mailbox = json_str(&created["connected_account"], "id")?;
+    let done = async |expected: i64| -> Result<()> {
+        let saved = async {
+            loop {
+                let done: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM ingest.mail_changes WHERE state = 'done'",
+                )
+                .fetch_one(&env.ephemeral_admin_pool)
+                .await?;
+                if done == expected {
+                    return anyhow::Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), saved).await?
+    };
+
+    MAIL_WAITS.store(true, Ordering::Relaxed);
+    tokio::select! {
+        answer = env.tool_ok(&jwt, TOOL, archive([mail(mailbox, 203)])) => {
+            anyhow::bail!("it did not wait: {answer:?}")
+        }
+        () = WAITING_MAIL.0.notified() => {}
+    }
+    // The server needs a moment to see that nobody listens any more.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    WAITING_MAIL.1.notify_one();
+    done(1).await?;
+
+    let entry = entries(&alice).await?.pop().context("an entry")?;
+    let button = format!("/api/actions/{}/move-back", json_str(&entry, "id")?);
+    MAIL_WAITS.store(true, Ordering::Relaxed);
+    tokio::select! {
+        answer = alice.post_json(&button, json!({}), StatusCode::OK) => {
+            anyhow::bail!("it did not wait: {answer:?}")
+        }
+        () = WAITING_MAIL.0.notified() => {}
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    WAITING_MAIL.1.notify_one();
+    done(2).await
 }
 
 /// Each reason alone is enough to refuse it, and then nothing is saved.
@@ -254,11 +326,12 @@ pub async fn who_may_change_a_mailbox(env: &TestServer) -> Result<()> {
         .post_json("/api/connected-accounts", scans, StatusCode::CREATED)
         .await?;
     let scan = lease(json_str(&scans["connected_account"], "id")?);
-    let many = vec![mail(&mailbox, 203); 101];
+    let many = mails(&mailbox, &(1..=101).collect::<Vec<_>>());
     for wrong in [
         archive([&scan]),
         archive([&scan, &mail(&mailbox, 203)]),
         archive([""; 0]),
+        archive([mail(&mailbox, 203), mail(&mailbox, 203)]),
         archive(many),
         unarchive([mail(&mailbox, 203), "no item".to_owned()]),
         json!({ "action": "archive", "items": [mail(&mailbox, 203)], "reason": " " }),

@@ -78,7 +78,7 @@ INSERT INTO open VALUES
   ('context.lock_sync_connected_account(uuid,timestamp with time zone,text,jsonb)'), ('context.mail_is_known(text[])'),
   ('context.deleted_imports(text[])'), ('context.imported(text[])'), ('context.mails_to_update(uuid)'),
   ('context.sensitive_imports(text[],boolean,uuid)'),
-  ('context.check_mail_change(uuid)'), ('context.begin_mail_changes(uuid,text,uuid[],text[],uuid[],bytea[])'),
+  ('context.check_mail_change(uuid)'), ('context.begin_mail_changes(uuid,text,uuid[],text[],uuid[],bytea[],integer)'),
   ('context.end_mail_changes(uuid[],text[],bytea[])'), ('context.explain_mail_changes(uuid)'),
   ('context.name_agent(text)'),
   ('context.observe_agent(jsonb,bigint)'), ('context.remember_agent_name(text)'),

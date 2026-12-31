@@ -653,10 +653,12 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | In a mailbox that was connected before the upgrade, it can start only when the person has opened the page of the mailbox in the console. The page explains it. | Function |
 | It cannot move a mail whose record is in the trash of myctx. For a mail that is saved as something sensitive it needs an approval to read the record. | Server, with row rules |
 | Finding, reading and the sync open the mailbox only for reading. | Server |
-| In a paused account nothing moves. | Function |
+| In a paused account nothing moves. While one call moves a mail, another call for the same mail is refused. | Function |
 | The person sees each mail under [what assistants did](sharing.md#what-assistants-did) and can move it back there. Nobody else sees the list. | Row rule |
-| The server keeps the folder, ID, subject and sender of a moved mail encrypted for 90 days. The daily clean-up then removes them, and nobody can move the mail back in myctx. If the person deletes the connected account, they go at once. |
-| When it was, which assistant did it, its reason and the name of the account stay for good. The result stays until the person deletes the account. None of this is encrypted. | Function | Function. The encryption: server |
+| The server keeps the folder, ID, subject and sender of a moved mail encrypted for 90 days. The daily clean-up then removes them, and nobody can move the mail back in myctx. If the person deletes the connected account, they go at once. | Function. The encryption: server |
+| When it was, which assistant did it, its reason and the name of the account stay for good. The result stays until the person deletes the account. None of this is encrypted. | Function |
+
+The automatic sync of a mailbox treats a move like one in a mail program. It can import a mail that was moved back as a new one, if it was never imported. It does not import a mail that was archived before the next sync, unless it also reads the archive.
 
 <a name="use-passwords"></a>
 
@@ -831,6 +833,7 @@ Row rules decide this.
 | That a record was removed for good | The people who were its owners then, only in the console | All |
 | Circles and their members | Members, with `context:read`. A limited assistant only for its selected circles | All |
 | Accounts, invites and sign-ins | The person, only in the console | All |
+| Mails that an assistant [moved](#move-mails) | Nobody directly. The person sees them under [what assistants did](sharing.md#what-assistants-did) | All |
 
 <a name="checked-only-by-the-server"></a>
 

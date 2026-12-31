@@ -1,6 +1,7 @@
 //! Moves mails in the mailbox itself, to the archive and back.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
@@ -10,6 +11,7 @@ use myctx_types::{
     MailChangeUuid,
 };
 use tokio::time::Instant;
+use tracing::Instrument as _;
 
 use crate::error::service_error;
 use crate::store::{
@@ -45,6 +47,21 @@ impl ConnectedAccountSyncEngine {
     /// Change mails of one mailbox, and return one result for each in the same order. An error means that nothing changed.
     /// `time` is for the mailbox.
     pub async fn change_mails(
+        self: &Arc<Self>,
+        auth: &AuthUser,
+        action: MailAction,
+        items: &[ConnectedAccountItem],
+        time: Duration,
+    ) -> Result<Vec<ChangedMail>, ServiceError> {
+        let (engine, auth, items) = (Arc::clone(self), auth.clone(), items.to_vec());
+        // It goes on if the caller goes away, so that no mail stays halfway and each result is saved.
+        let work = async move { engine.change(&auth, action, &items, time).await };
+        tokio::spawn(work.in_current_span())
+            .await
+            .map_err(|stopped| ServiceError::Internal(stopped.into()))?
+    }
+
+    async fn change(
         &self,
         auth: &AuthUser,
         action: MailAction,
@@ -56,6 +73,13 @@ impl ConnectedAccountSyncEngine {
             return Err(ServiceError::person_required());
         }
         let (id, places) = open_items_of_one_account(items, MAX_CHANGED_MAILS)?;
+        let twice = |(at, item)| places.iter().skip(at + 1).any(|other| other == item);
+        if places.iter().enumerate().any(twice) {
+            return Err(ServiceError::tool(
+                ErrorCode::InvalidInput,
+                "An item is in `items` twice.",
+            ));
+        }
         let (account, system, login) = self.open_connected_account(auth, id).await?;
         let moves = system.moves().ok_or_else(|| {
             ServiceError::tool(
@@ -90,6 +114,18 @@ impl ConnectedAccountSyncEngine {
             .map_err(service_error)?;
         let deleted = self.require_originals(auth, &found, &keys).await?;
 
+        // An item from a list has no key if the mail has no ID.
+        let late: Vec<_> = found
+            .iter()
+            .zip(&keys)
+            .filter(|(_, key)| key.is_none() && action == MailAction::Unarchive)
+            .filter_map(|(one, _)| Some(one.as_ref().ok()?.preview.key.as_str()))
+            .collect();
+        let late = match late.is_empty() {
+            true => Vec::new(),
+            false => archived_mails(&self.connections, &auth.caller, id, &late).await?,
+        };
+
         let mut seen = HashSet::new();
         // What each mail has to do, or why it stays.
         let checked = found
@@ -112,23 +148,23 @@ impl ConnectedAccountSyncEngine {
                     Ok(mail) if !seen.insert(name_item(id, &mail.plan.item)?) => Err(
                         ConnectorError::Invalid("This mail is in `items` twice.".to_owned()).into(),
                     ),
+                    Ok(mut mail) if undoes.is_none() => {
+                        let place = mail.plan.item.clone();
+                        let (earlier, undoes) = to_find(place, Some(&mail.preview.key), &late);
+                        mail.plan.to = earlier.back_to.unwrap_or(mail.plan.to);
+                        Ok(planned(mail, undoes))
+                    }
                     Ok(mail) => Ok(planned(mail, undoes)),
                 })
             })
             .collect::<Result<Vec<_>, ServiceError>>()?;
-        let (mut plans, mut changes) = (Vec::new(), Vec::new());
+        let mut to_do = Vec::new();
         let results: Vec<_> = checked
             .into_iter()
-            .map(|one| {
-                one.map(|(plan, change)| {
-                    plans.push(plan);
-                    changes.push(change);
-                })
-                .err()
-            })
+            .map(|one| one.map(|mail| to_do.push(mail)).err())
             .collect();
         let mut changed = self
-            .run_changes(auth, id, action, plans, changes, async |plans| {
+            .run_changes(auth, id, action, to_do, deadline, async |plans| {
                 let left = deadline.saturating_duration_since(Instant::now());
                 moves.move_mails(&connection, plans, left).await
             })
@@ -142,7 +178,7 @@ impl ConnectedAccountSyncEngine {
 
     /// Move the mails of an earlier call back. Those that somebody moved back already do not count.
     pub async fn move_back(
-        &self,
+        self: &Arc<Self>,
         auth: &AuthUser,
         call_id: CallUuid,
         time: Duration,
@@ -201,15 +237,17 @@ impl ConnectedAccountSyncEngine {
         auth: &AuthUser,
         id: ConnectedAccountUuid,
         action: MailAction,
-        plans: Vec<PlannedMove>,
-        changes: Vec<MailChange>,
+        to_do: Vec<(PlannedMove, MailChange)>,
+        deadline: Instant,
         move_mails: impl AsyncFnOnce(&[PlannedMove]) -> Vec<Moved>,
     ) -> Result<Vec<ChangedMail>, ServiceError> {
-        if plans.is_empty() {
+        if to_do.is_empty() {
             return Ok(Vec::new());
         }
+        let (plans, changes): (Vec<_>, Vec<_>) = to_do.into_iter().unzip();
         // It also checks the account again, after all questions about records.
-        begin_mail_changes(&self.connections, &auth.caller, id, action, &changes).await?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        begin_mail_changes(&self.connections, &auth.caller, id, action, &changes, left).await?;
         let moved = move_mails(&plans).await;
         self.invalidate_feed_cache(auth.caller.user_id());
 
@@ -240,7 +278,9 @@ fn result_of(
             // It moved, so an error would be wrong. Then only the new place is missing.
             let new_item = place.as_ref().and_then(|place| {
                 name_item(id, place)
-                    .inspect_err(|error| tracing::warn!(%error, "the new place of a mail has no name"))
+                    .inspect_err(
+                        |error| tracing::warn!(%error, "the new place of a mail has no name"),
+                    )
                     .ok()
             });
             if let Some(place) = place {
@@ -257,7 +297,7 @@ fn result_of(
             state: MailChangeState::Unknown,
             new_item: None,
             error: Some(ServiceError::ConnectedAccountFailed(
-                "The connection ended before the mail server answered, so nobody knows if this mail moved. Look for it before you try again."
+                "The mail server did not say if this mail moved. Look for it before you try again."
                     .to_owned(),
             )),
         },

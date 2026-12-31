@@ -276,7 +276,7 @@ A credit card has several secrets, and each needs this. If the password manager 
 | Argument | Needed | Type or values | Details |
 | --- | --- | --- | --- |
 | `action` | Yes | `archive`, `unarchive` | `archive` moves to the archive, `unarchive` back to where it was, or else to the inbox. Planned: `delete`, to the trash. |
-| `items` | Yes | list of texts | 1..=100, of one account. |
+| `items` | Yes | list of texts | 1..=100, of one account, each only once. |
 | `reason` | Yes | text | Why. |
 | `request_id` | - | text | **Planned.** Only get the result of `delete`. |
 
@@ -294,7 +294,8 @@ A credit card has several secrets, and each needs this. If the password manager 
 If the mail server does not say which folder is the archive or the trash, nothing moves and nothing asks. The answer says why. For `delete` it names the folder, sender, subject and date of
 each mail, so that the person can delete it by hand.
 
-`archive` refuses a mail without an ID if the server does not report where a moved mail is. `unarchive` moves nothing if it finds several mails with the same ID.
+`archive` refuses a mail with headers above 1 MB, and one without an ID if the server does not report where a moved mail is. It also refuses a mail that is in the folder for sent mails, drafts, trash or spam, if the mail server marks these folders. So of a whole thread, the answers of the person stay where they are. In Gmail, only a mail in the inbox can be archived.
+`unarchive` moves nothing if it finds several mails with the same ID.
 
 The rules for reading count here and for `save_mail_draft` too: a mail that is in the trash of myctx is not found, and one that is sensitive there needs an approval. If one mail of a call needs it, no mail of the call moves.
 

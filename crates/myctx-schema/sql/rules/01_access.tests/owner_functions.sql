@@ -157,7 +157,7 @@ INSERT INTO allowed VALUES
   ('context.my_accounts()'),
   ('context.explain_mail_changes(uuid)'),
   ('context.check_mail_change(uuid)'),
-  ('context.begin_mail_changes(uuid,text,uuid[],text[],uuid[],bytea[])'),
+  ('context.begin_mail_changes(uuid,text,uuid[],text[],uuid[],bytea[],integer)'),
   ('context.end_mail_changes(uuid[],text[],bytea[])'),
   ('context.end_requests_of_deleted_account()'),
   ('context.set_import_key(uuid,text)'),

@@ -19,6 +19,8 @@ use crate::conversation::{Failed, FolderUse, FoundMail, can_name_use, list_folde
 
 /// More mails than this with a part of one ID are no ordinary mails.
 const MAX_SAME_ID: usize = 20;
+/// Those of ordinary mails have a few kilobytes.
+const MAX_HEADER_BYTES: usize = 1024 * 1024;
 /// RFC 2683 says that a server should accept a line of 8000 bytes.
 const MAX_ID_BYTES: usize = 2_000;
 
@@ -106,7 +108,7 @@ pub(crate) async fn find_to_move<S: AsyncRead + AsyncWrite + Unpin + Send + fmt:
             request,
             can,
             archive,
-            folders: folders.into_iter().map(|(name, _)| name).collect(),
+            folders: folders.into_iter().collect(),
             open: None,
             headers: HashMap::new(),
             bytes: 0,
@@ -150,10 +152,10 @@ struct Finder<'a, S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> {
     request: &'a FindToMove<'a>,
     can: Abilities,
     archive: Archive,
-    folders: HashSet<String>,
+    folders: HashMap<String, Vec<FolderUse>>,
     open: Option<(ImapFolder, ImapUidValidity)>,
-    /// The headers and the size of the mails that are there.
-    headers: HashMap<ImapMessageFetchRef, (Vec<u8>, usize)>,
+    /// The headers and the size of the mails that are there. Without headers above [`MAX_HEADER_BYTES`].
+    headers: HashMap<ImapMessageFetchRef, (Option<Vec<u8>>, usize)>,
     /// Of the whole mails so far.
     bytes: usize,
 }
@@ -196,32 +198,36 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
     async fn find_one(&mut self, wanted: &WantedMail) -> Result<MovableMail, ConnectorError> {
         let archive = self.archive.folder.clone();
         let is_there = self.headers.contains_key(&wanted.place);
+        let in_archive = wanted.place.folder == archive;
         let (place, to) = match self.request.action {
             MailAction::Archive => {
-                if !is_there {
-                    return Err(ConnectorError::NotFound);
-                }
-                (wanted.place.clone(), archive)
+                // The folder comes first, so the answer is the same for each mail in such a folder.
+                self.check_folder(&wanted.place.folder)?;
+                let place = match in_archive {
+                    // A conversation names the mails of Gmail in the folder that has all.
+                    true => self.find_in_inbox(&wanted.place).await?,
+                    false if is_there => wanted.place.clone(),
+                    false => return Err(ConnectorError::NotFound),
+                };
+                (place, archive)
             }
             MailAction::Unarchive => {
-                let place = match (&wanted.message_id, wanted.place.folder == archive) {
-                    // After a change of the login, another mail can be there.
-                    (id, true)
-                        if is_there
-                            && id.as_ref().is_none_or(|id| self.has_id(&wanted.place, id)) =>
-                    {
-                        wanted.place.clone()
-                    }
-                    (Some(id), _) => self.find_in_archive(id).await?,
-                    (None, true) => return Err(ConnectorError::NotFound),
-                    (None, false) => {
+                // After a change of the login, another mail can be at this place.
+                let id = wanted.message_id.as_ref();
+                let is_it = is_there && id.is_none_or(|id| self.has_id(&wanted.place, id));
+                let place = match (id, in_archive) {
+                    (_, true) if is_it => wanted.place.clone(),
+                    // Not one of its copies, which can be in the archive for another reason.
+                    (_, false) if is_it => {
                         return Err(ConnectorError::Invalid(
-                            "This mail is not in the archive.".to_owned(),
+                            "This mail is still in its folder and not in the archive.".to_owned(),
                         ));
                     }
+                    (Some(id), _) => self.find_by_id(&archive, id).await?,
+                    (None, _) => return Err(ConnectorError::NotFound),
                 };
                 let back_to = wanted.back_to.clone();
-                let back_to = back_to.filter(|folder| self.folders.contains(folder.as_str()));
+                let back_to = back_to.filter(|folder| self.folders.contains_key(folder.as_str()));
                 let to = back_to.map_or_else(inbox, Ok)?;
                 (place, to)
             }
@@ -232,17 +238,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
             ));
         }
         let from_archive = place.folder == self.archive.folder;
-        // Gmail would take away the label of the other folder and leave the mail in the inbox.
-        if self.archive.has_all && !from_archive && place.folder != inbox()? {
-            return Err(ConnectorError::Invalid(
-                "In Gmail, only a mail in the inbox can be archived.".to_owned(),
-            ));
-        }
-        let (raw_headers, size) = self.headers.get(&place).cloned().unwrap_or_default();
+        let (raw_headers, size) = self.headers.get(&place).ok_or(ConnectorError::NotFound)?;
+        let size = *size;
+        let raw_headers = raw_headers.clone().ok_or_else(|| {
+            ConnectorError::TooLarge(
+                "The headers of this mail are too large, so it was not moved.".to_owned(),
+            )
+        })?;
         let headers = Headers::parse(&raw_headers);
         let message_id = headers.message_id.as_ref().map(|id| id.as_ref().to_owned());
         let message_id = message_id.filter(|id| can_be_searched(id));
-        if message_id.is_none() && !self.can.uid_plus {
+        let archives = self.request.action == MailAction::Archive;
+        if archives && message_id.is_none() && !self.can.uid_plus {
             return Err(ConnectorError::Refused(
                 "This mail has no ID, and the mail server does not say where a moved mail is. So nobody could move it back, and it was not moved."
                     .to_owned(),
@@ -265,12 +272,54 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
         })
     }
 
-    async fn find_in_archive(&mut self, id: &str) -> Result<ImapMessageFetchRef, ConnectorError> {
+    /// If a mail in this folder can be archived.
+    fn check_folder(&self, folder: &ImapFolder) -> Result<(), ConnectorError> {
+        let uses = self.folders.get(folder.as_str());
+        let has = |wanted| uses.is_some_and(|uses| uses.contains(&wanted));
+        let why = if *folder == self.archive.folder {
+            match self.archive.has_all {
+                true => return Ok(()),
+                false => "This mail is in that folder already.",
+            }
+        } else if self.archive.has_all && *folder != inbox()? {
+            // Gmail would take away the label of the other folder and leave the mail in the inbox.
+            "In Gmail, only a mail in the inbox can be archived."
+        } else if has(FolderUse::Sent) || has(FolderUse::LeftOut) {
+            "This mail is in the folder for sent mails, drafts, trash or spam, so it stays there."
+        } else {
+            return Ok(());
+        };
+        Err(ConnectorError::Invalid(why.to_owned()))
+    }
+
+    async fn find_in_inbox(
+        &mut self,
+        place: &ImapMessageFetchRef,
+    ) -> Result<ImapMessageFetchRef, ConnectorError> {
+        let headers = self.headers.get(place).and_then(|(raw, _)| raw.as_ref());
+        let id = headers.and_then(|raw| Headers::parse(raw).message_id);
+        let not_there = || {
+            ConnectorError::Invalid(
+                "This mail was not found in the inbox, and in Gmail only a mail in the inbox can be archived."
+                    .to_owned(),
+            )
+        };
+        let id = id.ok_or_else(not_there)?;
+        match self.find_by_id(&inbox()?, id.as_ref()).await {
+            Err(ConnectorError::NotFound) => Err(not_there()),
+            found => found,
+        }
+    }
+
+    async fn find_by_id(
+        &mut self,
+        folder: &ImapFolder,
+        id: &str,
+    ) -> Result<ImapMessageFetchRef, ConnectorError> {
         if !can_be_searched(id) {
             return Err(ConnectorError::NotFound);
         }
-        let folder = self.archive.folder.clone();
-        let uidvalidity = self.open(&folder).await?;
+        let uidvalidity = self.open(folder).await?;
         let quoted = encode_imap_search_string(id, false)?;
         let command = format!("UID SEARCH HEADER Message-ID {quoted}");
         let answers = run(self.session, &command, |answer| match answer {
@@ -285,8 +334,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
             .collect();
         let several = || {
             ConnectorError::Refused(
-                "Several mails in the archive have the ID of this one, so none was moved."
-                    .to_owned(),
+                "Several mails there have the ID of this one, so none was moved.".to_owned(),
             )
         };
         if uids.is_empty() {
@@ -311,7 +359,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
     }
 
     fn has_id(&self, place: &ImapMessageFetchRef, id: &str) -> bool {
-        self.headers.get(place).is_some_and(|(raw, _)| {
+        let headers = self.headers.get(place).and_then(|(raw, _)| raw.as_ref());
+        headers.is_some_and(|raw| {
             let found = Headers::parse(raw).message_id;
             found.is_some_and(|found| found.as_ref() == id)
         })
@@ -344,7 +393,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
                     uidvalidity,
                 };
                 let size = one.size.unwrap_or(0) as usize;
-                self.headers.insert(place, (headers.to_vec(), size));
+                let headers = (headers.len() <= MAX_HEADER_BYTES).then(|| headers.to_vec());
+                self.headers.insert(place, (headers, size));
             }
         });
         Ok(())
@@ -467,9 +517,13 @@ enum Broken {
 }
 
 enum Answer {
-    /// With the new place of a mail, if the server says it.
-    Done(Option<(ImapUidValidity, ImapUid)>),
-    Refused(String),
+    Done {
+        /// The new place of a mail, if the server says it.
+        place: Option<(ImapUidValidity, ImapUid)>,
+        /// It says that a mail left the folder.
+        is_gone: bool,
+    },
+    Refused,
 }
 
 struct OpenForWriting {
@@ -498,7 +552,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Mover<'_, S> {
         if self.open.as_ref().is_none_or(|open| open.folder != *folder) {
             match timeout_at(self.deadline, self.open_for_writing(folder)).await {
                 Ok(Ok(open)) => self.open = Some(open),
-                Ok(Err(Failed::Refused(why))) => return Ok(refused(&why)),
+                Ok(Err(Failed::Refused(_))) => return Ok(refused()),
                 Ok(Err(Failed::Broken(error))) => {
                     tracing::warn!(%error, "a mailbox broke before a move");
                     return Err(Broken::Before);
@@ -519,34 +573,45 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Mover<'_, S> {
         };
         if self.can_move && !one.stays {
             return Ok(match self.send(&format!("UID MOVE {uid} {to}")).await? {
-                Answer::Done(place) => MailMoved::Done(new_place(one, place)),
-                Answer::Refused(why) => refused(&why),
+                // Without `UIDPLUS` there is no better sign. With it, another mail can be the one that is gone.
+                Answer::Done { place, is_gone }
+                    if place.is_some() || is_gone && !self.can_expunge =>
+                {
+                    MailMoved::Done(new_place(one, place))
+                }
+                // It also says yes if the mail left the folder a moment ago.
+                Answer::Done { .. } => MailMoved::Unknown,
+                Answer::Refused => refused(),
             });
         }
         if !one.stays && !self.can_expunge {
-            return Ok(refused("it can neither move nor remove a single mail"));
+            return Ok(refused());
         }
         let place = match self.send(&format!("UID COPY {uid} {to}")).await? {
-            Answer::Done(place) => new_place(one, place),
-            Answer::Refused(why) => return Ok(refused(&why)),
+            Answer::Done { place, .. } => new_place(one, place),
+            Answer::Refused => return Ok(refused()),
         };
+        // Without the new place nobody knows if there is a copy.
+        if place.is_none() {
+            return Ok(MailMoved::Unknown);
+        }
         if one.stays {
             return Ok(MailMoved::Done(place));
         }
         // Only this mail. A plain EXPUNGE also removes what the person marked in another program.
         let mark = format!(r"UID STORE {uid} +FLAGS.SILENT (\Deleted)");
         let removed = match self.send(&mark).await? {
-            Answer::Done(_) => self.send(&format!("UID EXPUNGE {uid}")).await?,
-            refused @ Answer::Refused(_) => refused,
+            Answer::Done { .. } => self.send(&format!("UID EXPUNGE {uid}")).await?,
+            Answer::Refused => Answer::Refused,
         };
-        let Answer::Refused(why) = removed else {
+        let Answer::Refused = removed else {
             return Ok(MailMoved::Done(place));
         };
         let unmark = format!(r"UID STORE {uid} -FLAGS.SILENT (\Deleted)");
-        if let Answer::Refused(why) = self.send(&unmark).await? {
-            tracing::warn!(why, "a mail that was only copied stays marked as deleted");
+        if let Answer::Refused = self.send(&unmark).await? {
+            tracing::warn!("a mail that was only copied stays marked as deleted");
         }
-        tracing::info!(why, "a mail server only copied a mail");
+        tracing::info!("a mail server only copied a mail");
         Ok(MailMoved::Failed(ConnectorError::Refused(
             "The mail server copied the mail but did not remove it from its folder, so it is in both."
                 .to_owned(),
@@ -575,9 +640,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Mover<'_, S> {
 
     /// Tells the server to change something.
     async fn send(&mut self, command: &str) -> Result<Answer, Broken> {
-        match timeout_at(self.deadline, run(self.session, command, copied_to)).await {
-            Ok(Ok(places)) => Ok(Answer::Done(places.first().copied())),
-            Ok(Err(Failed::Refused(why))) => Ok(Answer::Refused(why)),
+        match timeout_at(self.deadline, run(self.session, command, said)).await {
+            Ok(Ok(said)) => Ok(Answer::Done {
+                place: said.iter().find_map(|one| *one),
+                is_gone: said.contains(&None),
+            }),
+            Ok(Err(Failed::Refused(_))) => Ok(Answer::Refused),
             Ok(Err(Failed::Broken(error))) => {
                 tracing::warn!(%error, "a mailbox broke during a move");
                 Err(Broken::Sent)
@@ -590,8 +658,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Mover<'_, S> {
     }
 }
 
-fn refused(why: &str) -> MailMoved {
-    tracing::info!(why, "a mail server refused a move");
+fn refused() -> MailMoved {
     MailMoved::Failed(ConnectorError::Refused(
         "The mail server refused to move this mail.".to_owned(),
     ))
@@ -606,6 +673,14 @@ fn new_place(
         uid,
         uidvalidity,
     })
+}
+
+/// The new place of a mail, or `None` for a mail that left the folder.
+fn said(answer: &Response<'_>) -> Option<Option<(ImapUidValidity, ImapUid)>> {
+    match answer {
+        Response::Expunge(_) => Some(None),
+        other => copied_to(other).map(Some),
+    }
 }
 
 /// `COPYUID` of RFC 4315. It comes with the last answer or, for a move, before it.
