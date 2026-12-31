@@ -21,9 +21,8 @@ use sha2::{Digest as _, Sha256};
 
 pub use crate::crypto::CheckpointError;
 use crate::crypto::{
-    FileKey, GenerationKey, SHA256_CHECKPOINT_BYTES, build_record_aad, derive_lcb2_stream_key,
-    deserialize_sha256_checkpoint, encrypt_lcb2_record, open_lcb2_footer, seal_lcb2_footer,
-    serialize_sha256_checkpoint, unwrap_file_key, wrap_file_key,
+    FileKey, GenerationKey, RecordSealer, SHA256_CHECKPOINT_BYTES, deserialize_sha256_checkpoint,
+    open_lcb2_footer, serialize_sha256_checkpoint, unwrap_file_key, wrap_file_key,
 };
 use crate::options::{RecipientPolicy, S3StoreOptions};
 use crate::s3::MAX_UPLOAD_PARTS;
@@ -537,7 +536,6 @@ impl UploadPart<'_> {
         let store_id = saved.store_id;
         let blob_id = saved.blob_id;
         let part_number = self.part_number;
-        let start_chunk_idx = self.start_chunk_idx;
         let PartSizes {
             total_size_bytes,
             is_final_part,
@@ -551,7 +549,10 @@ impl UploadPart<'_> {
                 "open multipart upload missing encrypted_dek"
             )));
         };
-        let (file_key, stream_key) = unwrap_file_key(
+        let cannot_prepare = |err: anyhow::Error| {
+            StorePartError::Internal(err.context("failed preparing multipart session keys"))
+        };
+        let file_key = unwrap_file_key(
             generation_key,
             store_id,
             gen_id,
@@ -559,16 +560,9 @@ impl UploadPart<'_> {
             total_size_bytes,
             encrypted_dek,
         )
-        .map_err(anyhow::Error::from)
-        .and_then(|file_key| {
-            let key = derive_lcb2_stream_key(&file_key, blob_id)?;
-            Ok((file_key, key))
-        })
-        .map_err(|err| {
-            StorePartError::Internal(err.context("failed preparing multipart session keys"))
-        })?;
+        .map_err(|err| cannot_prepare(err.into()))?;
 
-        let initial_hasher = if part_number == 1 {
+        let hasher = if part_number == 1 {
             Sha256::new()
         } else {
             let Some(ref cp) = saved.sha256_checkpoint else {
@@ -578,6 +572,15 @@ impl UploadPart<'_> {
             };
             deserialize_sha256_checkpoint(cp).map_err(StorePartError::CorruptCheckpoint)?
         };
+        let mut sealer = RecordSealer::resume(
+            store_id,
+            gen_id,
+            blob_id,
+            file_key,
+            self.start_chunk_idx,
+            hasher,
+        )
+        .map_err(|err| cannot_prepare(err.into()))?;
 
         // Bounded 2-record channel: a slow S3 slows down the reading of the part.
         let (tx_ct, rx_ct) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
@@ -596,8 +599,10 @@ impl UploadPart<'_> {
 
         let producer_fut = async move {
             let sent: Result<PartHash, ProducerError<E>> = async {
-                let mut hasher = initial_hasher;
-                let mut chunk_idx = start_chunk_idx;
+                let send = async |bytes: Bytes| {
+                    let sent = tx_ct.send(Ok(bytes)).await;
+                    sent.map_err(|_closed| ProducerError::ChannelClosed)
+                };
                 let mut total_read = 0u64;
                 let mut total_emitted_pt = 0u64;
                 let mut pending = Vec::with_capacity(
@@ -631,17 +636,9 @@ impl UploadPart<'_> {
                                 if pending.len() == LCB2_CHUNK_BYTES as usize
                                     && total_emitted_pt + LCB2_CHUNK_BYTES < expected_pt_len
                                 {
-                                    hasher.update(&pending);
-                                    let aad = build_record_aad(
-                                        store_id, gen_id, blob_id, chunk_idx, false,
-                                    );
-                                    let rec = encrypt_lcb2_record(&stream_key, &aad, &pending)
+                                    let rec = sealer
+                                        .seal(&pending)
                                         .map_err(|err| StorePartError::Internal(err.into()))?;
-                                    chunk_idx = chunk_idx.checked_add(1).ok_or_else(|| {
-                                        StorePartError::Internal(anyhow::anyhow!(
-                                            "LCB2 chunk_idx overflow"
-                                        ))
-                                    })?;
                                     total_emitted_pt += LCB2_CHUNK_BYTES;
                                     pending.clear();
                                     return Ok(Some(Bytes::from(rec)));
@@ -656,9 +653,7 @@ impl UploadPart<'_> {
 
                 if !head.is_empty() {
                     for rec in process_slice(&head)? {
-                        if tx_ct.send(Ok(rec)).await.is_err() {
-                            return Err(ProducerError::ChannelClosed);
-                        }
+                        send(rec).await?;
                     }
                 }
 
@@ -669,9 +664,7 @@ impl UploadPart<'_> {
                             continue;
                         }
                         for rec in process_slice(&chunk)? {
-                            if tx_ct.send(Ok(rec)).await.is_err() {
-                                return Err(ProducerError::ChannelClosed);
-                            }
+                            send(rec).await?;
                             after_record(LCB2_CHUNK_BYTES)
                                 .await
                                 .map_err(StorePartError::Caller)?;
@@ -688,48 +681,23 @@ impl UploadPart<'_> {
                     }
                     .into());
                 }
-                if pending.is_empty()
-                    || total_emitted_pt + (pending.len() as u64) != expected_pt_len
-                {
-                    return Err(StorePartError::Internal(anyhow::anyhow!(
-                        "internal LCB2 part framing invariant violation"
-                    ))
-                    .into());
-                }
-
-                hasher.update(&pending);
-                let aad = build_record_aad(store_id, gen_id, blob_id, chunk_idx, is_final_part);
-                let final_rec = encrypt_lcb2_record(&stream_key, &aad, &pending)
-                    .map_err(|err| StorePartError::Internal(err.into()))?;
-                if tx_ct.send(Ok(Bytes::from(final_rec))).await.is_err() {
-                    return Err(ProducerError::ChannelClosed);
-                }
-
-                Ok(if is_final_part {
-                    let digest: [u8; 32] = hasher.finalize().into();
-                    let footer = seal_lcb2_footer(
-                        generation_key,
-                        store_id,
-                        gen_id,
-                        blob_id,
-                        total_size_bytes,
-                        &file_key,
-                        &digest,
-                    )
-                    .map_err(|err| StorePartError::Internal(err.into()))?;
-                    if tx_ct
-                        .send(Ok(Bytes::copy_from_slice(&footer)))
-                        .await
-                        .is_err()
-                    {
-                        return Err(ProducerError::ChannelClosed);
-                    }
-                    let sha256 = Sha256Hex::try_new(hex::encode(digest))
+                if !is_final_part {
+                    let record = sealer
+                        .seal(&pending)
                         .map_err(|err| StorePartError::Internal(err.into()))?;
-                    PartHash::Final(sha256)
-                } else {
-                    PartHash::Checkpoint(serialize_sha256_checkpoint(&hasher))
-                })
+                    send(record.into()).await?;
+                    return Ok(PartHash::Checkpoint(serialize_sha256_checkpoint(
+                        sealer.hasher(),
+                    )));
+                }
+                let end = sealer
+                    .finish(&pending, generation_key)
+                    .map_err(|err| StorePartError::Internal(err.into()))?;
+                send(end.record.into()).await?;
+                send(Bytes::copy_from_slice(&end.footer)).await?;
+                let sha256 = Sha256Hex::try_new(hex::encode(end.plaintext_sha256))
+                    .map_err(|err| StorePartError::Internal(err.into()))?;
+                Ok(PartHash::Final(sha256))
             }
             .await;
             // The request to S3 ends with an error, and not like a part that is complete.

@@ -16,10 +16,11 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_util::io::StreamReader;
 
 use crate::blob_store::BlobRangeStream;
-use crate::crypto::{
-    AuthenticatedLcb2Footer, FileKey, GenerationKey, Lcb2RangePlan, StoreKeys, StreamKey,
-    build_record_aad, decrypt_lcb2_bytes, decrypt_lcb2_record, derive_lcb2_stream_key,
-    encrypt_lcb2_record, open_lcb2_footer, plan_lcb2_range, seal_lcb2_footer,
+use crate::crypto::key_file::{GenerationKey, StoreKeys};
+use crate::crypto::lcb2::{
+    AuthenticatedLcb2Footer, Lcb2RangePlan, RecordSealer, StreamKey, build_record_aad,
+    decrypt_lcb2_bytes, decrypt_lcb2_record, derive_lcb2_stream_key, open_lcb2_footer,
+    plan_lcb2_range,
 };
 
 /// Read buffer size for streaming `LCB2` encryption (`64 KiB` keeps RAM O(1)).
@@ -51,18 +52,12 @@ pub struct Lcb2EncryptedStreamSummary {
 /// knowing plaintext length upfront, handles 0-byte empty blobs cleanly, enforces `max_bytes`,
 /// computes whole-object plaintext SHA-256, and seals the 160-byte authenticated EOF footer.
 pub struct Lcb2StreamEncryptor {
-    store_id: StoreId,
-    gen_id: GenerationId,
+    sealer: RecordSealer,
     generation_key: Arc<GenerationKey>,
-    blob_id: BlobId,
-    file_key: FileKey,
-    stream_key: StreamKey,
     max_bytes: u64,
     plaintext_len: u64,
     ciphertext_len: u64,
-    next_chunk_idx: u32,
     pending: Vec<u8>,
-    hasher: Sha256,
 }
 
 impl Lcb2StreamEncryptor {
@@ -74,21 +69,14 @@ impl Lcb2StreamEncryptor {
         blob_id: BlobId,
         max_bytes: u64,
     ) -> Result<Self, BlobError> {
-        let file_key = FileKey::generate();
-        let stream_key = derive_lcb2_stream_key(&file_key, blob_id).map_err(anyhow::Error::from)?;
+        let sealer = RecordSealer::new(store_id, gen_id, blob_id).map_err(anyhow::Error::from)?;
         Ok(Self {
-            store_id,
-            gen_id,
+            sealer,
             generation_key,
-            blob_id,
-            file_key,
-            stream_key,
             max_bytes,
             plaintext_len: 0,
             ciphertext_len: 0,
-            next_chunk_idx: 0,
             pending: Vec::with_capacity(LCB2_CHUNK_BYTES as usize + STREAM_READ_CHUNK_BYTES),
-            hasher: Sha256::new(),
         })
     }
 
@@ -144,67 +132,31 @@ impl Lcb2StreamEncryptor {
 
     fn emit_one_non_final_chunk(&mut self, out: &mut Vec<u8>) -> Result<(), BlobError> {
         let chunk_len = LCB2_CHUNK_BYTES as usize;
-        let remainder = self.pending.split_off(chunk_len);
-        let chunk = std::mem::replace(&mut self.pending, remainder);
-        self.hasher.update(&chunk);
-        let aad = build_record_aad(
-            self.store_id,
-            self.gen_id,
-            self.blob_id,
-            self.next_chunk_idx,
-            false,
-        );
-        let rec = encrypt_lcb2_record(&self.stream_key, &aad, &chunk)
+        let rec = self
+            .sealer
+            .seal(&self.pending[..chunk_len])
             .context("LCB2 record encryption failed")?;
-        debug_assert_eq!(rec.len(), LCB2_FULL_RECORD_BYTES as usize);
+        self.pending.drain(..chunk_len);
         out.extend_from_slice(&rec);
         self.ciphertext_len = self.ciphertext_len.saturating_add(rec.len() as u64);
-        self.next_chunk_idx = self
-            .next_chunk_idx
-            .checked_add(1)
-            .ok_or_else(|| BlobError::PayloadTooLarge("LCB2 chunk index overflow.".to_string()))?;
         Ok(())
     }
 
     /// Seal the final `LCB2` record (including 0-byte empty blobs) and 160-byte authenticated EOF
     /// footer into `out`.
-    pub fn finish(mut self, out: &mut Vec<u8>) -> Result<Lcb2EncryptedStreamSummary, BlobError> {
-        let chunk_len = LCB2_CHUNK_BYTES as usize;
-        let non_final_chunks = self.pending.len().saturating_sub(1) / chunk_len;
-        (0..non_final_chunks).try_for_each(|_| self.emit_one_non_final_chunk(out))?;
+    pub fn finish(self, out: &mut Vec<u8>) -> Result<Lcb2EncryptedStreamSummary, BlobError> {
+        let end = self
+            .sealer
+            .finish(&self.pending, &self.generation_key)
+            .context("sealing the end of the LCB2 file failed")?;
+        out.extend_from_slice(&end.record);
+        out.extend_from_slice(&end.footer);
 
-        self.hasher.update(&self.pending);
-        let aad = build_record_aad(
-            self.store_id,
-            self.gen_id,
-            self.blob_id,
-            self.next_chunk_idx,
-            true,
-        );
-        let final_rec = encrypt_lcb2_record(&self.stream_key, &aad, &self.pending)
-            .context("LCB2 final record encryption failed")?;
-        out.extend_from_slice(&final_rec);
-        self.ciphertext_len = self.ciphertext_len.saturating_add(final_rec.len() as u64);
-
-        let plaintext_sha256: [u8; 32] = self.hasher.finalize().into();
-        let footer = seal_lcb2_footer(
-            &self.generation_key,
-            self.store_id,
-            self.gen_id,
-            self.blob_id,
-            self.plaintext_len,
-            &self.file_key,
-            &plaintext_sha256,
-        )
-        .context("LCB2 EOF footer seal failed")?;
-        out.extend_from_slice(&footer);
-        self.ciphertext_len = self.ciphertext_len.saturating_add(LCB2_FOOTER_BYTES);
-
-        let plaintext_sha256_hex = Sha256Hex::try_new(hex::encode(plaintext_sha256))
+        let plaintext_sha256_hex = Sha256Hex::try_new(hex::encode(end.plaintext_sha256))
             .context("invalid computed sha256 hex")?;
         Ok(Lcb2EncryptedStreamSummary {
             plaintext_len: self.plaintext_len,
-            ciphertext_len: self.ciphertext_len,
+            ciphertext_len: self.ciphertext_len + (end.record.len() + end.footer.len()) as u64,
             plaintext_sha256_hex,
         })
     }
@@ -606,8 +558,9 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::crypto::lcb2::Lcb2Error;
-    use crate::crypto::lcb2::{decrypt_lcb2_reader_to_writer, encrypt_lcb2_bytes};
+    use crate::crypto::lcb2::{
+        Lcb2Error, decrypt_lcb2_reader_to_writer, encrypt_lcb2_bytes, seal_lcb2_footer,
+    };
 
     fn make_store_keys(
         store_id: StoreId,

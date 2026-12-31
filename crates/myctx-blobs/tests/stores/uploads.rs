@@ -248,6 +248,38 @@ async fn parts_of_separate_requests_become_one_readable_file() -> Result<()> {
     Ok(())
 }
 
+#[rstest]
+#[case::one_byte(1)]
+#[case::one_full_chunk(1024 * 1024)]
+#[case::one_byte_in_the_second_chunk(1024 * 1024 + 1)]
+#[case::one_full_part(PART)]
+#[case::one_byte_in_the_second_part(PART + 1)]
+#[case::two_full_parts(2 * PART)]
+#[tokio::test]
+async fn an_upload_of_any_size_can_be_read(#[case] size: usize) -> Result<()> {
+    let uploads = Uploads::open().await?;
+    let contents = payload(size);
+    let mut saved = uploads.start(size).await?;
+    let parts = uploads.send_all(&mut saved, &contents).await?;
+    let finished = uploads.finish(&saved, &parts).await?;
+    assert!(matches!(finished, FinishedUpload::Stored { .. }));
+
+    let sha256 = Sha256Hex::try_new(hex::encode(Sha256::digest(&contents)))?;
+    assert_eq!(saved.computed_sha256.as_ref(), Some(&sha256));
+    let blob_ref = BlobRef::StoreV1 {
+        store: uploads.store.store_name().clone(),
+        blob_id: saved.blob_id,
+    };
+    let mut file = uploads
+        .store
+        .open_range(&blob_ref, 0, None, Some(size as u64), Some(&sha256))
+        .await?;
+    let mut read = Vec::new();
+    file.reader.read_to_end(&mut read).await?;
+    assert!(read == contents);
+    Ok(())
+}
+
 #[tokio::test]
 async fn sizes_of_all_parts_add_up_to_the_object() -> Result<()> {
     let uploads = Uploads::open().await?;
