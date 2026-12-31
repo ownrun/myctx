@@ -6,11 +6,9 @@ ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM public;
 
 DO $$
 DECLARE
-  -- The schema vault goes away in the migration of records, so it is there only before that.
-  ours text[] := ARRAY(SELECT nspname FROM pg_namespace WHERE nspname IN ('context', 'vault', 'mcp', 'ingest'));
+  ours text[] := ARRAY(SELECT nspname FROM pg_namespace WHERE nspname IN ('context', 'mcp', 'ingest'));
   statement text;
   name text;
-  roles text;
 BEGIN
   -- An autovacuum that starts now would wait for the changed rights, and a later migration for the autovacuum.
   SELECT 'LOCK TABLE ' || string_agg(oid::regclass::text, ', ' ORDER BY oid) INTO statement
@@ -40,13 +38,11 @@ BEGIN
       AND classid IN ('pg_constraint'::regclass, 'pg_attrdef'::regclass));
   IF statement IS NOT NULL THEN EXECUTE statement; END IF;
 
-  -- Versions up to v0.1.10 used a second role for files and secrets.
-  roles := concat_ws(', ', 'public', 'myctx_user', 'myctx_mcp', to_regrole('myctx_vault')::text);
   FOREACH name IN ARRAY ours LOOP
-    EXECUTE format('REVOKE ALL ON SCHEMA %I FROM %s', name, roles);
-    EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM %s', name, roles);
-    EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM %s', name, roles);
-    EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA %I FROM %s', name, roles);
+    EXECUTE format('REVOKE ALL ON SCHEMA %I FROM public, myctx_user, myctx_mcp', name);
+    EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM public, myctx_user, myctx_mcp', name);
+    EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM public, myctx_user, myctx_mcp', name);
+    EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA %I FROM public, myctx_user, myctx_mcp', name);
   END LOOP;
 END;
 $$;

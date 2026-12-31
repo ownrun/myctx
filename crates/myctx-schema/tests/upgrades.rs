@@ -174,19 +174,6 @@ async fn migrator_and_revert() -> Result<()> {
         .await?;
         assert!(!open, "the rules left the database open to every login");
 
-        // Versions up to v0.1.10 had a second role. Loading other rules must free it.
-        db.admin
-            .execute(
-                "CREATE ROLE myctx_vault;
-                 GRANT USAGE ON SCHEMA context TO myctx_vault;
-                 GRANT SELECT, INSERT ON context.records TO myctx_vault;
-                 GRANT EXECUTE ON FUNCTION context.forget_agent(text) TO myctx_vault;
-                 COMMENT ON SCHEMA context IS 'other rules'",
-            )
-            .await?;
-        migrate(&ctx_pool).await?;
-        db.admin.execute("DROP ROLE myctx_vault").await?;
-
         // Search languages are an owner-set deployment setting; `--set` reindexes.
         cmd_search_languages(
             &ctx_pool,
