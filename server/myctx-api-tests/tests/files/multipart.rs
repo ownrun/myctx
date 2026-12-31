@@ -86,7 +86,7 @@ struct S3ServerOpts {
     commitment: String,
     pub1: String,
     pub_recovery: String,
-    server_keys: AgeIdentities,
+    main_keys: AgeIdentities,
     access_key: &'static str,
     secret_key: &'static str,
 }
@@ -105,7 +105,7 @@ async fn start_s3_server(
         opts.store_name.clone(),
         StoreSecrets {
             s3: Some(test_s3_credentials(opts.access_key, opts.secret_key)),
-            identities: Some(opts.server_keys.clone()),
+            identities: Some(opts.main_keys.clone()),
         },
     );
     let mut secrets = default_test_runtime_secrets(env.proxy_url.clone(), HashMap::new());
@@ -307,7 +307,7 @@ async fn setup(env: &TestServer) -> Result<UploadFixture> {
     let recovery_id = age::pq::Identity::generate();
     let pub1 = id1.to_public().to_string();
     let pub_recovery = recovery_id.to_public().to_string();
-    let server_keys = AgeIdentities::parse(
+    let main_keys = AgeIdentities::parse(
         &id1.to_string().expose_secret().into(),
         ClassicalKeys::Refused,
     )?;
@@ -361,7 +361,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         commitment: init_outcome.commitment.as_str().to_owned(),
         pub1,
         pub_recovery,
-        server_keys,
+        main_keys,
         access_key,
         secret_key,
     };

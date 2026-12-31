@@ -69,12 +69,12 @@
 - **Delete now** in the trash is only for what no other owner can restore. The rest stays until its days are over.
 - **`myctx doctor` now checks all settings and secrets that the server checks when it starts.** Before, it could pass although the server did not start, for example with `mode = "hybrid"` under `[embeddings]` and no provider.
 - **All commands now refuse a file with a key, password or token that other users can read or write,** as the server did before. The error names the variable or option and the file. If you see it, make the user that runs myctx the owner of the file and run `chmod 600` on it. Files with the address or a password of the database may still be readable for others, because the setup with Docker needs it.
-  - New is this for `MYCTX_SERVER_KEY_FILE` in the commands of the database owner: `myctx db bootstrap`, `myctx db migrate`, `myctx db key` and `myctx users merge`. The first two now also check `MYCTX_SECRETS_KEY_FILE`, `MYCTX_SOURCES_KEY_FILE`, `--secrets-key-file` and `--sources-key-file`.
+  - New is this for `MYCTX_MAIN_KEY_FILE` in the commands of the database owner: `myctx db bootstrap`, `myctx db migrate`, `myctx db key` and `myctx users merge`. The first two now also check `MYCTX_SECRETS_KEY_FILE`, `MYCTX_SOURCES_KEY_FILE`, `--secrets-key-file` and `--sources-key-file`.
   - The commands that load all settings, such as `myctx doctor`, now stop at such a file. `doctor` then shows only this error, and no longer the mode of each file.
   - The server, the worker, `myctx sync-plugins` and `myctx upsert-plugin` no longer start if they cannot read the file with the token for embeddings, or if it is empty. Before, only the embeddings failed.
   - Each of these files can have at most 64 KiB.
-- **A public `age` key that cannot work is now refused when the settings are read,** in `recipients` of a store, and when a command uses it as the recovery key. Before, only encrypting with it failed. Keys that `age-keygen` made are not affected.
-- **A private `age` key that is not valid now stops the server and every command that reads it,** and the error names the variable and the file. This counts for `MYCTX_SERVER_KEY`, `MYCTX_BLOBS_IDENTITIES` and `MYCTX_STORE_<NAME>_IDENTITIES`, also with `_FILE`. A command that reads all settings now stops at such a key even if it does not need it, for example `myctx upsert-plugin`. Before, the error came only when a store or the database was opened, and the server started with a wrong server key while the database had no key. `myctx doctor` then shows only this error.
+- **A public `age` key that cannot work is now refused when the settings are read,** in `recipients` of a store, and when a command uses it as the restore key. Before, only encrypting with it failed. Keys that `age-keygen` made are not affected.
+- **A private `age` key that is not valid now stops the server and every command that reads it,** and the error names the variable and the file. This counts for `MYCTX_MAIN_KEY`, `MYCTX_BLOBS_IDENTITIES` and `MYCTX_STORE_<NAME>_IDENTITIES`, also with `_FILE`. A command that reads all settings now stops at such a key even if it does not need it, for example `myctx upsert-plugin`. Before, the error came only when a store or the database was opened, and the server started with a wrong main key while the database had no key. `myctx doctor` then shows only this error.
 - **`myctx keys inspect` prints the `recipient_policy` that the store has.** Before, it always printed `pq-required`. For a store with old classical keys, the server refused these settings. For any other store with `legacy-read-only`, they would have allowed writing again. This also fixes `myctx keys init --recover-existing`.
 - **The web API needs `expected_revision` with `replace_file_id`,** as assistants already did. The console always sends it.
 - **`myctx sync-plugins` refuses to run when `enabled = false` turns plugins off.** Before, it still imported.
@@ -137,7 +137,21 @@
 
 Follow the [upgrade guide](docs/operations.md#upgrade). The migration saves the present name, description, tags and dates of each file in its newest version. If the name or description changed after the last upload, it adds a version with them. It does not copy contents. Earlier versions of files stay as they are, without tags and dates.
 
-**`myctx db migrate` needs the server key if you have sensitive mails or conversations,** because it reads once from the texts which mails they came from. It takes it from `MYCTX_SERVER_KEY_FILE` or `MYCTX_SERVER_KEY`, as the server does. Without it, it says so and changes nothing. With Docker Compose, the `admin` service has the key since you [turned on encryption](docs/operations/secrets.md#turn-on-encryption).
+**`myctx db migrate` needs the main key if you have sensitive mails or conversations,** because it reads once from the texts which mails they came from. It takes it from `MYCTX_MAIN_KEY_FILE` or `MYCTX_MAIN_KEY`, as the server does. Without it, it says so and changes nothing. With Docker Compose, the `admin` service has the key since you [turned on encryption](docs/operations/secrets.md#turn-on-encryption). On a host, the user `context` cannot read the file with the key. So run the command for a host in step 3 of [make the keys](docs/operations/secrets.md#turn-on-encryption), with the path of your file.
+
+<a name="new-names-of-the-keys"></a>
+
+**If your server has a server key and a recovery key, rename their settings.** They are called the main key and the restore key now. The keys stay the same, and you do not have to seal or encrypt anything again.
+
+| Before | Now |
+| --- | --- |
+| `MYCTX_SERVER_KEY`, `MYCTX_SERVER_KEY_FILE` | `MYCTX_MAIN_KEY`, `MYCTX_MAIN_KEY_FILE` |
+| `MYCTX_RECOVERY_RECIPIENT`, `--recovery-recipient` | `MYCTX_RESTORE_RECIPIENT`, `--restore-recipient` |
+| `--recovery-key-file`, `--old-server-key-file` | `--restore-key-file`, `--old-main-key-file` |
+
+- With only the old name of a key, the server and the commands that need the key stop and say the new name. If both names are set, the new one counts, so you can keep the old one until you are sure that you do not go back to v0.2.0. With Compose, going back also needs the old Compose file, because the new one does not pass on the old names.
+- **Docker Compose and the standalone stack:** the new Compose files pass on only the new names, so rename them in `.env` too. The file with the key can keep its name if your Compose file says so. The new `docker-compose.yml` expects it at `secrets/main_key`.
+- **Host:** rename the setting in `/etc/myctx/env`. The file with the key can stay where it is.
 
 **If the address of your database has a `@` in a setting or in the name of the database,** such as in `?user=alice@example.com`, write `%40` for it before the upgrade. In the password, write `%2F` for `/`, `%3F` for `?` and `%23` for `#`. If the password is in a setting, such as in `postgresql:///context?user=alice&password=horse&host=/run/postgresql`, move the name and the password before the `@`: `postgresql://alice:horse@/context?host=/run/postgresql`. A host that is not a folder goes after the `@`: `postgresql://alice:horse@db.example.com/context`. A `+` that stood for a space there is now `%20`. Otherwise the server and commands such as `myctx db migrate` refuse the address.
 

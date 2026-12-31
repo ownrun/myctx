@@ -3,7 +3,7 @@
 **Accepted.** Built so far: the refusal of a missing assistant, the list of
 allowed functions, the rules for sources and the encryption of secret values.
 Since [decision 0019](0019-standalone-files.md#8-encryption-of-sensitive-texts), there are no secret fields:
-the whole text of a sensitive record is encrypted, and a server key and a recovery key open it
+the whole text of a sensitive record is encrypted, and a main key and a restore key open it
 
 ## 1. Context
 

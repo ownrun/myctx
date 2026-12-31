@@ -16,7 +16,7 @@ services:
       SERVICE_URL_MYCTX_8090: null
       MYCTX_DB_URL: postgresql://myctx_mcp:${SERVICE_PASSWORD_64_RUNTIME}@postgres:5432/context
       # Opens sensitive records. Without it, they are off.
-      MYCTX_SERVER_KEY: ${MYCTX_SERVER_KEY:-}
+      MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
       MYCTX_CONFIG_TOML: &config |
         [server]
         bind_addr = "0.0.0.0:8090"
@@ -74,8 +74,8 @@ services:
       # For other commands of the database owner, such as: docker compose run --rm bootstrap db key show
       DATABASE_URL: postgresql://context:${SERVICE_PASSWORD_64_OWNER}@postgres:5432/context
       # Both turn on sensitive records.
-      MYCTX_SERVER_KEY: ${MYCTX_SERVER_KEY:-}
-      MYCTX_RECOVERY_RECIPIENT: ${MYCTX_RECOVERY_RECIPIENT:-}
+      MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
+      MYCTX_RESTORE_RECIPIENT: ${MYCTX_RESTORE_RECIPIENT:-}
       # Only for the upgrade of a version that still has secret fields or its own key for plugins.
       MYCTX_SECRETS_KEY: ${MYCTX_SECRETS_KEY:-}
       MYCTX_SOURCES_KEY: ${MYCTX_SOURCES_KEY:-}

@@ -40,7 +40,7 @@ pub async fn read_mails(conn: &mut PgConnection, key: Option<&DataKey>) -> Resul
             let body = match &sealed {
                 None => RecordText::try_new(body.into())?,
                 Some(sealed) => key
-                    .context("the database has sensitive mails, and only the server key opens them. Run this again with MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY as the server has it. Nothing was changed")?
+                    .context("the database has sensitive mails, and only the main key opens them. Run this again with MYCTX_MAIN_KEY_FILE or MYCTX_MAIN_KEY (before: MYCTX_SERVER_KEY) as the server has it. Nothing was changed")?
                     .open_text(id, &SealedValue::try_new(sealed.clone())?)
                     .with_context(|| format!("cannot read the sensitive mail {record}. Nothing was changed"))?,
             };

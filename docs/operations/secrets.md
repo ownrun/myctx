@@ -31,11 +31,11 @@ The same text always looks the same when it is encrypted for the same record. So
 
 | Key | What it does | Where to keep it |
 | --- | --- | --- |
-| Server key | Opens the data key when myctx starts | On the server, outside the database and its backups |
-| Recovery key | Opens the same key without the server | **Not on the server.** In a password manager and on paper |
+| Main key | Opens the data key when myctx starts | On the server, outside the database and its backups |
+| Restore key | Opens the same key without the server | **Not on the server.** In a password manager and on paper |
 | Data key | Encrypts the texts and logins | In the database, sealed for the two keys above. myctx makes it |
 
-If you lose the server key, the recovery key replaces it. **If you lose both, nobody can open the sensitive texts and logins again.**
+If you lose the main key, the restore key replaces it. **If you lose both, nobody can open the sensitive texts and logins again.**
 
 Without these keys everything else works. Nobody can mark a record as sensitive or connect a plugin then.
 
@@ -43,7 +43,7 @@ Without these keys everything else works. Nobody can mark a record as sensitive 
 
 ## 2. Make the keys
 
-1. Make the recovery key **on your own computer**, not on the server. Use the [Linux binary](../../SECURITY.md#verify-a-linux-binary) or the image:
+1. Make the restore key **on your own computer**, not on the server. Use the [Linux binary](../../SECURITY.md#verify-a-linux-binary) or the image:
 
    ```sh
    docker run --rm --network none ghcr.io/ownrun/myctx:latest db key new
@@ -51,22 +51,22 @@ Without these keys everything else works. Nobody can mark a record as sensitive 
 
    It prints a public key (`age1pq1...`) and a private key (`AGE-SECRET-KEY-PQ-1...`). Save both in your password manager and print them. The server gets only the public one. The terminal still shows the private key, so close it.
 
-2. On the server, make the server key and give it to myctx.
+2. On the server, make the main key and give it to myctx.
 
    ```sh
    # Docker Compose, from self-hosting/docker/
-   (umask 077; docker compose run --rm --no-deps -T myctx db key new > secrets/server_key)
-   sudo chown 65532:65532 secrets/server_key
-   # Put MYCTX_RECOVERY_RECIPIENT=age1pq1... into .env.
-   # In docker-compose.yml, uncomment every line with server_key or SERVER_KEY.
+   (umask 077; docker compose run --rm --no-deps -T myctx db key new > secrets/main_key)
+   sudo chown 65532:65532 secrets/main_key
+   # Put MYCTX_RESTORE_RECIPIENT=age1pq1... into .env.
+   # In docker-compose.yml, uncomment every line with main_key or MAIN_KEY.
 
    # Host
-   sudo sh -c 'umask 077; /usr/local/bin/myctx db key new > /etc/myctx/server_key'
-   sudo chown myctx_mcp: /etc/myctx/server_key
-   # Put MYCTX_SERVER_KEY_FILE=/etc/myctx/server_key into /etc/myctx/env.
+   sudo sh -c 'umask 077; /usr/local/bin/myctx db key new > /etc/myctx/main_key'
+   sudo chown myctx_mcp: /etc/myctx/main_key
+   # Put MYCTX_MAIN_KEY_FILE=/etc/myctx/main_key into /etc/myctx/env.
    ```
 
-   **Standalone stack:** run the command of step 1 on the server too. Put the private key into `.env` as `MYCTX_SERVER_KEY`, and the public part of the recovery key as `MYCTX_RECOVERY_RECIPIENT`. On other platforms, set them as secret variables.
+   **Standalone stack:** run the command of step 1 on the server too. Put the private key into `.env` as `MYCTX_MAIN_KEY`, and the public part of the restore key as `MYCTX_RESTORE_RECIPIENT`. On other platforms, set them as secret variables.
 
 3. Run `myctx db migrate`. It makes the data key and seals it for both.
 
@@ -75,56 +75,56 @@ Without these keys everything else works. Nobody can mark a record as sensitive 
    docker compose run --rm admin db migrate
    docker compose up -d
 
-   # Host. The database owner may not read the server key, so root passes it on.
-   sudo sh -c 'MYCTX_SERVER_KEY=$(cat /etc/myctx/server_key) \
+   # Host. The database owner may not read the main key, so root passes it on.
+   sudo sh -c 'MYCTX_MAIN_KEY=$(cat /etc/myctx/main_key) \
      DATABASE_URL="postgresql:///context?host=/run/postgresql" \
-     runuser -u context -- /usr/local/bin/myctx db migrate --recovery-recipient age1pq1...'
+     runuser -u context -- /usr/local/bin/myctx db migrate --restore-recipient age1pq1...'
    sudo systemctl restart myctx myctx-worker
    ```
 
    In the standalone stack, `docker compose up -d` does this.
 
-4. [Test the recovery key](#test-the-recovery-key) before you rely on it.
+4. [Test the restore key](#test-the-recovery-key) before you rely on it.
 
 <a name="test-the-recovery-key"></a>
 
 ## 3. Look after the keys
 
-These commands need the [connection of the database owner](../operations.md#run-administration-commands). `show` and `reseal` also need the server key, and so does `myctx users merge` when people have connected plugins.
+These commands need the [connection of the database owner](../operations.md#run-administration-commands). `show` and `reseal` also need the main key, and so does `myctx users merge` when people have connected plugins.
 
 | Command | What it does |
 | --- | --- |
 | `myctx db key show` | Shows which keys open the data key |
-| `myctx db key test --recovery-key-file FILE` | Checks that your saved recovery key works |
+| `myctx db key test --restore-key-file FILE` | Checks that your saved restore key works |
 | `myctx db key reseal` | Seals the data key again after you replaced one of the two |
 
 An encrypted file store has sealed keys of its own, also if it uses the same two keys. `reseal` does not change them. Do the steps for a [lost](storage.md#recover-a-lost-server-identity) or [leaked](storage.md#respond-to-a-key-compromise) key there too.
 
-**Test the recovery key** after you made it and once a year. Restore a backup on your own computer and run the test there, so that the recovery key never gets to the server. This also tests the backup. The file must belong to the user that runs the command and have mode `0600`.
+**Test the restore key** after you made it and once a year. Restore a backup on your own computer and run the test there, so that the restore key never gets to the server. This also tests the backup. The file must belong to the user that runs the command and have mode `0600`.
 
 <a name="replace-the-server-key"></a>
 
-**Replace the server key.** Keep the old one until the end, because it opens the data key.
+**Replace the main key.** Keep the old one until the end, because it opens the data key.
 
 1. Move the old key aside, and make a new one as in step 2 [above](#turn-on-encryption).
 
    ```sh
    # Docker Compose
-   sudo mv secrets/server_key secrets/server_key.old
+   sudo mv secrets/main_key secrets/main_key.old
    # Host
-   sudo mv /etc/myctx/server_key /etc/myctx/server_key.old
+   sudo mv /etc/myctx/main_key /etc/myctx/main_key.old
    ```
 
 2. Seal the data key for the new one.
 
    ```sh
    # Docker Compose
-   docker compose run --rm -v "$PWD/secrets/server_key.old:/old_key:ro" admin db key reseal --old-server-key-file /old_key
+   docker compose run --rm -v "$PWD/secrets/main_key.old:/old_key:ro" admin db key reseal --old-main-key-file /old_key
 
    # Host. The database owner gets a copy of the old key for this command only.
-   sudo install -o context -m 0600 /etc/myctx/server_key.old /run/myctx_old_key
-   sudo sh -c 'MYCTX_SERVER_KEY=$(cat /etc/myctx/server_key) DATABASE_URL="postgresql:///context?host=/run/postgresql" \
-     runuser -u context -- /usr/local/bin/myctx db key reseal --recovery-recipient age1pq1... --old-server-key-file /run/myctx_old_key'
+   sudo install -o context -m 0600 /etc/myctx/main_key.old /run/myctx_old_key
+   sudo sh -c 'MYCTX_MAIN_KEY=$(cat /etc/myctx/main_key) DATABASE_URL="postgresql:///context?host=/run/postgresql" \
+     runuser -u context -- /usr/local/bin/myctx db key reseal --restore-recipient age1pq1... --old-main-key-file /run/myctx_old_key'
    sudo rm /run/myctx_old_key
    ```
 
@@ -132,16 +132,16 @@ An encrypted file store has sealed keys of its own, also if it uses the same two
 
 <a name="lost-server-key"></a>
 
-**The server key is lost,** for example after a restore on a new server. Make a new one as above. Then run the same command, but with the file of the recovery key and `--recovery-key-file` instead of `--old-server-key-file`. On a host, that file needs the same owner and mode as the old key above. The recovery key opens everything, so use a computer that you trust, and delete the file afterwards.
+**The main key is lost,** for example after a restore on a new server. Make a new one as above. Then run the same command, but with the file of the restore key and `--restore-key-file` instead of `--old-main-key-file`. On a host, that file needs the same owner and mode as the old key above. The restore key opens everything, so use a computer that you trust, and delete the file afterwards.
 
 ```sh
 # Docker Compose. In the standalone stack: bootstrap instead of admin
-docker compose run --rm -T admin db key reseal --recovery-key-file /dev/stdin < recovery_key
+docker compose run --rm -T admin db key reseal --restore-key-file /dev/stdin < restore_key
 ```
 
-**The recovery key is lost.** Make a new one and set its public part as `MYCTX_RECOVERY_RECIPIENT`. Then [replace the server key](#replace-the-server-key) too, with the new public part, and make a new backup. With the old server key, somebody who can write to the database could put back the row for the old recovery key, and the server would not notice. Older backups open only with the server key of their time.
+**The restore key is lost.** Make a new one and set its public part as `MYCTX_RESTORE_RECIPIENT`. Then [replace the main key](#replace-the-server-key) too, with the new public part, and make a new backup. With the old main key, somebody who can write to the database could put back the row for the old restore key, and the server would not notice. Older backups open only with the main key of their time.
 
-**Somebody else has one of the keys.** **Making a new one does not lock them out.** Whoever opened the data key once can open every copy of the database, also a later one with the changed passwords in it. This version cannot replace that key. So keep every copy and backup away from them. If it was the recovery key, make a new one. [Replace the server key](#replace-the-server-key) in any case. Change the passwords that are in sensitive notes and connected plugins. Then make a new backup, test it, and delete the old ones.
+**Somebody else has one of the keys.** **Making a new one does not lock them out.** Whoever opened the data key once can open every copy of the database, also a later one with the changed passwords in it. This version cannot replace that key. So keep every copy and backup away from them. If it was the restore key, make a new one. [Replace the main key](#replace-the-server-key) in any case. Change the passwords that are in sensitive notes and connected plugins. Then make a new backup, test it, and delete the old ones.
 
 <a name="secret-fields"></a>
 
@@ -174,8 +174,8 @@ MYCTX_SECRETS_KEY=$(sudo cat secrets/secrets_key) MYCTX_SOURCES_KEY=$(sudo cat s
 
 # Host. The database owner may not read the key files, so root passes the keys on.
 sudo sh -c 'MYCTX_SECRETS_KEY=$(cat /etc/myctx/secrets_key) MYCTX_SOURCES_KEY=$(cat /etc/myctx/sources_key) \
-  MYCTX_SERVER_KEY=$(cat /etc/myctx/server_key) DATABASE_URL="postgresql:///context?host=/run/postgresql" \
-  runuser -u context -- /usr/local/bin/myctx db migrate --recovery-recipient age1pq1...'
+  MYCTX_MAIN_KEY=$(cat /etc/myctx/main_key) DATABASE_URL="postgresql:///context?host=/run/postgresql" \
+  runuser -u context -- /usr/local/bin/myctx db migrate --restore-recipient age1pq1...'
 ```
 
 Leave out a key that your server never had.
@@ -210,7 +210,7 @@ Nothing was changed in any of these cases.
 
 | Message | What to do |
 | --- | --- |
-| `Upgrade with the server key and the recovery key` | [Make the new keys](#turn-on-encryption). |
+| `Upgrade with the server key and the recovery key` | [Make the main key and the restore key](#turn-on-encryption). This message still has their old names. |
 | `needs their key once`, `needs the old one once` | [Pass the old key](#enable-secrets). |
 | `failed to read MYCTX_SECRETS_KEY_FILE` or `MYCTX_SOURCES_KEY_FILE` | Check the path. The user that runs the command must be able to read the file, and nobody else: make them its owner and set mode `0600`. |
 | `invalid MYCTX_SECRETS_KEY` or `MYCTX_SOURCES_KEY` | The key is 32 bytes as 64 hex characters or base64. |

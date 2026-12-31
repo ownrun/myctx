@@ -74,7 +74,7 @@ impl From<DataKey> for Keys {
 
 impl Keys {
     /// Open the key that the database holds. A database without one, or from before the keys, gives an empty set.
-    pub async fn load(pool: &PgPool, server_key: Option<&AgeIdentities>) -> anyhow::Result<Self> {
+    pub async fn load(pool: &PgPool, main_key: Option<&AgeIdentities>) -> anyhow::Result<Self> {
         let known: bool =
             sqlx::query_scalar("SELECT to_regprocedure('mcp.sealed_database_key()') IS NOT NULL")
                 .fetch_one(pool)
@@ -89,10 +89,10 @@ impl Keys {
         let Some((sealed, proof)) = row else {
             return Ok(Self::default());
         };
-        let server_key = server_key.context(
-            "the database has encrypted texts or logins, but MYCTX_SERVER_KEY_FILE and MYCTX_SERVER_KEY are missing",
+        let main_key = main_key.context(
+            "the database has encrypted texts or logins, but MYCTX_MAIN_KEY_FILE and MYCTX_MAIN_KEY are missing (before: MYCTX_SERVER_KEY)",
         )?;
-        Ok(SealedKey { sealed, proof }.open(server_key)?.key.into())
+        Ok(SealedKey { sealed, proof }.open(main_key)?.key.into())
     }
 
     fn key(&self) -> Result<&DataKey, ServiceError> {

@@ -53,7 +53,7 @@ A backup holds ordinary notes in [readable form](secrets.md#what-is-encrypted), 
    docker compose start rauthy
    ```
 
-   Save the deployment directory in another place than the backup, because its `.env` holds the server key. Do not lose it: without `RAUTHY_KEY` from `.env`, the copy of the accounts is useless.
+   Save the deployment directory in another place than the backup, because its `.env` holds the main key. Do not lose it: without `RAUTHY_KEY` from `.env`, the copy of the accounts is useless.
 
    On a Linux host with a symlinked config, run this as the service user with your actual path. Back up the resolved file.
 
@@ -62,7 +62,7 @@ A backup holds ordinary notes in [readable form](secrets.md#what-is-encrypted), 
    ```
 
 3. Mirror S3 prefixes append-only (never deletions) with dated `keys/` snapshots, or use a versioned repository.
-4. Store separately: private `age` identities (offline recovery key included), the [server key](secrets.md#keys), the [old keys](secrets.md#back-up-the-key) while you keep a backup from before their removal, IdP/S3 credentials, and each encrypted store's highest issued generation ID.
+4. Store separately: private `age` identities (offline restore key included), the [main key](secrets.md#keys), the [old keys](secrets.md#back-up-the-key) while you keep a backup from before their removal, IdP/S3 credentials, and each encrypted store's highest issued generation ID.
 
    Also save the files there that hold passwords or tell myctx which keys to use:
 
@@ -75,7 +75,7 @@ A backup holds ordinary notes in [readable form](secrets.md#what-is-encrypted), 
 
 A database dump does not contain the roles, and it loads only into an empty database. The steps below prepare both. For other [image-only installations](../server-installation.md#database-bootstrap), do what the [standalone stack](#restore-standalone-stack) does with the bootstrap job.
 
-Drill restores on an isolated same-release host with the offline recovery identity. Put `context.dump` in the working directory and keep myctx stopped until the offline checks pass.
+Drill restores on an isolated same-release host with the offline restore identity. Put `context.dump` in the working directory and keep myctx stopped until the offline checks pass.
 
 Always restore as `context`, never as `postgres`. A backup can contain code that runs during the restore. `postgres` only loads `pg_trgm` for that login, which one of the search functions needs.
 
@@ -85,7 +85,7 @@ Always restore as `context`, never as `postgres`. A backup can contain code that
 
 A restore brings back what was deleted after the backup. What was in the trash then goes for good again when its days are over.
 
-Use a clean checkout of the same release, without `pgdata` or `myctx_state` volumes. In `self-hosting/docker/`, restore `config.toml`, `.env`, `secrets/`, your edited `docker-compose.yml` and the overlays. User `65532` must own the key files that you use, such as `secrets/server_key`, with mode `0400` or `0600`.
+Use a clean checkout of the same release, without `pgdata` or `myctx_state` volumes. In `self-hosting/docker/`, restore `config.toml`, `.env`, `secrets/`, your edited `docker-compose.yml` and the overlays. User `65532` must own the key files that you use, such as `secrets/main_key`, with mode `0400` or `0600`.
 
 1. Start only PostgreSQL; do not migrate:
 
@@ -132,7 +132,7 @@ Use a clean checkout of the same release, without `pgdata` or `myctx_state` volu
 
 #### Standalone stack
 
-Use a server without volumes of an earlier stack. Put back the deployment directory with its `.env`, and set `MYCTX_IMAGE` to the version that made the backup. If you do not have the server key any more, put a [new one](secrets.md#turn-on-encryption) into `.env`. Do the steps above, with these differences:
+Use a server without volumes of an earlier stack. Put back the deployment directory with its `.env`, and set `MYCTX_IMAGE` to the version that made the backup. If you do not have the main key any more, put a [new one](secrets.md#turn-on-encryption) into `.env`. Do the steps above, with these differences:
 
 - **After step 1,** let the setup job create the roles, and make an empty database for the dump:
 
@@ -154,7 +154,7 @@ Use a server without volumes of an earlier stack. Put back the deployment direct
   docker compose cp -a - rauthy:/app/data < login_data.tar
   ```
 
-- **In step 4,** first [let the new server key in](secrets.md#lost-server-key) if you made one. Then run `docker compose run --rm bootstrap db check` and `docker compose up -d --wait`.
+- **In step 4,** first [let the new main key in](secrets.md#lost-server-key) if you made one. Then run `docker compose run --rm bootstrap db check` and `docker compose up -d --wait`.
 
 When everything works, run `DROP DATABASE context_empty` as `postgres`.
 
@@ -178,7 +178,7 @@ When everything works, run `DROP DATABASE context_empty` as `postgres`.
    )
    ```
 
-3. Restore local stores, `/etc/myctx/config.toml`, `/etc/myctx/env`, the systemd units, `server_key`, and private `age` identities (`0400` or `0600`). Recreate `.tmp` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`. Run `sudo systemctl daemon-reload`.
+3. Restore local stores, `/etc/myctx/config.toml`, `/etc/myctx/env`, the systemd units, `main_key`, and private `age` identities (`0400` or `0600`). Recreate `.tmp` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`. Run `sudo systemctl daemon-reload`.
 4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` (and `myctx verify-blobs --all-stores` for encrypted stores) as `context` and `myctx doctor` as `myctx_mcp`. After they pass, start `myctx.service`, `myctx-worker.service` and `myctx-gc.timer` and [test access](#test-access).
 
 <a name="23-post-restore-checks"></a>
@@ -187,7 +187,7 @@ When everything works, run `DROP DATABASE context_empty` as `postgres`.
 ### 2.3 Before starting myctx
 
 - **Keys and S3:** Restore matching S3 objects and dated `keys/` snapshots; check the key files against `config.toml` ([Storage operations](storage.md)). `min_next_gen` must exceed every generation ID ever issued, even ones retired after the snapshot; never lower it. Reconcile unfinished S3 uploads as database owner: `myctx keys --store STORE drain-uploads --all-gens`.
-- **Sensitive records:** `myctx db key show` must open the data key. If the server key is gone, [use the recovery key](secrets.md#lost-server-key). An encrypted file store [needs it too](storage.md#recover-a-lost-server-identity).
+- **Sensitive records:** `myctx db key show` must open the data key. If the main key is gone, [use the restore key](secrets.md#lost-server-key). An encrypted file store [needs it too](storage.md#recover-a-lost-server-identity).
 - **Embeddings:** Keep `[embeddings]` disabled during drills so nothing reaches an external encoder; review [enrollments](search.md#manage-enrollment) before re-enabling.
 
 <a name="test-access"></a>

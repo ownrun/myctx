@@ -372,7 +372,7 @@ allowed_private_hosts = ["127.0.0.1"]
         );
 
         let mut secrets = default_test_runtime_secrets(proxy_url.clone(), HashMap::new());
-        secrets.server_key = Some(add_data_key(&ephemeral_admin_pool).await?);
+        secrets.main_key = Some(add_data_key(&ephemeral_admin_pool).await?);
         secrets.embedding_profiles = profiles;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         config.verify_runtime_prereqs()?;
@@ -878,15 +878,15 @@ pub struct NewFile<'a> {
     pub attach_to: Option<Uuid>,
 }
 
-/// Give the database a key, and return the server key that opens it.
+/// Give the database a key, and return the main key that opens it.
 pub async fn add_data_key(admin: &PgPool) -> Result<AgeIdentities> {
-    let (key, _, server_key) = new_data_key()?;
+    let (key, _, main_key) = new_data_key()?;
     sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
         .bind(key.sealed)
         .bind(key.proof)
         .execute(admin)
         .await?;
-    Ok(server_key)
+    Ok(main_key)
 }
 
 /// What the database gets as the text and the encrypted text of a record.

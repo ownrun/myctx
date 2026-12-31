@@ -151,18 +151,22 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
                 .context("public key")?;
             Ok((file.to_str().context("path")?.to_owned(), public.to_owned()))
         };
-        let (server_file, server_public) = make_key("server")?;
-        let (recovery_file, recovery_public) = make_key("recovery")?;
-        let server_key = ("MYCTX_SERVER_KEY_FILE", server_file.as_str());
-        let same = ("MYCTX_RECOVERY_RECIPIENT", server_public.as_str());
-        cli_with(db, &[old_key, server_key, same], &migrate_fields, Some("the recovery key is the server key"))?;
-        let recovery = ("MYCTX_RECOVERY_RECIPIENT", recovery_public.as_str());
-        cli_with(db, &[old_key, server_key, recovery], &migrate_fields, Some("MYCTX_SOURCES_KEY_FILE"))?;
+        let (main_file, main_public) = make_key("main")?;
+        let (restore_file, restore_public) = make_key("restore")?;
+        let main_key = ("MYCTX_MAIN_KEY_FILE", main_file.as_str());
+        let same = ("MYCTX_RESTORE_RECIPIENT", main_public.as_str());
+        cli_with(db, &[old_key, main_key, same], &migrate_fields, Some("the restore key is the main key"))?;
+        let old_name = ("MYCTX_RECOVERY_RECIPIENT", restore_public.as_str());
+        // There is no such setting, so it must not count as the new name.
+        let no_setting = ("MYCTX_RESTORE_RECIPIENT_FILE", "/gone");
+        cli_with(db, &[old_key, main_key, old_name, no_setting], &migrate_fields, Some("MYCTX_RECOVERY_RECIPIENT has a new name"))?;
+        let restore = ("MYCTX_RESTORE_RECIPIENT", restore_public.as_str());
+        cli_with(db, &[old_key, main_key, restore], &migrate_fields, Some("MYCTX_SOURCES_KEY_FILE"))?;
         assert!(before == describe(&db.admin).await?);
         let sources_key = "a5".repeat(32);
         let done = cli_with(
             db,
-            &[old_key, server_key, recovery, ("MYCTX_SOURCES_KEY", &sources_key)],
+            &[old_key, main_key, restore, ("MYCTX_SOURCES_KEY", &sources_key)],
             &migrate_fields,
             None,
         )?;
@@ -179,13 +183,13 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
             sqlx::query_as("SELECT login, owner_user_id FROM ingest.plugins")
                 .fetch_one(&db.admin)
                 .await?;
-        // The recovery key alone opens everything.
+        // The restore key alone opens everything.
         let data_key = async || -> Result<_> {
             let (sealed, proof) = sqlx::query_as("SELECT sealed, proof FROM mcp.database_key")
                 .fetch_one(&db.admin)
                 .await?;
-            let recovery = AgeIdentities::parse(&fs::read_to_string(&recovery_file)?.into(), ClassicalKeys::Refused)?;
-            Ok(SealedKey { sealed, proof }.open_with_recovery_key(&recovery)?.key)
+            let restore = AgeIdentities::parse(&fs::read_to_string(&restore_file)?.into(), ClassicalKeys::Refused)?;
+            Ok(SealedKey { sealed, proof }.open_with_restore_key(&restore)?.key)
         };
         let key = data_key().await?;
         let text = key.open_text(RecordUuid::parse(DOCUMENT)?, &SealedValue::try_new(sealed_text)?)?;
@@ -208,29 +212,29 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         // The fields are gone, so the key can go too. A later upgrade keeps the data key.
         let gone = [("MYCTX_SECRETS_KEY_FILE", "/gone"), ("MYCTX_SOURCES_KEY_FILE", "/gone")];
         cli_with(db, &gone, &migrate, None)?;
-        let shown = cli_with(db, &[server_key], &["db", "key", "show"], None)?;
-        assert!(shown.contains(&server_public) && shown.contains(&recovery_public), "{shown}");
+        let shown = cli_with(db, &[main_key], &["db", "key", "show"], None)?;
+        assert!(shown.contains(&main_public) && shown.contains(&restore_public), "{shown}");
 
-        // A new server has a new key, and the person has the recovery key.
+        // A new server has a new key, and the person has the restore key.
         let (new_file, _) = make_key("new_server")?;
-        let new_key = ("MYCTX_SERVER_KEY_FILE", new_file.as_str());
-        let test = |file| ["db", "key", "test", "--recovery-key-file", file];
-        cli_with(db, &[], &test(&recovery_file), None)?;
+        let new_key = ("MYCTX_MAIN_KEY_FILE", new_file.as_str());
+        let test = |file| ["db", "key", "test", "--restore-key-file", file];
+        cli_with(db, &[], &test(&restore_file), None)?;
         cli_with(db, &[], &test(&new_file), Some("does not open the data key"))?;
-        cli_with(db, &[], &test(&server_file), Some("not the recovery key"))?;
+        cli_with(db, &[], &test(&main_file), Some("not the restore key"))?;
         let warned = cli_with(db, &[new_key], &migrate, None)?;
-        assert!(warned.contains("Warning: this server key does not open"), "{warned}");
+        assert!(warned.contains("Warning: this main key does not open"), "{warned}");
         let reseal = ["db", "key", "reseal"];
-        cli_with(db, &[new_key, recovery], &reseal, Some("--old-server-key-file"))?;
-        let with_old = [&reseal[..], &["--old-server-key-file", &server_file]].concat();
-        // Someone who can write to the database put in a key that they know. The old server key notices.
+        cli_with(db, &[new_key, restore], &reseal, Some("--old-main-key-file"))?;
+        let with_old = [&reseal[..], &["--old-main-key-file", &main_file]].concat();
+        // Someone who can write to the database put in a key that they know. The old main key notices.
         let real: (Vec<u8>, Vec<u8>) = sqlx::query_as("SELECT sealed, proof FROM mcp.database_key")
             .fetch_one(&db.admin)
             .await?;
         let (thief, _) = new_identity()?;
         let (forged, _) = SealedKey::generate(
             &AgeIdentities::parse(thief.as_ref(), ClassicalKeys::Refused)?,
-            &AgeRecipient::try_new(&server_public)?,
+            &AgeRecipient::try_new(&main_public)?,
         )?;
         let put = async |(sealed, proof): (Vec<u8>, Vec<u8>)| {
             sqlx::query("UPDATE mcp.database_key SET sealed = $1, proof = $2")
@@ -240,25 +244,25 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
                 .await
         };
         put((forged.sealed, forged.proof)).await?;
-        // Also when the old server key becomes the recovery key.
-        let as_recovery = [&with_old[..], &["--recovery-recipient", &server_public]].concat();
-        cli_with(db, &[new_key], &as_recovery, Some("was not sealed by a server with this server key"))?;
-        cli_with(db, &[new_key, recovery], &with_old, Some("was not sealed by a server with this server key"))?;
+        // Also when the old main key becomes the restore key.
+        let as_restore = [&with_old[..], &["--restore-recipient", &main_public]].concat();
+        cli_with(db, &[new_key], &as_restore, Some("was not sealed by a server with this main key"))?;
+        cli_with(db, &[new_key, restore], &with_old, Some("was not sealed by a server with this main key"))?;
         put(real).await?;
-        cli_with(db, &[new_key, recovery], &with_old, None)?;
+        cli_with(db, &[new_key, restore], &with_old, None)?;
         cli_with(db, &[new_key], &["db", "key", "show"], None)?;
 
-        // Or the old server key is lost, and the recovery key is there.
+        // Or the old main key is lost, and the restore key is there.
         let (new_file, new_public) = make_key("newer_server")?;
-        let new_key = ("MYCTX_SERVER_KEY_FILE", new_file.as_str());
-        let (new_recovery_file, new_recovery) = make_key("newer_recovery")?;
-        let with_recovery = [&reseal[..], &["--recovery-key-file", &recovery_file]].concat();
-        // The recovery key can change at the same time, and back.
-        cli_with(db, &[new_key, ("MYCTX_RECOVERY_RECIPIENT", &new_recovery)], &with_recovery, None)?;
-        cli_with(db, &[], &test(&new_recovery_file), None)?;
-        cli_with(db, &[new_key, recovery], &reseal, None)?;
+        let new_key = ("MYCTX_MAIN_KEY_FILE", new_file.as_str());
+        let (new_restore_file, new_restore) = make_key("newer_restore")?;
+        let with_restore = [&reseal[..], &["--restore-key-file", &restore_file]].concat();
+        // The restore key can change at the same time, and back.
+        cli_with(db, &[new_key, ("MYCTX_RESTORE_RECIPIENT", &new_restore)], &with_restore, None)?;
+        cli_with(db, &[], &test(&new_restore_file), None)?;
+        cli_with(db, &[new_key, restore], &reseal, None)?;
         let shown = cli_with(db, &[new_key], &["db", "key", "show"], None)?;
-        assert!(shown.contains(&new_public) && !shown.contains(&server_public), "{shown}");
+        assert!(shown.contains(&new_public) && !shown.contains(&main_public), "{shown}");
         assert_eq!(data_key().await?.id(), key.id());
         cli_with(db, &[], &["db", "check"], None)?;
 
@@ -276,7 +280,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
 
         // A restore that forgot the key must not end with another one.
         db.admin.execute("DELETE FROM mcp.database_key").await?;
-        cli_with(db, &[new_key, recovery], &migrate, Some("Restore that row from a backup"))?;
+        cli_with(db, &[new_key, restore], &migrate, Some("Restore that row from a backup"))?;
         Ok(())
     })
     .await

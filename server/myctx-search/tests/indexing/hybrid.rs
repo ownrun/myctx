@@ -312,7 +312,7 @@ async fn search_timing_and_fallback(#[case] text: &str, #[case] outcome: &str) -
             file_max_connections: 2,
             statement_timeout: Duration::from_secs(10),
             file_statement_timeout: Duration::from_secs(30),
-            server_key: None,
+            main_key: None,
             quotas,
         })
         .await?;

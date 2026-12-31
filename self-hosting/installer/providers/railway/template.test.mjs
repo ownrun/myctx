@@ -47,10 +47,10 @@ test("each half of the clean-up has only the access it needs", () => {
   assert.deepEqual(Object.keys(gc.variables), ["DATABASE_URL"]);
   assert.match(gc.variables.DATABASE_URL.value, /context:.*bootstrap\.CONTEXT_OWNER_PASSWORD/);
   assert.equal(gc.source.image, myctx.source.image);
-  for (const key of ["MYCTX_SERVER_KEY", "MYCTX_RECOVERY_RECIPIENT", "MYCTX_SECRETS_KEY", "MYCTX_SOURCES_KEY"]) {
+  for (const key of ["MYCTX_MAIN_KEY", "MYCTX_RESTORE_RECIPIENT", "MYCTX_SECRETS_KEY", "MYCTX_SOURCES_KEY"]) {
     assert.equal(bootstrap.variables[key].value.isOptional, true);
   }
-  assert.equal(myctx.variables.MYCTX_SERVER_KEY.value, "${{bootstrap.MYCTX_SERVER_KEY}}");
+  assert.equal(myctx.variables.MYCTX_MAIN_KEY.value, "${{bootstrap.MYCTX_MAIN_KEY}}");
 });
 
 test("composer keeps references and generators unresolved", async () => {

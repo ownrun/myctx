@@ -21,7 +21,7 @@ const MAX_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SealedKeyError {
-    #[error("the data key was not sealed by a server with this server key")]
+    #[error("the data key was not sealed by a server with this main key")]
     OtherServer,
     #[error("this key cannot open the data key")]
     CannotOpen(#[source] DecryptError),
@@ -30,12 +30,12 @@ pub enum SealedKeyError {
     Damaged(#[source] Option<DecryptError>),
     #[error("the sealed data key has format {0}, which this version does not know")]
     UnknownFormat(u32),
-    #[error("this is the server key, not the recovery key")]
-    NotRecoveryKey,
-    #[error("the recovery key is the server key. Make another one with `myctx db key new`")]
+    #[error("this is the main key, not the restore key")]
+    NotRestoreKey,
+    #[error("the restore key is the main key. Make another one with `myctx db key new`")]
     SameKey,
-    #[error("the server key must be one key, but there are {0}")]
-    ServerKeys(usize),
+    #[error("the main key must be one key, but there are {0}")]
+    MainKeys(usize),
     #[error(transparent)]
     Recipient(#[from] AgeRecipientError),
     #[error("failed to seal the data key")]
@@ -47,9 +47,9 @@ pub enum SealedKeyError {
 /// The data key as the database holds it.
 #[derive(Debug)]
 pub struct SealedKey {
-    /// An `age` file for the server key and the recovery key.
+    /// An `age` file for the main key and the restore key.
     pub sealed: Vec<u8>,
-    /// Shows that a server with this server key made the row. `age` does not say who sealed something, so
+    /// Shows that a server with this main key made the row. `age` does not say who sealed something, so
     /// without it, someone who can write to the database could put in a key that they know.
     pub proof: Vec<u8>,
 }
@@ -59,7 +59,7 @@ pub struct SealedKey {
 pub struct OpenedKey {
     pub key: DataKey,
     pub created_at: Timestamp,
-    /// The server key, and the recovery key at the end.
+    /// The main key, and the restore key at the end.
     pub recipients: Vec<AgeRecipient>,
     bytes: KeyBytes,
 }
@@ -85,41 +85,41 @@ struct Contents {
 }
 
 impl SealedKey {
-    /// Make a new random data key, which the server key and the recovery key open.
+    /// Make a new random data key, which the main key and the restore key open.
     pub fn generate(
-        server: &AgeIdentities,
-        recovery: &AgeRecipient,
+        main: &AgeIdentities,
+        restore: &AgeRecipient,
     ) -> Result<(Self, DataKey), SealedKeyError> {
         let bytes = KeyBytes::new(SecretKey::generate());
-        let (sealed, opened) = Self::seal(&bytes, Timestamp::now(), server, recovery)?;
+        let (sealed, opened) = Self::seal(&bytes, Timestamp::now(), main, restore)?;
         Ok((sealed, opened.key))
     }
 
-    /// Open it with the server key, and only if a server with this key made it.
-    pub fn open(&self, server: &AgeIdentities) -> Result<OpenedKey, SealedKeyError> {
-        let made_here = server.private_keys().iter().any(|secret| {
+    /// Open it with the main key, and only if a server with this key made it.
+    pub fn open(&self, main: &AgeIdentities) -> Result<OpenedKey, SealedKeyError> {
+        let made_here = main.private_keys().iter().any(|secret| {
             proof(secret, &self.sealed)
                 .is_ok_and(|proof| proof == SecretBytes::from(self.proof.as_slice()))
         });
         if !made_here {
             return Err(SealedKeyError::OtherServer);
         }
-        self.unseal(server)
+        self.unseal(main)
     }
 
-    /// Open it with the recovery key. Nothing shows who made it, so this is for a person who tests or uses that key.
-    pub fn open_with_recovery_key(
+    /// Open it with the restore key. Nothing shows who made it, so this is for a person who tests or uses that key.
+    pub fn open_with_restore_key(
         &self,
-        recovery: &AgeIdentities,
+        restore: &AgeIdentities,
     ) -> Result<OpenedKey, SealedKeyError> {
-        let opened = self.unseal(recovery)?;
-        let public = recovery.recipients()?;
+        let opened = self.unseal(restore)?;
+        let public = restore.recipients()?;
         if opened
             .recipients
             .last()
             .is_none_or(|last| !public.contains(last))
         {
-            return Err(SealedKeyError::NotRecoveryKey);
+            return Err(SealedKeyError::NotRestoreKey);
         }
         Ok(opened)
     }
@@ -165,18 +165,18 @@ impl SealedKey {
     fn seal(
         key: &KeyBytes,
         created_at: Timestamp,
-        server: &AgeIdentities,
-        recovery: &AgeRecipient,
+        main: &AgeIdentities,
+        restore: &AgeRecipient,
     ) -> Result<(Self, OpenedKey), SealedKeyError> {
-        let secrets = server.private_keys();
+        let secrets = main.private_keys();
         let [secret] = secrets.as_slice() else {
-            return Err(SealedKeyError::ServerKeys(secrets.len()));
+            return Err(SealedKeyError::MainKeys(secrets.len()));
         };
-        let mut recipients = server.recipients()?;
-        if recipients.contains(recovery) {
+        let mut recipients = main.recipients()?;
+        if recipients.contains(restore) {
             return Err(SealedKeyError::SameKey);
         }
-        recipients.push(recovery.clone());
+        recipients.push(restore.clone());
         let sealed = Contents {
             version: FORMAT,
             created_at,
@@ -186,20 +186,20 @@ impl SealedKey {
         .encrypt()?;
         let proof = proof(secret, &sealed)?.expose().to_vec();
         let sealed = Self { sealed, proof };
-        let opened = sealed.open(server)?;
+        let opened = sealed.open(main)?;
         Ok((sealed, opened))
     }
 }
 
 impl OpenedKey {
-    /// Seal the same key again, after the server key or the recovery key was replaced. Also returns what the new one
+    /// Seal the same key again, after the main key or the restore key was replaced. Also returns what the new one
     /// opens to.
     pub fn reseal(
         self,
-        server: &AgeIdentities,
-        recovery: &AgeRecipient,
+        main: &AgeIdentities,
+        restore: &AgeRecipient,
     ) -> Result<(SealedKey, Self), SealedKeyError> {
-        SealedKey::seal(&self.bytes, self.created_at, server, recovery)
+        SealedKey::seal(&self.bytes, self.created_at, main, restore)
     }
 }
 
@@ -224,10 +224,10 @@ impl Contents {
 }
 
 /// A secret, so that comparing it takes the same time for every wrong one of its length.
-fn proof(server_key: &AgePrivateKey, sealed: &[u8]) -> Result<SecretBytes, InvalidLength> {
-    server_key.as_ref().expose_to(|server_key| {
-        let server_key = Hkdf::<Sha256>::new(None, server_key.as_bytes());
-        let key = derive_key(&server_key, b"myctx:database-key:proof")?;
+fn proof(main_key: &AgePrivateKey, sealed: &[u8]) -> Result<SecretBytes, InvalidLength> {
+    main_key.as_ref().expose_to(|main_key| {
+        let main_key = Hkdf::<Sha256>::new(None, main_key.as_bytes());
+        let key = derive_key(&main_key, b"myctx:database-key:proof")?;
         let proof = Hmac::<Sha256>::new_from_slice(key.expose())
             .map_err(|_any_length_works| InvalidLength)?
             .chain_update(sealed)
@@ -272,7 +272,7 @@ mod tests {
         Ok(Person { opens, public })
     }
 
-    /// What the fixed server saved, sealed for the fixed recovery key too.
+    /// What a server with the fixed main key saved, sealed for the fixed restore key too.
     fn saved_before() -> Result<SealedKey> {
         Ok(SealedKey {
             sealed: include_bytes!("sealed_key_format_1.age").to_vec(),
@@ -297,33 +297,29 @@ mod tests {
     /// Every database holds one, so it must open after every change of this file.
     #[test]
     fn a_key_that_was_sealed_before_still_opens() -> Result<()> {
-        let (server, recovery) = (fixed_person(1)?, fixed_person(2)?);
+        let (main, restore) = (fixed_person(1)?, fixed_person(2)?);
         let saved = saved_before()?;
         let record = RecordUuid::parse("01a2d000-0000-7000-8000-000000000041")?;
         let text = SealedValue::try_new(hex::decode(
             "022894b141ad2818b2595c2d8ec4553b7f54b8c8caa065776632fcc060c70a15652104d917fa84b487024e6e6c06c701b4bf6fcc72",
         ).map_err(anyhow::Error::msg)?)?;
 
-        let opened = saved.open(&server.opens)?;
+        let opened = saved.open(&main.opens)?;
         assert_eq!(
             opened.key.open_text(record, &text)?.as_ref().expose(),
             "DEMO"
         );
         assert_eq!(opened.created_at, "2026-12-27T00:00:00Z".parse()?);
-        assert_eq!(opened.recipients, [server.public, recovery.public.clone()]);
-        let with_recovery = saved.open_with_recovery_key(&recovery.opens)?;
+        assert_eq!(opened.recipients, [main.public, restore.public.clone()]);
+        let with_restore = saved.open_with_restore_key(&restore.opens)?;
         assert_eq!(
-            with_recovery
-                .key
-                .open_text(record, &text)?
-                .as_ref()
-                .expose(),
+            with_restore.key.open_text(record, &text)?.as_ref().expose(),
             "DEMO"
         );
 
         let new = person()?;
-        [opened, with_recovery].into_iter().try_for_each(|opened| {
-            let (resealed, returned) = opened.reseal(&new.opens, &recovery.public)?;
+        [opened, with_restore].into_iter().try_for_each(|opened| {
+            let (resealed, returned) = opened.reseal(&new.opens, &restore.public)?;
             [returned, resealed.open(&new.opens)?]
                 .iter()
                 .try_for_each(|opened| {
@@ -334,7 +330,7 @@ mod tests {
                     assert_eq!(opened.created_at, "2026-12-27T00:00:00Z".parse()?);
                     assert_eq!(
                         opened.recipients,
-                        [new.public.clone(), recovery.public.clone()]
+                        [new.public.clone(), restore.public.clone()]
                     );
                     Ok(())
                 })
@@ -344,21 +340,21 @@ mod tests {
     /// An older version must open what this one seals, because a person can go back to it.
     #[test]
     fn the_contents_stay_the_same() -> Result<()> {
-        let (server, recovery) = (fixed_person(1)?, fixed_person(2)?);
+        let (main, restore) = (fixed_person(1)?, fixed_person(2)?);
         let (sealed_now, _) = SealedKey::seal(
             &KeyBytes::new(vec![7; 32].try_into()?),
             "2026-12-27T00:00:00Z".parse()?,
-            &server.opens,
-            &recovery.public,
+            &main.opens,
+            &restore.public,
         )?;
         let expected = format!(
             r#"{{"version":1,"created_at":"2026-12-27T00:00:00Z","recipients":["{}","{}"],"key":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="}}"#,
-            server.public, recovery.public
+            main.public, restore.public
         );
         [sealed_now, saved_before()?].iter().try_for_each(|key| {
             let mut json = String::new();
             Decryptor::new(key.sealed.as_slice())?
-                .decrypt(server.opens.iter())?
+                .decrypt(main.opens.iter())?
                 .read_to_string(&mut json)?;
             assert_eq!(json, expected);
             Ok(())
@@ -366,14 +362,14 @@ mod tests {
     }
 
     #[test]
-    fn the_server_and_the_recovery_key_open_the_same_key() -> Result<()> {
-        let (server, recovery, other) = (person()?, person()?, person()?);
-        let (sealed, key) = SealedKey::generate(&server.opens, &recovery.public)?;
+    fn the_server_and_the_restore_key_open_the_same_key() -> Result<()> {
+        let (main, restore, other) = (person()?, person()?, person()?);
+        let (sealed, key) = SealedKey::generate(&main.opens, &restore.public)?;
         let record = RecordUuid::parse("01a2d000-0000-7000-8000-000000000041")?;
         let text = key.seal_text(record, &"DEMO".parse()?)?;
         [
-            sealed.open(&server.opens)?,
-            sealed.open_with_recovery_key(&recovery.opens)?,
+            sealed.open(&main.opens)?,
+            sealed.open_with_restore_key(&restore.opens)?,
         ]
         .into_iter()
         .try_for_each(|opened| {
@@ -381,42 +377,42 @@ mod tests {
                 opened.key.open_text(record, &text)?.as_ref().expose(),
                 "DEMO"
             );
-            // The recovery key is last, which `open_with_recovery_key` needs.
+            // The restore key is last, which `open_with_restore_key` needs.
             assert_eq!(
                 opened.recipients,
-                [server.public.clone(), recovery.public.clone()]
+                [main.public.clone(), restore.public.clone()]
             );
             anyhow::Ok(())
         })?;
         assert!(matches!(
-            sealed.open_with_recovery_key(&other.opens),
+            sealed.open_with_restore_key(&other.opens),
             Err(SealedKeyError::CannotOpen(_))
         ));
         assert!(matches!(
-            sealed.open_with_recovery_key(&server.opens),
-            Err(SealedKeyError::NotRecoveryKey)
+            sealed.open_with_restore_key(&main.opens),
+            Err(SealedKeyError::NotRestoreKey)
         ));
         Ok(())
     }
 
     #[test]
     fn a_key_that_someone_else_put_in_the_database_is_refused() -> Result<()> {
-        let (server, recovery, thief) = (person()?, person()?, person()?);
-        // They know the public key of the server, so they can seal a key of their own for it.
-        let (forged, _) = SealedKey::generate(&thief.opens, &server.public)?;
-        assert!(forged.unseal(&server.opens).is_ok());
+        let (main, restore, thief) = (person()?, person()?, person()?);
+        // They know the public part of the main key, so they can seal a key of their own for it.
+        let (forged, _) = SealedKey::generate(&thief.opens, &main.public)?;
+        assert!(forged.unseal(&main.opens).is_ok());
         assert!(matches!(
-            forged.open(&server.opens),
+            forged.open(&main.opens),
             Err(SealedKeyError::OtherServer)
         ));
 
-        let (real, _) = SealedKey::generate(&server.opens, &recovery.public)?;
+        let (real, _) = SealedKey::generate(&main.opens, &restore.public)?;
         let mixed = SealedKey {
             sealed: forged.sealed,
             proof: real.proof,
         };
         assert!(matches!(
-            mixed.open(&server.opens),
+            mixed.open(&main.opens),
             Err(SealedKeyError::OtherServer)
         ));
         Ok(())
@@ -424,11 +420,11 @@ mod tests {
 
     #[test]
     fn a_replaced_key_opens_nothing_new() -> Result<()> {
-        let (old, recovery, new) = (person()?, person()?, person()?);
-        let (before, _) = SealedKey::generate(&old.opens, &recovery.public)?;
+        let (old, restore, new) = (person()?, person()?, person()?);
+        let (before, _) = SealedKey::generate(&old.opens, &restore.public)?;
         let (after, _) = before
             .open(&old.opens)?
-            .reseal(&new.opens, &recovery.public)?;
+            .reseal(&new.opens, &restore.public)?;
         assert!(matches!(
             after.unseal(&old.opens),
             Err(SealedKeyError::CannotOpen(_))
@@ -437,31 +433,31 @@ mod tests {
     }
 
     #[test]
-    fn the_server_key_and_the_recovery_key_are_two_keys() -> Result<()> {
-        let (server, recovery) = (person()?, person()?);
+    fn the_main_key_and_the_restore_key_are_two_keys() -> Result<()> {
+        let (main, restore) = (person()?, person()?);
         assert!(matches!(
-            SealedKey::generate(&server.opens, &server.public),
+            SealedKey::generate(&main.opens, &main.public),
             Err(SealedKeyError::SameKey)
         ));
         let (one, two) = (new_identity()?.0, new_identity()?.0);
         let both = format!("{}\n{}", one.as_ref().expose(), two.as_ref().expose());
         let both = AgeIdentities::parse(&both.as_str().into(), ClassicalKeys::Refused)?;
         assert!(matches!(
-            SealedKey::generate(&both, &recovery.public),
-            Err(SealedKeyError::ServerKeys(2))
+            SealedKey::generate(&both, &restore.public),
+            Err(SealedKeyError::MainKeys(2))
         ));
         Ok(())
     }
 
     #[test]
     fn a_sealed_key_that_is_too_long_is_not_read() -> Result<()> {
-        let server = person()?;
+        let main = person()?;
         let unseal = |len| {
             let sealed = SealedKey {
                 sealed: vec![0; len],
                 proof: Vec::new(),
             };
-            sealed.unseal(&server.opens)
+            sealed.unseal(&main.opens)
         };
         assert!(matches!(
             unseal(MAX_BYTES),
@@ -480,9 +476,9 @@ mod tests {
     )]
     #[case::other_fields(r#"{"version":2,"keys":[]}"#)]
     fn a_newer_format_is_not_called_damaged(#[case] json: &str) -> Result<()> {
-        let server = person()?;
-        let sealed = sealed_json(json, &server.public)?;
-        let error = sealed.unseal(&server.opens).err().context("no error")?;
+        let main = person()?;
+        let sealed = sealed_json(json, &main.public)?;
+        let error = sealed.unseal(&main.opens).err().context("no error")?;
         assert!(
             matches!(error, SealedKeyError::UnknownFormat(2)),
             "{error:?}"
@@ -498,9 +494,9 @@ mod tests {
     #[case::in_another_field(r#"{"version":1,"created_at":"SECRET","recipients":[],"key":""}"#)]
     #[case::no_version(r#"{"SECRET":1}"#)]
     fn an_error_never_shows_the_key(#[case] json: &str) -> Result<()> {
-        let server = person()?;
-        let sealed = sealed_json(json, &server.public)?;
-        let error = sealed.unseal(&server.opens).err().context("no error")?;
+        let main = person()?;
+        let sealed = sealed_json(json, &main.public)?;
+        let error = sealed.unseal(&main.opens).err().context("no error")?;
         assert!(matches!(error, SealedKeyError::Damaged(None)), "{error:?}");
         Ok(())
     }

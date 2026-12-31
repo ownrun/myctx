@@ -16,7 +16,7 @@
 #     and `docker compose start gc` after it.
 #   - CRITICAL: NEVER store private `age` identities inside `blob_dir` or back them up in the same
 #     restic snapshot as encrypted blobs. Keep private `age` identities (including your offline
-#     break-glass recovery key), `/etc/myctx/server_key` in a separate secret store
+#     break-glass restore key), `/etc/myctx/main_key` in a separate secret store
 #     outside Postgres, local blob dirs, and S3.
 #     Note: `keys/gen-<N>.age` is a key file. It is encrypted for the `age` recipients and MUST be
 #     backed up alongside `blobs/` and `config.toml`.

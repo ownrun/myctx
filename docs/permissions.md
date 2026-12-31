@@ -202,7 +202,7 @@ flowchart LR
 - A transaction with scopes must also have an assistant ID, the console scope or the label for [background work](#73-work-without-a-request). Otherwise PostgreSQL stops it with an error when it reads or changes a record or plugin. Registering an assistant at sign-in is the exception, because that creates its ID.
 - At startup the server checks the roles and rights in the database and refuses to run if they are wrong. `myctx db check` does [the same check](../database/sql/check.sql). The server also [tries](../server/myctx-server/src/self_check.rs) to read and write without a person.
 
-Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records and plugins, including sensitive ones. Sensitive texts and the logins of plugins are [encrypted](operations/secrets.md#what-is-encrypted), so they also need the server key to read those. The database owner can read everything else too. Protect both passwords like the data itself.
+Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records and plugins, including sensitive ones. Sensitive texts and the logins of plugins are [encrypted](operations/secrets.md#what-is-encrypted), so they also need the main key to read those. The database owner can read everything else too. Protect both passwords like the data itself.
 
 <a name="tables-without-row-rules"></a>
 
@@ -768,7 +768,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 | --- | --- | --- |
 | Database administrator (`postgres`) | Setting up the database. `myctx` commands for the database owner refuse it | No |
 | Database owner (`context`) | Migrations, accounts, invites, sign-ins, merging, assigning owners, enrolment, blob maintenance and removing what is due in the trash. It can read every text, but sensitive ones only encrypted | No |
-| Server login and the server key | `sync-plugins` and `upsert-plugin`: syncing, connecting or changing the mailboxes of any enabled person | Yes, as the owner of the plugin |
+| Server login and the main key | `sync-plugins` and `upsert-plugin`: syncing, connecting or changing the mailboxes of any enabled person | Yes, as the owner of the plugin |
 | Encryption keys and the blob store | Creating keys and decrypting any file in an encrypted store, without the database. Moving stored files to a new key also needs the database owner | No database involved |
 
 Assigning an owner adds one. It does not remove the previous owner. See `myctx --help` for the commands.

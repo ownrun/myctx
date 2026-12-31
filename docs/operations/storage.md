@@ -8,7 +8,7 @@ Server-side `LCB2` file encryption for local and S3-compatible stores. To limit 
 
 ## 1. Protect store credentials
 
-- Generate separate server and offline recovery identities (`age-keygen -pq -o blobs-pq.key`); put both public recipients in `config.toml`. Never keep private keys in `blob_dir` or beside encrypted backups.
+- Generate separate server and offline restore identities (`age-keygen -pq -o blobs-pq.key`); put both public recipients in `config.toml`. Never keep private keys in `blob_dir` or beside encrypted backups.
 - Deliver identities and S3 credentials as owner-only (`0400`/`0600`) `*_FILE` paths; keep `config.toml` read-only.
 - The memory of a running myctx holds keys. myctx turns off its own core dumps, and the [systemd unit](../../self-hosting/systemd/myctx.service) keeps the service out of swap. Compose does not, so turn off swap on a Docker host or encrypt it.
 - Set `default_store` to an encrypted store; check with `myctx doctor`. If older versions kept small files in the database, [move them](#migrate-verify-and-collect-blobs) into the store.
@@ -84,7 +84,7 @@ Routine rotation, no suspected leak:
 
 Rewrapping cannot revoke a copied key. In every affected store:
 
-1. Identify affected generations (a leaked identity exposes all it could decrypt). On a trusted host, replace the compromised recipient, keeping old keys readable and a working recovery recipient.
+1. Identify affected generations (a leaked identity exposes all it could decrypt). On a trusted host, replace the compromised recipient, keeping old keys readable and a working restore recipient.
 2. Run `myctx keys --store STORE rotate-gen --init-only`. Add the new generation and commitment to `config.toml` as `active_gen`, advance `min_next_gen` past it, and record that high-water mark outside the backup. Keep prior generations for reads. Run `doctor`; restart every writer.
 3. For each affected `OLD` (`NEW` is active), as the [database owner](../operations.md#run-administration-commands), stopping on any error (local stores skip both `drain-uploads`):
 
@@ -107,10 +107,10 @@ Rewrapping cannot revoke a copied key. In every affected store:
 Lost, with no evidence of disclosure:
 
 1. Generate a server identity; add its public recipient to `config.toml`.
-2. Temporarily mount the offline recovery identity and rewrap:
+2. Temporarily mount the offline restore identity and rewrap:
 
    ```sh
-   myctx keys --store STORE rewrap --all --identity /path/to/recovery.key --verify-identity /path/to/new-server.key
+   myctx keys --store STORE rewrap --all --identity /path/to/restore.key --verify-identity /path/to/new-server.key
    ```
 
 3. Unmount it immediately, switch the service to the new identity, run `myctx doctor`, and start it.
