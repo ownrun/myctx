@@ -421,6 +421,28 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn a_stream_becomes_a_whole_file() -> Result<()> {
+        let contents = contents(2 * MIB + 123);
+        let mut file = Vec::new();
+        let summary = encrypt_lcb2_stream_to_writer(
+            &contents[..],
+            &mut file,
+            fixed_key()?,
+            test_blob_id()?,
+            contents.len() as u64,
+        )
+        .await?;
+        assert!(file == write_again(&file, &contents)?);
+        assert_eq!(summary.plaintext_len, contents.len() as u64);
+        assert_eq!(summary.ciphertext_len, file.len() as u64);
+        assert_eq!(
+            summary.plaintext_sha256_hex.as_str(),
+            hex::encode(Sha256::digest(&contents))
+        );
+        Ok(())
+    }
+
     fn fixed_sealer() -> Result<RecordSealer> {
         Ok(RecordSealer::resume(
             fixed_key()?,

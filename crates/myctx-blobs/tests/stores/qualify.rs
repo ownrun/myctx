@@ -42,7 +42,8 @@ async fn provider_qualification_suite_passes_against_strict_r2_mock() -> Result<
             .iter()
             .all(|t| t == "temp-sts-token")
     );
-    assert!(mock.seen_sse_headers().iter().any(|h| h == "AES256"));
+    // Four objects and two uploads in parts.
+    assert_eq!(mock.seen_sse_headers(), ["AES256"; 6]);
     assert!(mock.list_keys().is_empty());
     assert_eq!(mock.active_multipart_uploads(), 0);
     Ok(())
@@ -65,6 +66,10 @@ async fn provider_qualification_auto_falls_back_on_501_like_b2() -> Result<()> {
 }
 
 #[rstest]
+#[case::it_ignores_if_none_match(
+    |mock: &MockS3Server| mock.set_ignore_if_none_match(true),
+    "provider ignored If-None-Match"
+)]
 #[case::it_ignores_ranges(
     |mock: &MockS3Server| mock.set_ignore_range_return_200(true),
     "200 OK instead of 206"

@@ -151,6 +151,7 @@ mod tests {
         let p2 = plan_lcb2_range(10_485_760, 1_048_575, Some(1_048_576))?;
         assert_eq!((p2.c_first, p2.c_last), (0, 1));
         assert_eq!((p2.ct_start, p2.ct_end), (0, 2_097_231));
+        assert_eq!(p2.expected_payload_bytes(), 2_097_232);
         assert_eq!((p2.skip_first, p2.take_last), (1_048_575, 1));
         assert!(!p2.is_full_span);
 

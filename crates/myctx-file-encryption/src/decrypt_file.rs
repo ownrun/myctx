@@ -415,7 +415,7 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::encrypt_file::{encrypt_lcb2_bytes, encrypt_lcb2_stream_to_writer};
+    use crate::encrypt_file::encrypt_lcb2_bytes;
     use crate::fixed_values::{
         fixed_generation_key, generation_key_from, make_store_keys, test_blob_id, test_store_id,
         write_file,
@@ -437,10 +437,12 @@ mod tests {
     #[rstest]
     #[case::empty(0)]
     #[case::one_byte(1)]
+    #[case::one_byte_less_than_1mib(1_048_575)]
     #[case::exact_1mib(1_048_576)]
     #[case::one_mib_plus_one(1_048_577)]
     #[case::two_point_five_mib(2_621_440)]
-    fn lcb2_roundtrip_and_offline_recover_sizes(#[case] size: usize) -> Result<()> {
+    #[tokio::test]
+    async fn lcb2_roundtrip_and_offline_recover_sizes(#[case] size: usize) -> Result<()> {
         let store_id = test_store_id()?;
         let blob_id = test_blob_id()?;
         let gen_id = GenerationId::FIRST;
@@ -467,6 +469,15 @@ mod tests {
         )?;
         assert_eq!(dec, plaintext);
         assert_eq!(footer.header.plaintext_len, size as u64);
+
+        let plan = plan_lcb2_range(size as u64, 0, None)?;
+        let records = Cursor::new(ct[plan.ct_start as usize..=plan.ct_end as usize].to_vec());
+        let mut streamed = Vec::new();
+        build_lcb2_decrypt_stream(Box::pin(records), &footer, plan)
+            .await?
+            .read_to_end(&mut streamed)
+            .await?;
+        assert_eq!(streamed, plaintext);
 
         // Standalone offline recovery reader->writer
         let mut cursor = Cursor::new(ct);
@@ -688,73 +699,6 @@ mod tests {
             test_blob_id()?,
         );
         assert!(matches!(recovered, Err(Lcb2Error::TooShort(found)) if found == length as u64));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn stream_encryptor_matches_one_shot_format_across_boundaries() -> Result<()> {
-        let store_id = StoreId::now_v7();
-        let gen_id = GenerationId::FIRST;
-        let key = verified_key(store_id, gen_id, GenerationKey::generate());
-        let keys = store_keys(&key)?;
-
-        let chunk = LCB2_CHUNK_BYTES as usize;
-        let sizes = [0usize, 1, 17, chunk - 1, chunk, chunk + 1, chunk * 2 + 123];
-
-        for size in sizes {
-            let blob_id = BlobId::now_v7();
-            let plaintext: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
-
-            let mut ct_stream = Vec::new();
-            let summary = encrypt_lcb2_stream_to_writer(
-                Cursor::new(plaintext.clone()),
-                &mut ct_stream,
-                key.clone(),
-                blob_id,
-                (size as u64).max(1024),
-            )
-            .await?;
-
-            assert_eq!(summary.plaintext_len, size as u64);
-            assert_eq!(summary.ciphertext_len, ct_stream.len() as u64);
-            assert_eq!(
-                Some(summary.ciphertext_len),
-                lcb2_ciphertext_len(size as u64)
-            );
-
-            // One-shot decryptor must decrypt streaming output identically
-            let (dec_pt, footer) = decrypt_lcb2_bytes(
-                &ct_stream,
-                &keys,
-                blob_id,
-                Some(size as u64),
-                Some(&summary.plaintext_sha256_hex),
-            )?;
-            assert_eq!(dec_pt, plaintext);
-            assert_eq!(footer.header().plaintext_len, size as u64);
-
-            // Streaming decryptor must also decrypt one-shot output identically
-            let (ct_oneshot, oneshot_sha) = encrypt_lcb2_bytes(&plaintext, &key, blob_id)?;
-            let footer_slice = &ct_oneshot[ct_oneshot.len() - LCB2_FOOTER_BYTES as usize..];
-            let footer2 = open_lcb2_footer(
-                footer_slice,
-                &keys,
-                blob_id,
-                ct_oneshot.len() as u64,
-                None,
-                None,
-            )?;
-            let plan = plan_lcb2_range(size as u64, 0, None)?;
-            let payload_slice = ct_oneshot[plan.ct_start as usize..=plan.ct_end as usize].to_vec();
-            assert_eq!(footer2.plaintext_sha256, oneshot_sha);
-            let mut dec_stream =
-                build_lcb2_decrypt_stream(Box::pin(Cursor::new(payload_slice)), &footer2, plan)
-                    .await?;
-            let mut got = Vec::new();
-            dec_stream.read_to_end(&mut got).await?;
-            assert_eq!(got, plaintext);
-        }
-
         Ok(())
     }
 

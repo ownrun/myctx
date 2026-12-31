@@ -7,3 +7,12 @@ mod qualify;
 mod s3_store;
 mod saved;
 mod store_registry;
+
+#[track_caller]
+fn assert_refused<T>(result: Result<T, impl Into<anyhow::Error>>, reason: &str) {
+    let shown = result.err().map(|error| format!("{:#}", error.into()));
+    assert!(
+        shown.as_ref().is_some_and(|shown| shown.contains(reason)),
+        "expected an error with {reason:?}, got {shown:?}"
+    );
+}

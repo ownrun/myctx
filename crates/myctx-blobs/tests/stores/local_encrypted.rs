@@ -21,14 +21,7 @@ use myctx_types::{BlobId, Sha256Hex, StoreId, StoreName};
 use rstest::rstest;
 use tokio::io::AsyncReadExt as _;
 
-#[track_caller]
-fn assert_refused<T>(result: Result<T, impl Into<anyhow::Error>>, reason: &str) {
-    let shown = result.err().map(|error| format!("{:#}", error.into()));
-    assert!(
-        shown.as_ref().is_some_and(|shown| shown.contains(reason)),
-        "expected an error with {reason:?}, got {shown:?}"
-    );
-}
+use crate::assert_refused;
 
 #[tokio::test]
 async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {

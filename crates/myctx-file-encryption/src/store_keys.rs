@@ -703,6 +703,8 @@ pub(crate) mod tests {
             Ok(inspect_key_file(&file, &identities, GenerationId::FIRST))
         };
         assert!(open(contents("3", algorithm, key))?.is_ok());
+        let newer = open(contents("4", algorithm, key))?;
+        assert!(matches!(newer, Err(KeyFileError::Version(4))));
         let in_wrong_place = open(contents(&format!("\"{key}\""), algorithm, key))?;
         assert!(matches!(in_wrong_place, Err(KeyFileError::Json)));
         let as_algorithm = open(contents("3", key, key))?;
