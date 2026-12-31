@@ -3,8 +3,8 @@ use jiff::Timestamp;
 use myctx_database::auth::audit::AuthAuditAction;
 use myctx_database::auth::backchannel_logout::{BackchannelLogout, apply_backchannel_logout};
 
-use super::OAuthState;
-use super::oidc::{
+use crate::broker::OAuthState;
+use crate::broker::oidc::{
     JWT_CLOCK_SKEW, OidcProviderRuntime, discover_oidc_provider, verify_backchannel_logout_token,
 };
 

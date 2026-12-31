@@ -47,13 +47,12 @@ impl CsrfToken {
 
     /// What a request sends in a header, a form or a cookie. `None` if it is empty.
     pub fn from_request(value: &str) -> Option<Self> {
-        not_empty(value).map(Self::new)
+        not_empty(value).map(|value| Self::new(value.into()))
     }
 }
 
-fn not_empty(value: &str) -> Option<SecretText> {
-    let value = value.trim();
-    (!value.is_empty()).then(|| value.into())
+fn not_empty(value: &str) -> Option<&str> {
+    Some(value.trim()).filter(|value| !value.is_empty())
 }
 
 /// Ties a sign-in to the browser that started it. That browser keeps it in a cookie, and the database has its hash.
@@ -90,8 +89,8 @@ impl InviteToken {
     /// we do not even look for it.
     pub fn from_request(value: &str) -> Option<Self> {
         not_empty(value)
-            .filter(|token| token.expose().len() <= MAX_INVITE_TOKEN_BYTES)
-            .map(Self::new)
+            .filter(|value| value.len() <= MAX_INVITE_TOKEN_BYTES)
+            .map(|value| Self::new(value.into()))
     }
 
     pub(crate) fn hash(&self) -> TokenHash {

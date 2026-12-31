@@ -153,9 +153,9 @@ pub async fn list_my_identities(
         .collect()
 }
 
-/// Atomically look up or auto-provision a flat peer OIDC user via `mcp.provision_oidc_user(...)`.
-/// Enforces verified-email duplicate protection atomically inside PostgreSQL advisory locks, and fails closed
-/// with `ErrorCode::UserDisabled` if `(issuer, subject)` belongs to a disabled user.
+/// Makes an account for this identity if there is none, and then reads it in a second step. The first step is atomic:
+/// `mcp.provision_oidc_user` makes only one account for an identity and refuses a verified email that another account
+/// has. Fails with `ErrorCode::UserDisabled` if the account is disabled.
 pub async fn provision_oidc_user(
     pools: &DbPools,
     params: &ProvisionOidcUserParams<'_>,
@@ -179,7 +179,7 @@ pub async fn provision_oidc_user(
         }),
         IdentityStatus::Disabled => Err(BrokenRule::UserDisabled.answer()),
         IdentityStatus::NotFound => Err(ServiceError::Internal(anyhow::anyhow!(
-            "the identity was removed while its account was made"
+            "the identity was removed before its account could be read"
         ))),
     }
 }

@@ -11,7 +11,8 @@ use myctx_database::auth::backchannel_logout::{
 };
 use myctx_database::auth::identities::{
     IdentityStatus, ProvisionOidcUserParams, find_enabled_identity, find_identity,
-    link_oidc_identity, list_my_identities, provision_oidc_user, unlink_my_oidc_identity,
+    link_oidc_identity, list_my_identities, provision_oidc_user, touch_identity_login,
+    unlink_my_oidc_identity,
 };
 use myctx_database::auth::invites::find_pending_invite;
 use myctx_database::auth::sessions::{
@@ -132,6 +133,28 @@ async fn a_person_sees_and_ends_only_their_own_sign_ins() -> Result<()> {
         assert!(sessions(&pools, &bob).await?.is_empty());
         unlink_my_oidc_identity(&pools, &bob, ISSUER, "bob-2").await?;
         assert_eq!(subjects(&pools, &bob).await?, ["bob"]);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_person_sees_which_identity_they_signed_in_with() -> Result<()> {
+    isolated(async |db| {
+        let pools = connect(db).await?;
+        let (alice, _) = signed_in(db, &pools, "alice").await?;
+        let used = async || -> Result<Vec<bool>> {
+            let found = list_my_identities(&Database::new(pools.clone()), &alice).await?;
+            Ok(found.iter().map(|i| i.last_login_at.is_some()).collect())
+        };
+        // Linking them counts as a sign-in.
+        assert_eq!(used().await?, [true, true]);
+        db.admin
+            .execute("UPDATE mcp.user_identities SET last_login_at = NULL")
+            .await?;
+        touch_identity_login(&pools, ISSUER, "alice-2").await?;
+        assert_eq!(used().await?, [false, true]);
         Ok(())
     })
     .await
