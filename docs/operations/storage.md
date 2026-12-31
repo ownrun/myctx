@@ -41,7 +41,7 @@ After an interrupted `init` or a lost snippet:
 
 ## 3. S3 stores
 
-1. Uncomment `myb2` in [`self-hosting/config.toml`](../../self-hosting/config.toml); set `default_store = "myb2"`, the connection fields, a dedicated prefix, and both public recipients. Leave generated key metadata commented.
+1. Uncomment `myb2` in [`self-hosting/config.toml`](../../self-hosting/config.toml); set `default_store = "myb2"`, the connection fields, a dedicated prefix, and both public recipients. Leave generated key metadata commented. The login must have the right to list the bucket (`s3:ListBucket` on AWS): without it, S3 does not say that a key is missing, and `keys init` stops.
 2. **Docker Compose:** add [`compose.s3.yaml`](../../self-hosting/docker/compose.s3.yaml) to `COMPOSE_FILE` in `self-hosting/docker/.env`. Keep `secrets/s3_access_key_id`, `secrets/s3_secret_access_key`, and `secrets/blobs-pq.key` readable only by UID `65532`, checked on the actual mounts (Compose secrets can retain host permissions).
 3. **systemd:** set the three `MYCTX_STORE_MYB2_*_FILE` paths in `/etc/myctx/env`, including for offline commands.
 4. Before first start (stop if qualification fails):

@@ -128,10 +128,10 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert!(snippet.contains("min_next_gen = 2"));
     assert!(snippet.contains(init_outcome.commitment.as_str()));
 
-    // Second `keys init` MUST fail closed via `If-None-Match: *` (refusing overwrite of `gen-1.age`).
+    // Second `keys init` MUST fail closed (refusing overwrite of `gen-1.age`).
     assert!(
         init_keys(&setup, Some(&parsed_id1), false).await.is_err(),
-        "second keys init must fail via If-None-Match: *"
+        "second keys init must fail, because the key exists"
     );
 
     // ------------------------------------------------------------------------

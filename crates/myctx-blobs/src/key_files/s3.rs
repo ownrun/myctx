@@ -26,6 +26,18 @@ impl S3KeyFiles {
     pub fn new(client: S3Client, connection: S3Connection) -> Self {
         Self { client, connection }
     }
+
+    async fn refuse_existing(&self, key: &str, location: &str) -> Result<(), KeyStoreError> {
+        let found = self
+            .client
+            .head_object(key)
+            .await
+            .map_err(failed("looking for", location))?;
+        match found {
+            Some(_) => Err(KeyStoreError::Exists(location.to_owned())),
+            None => Ok(()),
+        }
+    }
 }
 
 fn failed(action: &'static str, location: &str) -> impl FnOnce(S3Error) -> KeyStoreError {
@@ -112,6 +124,9 @@ impl KeyFiles for S3KeyFiles {
         Box::pin(async move {
             let key = self.connection.gen_key_object_key(gen_id);
             let location = self.location(gen_id);
+            // A provider may ignore the condition of the request below without an error. The condition
+            // stays, because only it stops two commands that run at the same time.
+            self.refuse_existing(&key, &location).await?;
             let out = match self
                 .client
                 .put_object(&key, payload.clone(), PutCondition::IfNoneMatchStar)
@@ -129,15 +144,8 @@ impl KeyFiles for S3KeyFiles {
                         "S3 provider returned 501 NotImplemented for If-None-Match: *; \
                          falling back to HeadObject pre-check + unconditional PutObject (ensure bucket versioning is enabled)"
                     );
-                    if self
-                        .client
-                        .head_object(&key)
-                        .await
-                        .map_err(failed("looking for", &location))?
-                        .is_some()
-                    {
-                        return Err(KeyStoreError::Exists(location));
-                    }
+                    // Again, because the refused request can have taken long.
+                    self.refuse_existing(&key, &location).await?;
                     self.client
                         .put_object(&key, payload, PutCondition::None)
                         .await
@@ -220,6 +228,7 @@ impl KeyFiles for S3KeyFiles {
 mod tests {
     use anyhow::Result;
     use myctx_test_stores::MockS3Server;
+    use reqwest::StatusCode;
 
     use super::*;
     use crate::options::tests::test_s3_connection_and_creds;
@@ -252,6 +261,29 @@ mod tests {
                 non_canonical: vec!["gen-0.age".to_string(), "gen-07.age".to_string()],
             }
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_new_key_never_replaces_one_in_s3() -> Result<()> {
+        let mock = MockS3Server::start("key-create").await?;
+        let key_files = s3_keys(&mock)?;
+        // The provider stores the object as if the request had no condition.
+        mock.set_ignore_if_none_match(true);
+        key_files.create(GenerationId::FIRST, b"first").await?;
+        let second = key_files.create(GenerationId::FIRST, b"second").await;
+        assert!(matches!(second, Err(KeyStoreError::Exists(_))));
+        assert_eq!(key_files.read(GenerationId::FIRST).await?.bytes, b"first");
+
+        // Another command creates the key right after the first look.
+        mock.set_ignore_if_none_match(false);
+        for refuses_conditions in [false, true] {
+            mock.set_reject_conditional_put(refuses_conditions);
+            mock.inject_next_error(StatusCode::NOT_FOUND, "", "");
+            let second = key_files.create(GenerationId::FIRST, b"second").await;
+            assert!(matches!(second, Err(KeyStoreError::Exists(_))));
+            assert_eq!(key_files.read(GenerationId::FIRST).await?.bytes, b"first");
+        }
         Ok(())
     }
 
