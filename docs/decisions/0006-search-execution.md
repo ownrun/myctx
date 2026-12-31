@@ -379,14 +379,15 @@ can take minutes:
 | --- | --- | --- | --- |
 | Words of title, tags and prefix | The save, in its transaction | - | By title, at once |
 | Words of the text, in parts, and the map for excerpts | The save, in its transaction | - | By every word, at once |
-| Delete vectors of the old text, and put a job in the queue | The save, in its transaction | - | No longer by the old meaning |
-| **Vectors of texts, descriptions and pages** | **Worker, from the queue** | A job in `embedding_work` | By meaning |
-| Text out of text files | Worker, without a queue | A regular look for files that have no saved text. A new one wakes it | By words on a page. It also puts a job in the queue |
+| Delete vectors of the old text, and add a job | The save, in its transaction | - | No longer by the old meaning |
+| **Vectors of texts, descriptions and pages** | **Worker, from a queue** | A job in `embedding_work` | By meaning |
+| **Text out of text files** | **Worker, from a queue** | A job in `file_text_work` | By words on a page. It also adds a job for the vectors |
 | Words of a page | Whoever saves the page: the worker, or an import from Paperless | - | At once |
 
-The queue holds only this one kind of work. It exists only while somebody is
-enrolled, and it stores the ID of the record, the model and a time, never a
-text.
+A queue is a table in PostgreSQL. The transaction that makes the work also adds
+the job, so neither exists without the other. A job has IDs and times,
+never a text. Jobs for vectors exist only while somebody is enrolled. The worker
+[looks for jobs every two seconds](0007-stateless-server.md#23-how-does-indexing-recover).
 
 ```mermaid
 sequenceDiagram
@@ -427,9 +428,20 @@ step. Other records get their turn between two steps.
 same transaction. PostgreSQL keeps one pending job per record and
 model profile, however often somebody saves. Tags, dates and a new prefix
 change no vector, except the tag `no-embed`, which deletes them. Indexing survives a restart, because the queue is a table.
-A wakeup after commit only reduces the wait until the next poll. See
-[Decision 0007](0007-stateless-server.md#23-how-does-indexing-recover)
+See [Decision 0007](0007-stateless-server.md#23-how-does-indexing-recover)
 for recovery rules.
+
+**Which text files get a job?** Each file whose current text is not saved yet.
+A new version adds the job. So does a file that comes back from the archive or
+the trash, becomes ordinary, or moves to another space. The worker reads
+it with the rights of one person who may edit it, chosen by PostgreSQL, and
+checks them again when it saves the text.
+
+- **Nobody may have it read now:** the job waits for a day. A change of access or enrollment
+  usually makes it due at once, and the day covers every other case.
+- **An error:** the next try is a minute later. If the contents are no text, it is a day later.
+- **A worker starts:** it adds the files that have no text and no job, for example after an upgrade, and tries
+  all waiting ones again.
 
 **Whose budget applies?** Each claim uses one enrolled writer, preferring
 one who can index files. The account that added the record pays for indexing,

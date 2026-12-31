@@ -148,9 +148,15 @@ The server handles requests only. `myctx worker` runs all
 no memory or connections from requests, and each can restart alone. A small installation can run both in one
 process, but has to ask for it with `serve --with-worker`.
 
-Workers poll PostgreSQL for
-[embedding jobs](0006-search-execution.md#25-when-changes-become-searchable).
-In one process, a wakeup shortens the wait. A lease reserves a job for one worker.
+**All work that a request leaves for later is a row in PostgreSQL:** the
+[jobs for vectors and for the text of files](0006-search-execution.md#25-when-changes-become-searchable),
+and the time of the next sync of a connected account. A worker that has nothing to do looks for due
+rows every two seconds. Nothing in memory tells it to look, so it makes no difference whether the worker runs in the
+same process as the server. A lease reserves a job for one worker. A sync still has a
+[lock](0018-locking.md#22-slow-work) instead.
+
+The clean-up of expired sessions, links and uploads has no jobs. It runs on a timer, because nothing
+waits for it and the expired rows are the list of its work.
 
 ```mermaid
 sequenceDiagram
@@ -191,8 +197,9 @@ job, the next worker can reuse any committed vectors after the lease
 expires. During a rolling upgrade, this guarantee applies to all writes
 once every indexer runs the new claim check.
 
-[Text extraction](../../server/myctx-search/src/text.rs) already scans for missing
-text and rechecks the file revision before saving pages.
+[Text extraction](../../server/myctx-search/src/text.rs) needs no such lock.
+It checks the version of the file and the access again when it saves the pages, and a second
+worker that read the same version saves nothing.
 
 ### 2.4 What changes for email search and sync?
 
@@ -240,6 +247,19 @@ Sticky sessions fail on restart. A separate store such as Redis cannot
 join the file publication transaction. Persisting every cache adds work
 for data the server can reload, such as public keys.
 
+For the [work of the worker](#23-how-does-indexing-recover):
+
+- **A signal in memory after each save.** We had this. It reached only a worker in the same process, so a
+  separate worker still waited for its next look, up to 30 seconds. Every service that saves
+  something had to remember to send it.
+- **`LISTEN` and `NOTIFY` of PostgreSQL** would also reach a separate worker. But each worker needs a connection that it never gives
+  back, a message is lost while that connection is down, and so the regular look has to stay as well. It would save at
+  most two seconds.
+- **Search all files of each person for missing texts,** without jobs. We had this. It costs more with every
+  file, so it cannot run every two seconds, and the worker had to remember in memory which files it could not read.
+- **One table for all kinds of jobs.** The jobs for vectors belong to a model, and those for texts to a person
+  who may have the file read. Retries and claims differ too. One table would need columns that only one kind uses.
+
 ## 4. Consequences
 
 Database operations add latency and require bounded retention. Existing
@@ -267,7 +287,7 @@ Restart the issuer and test recovery on another worker.
 | Disconnect PostgreSQL during a claim | A service error, no local fallback and no duplicate effect after recovery. |
 | Change a source on A and search on B with a warm cache | Obsolete headers are absent. Thread membership for unchanged inputs matches a cold server. |
 | Drop the sync lock connection, reset the mailbox and let the old worker finish | No duplicate active import or stale cursor update. |
-| Save on A, disconnect B after it claims the embedding job and start C without a wakeup | C waits for lease expiry, indexes the current revision and clears the job. B cannot clear C's job or publish vectors, even for an unchanged document. |
-| Lose a text extraction wakeup and run competing scans | A later scan finds the file. Only current results are visible. |
+| Save on A, disconnect B after it claims the embedding job and start C | C waits for lease expiry, indexes the current revision and clears the job. B cannot clear C's job or publish vectors, even for an unchanged document. |
+| Stop a worker while it reads the text of a file, and replace the file before another one takes the job | The other worker reads the new contents. Nothing saves the old text. |
 
 </details>

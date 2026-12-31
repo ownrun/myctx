@@ -54,6 +54,7 @@ A transaction takes only the locks it needs, and skips the rest:
 | 9 | The row of a connected account. The sync only adds new records while it holds it | |
 | 10 | The counter for stored bytes. One lock for the whole server | |
 | 11 | Jobs for search by meaning | By model, then record |
+| 12 | Jobs for the text of files | By record |
 
 - **After saving a record, a transaction does nothing slow.** From then on it holds the counter, and every
   other save on the server waits for it. So contents are written to the file store before.
@@ -61,6 +62,9 @@ A transaction takes only the locks it needs, and skips the rest:
 - An answer that allows a deletion takes lock 3 before 1. This is safe, because nobody who holds 1 waits for 3.
 - The rows in `context.record_imports` need no lock of their own. Whoever writes them has locked or just added
   their document, and the daily clean-up deletes them with it. For a file they are only added.
+- A save can take 12 before 11. This is safe, because whoever waits for a lock in 12 holds the record, or is a worker
+  that starts and takes no other lock. A change of access makes such jobs due too, but skips one that somebody else
+  has.
 - A few rare actions still take two of these locks in the other order. PostgreSQL then stops one of
   them, and nothing is lost: choosing records for an assistant while the daily clean-up removes
   one of them, deleting a document in the moment its upload link is used, removing one for good while the person allows a
