@@ -2941,7 +2941,8 @@ async fn cleanup_keeps_published_contents(env: &TestServer, fixture: UploadFixtu
         if drain {
             let report = run_keys_drain_uploads(&store, &owner, None).await?;
             assert_eq!(report.reconciled_published, 4, "{report:?}");
-            assert_eq!(report.s3_deleted_objects, 0, "{report:?}");
+            // Only the `late` uploads of both rounds. All their parts were sent, so S3 could have joined them.
+            assert_eq!(report.s3_deleted_objects, 2, "{report:?}");
             assert_eq!(report.remaining_non_terminal, 0, "{report:?}");
         } else {
             let stats = srv.transfers.run_sweeper_once().await?;
