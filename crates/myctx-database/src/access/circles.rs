@@ -2,21 +2,21 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_database::tx::UserTx;
-use myctx_database::{
-    RowEntityUuid, RowTimestamp, RowValidated, answer_for_constraint, collect_entity_uuids,
-    from_sqlx,
-};
 use myctx_types::{AclRole, CircleAccess, CircleName, RecordUuid, SpaceName, UserId, Username};
 use sqlx::Row;
 
-use crate::Access;
-use crate::rights::{
+use crate::access::Access;
+use crate::access::rights::{
     ChangedRecords, Failed, OwnedRecord, RecordsToChange, check_assistant, check_assistant_each,
     check_seen, lock_found, needs_level_edit,
 };
-use crate::sharing::{FileToShare, files_by_share, lock_approvals};
-use crate::{MemberOrder, check_access_each, check_access_once, resolve_enabled_user_id};
+use crate::access::sharing::{FileToShare, files_by_share, lock_approvals};
+use crate::access::{MemberOrder, check_access_each, check_access_once, resolve_enabled_user_id};
+use crate::tx::UserTx;
+use crate::{
+    RowEntityUuid, RowTimestamp, RowValidated, answer_for_constraint, collect_entity_uuids,
+    from_sqlx,
+};
 
 #[derive(Debug, Clone)]
 pub struct CircleMemberRow {

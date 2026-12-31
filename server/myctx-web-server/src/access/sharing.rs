@@ -5,10 +5,10 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use myctx_access::rights::RecordsToChange;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_console_api::access::{ChangeAccessRequest, LeaveRecordsRequest, MoveRecordsRequest};
 use myctx_console_api::endpoints;
+use myctx_database::access::rights::RecordsToChange;
 use myctx_identity::WebSessionUser;
 use myctx_records::changes::{AccessChanged, ConsoleAnswer, change_in_console};
 use myctx_types::{

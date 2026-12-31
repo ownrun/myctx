@@ -9,7 +9,6 @@ description = "Search and lists of myctx, with optional embeddings"
 anyhow = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
-myctx-access = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-database = { workspace = true }
 myctx-embeddings = { workspace = true }

@@ -2,12 +2,12 @@ use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 use jiff::Timestamp;
-use myctx_access::approvals::use_approval;
-use myctx_access::sharing::has_readers_outside;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_connector_api::{
     Asked, ConnectorError, Content, Draft, DraftFile, DraftMessage, ItemRef, Wish,
 };
+use myctx_database::access::approvals::use_approval;
+use myctx_database::access::sharing::has_readers_outside;
 use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_hidden_text::mark_hidden;

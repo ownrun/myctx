@@ -1,4 +1,4 @@
-use myctx_access::sharing::{FileLeftOut, RecordName};
+use myctx_database::access::sharing::{FileLeftOut, RecordName};
 use myctx_records::documents::save::normalize_search_aliases;
 use myctx_types::{
     AclRole, AuditReason, ExternalKey, ImapFolder, LinkRelation, RecordLevel, RecordUuid,

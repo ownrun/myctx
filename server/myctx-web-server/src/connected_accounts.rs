@@ -9,9 +9,6 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use myctx_access::accounts::{
-    AssistantSettings, assistant_settings, set_account_access, set_assistant_account,
-};
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_connector_host::Settings;
 use myctx_connector_host::draft::{ConnectedAccountDraft, DraftToken};
@@ -36,6 +33,9 @@ pub use myctx_console_api::connected_accounts::{
     ConnectedAccountDefaultsView, ConnectedAccountView,
 };
 use myctx_console_api::endpoints;
+use myctx_database::access::accounts::{
+    AssistantSettings, assistant_settings, set_account_access, set_assistant_account,
+};
 use myctx_identity::WebSessionUser;
 use myctx_records::changes::open_request;
 use myctx_types::{

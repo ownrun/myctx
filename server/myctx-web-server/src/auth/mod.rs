@@ -7,7 +7,6 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{any, get, post};
-use myctx_access::approvals::activity_names;
 use myctx_caller::ServiceError;
 use myctx_console_api::auth::{
     AuthAuditEntryView, AuthInfoResponse, AuthProviderView, AuthProvidersResponse,
@@ -15,6 +14,7 @@ use myctx_console_api::auth::{
     UserIdentityView, WebSessionView,
 };
 use myctx_console_api::endpoints;
+use myctx_database::access::approvals::activity_names;
 use myctx_database::auth::audit::{AuthAuditEvent, list_my_auth_audit_events};
 use myctx_database::auth::identities::{LinkedIdentity, list_my_identities};
 use myctx_database::auth::sessions::{WebSessionSummary, list_my_web_sessions};

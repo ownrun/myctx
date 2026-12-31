@@ -3,10 +3,6 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_database::tx::UserTx;
-use myctx_database::{
-    RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
-};
 use myctx_types::{
     AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, CircleName,
     ConnectedAccountName, ConnectedAccountUuid, QuestionUuid, RecordKind, RecordLevel,
@@ -17,8 +13,12 @@ use serde::Deserialize;
 use sqlx::Row;
 use sqlx::types::Json;
 
-use crate::Access;
-use crate::{DocumentCircleRow, DocumentMemberRow, MemberOrder, load_document_acl_rows};
+use crate::access::Access;
+use crate::access::{DocumentCircleRow, DocumentMemberRow, MemberOrder, load_document_acl_rows};
+use crate::tx::UserTx;
+use crate::{
+    RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
+};
 
 /// The most that an approval can give the assistant `g` for the record `r`, as a number like that of
 /// `context.my_level`. The rights of the sign-in count only while a token is valid, because the next one can have others.

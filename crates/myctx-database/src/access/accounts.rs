@@ -2,15 +2,15 @@
 use std::collections::HashMap;
 
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_database::tx::UserTx;
-use myctx_database::{RowEntityUuid, RowValidated, from_sqlx};
 use myctx_types::{
     AccountAccess, AgentId, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind,
 };
 use sqlx::Row;
 use sqlx::types::Json;
 
-use crate::Access;
+use crate::access::Access;
+use crate::tx::UserTx;
+use crate::{RowEntityUuid, RowValidated, from_sqlx};
 
 /// A connected account of the person, for the calling assistant. Nothing from inside, because it may be set to Ask or
 /// Deny.

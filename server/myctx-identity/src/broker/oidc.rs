@@ -10,8 +10,8 @@ use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
 };
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
-use myctx_access::agents::observe_agent;
 use myctx_caller::{AuthUser, Caller, ErrorCode, SecretClient, ServiceError};
+use myctx_database::access::agents::observe_agent;
 use myctx_database::auth::approval_binding::approval_binding;
 use myctx_database::auth::audit::AuthAuditAction;
 use myctx_database::auth::identities::{

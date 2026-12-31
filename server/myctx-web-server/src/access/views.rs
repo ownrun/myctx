@@ -1,6 +1,3 @@
-use myctx_access::actions::{Action, ActionRecord};
-use myctx_access::sharing::{CannotSee, FileLeftOut, RecordName};
-use myctx_access::{DocumentCircleRow, DocumentMemberRow, agents, approvals};
 use myctx_caller::ServiceError;
 use myctx_console_api::access as wire;
 use myctx_console_api::access::{
@@ -11,6 +8,9 @@ use myctx_console_api::access::{
     FileLeftOutView, InactiveAgentView, OpenQuestionView, QuestionRecordView, QuestionView,
     RecordAgentView, RecordReadView, RecordReader, RecordRef,
 };
+use myctx_database::access::actions::{Action, ActionRecord};
+use myctx_database::access::sharing::{CannotSee, FileLeftOut, RecordName};
+use myctx_database::access::{DocumentCircleRow, DocumentMemberRow, agents, approvals};
 use myctx_records::changes::{AccessChanged, Change, Request};
 use myctx_types::AUDIT_ACTOR_UI;
 

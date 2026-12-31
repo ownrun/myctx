@@ -1,7 +1,7 @@
 //! Links between documents.
 use jiff::Timestamp;
-use myctx_access::sharing::{CannotSee, cannot_see};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_database::access::sharing::{CannotSee, cannot_see};
 use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{AuthScope, LinkRelation, RecordKind, RecordLevel, RecordUuid, SpaceName};

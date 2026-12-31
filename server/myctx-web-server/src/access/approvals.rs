@@ -5,14 +5,14 @@ use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use myctx_access::approvals;
-use myctx_access::requests::asked_secret;
 use myctx_connector_host::sync::ITEM_CHANGED;
 use myctx_console_api::access::{
     AgentApprovalsQuery, AnswerQuestionRequest, AnswerQuestionResponse, AskedPasswordView,
     EndedApprovalsResponse, RecordReadView,
 };
 use myctx_console_api::endpoints;
+use myctx_database::access::approvals;
+use myctx_database::access::requests::asked_secret;
 use myctx_identity::WebSessionUser;
 use myctx_records::changes;
 use myctx_types::{AskedSecret, AssistantAction, QuestionUuid, RecordUuid};

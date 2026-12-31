@@ -1,6 +1,6 @@
 use jiff::Timestamp;
-use myctx_access::{DocumentCircleRow, DocumentMemberRow};
 use myctx_caller::{ErrorCode, ServiceError};
+use myctx_database::access::{DocumentCircleRow, DocumentMemberRow};
 use myctx_records::documents::RecordChange;
 use myctx_search::text::NoText;
 use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordText, RecordUuid, TextOf};

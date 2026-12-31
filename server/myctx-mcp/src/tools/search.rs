@@ -1,12 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
-use myctx_access::accounts::{MyAccount, my_accounts};
-use myctx_access::circles::{KnownUser, list_circles, list_known_users};
-use myctx_access::{MemberOrder, my_level};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_host::query_connected_account_import_stats;
 use myctx_connector_host::store::list_user_connected_accounts;
 use myctx_connector_host::sync::{MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS, account_of_cursor};
+use myctx_database::access::accounts::{MyAccount, my_accounts};
+use myctx_database::access::circles::{KnownUser, list_circles, list_known_users};
+use myctx_database::access::{MemberOrder, my_level};
 use myctx_records::files::FileContents;
 use myctx_search::documents::DocumentListRow;
 use myctx_search::lists::{ListQuery, RecordFilter, SharedWith, list_records};

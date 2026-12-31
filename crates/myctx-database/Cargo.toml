@@ -16,9 +16,10 @@ myctx-secret = { workspace = true }
 myctx-types = { workspace = true }
 nutype = { workspace = true }
 percent-encoding = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-sqlx = { workspace = true, features = ["json", "uuid"] }
+sqlx = { workspace = true, features = ["json", "macros", "uuid"] }
 strum = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

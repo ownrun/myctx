@@ -1,7 +1,7 @@
 //! `manage_record`: archive, restore, delete and mark documents and files as sensitive, and bring back earlier
 //! versions.
-use myctx_access::rights::RecordsToChange;
 use myctx_caller::{AuthUser, ServiceError};
+use myctx_database::access::rights::RecordsToChange;
 use myctx_records::documents::archive::archive_records;
 use myctx_records::files::restore_version;
 use myctx_records::sensitive::set_sensitive;

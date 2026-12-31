@@ -11,7 +11,6 @@ base64 = { workspace = true }
 futures-util = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
-myctx-access = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-connector-api = { workspace = true }
 myctx-database = { workspace = true }

@@ -1,7 +1,6 @@
 mod mail;
 mod paperless;
 
-use myctx_access::accounts::{MyAccount, SeesNoAccounts, my_accounts};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_host::store::{
     AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditActor, ConnectedAccountAuditMeta,
@@ -14,6 +13,7 @@ use myctx_connector_host::{
     ConnectedAccountDraft, ConnectedAccountRecord, ConnectedAccountsHandle, EmailFeedHit,
     EmailFeedOutcome, EmailFeedRequest, SyncAuditContext,
 };
+use myctx_database::access::accounts::{MyAccount, SeesNoAccounts, my_accounts};
 use myctx_records::imports::ImportLink;
 use myctx_types::{
     AccountAccess, AuditReason, AuthScope, ConnectedAccountItem, ConnectedAccountName,

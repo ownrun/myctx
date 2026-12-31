@@ -30,9 +30,9 @@ mod transfers;
 
 use std::sync::Arc;
 
-use myctx_access::Access;
 use myctx_connector_host::{ConnectedAccountsHandle, Connections};
 use myctx_database::Database;
+use myctx_database::access::Access;
 use myctx_identity::OAuthState;
 use myctx_records::Records;
 use myctx_records::changes::Changes;
