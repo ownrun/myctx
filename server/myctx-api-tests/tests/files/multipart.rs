@@ -287,6 +287,23 @@ async fn wait_for_in_flight_part(
     anyhow::bail!("timed out waiting for in_flight_part == {expected_part} on {upload_id}")
 }
 
+async fn wait_for_status(pool: &sqlx::PgPool, upload_id: Uuid, expected: &str) -> Result<()> {
+    let reached = async {
+        while sqlx::query_scalar::<_, String>("SELECT status FROM mcp.blob_uploads WHERE id = $1")
+            .bind(upload_id)
+            .fetch_one(pool)
+            .await?
+            != expected
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(10), reached)
+        .await
+        .with_context(|| format!("still not {expected}"))?
+}
+
 struct UploadFixture {
     mock_s3: MockS3Server,
     server_opts: S3ServerOpts,
@@ -460,6 +477,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 #[case::approved_replacement(approved_replacement)]
 #[case::limits_of_a_person(limits_of_a_person)]
 #[case::finish_after_an_error_of_s3(finish_after_an_error_of_s3)]
+#[case::finish_after_the_page_is_closed(finish_after_the_page_is_closed)]
 #[tokio::test]
 async fn upload<F>(#[case] scenario: F) -> Result<()>
 where
@@ -1848,6 +1866,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
         bob_jwt,
         document_a,
         bob_document,
+        mock_s3,
         ..
     } = fixture;
     let (bob_cookie, bob_csrf, _) =
@@ -2075,16 +2094,34 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
         StatusCode::OK
     );
 
-    // Alice demotes Bob from `write` to `read` on document_a!
-    let demote_resp = env
-        .http
-        .put(format!("{}{RECORD_ACCESS}", srv.base_url))
-        .header(header::COOKIE, &alice_cookie)
-        .header(header::ORIGIN, &srv.base_url)
-        .header("x-csrf-token", &alice_csrf)
-        .json(&json!({ "ids": [document_a], "member": env.bob_role, "role": "read" }))
-        .send()
+    // Alice demotes Bob from `write` to `read` on document_a, while S3 still works on another upload of his!
+    let bob = Console {
+        env,
+        base_url: &srv.base_url,
+        cookie: &bob_cookie,
+        csrf: &bob_csrf,
+    };
+    let working = bob
+        .send_parts(json!({ "attach_to": document_a }), &payload_6a_comp)
         .await?;
+    mock_s3.delay_next_answer(Duration::from_secs(2));
+    let demote = async {
+        wait_for_status(&env.ephemeral_admin_pool, working, "completing").await?;
+        let answer = env
+            .http
+            .put(format!("{}{RECORD_ACCESS}", srv.base_url))
+            .header(header::COOKIE, &alice_cookie)
+            .header(header::ORIGIN, &srv.base_url)
+            .header("x-csrf-token", &alice_csrf)
+            .json(&json!({ "ids": [document_a], "member": env.bob_role, "role": "read" }))
+            .send()
+            .await?;
+        anyhow::Ok(answer)
+    };
+    let (_refused, demote_resp) =
+        tokio::try_join!(bob.complete(working, StatusCode::FORBIDDEN), demote)?;
+    // Nothing is published.
+    wait_for_status(&env.ephemeral_admin_pool, working, "abort_requested").await?;
     assert!(
         demote_resp.status().is_success(),
         "failed demoting Bob to read: {}",
@@ -3313,14 +3350,8 @@ async fn finish_after_an_error_of_s3(env: &TestServer, fixture: UploadFixture) -
     let late = alice.send_parts(place.clone(), &contents).await?;
     mock_s3.inject_next_error(StatusCode::SERVICE_UNAVAILABLE, "SlowDown", "later");
     mock_s3.delay_next_answer(Duration::from_secs(2));
-    let claimed = async {
-        while status_of(late).await? != "completing" {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        anyhow::Ok(())
-    };
     let take_over = async {
-        tokio::time::timeout(Duration::from_secs(10), claimed).await??;
+        wait_for_status(&env.ephemeral_admin_pool, late, "completing").await?;
         set_age(late, "1 minute").await
     };
     tokio::try_join!(
@@ -3328,5 +3359,46 @@ async fn finish_after_an_error_of_s3(env: &TestServer, fixture: UploadFixture) -
         take_over
     )?;
     assert_eq!(status_of(late).await?, "completing");
+    Ok(())
+}
+
+/// The user closes the page before S3 answers. The server goes on without the request.
+async fn finish_after_the_page_is_closed(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        mock_s3,
+        srv,
+        alice_cookie,
+        alice_csrf,
+        document_a,
+        ..
+    } = fixture;
+    let alice = Console {
+        env,
+        base_url: &srv.base_url,
+        cookie: &alice_cookie,
+        csrf: &alice_csrf,
+    };
+    let contents = make_pdf_payload(MIB, 0xD2);
+    let reaches = |upload, status| wait_for_status(&env.ephemeral_admin_pool, upload, status);
+    let finish_and_close = async |fails: bool| -> Result<Uuid> {
+        let place = json!({ "attach_to": document_a });
+        let upload = alice.send_parts(place, &contents).await?;
+        if fails {
+            mock_s3.inject_next_error(StatusCode::SERVICE_UNAVAILABLE, "SlowDown", "later");
+        }
+        mock_s3.delay_next_answer(Duration::from_secs(2));
+        tokio::select! {
+            answer = alice.complete(upload, StatusCode::CREATED) => anyhow::bail!("too early: {answer:?}"),
+            started = reaches(upload, "completing") => started?,
+        }
+        Ok(upload)
+    };
+    let closed = finish_and_close(false).await?;
+    reaches(closed, "published").await?;
+    let file = alice.complete(closed, StatusCode::OK).await?;
+    let id = file["file_id"].as_str().context("file_id")?;
+    assert!(alice.contents(id).await?.1 == contents);
+    let failed = finish_and_close(true).await?;
+    reaches(failed, "open").await?;
     Ok(())
 }

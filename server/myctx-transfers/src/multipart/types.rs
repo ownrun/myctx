@@ -3,7 +3,7 @@ use std::ops::DerefMut;
 use anyhow::Context as _;
 use jiff::Timestamp;
 use myctx_blobs::options::S3StoreOptions;
-use myctx_blobs::uploads::{CompletedPart, MultipartFraming, ResumedUpload, SavedUpload};
+use myctx_blobs::uploads::{CompletedPart, MultipartFraming, SavedUpload};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::tx::{SystemTx, UserTx};
@@ -301,17 +301,6 @@ impl UploadSessionRow {
                 .min(total_size)
         }
     }
-}
-
-pub enum CompletePhaseAction {
-    RunS3Complete {
-        session: Box<UploadSessionRow>,
-        upload: Box<ResumedUpload>,
-        parts: Vec<CompletedPart>,
-    },
-    RunPublish {
-        session: Box<UploadSessionRow>,
-    },
 }
 
 pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow, ServiceError> {
