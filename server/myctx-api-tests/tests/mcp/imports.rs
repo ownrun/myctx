@@ -919,6 +919,7 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
     for wrong in [
         json!({ "limit": 0 }),
         json!({ "limit": 31 }),
+        json!({ "in": ["mail"], "since": "2026-12-02", "before": "2026-12-02" }),
         json!({ "account_id": connected_account, "in": ["myctx", "mail"] }),
     ] {
         env.tool_err(&jwt, "search", wrong, "INVALID_INPUT").await?;
