@@ -1,3 +1,5 @@
+//! One request to S3 and its answer.
+
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
@@ -17,12 +19,15 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rand::RngExt as _;
 use url::Url;
 
-use crate::connection::{S3Connection, S3Credentials, S3Limits, S3SseMode};
-use crate::types::{
-    ByteRange, CompleteMultipartOutput, CompletedPart, ContentRangeHeader, DeleteObjectsOutput,
-    GetObjectOutput, HeadObjectOutput, ListObjectsV2Output, PutCondition, PutObjectOutput, S3Error,
-    normalize_etag,
+use crate::answers::{
+    CompleteMultipartOutput, CompletedPart, DeleteObjectsOutput, HeadObjectOutput,
+    ListObjectsV2Output, PutObjectOutput,
 };
+use crate::byte_range::{ByteRange, ContentRangeHeader};
+use crate::download::GetObjectOutput;
+use crate::error::S3Error;
+use crate::etag::{PutCondition, normalize_etag};
+use crate::options::{S3Connection, S3Credentials, S3Limits, S3SseMode};
 use crate::xml::{
     build_complete_multipart_xml, build_delete_objects_xml, parse_complete_multipart_xml,
     parse_delete_objects_xml, parse_initiate_multipart_upload_xml, parse_list_objects_v2_xml,
@@ -997,7 +1002,7 @@ pub(crate) mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::connection::{S3AccessKeyId, S3SecretAccessKey, S3SessionToken};
+    use crate::options::{S3AccessKeyId, S3SecretAccessKey, S3SessionToken};
 
     pub(crate) fn test_s3_connection_and_creds(
         endpoint: String,

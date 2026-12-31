@@ -215,7 +215,7 @@ reader that stops completely. If slots run out, raise
 connections per client at the proxy.
 
 - **Very large files belong in the console.** Each S3 request has a
-  [time limit](../../crates/myctx-s3/src/types.rs) that grows with its
+  [time limit](../../crates/myctx-s3/src/download.rs) that grows with its
   size, up to four hours. At that limit, 10 GiB needs about 6 Mbit/s. A resume
   starts a new request.
 - **Chunks free the slot between requests.** A program that pauses does not

@@ -1,9 +1,12 @@
+//! Writes an object of unknown size in parts.
+
 use std::num::NonZeroUsize;
 
 use bytes::Bytes;
 
+use crate::answers::CompletedPart;
 use crate::client::S3Client;
-use crate::types::{CompletedPart, S3Error};
+use crate::error::S3Error;
 
 /// Writes an object whose size nobody knows yet, in parts. A part is in memory until S3 has it, so that it can be sent
 /// again.

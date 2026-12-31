@@ -1,3 +1,5 @@
+//! Where S3 is, how to log in there, and what it accepts.
+
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::Duration;
 
