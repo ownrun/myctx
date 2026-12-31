@@ -19,7 +19,7 @@ use myctx_test_stores::{
     MockS3Server, TestLocalEncFixture, test_encryption_options, test_s3_connection,
     test_s3_credentials, test_s3_store_options,
 };
-use myctx_types::{BlobId, BlobRef, GenerationId, StoreId, StoreName};
+use myctx_types::{BlobId, BlobRef, GenerationCommitment, GenerationId, StoreId, StoreName};
 use secrecy::ExposeSecret as _;
 
 fn parsed(id: &age::pq::Identity) -> Result<AgeIdentities> {
@@ -113,6 +113,12 @@ fn generation_1(fx: &TestLocalEncFixture) -> MaintenanceOptions {
     }
 }
 
+/// What the settings say about generation 1.
+fn commitment_1(fx: &TestLocalEncFixture) -> Result<GenerationCommitment> {
+    let pinned = fx.options.encryption.generation(GenerationId::FIRST);
+    Ok(pinned.context("generation 1")?.commitment.clone())
+}
+
 /// Saves `contents` and returns where the encrypted file is.
 async fn put_file(fx: &TestLocalEncFixture, contents: &'static [u8]) -> Result<(BlobId, PathBuf)> {
     let put = fx.store.put(Box::pin(contents), 1024).await?;
@@ -155,6 +161,7 @@ async fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically
         &RecoverBlobFromFileOptions {
             key_file: key_file.clone(),
             store_id,
+            commitment: None,
             blob_id,
             input_path: input_file.clone(),
             output_path: other.clone(),
@@ -167,6 +174,7 @@ async fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically
         &RecoverBlobFromFileOptions {
             key_file: key_file.clone(),
             store_id,
+            commitment: None,
             blob_id,
             input_path: input_file.clone(),
             output_path: input_file.clone(),
@@ -179,6 +187,7 @@ async fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically
         &RecoverBlobFromFileOptions {
             key_file: key_file.clone(),
             store_id,
+            commitment: None,
             blob_id,
             input_path: input_file.clone(),
             output_path: dir.join(std::ffi::OsStr::from_bytes(b"\xff")),
@@ -196,6 +205,7 @@ async fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically
         &RecoverBlobFromFileOptions {
             key_file: key_file.clone(),
             store_id,
+            commitment: None,
             blob_id,
             input_path: bad_input,
             output_path: output_file.clone(),
@@ -219,6 +229,7 @@ async fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically
         &RecoverBlobFromFileOptions {
             key_file,
             store_id,
+            commitment: Some(commitment_1(&fx)?),
             blob_id,
             input_path: input_file,
             output_path: link.join("recovered.bin"),
@@ -251,22 +262,37 @@ async fn offline_recovery_says_which_key_is_needed() -> Result<()> {
         "blob requires generation 1, but key file {} contains generation 2",
         key("gen-2.age").display()
     );
+    let expected = commitment_1(&fx)?;
     let size_refused = format!("key file {} exceeds maximum size", too_long.display());
     [
-        (key("gen-2.age"), fx.store_id, other_generation.as_str()),
+        (
+            key("gen-2.age"),
+            fx.store_id,
+            None,
+            other_generation.as_str(),
+        ),
+        // Another key than the settings say, as if somebody had replaced the file.
+        (
+            key("gen-2.age"),
+            fx.store_id,
+            Some(expected),
+            "commitment mismatch",
+        ),
         (
             key("gen-1.age"),
             StoreId::now_v7(),
+            None,
             "key file store_id mismatch",
         ),
-        (longest, fx.store_id, "invalid age ciphertext header"),
-        (too_long, fx.store_id, &size_refused),
+        (longest, fx.store_id, None, "invalid age ciphertext header"),
+        (too_long, fx.store_id, None, &size_refused),
     ]
     .into_iter()
-    .try_for_each(|(key_file, store_id, reason)| {
+    .try_for_each(|(key_file, store_id, commitment, reason)| {
         let options = RecoverBlobFromFileOptions {
             key_file,
             store_id,
+            commitment,
             blob_id,
             input_path: input_path.clone(),
             output_path: dir.join("recovered.bin"),

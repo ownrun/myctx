@@ -126,6 +126,7 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
             &RecoverBlobFromFileOptions {
                 key_file: root.join("keys/gen-1.age"),
                 store_id,
+                commitment: None,
                 blob_id: *blob_id,
                 input_path: root
                     .join("blobs")

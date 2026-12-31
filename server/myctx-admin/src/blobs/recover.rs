@@ -10,7 +10,7 @@ use myctx_blobs::maintenance::{
     recover_blob_from_store,
 };
 use myctx_config::{Config, stores};
-use myctx_types::{BlobId, StoreId, StoreName};
+use myctx_types::{BlobId, GenerationCommitment, StoreId, StoreName};
 
 use crate::key_file::{read_identities, take_identities};
 
@@ -42,6 +42,9 @@ pub struct RecoverBlobArgs {
         requires_all = ["key_file", "identity", "input"]
     )]
     store_id: Option<String>,
+    /// The `commitment` of this key in the settings of the store. Without it, nobody checks that the key file is the real one
+    #[arg(long, conflicts_with = "store", requires = "key_file")]
+    commitment: Option<GenerationCommitment>,
     /// Blob UUIDv7 (`blob_id`)
     #[arg(long)]
     blob_id: String,
@@ -94,12 +97,19 @@ pub async fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
         let store_id = StoreId::parse(&raw_store_id)
             .map_err(|e| anyhow::anyhow!("invalid --store-id {raw_store_id:?}: {e}"))?;
 
+        if args.commitment.is_none() {
+            tracing::warn!(
+                "the key file is not checked: whoever could replace it and the encrypted file can have made up the contents. \
+                 Pass --commitment with the value from the settings of the store"
+            );
+        }
         // Also with classical keys, so that old archived stores stay recoverable.
         let identities = read_identities("--identity", &identity, ClassicalKeys::Allowed)?;
         recover_blob_from_file(
             &RecoverBlobFromFileOptions {
                 key_file,
                 store_id,
+                commitment: args.commitment,
                 blob_id,
                 input_path,
                 output_path: args.output,

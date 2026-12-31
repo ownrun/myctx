@@ -829,6 +829,19 @@ fn phase3_s3_ops_cli_subcommands_parse_and_enforce_mutual_exclusion() -> anyhow:
             "--output",
             "/tmp/out.bin",
         ],
+        // The settings of the store have the commitment already.
+        vec![
+            "myctx",
+            "recover-blob",
+            "--store",
+            "myb2",
+            "--commitment",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "--blob-id",
+            "01950a1b-0000-7000-8000-000000000002",
+            "--output",
+            "/tmp/out.bin",
+        ],
     ]
     .into_iter()
     .for_each(|bad| {
