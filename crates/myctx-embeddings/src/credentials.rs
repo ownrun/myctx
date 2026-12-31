@@ -1,11 +1,11 @@
-//! What a provider needs to know who asks.
+//! How a provider knows who asks.
 
 use std::path::{Path, PathBuf};
 
 use myctx_secret::SecretText;
 use nutype::nutype;
 
-/// Of the provider.
+/// The secret that a provider wants with each request.
 #[nutype(derive(Debug, AsRef))]
 pub struct EmbeddingToken(SecretText);
 

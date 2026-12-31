@@ -3,6 +3,7 @@
 use myctx_types::{EmbeddingModelKey, EmbeddingModelKeyError};
 use reqwest::Url;
 use sha2::{Digest as _, Sha256};
+use strum::VariantArray;
 
 use crate::credentials::{CloudflareAccountId, TokenFile};
 
@@ -12,7 +13,10 @@ pub(crate) const BGE_M3_AT_CLOUDFLARE: &str = "@cf/baai/bge-m3";
 /// ones from Workers AI, so changing the provider keeps the index.
 ///
 /// People write the names in their settings, so they must not change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Before you add one, run `myctx embeddings check` with it, because its vectors have to match. Then add it to
+/// `docs/research/embedding-hosts.md` and `docs/server-installation.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray)]
 pub enum BgeM3Provider {
     DeepInfra,
     Novita,
@@ -23,13 +27,7 @@ pub enum BgeM3Provider {
 }
 
 impl BgeM3Provider {
-    pub const ALL: [Self; 5] = [
-        Self::DeepInfra,
-        Self::Novita,
-        Self::OpenRouter,
-        Self::OvhCloud,
-        Self::SiliconFlow,
-    ];
+    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
 
     /// Its name in the settings, in logs and in the output of commands.
     pub fn name(self) -> &'static str {
@@ -202,7 +200,10 @@ mod tests {
     #[test]
     fn the_names_in_the_settings_stay() {
         assert_eq!(
-            BgeM3Provider::ALL.map(BgeM3Provider::name),
+            BgeM3Provider::VARIANTS
+                .iter()
+                .map(|provider| provider.name())
+                .collect::<Vec<_>>(),
             [
                 "deepinfra",
                 "novita",
@@ -237,7 +238,7 @@ mod tests {
     #[test]
     fn providers_of_one_model_share_its_stored_vectors() -> Result<()> {
         let cloudflare = cloudflare()?;
-        BgeM3Provider::ALL.into_iter().for_each(|provider| {
+        BgeM3Provider::VARIANTS.iter().for_each(|&provider| {
             let other = EmbeddingProvider::BgeM3 {
                 provider,
                 token_file: token_file(),

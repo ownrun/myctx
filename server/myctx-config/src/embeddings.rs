@@ -24,13 +24,18 @@ pub struct EmbeddingsConfig {
 }
 
 fn bge_m3_provider(name: &str) -> Result<BgeM3Provider> {
-    BgeM3Provider::ALL
-        .into_iter()
+    BgeM3Provider::VARIANTS
+        .iter()
+        .copied()
         .find(|provider| provider.name() == name)
         .with_context(|| {
             format!(
                 "unknown MYCTX_EMBEDDING_PROVIDER, use one of: {}",
-                BgeM3Provider::ALL.map(BgeM3Provider::name).join(", ")
+                BgeM3Provider::VARIANTS
+                    .iter()
+                    .map(|provider| provider.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         })
 }
@@ -285,7 +290,7 @@ mod tests {
             })
         };
         let key = ("MYCTX_EMBEDDING_TOKEN_FILE", "/token");
-        BgeM3Provider::ALL.into_iter().try_for_each(|expected| {
+        BgeM3Provider::VARIANTS.iter().try_for_each(|&expected| {
             let backend = load(expected.name(), &[key])?.context("provider")?;
             assert!(matches!(&backend, EmbeddingBackend::BgeM3 { provider, .. } if *provider == expected));
             assert!(!backend.accepts_protected_inputs() && !backend.is_loopback());

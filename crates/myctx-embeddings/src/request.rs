@@ -118,6 +118,7 @@ impl EmbeddingProvider {
         }
         let mut bytes = Vec::new();
         while let Some(part) = response.chunk().await.map_err(failed)? {
+            // 32 bytes for each number of the longest vector.
             if bytes.len() + part.len() > 128 * 1024 * texts.len() {
                 return Err(EmbeddingError::Oversized);
             }
@@ -189,16 +190,16 @@ mod tests {
 
     // The saved vectors belong to exactly these requests. If one changes, the key of the model has to change too.
     #[test]
-    fn a_provider_of_its_own_gets_only_the_model_and_the_texts() -> Result<()> {
+    fn a_provider_of_ones_own_gets_only_the_model_and_the_texts() -> Result<()> {
         let provider = EmbeddingProvider::OpenAiCompatible {
-            endpoint: "https://encoder.example.com/v1/embeddings".parse()?,
+            endpoint: "https://embeddings.example.com/v1/embeddings".parse()?,
             place: ProviderPlace::Remote,
             model: "green".into(),
             dimensions: 384,
             token_file: None,
         };
         let (url, body) = request(&provider)?;
-        assert_eq!(url, "https://encoder.example.com/v1/embeddings");
+        assert_eq!(url, "https://embeddings.example.com/v1/embeddings");
         assert_eq!(
             body,
             json!({"model": "green", "input": ["a", "b"], "encoding_format": "float"})
@@ -247,7 +248,7 @@ mod tests {
         "https://api.siliconflow.com/v1/embeddings",
         "BAAI/bge-m3"
     )]
-    fn openrouter_must_avoid_companies_that_store_text(
+    fn each_provider_of_bge_m3_gets_its_own_request(
         #[case] provider: BgeM3Provider,
         #[case] endpoint: &str,
         #[case] model: &str,
