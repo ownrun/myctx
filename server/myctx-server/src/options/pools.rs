@@ -18,7 +18,7 @@ pub fn pool_options(config: &Config) -> Result<PoolOptions> {
     })
 }
 
-/// Empty if there is no limit. PostgreSQL and `quotas` in `myctx-records` read it.
+/// Empty if there is no limit.
 fn quotas_text(quotas: &QuotasConfig) -> Result<String> {
     if quotas == &QuotasConfig::default() {
         return Ok(String::new());

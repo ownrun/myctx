@@ -15,7 +15,7 @@ use myctx_db::db::DbPools;
 use myctx_records::signals::Signals;
 use myctx_schema_tests::enroll_embeddings;
 use myctx_search::embeddings::{model_identity, run_indexer};
-use myctx_search::options::{EmbeddingBackend, EncoderPlace};
+use myctx_search::options::{EmbeddingBackend, EncoderPlace, SearchOptions};
 use myctx_search::text::{Extractor, UnreadableFiles, next_candidate};
 use myctx_server::options::pool_options;
 use myctx_test_server::fixtures::{NewFile, TestServer, json_arr, json_str, json_uuid};
@@ -341,7 +341,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
     let index = run_until(
         env,
         run_indexer(
-            search_options(&env.config).profiles,
+            search_options(&env.config),
             env.pools.clone(),
             env.signals.clone(),
             stop,
@@ -525,7 +525,10 @@ async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result
     run_until(
         env,
         run_indexer(
-            [("default".parse()?, backend)].into(),
+            SearchOptions {
+                profiles: [("default".parse()?, backend)].into(),
+                ..Default::default()
+            },
             replacement.clone(),
             Signals::default(),
             stop,
@@ -590,7 +593,10 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     let profile: EmbeddingProfile = "default".parse()?;
     let index = |backend| {
         run_indexer(
-            [(profile.clone(), backend)].into(),
+            SearchOptions {
+                profiles: [(profile.clone(), backend)].into(),
+                ..Default::default()
+            },
             env.pools.clone(),
             env.signals.clone(),
             stop.clone(),
@@ -693,7 +699,10 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     let (_shutdown, stop) = watch::channel(false);
     let workers = || {
         run_indexer(
-            profiles.clone(),
+            SearchOptions {
+                profiles: profiles.clone(),
+                ..Default::default()
+            },
             env.pools.clone(),
             env.signals.clone(),
             stop.clone(),

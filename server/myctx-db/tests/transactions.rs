@@ -185,6 +185,11 @@ async fn the_pools_use_both_time_limits_of_their_options() -> Result<()> {
                     .await?;
                 assert_eq!(quotas, "{}");
             }
+            // The next one on the same connection has no person, and so no limits.
+            let left: String = sqlx::query_scalar("SELECT current_setting('myctx.quotas')")
+                .fetch_one(&mut *pools.begin_system_tx().await?)
+                .await?;
+            assert_eq!(left, "");
         }
         Ok(())
     })

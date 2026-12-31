@@ -171,7 +171,11 @@ async fn try_search(
     let permit = QUERY_SLOTS.try_acquire().ok()?;
     times.outcome = Some("budget_error");
     let started = Instant::now();
-    let reservation = quotas::reserve_embedding_bytes(pools, caller, None, query.len()).await;
+    let reservation = if options.limits_embeddings {
+        quotas::reserve_embedding_bytes(pools, caller, None, query.len()).await
+    } else {
+        Ok(true)
+    };
     times.budget = Some(started.elapsed());
     let reserved = reservation
         .map_err(|e| unavailable("budget", Some(&name), &e))

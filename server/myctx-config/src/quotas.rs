@@ -33,6 +33,15 @@ pub struct QuotasConfig {
     pub users: BTreeMap<Username, QuotaLimits>,
 }
 
+impl QuotasConfig {
+    pub fn limits_embeddings(&self) -> bool {
+        [&self.server, &self.per_user]
+            .into_iter()
+            .chain(self.users.values())
+            .any(|limits| limits.embedding_bytes.is_some())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

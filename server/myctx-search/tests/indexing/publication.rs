@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
 use myctx_schema_tests::enroll_embeddings;
 use myctx_search::embeddings::{model_identity, run_indexer};
-use myctx_search::options::{EmbeddingBackend, EncoderPlace};
+use myctx_search::options::{EmbeddingBackend, EncoderPlace, SearchOptions};
 use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, UserId};
 use serde_json::{Value, json};
 use sqlx::{Executor as _, PgPool};
@@ -53,7 +53,10 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
     let original = env.add_document("Original", "").await?;
     let (_shutdown, stop) = watch::channel(false);
     let worker = run_indexer(
-        [("default".parse()?, backend)].into(),
+        SearchOptions {
+            profiles: [("default".parse()?, backend)].into(),
+            ..Default::default()
+        },
         env.pools.clone(),
         env.signals.clone(),
         stop,
@@ -175,7 +178,10 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
     );
     let (_shutdown, stop) = watch::channel(false);
     let worker = run_indexer(
-        [("default".parse()?, backend)].into(),
+        SearchOptions {
+            profiles: [("default".parse()?, backend)].into(),
+            ..Default::default()
+        },
         env.pools.clone(),
         env.signals.clone(),
         stop,
@@ -273,7 +279,10 @@ pub async fn long_text(env: &StoreFixture) -> Result<()> {
     let (_shutdown, stop) = watch::channel(false);
     let run = || {
         anyhow::Ok(run_indexer(
-            [("default".parse()?, backend.clone())].into(),
+            SearchOptions {
+                profiles: [("default".parse()?, backend.clone())].into(),
+                ..Default::default()
+            },
             env.pools.clone(),
             env.signals.clone(),
             stop.clone(),

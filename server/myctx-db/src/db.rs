@@ -250,9 +250,9 @@ impl DbPools {
         Err(refused)
     }
 
-    /// The text that each transaction of a person gets as `myctx.quotas`.
-    pub fn quotas(&self) -> &str {
-        &self.quotas
+    /// Whether there are limits that PostgreSQL enforces.
+    pub fn has_quotas(&self) -> bool {
+        !self.quotas.is_empty()
     }
 
     pub async fn close(&self) {
