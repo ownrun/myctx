@@ -56,11 +56,16 @@ BEGIN
     PERFORM pg_temp.same(format('another one with %s', item.account), context.my_account_access(mail), item.account);
   END LOOP;
 
+  PERFORM pg_temp.assistant(mom, 'app');
+  PERFORM pg_temp.same('ask before the limit', pg_temp.want('use_account', vault), 'pending');
+  asked := pg_temp.request('use_account');
+
   -- An assistant with a selection and an app that cannot be identified learn nothing, also not from a question.
   PERFORM pg_temp.console(mom);
   PERFORM context.set_account_access(mail, 'allow'), context.set_agent_account(aid, mail, NULL);
   SELECT access_revision INTO rev FROM context.agents WHERE agent_id = aid;
   PERFORM pg_temp.same('limit it', context.set_agent_access(aid, rev, true, 'edit', '{}', '{}')::text, 'true');
+  PERFORM pg_temp.same('the limit ends its question', context.answer_request(asked, true)::text, NULL);
   FOR item IN SELECT * FROM (VALUES ('app', 'context:read,context:write'), ('external-as', 'context:read,context:write'),
       ('other', 'vault:read,vault:write')) x (app, scopes) LOOP
     PERFORM pg_temp.assistant(mom, item.app, item.scopes);
@@ -75,6 +80,7 @@ BEGIN
     (SELECT agent_id FROM context.agents WHERE client_id = 'external-as'), mail, 'allow')::text, 'false');
   -- Without the selection the settings count again.
   PERFORM context.set_agent_access(aid, rev + 1, false, 'edit', NULL, NULL);
+  PERFORM pg_temp.same('the question stays ended', context.answer_request(asked, true)::text, NULL);
   PERFORM pg_temp.assistant(mom, 'app');
   PERFORM pg_temp.same('no selection any more', pg_temp.sees(), 'Mail allow, Vault ask; uses Mail');
 
