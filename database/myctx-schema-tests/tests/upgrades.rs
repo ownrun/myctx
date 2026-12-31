@@ -1963,3 +1963,41 @@ async fn migrations_build_the_tables_that_the_files_show() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn an_entry_about_missing_contents_stops_the_way_back() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect_owner(db).await?;
+        let to_before = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20270116000001),
+            dry_run: false,
+            yes: true,
+        };
+        sqlx::raw_sql(
+            "INSERT INTO context.audit_log (table_name, action, record_id, space)
+             VALUES ('context.records', 'MISSING', uuidv7(), 'mom')",
+        )
+        .execute(&owner)
+        .await?;
+        let error = cmd_revert(&owner, &to_before)
+            .await
+            .err()
+            .context("reverted an entry that the old version cannot keep")?;
+        assert!(
+            format!("{error:#}").contains("contents of files are missing"),
+            "{error:#}"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM context.audit_log")
+                .fetch_one(&owner)
+                .await?,
+            1
+        );
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
