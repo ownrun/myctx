@@ -6,9 +6,10 @@ use crate::auth::ClientAuthMethod;
 
 impl Config {
     pub fn verify_runtime_prereqs(&self) -> Result<()> {
-        if self.embeddings.mode != EmbeddingMode::Off && self.secrets.embedding_profiles.is_empty()
-        {
-            anyhow::bail!("embeddings require a provider in the service environment");
+        if self.embeddings.mode != EmbeddingMode::Off && self.embeddings.profiles.is_empty() {
+            anyhow::bail!(
+                "embeddings require a provider in config.toml, in [embeddings.profiles.default]"
+            );
         }
         self.auth.providers.iter().try_for_each(|provider| {
             if provider.client_auth != ClientAuthMethod::None {

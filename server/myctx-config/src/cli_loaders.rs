@@ -4,6 +4,9 @@ use myctx_types::StoreName;
 use serde::Deserialize;
 
 use crate::auth::resolve_raw_auth;
+use crate::embeddings::{
+    EmbeddingsConfig, RawEmbeddingsConfig, refuse_old_variables, resolve_raw_embeddings,
+};
 use crate::files::{
     EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget, FilesConfig,
     FilesValidationMode, LocalStoreQualifyConfig, RawFilesConfig, RecipientPolicy,
@@ -19,6 +22,12 @@ use crate::{Config, RawConfig, one_table};
 struct RawFilesOnlyConfig {
     #[serde(default)]
     files: RawFilesConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawEmbeddingsOnlyConfig {
+    #[serde(default)]
+    embeddings: RawEmbeddingsConfig,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -142,6 +151,16 @@ impl Config {
     pub fn load_files_only() -> Result<FilesConfig> {
         let toml_str = Self::read_config_toml()?.contents;
         Self::from_toml_files_only(&toml_str)
+    }
+
+    /// Only `[embeddings]`, for the commands of the database owner. They need no other setting or secret.
+    pub fn load_embeddings_only() -> Result<EmbeddingsConfig> {
+        refuse_old_variables(|name| std::env::var(name).ok())?;
+        let config = Self::read_config_toml()?;
+        let raw: RawEmbeddingsOnlyConfig = crate::parse_toml(&config.contents)
+            .context("failed to parse [embeddings] in config.toml")?;
+        config.refuse_open_secret(raw.embeddings.has_token())?;
+        resolve_raw_embeddings(raw.embeddings)
     }
 
     /// Pure/testable strict `[files]`-only loader (no DB, OAuth, S3, or identity secrets required).
@@ -359,7 +378,7 @@ impl Config {
             files,
             connectors: one_table(raw.connectors, raw.plugins, raw.sources)?,
             worker: raw.worker,
-            embeddings: raw.embeddings,
+            embeddings: resolve_raw_embeddings(raw.embeddings)?,
             quotas: raw.quotas,
             secrets,
         };

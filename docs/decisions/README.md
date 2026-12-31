@@ -28,3 +28,4 @@ Why myctx is built as it is. [Contributing](../../CONTRIBUTING.md#propose-a-desi
 | 0021 | [Give each crate one question and one promise](0021-crate-layering.md) | Accepted |
 | 0022 | [Let assistants work with connected accounts](0022-connected-accounts.md) | Accepted |
 | 0023 | [Give assistants one search, and say what is slow](0023-tools-for-assistants.md) | Accepted |
+| 0024 | [Keep the settings and secrets of the server in one file](0024-one-settings-file.md) | Accepted |

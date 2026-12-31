@@ -5,14 +5,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::options::{S3AccessKeyId, S3Credentials, S3SecretAccessKey, S3SessionToken};
-use myctx_embeddings::EmbeddingProvider;
-use myctx_search::options::EmbeddingMode;
 use myctx_secret::SecretText;
-use myctx_types::{EmbeddingProfile, StoreName};
+use myctx_types::StoreName;
 use zeroize::Zeroizing;
 
 use crate::auth::{AuthConfig, ClientAuthMethod};
-use crate::embeddings::embedding_profiles;
 use crate::secret_file::{SecretFileError, read_secret_file};
 
 /// Per-store secret bundle (S3 credentials and `age` private identities, never persisted in TOML).
@@ -22,10 +19,9 @@ pub struct StoreSecrets {
     pub identities: Option<AgeIdentities>,
 }
 
-/// Runtime secrets loaded strictly from environment variables or `*_FILE` paths (never in TOML).
+/// The secrets that still come from variables or `*_FILE` paths. Decision 0024 moves them to config.toml.
 #[derive(Debug, Clone)]
 pub struct RuntimeSecrets {
-    pub embedding_profiles: BTreeMap<EmbeddingProfile, EmbeddingProvider>,
     /// As the administrator entered it. `DatabaseUrl` of `myctx-database` makes it fit for `sqlx`.
     pub db_url: SecretText,
     /// Per-provider confidential OIDC client secrets keyed by `OidcProviderId` string.
@@ -46,7 +42,6 @@ impl RuntimeSecrets {
             oidc_client_secrets: HashMap::new(),
             introspection_client_secret: None,
             main_key: None,
-            embedding_profiles: Default::default(),
             store_secrets: HashMap::new(),
         }
     }
@@ -56,11 +51,8 @@ impl RuntimeSecrets {
         auth: &AuthConfig,
         s3_stores: &[StoreName],
         encrypted_stores: &BTreeMap<StoreName, ClassicalKeys>,
-        embeddings: EmbeddingMode,
     ) -> Result<Self> {
-        load_runtime_secrets_with(auth, s3_stores, encrypted_stores, embeddings, |k| {
-            std::env::var(k).ok()
-        })
+        load_runtime_secrets_with(auth, s3_stores, encrypted_stores, |k| std::env::var(k).ok())
     }
 
     pub fn s3_credentials(&self, store: &StoreName) -> Option<&S3Credentials> {
@@ -168,7 +160,6 @@ pub fn load_runtime_secrets_with(
     auth: &AuthConfig,
     s3_stores: &[StoreName],
     encrypted_stores: &BTreeMap<StoreName, ClassicalKeys>,
-    embeddings: EmbeddingMode,
     lookup_var: impl Fn(&str) -> Option<String>,
 ) -> Result<RuntimeSecrets> {
     // Others may read this file: `prepare.py` makes it so, because the user in the container is not its owner.
@@ -220,7 +211,6 @@ pub fn load_runtime_secrets_with(
     let store_secrets = resolve_all_store_secrets(s3_stores, encrypted_stores, &lookup_var)?;
 
     Ok(RuntimeSecrets {
-        embedding_profiles: embedding_profiles(embeddings, &lookup_var)?,
         db_url,
         oidc_client_secrets,
         introspection_client_secret,

@@ -1,0 +1,46 @@
+# Keep the settings and secrets of the server in one file
+
+**Accepted.** [Building it](#building) says what is there already.
+
+## 1. Context
+
+The settings of the server are in `config.toml`, but its secrets are not. Each one has a variable, and most have a second one with `_FILE` that names a file. So:
+
+- One model for embeddings needs up to four variables beside the table `[embeddings]`, and a second model needs four more with other names.
+- Compose mounts each secret as a file of its own, and each file needs the right owner and mode.
+- The code carries paths and the names of variables around, only to read a token later and to name it in an error.
+- Nobody can protect all secrets at once, because they are in many places.
+
+## 2. Decision
+
+**`config.toml` has all settings of the server, also the secrets, first as plain text.** Each secret is next to what it belongs to: the token of a model in the table of that model.
+
+- **A secret has only one place.** If an old variable is still set, the server does not start and says where the value belongs now.
+- **The server does not start if the file has a secret and everybody on the machine can use the file.** A group may read it.
+- **No error shows a secret,** also if somebody forgot the quotes.
+- **The main key stays outside.** The backup has `config.toml` and the database, and the main key opens what is encrypted in that database.
+- **The database owner has its own login.** `DATABASE_URL` and the passwords of the setup are not settings of the server.
+
+**The next step is to encrypt the file.** It gets a decision of its own. One file with everything in it is what makes that simple.
+
+## 3. Alternatives
+
+- **Encrypt first, in a second file only for secrets.** Then a model has its address in one file and its token in another one, and both must fit together.
+- **Keep the variables beside the file.** Then nobody knows which value counts.
+
+## 4. Consequences
+
+- Until the file is encrypted, whoever reads it or a backup of it has the secrets in it. Before, a backup of `config.toml` had none. So backups must be encrypted, as the guide already says.
+- Commands of the database owner that need a setting with a secret beside it get the file from the administrator.
+
+<a name="building"></a>
+
+## 5. Building it
+
+Each step is a pull request of its own:
+
+1. The providers of embeddings and their tokens. This is built.
+2. The secrets of sign-in providers and of token introspection.
+3. The keys of S3 stores.
+4. The address of the database.
+5. The private keys of encrypted file stores. **Open:** in plain text, a backup would have them next to the files that they open. So this step waits for the encryption of the file, unless we decide otherwise.

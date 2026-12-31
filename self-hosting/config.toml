@@ -1,9 +1,10 @@
 # Configuration for `myctx` (`/etc/myctx/config.toml`).
-# Without a file mount, MYCTX_CONFIG_TOML supplies this non-secret TOML inline.
+# Without a file mount, MYCTX_CONFIG_TOML supplies this TOML inline.
 # It takes precedence over MYCTX_CONFIG. Omit it entirely for file-based loading.
 #
 # External MCP-capable OAuth 2.1 Authorization Server + OIDC IdP mode (RFC 9728).
-# Secrets NEVER live in TOML. Pass runtime env vars (inline or `*_FILE`):
+# The tokens of [embeddings] are in this file. Then only the user or the group of myctx may read it, or the server
+# does not start. The other secrets are still variables (inline or `*_FILE`):
 #   MYCTX_DB_URL=postgresql:///context?host=/run/postgresql   # or MYCTX_DB_URL_FILE=...
 #   MYCTX_MAIN_KEY_FILE=/etc/myctx/main_key         # for [connectors] and sensitive records
 #   RUST_LOG=info,myctx=info,sqlx=warn
@@ -122,16 +123,27 @@ fresh_auth_ttl = "10m"               # fresh-auth window for sensitive Account a
 # poll_interval = "2s"               # from "1s" to "30s"
 
 # Optional semantic search. See docs/operations/search.md#optional-semantic-search.
-# Optional extra profiles in the deployment environment (outside TOML).
-# MYCTX_EMBEDDING_PROFILES=green
-# MYCTX_PROFILE_GREEN_EMBEDDING_URL=https://encoder.example.com/v1/embeddings
-# MYCTX_PROFILE_GREEN_EMBEDDING_MODEL=example-v2
-# MYCTX_PROFILE_GREEN_EMBEDDING_DIMENSIONS=768
-# Or name a host of BGE-M3 and its key file, instead of the three settings above.
-# MYCTX_PROFILE_GREEN_EMBEDDING_PROVIDER=deepinfra
-# MYCTX_PROFILE_GREEN_EMBEDDING_TOKEN_FILE=/etc/myctx/green_token
 # [embeddings]
 # mode = "fallback"
+#
+# [embeddings.profiles.default]
+# provider = "bge-m3"
+# host = "deepinfra"                 # "deepinfra" | "novita" | "openrouter" | "ovhcloud" | "siliconflow"
+# token = "..."
+#
+# # Or Cloudflare Workers AI:
+# # provider = "cloudflare"
+# # account_id = "0123456789abcdef0123456789abcdef"
+# # token = "..."
+#
+# # A second model, only while you change to it:
+# [embeddings.profiles.green]
+# provider = "compatible"            # any encoder with the API of OpenAI
+# url = "https://encoder.example.com/v1/embeddings"
+# model = "example-v2"
+# dimensions = 768
+# token = "..."                      # leave it out if the encoder needs none
+# trusted_local = false              # true only for an encoder on this machine that keeps all texts here
 
 # Optional usage limits. See docs/operations/quotas.md for accounting rules.
 # [quotas]

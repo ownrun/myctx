@@ -133,6 +133,7 @@ pub enum EmbeddingProvider {
         endpoint: Endpoint,
         model: ModelName,
         dimensions: EmbeddingDimensions,
+        /// Only this one can work without a token.
         token: Option<EmbeddingToken>,
     },
 }
@@ -194,8 +195,8 @@ impl EmbeddingProvider {
         matches!(self, Self::OpenAiCompatible { endpoint, .. } if endpoint.trusted)
     }
 
-    /// Only a provider of one's own can work without a token.
-    pub fn with_token(mut self, new: EmbeddingToken) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_token(mut self, new: EmbeddingToken) -> Self {
         let (Self::Cloudflare { token, .. }
         | Self::BgeM3 { token, .. }
         | Self::OpenAiCompatible { token, .. }) = &mut self;

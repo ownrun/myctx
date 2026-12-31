@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use myctx_embeddings::{
@@ -7,190 +6,138 @@ use myctx_embeddings::{
     Endpoint, ModelName,
 };
 use myctx_search::options::EmbeddingMode;
+use myctx_secret::SecretText;
 use myctx_types::EmbeddingProfile;
 use serde::Deserialize;
+use url::Url;
 
-use crate::secret_file::read_secret_file;
-
-#[derive(Debug, Clone, Copy, Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Default)]
 pub struct EmbeddingsConfig {
     pub mode: EmbeddingMode,
+    pub profiles: BTreeMap<EmbeddingProfile, EmbeddingProvider>,
 }
 
-/// A provider without its token, so that commands that ask it nothing need no access to the file.
-#[derive(Debug)]
-pub struct EmbeddingSettings {
-    pub provider: EmbeddingProvider,
-    token_file: Option<PathBuf>,
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct RawEmbeddingsConfig {
+    mode: EmbeddingMode,
+    profiles: BTreeMap<EmbeddingProfile, RawProvider>,
 }
 
-impl EmbeddingSettings {
-    /// Reads the file with the token, if the provider has one.
-    pub fn load_provider(&self) -> Result<EmbeddingProvider> {
-        let provider = self.provider.clone();
-        Ok(match &self.token_file {
-            Some(path) => provider.with_token(read_token(path)?),
-            None => provider,
+impl RawEmbeddingsConfig {
+    pub(crate) fn has_token(&self) -> bool {
+        self.profiles
+            .values()
+            .any(|provider| !matches!(provider, RawProvider::Compatible { token: None, .. }))
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "provider", rename_all = "kebab-case", deny_unknown_fields)]
+enum RawProvider {
+    BgeM3 {
+        host: String,
+        token: SecretText,
+    },
+    Cloudflare {
+        account_id: SecretText,
+        token: SecretText,
+    },
+    /// Speaks the API of OpenAI.
+    Compatible {
+        url: String,
+        model: String,
+        dimensions: usize,
+        token: Option<SecretText>,
+        /// It may get protected texts.
+        #[serde(default)]
+        trusted_local: bool,
+    },
+}
+
+impl RawProvider {
+    fn resolve(self) -> Result<EmbeddingProvider> {
+        let checked = |token| EmbeddingToken::try_new(token).context("invalid token");
+        Ok(match self {
+            Self::BgeM3 { host, token } => EmbeddingProvider::BgeM3 {
+                // Without the value, because it can be the token in the wrong place.
+                provider: host.parse().ok().with_context(|| {
+                    format!(
+                        "unknown host, use one of: {}",
+                        BgeM3Provider::NAMES.join(", ")
+                    )
+                })?,
+                token: Some(checked(token)?),
+            },
+            Self::Cloudflare { account_id, token } => EmbeddingProvider::Cloudflare {
+                account_id: CloudflareAccountId::try_new(account_id)
+                    .context("invalid account_id")?,
+                token: Some(checked(token)?),
+            },
+            Self::Compatible {
+                url,
+                model,
+                dimensions,
+                token,
+                trusted_local,
+            } => {
+                let url = Url::parse(&url).context("invalid url")?;
+                let endpoint = if trusted_local {
+                    Endpoint::trusted_local(url)
+                } else {
+                    Endpoint::new(url)
+                };
+                EmbeddingProvider::OpenAiCompatible {
+                    endpoint: endpoint.context("invalid url")?,
+                    model: ModelName::try_new(model).context("invalid model")?,
+                    dimensions: EmbeddingDimensions::try_new(dimensions)
+                        .context("invalid dimensions")?,
+                    token: token.map(checked).transpose()?,
+                }
+            }
         })
     }
 }
 
-/// The owner commands read only these, without the other settings.
-pub fn embedding_settings_from_env() -> Result<BTreeMap<EmbeddingProfile, EmbeddingSettings>> {
-    embedding_settings(&|key| std::env::var(key).ok())
-}
-
-/// While embeddings are off, a wrong setting is still an error, but nobody needs the tokens.
-pub(crate) fn embedding_profiles(
-    mode: EmbeddingMode,
-    lookup: &impl Fn(&str) -> Option<String>,
-) -> Result<BTreeMap<EmbeddingProfile, EmbeddingProvider>> {
-    let settings = embedding_settings(lookup)?;
-    if mode == EmbeddingMode::Off {
-        return Ok(BTreeMap::new());
-    }
-    settings
+/// While embeddings are off, a wrong setting is still an error.
+pub(crate) fn resolve_raw_embeddings(raw: RawEmbeddingsConfig) -> Result<EmbeddingsConfig> {
+    let profiles = raw
+        .profiles
         .into_iter()
-        .map(|(name, settings)| {
-            let provider = settings
-                .load_provider()
-                .with_context(|| format!("invalid embedding profile {name}"))?;
+        .map(|(name, provider)| {
+            let provider = provider
+                .resolve()
+                .with_context(|| format!("[embeddings.profiles.{name}]"))?;
             Ok((name, provider))
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok(EmbeddingsConfig {
+        mode: raw.mode,
+        profiles,
+    })
 }
 
-fn embedding_settings(
-    lookup: &impl Fn(&str) -> Option<String>,
-) -> Result<BTreeMap<EmbeddingProfile, EmbeddingSettings>> {
-    let mut profiles = BTreeMap::new();
-    if let Some(settings) = load(lookup)? {
-        profiles.insert("default".parse()?, settings);
+/// Until v0.2.0 these were variables. Ignoring one would turn off the search by meaning without a word.
+pub(crate) fn refuse_old_variables(lookup_var: impl Fn(&str) -> Option<String>) -> Result<()> {
+    let found = [
+        "MYCTX_EMBEDDING_PROVIDER",
+        "MYCTX_EMBEDDING_TOKEN_FILE",
+        "MYCTX_EMBEDDING_URL",
+        "MYCTX_LOCAL_EMBEDDING_URL",
+        "MYCTX_EMBEDDING_MODEL",
+        "MYCTX_EMBEDDING_DIMENSIONS",
+        "MYCTX_CLOUDFLARE_ACCOUNT_ID",
+        "MYCTX_WORKERS_AI_TOKEN_FILE",
+        "MYCTX_EMBEDDING_PROFILES",
+    ]
+    .into_iter()
+    .find(|name| lookup_var(name).is_some_and(|value| !value.trim().is_empty()));
+    if let Some(name) = found {
+        anyhow::bail!(
+            "{name} is no longer read. Move the provider and its token to [embeddings.profiles.default] in config.toml and remove the variable. The changelog has an example"
+        );
     }
-    if let Some(names) = lookup("MYCTX_EMBEDDING_PROFILES") {
-        names.split(',').map(str::trim).try_for_each(|name| {
-            let name = EmbeddingProfile::try_new(name)?;
-            anyhow::ensure!(
-                name.as_str() != "default" && !profiles.contains_key(&name),
-                "invalid or duplicate embedding profile"
-            );
-            let prefix = format!("MYCTX_PROFILE_{}_", name.as_str().to_ascii_uppercase());
-            let settings =
-                load(&|key| lookup(&format!("{prefix}{}", key.trim_start_matches("MYCTX_"))))
-                    .with_context(|| format!("invalid embedding profile {name}"))?
-                    .with_context(|| format!("missing settings for embedding profile {name}"))?;
-            profiles.insert(name, settings);
-            anyhow::Ok(())
-        })?;
-    }
-    Ok(profiles)
-}
-
-fn read_token(path: &Path) -> Result<EmbeddingToken> {
-    read_secret_file(path)
-        .map_err(anyhow::Error::from)
-        .and_then(|token| Ok(EmbeddingToken::try_new(token.expose().trim().into())?))
-        .context("failed to read the file with the embedding token")
-}
-
-fn token_file(setting: &str, path: String) -> Result<PathBuf> {
-    let path = PathBuf::from(path);
-    anyhow::ensure!(path.is_absolute(), "{setting} must be an absolute path");
-    Ok(path)
-}
-
-fn load(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<EmbeddingSettings>> {
-    let account = lookup("MYCTX_CLOUDFLARE_ACCOUNT_ID");
-    let file = lookup("MYCTX_WORKERS_AI_TOKEN_FILE");
-    let local_url = lookup("MYCTX_LOCAL_EMBEDDING_URL");
-    let url = lookup("MYCTX_EMBEDDING_URL");
-    anyhow::ensure!(
-        local_url.is_none() || url.is_none(),
-        "configure only one embedding URL"
-    );
-    let has_url = local_url.is_some() || url.is_some();
-    let model = lookup("MYCTX_EMBEDDING_MODEL");
-    let dimensions = lookup("MYCTX_EMBEDDING_DIMENSIONS");
-    let key = lookup("MYCTX_EMBEDDING_TOKEN_FILE");
-    let (provider, token_file) = if let Some(name) = lookup("MYCTX_EMBEDDING_PROVIDER") {
-        anyhow::ensure!(
-            account.is_none() && file.is_none() && !has_url,
-            "configure only one embedding provider"
-        );
-        anyhow::ensure!(
-            model.is_none() && dimensions.is_none(),
-            "MYCTX_EMBEDDING_PROVIDER sets the model and its dimensions"
-        );
-        let provider = EmbeddingProvider::BgeM3 {
-            provider: name.parse().ok().with_context(|| {
-                format!(
-                    "unknown MYCTX_EMBEDDING_PROVIDER, use one of: {}",
-                    BgeM3Provider::NAMES.join(", ")
-                )
-            })?,
-            token: None,
-        };
-        let file = token_file(
-            "MYCTX_EMBEDDING_TOKEN_FILE",
-            key.context("missing MYCTX_EMBEDDING_TOKEN_FILE")?,
-        )?;
-        (provider, Some(file))
-    } else if has_url || model.is_some() || dimensions.is_some() || key.is_some() {
-        anyhow::ensure!(
-            account.is_none() && file.is_none(),
-            "configure only one embedding provider"
-        );
-        let endpoint = match local_url {
-            Some(url) => url
-                .parse()
-                .map_err(anyhow::Error::from)
-                .and_then(|url| Ok(Endpoint::trusted_local(url)?))
-                .context("invalid MYCTX_LOCAL_EMBEDDING_URL")?,
-            None => url
-                .context("missing MYCTX_EMBEDDING_URL")?
-                .parse()
-                .map_err(anyhow::Error::from)
-                .and_then(|url| Ok(Endpoint::new(url)?))
-                .context("invalid MYCTX_EMBEDDING_URL")?,
-        };
-        let provider = EmbeddingProvider::OpenAiCompatible {
-            endpoint,
-            model: model
-                .and_then(|name| ModelName::try_new(name).ok())
-                .context("missing MYCTX_EMBEDDING_MODEL")?,
-            dimensions: dimensions
-                .context("missing MYCTX_EMBEDDING_DIMENSIONS")?
-                .parse()
-                .map_err(anyhow::Error::from)
-                .and_then(|number| Ok(EmbeddingDimensions::try_new(number)?))
-                .context("invalid MYCTX_EMBEDDING_DIMENSIONS")?,
-            token: None,
-        };
-        (
-            provider,
-            key.map(|path| token_file("MYCTX_EMBEDDING_TOKEN_FILE", path))
-                .transpose()?,
-        )
-    } else if account.is_some() || file.is_some() {
-        let account_id = account.context("missing MYCTX_CLOUDFLARE_ACCOUNT_ID")?;
-        let provider = EmbeddingProvider::Cloudflare {
-            account_id: CloudflareAccountId::try_new(account_id.into())
-                .context("invalid MYCTX_CLOUDFLARE_ACCOUNT_ID")?,
-            token: None,
-        };
-        let file = token_file(
-            "MYCTX_WORKERS_AI_TOKEN_FILE",
-            file.context("missing MYCTX_WORKERS_AI_TOKEN_FILE")?,
-        )?;
-        (provider, Some(file))
-    } else {
-        return Ok(None);
-    };
-    Ok(Some(EmbeddingSettings {
-        provider,
-        token_file,
-    }))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -199,189 +146,155 @@ mod tests {
 
     use super::*;
 
-    /// Reads the settings of a provider of one's own, with these besides.
-    fn own(settings: &[(&str, &str)]) -> Result<Option<EmbeddingSettings>> {
-        load(&|key| {
-            settings
-                .iter()
-                .chain(&[
-                    ("MYCTX_EMBEDDING_MODEL", "local"),
-                    ("MYCTX_EMBEDDING_DIMENSIONS", "384"),
-                ])
-                .find(|(name, _)| *name == key)
-                .map(|(_, value)| (*value).to_owned())
-        })
+    fn load(toml: &str) -> Result<EmbeddingsConfig> {
+        resolve_raw_embeddings(crate::parse_toml(toml)?)
     }
 
-    const LOCAL: &str = "http://127.0.0.1:8080/v1/embeddings";
-
-    #[rstest]
-    #[case::empty(&[("MYCTX_EMBEDDING_URL", "")], "invalid MYCTX_EMBEDDING_URL: relative URL without a base")]
-    #[case::empty_local(&[("MYCTX_LOCAL_EMBEDDING_URL", "")], "invalid MYCTX_LOCAL_EMBEDDING_URL: relative URL without a base")]
-    #[case::twice(&[("MYCTX_EMBEDDING_URL", LOCAL), ("MYCTX_WORKERS_AI_TOKEN_FILE", "/secret")], "configure only one embedding provider")]
-    #[case::two_urls(&[("MYCTX_EMBEDDING_URL", LOCAL), ("MYCTX_LOCAL_EMBEDDING_URL", LOCAL)], "configure only one embedding URL")]
-    #[case::unsafe_url(&[("MYCTX_EMBEDDING_URL", "http://example.com")], "invalid MYCTX_EMBEDDING_URL: must be HTTPS or loopback HTTP, without credentials, query or fragment")]
-    #[case::not_local(&[("MYCTX_LOCAL_EMBEDDING_URL", "https://example.com")], "invalid MYCTX_LOCAL_EMBEDDING_URL: must be a loopback endpoint")]
-    #[case::no_model(&[("MYCTX_EMBEDDING_URL", LOCAL), ("MYCTX_EMBEDDING_MODEL", " ")], "missing MYCTX_EMBEDDING_MODEL")]
-    #[case::dimensions(&[("MYCTX_EMBEDDING_URL", LOCAL), ("MYCTX_EMBEDDING_DIMENSIONS", "1")], "invalid MYCTX_EMBEDDING_DIMENSIONS: must be between 2 and 4096, not 1.")]
-    #[case::relative(&[("MYCTX_EMBEDDING_URL", LOCAL), ("MYCTX_EMBEDDING_TOKEN_FILE", "token")], "MYCTX_EMBEDDING_TOKEN_FILE must be an absolute path")]
-    fn a_wrong_setting_is_refused(#[case] settings: &[(&str, &str)], #[case] expected: &str) {
-        let error = own(settings).err().map(|error| format!("{error:#}"));
-        assert_eq!(error.as_deref(), Some(expected));
+    fn default_profile(settings: &str) -> Result<EmbeddingProvider> {
+        load(&format!("[profiles.default]\n{settings}"))?
+            .profiles
+            .remove("default")
+            .context("no profile")
     }
 
+    const OWN: &str = "provider='compatible'\nmodel='local'\ndimensions=384\n";
+
     #[rstest]
-    #[case(
-        "0123456789abcdef0123456789abcdef",
-        "token",
-        "MYCTX_WORKERS_AI_TOKEN_FILE must be an absolute path"
+    #[case::empty("url=''", "invalid url: relative URL without a base")]
+    #[case::unsafe_url(
+        "url='http://example.com'",
+        "invalid url: must be HTTPS or loopback HTTP, without credentials, query or fragment"
     )]
-    #[case(
-        "boat 7341",
-        "/token",
-        "invalid MYCTX_CLOUDFLARE_ACCOUNT_ID: must have 32 characters, each 0 to 9 or a to f"
+    #[case::not_local(
+        "url='https://example.com'\ntrusted_local=true",
+        "invalid url: must be a loopback endpoint"
     )]
-    fn a_wrong_setting_for_cloudflare_is_refused(
-        #[case] account: &str,
-        #[case] file: &str,
-        #[case] expected: &str,
-    ) {
-        let loaded = load(&|key| match key {
-            "MYCTX_CLOUDFLARE_ACCOUNT_ID" => Some(account.into()),
-            "MYCTX_WORKERS_AI_TOKEN_FILE" => Some(file.into()),
-            _ => None,
-        });
-        let error = loaded.err().map(|error| format!("{error:#}"));
-        assert_eq!(error.as_deref(), Some(expected));
-    }
-
-    /// It must not look as if there were no provider at all.
-    #[test]
-    fn a_setting_alone_is_refused() {
-        [
-            ("MYCTX_EMBEDDING_MODEL", "local"),
-            ("MYCTX_EMBEDDING_DIMENSIONS", "384"),
-            ("MYCTX_EMBEDDING_TOKEN_FILE", "/token"),
-            (
-                "MYCTX_CLOUDFLARE_ACCOUNT_ID",
-                "0123456789abcdef0123456789abcdef",
-            ),
-            ("MYCTX_WORKERS_AI_TOKEN_FILE", "/token"),
-        ]
-        .into_iter()
-        .for_each(|(name, value)| {
-            assert!(
-                load(&|key| (key == name).then(|| value.into())).is_err(),
-                "{name}"
-            );
-        });
+    #[case::empty_token("url='http://127.0.0.1/v1'\ntoken=''", "invalid token: it is empty")]
+    fn a_wrong_setting_is_refused(#[case] settings: &str, #[case] reason: &str) -> Result<()> {
+        let error = default_profile(&format!("{OWN}{settings}"));
+        let error = error.err().context("it was accepted")?;
+        assert_eq!(
+            format!("{error:#}"),
+            format!("[embeddings.profiles.default]: {reason}")
+        );
+        Ok(())
     }
 
     #[rstest]
-    #[case("MYCTX_EMBEDDING_URL", false)]
-    #[case("MYCTX_LOCAL_EMBEDDING_URL", true)]
+    #[case::no_provider("token='DEMO-token'", "missing field `provider`")]
+    #[case::no_token("provider='bge-m3'\nhost='novita'", "missing field `token`")]
+    #[case::other_field(
+        "provider='bge-m3'\nhost='novita'\ntoken='DEMO-token'\nmodel='other'",
+        "unknown field `model`"
+    )]
+    #[case::host(
+        "provider='bge-m3'\nhost='DEMO-token'\ntoken='DEMO-token'",
+        "unknown host, use one of: deepinfra, novita, openrouter, ovhcloud, siliconflow"
+    )]
+    #[case::line_break(
+        "provider='bge-m3'\nhost='novita'\ntoken=\"DEMO-token\\nDEMO-other\"",
+        "such as a line break"
+    )]
+    #[case::token_is_a_number(
+        "provider='bge-m3'\nhost='novita'\ntoken=7341",
+        "a secret must be a text in quotes"
+    )]
+    #[case::account(
+        "provider='cloudflare'\naccount_id='DEMO boat'\ntoken='DEMO-token'",
+        "invalid account_id: must have 32 characters, each 0 to 9 or a to f"
+    )]
+    #[case::dimensions(
+        "provider='compatible'\nurl='http://127.0.0.1/v1'\nmodel='local'\ndimensions=1",
+        "invalid dimensions: must be between 2 and 4096, not 1."
+    )]
+    #[case::model(
+        "provider='compatible'\nurl='http://127.0.0.1/v1'\nmodel=' '\ndimensions=384",
+        "invalid model"
+    )]
+    fn an_error_says_what_is_wrong_without_the_token(
+        #[case] settings: &str,
+        #[case] reason: &str,
+    ) -> Result<()> {
+        let error = default_profile(settings).err().context("it was accepted")?;
+        let shown = format!("{error:#}");
+        assert!(shown.contains(reason), "{shown}");
+        assert!(
+            !shown.contains("DEMO") && !shown.contains("7341"),
+            "{shown}"
+        );
+        Ok(())
+    }
+
+    #[rstest]
+    #[case("", false)]
+    #[case("trusted_local=true", true)]
     fn protected_inputs_require_a_designated_local_provider(
-        #[case] name: &str,
+        #[case] setting: &str,
         #[case] trusted: bool,
     ) -> Result<()> {
-        let EmbeddingSettings {
-            provider,
-            token_file,
-        } = own(&[(name, LOCAL), ("MYCTX_EMBEDDING_TOKEN_FILE", "/keys/own")])?
-            .context("provider")?;
+        let provider = default_profile(&format!("{OWN}url='http://127.0.0.1/v1'\n{setting}"))?;
         assert_eq!(provider.accepts_protected_inputs(), trusted);
         assert_eq!((provider.model(), provider.dimensions()), ("local", 384));
-        assert_eq!(token_file.as_deref(), Some(Path::new("/keys/own")));
         Ok(())
     }
 
     #[test]
-    fn a_provider_of_bge_m3_needs_only_a_key() -> Result<()> {
-        let load = |name: &str, extra: &[(&str, &str)]| {
-            load(&|k| {
-                [("MYCTX_EMBEDDING_PROVIDER", name)]
-                    .iter()
-                    .chain(extra)
-                    .find(|(key, _)| *key == k)
-                    .map(|(_, value)| (*value).to_owned())
-            })
+    fn each_profile_has_only_its_own_settings() -> Result<()> {
+        let config = load(
+            "mode='hybrid'
+            [profiles.default]
+            provider='compatible'
+            url='http://localhost/v1'
+            model='v1'
+            dimensions=384
+            token='DEMO-token'
+            trusted_local=true
+            [profiles.green]
+            provider='compatible'
+            url='https://encoder.example.com/v1'
+            model='v2'
+            dimensions=768
+            [profiles.hosted]
+            provider='bge-m3'
+            host='novita'
+            token='DEMO-other'",
+        )?;
+        assert_eq!(config.mode, EmbeddingMode::Hybrid);
+        assert!(config.profiles["default"].accepts_protected_inputs());
+        assert!(!config.profiles["green"].accepts_protected_inputs());
+        assert_eq!(config.profiles["hosted"].name(), "novita");
+        let tokens = |name: &str| {
+            let shown = format!("{:?}", config.profiles[name]);
+            assert!(!shown.contains("DEMO"), "{shown}");
+            shown.matches("EmbeddingToken([REDACTED])").count()
         };
-        let key = ("MYCTX_EMBEDDING_TOKEN_FILE", "/token");
-        let settings = load("novita", &[key])?.context("provider")?;
-        assert_eq!(settings.provider.name(), "novita");
-        assert_eq!(settings.token_file.as_deref(), Some(Path::new("/token")));
         assert_eq!(
-            load("unknown", &[key]).err().map(|error| error.to_string()),
-            Some(
-                "unknown MYCTX_EMBEDDING_PROVIDER, use one of: \
-                 deepinfra, novita, openrouter, ovhcloud, siliconflow"
-                    .to_owned()
-            )
+            [tokens("default"), tokens("green"), tokens("hosted")],
+            [1, 0, 1]
         );
-        assert!(load("novita", &[]).is_err());
-        [
-            ("MYCTX_EMBEDDING_URL", "https://host.example/v1"),
-            ("MYCTX_EMBEDDING_MODEL", "other"),
-            ("MYCTX_EMBEDDING_DIMENSIONS", "384"),
-            ("MYCTX_WORKERS_AI_TOKEN_FILE", "/token"),
-        ]
-        .into_iter()
-        .for_each(|conflict| assert!(load("novita", &[key, conflict]).is_err()));
+        assert!(load("[profiles.Green]\nprovider='bge-m3'").is_err());
         Ok(())
     }
 
     #[test]
-    fn profiles_do_not_inherit_credentials_or_local_trust() -> Result<()> {
-        let load = |names: &str| {
-            embedding_settings(&|k| {
-                Some(
-                    match k {
-                        "MYCTX_EMBEDDING_PROFILES" => names,
-                        "MYCTX_LOCAL_EMBEDDING_URL" => "http://localhost/v1",
-                        "MYCTX_EMBEDDING_MODEL" => "v1",
-                        "MYCTX_EMBEDDING_TOKEN_FILE" => "/token",
-                        "MYCTX_EMBEDDING_DIMENSIONS" => "384",
-                        "MYCTX_PROFILE_GREEN_EMBEDDING_URL" => "https://encoder.example.com/v1",
-                        "MYCTX_PROFILE_GREEN_EMBEDDING_MODEL" => "v2",
-                        "MYCTX_PROFILE_GREEN_EMBEDDING_DIMENSIONS" => "768",
-                        _ => return None,
-                    }
-                    .into(),
-                )
-            })
-        };
-        let profiles = load("green")?;
-        assert!(profiles["default"].provider.accepts_protected_inputs());
-        assert!(!profiles["green"].provider.accepts_protected_inputs());
-        assert!(profiles["green"].token_file.is_none());
-        ["green,green", "default", "green,missing", "Green", ""]
+    fn without_settings_embeddings_are_off() -> Result<()> {
+        let config = load("")?;
+        assert_eq!(config.mode, EmbeddingMode::Off);
+        assert!(config.profiles.is_empty());
+        ["mode='auto'", "user_ids=[]", "include_circles=true"]
             .into_iter()
-            .for_each(|invalid| {
-                assert!(load(invalid).is_err());
-            });
+            .for_each(|input| assert!(load(input).is_err(), "{input}"));
         Ok(())
     }
 
-    #[test]
-    fn only_search_mode_belongs_in_toml() -> anyhow::Result<()> {
-        assert_eq!(
-            toml::from_str::<EmbeddingsConfig>("")?.mode,
-            EmbeddingMode::Off
-        );
-        assert_eq!(
-            toml::from_str::<EmbeddingsConfig>("mode='fallback'")?.mode,
-            EmbeddingMode::Fallback
-        );
-        [
-            "mode='auto'",
-            "user_ids=[]",
-            "token_file='path'",
-            "include_circles=true",
-        ]
-        .into_iter()
-        .for_each(|input| {
-            assert!(toml::from_str::<EmbeddingsConfig>(input).is_err());
-        });
-        Ok(())
+    #[rstest]
+    #[case("MYCTX_EMBEDDING_TOKEN_FILE", "/token", true)]
+    #[case("MYCTX_EMBEDDING_PROFILES", "green", true)]
+    // Compose sets a variable without a value to an empty one.
+    #[case("MYCTX_EMBEDDING_URL", "", false)]
+    #[case("MYCTX_MAIN_KEY_FILE", "/key", false)]
+    fn an_old_variable_is_refused(#[case] name: &str, #[case] value: &str, #[case] refused: bool) {
+        let checked = refuse_old_variables(|asked| (asked == name).then(|| value.to_owned()));
+        assert_eq!(checked.is_err(), refused);
     }
 }

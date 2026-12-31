@@ -372,8 +372,9 @@ allowed_private_hosts = ["127.0.0.1"]
 
         let mut secrets = default_test_runtime_secrets(proxy_url.clone(), HashMap::new());
         secrets.main_key = Some(add_data_key(&ephemeral_admin_pool).await?);
-        secrets.embedding_profiles = profiles;
-        let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
+        let mut config = Config::from_toml_and_secrets(&toml, secrets)?;
+        config.embeddings.profiles = profiles;
+        let config = Arc::new(config);
         config.verify_runtime_prereqs()?;
         let pools = DbPools::connect(&pool_options(&config)?).await?;
         let keys =

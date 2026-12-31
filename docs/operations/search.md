@@ -65,7 +65,7 @@ For a new installation, follow [embeddings and semantic search](../server-instal
 
 ### 4.1 Change host
 
-All hosts of BGE-M3 share the stored vectors, so nothing is indexed again. Replace the [provider settings](../server-installation.md#embeddings-and-semantic-search), then check the new host with the same settings:
+All hosts of BGE-M3 share the stored vectors, so nothing is indexed again. Replace the [provider settings](../server-installation.md#embeddings-and-semantic-search), then check the new host. The command needs [the same `config.toml`](#give-the-settings-to-owner-commands):
 
 ```sh
 myctx embeddings check
@@ -81,7 +81,21 @@ An installation with a single [provider](../server-installation.md#embeddings-an
 
 **Prepare a second encoder.** Review the destination before sending enrolled content to it. Each maintained model consumes storage and shares the embedding budget. Use a new served model identifier when weights or preprocessing change, even if the vector width stays the same. Keep the old profile intact for rollback.
 
-Follow the [profile example](../../self-hosting/config.toml) for `green`. Use a comma-separated list of lowercase profile names, starting with a letter and containing only letters, digits and underscores. For each profile, replace the `MYCTX_` prefix in its provider settings with `MYCTX_PROFILE_GREEN_` or the corresponding uppercase name. Specify tokens and local trust separately for each. Use the same profile settings and server configuration for every service replica, `doctor` and the owner commands. Restart all replicas before registration. In Compose, pass the settings explicitly to the service and admin containers.
+Follow the [profile example](../../self-hosting/config.toml) for `green`. A name has lowercase letters, digits and underscores, and starts with a letter. Each profile has its own token and its own `trusted_local`. Use the same `config.toml` for every service replica, `doctor` and the owner commands. Restart all replicas before registration.
+
+<a name="give-the-settings-to-owner-commands"></a>
+
+**`check`, `models add` and `models activate` read `[embeddings]` from `config.toml`.** The database owner cannot read that file, so pass it on:
+
+```sh
+# Docker Compose, from self-hosting/docker
+docker compose run --rm -v ./config.toml:/etc/myctx/config.toml:ro admin embeddings models add default
+
+# Host
+sudo sh -c 'MYCTX_CONFIG_TOML=$(cat /etc/myctx/config.toml) \
+  DATABASE_URL="postgresql:///context?host=/run/postgresql" \
+  runuser -u context -- /usr/local/bin/myctx embeddings models add default'
+```
 
 **Backfill and switch.** Run as the database owner with pgvector enabled.
 
@@ -112,7 +126,7 @@ myctx embeddings models retire default
 myctx embeddings models purge default --yes
 ```
 
-Remove the retired provider settings from all services. You can register the same identity again to resume indexing. Use a new profile name for a different identity.
+Remove the retired profile from `config.toml`. You can register the same identity again to resume indexing. Use a new profile name for a different identity.
 
 <a name="compose-with-semantic-search"></a>
 
@@ -122,7 +136,7 @@ For a new database, follow the [Compose](../server-installation.md#compose-with-
 
 **Existing Compose database.** [Back up and test a restore](backup-and-restore.md#back-up-the-instance). Test the [overlay](../../self-hosting/docker/compose.embeddings.yaml) on the restored copy before changing the live database. Keep the existing volume. Initialization scripts run only for an empty database.
 
-After [configuring the overlay and provider](../server-installation.md#compose-with-semantic-search), run these commands from `self-hosting/docker` during maintenance.
+After [setting the overlay and the provider](../server-installation.md#compose-with-semantic-search), run these commands from `self-hosting/docker` during maintenance.
 
 ```sh
 docker compose stop myctx worker
@@ -205,7 +219,7 @@ SELECT count(*) AS waiting, count(lease) AS claimed, min(ready_at) AS next
 FROM context.file_text_work;
 ```
 
-If a model is missing, check `SELECT to_regtype('public.vector');`, provider variables, enrollments, writer permissions, and [worker logs](#follow-the-logs). `doctor` does not call the encoder, but `myctx embeddings check` does. Test `fallback` with a paraphrase sharing no words or aliases with a document.
+If a model is missing, check `SELECT to_regtype('public.vector');`, `[embeddings]` in `config.toml`, enrollments, writer permissions, and [worker logs](#follow-the-logs). `doctor` does not call the encoder, but `myctx embeddings check` does. Test `fallback` with a paraphrase sharing no words or aliases with a document.
 
 <a name="follow-the-logs"></a>
 

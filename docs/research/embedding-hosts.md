@@ -39,7 +39,7 @@ document BGE-M3 as a pay-per-use service with its exact model name.
 
 | Host | Setting | Evidence |
 | --- | --- | --- |
-| [Cloudflare](https://developers.cloudflare.com/workers-ai/models/bge-m3/) | `MYCTX_CLOUDFLARE_ACCOUNT_ID` | In use |
+| [Cloudflare](https://developers.cloudflare.com/workers-ai/models/bge-m3/) | `provider = "cloudflare"` | In use |
 | [DeepInfra](https://deepinfra.com/BAAI/bge-m3) | `deepinfra` | Public model list, 8,192 tokens |
 | [Novita](https://novita.ai/docs/api-reference/model-apis-llm-create-embeddings) | `novita` | API reference |
 | [OpenRouter](https://openrouter.ai/baai/bge-m3) | `openrouter` | Public model list, sends requests on to DeepInfra or Parasail |

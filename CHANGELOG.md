@@ -174,6 +174,23 @@
 
 ### Upgrade from v0.2.0
 
+<a name="embeddings-in-the-config"></a>
+
+**If you use semantic search, move its provider and token into `config.toml`.** The variables for it are gone, and the server does not start while one of them is set. The stored vectors stay valid.
+
+| Before | Now, in `[embeddings.profiles.default]` |
+| --- | --- |
+| `MYCTX_EMBEDDING_PROVIDER=deepinfra` | `provider = "bge-m3"` and `host = "deepinfra"` |
+| `MYCTX_CLOUDFLARE_ACCOUNT_ID` | `provider = "cloudflare"` and `account_id` |
+| `MYCTX_EMBEDDING_URL`, `MYCTX_EMBEDDING_MODEL`, `MYCTX_EMBEDDING_DIMENSIONS` | `provider = "compatible"`, `url`, `model` and `dimensions` |
+| `MYCTX_LOCAL_EMBEDDING_URL` | `provider = "compatible"`, `url` and `trusted_local = true` |
+| `MYCTX_EMBEDDING_TOKEN_FILE`, `MYCTX_WORKERS_AI_TOKEN_FILE` | `token`, with the token itself and not a path |
+| `MYCTX_EMBEDDING_PROFILES` and `MYCTX_PROFILE_GREEN_...` | A table `[embeddings.profiles.green]` for each |
+
+- **With a token in it, [protect `config.toml`](docs/server-installation.md#protect-config).** The server does not start if everybody on the machine can read it.
+- **Docker Compose:** remove these variables from `.env` and from your own overlays. `compose.embeddings.yaml` now only turns on pgvector.
+- `myctx embeddings check`, `models add` and `models activate` read the same file. [How to give it to them](docs/operations/search.md#give-the-settings-to-owner-commands).
+
 Follow the [upgrade guide](docs/operations.md#upgrade). The migration saves the present name, description, tags and dates of each file in its newest version. If the name or description changed after the last upload, it adds a version with them. It does not copy contents. Earlier versions of files stay as they are, without tags and dates.
 
 **`myctx db migrate` needs the main key if you have sensitive mails or conversations,** because it reads once from the texts which mails they came from. It takes it from `MYCTX_MAIN_KEY_FILE` or `MYCTX_MAIN_KEY`, as the server does. Without it, it says so and changes nothing. With Docker Compose, the `admin` service has the key since you [turned on encryption](docs/operations/secrets.md#turn-on-encryption). On a host, the user `context` cannot read the file with the key. So run the command for a host in step 3 of [make the keys](docs/operations/secrets.md#turn-on-encryption), with the path of your file.

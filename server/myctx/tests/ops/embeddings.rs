@@ -10,37 +10,40 @@ use super::cli::cli_with;
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
-async fn models_need_no_token_and_status_counts_their_pieces() -> Result<()> {
+async fn models_come_from_the_config_and_status_counts_their_pieces() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
         let mom = db.create_user("mom").await?;
         add_embedding_sources(&db.admin, mom).await?;
-        let url = "http://127.0.0.1:9/embeddings";
-        let settings = [
-            ("MYCTX_LOCAL_EMBEDDING_URL", url),
-            ("MYCTX_EMBEDDING_MODEL", "local"),
-            ("MYCTX_EMBEDDING_DIMENSIONS", "3"),
-            // Only the user that runs the server can read the token. `add` does not need it.
-            ("MYCTX_EMBEDDING_TOKEN_FILE", "/missing/default"),
-            ("MYCTX_EMBEDDING_PROFILES", "outside"),
-            ("MYCTX_PROFILE_OUTSIDE_EMBEDDING_URL", url),
-            ("MYCTX_PROFILE_OUTSIDE_EMBEDDING_MODEL", "outside"),
-            ("MYCTX_PROFILE_OUTSIDE_EMBEDDING_DIMENSIONS", "3"),
-            (
-                "MYCTX_PROFILE_OUTSIDE_EMBEDDING_TOKEN_FILE",
-                "/missing/outside",
-            ),
-        ];
+        // Only `[embeddings]` is read, so the other tables can be missing.
+        let config = r#"
+[embeddings.profiles.default]
+provider = "compatible"
+url = "http://127.0.0.1:9/embeddings"
+trusted_local = true
+model = "local"
+dimensions = 3
+token = "DEMO-token"
+
+[embeddings.profiles.outside]
+provider = "compatible"
+url = "http://127.0.0.1:9/embeddings"
+model = "outside"
+dimensions = 3
+"#;
+        let settings = [("MYCTX_CONFIG_TOML", config)];
         ["default", "outside"].into_iter().try_for_each(|name| {
             cli_with(db, &settings, &["embeddings", "models", "add", name], None).map(drop)
         })?;
         let all_failed = Some("2 embedding provider(s) failed the check");
         let checked = cli_with(db, &settings, &["embeddings", "check"], all_failed)?;
-        ["default", "outside"].into_iter().for_each(|name| {
-            let failed = format!("{name} FAILED failed to read the file with the embedding token");
-            assert!(checked.contains(&failed), "{checked}");
-        });
-        assert!(!checked.contains("/missing/"), "{checked}");
+        ["default FAILED", "outside FAILED"]
+            .into_iter()
+            .for_each(|failed| assert!(checked.contains(failed), "{checked}"));
+        assert!(!checked.contains("DEMO"), "{checked}");
+        let old = [("MYCTX_EMBEDDING_TOKEN_FILE", "/token")];
+        let moved = Some("MYCTX_EMBEDDING_TOKEN_FILE is no longer read");
+        cli_with(db, &old, &["embeddings", "check"], moved)?;
         let both_say = |counts: &str| -> Result<()> {
             let status = cli_with(db, &[], &["embeddings", "models", "status"], None)?;
             assert_eq!(status.matches(counts).count(), 2, "{status}");

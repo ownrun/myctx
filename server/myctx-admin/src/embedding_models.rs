@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 use clap::Subcommand;
-use myctx_config::embedding_settings_from_env;
+use myctx_config::Config;
 use myctx_embeddings::EmbeddingProvider;
 use myctx_types::{
     EmbeddingModelState, EmbeddingProfile, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION,
@@ -41,10 +41,9 @@ type Profiles = BTreeMap<EmbeddingProfile, EmbeddingProvider>;
 
 pub(super) async fn command(pool: &PgPool, action: &ModelAction) -> Result<()> {
     let profiles = match action {
-        ModelAction::Add { .. } | ModelAction::Activate { .. } => embedding_settings_from_env()?
-            .into_iter()
-            .map(|(name, settings)| (name, settings.provider))
-            .collect(),
+        ModelAction::Add { .. } | ModelAction::Activate { .. } => {
+            Config::load_embeddings_only()?.profiles
+        }
         _ => Profiles::new(),
     };
     run_models(pool, action, &profiles).await
