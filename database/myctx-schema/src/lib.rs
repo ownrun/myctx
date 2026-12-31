@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
 use anyhow::{Context as _, Result};
-use myctx_sealing::{DataKey, SealedKey, SealedValue};
+use myctx_sealing::{DataKey, OpenedKey, SealedKey, SealedValue};
 use myctx_types::{RecordUuid, VersionUuid};
 use sha2::{Digest as _, Sha256};
 use sqlx::migrate::{Migration, Migrator};
@@ -85,7 +85,7 @@ pub struct Secrets<'a> {
     /// Needed if there are logins from before the data key.
     pub seal_login: Option<&'a SealLogin<'a>>,
     /// The key that a database without one gets.
-    pub new_key: Option<(SealedKey, DataKey)>,
+    pub new_key: Option<(SealedKey, OpenedKey)>,
     /// The key that the database has. Needed if there are sensitive mails from before `context.record_imports`.
     pub data_key: Option<DataKey>,
 }
@@ -234,11 +234,14 @@ pub async fn migrate(mut conn: PgConnection, secrets: &Secrets<'_>) -> Result<()
             .run_to(LONG_TEXTS, &mut *tx)
             .await
             .context("failed to apply sqlx migrations")?;
-        if let Some((_, key)) = &secrets.new_key {
-            seal_texts(&mut tx, key, &fields).await?;
-            seal_uploads(&mut tx, key).await?;
+        if let Some((_, opened)) = &secrets.new_key {
+            // Without a restore key, the migration refuses a database that has something sensitive.
+            if opened.restore_key().is_some() {
+                seal_texts(&mut tx, &opened.key, &fields).await?;
+                seal_uploads(&mut tx, &opened.key).await?;
+            }
             if let Some(seal_login) = secrets.seal_login {
-                seal_logins(&mut tx, key, seal_login).await?;
+                seal_logins(&mut tx, &opened.key, seal_login).await?;
             }
         }
     }
@@ -252,7 +255,7 @@ pub async fn migrate(mut conn: PgConnection, secrets: &Secrets<'_>) -> Result<()
             .run_to(PLUGIN_NAMES, &mut *tx)
             .await
             .context("failed to apply sqlx migrations")?;
-        let new_key = secrets.new_key.as_ref().map(|(_, key)| key);
+        let new_key = secrets.new_key.as_ref().map(|(_, opened)| &opened.key);
         imports::read_mails(&mut tx, new_key.or(secrets.data_key.as_ref())).await?;
     }
     MIGRATOR

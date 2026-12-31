@@ -93,7 +93,7 @@ async fn convert_texts(
     keys: &Keys,
 ) -> Result<(), ServiceError> {
     if sensitive {
-        keys.require()?;
+        keys.require_for_texts()?;
     }
     // PostgreSQL has no key, so the server converts the current texts and those of all versions. This locks them.
     let texts =

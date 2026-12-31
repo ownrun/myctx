@@ -13,7 +13,9 @@ use rstest::rstest;
 use super::*;
 use crate::files::local_paths_overlap_with_case;
 use crate::limits::ProviderPartBytes;
-use crate::secrets::{load_runtime_secrets_with, resolve_all_store_secrets};
+use crate::secrets::{
+    find_main_key, load_runtime_secrets_with, missing_main_key_file_with, resolve_all_store_secrets,
+};
 
 /// A file as the server requires it. Returns its path.
 fn secret_file(dir: &tempfile::TempDir, name: &str, text: &str) -> Result<String> {
@@ -2838,6 +2840,46 @@ fn the_old_name_of_the_main_key_is_refused(#[case] old: &str, #[case] new: &str)
     assert_eq!(main_key.recipients()?, [new_public]);
     assert!(load(&[])?.main_key.is_none());
     Ok(())
+}
+
+/// The container setups always name a file, also if the person has set a key.
+#[test]
+fn a_main_key_that_a_person_sets_counts_before_the_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ((in_file, file_public), (set, set_public)) = (new_identity()?, new_identity()?);
+    let file = secret_file(&dir, "main_key", in_file.as_ref().expose())?;
+    let missing = dir.path().join("missing").display().to_string();
+    let set = set.as_ref().expose();
+    let settings = |value: &str, file: &str| {
+        let (value, file) = (value.to_owned(), file.to_owned());
+        move |name: &str| match name {
+            "MYCTX_MAIN_KEY" => Some(value.clone()),
+            "MYCTX_MAIN_KEY_FILE" => Some(file.clone()),
+            _ => None,
+        }
+    };
+    // Compose passes on a setting that is not in `.env` as an empty one.
+    [
+        (set, &file, Some(&set_public), false),
+        (set, &missing, Some(&set_public), false),
+        ("", &file, Some(&file_public), false),
+        ("", &missing, None, true),
+    ]
+    .into_iter()
+    .try_for_each(|(value, file, public, is_missing)| {
+        let lookup = settings(value, file);
+        let found = missing_main_key_file_with(&lookup);
+        assert_eq!(found, is_missing.then(|| PathBuf::from(file)));
+        let key = find_main_key(&lookup);
+        match public {
+            Some(public) => {
+                let key = key?.context("no main key")?;
+                assert_eq!(key.recipients()?, std::slice::from_ref(public));
+            }
+            None => assert!(key.is_err()),
+        }
+        anyhow::Ok(())
+    })
 }
 
 /// `takes_old` is whether a classical key is enough. No key takes a text that is not a key.

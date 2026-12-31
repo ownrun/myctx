@@ -8,8 +8,9 @@ services:
         condition: service_completed_successfully
     environment:
       MYCTX_DB_URL: postgresql://myctx_mcp:${MYCTX_MCP_PASSWORD:?required}@postgres:5432/context
-      # Opens sensitive records. Without it, they are off.
+      # The setup makes the main key in the file. A key that you set counts before it.
       MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
+      MYCTX_MAIN_KEY_FILE: /var/lib/myctx-keys/main_key
       MYCTX_CONFIG_TOML: &config |
         [server]
         bind_addr = "0.0.0.0:8090"
@@ -31,6 +32,7 @@ services:
         required_scopes = ["context:read"]
     volumes:
       - state:/var/lib/myctx
+      - keys:/var/lib/myctx-keys:ro
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
@@ -66,12 +68,18 @@ services:
       MYCTX_MCP_PASSWORD: ${MYCTX_MCP_PASSWORD:?required}
       # For other commands of the database owner, such as: docker compose run --rm bootstrap db key show
       DATABASE_URL: postgresql://context:${CONTEXT_OWNER_PASSWORD:?required}@postgres:5432/context
-      # Both turn on sensitive records.
       MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
+      MYCTX_MAIN_KEY_FILE: /var/lib/myctx-keys/main_key
+      # Turns on sensitive records.
       MYCTX_RESTORE_RECIPIENT: ${MYCTX_RESTORE_RECIPIENT:-}
       # Only for the upgrade of a version that still has secret fields or its own key for connected accounts.
       MYCTX_SECRETS_KEY: ${MYCTX_SECRETS_KEY:-}
       MYCTX_SOURCES_KEY: ${MYCTX_SOURCES_KEY:-}
+    volumes:
+      - keys:/var/lib/myctx-keys
+    # Without the volume, a new main key would be gone with the container. So making one must fail then.
+    read_only: true
+    tmpfs: [/tmp]
 
   # Once a day, removes what is overdue in the trash, and stored contents that nothing uses.
   # It runs as the database owner. Stop it during a backup: docker compose stop gc
@@ -96,3 +104,5 @@ services:
 volumes:
   pgdata:
   state:
+  # Only the main key. Never put it into the backup of the others.
+  keys:

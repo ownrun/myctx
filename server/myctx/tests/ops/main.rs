@@ -6,6 +6,8 @@ mod drain_uploads;
 mod embeddings;
 #[cfg(unix)]
 mod key_files;
+#[cfg(unix)]
+mod setup_keys;
 mod trash;
 mod upgrade;
 mod worker;

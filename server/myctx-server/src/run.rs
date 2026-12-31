@@ -92,6 +92,10 @@ impl Runtime {
             tracing::warn!(
                 "the database has no key, so sensitive records and new connected services are refused. `myctx db migrate` makes one"
             );
+        } else if !pools.keys().has_restore_key() {
+            tracing::warn!(
+                "there is no restore key, so nothing can become sensitive. Make one with `myctx db key new`, set its public part as MYCTX_RESTORE_RECIPIENT and run `myctx db migrate`"
+            );
         }
         let config = Arc::new(config);
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);

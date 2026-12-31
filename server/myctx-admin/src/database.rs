@@ -18,7 +18,7 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 use zeroize::Zeroizing;
 
-use super::data_key::{KeyArgs, RestoreRecipientArg, cmd_key, keys_for_upgrade};
+use super::data_key::{KeyArgs, RestoreRecipientArg, add_restore_key, cmd_key, keys_for_upgrade};
 use super::old_login::OldLogin as OpenOldLogin;
 use super::provision::{BootstrapArgs, cmd_bootstrap};
 use super::secret_fields::SecretCipher;
@@ -257,6 +257,7 @@ pub async fn cmd_migrate(
         reseal_login(key, old_key, old, connected_accounts)
     };
     let (new_key, data_key) = keys_for_upgrade(pool, &keys.restore).await?;
+    let made_key = new_key.is_some();
     let secrets = Secrets {
         open_field: Some(&open_field),
         seal_login: Some(&seal_login),
@@ -265,6 +266,7 @@ pub async fn cmd_migrate(
     };
     myctx_schema::migrate(pool.acquire().await?.detach(), &secrets).await?;
     println!("Migrations and access rules are up to date.");
+    add_restore_key(pool, &keys.restore, made_key).await?;
     cmd_status(pool).await
 }
 

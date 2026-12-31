@@ -553,7 +553,8 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
         myctx_schema::revert(PgConnection::connect(&db.owner_url).await?, BEFORE).await?;
-        let (sealed_key, key, main_key) = new_data_key()?;
+        let (sealed_key, opened, main_key) = new_data_key()?;
+        let key = opened.key;
         let name = |n: u128| RecordUuid::from_non_nil(Uuid::from_u128(n));
         let mail = |n: u8| format!("email:{}:{}", "a".repeat(32), n.to_string().repeat(24));
         let list = |mails: &[u8]| {

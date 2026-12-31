@@ -826,7 +826,6 @@ The tables, the two layers and the upgrade work with made-up data. These details
 for them, and does the upgrade. **These parts are only proposed and come later.** For each of them, the text says
 what must be settled before it is built:
 
-- [A new installation makes its main key](#server-key-by-default)
 - A [new data key](#new-data-key) after a leak
 - The [key keeper](#key-keeper)
 - The page that [makes the restore key](#make-the-recovery-key)
@@ -874,8 +873,9 @@ The rule: **PostgreSQL never gets a readable text of a sensitive record.**
   becomes ordinary again. The console says so before.
 - **The upgrade never gives PostgreSQL a readable field.** The server decrypts the fields, puts them into the texts
   and sends only encrypted ones.
-- A server without the keys has no sensitive records and no connected sources. The upgrade stops if there are secret
-  fields, secret files or sources and no keys, changes nothing, and says how to make them.
+- A server without a main key has no sensitive records and no connected sources, and one without a restore key has no
+  sensitive records. The upgrade stops if there are secret fields or secret files without both keys, or sources without
+  a main key, changes nothing, and says how to make them.
 - This is built after the new tables. **An installation with secret fields is upgraded only when both are
   ready.** Encrypting later does not change the backups made in between.
 - If the main key is missing later or is another one, the server does not start and says so. Once there is a
@@ -948,7 +948,8 @@ flowchart LR
   texts. The worker already is a process of its own that uses logins, and the [key keeper](#key-keeper) can limit what
   each process opens without a second key. The price of one key: after a leak, texts and logins are both encrypted
   again. Each value names its key, so this can change later.
-- `myctx db key new` makes the main key and the restore key, before the upgrade. The upgrade makes the data key.
+- `myctx db key new` makes the restore key, and the main key where the [setup does not](#server-key-by-default). The
+  upgrade makes the data key.
 - The keys of today are not needed after the upgrade. Old fields and all logins, also of sources that are
   turned off, are encrypted again with the data key. If a login cannot be opened, the upgrade names the source,
   stops and changes nothing. The person deletes that source in the old version and connects it again afterwards.
@@ -974,9 +975,9 @@ flowchart LR
 
 #### A new installation makes its main key
 
-**Proposed.** Today the person makes two keys by hand before anything can be encrypted. Until then nobody can connect a
-mailbox or make a record sensitive, so a new installation starts without both. **The setup should make the main key
-itself, and only the first sensitive record should need a restore key.**
+**Built.** In v0.2.0 the person made two keys by hand before anything could be encrypted. Until then nobody could connect
+a mailbox or make a record sensitive, so a new installation started without both. **Now the setup makes the main key
+itself, and only sensitive records need a restore key.**
 
 | The server has | Mail and Paperless | Sensitive records |
 | --- | --- | --- |
@@ -993,7 +994,8 @@ itself, and only the first sensitive record should need a restore key.**
 - **A lost main key is not replaced silently.** If the database already has a key, the setup makes no new main key
   and says what is missing.
 - **The restore key can come later.** The person sets its public half, and the next `myctx db migrate` seals the same
-  data key for it too. In the container setups that run `myctx db bootstrap` at each start, a new start is enough.
+  data key for it too. After that the server needs a restart. A restore key that is not valid, or another one than the database has, is a
+  warning and does not stop the upgrade.
 - **Adding the first restore key does not replace the main key.** So someone who can write to the database could put
   back the row from before. The data key in it is the same, so they learn nothing. At its next start the server sees
   that the restore key is missing, refuses new sensitive texts and says so in its log. The next `myctx db migrate` adds
@@ -1005,15 +1007,14 @@ itself, and only the first sensitive record should need a restore key.**
 If the main key is lost before there was a restore key, only the logins are lost. The person removes them together
 with the data key, the setup makes new keys, and people connect their services again. Imported documents stay.
 
-This replaces two sentences of this section: that a data key cannot be made without a restore key
-([8.4](#three-things)), and that `myctx db key new` always makes the main key. Not chosen:
+Not chosen:
 
 - **Asking for the restore key during the setup.** Many people would skip it or save it on the server, and mail does
   not need it.
 - **Making the restore key in the setup too.** It would stay in logs or snapshots of the server.
 - **Allowing sensitive records with only the main key.** One lost volume would lose the texts for good.
 
-To test: several setup jobs at the same time make one key. A login can be saved without a restore key, and nothing can
+Tested: several setup jobs at the same time make one key. A login can be saved without a restore key, and nothing can
 become sensitive. A restore key that is added later opens the same data key. A lost main key is not replaced
 while the database has a key.
 
@@ -1144,7 +1145,7 @@ and unused space in its files, until they are written over. **A password that le
 
 A lost note is worse than a readable one. **Encryption is not released without all three.** All of them are there.
 
-1. **The recovery is tested, not assumed.** A data key cannot be made without a restore key, and `myctx db key show`
+1. **The recovery is tested, not assumed.** Nothing can become sensitive without a restore key, and `myctx db key show`
    lists the public halves to compare with the paper copy. `myctx doctor` does the same later for file stores. Neither
    can know whether the person still has their key, so the guide asks them to test it regularly. A restore on an empty
    server is part of the tests.

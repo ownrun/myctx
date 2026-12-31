@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use base64::Engine as _;
@@ -98,14 +98,35 @@ pub fn load_main_key() -> Result<Option<AgeIdentities>> {
     find_main_key(&|name: &str| std::env::var(name).ok())
 }
 
-fn find_main_key(lookup_var: &impl Fn(&str) -> Option<String>) -> Result<Option<AgeIdentities>> {
+/// The file that the settings name for the main key, if it does not exist and nothing else gives the key.
+pub fn missing_main_key_file() -> Option<PathBuf> {
+    missing_main_key_file_with(&|name: &str| std::env::var(name).ok())
+}
+
+pub(crate) fn missing_main_key_file_with(
+    lookup_var: &impl Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    let find = |name| lookup_var(name).filter(|value| !value.trim().is_empty());
+    let file = find("MYCTX_MAIN_KEY_FILE").filter(|_| find("MYCTX_MAIN_KEY").is_none())?;
+    let file = PathBuf::from(file.trim());
+    // If nobody can say whether it exists, reading it gives the reason.
+    (!file.try_exists().unwrap_or(true)).then_some(file)
+}
+
+/// The container setups always name a file, in which the setup makes a key. So a key that a person sets counts first.
+pub(crate) fn find_main_key(
+    lookup_var: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<AgeIdentities>> {
     refuse_old_name(
         "MYCTX_SERVER_KEY",
         "MYCTX_MAIN_KEY",
         &["", "_FILE"],
         lookup_var,
     )?;
-    load_identities("MYCTX_MAIN_KEY", ClassicalKeys::Refused, lookup_var)
+    let has_value = lookup_var("MYCTX_MAIN_KEY").is_some_and(|value| !value.trim().is_empty());
+    load_identities("MYCTX_MAIN_KEY", ClassicalKeys::Refused, &|name: &str| {
+        lookup_var(name).filter(|_| !(has_value && name == "MYCTX_MAIN_KEY_FILE"))
+    })
 }
 
 /// v0.2.0 had other names for the settings of the two keys. If both names are set, the new one counts, so that a

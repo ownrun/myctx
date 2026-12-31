@@ -164,8 +164,15 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         cli_with(db, &[old_key, main_key, old_name, no_setting], &migrate_fields, Some("MYCTX_RECOVERY_RECIPIENT has a new name"))?;
         let restore = ("MYCTX_RESTORE_RECIPIENT", restore_public.as_str());
         cli_with(db, &[old_key, main_key, restore], &migrate_fields, Some("MYCTX_SOURCES_KEY_FILE"))?;
-        assert!(before == describe(&db.admin).await?);
         let sources_key = "a5".repeat(32);
+        // The main key alone is enough for logins, but not for something sensitive.
+        cli_with(
+            db,
+            &[old_key, main_key, ("MYCTX_SOURCES_KEY", &sources_key)],
+            &migrate_fields,
+            Some("Upgrade with the server key and the recovery key"),
+        )?;
+        assert!(before == describe(&db.admin).await?);
         let done = cli_with(
             db,
             &[old_key, main_key, restore, ("MYCTX_SOURCES_KEY", &sources_key)],
@@ -228,6 +235,8 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         assert!(warned.contains("Warning: this main key does not open"), "{warned}");
         let reseal = ["db", "key", "reseal"];
         cli_with(db, &[new_key, restore], &reseal, Some("--old-main-key-file"))?;
+        // It would open with the main key alone afterwards.
+        cli_with(db, &[main_key], &reseal, Some("missing --restore-recipient"))?;
         let with_old = [&reseal[..], &["--old-main-key-file", &main_file]].concat();
         // Someone who can write to the database put in a key that they know. The old main key notices.
         let real: (Vec<u8>, Vec<u8>) = sqlx::query_as("SELECT sealed, proof FROM mcp.database_key")
@@ -236,7 +245,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         let (thief, _) = new_identity()?;
         let (forged, _) = SealedKey::generate(
             &AgeIdentities::parse(thief.as_ref(), ClassicalKeys::Refused)?,
-            &AgeRecipient::try_new(&main_public)?,
+            Some(&AgeRecipient::try_new(&main_public)?),
         )?;
         let put = async |(sealed, proof): (Vec<u8>, Vec<u8>)| {
             sqlx::query("UPDATE mcp.database_key SET sealed = $1, proof = $2")

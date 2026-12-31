@@ -52,7 +52,8 @@ pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
 pub use secret_file::read_secret_file;
 pub use secrets::{
     OldSecretsKey, OldSourcesKey, RuntimeSecrets, StoreSecrets, load_main_key,
-    load_old_secrets_key, load_old_sources_key, load_store_identities, refuse_old_name,
+    load_old_secrets_key, load_old_sources_key, load_store_identities, missing_main_key_file,
+    refuse_old_name,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
