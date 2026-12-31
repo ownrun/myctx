@@ -300,7 +300,7 @@ pub async fn describe(admin: &PgPool) -> Result<Vec<(String, String)>> {
     // Print every name with its schema.
     conn.execute("SET search_path = pg_catalog").await?;
     Ok(sqlx::query_as(include_str!(
-        "../../../database/sql/helpers/list_objects.sql"
+        "../../myctx-schema/sql/helpers/list_objects.sql"
     ))
     .fetch_all(&mut conn)
     .await?)

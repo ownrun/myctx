@@ -1909,7 +1909,7 @@ async fn load(conn: &mut PgConnection, folder: &str) -> Result<()> {
     Ok(())
 }
 
-// database/sql/tables/ is what people read. The migrations are what an installation runs.
+// crates/myctx-schema/sql/tables/ is what people read. The migrations are what an installation runs.
 #[tokio::test]
 async fn migrations_build_the_tables_that_the_files_show() -> Result<()> {
     for pgvector in [false, true] {
@@ -1925,8 +1925,8 @@ async fn migrations_build_the_tables_that_the_files_show() -> Result<()> {
                         declared.admin.execute("CREATE EXTENSION vector").await?;
                     }
                     let mut conn = PgConnection::connect(&declared.owner_url).await?;
-                    load(&mut conn, "../../database/sql/tables").await?;
-                    load(&mut conn, "../../database/sql/rules").await?;
+                    load(&mut conn, "../myctx-schema/sql/tables").await?;
+                    load(&mut conn, "../myctx-schema/sql/rules").await?;
                     conn.execute("SELECT context.enable_native_embeddings()")
                         .await?;
                     let expected = describe(&declared.admin).await?;
@@ -1951,7 +1951,7 @@ async fn migrations_build_the_tables_that_the_files_show() -> Result<()> {
                     };
                     anyhow::ensure!(
                         actual == expected,
-                        "database/sql/tables/ and database/sql/migrations/ differ (pgvector: {pgvector}).\nOnly in tables/:\n{}\nOnly in migrations/:\n{}",
+                        "crates/myctx-schema/sql/tables/ and crates/myctx-schema/sql/migrations/ differ (pgvector: {pgvector}).\nOnly in tables/:\n{}\nOnly in migrations/:\n{}",
                         missing(&expected, &actual),
                         missing(&actual, &expected)
                     );

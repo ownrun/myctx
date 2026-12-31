@@ -10,7 +10,7 @@ use rstest::rstest;
 
 /// This migration replaced all the ones before it.
 const BASELINE: i64 = 20261227000001;
-const FOLDER: &str = "database/sql/migrations/";
+const FOLDER: &str = "crates/myctx-schema/sql/migrations/";
 
 /// The hash of each migration by file name. The folder has moved, the names have not changed.
 type Migrations = BTreeMap<String, String>;
@@ -45,7 +45,12 @@ fn version(name: &str) -> Result<i64> {
 }
 
 fn committed(commit: &str) -> Result<Migrations> {
-    let folders = [FOLDER, "postgres/migrations/", "migrations/"];
+    let folders = [
+        FOLDER,
+        "database/sql/migrations/",
+        "postgres/migrations/",
+        "migrations/",
+    ];
     git(&[&["ls-tree", "-r", commit, "--"], &folders[..]].concat())?
         .lines()
         .map(|line| {
@@ -58,7 +63,7 @@ fn committed(commit: &str) -> Result<Migrations> {
 }
 
 fn on_disk() -> Result<Migrations> {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../database/sql/migrations");
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../myctx-schema/sql/migrations");
     std::fs::read_dir(folder)?
         .map(|entry| {
             let name = entry?.file_name().into_string().ok().context("file name")?;

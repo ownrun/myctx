@@ -43,7 +43,7 @@ Later, in separate changes:
 
 ## 4. Consequences
 
-- The [migration](../../database/sql/migrations/20261228000001_people_by_id.up.sql)
+- The [migration](../../crates/myctx-schema/sql/migrations/20261228000001_people_by_id.up.sql)
   finds the person who had a name at the time of the change, from the renames in the
   audit log. A name that belongs to nobody moves to the reason of the change. An open
   invite from such a name is revoked, because it would count as one from the
