@@ -5,7 +5,6 @@ use std::time::{Duration as StdDuration, Instant};
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use hmac::{Hmac, KeyInit, Mac};
 use jiff::{SignedDuration, Timestamp};
 use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
@@ -13,6 +12,12 @@ use jsonwebtoken::jwk::{
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use myctx_access::agents::observe_agent;
 use myctx_caller::{AuthUser, Caller, ErrorCode, SecretClient, ServiceError};
+use myctx_database::auth::access_tokens::approval_binding;
+use myctx_database::auth::audit::AuthAuditAction;
+use myctx_database::auth::identities::{
+    IdentityLookupStatus, ProvisionOidcUserParams, lookup_identity_status, provision_oidc_user,
+};
+use myctx_database::auth::sign_ins::SignInNonce;
 use myctx_net_guard::is_public_ip;
 use myctx_types::{
     AllowedEmailError, AuthScope, DisplayName, DisplayNameError, EffectiveScopes,
@@ -26,11 +31,9 @@ use tokio::sync::{Mutex, RwLock};
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
-use crate::audit::AuthAuditAction;
 use crate::broker::OAuthState;
-use crate::db::{self, IdentityLookupStatus, ProvisionOidcUserParams};
 use crate::options::{ClientAuthMethod, ExternalAsOptions, ProviderOptions};
-use crate::tokens::{OidcIdToken, SignInNonce};
+use crate::tokens::OidcIdToken;
 
 pub const BCL_EVENT_URI: &str = "http://schemas.openid.net/event/backchannel-logout";
 pub const MAX_OIDC_RESPONSE_BYTES: usize = 256 * 1024;
@@ -410,7 +413,7 @@ pub async fn verify_access_token_detailed(
         true
     };
 
-    let identity = match db::lookup_identity_status(&state.pools, issuer_no_slash, sub)
+    let identity = match lookup_identity_status(&state.pools, issuer_no_slash, sub)
         .await
         .context("failed querying mcp.user_identities")
         .map_err(AccessTokenVerifyError::InvalidToken)?
@@ -481,7 +484,7 @@ pub async fn verify_access_token_detailed(
                 email_verified: email.is_some(),
                 starter_circles: &[],
             };
-            let provisioned = match db::provision_oidc_user(&state.pools, &params).await {
+            let provisioned = match provision_oidc_user(&state.pools, &params).await {
                 Ok(p) => p,
                 Err(ServiceError::Tool {
                     code: ErrorCode::UserDisabled,
@@ -579,14 +582,10 @@ pub async fn verify_access_token_detailed(
         .map_err(AccessTokenVerifyError::InvalidToken)?;
     // Pending requests, retries and one-time grants always require this exact token.
     // Never turn an approval service outage into a bearer authentication
-    // failure. Load the current deployment key, including after a restore.
+    // failure.
     let binding = if effective_scopes.can_ask() {
-        match db::approval_binding_key(&state.pools).await {
-            Ok(key) => key.as_ref().expose_to(|key| {
-                let mac = Hmac::<Sha256>::new_from_slice(key).ok()?;
-                let mac = mac.chain_update(token.as_bytes()).finalize();
-                Some(hex::encode(mac.into_bytes()))
-            }),
+        match approval_binding(&state.pools, token).await {
+            Ok(binding) => Some(binding),
             Err(err) => {
                 tracing::warn!(error = %err, "secret approval binding key unavailable");
                 None
@@ -850,7 +849,7 @@ pub async fn verify_oidc_id_token(
     let nonce_ok = claims
         .nonce
         .as_deref()
-        .is_some_and(|nonce| SignInNonce::new(nonce.into()) == *expected_nonce);
+        .is_some_and(|nonce| expected_nonce.is(nonce));
     if !nonce_ok {
         return Err(anyhow::anyhow!("OIDC id_token nonce mismatch"));
     }

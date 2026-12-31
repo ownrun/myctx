@@ -7,8 +7,10 @@ use myctx_access::Access;
 use myctx_config::Config;
 use myctx_config::search::search_options;
 use myctx_connector_host::{ConnectedAccountsHandle, Connections};
+use myctx_database::Database;
 use myctx_database::db::DbPools;
-use myctx_identity::{OAuthState, SignIns};
+use myctx_database::self_check::check_connection;
+use myctx_identity::OAuthState;
 use myctx_mcp::ToolDeps;
 use myctx_records::Records;
 use myctx_records::changes::Changes;
@@ -48,7 +50,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         pools.clone(),
         keys.clone(),
     );
-    let sign_ins = SignIns::new(pools.clone());
+    let database = Database::new(pools.clone());
     let connections = Connections::new(pools.clone(), keys, crate::connectors::connectors());
     let mcp = myctx_mcp::streamable_http_service(ToolDeps {
         options: Arc::new(mcp_options(&config)?),
@@ -68,7 +70,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         records,
         changes,
         search,
-        sign_ins,
+        database,
         connections,
         oauth,
         files,
@@ -87,13 +89,10 @@ fn ready_or_warn<T>(component: &str, check: anyhow::Result<T>) -> bool {
 }
 
 async fn readiness(pools: DbPools, transfers: Arc<FileTransfers>, has_stores: bool) -> Readiness {
-    let db_check = tokio::time::timeout(
-        Duration::from_secs(2),
-        sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(pools.system()),
-    )
-    .await
-    .map_err(anyhow::Error::from)
-    .and_then(|res| Ok(res?));
+    let db_check = tokio::time::timeout(Duration::from_secs(2), check_connection(&pools))
+        .await
+        .map_err(anyhow::Error::from)
+        .flatten();
     let db_ok = ready_or_warn("database", db_check);
 
     let blob_ok = has_stores && {

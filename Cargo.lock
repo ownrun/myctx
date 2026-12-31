@@ -3293,6 +3293,9 @@ name = "myctx-database"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
+ "hex",
+ "hmac",
  "jiff",
  "jiff-sqlx",
  "myctx-caller",
@@ -3303,6 +3306,7 @@ dependencies = [
  "percent-encoding",
  "rstest",
  "serde_json",
+ "sha2 0.11.3",
  "sqlx",
  "thiserror 2.0.24",
  "tokio",
@@ -3388,9 +3392,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "hex",
- "hmac",
  "jiff",
- "jiff-sqlx",
  "jsonwebtoken",
  "myctx-access",
  "myctx-caller",

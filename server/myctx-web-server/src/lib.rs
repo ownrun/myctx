@@ -32,7 +32,8 @@ use std::sync::Arc;
 
 use myctx_access::Access;
 use myctx_connector_host::{ConnectedAccountsHandle, Connections};
-use myctx_identity::{OAuthState, SignIns};
+use myctx_database::Database;
+use myctx_identity::OAuthState;
 use myctx_records::Records;
 use myctx_records::changes::Changes;
 use myctx_search::Search;
@@ -49,7 +50,7 @@ pub struct WebServer<M> {
     pub records: Records,
     pub changes: Changes,
     pub search: Search,
-    pub sign_ins: SignIns,
+    pub database: Database,
     pub connections: Connections,
     pub oauth: Arc<OAuthState>,
     pub files: Arc<FilesState>,
@@ -68,7 +69,7 @@ struct ConsoleState {
     records: Records,
     changes: Changes,
     search: Search,
-    sign_ins: SignIns,
+    database: Database,
     connections: Connections,
     oauth: Arc<OAuthState>,
     connected_accounts: Option<ConnectedAccountsHandle>,

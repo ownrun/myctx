@@ -415,21 +415,19 @@ This is the place after the move. [Section 5](#5-what-is-not-built-yet) says wha
 
 ## 5. What is not built yet
 
-`myctx-access`, `myctx-records`, `myctx-caller` and the queries in the workflows still are as before. Until a topic
-moves, new code for it goes to the crate that has it now. Each step is a pull request of its own:
+The topic `auth` has moved. We look at the result before the next one moves. `myctx-access`, `myctx-records`,
+`myctx-caller` and the other queries in the workflows still are as before. Until a topic moves, new code for it goes
+to the crate that has it now. Each step is a pull request of its own:
 
 1. `myctx-embeddings` becomes the only client of the provider of embeddings.
-2. The search for accounts, the queries of sign-in and those of `myctx-server` itself move to `myctx-database`. What needs
-   a key from the database is computed there, so the key does not leave it. `myctx-web-server` may use the crate from
-   here. Then we look at the result before we go on.
-3. `access` moves, then `records`, one module after the other. `Caller` and the errors go with them, and in the same pull
+2. `access` moves, then `records`, one module after the other. `Caller` and the errors go with them, and in the same pull
    request the lists of Clippy get the new path of `Caller`. `myctx-mcp` may use the crate from here.
-4. The queries of uploads, connected accounts and search move. `records` gets the function that notes where the bytes of
+3. The queries of uploads, connected accounts and search move. `records` gets the function that notes where the bytes of
    a file are, and `connected_accounts` the settings of assistants for each account and the clean-up of its own links.
-5. Each workflow gets an error of its own, and the error of `myctx-database` loses what only they need.
-6. The client of the sign-in provider gets a crate of its own.
-7. `myctx-schema` opens a connection of its own for its checks at the start. The transactions become private, `deny.toml`
+4. Each workflow gets an error of its own, and the error of `myctx-database` loses what only they need.
+5. The client of the sign-in provider gets a crate of its own.
+6. `myctx-schema` opens a connection of its own for its checks at the start. The transactions become private, `deny.toml`
    allows `sqlx` only in `myctx-database`, `myctx-admin`, `myctx-schema` and for tests, and the old crates are gone.
 
 Until the last step, `myctx-database` still lends transactions to the crates that have queries of their own.
-`myctx-web-server` and `myctx-mcp` get nothing to open one with, and the test in 2.6 checks this from step 2.
+`myctx-web-server` and `myctx-mcp` get nothing to open one with, and the test in 2.6 checks this.

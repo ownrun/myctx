@@ -2,6 +2,14 @@ use anyhow::Context as _;
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
+use myctx_database::auth::audit::AuthAuditAction;
+use myctx_database::auth::identities::{
+    IdentityLookupStatus, ProvisionOidcUserParams, link_oidc_identity, lookup_identity_status,
+    provision_oidc_user, touch_identity_login,
+};
+use myctx_database::auth::invites::redeem_invite;
+use myctx_database::auth::sessions::{CsrfSecret, NewWebSession, create_web_session};
+use myctx_database::auth::sign_ins::{AuthTransactionRecord, ReturnTo, consume_auth_transaction};
 use myctx_types::{
     AuthTransactionPurpose, OidcEmail, ProviderRegistrationMode, SessionUuid, UserId,
 };
@@ -9,7 +17,6 @@ use reqwest::header;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use crate::audit::AuthAuditAction;
 use crate::broker::OAuthState;
 use crate::broker::oidc::{
     JWT_CLOCK_SKEW, OidcDiscoveryDoc, OidcIdTokenClaims, OidcProviderRuntime, OidcTokenResponse,
@@ -17,10 +24,7 @@ use crate::broker::oidc::{
     discover_oidc_provider, extract_groups_from_claims, read_bounded_json, verified_email,
     verify_oidc_id_token,
 };
-use crate::db::{
-    self, AuthTransactionRecord, IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams,
-};
-use crate::tokens::{AuthTxToken, CsrfSecret, OidcCode, OidcState, ReturnTo, SessionToken};
+use crate::tokens::{AuthTxToken, OidcCode, OidcState, SessionToken};
 
 const MAX_USER_AGENT_CHARS: usize = 256;
 
@@ -152,7 +156,7 @@ async fn consume_and_validate_callback_tx<'a>(
     };
 
     let state_hash = upstream_state.hash();
-    let tx = match db::consume_auth_transaction(&state.pools, &tx_token.hash(), &state_hash)
+    let tx = match consume_auth_transaction(&state.pools, &tx_token.hash(), &state_hash)
         .await
         .context("failed consuming mcp.auth_transactions row")
     {
@@ -394,7 +398,7 @@ async fn complete_identity_link_callback(
         ));
     };
     let email = verified.verified_email()?;
-    if let Err(err) = db::link_oidc_identity(
+    if let Err(err) = link_oidc_identity(
         &state.pools,
         link_user_id,
         canonical_issuer,
@@ -459,7 +463,7 @@ async fn resolve_callback_user(
             ));
         };
         let email = verified.verified_email()?;
-        let redeemed = match db::redeem_invite(
+        let redeemed = match redeem_invite(
             &state.pools,
             &invite_hash,
             canonical_issuer,
@@ -487,7 +491,7 @@ async fn resolve_callback_user(
         return Ok((redeemed.user_id, "invite"));
     }
 
-    match db::lookup_identity_status(&state.pools, canonical_issuer, &verified.claims.sub)
+    match lookup_identity_status(&state.pools, canonical_issuer, &verified.claims.sub)
         .await
         .context("failed querying mcp.user_identities")
     {
@@ -503,7 +507,7 @@ async fn resolve_callback_user(
                 ));
             }
             if let Err(err) =
-                db::touch_identity_login(&state.pools, &identity.issuer, &identity.subject).await
+                touch_identity_login(&state.pools, &identity.issuer, &identity.subject).await
             {
                 tracing::warn!(error = %err, "failed updating mcp.user_identities.last_login_at");
             }
@@ -538,7 +542,7 @@ async fn resolve_callback_user(
                 email_verified: email.is_some(),
                 starter_circles: &[],
             };
-            match db::provision_oidc_user(&state.pools, &params).await {
+            match provision_oidc_user(&state.pools, &params).await {
                 Ok(provisioned) => {
                     if provisioned.created {
                         state
@@ -624,7 +628,7 @@ async fn mint_callback_web_session(
         absolute_expires_at,
         user_agent,
     };
-    if let Err(err) = db::create_web_session(&state.pools, &new_session)
+    if let Err(err) = create_web_session(&state.pools, &new_session)
         .await
         .context("failed creating mcp.web_sessions row")
     {

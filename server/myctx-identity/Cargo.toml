@@ -8,10 +8,8 @@ description = "OAuth bearer verification, OIDC sign-in, invitations, and session
 [dependencies]
 anyhow = { workspace = true }
 base64 = { workspace = true }
-hmac = { workspace = true }
 hex = { workspace = true }
 jiff = { workspace = true }
-jiff-sqlx = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-access = { workspace = true }
 myctx-caller = { workspace = true }
@@ -24,17 +22,17 @@ reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-sqlx = { workspace = true, features = ["uuid", "json"] }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time"] }
 tracing = { workspace = true }
 url = { workspace = true }
-uuid = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
 rstest = { workspace = true }
+sqlx = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "net"] }
+uuid = { workspace = true }
 
 [lints]
 workspace = true

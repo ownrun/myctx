@@ -4,7 +4,8 @@ use axum::http::header::SET_COOKIE;
 use axum::http::{HeaderMap, HeaderValue};
 use cookie::time::Duration as CookieDuration;
 use cookie::{Cookie, SameSite};
-use myctx_identity::{AUTH_TX_TTL, AuthTxToken, CsrfToken, SessionToken};
+use myctx_database::auth::sessions::CsrfToken;
+use myctx_identity::{AUTH_TX_TTL, AuthTxToken, SessionToken};
 use myctx_secret::SecretText;
 
 use crate::http_util::extract_cookie;

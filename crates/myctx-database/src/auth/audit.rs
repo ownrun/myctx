@@ -1,16 +1,15 @@
+//! The log of sign-ins and changes of accounts.
+
 use jiff::Timestamp;
-use myctx_caller::ServiceError;
-use myctx_database::db::DbPools;
-use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_caller::{Caller, ServiceError};
 use myctx_types::{AuditAction, SessionUuid, UserId};
-use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
-use crate::SignIns;
+use crate::db::DbPools;
+use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 /// Always-on authentication & account lifecycle audit actions (`mcp.auth_audit_log`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthAuditAction {
     SessionLogin,
     SessionLogout,
@@ -106,29 +105,11 @@ pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<
     }
 }
 
-/// List recent always-on `mcp.auth_audit_log` entries for a single user (newest first).
+/// The latest entries about the caller, newest first. It reads them with the rights of the server.
 pub async fn list_user_auth_audit_log(
-    SignIns { pools }: &SignIns,
-    user_id: UserId,
+    Database { pools }: &Database,
+    caller: &Caller,
     limit: i64,
-) -> Result<Vec<AuthAuditRow>, ServiceError> {
-    list(pools, user_id, limit, "").await
-}
-
-/// Only sign-ins, sign-outs and linked sign-ins, not what assistants asked for.
-pub async fn list_user_sign_ins(
-    SignIns { pools }: &SignIns,
-    user_id: UserId,
-    limit: i64,
-) -> Result<Vec<AuthAuditRow>, ServiceError> {
-    list(pools, user_id, limit, "^(session|identity|invite|user)[.]").await
-}
-
-async fn list(
-    pools: &DbPools,
-    user_id: UserId,
-    limit: i64,
-    actions: &str,
 ) -> Result<Vec<AuthAuditRow>, ServiceError> {
     let clamped = limit.clamp(1, 100);
     let rows = sqlx::query(
@@ -137,13 +118,12 @@ async fn list(
                 CASE WHEN c.event_id IS NULL THEN actor ELSE 'system' END AS actor,
                 provider_id, session_id, details
          FROM mcp.auth_audit_log e LEFT JOIN mcp.approval_audit_corrections c ON c.event_id = e.id
-         WHERE user_id = $1 AND action ~ $3
+         WHERE user_id = $1
          ORDER BY occurred_at DESC, id DESC
          LIMIT $2",
     )
-    .bind(user_id.as_uuid())
+    .bind(caller.user_id().as_uuid())
     .bind(clamped)
-    .bind(actions)
     .fetch_all(pools.system())
     .await
     .map_err(from_sqlx)?;

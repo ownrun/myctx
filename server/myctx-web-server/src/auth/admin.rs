@@ -8,7 +8,7 @@ use myctx_caller::ServiceError;
 use myctx_console_api::OkResponse;
 use myctx_console_api::auth::{LinkIdentityResponse, LogoutAllResponse};
 use myctx_console_api::endpoints;
-use myctx_identity::ReturnTo;
+use myctx_database::auth::sign_ins::ReturnTo;
 
 use crate::ConsoleState;
 use crate::auth::{

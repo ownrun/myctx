@@ -2,12 +2,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_access::users::EnabledUser;
 use myctx_age_keys::AgeIdentities;
 use myctx_config::Config;
 use myctx_config::search::search_options;
 use myctx_config::stores;
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
+use myctx_database::auth::users::EnabledUser;
 use myctx_database::db::DbPools;
 use myctx_database::options::PoolOptions;
 use myctx_identity::OAuthState;

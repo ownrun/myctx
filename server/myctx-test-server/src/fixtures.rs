@@ -17,11 +17,11 @@ use myctx_caller::Caller;
 use myctx_config::stores::open_registry;
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
+use myctx_database::auth::sessions::{CsrfSecret, NewWebSession, create_web_session};
 use myctx_database::db::DbPools;
 use myctx_database::options::DatabaseUrl;
 use myctx_database::tx::UserTx;
-use myctx_identity::db::{NewWebSession, create_web_session};
-use myctx_identity::{CsrfSecret, OAuthState, SessionToken};
+use myctx_identity::{OAuthState, SessionToken};
 use myctx_schema_tests::{
     TestDatabase, begin_role_tx, enroll_embeddings, isolated, new_data_key, store_blob,
 };

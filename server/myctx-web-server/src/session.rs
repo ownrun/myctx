@@ -5,7 +5,8 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use myctx_identity::{ConsoleSessionError, CsrfToken, WebSessionUser};
+use myctx_database::auth::sessions::CsrfToken;
+use myctx_identity::{ConsoleSessionError, WebSessionUser};
 
 use crate::ConsoleState;
 use crate::cookies::read_session_token;

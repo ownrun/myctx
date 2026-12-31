@@ -1,10 +1,11 @@
 //! Find enabled accounts without a person, for sign-in and for work of the server.
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
-use myctx_database::db::DbPools;
-use myctx_database::{RowEntityUuid as _, RowTimestamp as _, RowValidated as _, from_sqlx};
 use myctx_types::{DisplayName, UserId, Username};
 use sqlx::postgres::PgRow;
+
+use crate::db::DbPools;
+use crate::{RowEntityUuid as _, RowTimestamp as _, RowValidated as _, from_sqlx};
 
 /// An account that was enabled when it was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,7 +20,7 @@ pub struct EnabledUser {
 impl EnabledUser {
     /// Reads the columns with the names of the fields. The query has to leave out disabled accounts, and `-infinity`
     /// in `tokens_valid_after`.
-    pub fn from_row(row: &PgRow) -> Result<Self, ServiceError> {
+    pub(crate) fn from_row(row: &PgRow) -> Result<Self, ServiceError> {
         Ok(Self {
             user_id: row.entity_uuid("user_id")?,
             username: row.validated("username")?,

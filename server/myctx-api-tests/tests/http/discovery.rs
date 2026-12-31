@@ -1,7 +1,9 @@
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
-use myctx_access::users::{find_enabled_user, find_enabled_user_by_name, list_enabled_users};
 use myctx_api_tests::with_server;
+use myctx_database::auth::users::{
+    find_enabled_user, find_enabled_user_by_name, list_enabled_users,
+};
 use myctx_server::boot_self_check;
 use myctx_test_server::fixtures::header_str;
 use serde_json::json;

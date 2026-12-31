@@ -341,7 +341,7 @@ fn connector_problem(found: &FoundCrate) -> Option<String> {
 fn crates_keep_their_promises() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let output = Command::new(env!("CARGO"))
-        .current_dir(root)
+        .current_dir(&root)
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .output()
         .context("running cargo metadata")?;
@@ -358,6 +358,15 @@ fn crates_keep_their_promises() -> Result<()> {
     assert!(missing.is_empty(), "SERVICES has old names: {missing:?}");
     let problems = problems(&found);
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+    LENDS_TRANSACTIONS.iter().try_for_each(|file| {
+        let code = fs::read_to_string(root.join("crates").join(file))
+            .with_context(|| format!("LENDS_TRANSACTIONS has an old name: {file}"))?;
+        anyhow::ensure!(
+            !code.contains("Database"),
+            "{file} names `Database`. Put that elsewhere, because this test does not check what this file hands out."
+        );
+        Ok(())
+    })?;
     Ok(())
 }
 
