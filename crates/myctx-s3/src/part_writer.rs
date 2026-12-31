@@ -36,7 +36,7 @@ pub enum PartWriterError {
 
 impl PartWriter {
     /// S3 refuses parts of less than 5 MiB, except the last one, and more than
-    /// [`MAX_UPLOAD_PARTS`](crate::MAX_UPLOAD_PARTS).
+    /// [`S3Limits::max_parts`](crate::S3Limits::max_parts).
     pub async fn start(
         client: S3Client,
         key: String,

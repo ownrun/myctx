@@ -9,23 +9,24 @@ use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
 
+use anyhow::Context as _;
 use bytes::Bytes;
 use futures_util::future::{Either, select};
 use futures_util::{Stream, StreamExt as _};
 pub use myctx_file_format::CheckpointError;
 use myctx_file_format::{
     Encryptor, FileKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
-    LCB2_RECORD_OVERHEAD_BYTES, SHA256_CHECKPOINT_BYTES, VerifiedKey,
-    deserialize_sha256_checkpoint, lcb2_ciphertext_len, open_lcb2_footer,
-    serialize_sha256_checkpoint, unwrap_file_key, wrap_file_key,
+    SHA256_CHECKPOINT_BYTES, VerifiedKey, deserialize_sha256_checkpoint, lcb2_chunks,
+    lcb2_ciphertext_len, open_lcb2_footer, serialize_sha256_checkpoint, unwrap_file_key,
+    wrap_file_key,
 };
-use myctx_s3::{ByteRange, MAX_UPLOAD_PARTS};
+use myctx_s3::ByteRange;
 pub use myctx_s3::{CompletedPart, S3Error};
 use myctx_types::blob::BlobError;
 use myctx_types::{BlobId, GenerationCommitment, GenerationId, Sha256Hex, StoreId, StoreName};
 use sha2::{Digest as _, Sha256};
 
-use crate::options::{MIN_CHUNKS_PER_PART, RecipientPolicy, S3StoreOptions};
+use crate::options::{RecipientPolicy, S3StoreOptions};
 use crate::s3_encrypted_store::{S3EncryptedBlobStore, UploadCleanupError};
 
 /// How a file is divided into parts. Each part has whole chunks, only the last one can end earlier.
@@ -49,55 +50,18 @@ impl MultipartFraming {
         if total_size_bytes == 0 {
             return Err(BlobError::BadRequest("Uploaded file is empty.".to_string()));
         }
-        let total_ciphertext_bytes = lcb2_ciphertext_len(total_size_bytes).ok_or_else(|| {
-            BlobError::PayloadTooLarge("File exceeds LCB2 maximum plaintext size.".to_string())
-        })?;
-        if total_ciphertext_bytes > store.provider_max_object_bytes {
-            return Err(BlobError::PayloadTooLarge(
-                "Encrypted file exceeds S3 provider maximum object size.".to_string(),
-            ));
-        }
-
-        let expected_chunks = ((total_size_bytes - 1) / LCB2_CHUNK_BYTES) + 1;
-        let for_part_limit = expected_chunks.div_ceil(u64::from(MAX_UPLOAD_PARTS));
-        let configured = u64::from(store.chunks_per_part);
-        let provider_max = u64::from(store.provider_max_chunks_per_part);
-        let max_proxied = u64::from(max_proxied_chunks_per_part);
-
-        let per_part = configured
-            .max(for_part_limit)
-            .max(u64::from(MIN_CHUNKS_PER_PART));
-        if per_part > max_proxied {
+        let chunks_per_part = store.chunks_per_part_for(total_size_bytes)?;
+        if chunks_per_part > max_proxied_chunks_per_part {
             return Err(BlobError::PayloadTooLarge(format!(
-                "File requires {per_part} chunks per part, exceeding max_proxied_chunks_per_part ({max_proxied})."
+                "File requires {chunks_per_part} chunks per part, exceeding max_proxied_chunks_per_part ({max_proxied_chunks_per_part})."
             )));
         }
-        if per_part > provider_max {
-            return Err(BlobError::PayloadTooLarge(format!(
-                "File requires {per_part} chunks per part, exceeding S3 provider ceiling ({provider_max})."
-            )));
-        }
-
-        let chunks_per_part = u32::try_from(per_part).map_err(|_out_of_range| {
-            BlobError::PayloadTooLarge("Computed chunks_per_part exceeds u32 maximum.".to_string())
-        })?;
-        let part_size_bytes = per_part.checked_mul(LCB2_CHUNK_BYTES).ok_or_else(|| {
-            BlobError::PayloadTooLarge("Computed part_size_bytes overflow.".to_string())
-        })?;
-        let total_parts_u64 = ((total_size_bytes - 1) / part_size_bytes) + 1;
-        if total_parts_u64 > u64::from(MAX_UPLOAD_PARTS) {
-            return Err(BlobError::PayloadTooLarge(format!(
-                "Upload requires {total_parts_u64} parts, exceeding S3 limit of {MAX_UPLOAD_PARTS}."
-            )));
-        }
-        let total_parts = u32::try_from(total_parts_u64).map_err(|_out_of_range| {
-            BlobError::PayloadTooLarge("Computed total_parts exceeds u32 maximum.".to_string())
-        })?;
+        let total_parts = lcb2_chunks(total_size_bytes).div_ceil(chunks_per_part.into()) as u32;
 
         Ok(Self {
             total_size_bytes,
             chunks_per_part,
-            part_size_bytes,
+            part_size_bytes: u64::from(chunks_per_part) * LCB2_CHUNK_BYTES,
             total_parts,
         })
     }
@@ -392,9 +356,9 @@ impl ResumedUpload {
         } else {
             part_size_bytes
         };
-        let part_chunks = ((expected_pt_len - 1) / LCB2_CHUNK_BYTES) + 1;
         let expected_ct_len = if is_final_part {
-            expected_pt_len + part_chunks * LCB2_RECORD_OVERHEAD_BYTES + LCB2_FOOTER_BYTES
+            // As long as a file that has only the contents of this part.
+            lcb2_ciphertext_len(expected_pt_len).context("the last part is too large")?
         } else {
             u64::from(chunks_per_part) * LCB2_FULL_RECORD_BYTES
         };
@@ -455,11 +419,7 @@ impl ResumedUpload {
             return FinishedUpload::Damaged(anyhow::anyhow!("ciphertext length overflow"));
         };
 
-        let range = ByteRange::Span {
-            first: expected_ct_len - LCB2_FOOTER_BYTES,
-            last: expected_ct_len - 1,
-            total: expected_ct_len,
-        };
+        let range = ByteRange::last_of(LCB2_FOOTER_BYTES, expected_ct_len);
         let client = self.uploads.0.s3_client();
         let resp = match client.get_range(&saved.s3_key, range, None).await {
             Ok((resp, _)) => resp,
@@ -477,13 +437,6 @@ impl ResumedUpload {
             }
             Err(e) => return FinishedUpload::Damaged(e.into()),
         };
-        if footer_bytes.len() != LCB2_FOOTER_BYTES as usize {
-            return FinishedUpload::Damaged(anyhow::anyhow!(
-                "EOF footer truncated ({} bytes)",
-                footer_bytes.len()
-            ));
-        }
-
         let footer = match open_lcb2_footer(
             &footer_bytes,
             self.uploads.0.keys(),

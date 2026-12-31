@@ -20,7 +20,7 @@ use crate::key_file::{GenerationKey, RecoveryKey, StoreKeys, VerifiedKey};
 pub const LCB2_CHUNK_BYTES: u64 = 1_048_576;
 
 /// Per-record AEAD overhead for `LCB2` (`24` B nonce + `16` B Poly1305 tag).
-pub const LCB2_RECORD_OVERHEAD_BYTES: u64 = 40;
+const LCB2_RECORD_OVERHEAD_BYTES: u64 = 40;
 
 /// Full encrypted record byte length for `LCB2` (`LCB2_CHUNK_BYTES + LCB2_RECORD_OVERHEAD_BYTES`).
 pub const LCB2_FULL_RECORD_BYTES: u64 = LCB2_CHUNK_BYTES + LCB2_RECORD_OVERHEAD_BYTES;
@@ -34,19 +34,19 @@ const LCB2_MAX_CHUNKS: u64 = u32::MAX as u64;
 /// Maximum plaintext byte length representable in `LCB2` (`(2^32 - 1) * 1 MiB`).
 pub const LCB2_MAX_PLAINTEXT_BYTES: u64 = LCB2_MAX_CHUNKS * LCB2_CHUNK_BYTES;
 
+/// How many chunks a file of this size has. An empty file has one too.
+pub fn lcb2_chunks(plaintext_len: u64) -> u64 {
+    plaintext_len.div_ceil(LCB2_CHUNK_BYTES).max(1)
+}
+
 /// Compute exact total `LCB2` ciphertext object length `L_c` for a plaintext byte length `L_p`.
-/// Returns `None` if `plaintext_len` exceeds `LCB2_MAX_PLAINTEXT_BYTES` or overflows `u64`.
+/// Returns `None` if `plaintext_len` exceeds `LCB2_MAX_PLAINTEXT_BYTES`.
 pub fn lcb2_ciphertext_len(plaintext_len: u64) -> Option<u64> {
-    if plaintext_len == 0 {
-        return Some(LCB2_RECORD_OVERHEAD_BYTES + LCB2_FOOTER_BYTES);
-    }
     if plaintext_len > LCB2_MAX_PLAINTEXT_BYTES {
         return None;
     }
-    let num_chunks = ((plaintext_len - 1) / LCB2_CHUNK_BYTES) + 1;
-    plaintext_len
-        .checked_add(num_chunks.checked_mul(LCB2_RECORD_OVERHEAD_BYTES)?)?
-        .checked_add(LCB2_FOOTER_BYTES)
+    let overhead = lcb2_chunks(plaintext_len) * LCB2_RECORD_OVERHEAD_BYTES;
+    Some(plaintext_len + overhead + LCB2_FOOTER_BYTES)
 }
 
 /// 4-byte `LCB2` leading magic bytes.
@@ -603,37 +603,17 @@ impl Lcb2RangePlan {
     }
 }
 
-/// Compute `num_chunks` for `plaintext_len` (`1` for 0-byte empty file).
-fn lcb2_num_chunks(plaintext_len: u64) -> Result<u64, Lcb2Error> {
-    if plaintext_len == 0 {
-        return Ok(1);
-    }
-    if plaintext_len > LCB2_MAX_PLAINTEXT_BYTES {
-        return Err(Lcb2Error::TooLong(plaintext_len));
-    }
-    Ok(((plaintext_len - 1) / LCB2_CHUNK_BYTES) + 1)
-}
-
-/// Compute exact encrypted record byte length for the final record (`chunk_idx = num_chunks - 1`).
-fn lcb2_last_record_len(plaintext_len: u64) -> Result<usize, Lcb2Error> {
-    if plaintext_len == 0 {
-        return Ok(LCB2_RECORD_OVERHEAD_BYTES as usize);
-    }
-    let num_chunks = lcb2_num_chunks(plaintext_len)?;
-    let last_pt_len = plaintext_len - (num_chunks - 1) * LCB2_CHUNK_BYTES;
-    Ok((last_pt_len + LCB2_RECORD_OVERHEAD_BYTES) as usize)
-}
-
 /// Compute the exact O(1) `LCB2` ciphertext fetch range and chunk bounds for `(start, end_inclusive)`.
 pub fn plan_lcb2_range(
     plaintext_len: u64,
     start: u64,
     end_inclusive: Option<u64>,
 ) -> Result<Lcb2RangePlan, RangeError> {
-    let too_long = || RangeError::TooLong(plaintext_len);
-    let total_ct_len = lcb2_ciphertext_len(plaintext_len).ok_or_else(too_long)?;
-    let num_chunks = lcb2_num_chunks(plaintext_len).map_err(|_too_long| too_long())?;
-    let last_rec_len = lcb2_last_record_len(plaintext_len).map_err(|_too_long| too_long())?;
+    let total_ct_len =
+        lcb2_ciphertext_len(plaintext_len).ok_or(RangeError::TooLong(plaintext_len))?;
+    let num_chunks = lcb2_chunks(plaintext_len);
+    let last_rec_len =
+        (total_ct_len - LCB2_FOOTER_BYTES - (num_chunks - 1) * LCB2_FULL_RECORD_BYTES) as usize;
 
     if plaintext_len == 0 {
         if start != 0 || end_inclusive.is_some() {

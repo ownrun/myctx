@@ -23,9 +23,8 @@ mod xml;
 
 pub use client::S3Client;
 pub use connection::{
-    S3AccessKeyId, S3Connection, S3Credentials, S3SecretAccessKey, S3SessionToken, S3SseMode,
+    S3AccessKeyId, S3Connection, S3Credentials, S3Limits, S3SecretAccessKey, S3SessionToken,
+    S3SseMode,
 };
 pub use part_writer::{PartWriter, PartWriterError};
-pub use types::{
-    ByteRange, CompletedPart, MAX_DELETE_OBJECTS_BATCH, MAX_UPLOAD_PARTS, PutCondition, S3Error,
-};
+pub use types::{ByteRange, CompletedPart, PutCondition, S3Error};

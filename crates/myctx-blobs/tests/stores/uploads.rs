@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,7 +8,7 @@ use bytes::Bytes;
 use futures_util::{StreamExt as _, stream};
 use http::StatusCode;
 use myctx_age_keys::AgeIdentities;
-use myctx_blobs::options::{RecipientPolicy, S3Credentials, S3StoreOptions};
+use myctx_blobs::options::{RecipientPolicy, S3Credentials, S3Limits, S3StoreOptions};
 use myctx_blobs::uploads::{
     CompletedPart, FinishedUpload, MultipartFraming, PartHash, ResumeUploadError, S3Error,
     SavedUpload, StorePartError, Uploads,
@@ -25,6 +26,7 @@ use tokio::io::AsyncReadExt as _;
 const PART: usize = 5 * 1024 * 1024;
 const MAX_PROXIED_CHUNKS: u32 = 64;
 const MIB: u64 = 1024 * 1024;
+const RECORD: u64 = MIB + 40;
 
 struct TestUploads {
     mock: MockS3Server,
@@ -193,17 +195,24 @@ fn a_file_that_cannot_be_uploaded_in_parts_is_refused() -> Result<()> {
     ));
     assert!(is_too_large(640_000 * MIB + 1, &options));
 
-    let mut few_chunks = options.clone();
-    few_chunks.provider_max_chunks_per_part = 5;
-    compute(MIB, &few_chunks)?;
-    few_chunks.provider_max_chunks_per_part = 4;
-    assert!(is_too_large(MIB, &few_chunks));
+    let with_limits = |change: fn(&mut S3Limits)| {
+        let mut options = options.clone();
+        change(&mut options.location.connection.limits);
+        options
+    };
+    compute(MIB, &with_limits(|l| l.max_part_bytes = 5 * RECORD + 160))?;
+    let small_parts = with_limits(|l| l.max_part_bytes = 5 * RECORD + 159);
+    assert!(is_too_large(MIB, &small_parts));
 
-    let mut small_objects = options;
-    small_objects.provider_max_object_bytes = lcb2_ciphertext_len(MIB).context("too large")?;
-    compute(MIB, &small_objects)?;
-    small_objects.provider_max_object_bytes -= 1;
+    compute(MIB, &with_limits(|l| l.max_object_bytes = RECORD + 160))?;
+    let small_objects = with_limits(|l| l.max_object_bytes = RECORD + 159);
     assert!(is_too_large(MIB, &small_objects));
+
+    let few_parts = with_limits(|l| l.max_parts = NonZeroU32::MIN.saturating_add(1));
+    let framing = compute(50 * MIB, &few_parts)?;
+    assert_eq!((framing.chunks_per_part, framing.total_parts), (25, 2));
+    let large_parts = with_limits(|l| l.min_part_bytes = 10 * RECORD);
+    assert_eq!(compute(50 * MIB, &large_parts)?.chunks_per_part, 10);
     Ok(())
 }
 
@@ -737,6 +746,14 @@ async fn abort_drops_the_parts_and_can_be_repeated() -> Result<()> {
     uploads.uploads().abort_upload(&saved.s3_key, id).await?;
     assert_eq!(uploads.mock.active_multipart_uploads(), 0);
     uploads.uploads().abort_upload(&saved.s3_key, id).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_caller_learns_which_files_are_sent_in_parts() -> Result<()> {
+    let uploads = TestUploads::open().await?;
+    let cutoff = uploads.store.options().upload_cutoff_bytes;
+    assert_eq!(uploads.uploads().cutoff_bytes(), cutoff);
     Ok(())
 }
 

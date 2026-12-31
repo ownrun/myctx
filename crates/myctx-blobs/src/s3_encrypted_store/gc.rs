@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use anyhow::Context as _;
-use myctx_s3::{MAX_DELETE_OBJECTS_BATCH, S3Client, S3Error};
+use myctx_s3::{S3Client, S3Error};
 use myctx_types::blob::{BlobError, BlobRef, BoxFuture};
 use myctx_types::{BlobId, StoreName};
 
@@ -148,7 +148,7 @@ impl BlobStoreGc for S3EncryptedGcStore {
             })?;
 
             let mut out = BlobDeleteBatchResult::default();
-            for chunk in keys.chunks(MAX_DELETE_OBJECTS_BATCH) {
+            for chunk in keys.chunks(self.client.limits().max_deletions.get()) {
                 let res = self
                     .client
                     .delete_objects(chunk)

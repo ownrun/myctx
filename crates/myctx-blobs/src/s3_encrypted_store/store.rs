@@ -6,12 +6,12 @@ use anyhow::Context as _;
 use bytes::Bytes;
 use myctx_age_keys::AgeIdentities;
 use myctx_file_format::{
-    AuthenticatedLcb2Footer, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
-    Lcb2RangePlan, Lcb2StreamEncryptor, StoreKeys, VerifiedBlobReport, VerifiedKey,
-    build_lcb2_decrypt_stream, encrypt_lcb2_bytes, lcb2_ciphertext_len, open_lcb2_footer,
-    plan_lcb2_range, verify_lcb2_blob_with_footer,
+    AuthenticatedLcb2Footer, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, Lcb2RangePlan,
+    Lcb2StreamEncryptor, StoreKeys, VerifiedBlobReport, VerifiedKey, build_lcb2_decrypt_stream,
+    encrypt_lcb2_bytes, lcb2_ciphertext_len, open_lcb2_footer, plan_lcb2_range,
+    verify_lcb2_blob_with_footer,
 };
-use myctx_s3::{ByteRange, MAX_UPLOAD_PARTS, PartWriter, PutCondition, S3Client, S3Error};
+use myctx_s3::{ByteRange, PartWriter, PutCondition, S3Client, S3Error};
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
@@ -113,11 +113,7 @@ impl S3EncryptedBlobStore {
                         "expected_size {size} exceeds LCB2_MAX_PLAINTEXT_BYTES"
                     ))
                 })?;
-                ByteRange::Span {
-                    first: total - LCB2_FOOTER_BYTES,
-                    last: total - 1,
-                    total,
-                }
+                ByteRange::last_of(LCB2_FOOTER_BYTES, total)
             }
             None => ByteRange::Last(LCB2_FOOTER_BYTES),
         };
@@ -145,12 +141,6 @@ impl S3EncryptedBlobStore {
             .into_bytes_bounded(LCB2_FOOTER_BYTES as usize)
             .await
             .with_context(|| format!("failed reading S3 EOF footer bytes for {key}"))?;
-        if footer_bytes.len() != LCB2_FOOTER_BYTES as usize {
-            return Err(BlobError::Internal(anyhow::anyhow!(
-                "S3 EOF footer truncated ({} bytes) for {key}",
-                footer_bytes.len()
-            )));
-        }
 
         let footer = open_lcb2_footer(
             &footer_bytes,
@@ -240,11 +230,7 @@ impl S3EncryptedBlobStore {
             let (ct, plaintext_sha256) = encrypt_lcb2_bytes(&buf, &encryption_key, blob_id)
                 .context("LCB2 encryption failed")?;
             let ct_len = ct.len() as u64;
-            if ct_len > self.options.provider_max_object_bytes {
-                return Err(BlobError::PayloadTooLarge(
-                    "Encrypted file exceeds S3 provider maximum object size.".to_string(),
-                ));
-            }
+            self.options.check_object_size(ct_len)?;
 
             // The key is new, so a repeated request can only replace the same bytes.
             self.client
@@ -278,34 +264,8 @@ impl S3EncryptedBlobStore {
         encryption_key: VerifiedKey,
     ) -> Result<BlobPutResult, BlobError> {
         let key = self.options.location.blob_object_key(blob_id);
-        let max_chunks = if max_bytes == 0 {
-            1
-        } else {
-            ((max_bytes - 1) / LCB2_CHUNK_BYTES) + 1
-        };
-        let for_part_limit = max_chunks.div_ceil(u64::from(MAX_UPLOAD_PARTS));
-        let per_part = u64::from(self.options.chunks_per_part).max(for_part_limit);
-        let provider_max = u64::from(self.options.provider_max_chunks_per_part);
-        if per_part > provider_max {
-            return Err(BlobError::PayloadTooLarge(format!(
-                "Upload limit requires {per_part} chunks/part, exceeding provider limit {provider_max}."
-            )));
-        }
-        let max_ct_for_limit = lcb2_ciphertext_len(max_bytes).ok_or_else(|| {
-            BlobError::PayloadTooLarge("File exceeds LCB2 maximum plaintext size.".to_string())
-        })?;
-        if max_ct_for_limit > self.options.provider_max_object_bytes {
-            return Err(BlobError::PayloadTooLarge(
-                "Upload exceeds S3 provider maximum object size.".to_string(),
-            ));
-        }
-
-        let part_ct_target =
-            usize::try_from(per_part * LCB2_FULL_RECORD_BYTES).map_err(|_out_of_range| {
-                BlobError::PayloadTooLarge(
-                    "Configured multipart part size exceeds platform usize.".into(),
-                )
-            })?;
+        let chunks_per_part = self.options.chunks_per_part_for(max_bytes)?;
+        let part_ct_target = (u64::from(chunks_per_part) * LCB2_FULL_RECORD_BYTES) as usize;
 
         let mut parts = PartWriter::start(self.client.clone(), key, part_ct_target)
             .await

@@ -28,9 +28,8 @@ pub use key_file::{
 };
 pub use lcb2::{
     AuthenticatedLcb2Footer, FileKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
-    LCB2_RECORD_OVERHEAD_BYTES, Lcb2RangePlan, RecoveredBlobInfo, decrypt_lcb2_bytes,
-    decrypt_lcb2_reader_to_writer, encrypt_lcb2_bytes, lcb2_ciphertext_len, open_lcb2_footer,
-    plan_lcb2_range,
+    Lcb2RangePlan, RecoveredBlobInfo, decrypt_lcb2_bytes, decrypt_lcb2_reader_to_writer,
+    encrypt_lcb2_bytes, lcb2_chunks, lcb2_ciphertext_len, open_lcb2_footer, plan_lcb2_range,
 };
 pub use lcb2_stream::{
     Lcb2StreamEncryptor, VerifiedBlobReport, build_lcb2_decrypt_stream,

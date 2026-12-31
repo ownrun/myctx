@@ -10,12 +10,6 @@ use http::StatusCode;
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio_util::io::StreamReader;
 
-/// Maximum keys allowed per S3 `DeleteObjects` batch.
-pub const MAX_DELETE_OBJECTS_BATCH: usize = 1000;
-
-/// Maximum number of parts of one upload.
-pub const MAX_UPLOAD_PARTS: u32 = 10_000;
-
 /// Minimum wall-clock deadline applied to streaming `GetObject` downloads (`360 s`).
 const MIN_STREAM_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(360);
 
@@ -207,6 +201,15 @@ pub enum ByteRange {
 }
 
 impl ByteRange {
+    /// So many at the end of an object that has `total` bytes.
+    pub fn last_of(count: u64, total: u64) -> Self {
+        Self::Span {
+            first: total.saturating_sub(count),
+            last: total.saturating_sub(1),
+            total,
+        }
+    }
+
     /// Whether S3 sent exactly these bytes. Without a `length`, it did not say how many it sends.
     pub(crate) fn is(self, found: ContentRangeHeader, length: Option<u64>) -> bool {
         let sent = found.end_inclusive - found.start + 1;

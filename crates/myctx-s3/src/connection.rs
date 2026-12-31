@@ -1,3 +1,4 @@
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::Duration;
 
 use myctx_secret::SecretText;
@@ -12,6 +13,39 @@ pub enum S3SseMode {
     Aes256,
 }
 
+/// What a provider accepts. Whoever uses a provider with other limits changes them in [`S3Connection`].
+///
+/// [`S3Client`](crate::S3Client) refuses more parts or deletions than this. The sizes are for the caller, who divides an
+/// object into parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct S3Limits {
+    /// Parts of one object.
+    pub max_parts: NonZeroU32,
+    /// Of each part, except the last one.
+    pub min_part_bytes: u64,
+    pub max_part_bytes: u64,
+    pub max_object_bytes: u64,
+    /// Objects that one request can delete.
+    pub max_deletions: NonZeroUsize,
+}
+
+impl S3Limits {
+    /// Fits Amazon S3 and Cloudflare R2. The largest sizes are those of R2, which are a little smaller.
+    pub const DEFAULT: Self = Self {
+        max_parts: match NonZeroU32::new(10_000) {
+            Some(parts) => parts,
+            None => NonZeroU32::MIN,
+        },
+        min_part_bytes: 5 << 20,
+        max_part_bytes: (5 << 30) - (5 << 20),
+        max_object_bytes: (5 << 40) - (5 << 30),
+        max_deletions: match NonZeroUsize::new(1000) {
+            Some(deletions) => deletions,
+            None => NonZeroUsize::MIN,
+        },
+    };
+}
+
 /// Which bucket it is, and how to reach it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct S3Connection {
@@ -22,6 +56,7 @@ pub struct S3Connection {
     pub sse: S3SseMode,
     pub request_timeout: Duration,
     pub connect_timeout: Duration,
+    pub limits: S3Limits,
 }
 
 #[nutype(derive(Debug, Clone, AsRef))]
