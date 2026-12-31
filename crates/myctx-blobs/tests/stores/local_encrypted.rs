@@ -12,7 +12,7 @@ use myctx_blobs::options::{KeyLocation, LocalEncryptedOptions, RecipientPolicy};
 use myctx_blobs::{
     BlobListEntry, BlobStore, BlobStoreGc, EncryptedStore, LCB2_CHUNK_BYTES,
     LocalEncryptedBlobStore, LocalEncryptedGcStore, LocalStoreError, OpenStoreError, StoreRegistry,
-    lcb2_ciphertext_len,
+    TmpSweepStats, lcb2_ciphertext_len,
 };
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{TestLocalEncFixture, init_test_keys};
@@ -315,9 +315,19 @@ async fn gc_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
     let future_stats = gc_store
         .sweep_tmp_orphans(Duration::ZERO, past_cutoff, false)
         .await?;
-    assert_eq!(future_stats.scanned, 1);
-    assert_eq!(future_stats.skipped_grace, 1);
-    assert_eq!(future_stats.deleted, 0);
+    let found = TmpSweepStats {
+        scanned: 1,
+        ..Default::default()
+    };
+    let too_new = TmpSweepStats {
+        skipped_grace: 1,
+        ..found
+    };
+    assert_eq!(future_stats, too_new);
+    let still_new = gc_store
+        .sweep_tmp_orphans(Duration::from_secs(3600), SystemTime::now(), false)
+        .await?;
+    assert_eq!(still_new, too_new);
     assert!(part_path.exists());
 
     // Dry run past grace -> reports would_delete without deleting
@@ -325,16 +335,32 @@ async fn gc_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
     let dry_stats = gc_store
         .sweep_tmp_orphans(Duration::from_secs(3600), later_cutoff, true)
         .await?;
-    assert_eq!(dry_stats.would_delete, 1);
-    assert_eq!(dry_stats.deleted, 0);
+    let eligible = TmpSweepStats {
+        eligible: 1,
+        ..found
+    };
+    assert_eq!(
+        dry_stats,
+        TmpSweepStats {
+            would_delete: 1,
+            would_free_bytes: 18,
+            ..eligible
+        }
+    );
     assert!(part_path.exists());
 
     // Real sweep past grace -> deletes .part file
     let real_stats = gc_store
         .sweep_tmp_orphans(Duration::from_secs(3600), later_cutoff, false)
         .await?;
-    assert_eq!(real_stats.deleted, 1);
-    assert_eq!(real_stats.freed_bytes, 18);
+    assert_eq!(
+        real_stats,
+        TmpSweepStats {
+            deleted: 1,
+            freed_bytes: 18,
+            ..eligible
+        }
+    );
     assert!(!part_path.exists());
 
     Ok(())

@@ -879,6 +879,142 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_missing_file_is_told_from_an_error_of_the_disk() -> anyhow::Result<()> {
+        let root = temp_root("missing");
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
+        let blob = store
+            .put(Box::pin(Cursor::new(b"scan".to_vec())), 1024)
+            .await?;
+        let sha256 = &blob.sha256_hex;
+        let read = || store.open_range(&blob.blob_ref, 0, None, None, sha256);
+        let listed = store.list_page(None, 10).await?.entries;
+        let shard = root.join("sha256").join(&sha256[..2]);
+
+        // First the file is missing, then its folders too.
+        fs::remove_file(store.blob_path(sha256))?;
+        for missing in [shard.join(&sha256[2..4]), shard.clone()] {
+            assert!(matches!(read().await, Err(BlobError::NotFound(_))));
+            assert_eq!(store.size(&blob.blob_ref).await?, None);
+            assert!(!store.delete(&blob.blob_ref).await?);
+            let done = store.delete_batch(&listed).await?;
+            assert_eq!((done.deleted.len(), done.failed.len()), (1, 0), "{done:?}");
+            fs::remove_dir(missing)?;
+        }
+        assert!(matches!(read().await, Err(BlobError::NotFound(_))));
+
+        fs::write(&shard, b"not a folder")?;
+        assert!(matches!(read().await, Err(BlobError::Io(_))));
+        assert!(matches!(
+            store.size(&blob.blob_ref).await,
+            Err(BlobError::Io(_))
+        ));
+        assert!(matches!(
+            store.delete(&blob.blob_ref).await,
+            Err(BlobError::Io(_))
+        ));
+        let done = store.delete_batch(&listed).await?;
+        assert_eq!((done.deleted.len(), done.failed.len()), (0, 1), "{done:?}");
+        // Cleaning up skips what is not a folder.
+        assert!(store.list_page(None, 10).await?.entries.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_stops_leaves_nothing() -> anyhow::Result<()> {
+        let root = temp_root("stopped");
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
+        let unfinished = || anyhow::Ok(fs::read_dir(root.join(".tmp"))?.count());
+
+        let too_large = store.put(Box::pin(Cursor::new(vec![0; 9])), 8).await;
+        assert!(matches!(too_large, Err(BlobError::PayloadTooLarge(_))));
+        assert_eq!(unfinished()?, 0);
+
+        // One byte more than the pipe holds, so this ends only after the upload began to read.
+        let (mut other_side, reader) = tokio::io::duplex(8);
+        let mut upload = store.put(Box::pin(reader), 16);
+        tokio::select! {
+            _ = &mut upload => anyhow::bail!("the upload ended too early"),
+            sent = other_side.write_all(&[0; 9]) => sent?,
+        }
+        assert_eq!(unfinished()?, 1);
+        drop(upload);
+        assert_eq!(unfinished()?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_the_server_can_open_the_folders() -> anyhow::Result<()> {
+        let root = temp_root("folders");
+        let open = || LocalPlaintextBlobStore::open(root.path().to_path_buf());
+        let check = || LocalPlaintextBlobStore::check_dirs(root.path());
+        let set_mode =
+            |dir: &Path, mode| fs::set_permissions(dir, fs::Permissions::from_mode(mode));
+        assert!(check().is_err());
+        let store = open()?;
+        check()?;
+        let put = async || {
+            store
+                .put(Box::pin(Cursor::new(b"scan".to_vec())), 1024)
+                .await
+        };
+        let sha256 = put().await?.sha256_hex;
+        let shard = root.join("sha256").join(&sha256[..2]);
+
+        [root.path(), &root.join("sha256"), &root.join(".tmp")]
+            .into_iter()
+            .try_for_each(|dir| {
+                set_mode(dir, 0o750)?;
+                assert!(check().is_err(), "{}", dir.display());
+                open()?;
+                check()?;
+                anyhow::Ok(())
+            })?;
+        set_mode(&shard, 0o750)?;
+        put().await?;
+        assert_eq!(fs::metadata(&shard)?.permissions().mode() & 0o777, 0o700);
+
+        // A link could lead the next file out of the store.
+        let elsewhere = root.join("elsewhere");
+        fs::rename(&shard, &elsewhere)?;
+        std::os::unix::fs::symlink(&elsewhere, &shard)?;
+        assert!(put().await.is_err());
+        fs::remove_dir_all(root.join(".tmp"))?;
+        assert!(check().is_err());
+        Ok(())
+    }
+
+    #[rstest]
+    #[case(0, Some(0), Some("s"))]
+    #[case(3, Some(3), Some("n"))]
+    #[case(3, None, Some("n"))]
+    #[case(1, Some(99), Some("can"))]
+    #[case(4, None, None)]
+    #[case(2, Some(1), None)]
+    #[tokio::test]
+    async fn a_range_ends_with_the_file(
+        #[case] start: u64,
+        #[case] end: Option<u64>,
+        #[case] expected: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let root = temp_root("range");
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
+        let blob = store
+            .put(Box::pin(Cursor::new(b"scan".to_vec())), 1024)
+            .await?;
+        let opened = store
+            .open_range(&blob.blob_ref, start, end, Some(4), &blob.sha256_hex)
+            .await;
+        let Some(expected) = expected else {
+            assert!(matches!(opened, Err(BlobError::BadRequest(_))));
+            return Ok(());
+        };
+        let mut read = String::new();
+        opened?.reader.read_to_string(&mut read).await?;
+        assert_eq!(read, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_whole_read_never_returns_damaged_contents_in_full() -> anyhow::Result<()> {
         let root = temp_root("damaged");
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
