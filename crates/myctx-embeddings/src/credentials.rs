@@ -29,10 +29,23 @@ fn check_token(token: &SecretText) -> Result<(), EmbeddingTokenError> {
 
 /// It is part of the address of Workers AI. It opens nothing, but it should not be in a log.
 #[nutype(
-    validate(predicate = |id| id.expose().len() == 32 && id.expose().bytes().all(|b| b.is_ascii_hexdigit())),
+    validate(with = check_account_id, error = NotAnAccountId),
     derive(Debug, Clone, AsRef)
 )]
 pub struct CloudflareAccountId(SecretText);
+
+#[derive(Debug, thiserror::Error)]
+#[error("must have 32 characters, each 0 to 9 or a to f")]
+pub struct NotAnAccountId;
+
+fn check_account_id(id: &SecretText) -> Result<(), NotAnAccountId> {
+    let id = id.expose();
+    if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(NotAnAccountId)
+    }
+}
 
 #[cfg(test)]
 mod tests {
