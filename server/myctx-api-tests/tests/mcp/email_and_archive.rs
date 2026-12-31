@@ -1137,7 +1137,8 @@ pub async fn on_demand_email(
         .fetch_one(&env.ephemeral_admin_pool)
         .await?
         {}
-        edit.commit().await
+        edit.commit().await?;
+        anyhow::Ok(())
     };
     let (committed, raced) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         tokio::join!(

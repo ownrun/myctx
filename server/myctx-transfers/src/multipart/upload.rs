@@ -116,7 +116,7 @@ impl FileTransfers {
         upload_id: UploadUuid,
         part_number: u32,
     ) -> Result<(ClaimedPartUpload, LeaseGuard), UploadError> {
-        let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
+        let mut tx = self.pools.begin_system_tx().await?;
         let row = sqlx::query(session_select_sql!("WHERE id = $1 FOR UPDATE"))
             .bind(upload_id.as_uuid())
             .fetch_optional(&mut *tx)
@@ -220,7 +220,7 @@ impl FileTransfers {
         // release the lease. A task runs to its end and then drops the guard itself.
         let pools = self.pools.clone();
         let lease_guard = tokio::spawn(async move {
-            tx.commit().await.map_err(from_sqlx)?;
+            tx.commit().await?;
             Ok::<_, ServiceError>(LeaseGuard::new(pools, upload_id, attempt_id, lease_epoch))
         })
         .await
@@ -467,7 +467,7 @@ impl FileTransfers {
         };
 
         let next_part_after = part_number + 1;
-        let mut commit_tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
+        let mut commit_tx = self.pools.begin_system_tx().await?;
 
         let committed_row = sqlx::query(
             "UPDATE mcp.blob_uploads
@@ -536,7 +536,7 @@ impl FileTransfers {
         .await
         .map_err(from_sqlx)?;
 
-        commit_tx.commit().await.map_err(from_sqlx)?;
+        commit_tx.commit().await?;
         lease_guard.disarm();
 
         let uploaded_bytes = if spec.is_final_part {

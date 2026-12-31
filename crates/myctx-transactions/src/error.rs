@@ -15,6 +15,26 @@ fn rule_of(constraint: &str) -> Option<BrokenRule> {
     })
 }
 
+/// `answer` if this constraint or unique index refused it, for one that only one insert can break. Otherwise the same as
+/// [`from_sqlx`].
+pub fn answer_for_constraint(
+    constraint: &str,
+    answer: ServiceError,
+) -> impl FnOnce(sqlx::Error) -> ServiceError {
+    move |err| match err.as_database_error() {
+        Some(refused) if refused.constraint() == Some(constraint) => answer,
+        _ => from_sqlx(err),
+    }
+}
+
+/// A value in the database that our type refuses.
+pub(crate) fn invalid_value(
+    column: &str,
+    err: impl std::error::Error + Send + Sync + 'static,
+) -> ServiceError {
+    ServiceError::Internal(anyhow::Error::new(err).context(format!("cannot read column {column}")))
+}
+
 /// Map a `sqlx::Error` into a safe, non-leaking `ServiceError` using PostgreSQL SQLSTATE codes.
 pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
     match &err {
@@ -49,10 +69,10 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
                     ErrorCode::SpaceAccessDenied,
                     "Space or circle does not exist, or you do not have write access to it.",
                 ),
-                // foreign_key_violation (e.g. non-existent circle or document)
+                // foreign_key_violation
                 "23503" => ServiceError::tool(
                     ErrorCode::NotFound,
-                    "Referenced circle or document does not exist.",
+                    "Something that this refers to does not exist.",
                 ),
                 // unique_violation
                 "23505" => ServiceError::Conflict("Resource already exists.".to_string()),
@@ -78,10 +98,10 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
                     ErrorCode::QueryTimeout,
                     "The database took too long. Narrow a search by space or tag, or split a long text, and retry.",
                 ),
-                // lock_not_available (lock_timeout)
-                "55P03" => ServiceError::tool(
+                // lock_not_available (lock_timeout) and deadlock_detected
+                "55P03" | "40P01" => ServiceError::tool(
                     ErrorCode::LockTimeout,
-                    "Document is currently being modified by another request; please retry shortly.",
+                    "Somebody else is changing this right now. Please retry shortly.",
                 ),
                 other => {
                     tracing::error!(
@@ -106,9 +126,79 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
             tracing::error!(%column, "cannot read a column");
             ServiceError::Database(err.into())
         }
-        _ => {
-            tracing::error!(error_kind = "sqlx", "unexpected database error");
+        // Also without their source.
+        sqlx::Error::Decode(_) | sqlx::Error::Encode(_) => {
+            tracing::error!("cannot convert a value from or for the database");
             ServiceError::Database(err.into())
         }
+        _ => {
+            tracing::error!(error = %err, "unexpected database error");
+            ServiceError::Database(err.into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+
+    use rstest::rstest;
+
+    use super::*;
+
+    const DOWN: &str = "Database unavailable. Please retry.";
+    const HIDDEN: &str = "An internal server error occurred.";
+
+    /// An error that does not come from PostgreSQL: what an app hears, and what the log has.
+    #[rstest]
+    #[case::no_row(
+        sqlx::Error::RowNotFound,
+        ErrorCode::NotFound,
+        "Resource not found.",
+        ""
+    )]
+    #[case::closed(sqlx::Error::PoolClosed, ErrorCode::QueryTimeout, DOWN, "closed pool")]
+    #[case::io(
+        sqlx::Error::Io(std::io::Error::other("reset")),
+        ErrorCode::QueryTimeout,
+        DOWN,
+        "reset"
+    )]
+    #[case::tls(sqlx::Error::Tls("expired".into()), ErrorCode::QueryTimeout, DOWN, "expired")]
+    #[case::busy(
+        sqlx::Error::PoolTimedOut,
+        ErrorCode::QueryTimeout,
+        "Database busy; please retry shortly.",
+        "pool timed out"
+    )]
+    #[case::no_column(sqlx::Error::ColumnNotFound("title".into()), ErrorCode::InternalError, HIDDEN, "title")]
+    #[case::column(
+        sqlx::Error::ColumnDecode { index: "title".into(), source: "horse".into() },
+        ErrorCode::InternalError,
+        HIDDEN,
+        "title"
+    )]
+    #[case::value(sqlx::Error::Decode("horse".into()), ErrorCode::InternalError, HIDDEN, "cannot convert")]
+    #[case::parameter(sqlx::Error::Encode("horse".into()), ErrorCode::InternalError, HIDDEN, "cannot convert")]
+    #[case::other(sqlx::Error::Protocol("odd answer".into()), ErrorCode::InternalError, HIDDEN, "odd answer")]
+    fn the_log_says_what_the_answer_leaves_out(
+        #[case] err: sqlx::Error,
+        #[case] code: ErrorCode,
+        #[case] answer: &str,
+        #[case] logged: &str,
+    ) -> anyhow::Result<()> {
+        let (mut logs, writer) = std::io::pipe()?;
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(std::sync::Arc::new(writer))
+            .finish();
+        let mapped = tracing::subscriber::with_default(subscriber, || from_sqlx(err));
+        assert_eq!((mapped.code(), &*mapped.public_message()), (code, answer));
+        let mut log = String::new();
+        logs.read_to_string(&mut log)?;
+        assert!(log.contains(logged), "{log}");
+        assert_eq!(log.is_empty(), logged.is_empty(), "{log}");
+        assert!(!log.contains("horse"), "{log}");
+        Ok(())
     }
 }

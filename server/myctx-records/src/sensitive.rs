@@ -36,7 +36,7 @@ pub async fn set_sensitive(
         files_left_out = own_attached_in_tx(&mut tx, &ids).await?;
         files_left_out.retain(|file| !file.record.sensitive);
     }
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     if !sensitive {
         signals.wake_file_indexing();
     }

@@ -20,7 +20,7 @@ pub mod sharing;
 pub mod users;
 
 use jiff::Timestamp;
-use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_caller::{BrokenRule, Caller, ErrorCode, ServiceError};
 use myctx_transactions::db::DbPools;
 use myctx_transactions::tx::UserTx;
 use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
@@ -139,10 +139,7 @@ pub async fn load_whoami(tx: &mut UserTx) -> Result<WhoamiRow, ServiceError> {
         .await
         .map_err(from_sqlx)?;
     let Some(username) = row.opt_validated::<Username>("username")? else {
-        return Err(ServiceError::tool(
-            ErrorCode::UserDisabled,
-            "User account is disabled.",
-        ));
+        return Err(BrokenRule::UserDisabled.answer());
     };
     Ok(WhoamiRow {
         user_id: row.opt_entity_uuid("user_id")?,

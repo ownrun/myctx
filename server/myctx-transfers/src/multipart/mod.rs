@@ -66,10 +66,9 @@ use myctx_types::UploadUuid;
 use tokio::sync::OwnedMutexGuard;
 
 use self::types::UploadSessionRow;
-pub(crate) use self::types::upload_lock;
 pub use self::types::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,
-    MultipartStatusResponse, MultipartSweepStats,
+    MultipartStatusResponse, MultipartSweepStats, upload_lock,
 };
 use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};

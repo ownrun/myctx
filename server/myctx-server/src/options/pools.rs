@@ -17,12 +17,12 @@ pub fn pool_options(config: &Config) -> Result<PoolOptions> {
     })
 }
 
-/// Empty if there is no limit.
-fn quotas_text(quotas: &QuotasConfig) -> Result<String> {
+/// None if there is no limit.
+fn quotas_text(quotas: &QuotasConfig) -> Result<Option<String>> {
     if quotas == &QuotasConfig::default() {
-        return Ok(String::new());
+        return Ok(None);
     }
-    Ok(serde_json::to_string(quotas)?)
+    Ok(Some(serde_json::to_string(quotas)?))
 }
 
 #[cfg(test)]
@@ -92,7 +92,7 @@ content_bytes = 70
         assert_eq!((max_connections, file_max_connections), (9, 3));
         assert_eq!(statement_timeout, Duration::from_secs(11));
         assert_eq!(file_statement_timeout, Duration::from_secs(47));
-        let quotas: serde_json::Value = serde_json::from_str(&quotas)?;
+        let quotas: serde_json::Value = serde_json::from_str(&quotas.unwrap_or_default())?;
         assert_eq!(quotas["period"], "day");
         assert_eq!(quotas["server"]["file_bytes"], json!(1000));
         assert_eq!(quotas["per_user"]["documents"], json!(5));
@@ -101,9 +101,9 @@ content_bytes = 70
     }
 
     #[test]
-    fn without_limits_the_text_is_empty() -> Result<()> {
+    fn without_limits_there_is_no_text() -> Result<()> {
         let config = test_config("", "", RuntimeSecrets::empty_for_db_url(URL.into()))?;
-        assert_eq!(pool_options(&config)?.quotas, "");
+        assert_eq!(pool_options(&config)?.quotas, None);
         Ok(())
     }
 

@@ -4,7 +4,8 @@ use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_transactions::tx::UserTx;
 use myctx_transactions::{
-    RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx,
+    RowEntityUuid, RowTimestamp, RowValidated, answer_for_constraint, collect_entity_uuids,
+    from_sqlx,
 };
 use myctx_types::{AclRole, CircleAccess, CircleName, RecordUuid, SpaceName, UserId, Username};
 use sqlx::Row;
@@ -588,14 +589,10 @@ pub async fn get_circle(
     load_circle_detail(&mut tx, circle, caller.user_id(), detail_options).await
 }
 
-/// The answer to an insert that breaks the primary key `rule`, because the row is there already.
-fn taken(rule: &'static str, text: &'static str) -> impl FnOnce(sqlx::Error) -> ServiceError {
-    move |err| match err.as_database_error() {
-        Some(refused) if refused.constraint() == Some(rule) => {
-            ServiceError::tool(ErrorCode::ExternalKeyConflict, text)
-        }
-        _ => from_sqlx(err),
-    }
+/// The answer to an insert that breaks this primary key, because the row is there already.
+fn taken(primary_key: &'static str, text: &str) -> impl FnOnce(sqlx::Error) -> ServiceError {
+    let answer = ServiceError::tool(ErrorCode::ExternalKeyConflict, text);
+    answer_for_constraint(primary_key, answer)
 }
 
 pub async fn create_circle(

@@ -683,7 +683,7 @@ impl ConnectedAccountSyncEngine {
             details,
         )
         .await?;
-        tx.commit().await.map_err(from_sqlx)?;
+        tx.commit().await?;
         Ok(true)
     }
 }

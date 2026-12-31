@@ -125,7 +125,7 @@ pub async fn open_request(
                 (None, untold.then(|| err.public_message().into_owned()))
             }
         };
-    tx.rollback().await.map_err(from_sqlx)?;
+    tx.rollback().await?;
     Ok(Some(Request {
         id,
         agent_id: row.validated("agent_id")?,

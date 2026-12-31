@@ -2921,6 +2921,7 @@ dependencies = [
  "myctx-test-server",
  "myctx-test-stores",
  "myctx-transactions",
+ "myctx-transfers",
  "myctx-types",
  "nutype",
  "pbkdf2",
@@ -3770,6 +3771,7 @@ dependencies = [
  "thiserror 2.0.24",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "zeroize",
 ]

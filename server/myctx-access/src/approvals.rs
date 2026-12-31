@@ -825,6 +825,9 @@ pub async fn forget_agent(
         .await
 }
 
+/// For the ID of a person: what they allow their assistants. `09_agents.sql` and `10_approvals.sql` take the same lock.
+const AGENTS_LOCK: i64 = 507;
+
 /// Only the name is editable. The registration key and grants stay unchanged.
 pub async fn name_agent(
     Access { pools }: &Access,
@@ -836,7 +839,7 @@ pub async fn name_agent(
     pools.with_write_tx(caller, move |tx| {
         Box::pin(async move {
             // Serialize with the allocation of default names for new registrations.
-            tx.lock(&person, 507).await?;
+            tx.lock(&person, AGENTS_LOCK).await?;
             let result = sqlx::query(
                 "UPDATE context.agents n SET custom_name = nullif($2, default_name)
                  WHERE agent_id = $1 AND user_id = context.acting_user_id()

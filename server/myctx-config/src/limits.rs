@@ -172,10 +172,10 @@ pub struct S3RequestTimeout(Duration);
 pub struct S3ConnectTimeout(Duration);
 
 /// PostgreSQL counts in milliseconds, and 0 lets a statement run without a limit. So a shorter
-/// time must not become 0.
+/// time must not become 0. PostgreSQL also refuses more than 24 days, but only when a request starts.
 #[nutype(
     const_fn,
-    validate(with = zero_or_milliseconds, error = TimeOutsideLimit),
+    validate(with = zero_or_up_to_a_day, error = TimeOutsideLimit),
     derive(Debug, Clone, Copy, Deserialize)
 )]
 pub struct StatementTimeout(#[serde(deserialize_with = "deserialize_duration")] Duration);
@@ -206,8 +206,12 @@ pub enum TimeOutsideLimit {
     },
     #[error("must be more than 0, not 0s.")]
     Zero,
-    #[error("must be at least 1ms, or 0s for no limit, not {}.", readable(.0))]
-    BelowMillisecond(Duration),
+    #[error("must be between {} and {}, or 0s for no limit, not {}.", readable(.min), readable(.max), readable(.entered))]
+    NotBetweenOrZero {
+        min: Duration,
+        max: Duration,
+        entered: Duration,
+    },
 }
 
 const fn within(min: u64, max: u64, entered: u64) -> Result<(), NumberOutsideLimit> {
@@ -261,11 +265,16 @@ const fn more_than_zero(entered: &Duration) -> Result<(), TimeOutsideLimit> {
     }
 }
 
-const fn zero_or_milliseconds(entered: &Duration) -> Result<(), TimeOutsideLimit> {
-    if entered.is_zero() || entered.as_millis() > 0 {
+const fn zero_or_up_to_a_day(entered: &Duration) -> Result<(), TimeOutsideLimit> {
+    let min = Duration::from_millis(1);
+    let max = Duration::from_secs(DAY);
+    let entered = *entered;
+    if entered.is_zero()
+        || (min.as_nanos() <= entered.as_nanos() && entered.as_nanos() <= max.as_nanos())
+    {
         Ok(())
     } else {
-        Err(TimeOutsideLimit::BelowMillisecond(*entered))
+        Err(TimeOutsideLimit::NotBetweenOrZero { min, max, entered })
     }
 }
 

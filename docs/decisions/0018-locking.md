@@ -67,7 +67,7 @@ A transaction takes only the locks it needs, and skips the rest:
   and ends its jobs in transactions of their own. A change of access makes jobs in 12 due after those in 11, and
   skips one that somebody else has.
 - A few rare actions still take two of these locks in the other order. PostgreSQL then stops one of
-  them, and nothing is lost: choosing records for an assistant while the daily clean-up removes
+  them, the answer says to try again, and nothing is lost: choosing records for an assistant while the daily clean-up removes
   one of them, deleting a document in the moment its upload link is used, removing one for good while the person allows a
   request about it, asking for a record while it is moved together with another one, saving a file, replacing it or
   going back to an earlier version while somebody uploads the same contents to this file, leaving a circle in the moment

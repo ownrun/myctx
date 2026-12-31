@@ -142,7 +142,7 @@ pub async fn find_contents(
     .fetch_optional(&mut *tx)
     .await
     .map_err(from_sqlx)?;
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     if found.is_none() && caller.scopes().agent_id().is_some() {
         approved = true;
         // The read is logged.
@@ -156,7 +156,7 @@ pub async fn find_contents(
                 filename: contents.filename,
                 mime_type: contents.mime_type,
             });
-        tx.commit().await.map_err(from_sqlx)?;
+        tx.commit().await?;
     }
     let Some(FoundContents {
         sha256,
@@ -178,7 +178,7 @@ pub async fn find_contents(
         ),
         None => (
             Arc::new(DatabaseContents {
-                pools: pools.with_file_timeout(),
+                pools: pools.clone(),
                 caller: caller.clone(),
                 file_id,
                 approved,
@@ -236,12 +236,12 @@ impl BlobStore for DatabaseContents {
             let found: Result<Option<(i64, Vec<u8>)>, ServiceError> = async {
                 if self.approved {
                     // The read is logged.
-                    let mut tx = self.pools.begin_file_write_tx(&self.caller).await?;
+                    let mut tx = self.pools.begin_old_contents_write_tx(&self.caller).await?;
                     let found = read_approved_range(&mut tx, file_id, first, length).await?;
-                    tx.commit().await.map_err(from_sqlx)?;
+                    tx.commit().await?;
                     return Ok(found);
                 }
-                let mut tx = self.pools.begin_file_read_tx(&self.caller).await?;
+                let mut tx = self.pools.begin_old_contents_read_tx(&self.caller).await?;
                 let found = sqlx::query_as(
                     "SELECT octet_length(b.data)::bigint, substring(b.data FROM $2 + 1 FOR $3)
                      FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
@@ -253,7 +253,7 @@ impl BlobStore for DatabaseContents {
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(from_sqlx)?;
-                tx.commit().await.map_err(from_sqlx)?;
+                tx.commit().await?;
                 Ok(found)
             }
             .await;

@@ -284,7 +284,7 @@ pub async fn who_can_open_restored(
         None => None,
     };
     let line = who_can_open_in_tx(&mut tx, id, replaced_at).await?;
-    tx.rollback().await.map_err(from_sqlx)?;
+    tx.rollback().await?;
     Ok(line)
 }
 

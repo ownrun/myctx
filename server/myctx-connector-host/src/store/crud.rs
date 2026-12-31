@@ -9,7 +9,9 @@ use myctx_sealing::Keys;
 use myctx_sealing::SealedValue;
 use myctx_transactions::db::DbPools;
 use myctx_transactions::tx::UserTx;
-use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_transactions::{
+    RowEntityUuid, RowTimestamp, RowValidated, answer_for_constraint, from_sqlx,
+};
 use myctx_types::{
     AccountAccess, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, UserId,
 };
@@ -27,8 +29,8 @@ use crate::error::service_error;
 use crate::{Connections, Connectors};
 
 pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
-/// Advisory xact lock namespace salt for per-user connected account quota serialization (`"lcsq"`).
-const CONNECTED_ACCOUNT_QUOTA_LOCK_SALT: i64 = 0x6c63_7371;
+/// For the ID of a person, so that two new connected accounts cannot both be the last one that is allowed.
+const CONNECTED_ACCOUNT_QUOTA_LOCK: i64 = 0x6c63_7371;
 
 /// Parse a row with every column of `ingest.connected_accounts`.
 pub fn parse_connected_account_row(
@@ -83,7 +85,7 @@ pub async fn list_user_connected_accounts(
     .fetch_all(&mut *tx)
     .await
     .map_err(from_sqlx)?;
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     rows.iter()
         .map(|row| parse_connected_account_row(systems, row))
         .collect()
@@ -102,7 +104,7 @@ pub async fn get_user_connected_account(
     .fetch_optional(&mut *tx)
     .await
     .map_err(from_sqlx)?;
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     row.as_ref()
         .map(|row| parse_connected_account_row(systems, row))
         .transpose()
@@ -154,19 +156,13 @@ macro_rules! connected_account_returning_cols {
     };
 }
 
-fn map_connected_account_name_conflict(
-    name: &ConnectedAccountName,
-    err: sqlx::Error,
-) -> ServiceError {
-    if let sqlx::Error::Database(ref db_err) = err
-        && db_err.constraint() == Some("uq_ingest_connected_accounts_owner_name")
-    {
-        return ServiceError::Conflict(format!(
-            "A connected account named {:?} already exists for your account.",
-            name.as_str()
-        ));
-    }
-    from_sqlx(err)
+/// The answer to a change that gives two connected accounts of a person the same name.
+fn name_taken(name: &ConnectedAccountName) -> impl FnOnce(sqlx::Error) -> ServiceError {
+    let answer = ServiceError::Conflict(format!(
+        "A connected account named {:?} already exists for your account.",
+        name.as_str()
+    ));
+    answer_for_constraint("uq_ingest_connected_accounts_owner_name", answer)
 }
 
 fn connected_account_audit_details(
@@ -262,7 +258,7 @@ pub async fn create_connected_account_with_limit(
 
     tx.lock(
         &owner.id.as_uuid().to_string(),
-        CONNECTED_ACCOUNT_QUOTA_LOCK_SALT,
+        CONNECTED_ACCOUNT_QUOTA_LOCK,
     )
     .await?;
 
@@ -300,7 +296,7 @@ pub async fn create_connected_account_with_limit(
         )
         .fetch_one(&mut *tx)
         .await
-        .map_err(|e| map_connected_account_name_conflict(&name, e))?;
+        .map_err(name_taken(&name))?;
     let created = parse_connected_account_row(systems, &row)?;
 
     insert_connected_account_audit_in_tx(
@@ -313,7 +309,7 @@ pub async fn create_connected_account_with_limit(
     )
     .await?;
 
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     Ok((created, username))
 }
 
@@ -459,7 +455,7 @@ pub async fn update_connected_account_tx(
     .bind(enabled)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|e| map_connected_account_name_conflict(&name, e))?;
+    .map_err(name_taken(&name))?;
 
     let Some(updated_row) = row else {
         return Ok(None);
@@ -492,7 +488,7 @@ pub async fn update_connected_account_tx(
     )
     .await?;
 
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     Ok(Some((updated, username)))
 }
 
@@ -531,7 +527,7 @@ pub async fn toggle_connected_account_enabled_with_audit(
     )
     .await?;
 
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     Ok(Some(new_enabled))
 }
 
@@ -563,7 +559,7 @@ pub async fn delete_connected_account_with_audit(
     )
     .await?;
 
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     Ok(true)
 }
 
@@ -605,7 +601,7 @@ pub async fn record_sync_success(
     .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?;
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     require_current_connected_account(updated.rows_affected() == 1)
 }
 
@@ -638,7 +634,7 @@ pub async fn record_sync_error(
     .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?;
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     require_current_connected_account(updated.rows_affected() == 1)
 }
 

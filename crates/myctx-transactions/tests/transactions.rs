@@ -1,15 +1,23 @@
-#![expect(clippy::disallowed_methods, reason = "callers of the tests")]
-
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use myctx_caller::{Caller, SecretClient, ServiceError};
+use myctx_caller::{Caller, ErrorCode, SecretClient, ServiceError};
 use myctx_schema_tests::isolated;
 use myctx_transactions::db::DbPools;
 use myctx_transactions::options::{DatabaseUrl, PoolOptions};
 use myctx_transactions::tx::UserTx;
-use myctx_types::{AgentId, AuthScope, EffectiveScopes, UserId};
+use myctx_transactions::{RowEntityUuid as _, RowValidated as _};
+use myctx_types::{AgentId, AuthScope, EffectiveScopes, SpaceName, UserId};
 use sqlx::postgres::PgPoolOptions;
+
+#[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
+fn caller(user: UserId, scopes: EffectiveScopes, actor: &str) -> Caller {
+    Caller::new(user, scopes, actor)
+}
+
+fn in_console(user: UserId) -> Caller {
+    caller(user, EffectiveScopes::console_full(), "console-ui")
+}
 
 /// Who asks, as the access rules and the history see it.
 async fn seen(tx: &mut UserTx) -> Result<Vec<String>> {
@@ -42,7 +50,7 @@ async fn a_transaction_has_the_rights_of_who_asks_and_no_others() -> Result<()> 
         let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
         let agent = "a".repeat(64);
         let scopes = EffectiveScopes::from_scopes([AuthScope::ContextRead])?;
-        let assistant = Caller::new(
+        let assistant = caller(
             alice,
             scopes.with_agent(Some(AgentId::try_new(&agent)?)),
             "claude-mcp",
@@ -80,7 +88,7 @@ async fn a_transaction_has_the_rights_of_who_asks_and_no_others() -> Result<()> 
             expected("off", "30s")
         );
 
-        let worker = Caller::new(
+        let worker = caller(
             alice,
             EffectiveScopes::console_full().for_background(),
             "file-worker",
@@ -104,7 +112,7 @@ async fn a_transaction_has_the_rights_of_who_asks_and_no_others() -> Result<()> 
             assert_eq!(left, Vec::<String>::new());
         }
 
-        let person = Caller::new(alice, EffectiveScopes::console_full(), "console-ui");
+        let person = in_console(alice);
         let add = "SELECT context.add_record('document', context.acting_user(), 'Plan')";
         let mut tx = pools.begin_read_tx(&person).await?;
         let refused = sqlx::query(add)
@@ -157,11 +165,12 @@ async fn a_transaction_has_the_rights_of_who_asks_and_no_others() -> Result<()> 
             .execute(&db.admin)
             .await?;
         // One after the other, because there is only one connection.
-        let refused = |tx| matches!(tx, Err(ServiceError::NotAllowed(_)));
+        let refused =
+            |tx: Result<UserTx, ServiceError>| tx.is_err_and(|err| err.code() == ErrorCode::UserDisabled);
         assert!(refused(pools.begin_read_tx(&person).await));
         assert!(refused(pools.begin_write_tx(&person).await));
-        assert!(refused(pools.begin_file_read_tx(&worker).await));
-        assert!(refused(pools.begin_file_write_tx(&worker).await));
+        assert!(refused(pools.begin_old_contents_read_tx(&worker).await));
+        assert!(refused(pools.begin_old_contents_write_tx(&worker).await));
         pools.close().await;
         Ok(())
     })
@@ -178,29 +187,86 @@ async fn the_pools_use_both_time_limits_of_their_options() -> Result<()> {
             file_max_connections: 1,
             statement_timeout: Duration::from_secs(11),
             file_statement_timeout: Duration::from_secs(47),
-            quotas: "{}".into(),
+            quotas: Some("{}".into()),
         })
         .await?;
         let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
-        let person = Caller::new(alice, EffectiveScopes::console_full(), "console-ui");
+        let person = in_console(alice);
         for (pools, expected) in [(pools.clone(), "11s"), (pools.with_file_timeout(), "47s")] {
-            let seen = seen(&mut pools.begin_read_tx(&person).await?).await?;
-            assert_eq!(seen.last().map(String::as_str), Some(expected));
-            for mut tx in [
-                pools.begin_read_tx(&person).await?,
-                pools.begin_file_read_tx(&person).await?,
+            for (mut tx, expected) in [
+                (pools.begin_read_tx(&person).await?, expected),
+                (pools.begin_old_contents_read_tx(&person).await?, "47s"),
             ] {
+                assert_eq!(
+                    seen(&mut tx).await?.last().map(String::as_str),
+                    Some(expected)
+                );
                 let quotas: String = sqlx::query_scalar("SELECT current_setting('myctx.quotas')")
                     .fetch_one(&mut *tx)
                     .await?;
                 assert_eq!(quotas, "{}");
             }
+            // That pool has only one connection, so this comes after the read.
+            let mut tx = pools.begin_old_contents_write_tx(&person).await?;
+            assert_eq!(seen(&mut tx).await?[9..], ["off", "47s"]);
             // The next one on the same connection has no person, and so no limits.
             let left: String = sqlx::query_scalar("SELECT current_setting('myctx.quotas')")
                 .fetch_one(&mut *pools.begin_system_tx().await?)
                 .await?;
             assert_eq!(left, "");
         }
+        Ok(())
+    })
+    .await
+}
+
+/// The login of the server has the same limits, so this uses another one.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_transaction_brings_its_own_limits() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let time = Duration::from_secs(5);
+        let pools = DbPools::from_pools(db.admin.clone(), db.admin.clone(), time, time);
+        let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
+        let settings: Vec<String> = sqlx::query_scalar(
+            "SELECT ARRAY[current_setting('search_path'), current_setting('lock_timeout'),
+                          current_setting('idle_in_transaction_session_timeout'), current_setting('jit')]",
+        )
+        .fetch_one(&mut *pools.begin_read_tx(&in_console(alice)).await?)
+        .await?;
+        assert_eq!(settings, ["pg_catalog, context, public", "2s", "30s", "off"]);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_value_that_a_type_refuses_names_its_column() -> Result<()> {
+    isolated(async |db| {
+        let row =
+            sqlx::query("SELECT '' AS space, '00000000-0000-0000-0000-000000000000'::uuid AS id")
+                .fetch_one(&db.admin)
+                .await?;
+        let shown = |err: Option<ServiceError>| match err {
+            Some(ServiceError::Internal(err)) => format!("{err:#}"),
+            other => format!("{other:?}"),
+        };
+        [
+            ("space", shown(row.validated::<SpaceName>("space").err())),
+            (
+                "space",
+                shown(row.opt_validated::<SpaceName>("space").err()),
+            ),
+            ("id", shown(row.entity_uuid::<UserId>("id").err())),
+            ("id", shown(row.opt_entity_uuid::<UserId>("id").err())),
+        ]
+        .into_iter()
+        .for_each(|(column, shown)| {
+            let expected = format!("cannot read column {column}: ");
+            assert!(shown.starts_with(&expected), "{shown}");
+        });
         Ok(())
     })
     .await
@@ -217,7 +283,7 @@ async fn a_connection_keeps_nothing_for_its_next_user() -> Result<()> {
             file_max_connections: 1,
             statement_timeout: Duration::from_secs(10),
             file_statement_timeout: Duration::from_secs(10),
-            quotas: String::new(),
+            quotas: None,
         })
         .await?;
         let left = async || -> Result<(String, String)> {
@@ -254,7 +320,7 @@ async fn a_lock_is_the_one_that_sql_takes_by_the_same_name() -> Result<()> {
         let time = Duration::from_secs(5);
         let pools = DbPools::from_pools(proxy.clone(), proxy, time, time);
         let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
-        let person = Caller::new(alice, EffectiveScopes::console_full(), "console-ui");
+        let person = in_console(alice);
         let free = async |name: &str, seed: i64| -> Result<bool> {
             let sql = "SELECT pg_try_advisory_xact_lock(hashtextextended($1, $2))";
             Ok(sqlx::query_scalar(sql)
