@@ -1,6 +1,6 @@
 //! Do files, keys and uploads that an older version saved still open?
 //!
-//! The folder `saved` has them as they were written before. Never make them again to repair a test: then people
+//! The folders `saved` here and in `myctx-file-format` have them as they were written before. Never make them again to repair a test: then people
 //! cannot read their files.
 
 use std::io::Cursor;
@@ -46,13 +46,13 @@ fn saved_files() -> Result<[SavedFile; 3]> {
     let small = SavedFile {
         id: "01950a1b-0000-7000-8000-00000000a1b2",
         path: "blobs/a1/b2/01950a1b-0000-7000-8000-00000000a1b2",
-        encrypted: include_bytes!("saved/small.lcb2").to_vec(),
+        encrypted: include_bytes!("../../../myctx-file-format/tests/saved/small.lcb2").to_vec(),
         contents: b"deterministic LCB2 vector payload".to_vec(),
     };
     let empty = SavedFile {
         id: "01950a1b-0000-7000-8000-00000000010a",
         path: "blobs/01/0a/01950a1b-0000-7000-8000-00000000010a",
-        encrypted: include_bytes!("saved/empty.lcb2").to_vec(),
+        encrypted: include_bytes!("../../../myctx-file-format/tests/saved/empty.lcb2").to_vec(),
         contents: Vec::new(),
     };
     let id = "01950a1b-0000-7000-8000-00000000f7e8";

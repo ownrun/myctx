@@ -5,22 +5,18 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use bytes::Bytes;
 use myctx_age_keys::AgeIdentities;
+use myctx_file_format::{
+    AuthenticatedLcb2Footer, GenerationKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES,
+    LCB2_FULL_RECORD_BYTES, Lcb2RangePlan, Lcb2StreamEncryptor, StoreKeys, VerifiedBlobReport,
+    build_lcb2_decrypt_stream, encrypt_lcb2_bytes, lcb2_ciphertext_len,
+    open_and_validate_lcb2_footer, plan_lcb2_range, verify_lcb2_blob_with_footer,
+};
 use myctx_s3::{ByteRange, CompletedPart, MAX_UPLOAD_PARTS, PutCondition, S3Client, S3Error};
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, GenerationId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
-use crate::crypto::{
-    AuthenticatedLcb2Footer, GenerationKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES,
-    LCB2_FULL_RECORD_BYTES, Lcb2RangePlan, StoreKeys, encrypt_lcb2_bytes, lcb2_ciphertext_len,
-    plan_lcb2_range,
-};
-use crate::crypto::{
-    Lcb2StreamEncryptor, VerifiedBlobReport, build_lcb2_decrypt_stream,
-    decrypt_small_lcb2_to_range_stream, open_and_validate_lcb2_footer,
-    verify_lcb2_blob_with_footer,
-};
 use crate::key_files::{OpenStoreError, S3KeyFiles, open_store_keys};
 use crate::options::{S3Credentials, S3StoreOptions};
 use crate::s3_encrypted_store::gc::S3EncryptedGcStore;
@@ -502,7 +498,7 @@ impl BlobStore for S3EncryptedBlobStore {
                     .into_bytes_bounded(max_ct)
                     .await
                     .with_context(|| format!("S3 single-trip GET read failed for {key}"))?;
-                return decrypt_small_lcb2_to_range_stream(
+                return BlobRangeStream::decrypt_small(
                     &ct,
                     &self.keys,
                     &self.store_name,
@@ -521,7 +517,8 @@ impl BlobStore for S3EncryptedBlobStore {
             let upstream = self
                 .fetch_payload_reader(blob_id, &footer_etag, plan)
                 .await?;
-            build_lcb2_decrypt_stream(upstream, &footer, plan).await
+            let reader = build_lcb2_decrypt_stream(upstream, &footer, plan).await?;
+            Ok(BlobRangeStream::decrypted(plan, reader))
         })
     }
 

@@ -5,16 +5,16 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
+use myctx_file_format::{
+    AuthenticatedLcb2Footer, LCB2_FOOTER_BYTES, StoreKeys, VerifiedBlobReport,
+    build_lcb2_decrypt_stream, encrypt_lcb2_stream_to_writer, open_and_validate_lcb2_footer,
+    plan_lcb2_range, verify_lcb2_blob_with_footer,
+};
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
-use crate::crypto::{
-    AuthenticatedLcb2Footer, LCB2_FOOTER_BYTES, StoreKeys, VerifiedBlobReport,
-    build_lcb2_decrypt_stream, decrypt_small_lcb2_to_range_stream, encrypt_lcb2_stream_to_writer,
-    open_and_validate_lcb2_footer, plan_lcb2_range, verify_lcb2_blob_with_footer,
-};
 use crate::key_files::{LocalKeyFiles, OpenStoreError, open_store_keys};
 use crate::layout::LocalStoreError;
 use crate::local_encrypted_store::gc::delete_local_encrypted_blob_sync;
@@ -372,7 +372,7 @@ impl BlobStore for LocalEncryptedBlobStore {
                                 "local encrypted blob {blob_id} grew unexpectedly during read"
                             )));
                         }
-                        decrypt_small_lcb2_to_range_stream(
+                        BlobRangeStream::decrypt_small(
                             &ct,
                             &keys,
                             &store_name,
@@ -394,7 +394,8 @@ impl BlobStore for LocalEncryptedBlobStore {
             let upstream: Pin<Box<dyn AsyncRead + Send>> =
                 Box::pin(async_file.take(plan.expected_payload_bytes()));
 
-            build_lcb2_decrypt_stream(upstream, &footer, plan).await
+            let reader = build_lcb2_decrypt_stream(upstream, &footer, plan).await?;
+            Ok(BlobRangeStream::decrypted(plan, reader))
         })
     }
 

@@ -6,11 +6,9 @@
 //! [`options`].
 //!
 //! - [`LocalPlaintextBlobStore`] keeps files as they are, each under its SHA-256. Only reading a whole file checks it.
-//! - [`EncryptedStore`] encrypts them, in a folder or in S3. Each file has the `LCB2` format: its contents are
-//!   divided into chunks of 1 MiB, and each chunk is encrypted as one record. A footer at the end has the size
-//!   and the SHA-256. Nobody gets a chunk before its record was checked. An encrypted store has numbered keys,
-//!   called generations. Each is in a file `keys/gen-<N>.age`, encrypted for the `age` keys in the options. In a
-//!   folder, the file `.myctx-store` says which store it is.
+//! - [`EncryptedStore`] encrypts them, in a folder or in S3, in the format of `myctx-file-format`. Such a store has
+//!   numbered keys, called generations. Each is in a file `keys/gen-<N>.age`, encrypted for the `age` keys in the
+//!   options. In a folder, the file `.myctx-store` says which store it is.
 //!
 //! [`uploads`] saves a large file in parts, also after a restart. [`maintenance`] makes and replaces keys, and gets
 //! files back without a server.
@@ -20,7 +18,6 @@
 
 mod backup;
 mod blob_store;
-mod crypto;
 mod encrypted_store;
 mod key_files;
 mod layout;
@@ -39,15 +36,15 @@ pub use backup::local_store_backup_paths;
 pub use blob_store::{
     BlobDeleteBatchResult, BlobListEntry, BlobListPage, BlobRangeStream, BlobStore, BlobStoreGc,
 };
-pub use crypto::{
-    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, VerifiedBlobReport,
-    lcb2_ciphertext_len,
-};
 pub use encrypted_store::EncryptedStore;
 pub use key_files::OpenStoreError;
 pub use layout::LocalStoreError;
 pub use local_encrypted_store::{LocalEncryptedBlobStore, LocalEncryptedGcStore, TmpSweepStats};
 pub use local_plaintext_store::LocalPlaintextBlobStore;
+pub use myctx_file_format::{
+    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, VerifiedBlobReport,
+    lcb2_ciphertext_len,
+};
 pub use overlap::{OverlapError, refuse_overlapping_stores};
 pub use qualify::{
     LocalQualifyCheck, LocalQualifyReport, S3QualifyReport, qualify_local_store, qualify_s3_store,

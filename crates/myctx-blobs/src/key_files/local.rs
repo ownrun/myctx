@@ -1,3 +1,4 @@
+use myctx_file_format::MAX_KEY_FILE_BYTES;
 use myctx_types::GenerationId;
 use myctx_types::blob::BoxFuture;
 use rustix::fs::FileType;
@@ -5,7 +6,6 @@ use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
 
-use crate::crypto::MAX_KEY_FILE_BYTES;
 use crate::key_files::{
     KeyFileVersion, KeyFiles, KeyStoreError, ListedGenerations, VersionedKeyFile,
     classify_key_file_name,

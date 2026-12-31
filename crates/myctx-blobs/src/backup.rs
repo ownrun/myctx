@@ -2,9 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+use myctx_file_format::MAX_KEY_FILE_BYTES;
 use myctx_types::StoreName;
 
-use crate::crypto::MAX_KEY_FILE_BYTES;
 use crate::layout::{
     LOCAL_STORE_MARKER_FILE, LocalStoreError, refuse_encrypted_store, refuse_plaintext_store,
 };

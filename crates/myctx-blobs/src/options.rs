@@ -3,22 +3,11 @@
 use std::path::PathBuf;
 
 use myctx_age_keys::{AgeIdentities, AgeRecipient};
+pub use myctx_file_format::{MAX_STORE_RECIPIENTS, RecipientPolicy};
 pub use myctx_s3::{
     S3AccessKeyId, S3Connection, S3Credentials, S3SecretAccessKey, S3SessionToken, S3SseMode,
 };
 use myctx_types::{BlobId, GenerationCommitment, GenerationId, S3Prefix, StoreId, StoreName};
-
-/// Maximum number of `age` public recipients of one encrypted store.
-pub const MAX_STORE_RECIPIENTS: usize = 16;
-
-/// Which keys may open an encrypted store, and whether it takes new files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecipientPolicy {
-    /// Only hybrid post-quantum `age` keys.
-    PqRequired,
-    /// Classical `age` keys can still open old files. Nothing new is written.
-    LegacyReadOnly,
-}
 
 /// A generation of the store key that is accepted, and the hash that proves it is the right one.
 #[derive(Debug, Clone, PartialEq, Eq)]

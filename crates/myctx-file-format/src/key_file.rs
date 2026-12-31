@@ -18,9 +18,6 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-use crate::options::MAX_STORE_RECIPIENTS;
-use crate::options::RecipientPolicy;
-
 /// Current JSON key file schema version.
 const KEY_FILE_VERSION: u32 = 3;
 
@@ -32,6 +29,18 @@ const COMMITMENT_DOMAIN: &[u8] = b"myctx-gen-kek-v1";
 
 /// Hard upper bound (`64 KiB`) on `<prefix>/keys/gen-<N>.age` ciphertexts.
 pub const MAX_KEY_FILE_BYTES: usize = 64 * 1024;
+
+/// Maximum number of `age` public recipients of one encrypted store.
+pub const MAX_STORE_RECIPIENTS: usize = 16;
+
+/// Which keys may open an encrypted store, and whether it takes new files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecipientPolicy {
+    /// Only hybrid post-quantum `age` keys.
+    PqRequired,
+    /// Classical `age` keys can still open old files. Nothing new is written.
+    LegacyReadOnly,
+}
 
 /// Why a file with a [`GenerationKey`] cannot be written, opened or used.
 #[derive(Debug, thiserror::Error)]
@@ -97,7 +106,7 @@ pub enum KeyFileError {
 pub struct GenerationKey(SecretKey<32>);
 
 impl GenerationKey {
-    pub fn generate() -> Self {
+    pub(crate) fn generate() -> Self {
         Self::new(SecretKey::generate())
     }
 
@@ -142,11 +151,11 @@ struct GenerationKeyText(SecretText);
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyFileContents {
-    pub version: u32,
+    version: u32,
     pub store_id: StoreId,
     pub gen_id: GenerationId,
-    pub algorithm: String,
-    pub created_at: Timestamp,
+    algorithm: String,
+    created_at: Timestamp,
     #[serde(serialize_with = "myctx_secret::expose_in_json")]
     kek_b64: GenerationKeyText,
 }
@@ -324,7 +333,8 @@ impl KeyFileContents {
     }
 }
 
-/// The keys of one store. Each was checked against its commitment when the store was opened.
+/// The keys of one store. The caller has opened each with [`KeyFileContents::open_verified`], because nothing checks
+/// them here again.
 #[derive(Debug)]
 pub struct StoreKeys {
     store_id: StoreId,
@@ -388,7 +398,7 @@ mod tests {
     use secrecy::ExposeSecret as _;
 
     use super::*;
-    use crate::crypto::lcb2::tests::{fixed_generation_key, generation_key_from, test_store_id};
+    use crate::lcb2::tests::{fixed_generation_key, generation_key_from, test_store_id};
 
     #[test]
     fn commitment_matches_domain_separated_preimage() -> Result<()> {

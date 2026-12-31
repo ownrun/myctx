@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use myctx_age_keys::AgeIdentities;
+use myctx_file_format::{KeyFileContents, KeyFileError, StoreKeys};
 use myctx_s3::S3Error;
 use myctx_types::GenerationId;
 use myctx_types::blob::BoxFuture;
@@ -15,7 +16,6 @@ use tokio::task::JoinError;
 
 pub use self::local::LocalKeyFiles;
 pub use self::s3::S3KeyFiles;
-use crate::crypto::{KeyFileContents, KeyFileError, StoreKeys};
 use crate::layout::LocalStoreError;
 use crate::options::EncryptionOptions;
 use crate::pinned_dir::DirError;

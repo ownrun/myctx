@@ -44,6 +44,7 @@ jobs:
       - name: Lint each crate of the file stores on its own
         # Without other crates or tests, which could enable a dependency feature it forgot to declare.
         run: |
+          cargo clippy -p myctx-file-format --locked -- -D warnings
           cargo clippy -p myctx-s3 --locked -- -D warnings
           cargo clippy -p myctx-blobs --locked -- -D warnings
 

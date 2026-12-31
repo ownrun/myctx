@@ -13,7 +13,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::crypto::key_file::{GenerationKey, StoreKeys};
+use crate::key_file::{GenerationKey, StoreKeys};
 
 /// Fixed plaintext chunk size for `LCB2` encrypted records (`2^20` = 1 MiB).
 pub const LCB2_CHUNK_BYTES: u64 = 1_048_576;
@@ -292,12 +292,12 @@ pub struct Lcb2FooterHeader {
 #[derive(Debug)]
 pub struct AuthenticatedLcb2Footer {
     pub header: Lcb2FooterHeader,
-    pub file_key: FileKey,
-    pub plaintext_sha256: [u8; 32],
+    pub(crate) file_key: FileKey,
+    pub(crate) plaintext_sha256: [u8; 32],
 }
 
 impl AuthenticatedLcb2Footer {
-    pub fn plaintext_sha256_hex(&self) -> String {
+    pub(crate) fn plaintext_sha256_hex(&self) -> String {
         hex::encode(self.plaintext_sha256)
     }
 
@@ -555,18 +555,18 @@ pub fn open_lcb2_footer(
 pub struct Lcb2RangePlan {
     pub plaintext_len: u64,
     pub total_ct_len: u64,
-    pub num_chunks: u64,
-    pub last_rec_len: usize,
+    pub(crate) num_chunks: u64,
+    pub(crate) last_rec_len: usize,
     pub start: u64,
     pub end_inclusive: u64,
     pub content_length: u64,
-    pub c_first: u64,
-    pub c_last: u64,
-    pub skip_first: usize,
-    pub take_last: usize,
+    pub(crate) c_first: u64,
+    pub(crate) c_last: u64,
+    pub(crate) skip_first: usize,
+    pub(crate) take_last: usize,
     pub ct_start: u64,
     pub ct_end: u64,
-    pub is_full_span: bool,
+    pub(crate) is_full_span: bool,
 }
 
 impl Lcb2RangePlan {
@@ -576,7 +576,7 @@ impl Lcb2RangePlan {
     }
 
     /// Expected length of encrypted record `idx` in bytes.
-    pub fn record_len(&self, idx: u64) -> usize {
+    pub(crate) fn record_len(&self, idx: u64) -> usize {
         if idx + 1 == self.num_chunks {
             self.last_rec_len
         } else {
@@ -707,7 +707,7 @@ pub struct SealedEnd {
 
 impl RecordSealer {
     /// Starts a file with a new key.
-    pub fn new(
+    pub(crate) fn new(
         store_id: StoreId,
         gen_id: GenerationId,
         blob_id: BlobId,
@@ -1156,7 +1156,7 @@ pub(crate) mod tests {
             hex::encode(stream_key.as_ref().expose()),
             "c6f496e36fc5c8ee7f2956d235f82f05c2de14033e0566f921b9a93bfec6972a"
         );
-        assert_eq!(blob, include_bytes!("../../tests/stores/saved/small.lcb2"));
+        assert_eq!(blob, include_bytes!("../tests/saved/small.lcb2"));
 
         let keys = make_store_keys(store_id, gen_id, generation_key)?;
         let (decrypted, auth_footer) = decrypt_lcb2_bytes(
@@ -1206,13 +1206,13 @@ pub(crate) mod tests {
         Ok(file)
     }
 
-    /// `tests/stores/saved.rs` opens the same files.
+    /// `tests/stores/saved.rs` of `myctx-blobs` opens the same files. Never make them again to repair a test.
     #[test]
     fn empty_and_large_files_keep_their_bytes() -> Result<()> {
         let empty = BlobId::parse("01950a1b-0000-7000-8000-00000000010a")?;
         assert_eq!(
             write_file(empty, b"")?,
-            include_bytes!("../../tests/stores/saved/empty.lcb2")
+            include_bytes!("../tests/saved/empty.lcb2")
         );
 
         let two_chunks = BlobId::parse("01950a1b-0000-7000-8000-00000000f7e8")?;

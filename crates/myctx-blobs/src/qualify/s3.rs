@@ -1,8 +1,8 @@
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
+use myctx_file_format::LCB2_FULL_RECORD_BYTES;
 use myctx_s3::{ByteRange, PutCondition, S3Client};
 
-use crate::crypto::LCB2_FULL_RECORD_BYTES;
 use crate::options::{MIN_CHUNKS_PER_PART, S3Connection, S3Credentials};
 
 /// Result of [`qualify_s3_store`].
