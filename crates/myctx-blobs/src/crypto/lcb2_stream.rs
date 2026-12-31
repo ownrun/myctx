@@ -727,12 +727,12 @@ mod tests {
     }
 
     #[rstest]
-    #[case::no_block(0)]
+    #[case::no_chunk(0)]
     #[case::one_of_three(1)]
     #[case::two_of_three(2)]
     #[tokio::test]
-    async fn a_stream_that_ends_before_its_last_block_is_refused(
-        #[case] blocks: usize,
+    async fn a_stream_that_ends_before_its_last_chunk_is_refused(
+        #[case] chunks: usize,
     ) -> Result<()> {
         let store_id = StoreId::now_v7();
         let generation_key = Arc::new(GenerationKey::generate());
@@ -744,14 +744,14 @@ mod tests {
         let end = ct.len() - LCB2_FOOTER_BYTES as usize;
         let footer = open_lcb2_footer(&ct[end..], &keys, blob_id)?;
         let plan = plan_lcb2_range(plaintext.len() as u64, 0, None)?;
-        ct.truncate(blocks * LCB2_FULL_RECORD_BYTES as usize);
+        ct.truncate(chunks * LCB2_FULL_RECORD_BYTES as usize);
 
         let mut stream =
             build_lcb2_decrypt_stream(Box::pin(Cursor::new(ct)), blob_id, footer, plan).await?;
         let mut out = Vec::new();
         let read = stream.reader.read_to_end(&mut out).await;
         assert!(matches!(read, Err(error) if error.kind() == ErrorKind::UnexpectedEof));
-        assert_eq!(out.len(), blocks * chunk);
+        assert_eq!(out.len(), chunks * chunk);
         Ok(())
     }
 

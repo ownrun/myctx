@@ -254,7 +254,7 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
         blob_dir: sha_root.path().to_path_buf(),
     };
     let keys = init_test_keys(&fx.store_name, location, &fx.recipient).await;
-    assert_refused(keys, "plaintext CAS entry");
+    assert_refused(keys, "of an unencrypted store");
     assert!(!sha_root.join("keys").exists());
     assert!(!sha_root.join(".myctx-store").exists());
 

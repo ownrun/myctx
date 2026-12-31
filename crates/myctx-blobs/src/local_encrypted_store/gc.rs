@@ -28,13 +28,9 @@ pub struct TmpSweepStats {
     pub failed: u64,
 }
 
-/// Least-privilege, identity-free GC handle for `LocalEncrypted` stores.
-///
-/// Used by offline `gc-blobs`:
-/// - Requires ZERO `age` private identities and structurally NEVER opens or enumerates `keys/`.
-/// - Validates that `.myctx-store` has the given `store_id` AND fails closed if
-///   `initial_store_name != configured store_name`.
-/// - Provides sorted within-shard `BlobStoreGc::list_page` and `.tmp/*.part` orphan sweeps with strict timestamp safety.
+/// Lists and deletes files of an encrypted local store, and removes what was left in `.tmp`. It has no key of
+/// the store, and never opens `keys/`. A store that was made under another name is refused, because its
+/// files may belong to somebody else.
 #[derive(Clone, Debug)]
 pub struct LocalEncryptedGcStore {
     store_name: StoreName,
@@ -43,13 +39,12 @@ pub struct LocalEncryptedGcStore {
 }
 
 impl LocalEncryptedGcStore {
-    /// Open an identity-free GC handle for a configured `LocalEncrypted` store.
+    /// Needs no private key.
     pub fn open(
         store_name: StoreName,
         blob_dir: &Path,
         store_id: StoreId,
     ) -> Result<Self, LocalStoreError> {
-        // Strict store_name check: destructive GC fails closed on rename/name-reuse mismatch!
         let (root_dir, _marker) = open_verified_local_root(blob_dir, &store_name, store_id, true)?;
         let blobs_dir = open_store_folder(&root_dir, &store_name, "blobs")?;
         let tmp_dir = open_store_folder(&root_dir, &store_name, ".tmp")?;

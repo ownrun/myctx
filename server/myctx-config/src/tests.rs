@@ -819,7 +819,7 @@ blob_dir = "/tmp/myctx-cfg-test-blobs"
     let (local_name, local_cfg) = cfg
         .files
         .plaintext_store()
-        .context("synthesized local CAS store must exist")?;
+        .context("the unencrypted store must exist")?;
     assert_eq!(local_name.as_str(), "local");
     assert_eq!(
         local_cfg.blob_dir,

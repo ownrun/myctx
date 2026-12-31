@@ -98,7 +98,7 @@ Rewrapping cannot revoke a copied key. In every affected store:
    If `drain-uploads` reports failed S3 cleanup, remove the data at the listed keys by hand: delete the objects and abort their unfinished multipart uploads. Another run skips them.
 
 4. If interrupted, resume until nothing live or archived references `OLD` and no unfinished uploads remain. Then remove those generations from `config.toml`, and the compromised identity once every store is done. Run `doctor`, restart, verify reads.
-5. Purge old envelopes, orphaned objects, backups, and noncurrent S3 versions; a delete marker alone leaves them readable.
+5. Purge old key files, orphaned objects, backups, and noncurrent S3 versions; a delete marker alone leaves them readable.
 
 <a name="recover-a-lost-server-identity"></a>
 

@@ -31,7 +31,7 @@ use crate::s3_encrypted_store::S3EncryptedBlobStore;
 /// Minimum `LCB2` chunks per non-final multipart part (`5 * 1_048_616 B = 5_243_080 B >= 5 MiB`).
 const MIN_CHUNKS_PER_PART: u64 = 5;
 
-/// R2-compliant framing plan computed for a resumable `LCB2` multipart upload.
+/// How a file is divided into parts. Each part has whole chunks, only the last one can end earlier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MultipartFraming {
     pub total_size_bytes: u64,
@@ -41,11 +41,9 @@ pub struct MultipartFraming {
 }
 
 impl MultipartFraming {
-    /// Compute and validate the R2-compliant `LCB2` multipart framing plan.
+    /// Divides a file into parts of the same size, only the last one can be smaller. Cloudflare R2 demands this.
     ///
-    /// Guarantees every non-final S3 part carries identical `K * 1_048_616` ciphertext bytes,
-    /// total parts fit in `1..=MAX_UPLOAD_PARTS`, `K <= max_proxied_chunks_per_part`, `K <= K_provider_max`,
-    /// and `lcb2_ciphertext_len(total_size_bytes) <= provider_max_object_bytes`.
+    /// Refused if the file, or a part of it, is larger than the provider or the server allows.
     pub fn compute(
         total_size_bytes: u64,
         max_proxied_chunks_per_part: u32,
@@ -64,27 +62,27 @@ impl MultipartFraming {
         }
 
         let expected_chunks = ((total_size_bytes - 1) / LCB2_CHUNK_BYTES) + 1;
-        let min_k_for_10k = expected_chunks.div_ceil(u64::from(MAX_UPLOAD_PARTS));
-        let configured_k = u64::from(store.chunks_per_part);
-        let k_provider_max = u64::from(store.provider_max_chunks_per_part);
-        let max_proxied_k = u64::from(max_proxied_chunks_per_part);
+        let for_part_limit = expected_chunks.div_ceil(u64::from(MAX_UPLOAD_PARTS));
+        let configured = u64::from(store.chunks_per_part);
+        let provider_max = u64::from(store.provider_max_chunks_per_part);
+        let max_proxied = u64::from(max_proxied_chunks_per_part);
 
-        let k = configured_k.max(min_k_for_10k).max(MIN_CHUNKS_PER_PART);
-        if k > max_proxied_k {
+        let per_part = configured.max(for_part_limit).max(MIN_CHUNKS_PER_PART);
+        if per_part > max_proxied {
             return Err(BlobError::PayloadTooLarge(format!(
-                "File requires {k} chunks per part, exceeding max_proxied_chunks_per_part ({max_proxied_k})."
+                "File requires {per_part} chunks per part, exceeding max_proxied_chunks_per_part ({max_proxied})."
             )));
         }
-        if k > k_provider_max {
+        if per_part > provider_max {
             return Err(BlobError::PayloadTooLarge(format!(
-                "File requires {k} chunks per part, exceeding S3 provider ceiling ({k_provider_max})."
+                "File requires {per_part} chunks per part, exceeding S3 provider ceiling ({provider_max})."
             )));
         }
 
-        let chunks_per_part = u32::try_from(k).map_err(|_out_of_range| {
+        let chunks_per_part = u32::try_from(per_part).map_err(|_out_of_range| {
             BlobError::PayloadTooLarge("Computed chunks_per_part exceeds u32 maximum.".to_string())
         })?;
-        let part_size_bytes = k.checked_mul(LCB2_CHUNK_BYTES).ok_or_else(|| {
+        let part_size_bytes = per_part.checked_mul(LCB2_CHUNK_BYTES).ok_or_else(|| {
             BlobError::PayloadTooLarge("Computed part_size_bytes overflow.".to_string())
         })?;
         let total_parts_u64 = ((total_size_bytes - 1) / part_size_bytes) + 1;

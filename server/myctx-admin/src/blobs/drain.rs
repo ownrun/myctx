@@ -30,7 +30,8 @@ pub struct DrainUploadsReport {
 /// `gen_filter`), reconciling any `object_committed` sessions via `mcp.check_file_published` under
 /// the exact Phase 2 per-`file_id` transaction advisory lock.
 ///
-/// Automates both Playbook B Barrier Step 2 (`--gen <X>`) and Restore Runbook Step 5 (`--all-gens`).
+/// `docs/operations/storage.md` needs it for one generation after a leaked key, and
+/// `docs/operations/backup-and-restore.md` for all of them after a restore.
 pub async fn run_keys_drain_uploads(
     bundle: &S3StoreCliConfig,
     pool: &PgPool,

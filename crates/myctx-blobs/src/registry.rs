@@ -201,7 +201,7 @@ impl StoreRegistry {
             && local.is_read_only()
         {
             return Err(BlobError::Forbidden(format!(
-                "Local CAS store {name:?} was opened read-only and cannot accept writes."
+                "Unencrypted local store {name:?} was opened read-only and cannot accept writes."
             )));
         }
         if managed
@@ -226,10 +226,9 @@ impl StoreRegistry {
             match managed {
                 ManagedStore::LocalPlaintext(local) => {
                     local.verify_health().map_err(|err| {
-                        BlobError::Internal(
-                            anyhow::Error::from(err)
-                                .context(format!("local CAS store {name:?} health check failed")),
-                        )
+                        BlobError::Internal(anyhow::Error::from(err).context(format!(
+                            "unencrypted local store {name:?} health check failed"
+                        )))
                     })?;
                 }
                 ManagedStore::Encrypted(EncryptedStore::Local(local_enc)) => {

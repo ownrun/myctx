@@ -23,14 +23,14 @@ pub enum LocalStoreError {
     #[error(transparent)]
     Dir(#[from] DirError),
     #[error(
-        "refusing to open plaintext local CAS store at {}: found encrypted-store entry {entry:?}; \
+        "refusing to open unencrypted local store at {}: found encrypted-store entry {entry:?}; \
          restore [encryption] config or use a separate directory",
         root.display()
     )]
     EncryptedEntry { root: PathBuf, entry: &'static str },
     #[error(
-        "refusing to open or initialize encrypted local store at {}: found plaintext CAS entry \
-         \"sha256\"; encrypted local stores must use a dedicated directory",
+        "refusing to open or initialize encrypted local store at {}: found the entry \"sha256\" of an \
+         unencrypted store; encrypted local stores must use a dedicated directory",
         .0.display()
     )]
     PlaintextEntry(PathBuf),

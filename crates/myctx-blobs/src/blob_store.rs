@@ -26,9 +26,8 @@ pub trait BlobStore: Send + Sync {
 
     /// Open a managed blob for full or HTTP `Range` streaming.
     ///
-    /// `expected_size` (plaintext `L_p` that the caller recorded) and
-    /// `expected_sha256` (its recorded checksum) allow encrypted S3 stores to target the exact
-    /// 160-byte EOF footer offset and authenticate plaintext length and SHA-256 digest.
+    /// The caller passes the size and the SHA-256 that it recorded, if it has them. A file with others is refused.
+    /// With the size, a store in S3 can read a small file with one request.
     ///
     /// In the stores of this crate, reading the whole file checks it against its SHA-256: damaged contents end with
     /// an error before the last bytes.
@@ -49,7 +48,7 @@ pub trait BlobStore: Send + Sync {
     fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>>;
 }
 
-/// Garbage-collection interface: paginated blob enumeration and batched cleanup (offline CLI only).
+/// Lists the files of a store and deletes those that nobody uses.
 pub trait BlobStoreGc: Send + Sync {
     /// Enumerate one page of blobs (never buffers unbounded key lists in memory).
     fn list_page(

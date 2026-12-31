@@ -6,10 +6,11 @@
 //! [`options`].
 //!
 //! - [`LocalPlaintextBlobStore`] keeps files as they are, each under its SHA-256. Only reading a whole file checks it.
-//! - [`EncryptedStore`] encrypts them, in a folder or in S3. Each file has the `LCB2` format: encrypted blocks of 1 MiB
-//!   and a footer at the end with the size and the SHA-256. Nobody gets a block before it was checked. An encrypted
-//!   store has numbered keys, called generations. Each is in a file `keys/gen-<N>.age`, encrypted for the `age` keys
-//!   in the options. In a folder, the file `.myctx-store` says which store it is.
+//! - [`EncryptedStore`] encrypts them, in a folder or in S3. Each file has the `LCB2` format: its contents are
+//!   divided into chunks of 1 MiB, and each chunk is encrypted as one record. A footer at the end has the size
+//!   and the SHA-256. Nobody gets a chunk before its record was checked. An encrypted store has numbered keys,
+//!   called generations. Each is in a file `keys/gen-<N>.age`, encrypted for the `age` keys in the options. In a
+//!   folder, the file `.myctx-store` says which store it is.
 //!
 //! [`uploads`] saves a large file in parts, also after a restart. [`maintenance`] makes and replaces keys, and gets
 //! files back without a server.
