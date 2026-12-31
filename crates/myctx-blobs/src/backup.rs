@@ -30,7 +30,7 @@ pub fn local_store_backup_paths(
     let keys = root.open_child_dir("keys", false)?;
     root.open_child_dir("blobs", false)?;
     encryption.generations.iter().try_for_each(|generation| {
-        let file = format!("gen-{}.age", generation.id);
+        let file = generation.id.file_name();
         let path = keys.path().join(&file);
         let Some((_, stat)) = keys
             .open_regular_file_readonly(&file)

@@ -1,3 +1,6 @@
+use std::num::NonZeroU32;
+use std::str::FromStr;
+
 use nutype::nutype;
 
 use super::{Sha256Hex, Sha256HexError};
@@ -232,6 +235,75 @@ impl S3Region {
 
     pub fn as_str(&self) -> &str {
         self.as_ref()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the number of a generation must be a whole number from 1 to {max}", max = u32::MAX)]
+pub struct GenerationIdError;
+
+/// The number of a key of an encrypted store. It starts at 1, and no number is used again.
+#[nutype(
+    const_fn,
+    derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct GenerationId(NonZeroU32);
+
+impl GenerationId {
+    pub const FIRST: Self = Self::new(NonZeroU32::MIN);
+
+    pub fn get(self) -> u32 {
+        self.into_inner().get()
+    }
+
+    /// `None` after the last number.
+    pub fn next(self) -> Option<Self> {
+        self.into_inner().checked_add(1).map(Self::new)
+    }
+
+    /// `gen-<N>.age`, in the folder `keys/` of the store.
+    pub fn file_name(self) -> String {
+        format!("gen-{self}.age")
+    }
+
+    /// `None` for each other name, also for one with zeros in front of the number.
+    pub fn from_file_name(name: &str) -> Option<Self> {
+        let id: Self = name
+            .strip_prefix("gen-")?
+            .strip_suffix(".age")?
+            .parse()
+            .ok()?;
+        (id.file_name() == name).then_some(id)
+    }
+}
+
+impl TryFrom<u32> for GenerationId {
+    type Error = GenerationIdError;
+
+    fn try_from(raw: u32) -> Result<Self, Self::Error> {
+        NonZeroU32::new(raw).map(Self::new).ok_or(GenerationIdError)
+    }
+}
+
+impl FromStr for GenerationId {
+    type Err = GenerationIdError;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        raw.parse()
+            .map(Self::new)
+            .map_err(|_not_a_number| GenerationIdError)
     }
 }
 

@@ -413,7 +413,7 @@ impl FileTransfers {
         .bind(saved.blob_id.as_uuid())
         .bind(&saved.s3_key)
         .bind(i32::try_from(saved.chunks_per_part).context("chunks_per_part")?)
-        .bind(i64::from(saved.gen_id))
+        .bind(i64::from(saved.gen_id.get()))
         .bind(saved.gen_commitment.as_hex())
         .bind(saved.encrypted_dek.as_deref())
         .bind(filename.as_str())

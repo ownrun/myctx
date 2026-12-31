@@ -1,3 +1,4 @@
+use rstest::rstest;
 use uuid::Uuid;
 
 use super::*;
@@ -367,5 +368,37 @@ fn generation_commitment_roundtrips_hex_and_bytes() -> Result<(), Box<dyn std::e
         GenerationCommitment::try_new(format!("sha256:{raw_hex}")),
         Err(GenerationCommitmentError::InvalidHex)
     );
+    Ok(())
+}
+
+#[rstest]
+#[case("gen-1.age", Some(1))]
+#[case("gen-42.age", Some(42))]
+#[case("gen-4294967295.age", Some(u32::MAX))]
+#[case("gen-4294967296.age", None)]
+#[case("gen-0.age", None)]
+#[case("gen-01.age", None)]
+#[case("gen-+1.age", None)]
+#[case("gen-.age", None)]
+#[case(".gen-1.age.init-abc", None)]
+#[case("gen-1.age.tmp", None)]
+#[case("gen-abc.age", None)]
+#[case("keys/gen-1.age", None)]
+fn only_exact_names_are_key_files(#[case] name: &str, #[case] expected: Option<u32>) {
+    let id = GenerationId::from_file_name(name);
+    assert_eq!(id.map(GenerationId::get), expected);
+    assert!(id.is_none_or(|id| id.file_name() == name));
+}
+
+#[test]
+fn a_generation_is_saved_as_a_plain_number() -> Result<(), Box<dyn std::error::Error>> {
+    let id = GenerationId::try_from(7)?;
+    assert_eq!(serde_json::to_string(&id)?, "7");
+    assert_eq!(serde_json::from_str::<GenerationId>("7")?, id);
+    assert!(serde_json::from_str::<GenerationId>("0").is_err());
+    assert_eq!(GenerationId::try_from(0), Err(GenerationIdError));
+    assert_eq!("0".parse::<GenerationId>(), Err(GenerationIdError));
+    assert_eq!(id.next().map(GenerationId::get), Some(8));
+    assert_eq!(GenerationId::try_from(u32::MAX)?.next(), None);
     Ok(())
 }

@@ -9,7 +9,9 @@ use jiff::Timestamp;
 use myctx_age_keys::{AgeIdentities, AgeRecipient, AgeRecipientError};
 use myctx_secret::{KeyLengthError, SecretKey, SecretText};
 use myctx_types::blob::{BlobError, MAX_STORE_RECIPIENTS};
-use myctx_types::{GenerationCommitment, GenerationCommitmentError, StoreId, StoreName};
+use myctx_types::{
+    GenerationCommitment, GenerationCommitmentError, GenerationId, StoreId, StoreName,
+};
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -33,8 +35,6 @@ pub const MAX_KEY_FILE_BYTES: usize = 64 * 1024;
 /// Why a file with a [`GenerationKey`] cannot be written, opened or used.
 #[derive(Debug, thiserror::Error)]
 pub enum KeyFileError {
-    #[error("generation id must be >= 1")]
-    ZeroGeneration,
     #[error(
         "stores with recipient_policy = \"legacy-read-only\" are strictly forbidden from writing key files"
     )]
@@ -72,17 +72,23 @@ pub enum KeyFileError {
     #[error("unsupported key file algorithm (expected {expected:?})", expected = KEY_FILE_ALGORITHM)]
     Algorithm,
     #[error("key file gen_id mismatch: expected {expected}, got {found}")]
-    OtherGeneration { expected: u32, found: u32 },
+    OtherGeneration {
+        expected: GenerationId,
+        found: GenerationId,
+    },
     #[error("key file store_id mismatch: expected {expected}, got {found}")]
     OtherStore { expected: StoreId, found: StoreId },
     #[error(
         "commitment mismatch for store {store_id} gen {gen_id}: refusing unauthenticated key material"
     )]
-    OtherKey { store_id: StoreId, gen_id: u32 },
+    OtherKey {
+        store_id: StoreId,
+        gen_id: GenerationId,
+    },
     #[error(transparent)]
     Commitment(#[from] GenerationCommitmentError),
     #[error("active_gen {0} is not among the checked keys of the store")]
-    NoActiveKey(u32),
+    NoActiveKey(GenerationId),
 }
 
 /// Encrypts the key of each file that a store saves. Whoever has it can open all of them.
@@ -99,13 +105,13 @@ impl GenerationKey {
     pub fn commitment(
         &self,
         store_id: StoreId,
-        gen_id: u32,
+        gen_id: GenerationId,
     ) -> Result<GenerationCommitment, GenerationCommitmentError> {
         let digest = self.as_ref().expose_to(|key| {
             Sha256::new()
                 .chain_update(COMMITMENT_DOMAIN)
                 .chain_update(store_id.as_bytes())
-                .chain_update(gen_id.to_be_bytes())
+                .chain_update(gen_id.get().to_be_bytes())
                 .chain_update(key)
                 .finalize()
                 .into()
@@ -117,7 +123,7 @@ impl GenerationKey {
     pub fn has_commitment(
         &self,
         store_id: StoreId,
-        gen_id: u32,
+        gen_id: GenerationId,
         expected: &GenerationCommitment,
     ) -> Result<bool, GenerationCommitmentError> {
         let actual = self.commitment(store_id, gen_id)?;
@@ -137,7 +143,7 @@ struct GenerationKeyText(SecretText);
 pub struct KeyFileContents {
     pub version: u32,
     pub store_id: StoreId,
-    pub gen_id: u32,
+    pub gen_id: GenerationId,
     pub algorithm: String,
     pub created_at: Timestamp,
     #[serde(serialize_with = "myctx_secret::expose_in_json")]
@@ -148,12 +154,9 @@ impl KeyFileContents {
     /// The contents for the key `generation_key`.
     pub fn new(
         store_id: StoreId,
-        gen_id: u32,
+        gen_id: GenerationId,
         generation_key: &GenerationKey,
     ) -> Result<Self, KeyFileError> {
-        if gen_id == 0 {
-            return Err(KeyFileError::ZeroGeneration);
-        }
         Ok(Self {
             version: KEY_FILE_VERSION,
             store_id,
@@ -171,7 +174,7 @@ impl KeyFileContents {
     /// A new random key, the contents of its key file, and its commitment.
     pub fn generate(
         store_id: StoreId,
-        gen_id: u32,
+        gen_id: GenerationId,
     ) -> Result<(Self, GenerationKey, GenerationCommitment), KeyFileError> {
         let generation_key = GenerationKey::generate();
         let contents = Self::new(store_id, gen_id, &generation_key)?;
@@ -183,9 +186,6 @@ impl KeyFileContents {
     fn decode_key(&self) -> Result<GenerationKey, KeyFileError> {
         if self.version != KEY_FILE_VERSION {
             return Err(KeyFileError::Version(self.version));
-        }
-        if self.gen_id == 0 {
-            return Err(KeyFileError::ZeroGeneration);
         }
         if self.algorithm != KEY_FILE_ALGORITHM {
             return Err(KeyFileError::Algorithm);
@@ -240,7 +240,7 @@ impl KeyFileContents {
     pub fn open_unverified(
         ciphertext: &[u8],
         identities: &AgeIdentities,
-        expected_gen_id: Option<u32>,
+        expected_gen_id: Option<GenerationId>,
     ) -> Result<(Self, GenerationKey, GenerationCommitment), KeyFileError> {
         if ciphertext.is_empty() {
             return Err(KeyFileError::Empty);
@@ -282,7 +282,7 @@ impl KeyFileContents {
         ciphertext: &[u8],
         identities: &AgeIdentities,
         expected_store_id: StoreId,
-        expected_gen_id: Option<u32>,
+        expected_gen_id: Option<GenerationId>,
     ) -> Result<(Self, GenerationKey, GenerationCommitment), KeyFileError> {
         let (contents, generation_key, commitment) =
             Self::open_unverified(ciphertext, identities, expected_gen_id)?;
@@ -300,7 +300,7 @@ impl KeyFileContents {
         ciphertext: &[u8],
         identities: &AgeIdentities,
         expected_store_id: StoreId,
-        expected_gen_id: u32,
+        expected_gen_id: GenerationId,
         expected_commitment: &GenerationCommitment,
     ) -> Result<GenerationKey, KeyFileError> {
         let (_contents, generation_key, _computed) = Self::open_for_store(
@@ -327,20 +327,17 @@ impl KeyFileContents {
 #[derive(Debug)]
 pub struct StoreKeys {
     store_id: StoreId,
-    active: (u32, Arc<GenerationKey>),
-    keys: HashMap<u32, Arc<GenerationKey>>,
+    active: (GenerationId, Arc<GenerationKey>),
+    keys: HashMap<GenerationId, Arc<GenerationKey>>,
 }
 
 impl StoreKeys {
     /// Refused if the key for new files, that of `active_gen`, is not among `keys`.
     pub fn new(
         store_id: StoreId,
-        active_gen: u32,
-        keys: HashMap<u32, Arc<GenerationKey>>,
+        active_gen: GenerationId,
+        keys: HashMap<GenerationId, Arc<GenerationKey>>,
     ) -> Result<Self, KeyFileError> {
-        if active_gen == 0 || keys.contains_key(&0) {
-            return Err(KeyFileError::ZeroGeneration);
-        }
         let active_key = keys
             .get(&active_gen)
             .ok_or(KeyFileError::NoActiveKey(active_gen))?;
@@ -356,12 +353,12 @@ impl StoreKeys {
     }
 
     /// Return `(active_gen, generation_key)` for sealing new blobs.
-    fn active_key(&self) -> (u32, Arc<GenerationKey>) {
+    fn active_key(&self) -> (GenerationId, Arc<GenerationKey>) {
         self.active.clone()
     }
 
     /// The key of `gen_id`, if the settings have this generation.
-    pub fn key(&self, gen_id: u32) -> Option<&Arc<GenerationKey>> {
+    pub fn key(&self, gen_id: GenerationId) -> Option<&Arc<GenerationKey>> {
         self.keys.get(&gen_id)
     }
 
@@ -370,8 +367,8 @@ impl StoreKeys {
         &self,
         store_name: &StoreName,
         policy: RecipientPolicy,
-        gen_id: Option<u32>,
-    ) -> Result<(u32, Arc<GenerationKey>), BlobError> {
+        gen_id: Option<GenerationId>,
+    ) -> Result<(GenerationId, Arc<GenerationKey>), BlobError> {
         if policy == RecipientPolicy::LegacyReadOnly {
             return Err(BlobError::Forbidden(format!(
                 "Encrypted store {store_name:?} is legacy-read-only and cannot accept writes."
@@ -404,13 +401,13 @@ mod tests {
     #[test]
     fn commitment_matches_domain_separated_preimage() -> Result<()> {
         let store_id = test_store_id()?;
-        let gen_id = 1u32;
+        let gen_id = GenerationId::FIRST;
         let generation_key = [0x42u8; 32];
 
         let mut manual_preimage = Vec::new();
         manual_preimage.extend_from_slice(b"myctx-gen-kek-v1");
         manual_preimage.extend_from_slice(store_id.as_bytes());
-        manual_preimage.extend_from_slice(&gen_id.to_be_bytes());
+        manual_preimage.extend_from_slice(&gen_id.get().to_be_bytes());
         manual_preimage.extend_from_slice(&generation_key);
         assert_eq!(manual_preimage.len(), 68);
 
@@ -418,7 +415,9 @@ mod tests {
         let commitment = generation_key_from(generation_key)?.commitment(store_id, gen_id)?;
         assert_eq!(commitment.as_hex(), expected_hex);
         assert_eq!(
-            fixed_generation_key()?.commitment(store_id, 7)?.as_hex(),
+            fixed_generation_key()?
+                .commitment(store_id, GenerationId::try_from(7)?)?
+                .as_hex(),
             "abeee73af2e9a29be16b897758443d5409e664424bd9eed8b46280c7da5cca93"
         );
         assert!(generation_key_from(generation_key)?.has_commitment(
@@ -433,7 +432,7 @@ mod tests {
         assert!(!generation_key_from(wrong_key)?.has_commitment(store_id, gen_id, &commitment)?);
         assert!(!generation_key_from(generation_key)?.has_commitment(
             store_id,
-            gen_id + 1,
+            GenerationId::try_from(2)?,
             &commitment
         )?);
         Ok(())
@@ -445,7 +444,8 @@ mod tests {
         let recipients = (0..MAX_STORE_RECIPIENTS)
             .map(|_| AgeRecipient::try_new(age::pq::Identity::generate().to_public().to_string()))
             .collect::<Result<Vec<_>, _>>()?;
-        let (contents, _key, _commitment) = KeyFileContents::generate(test_store_id()?, u32::MAX)?;
+        let (contents, _key, _commitment) =
+            KeyFileContents::generate(test_store_id()?, GenerationId::try_from(u32::MAX)?)?;
         let file = contents.seal(&recipients, RecipientPolicy::PqRequired)?;
         assert!(file.len() <= MAX_KEY_FILE_BYTES, "{}", file.len());
         Ok(())
@@ -459,7 +459,8 @@ mod tests {
         let r2 = AgeRecipient::try_new(id2.to_public().to_string())?;
 
         let store_id = test_store_id()?;
-        let (contents, generation_key, commitment) = KeyFileContents::generate(store_id, 1)?;
+        let (contents, generation_key, commitment) =
+            KeyFileContents::generate(store_id, GenerationId::FIRST)?;
         let ct = contents.seal(&[r1.clone(), r2], RecipientPolicy::PqRequired)?;
         // Two PQ stanzas + GREASE + payload fits comfortably in 3-5 KiB
         assert!(ct.len() > 2500 && ct.len() < 8192);
@@ -473,30 +474,37 @@ mod tests {
         let parsed = AgeIdentities::parse(&id_text.as_str().into(), ClassicalKeys::Refused)?;
         assert_eq!(parsed.count(), 1);
 
-        let recovered = KeyFileContents::open_verified(&ct, &parsed, store_id, 1, &commitment)?;
+        let recovered = KeyFileContents::open_verified(
+            &ct,
+            &parsed,
+            store_id,
+            GenerationId::FIRST,
+            &commitment,
+        )?;
         assert_eq!(recovered.as_ref(), generation_key.as_ref());
 
         // Wrong commitment rejected
-        let wrong_commitment = GenerationKey::generate().commitment(store_id, 1)?;
+        let wrong_commitment =
+            GenerationKey::generate().commitment(store_id, GenerationId::FIRST)?;
         let open = |store_id, gen_id, commitment| {
             KeyFileContents::open_verified(&ct, &parsed, store_id, gen_id, commitment)
         };
         assert!(matches!(
-            open(store_id, 1, &wrong_commitment),
+            open(store_id, GenerationId::FIRST, &wrong_commitment),
             Err(KeyFileError::OtherKey { .. })
         ));
 
         // Wrong store_id or gen_id rejected
         assert!(matches!(
-            open(StoreId::now_v7(), 1, &commitment),
+            open(StoreId::now_v7(), GenerationId::FIRST, &commitment),
             Err(KeyFileError::OtherStore { .. })
         ));
         assert!(matches!(
-            open(store_id, 2, &commitment),
+            open(store_id, GenerationId::try_from(2)?, &commitment),
             Err(KeyFileError::OtherGeneration {
-                expected: 2,
-                found: 1
-            })
+                expected,
+                found: GenerationId::FIRST
+            }) if expected.get() == 2
         ));
 
         // LegacyReadOnly policy is strictly forbidden as writer
@@ -534,7 +542,11 @@ mod tests {
     fn the_contents_of_a_key_file_keep_their_text() -> Result<()> {
         let text = r#"{"version":3,"store_id":"01950a1b-0000-7000-8000-000000000001","gen_id":7,"algorithm":"lcb2-xchacha20poly1305-v1","created_at":"2026-12-10T09:00:00.123456789Z","kek_b64":"AxQlNkdYaXqLnK2+z+DxAhMkNUZXaHmKm6y9zt/wARI="}"#;
         let generation_key = fixed_generation_key()?;
-        let mut written = KeyFileContents::new(test_store_id()?, 7, &generation_key)?;
+        let mut written = KeyFileContents::new(
+            test_store_id()?,
+            GenerationId::try_from(7)?,
+            &generation_key,
+        )?;
         written.created_at = "2026-12-10T09:00:00.123456789Z".parse()?;
         assert_eq!(serde_json::to_string(&written)?, text);
         let read: KeyFileContents = serde_json::from_str(text)?;

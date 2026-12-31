@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture, LCB2_FOOTER_BYTES};
-use myctx_types::{BlobId, Sha256Hex, StoreName};
+use myctx_types::{BlobId, GenerationId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
@@ -125,7 +125,7 @@ impl LocalEncryptedBlobStore {
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-        target_gen_id: u32,
+        target_gen_id: GenerationId,
     ) -> Result<BlobPutResult, BlobError> {
         self.put_in_generation(reader, max_bytes, Some(target_gen_id))
             .await
@@ -136,7 +136,7 @@ impl LocalEncryptedBlobStore {
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-        gen_id: Option<u32>,
+        gen_id: Option<GenerationId>,
     ) -> Result<BlobPutResult, BlobError> {
         let (gen_id, generation_key) = self.keys.key_for_writing(
             &self.store_name,

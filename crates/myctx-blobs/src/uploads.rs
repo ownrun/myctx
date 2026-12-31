@@ -14,7 +14,7 @@ use myctx_types::blob::{
     BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
     LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
 };
-use myctx_types::{BlobId, GenerationCommitment, Sha256Hex, StoreId};
+use myctx_types::{BlobId, GenerationCommitment, GenerationId, Sha256Hex, StoreId};
 use sha2::{Digest as _, Sha256};
 
 pub use crate::crypto::CheckpointError;
@@ -117,7 +117,7 @@ pub struct SavedUpload {
     /// Empty until [`S3EncryptedBlobStore::start_upload`] returned it.
     pub s3_upload_id: Option<String>,
     pub chunks_per_part: u32,
-    pub gen_id: u32,
+    pub gen_id: GenerationId,
     pub gen_commitment: GenerationCommitment,
     /// The key of the file, encrypted with the key of the store. Empty once the upload ended.
     pub encrypted_dek: Option<Vec<u8>>,

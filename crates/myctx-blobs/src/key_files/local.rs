@@ -1,3 +1,4 @@
+use myctx_types::GenerationId;
 use myctx_types::blob::BoxFuture;
 use rustix::fs::FileType;
 use sha2::{Digest as _, Sha256};
@@ -7,7 +8,7 @@ use uuid::Uuid;
 use crate::crypto::MAX_KEY_FILE_BYTES;
 use crate::key_files::{
     KeyFileVersion, KeyFiles, KeyStoreError, ListedGenerations, VersionedKeyFile,
-    classify_key_file_name, parse_key_file_name,
+    classify_key_file_name,
 };
 use crate::pinned_dir::{DirError, PinnedDir};
 
@@ -25,8 +26,8 @@ impl LocalKeyFiles {
         Self { keys_dir }
     }
 
-    fn read_sync(&self, gen_id: u32) -> Result<VersionedKeyFile, KeyStoreError> {
-        let filename = format!("gen-{gen_id}.age");
+    fn read_sync(&self, gen_id: GenerationId) -> Result<VersionedKeyFile, KeyStoreError> {
+        let filename = gen_id.file_name();
         let Some(bytes) = self
             .keys_dir
             .read_owner_only_regular_file_bounded(&filename, MAX_KEY_FILE_BYTES)?
@@ -62,7 +63,7 @@ impl KeyFiles for LocalKeyFiles {
                 let mut canonical = Vec::new();
                 let mut non_canonical = Vec::new();
                 names.into_iter().try_for_each(|name| {
-                    if let Some(gen_id) = parse_key_file_name(&name) {
+                    if let Some(gen_id) = GenerationId::from_file_name(&name) {
                         let Some(st) = keys_dir.lstat_child(&name).map_err(|err| {
                             DirError::io("finding", keys_dir.path().join(&name), err)
                         })?
@@ -92,7 +93,7 @@ impl KeyFiles for LocalKeyFiles {
         })
     }
 
-    fn read(&self, gen_id: u32) -> BoxFuture<'_, Result<VersionedKeyFile, KeyStoreError>> {
+    fn read(&self, gen_id: GenerationId) -> BoxFuture<'_, Result<VersionedKeyFile, KeyStoreError>> {
         let this = self.clone();
         Box::pin(async move {
             let location = this.location(gen_id);
@@ -102,15 +103,15 @@ impl KeyFiles for LocalKeyFiles {
 
     fn create(
         &self,
-        gen_id: u32,
+        gen_id: GenerationId,
         bytes: &[u8],
     ) -> BoxFuture<'_, Result<KeyFileVersion, KeyStoreError>> {
         let this = self.clone();
         let payload = bytes.to_vec();
         Box::pin(async move {
             blocking(this.location(gen_id), move || {
-                let final_name = format!("gen-{gen_id}.age");
-                let tmp_name = format!(".gen-{gen_id}.age.init-{}", Uuid::now_v7());
+                let final_name = gen_id.file_name();
+                let tmp_name = format!(".{final_name}.init-{}", Uuid::now_v7());
                 match this.keys_dir.write_and_publish_no_replace_0600(
                     &tmp_name,
                     &final_name,
@@ -130,7 +131,7 @@ impl KeyFiles for LocalKeyFiles {
 
     fn replace_if_unchanged(
         &self,
-        gen_id: u32,
+        gen_id: GenerationId,
         expected: &KeyFileVersion,
         bytes: &[u8],
     ) -> BoxFuture<'_, Result<KeyFileVersion, KeyStoreError>> {
@@ -142,9 +143,9 @@ impl KeyFiles for LocalKeyFiles {
                 return Err(KeyStoreError::UnknownVersion(this.location(gen_id)));
             };
             blocking(this.location(gen_id), move || {
-                let final_name = format!("gen-{gen_id}.age");
+                let final_name = gen_id.file_name();
                 // Only one command can create this file, so the check and the rename belong together.
-                let tmp_name = format!(".gen-{gen_id}.age.rewrap");
+                let tmp_name = format!(".{final_name}.rewrap");
                 let check = || {
                     let current = this.read_sync(gen_id)?;
                     let unchanged = current
@@ -176,10 +177,10 @@ impl KeyFiles for LocalKeyFiles {
         })
     }
 
-    fn location(&self, gen_id: u32) -> String {
+    fn location(&self, gen_id: GenerationId) -> String {
         self.keys_dir
             .path()
-            .join(format!("gen-{gen_id}.age"))
+            .join(gen_id.file_name())
             .display()
             .to_string()
     }
@@ -205,14 +206,14 @@ mod tests {
         let (_identities, store_id, file) = new_key()?;
         init_local_encrypted_store(root.path(), &store_name, store_id, &file, &[]).await?;
         let key_files = open_local_key_files(root.path(), &store_name, store_id)?;
-        key_files.create(2, &file).await?;
+        key_files.create(GenerationId::try_from(2)?, &file).await?;
         fs::write(root.join("keys/gen-07.age"), "")?;
         fs::create_dir(root.join("keys/gen-9.age"))?;
         symlink("/nonexistent/gen-12.age", root.join("keys/gen-12.age"))?;
         assert_eq!(
             key_files.list_generations().await?,
             ListedGenerations {
-                canonical: vec![1, 2],
+                canonical: vec![GenerationId::FIRST, GenerationId::try_from(2)?],
                 non_canonical: vec![
                     "gen-07.age".to_string(),
                     "gen-12.age (non-regular)".to_string(),
@@ -230,32 +231,32 @@ mod tests {
         let (_identities, store_id, file) = new_key()?;
         init_local_encrypted_store(root.path(), &store_name, store_id, &file, &[]).await?;
         let key_files = open_local_key_files(root.path(), &store_name, store_id)?;
-        let first = key_files.read(1).await?;
+        let first = key_files.read(GenerationId::FIRST).await?;
         let other_version = KeyFileVersion::LocalSha256("0".repeat(64));
         assert!(matches!(
             key_files
-                .replace_if_unchanged(1, &other_version, &first.bytes)
+                .replace_if_unchanged(GenerationId::FIRST, &other_version, &first.bytes)
                 .await,
             Err(KeyStoreError::Changed(_))
         ));
         assert!(matches!(
-            key_files.create(1, &first.bytes).await,
+            key_files.create(GenerationId::FIRST, &first.bytes).await,
             Err(KeyStoreError::Exists(_))
         ));
         assert!(matches!(
-            key_files.read(2).await,
+            key_files.read(GenerationId::try_from(2)?).await,
             Err(KeyStoreError::Missing(_))
         ));
 
         // They all have read the same key.
         let keys: Vec<Vec<u8>> = (0..16).map(|n| vec![n; 4096]).collect();
-        let results = futures_util::future::join_all(
-            keys.iter()
-                .map(|key| key_files.replace_if_unchanged(1, &first.version, key)),
-        )
-        .await;
+        let results =
+            futures_util::future::join_all(keys.iter().map(|key| {
+                key_files.replace_if_unchanged(GenerationId::FIRST, &first.version, key)
+            }))
+            .await;
         let replaced: Vec<_> = results.iter().flatten().collect();
-        let current = key_files.read(1).await?;
+        let current = key_files.read(GenerationId::FIRST).await?;
         assert_eq!(replaced, [&current.version]);
         assert!(
             results
@@ -270,20 +271,23 @@ mod tests {
         let left = root.join("keys/.gen-1.age.rewrap");
         fs::write(&left, "half a key")?;
         let refused = key_files
-            .replace_if_unchanged(1, &current.version, &first.bytes)
+            .replace_if_unchanged(GenerationId::FIRST, &current.version, &first.bytes)
             .await
             .err()
             .context("replaced a key that another command is replacing")?;
         assert!(matches!(
             &refused,
-            KeyStoreError::Busy { gen_id: 1, lock } if *lock == left
+            KeyStoreError::Busy { gen_id: GenerationId::FIRST, lock } if *lock == left
         ));
         assert!(refused.to_string().contains(".gen-1.age.rewrap"));
         assert!(left.exists());
-        assert_eq!(key_files.read(1).await?.version, current.version);
+        assert_eq!(
+            key_files.read(GenerationId::FIRST).await?.version,
+            current.version
+        );
         fs::remove_file(left)?;
         key_files
-            .replace_if_unchanged(1, &current.version, &first.bytes)
+            .replace_if_unchanged(GenerationId::FIRST, &current.version, &first.bytes)
             .await?;
         Ok(())
     }

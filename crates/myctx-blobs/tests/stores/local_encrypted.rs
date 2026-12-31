@@ -111,7 +111,7 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
             .await?;
         assert!(!hdr.full_payload_verified);
         assert_eq!(hdr.store_id, store_id);
-        assert_eq!(hdr.gen_id, 1);
+        assert_eq!(hdr.gen_id.get(), 1);
 
         let full_rep = store
             .verify_blob(*blob_id, Some(put.size_bytes), Some(&put.sha256_hex), false)
@@ -137,7 +137,7 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
             fx.identities.clone(),
         )?;
         assert_eq!(fs::read(output_path)?, payload);
-        assert_eq!(info.gen_id, 1);
+        assert_eq!(info.gen_id.get(), 1);
         assert_eq!(info.plaintext_sha256_hex, put.sha256_hex.as_str());
     }
 

@@ -5,6 +5,7 @@
 
 mod mock_s3;
 
+use std::iter;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -22,7 +23,9 @@ use myctx_blobs::options::{
 };
 #[cfg(unix)]
 use myctx_test_basics::TestTempDir;
-use myctx_types::{GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
+use myctx_types::{
+    GenerationCommitment, GenerationId, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
+};
 
 pub use crate::mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
 
@@ -68,7 +71,7 @@ pub fn test_encryption_options(
     commitments: &[&GenerationCommitment],
     recipients: &[&AgeRecipient],
 ) -> EncryptionOptions {
-    let generations: Vec<_> = (1..)
+    let generations: Vec<_> = iter::successors(Some(GenerationId::FIRST), |id| id.next())
         .zip(commitments)
         .map(|(id, commitment)| PinnedGeneration {
             id,
@@ -78,8 +81,8 @@ pub fn test_encryption_options(
     EncryptionOptions {
         store_id,
         recipient_policy: RecipientPolicy::PqRequired,
-        active_gen: 1,
-        min_next_gen: generations.last().map_or(1, |last| last.id) + 1,
+        active_gen: GenerationId::FIRST,
+        min_next_gen: generations.last().map_or(1, |last| last.id.get()) + 1,
         generations,
         recipients: recipients.iter().copied().cloned().collect(),
     }

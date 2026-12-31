@@ -14,7 +14,7 @@ use myctx_blobs::{
 };
 use myctx_test_stores::{MockS3Server, TestS3Fixture, test_s3_connection, test_s3_credentials};
 use myctx_types::blob::{BlobError, lcb2_ciphertext_len};
-use myctx_types::{BlobRef, StoreName};
+use myctx_types::{BlobRef, GenerationId, StoreName};
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -93,7 +93,7 @@ async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_gc() -> Result
         .verify_blob(*blob_id, Some(put.size_bytes), Some(&put.sha256_hex), true)
         .await?;
     assert!(!hdr_rep.full_payload_verified);
-    assert_eq!(hdr_rep.gen_id, 1);
+    assert_eq!(hdr_rep.gen_id.get(), 1);
     assert_eq!(mock.request_count(), 1);
 
     mock.reset_request_count();
@@ -119,8 +119,13 @@ async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_gc() -> Result
     assert!(del.failed.is_empty());
     assert!(store.size(&put.blob_ref).await?.is_none());
     assert!(
-        mock.get_raw_object(&store.options().connection.gen_key_object_key(1))
-            .is_some(),
+        mock.get_raw_object(
+            &store
+                .options()
+                .connection
+                .gen_key_object_key(GenerationId::FIRST)
+        )
+        .is_some(),
         "keys/gen-1.age MUST remain untouched"
     );
     Ok(())
@@ -254,7 +259,10 @@ async fn s3_blob_store_aborts_multipart_on_oversized_stream_and_rejects_bad_comm
         missing.to_string(),
         "key s3://myctx-blobs/other/keys/gen-1.age not found"
     );
-    let gen_key = store.options().connection.gen_key_object_key(1);
+    let gen_key = store
+        .options()
+        .connection
+        .gen_key_object_key(GenerationId::FIRST);
     assert!(mock.mutate_object_bytes(&gen_key, true, |bytes| {
         if let Some(last) = bytes.last_mut() {
             *last ^= 0xFF;
@@ -370,7 +378,11 @@ async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_inva
     // Even though active_gen == 1, put_with_gen(..., 2) encrypts under gen 2 with fresh BlobId.
     let payload = b"explicit generation 2 payload".to_vec();
     let put2 = store
-        .put_with_gen(Box::pin(Cursor::new(payload.clone())), 1024 * 1024, 2)
+        .put_with_gen(
+            Box::pin(Cursor::new(payload.clone())),
+            1024 * 1024,
+            GenerationId::try_from(2)?,
+        )
         .await?;
     let BlobRef::StoreV1 {
         blob_id: blob_id_2, ..
@@ -386,12 +398,16 @@ async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_inva
             false,
         )
         .await?;
-    assert_eq!(rep.gen_id, 2);
+    assert_eq!(rep.gen_id.get(), 2);
     assert!(rep.full_payload_verified);
 
     // Missing generation fails closed.
     let missing_err = store
-        .put_with_gen(Box::pin(Cursor::new(payload.clone())), 1024 * 1024, 99)
+        .put_with_gen(
+            Box::pin(Cursor::new(payload.clone())),
+            1024 * 1024,
+            GenerationId::try_from(99)?,
+        )
         .await
         .err()
         .context("unloaded target_gen_id must fail")?;
@@ -402,7 +418,11 @@ async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_inva
     ro_cfg.encryption.recipient_policy = RecipientPolicy::LegacyReadOnly;
     let ro_store = open(ro_cfg).await?;
     let ro_err = ro_store
-        .put_with_gen(Box::pin(Cursor::new(payload)), 1024 * 1024, 2)
+        .put_with_gen(
+            Box::pin(Cursor::new(payload)),
+            1024 * 1024,
+            GenerationId::try_from(2)?,
+        )
         .await
         .err()
         .context("LegacyReadOnly store must reject put_with_gen")?;

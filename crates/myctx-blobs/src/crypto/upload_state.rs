@@ -2,7 +2,7 @@ use chacha20poly1305::aead::{self, Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use myctx_secret::KeyLengthError;
 use myctx_types::blob::LCB2_MAX_PLAINTEXT_BYTES;
-use myctx_types::{BlobId, StoreId};
+use myctx_types::{BlobId, GenerationId, StoreId};
 use rand::Rng as _;
 use sha2::Sha256;
 use sha2::digest::common::hazmat::{DeserializeStateError, SerializableState, SerializedState};
@@ -31,8 +31,6 @@ pub const SHA256_CHECKPOINT_BYTES: usize = 106;
 /// Why the wrapped key of an unfinished upload cannot be made or opened.
 #[derive(Debug, thiserror::Error)]
 pub enum WrappedFileKeyError {
-    #[error("wrapped file key gen_id must be >= 1")]
-    ZeroGeneration,
     #[error("the file size {0} exceeds LCB2_MAX_PLAINTEXT_BYTES")]
     TooLong(u64),
     #[error("failed to encrypt the file key with XChaCha20-Poly1305")]
@@ -60,14 +58,14 @@ pub enum CheckpointError {
 /// `b"LCB2-UPLOAD-V2" || store_id[16] || gen_id_be32 || blob_id[16] || total_size_bytes_be64`.
 fn file_key_aad(
     store_id: StoreId,
-    gen_id: u32,
+    gen_id: GenerationId,
     blob_id: BlobId,
     total_size_bytes: u64,
 ) -> [u8; WRAPPED_FILE_KEY_AAD_BYTES] {
     let mut aad = [0u8; WRAPPED_FILE_KEY_AAD_BYTES];
     aad[0..14].copy_from_slice(WRAPPED_FILE_KEY_AAD_PREFIX);
     aad[14..30].copy_from_slice(store_id.as_bytes());
-    aad[30..34].copy_from_slice(&gen_id.to_be_bytes());
+    aad[30..34].copy_from_slice(&gen_id.get().to_be_bytes());
     aad[34..50].copy_from_slice(blob_id.as_bytes());
     aad[50..58].copy_from_slice(&total_size_bytes.to_be_bytes());
     aad
@@ -79,14 +77,11 @@ fn wrap_file_key_with_nonce(
     generation_key: &GenerationKey,
     nonce: &[u8; LCB2_NONCE_BYTES],
     store_id: StoreId,
-    gen_id: u32,
+    gen_id: GenerationId,
     blob_id: BlobId,
     total_size_bytes: u64,
     file_key: &FileKey,
 ) -> Result<[u8; WRAPPED_FILE_KEY_BYTES], WrappedFileKeyError> {
-    if gen_id == 0 {
-        return Err(WrappedFileKeyError::ZeroGeneration);
-    }
     if total_size_bytes > LCB2_MAX_PLAINTEXT_BYTES {
         return Err(WrappedFileKeyError::TooLong(total_size_bytes));
     }
@@ -117,7 +112,7 @@ fn wrap_file_key_with_nonce(
 pub fn wrap_file_key(
     generation_key: &GenerationKey,
     store_id: StoreId,
-    gen_id: u32,
+    gen_id: GenerationId,
     blob_id: BlobId,
     total_size_bytes: u64,
     file_key: &FileKey,
@@ -140,14 +135,11 @@ pub fn wrap_file_key(
 pub fn unwrap_file_key(
     generation_key: &GenerationKey,
     store_id: StoreId,
-    gen_id: u32,
+    gen_id: GenerationId,
     blob_id: BlobId,
     total_size_bytes: u64,
     wrapped_key: &[u8],
 ) -> Result<FileKey, WrappedFileKeyError> {
-    if gen_id == 0 {
-        return Err(WrappedFileKeyError::ZeroGeneration);
-    }
     let (nonce, ciphertext) = wrapped_key
         .split_first_chunk::<LCB2_NONCE_BYTES>()
         .filter(|_| wrapped_key.len() == WRAPPED_FILE_KEY_BYTES)
@@ -213,7 +205,7 @@ mod tests {
     fn a_wrapped_file_key_opens_only_for_its_own_upload() -> Result<()> {
         let store_id = test_store_id()?;
         let blob_id = test_blob_id()?;
-        let gen_id = 3u32;
+        let gen_id = GenerationId::try_from(3)?;
         let key_bytes = [0x3Cu8; 32];
         let generation_key = generation_key_from(key_bytes)?;
         let file_key = FileKey::generate();
@@ -223,7 +215,7 @@ mod tests {
         assert_eq!(aad.len(), 58);
         assert_eq!(&aad[0..14], b"LCB2-UPLOAD-V2");
         assert_eq!(&aad[14..30], store_id.as_bytes());
-        assert_eq!(&aad[30..34], &gen_id.to_be_bytes());
+        assert_eq!(&aad[30..34], &gen_id.get().to_be_bytes());
         assert_eq!(&aad[34..50], blob_id.as_bytes());
         assert_eq!(&aad[50..58], &total_size_bytes.to_be_bytes());
 
@@ -292,7 +284,7 @@ mod tests {
                 &wrapped,
                 &generation_key,
                 store_id,
-                gen_id + 1,
+                GenerationId::try_from(4)?,
                 blob_id,
                 size,
             ),
@@ -322,7 +314,7 @@ mod tests {
             );
         });
 
-        // Wrong lengths and gen_id = 0 rejected
+        // Wrong lengths rejected
         let longer = [&wrapped[..], &[0]].concat();
         [&[][..], &wrapped[..71], &longer]
             .into_iter()
@@ -332,14 +324,6 @@ mod tests {
                     Err(WrappedFileKeyError::Length(length)) if length == bytes.len()
                 ));
             });
-        assert!(matches!(
-            open(&wrapped, &generation_key, store_id, 0, blob_id, size),
-            Err(WrappedFileKeyError::ZeroGeneration)
-        ));
-        assert!(matches!(
-            wrap_file_key(&generation_key, store_id, 0, blob_id, size, &file_key),
-            Err(WrappedFileKeyError::ZeroGeneration)
-        ));
         Ok(())
     }
 
@@ -355,7 +339,7 @@ mod tests {
             &generation_key,
             &nonce,
             store_id,
-            7,
+            GenerationId::try_from(7)?,
             blob_id,
             size,
             &file_key,
@@ -365,7 +349,14 @@ mod tests {
             "51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2bb6cc4b65d730e5364a2f1edb6bf9953\
              70ad86a9998b3c833f598ffce9bcd804757aa78bb651c559bc4b91c09698b9c3"
         );
-        let opened = unwrap_file_key(&generation_key, store_id, 7, blob_id, size, &wrapped)?;
+        let opened = unwrap_file_key(
+            &generation_key,
+            store_id,
+            GenerationId::try_from(7)?,
+            blob_id,
+            size,
+            &wrapped,
+        )?;
         assert_eq!(opened.as_ref(), file_key.as_ref());
 
         // 100 bytes are one block of SHA-256 and a part of the next one.
@@ -389,7 +380,7 @@ mod tests {
     fn large_numbers_keep_their_bytes() -> Result<()> {
         let store_id = test_store_id()?;
         let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000a1b2")?;
-        let (gen_id, size) = (0x0102_0304, 0x01_0203_0405);
+        let (gen_id, size) = (GenerationId::try_from(0x0102_0304)?, 0x01_0203_0405);
         let (generation_key, file_key) = (fixed_generation_key()?, fixed_file_key()?);
         let nonce = fixed_nonce(0);
         let wrapped = wrap_file_key_with_nonce(

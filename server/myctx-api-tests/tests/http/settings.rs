@@ -1,5 +1,4 @@
 //! Settings that are not the defaults reach the routes that use them.
-use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,7 +13,7 @@ use myctx_config::{
     RecipientPolicy, StoreConfig, StoreEncryptionConfig,
 };
 use myctx_test_server::fixtures::{TestServer, WebClient, build_multipart_body, json_str};
-use myctx_types::{StoreId, StoreName};
+use myctx_types::{GenerationId, StoreId, StoreName};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -111,7 +110,7 @@ async fn uploads_need_a_store_that_accepts_files(
                     recipient_policy: RecipientPolicy::LegacyReadOnly,
                     recipients: vec![],
                     store_id: Some(StoreId::now_v7()),
-                    active_gen: Some(NonZeroU32::MIN),
+                    active_gen: Some(GenerationId::FIRST),
                     min_next_gen: Some(2),
                     generations: vec![],
                 },

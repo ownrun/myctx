@@ -24,7 +24,9 @@ use myctx_test_stores::{
     DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server, test_encryption_options, test_s3_connection,
     test_s3_credentials, test_s3_store_options,
 };
-use myctx_types::{BlobId, BlobRef, GenerationCommitment, Sha256Hex, StoreId, StoreName};
+use myctx_types::{
+    BlobId, BlobRef, GenerationCommitment, GenerationId, Sha256Hex, StoreId, StoreName,
+};
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
 
@@ -121,10 +123,10 @@ fn identities() -> Result<AgeIdentities> {
 
 fn encryption() -> Result<EncryptionOptions> {
     Ok(EncryptionOptions {
-        active_gen: 7,
+        active_gen: GenerationId::try_from(7)?,
         min_next_gen: 8,
         generations: vec![PinnedGeneration {
-            id: 7,
+            id: GenerationId::try_from(7)?,
             commitment: GenerationCommitment::try_new(COMMITMENT)?,
         }],
         ..test_encryption_options(StoreId::parse(STORE_ID)?, &[], &[])
@@ -316,7 +318,7 @@ async fn a_saved_upload_becomes_a_readable_file() -> Result<()> {
         s3_key: format!("blobs/c5/d6/{id}"),
         s3_upload_id: None,
         chunks_per_part: 5,
-        gen_id: 7,
+        gen_id: GenerationId::try_from(7)?,
         gen_commitment: GenerationCommitment::try_new(COMMITMENT)?,
         encrypted_dek: Some(hex::decode(
             "51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2bb6cc4b65d730e5364a2f1edb6bf9953\

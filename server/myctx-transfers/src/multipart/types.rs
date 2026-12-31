@@ -11,8 +11,8 @@ use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, StoredText, from_sqlx}
 use myctx_records::files::place::UploadPlace;
 use myctx_secret::SecretText;
 use myctx_types::{
-    MultipartUploadStatus, RecordUuid, Sha256Hex, StoreName, TokenHash, UploadUuid, UserId,
-    Username, VersionUuid,
+    GenerationId, MultipartUploadStatus, RecordUuid, Sha256Hex, StoreName, TokenHash, UploadUuid,
+    UserId, Username, VersionUuid,
 };
 use sqlx::types::Json;
 use sqlx::{PgConnection, Row as _};
@@ -336,7 +336,10 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
             s3_key: row.get("s3_key"),
             s3_upload_id: row.get("s3_upload_id"),
             chunks_per_part: int("chunks_per_part")?,
-            gen_id: u32::try_from(row.get::<i64, _>("gen_id")).context("gen_id")?,
+            gen_id: GenerationId::try_from(
+                u32::try_from(row.get::<i64, _>("gen_id")).context("gen_id")?,
+            )
+            .context("gen_id")?,
             gen_commitment: row.validated("gen_commitment")?,
             encrypted_dek: row.get("encrypted_dek"),
             total_size_bytes: bigint("total_size_bytes")?,

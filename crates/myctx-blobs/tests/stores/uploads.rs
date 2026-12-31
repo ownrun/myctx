@@ -16,7 +16,7 @@ use myctx_test_stores::{
     MockS3Server, TestS3Fixture, test_encryption_options, test_s3_connection, test_s3_store_options,
 };
 use myctx_types::blob::{BlobError, lcb2_ciphertext_len};
-use myctx_types::{BlobRef, GenerationCommitment, Sha256Hex, StoreId};
+use myctx_types::{BlobRef, GenerationCommitment, GenerationId, Sha256Hex, StoreId};
 use rstest::rstest;
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
@@ -459,7 +459,7 @@ async fn resume_refuses_another_store_or_key() -> Result<()> {
     ));
     assert!(matches!(
         resume(SavedUpload {
-            gen_id: 2,
+            gen_id: GenerationId::try_from(2)?,
             ..saved.clone()
         }),
         Some(ResumeUploadError::GenerationNotLoaded)
@@ -624,7 +624,7 @@ async fn cleanup_refuses_everything_but_the_files_of_its_store() -> Result<()> {
     uploads.send(&mut saved, 1, &contents).await?;
     let upload_id = uploads.upload_id(&saved)?;
     let connection = &uploads.store.options().connection;
-    let key_file = connection.gen_key_object_key(1);
+    let key_file = connection.gen_key_object_key(GenerationId::FIRST);
     let blobs = saved
         .s3_key
         .strip_suffix(&saved.blob_id.to_string())

@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use bytes::Bytes;
+use myctx_types::GenerationId;
 use myctx_types::blob::BoxFuture;
 
 use crate::crypto::MAX_KEY_FILE_BYTES;
@@ -91,7 +92,7 @@ impl KeyFiles for S3KeyFiles {
         })
     }
 
-    fn read(&self, gen_id: u32) -> BoxFuture<'_, Result<VersionedKeyFile, KeyStoreError>> {
+    fn read(&self, gen_id: GenerationId) -> BoxFuture<'_, Result<VersionedKeyFile, KeyStoreError>> {
         Box::pin(async move {
             let key = self.connection.gen_key_object_key(gen_id);
             let location = self.location(gen_id);
@@ -113,7 +114,7 @@ impl KeyFiles for S3KeyFiles {
 
     fn create(
         &self,
-        gen_id: u32,
+        gen_id: GenerationId,
         bytes: &[u8],
     ) -> BoxFuture<'_, Result<KeyFileVersion, KeyStoreError>> {
         let payload = Bytes::copy_from_slice(bytes);
@@ -133,7 +134,7 @@ impl KeyFiles for S3KeyFiles {
                     tracing::warn!(
                         bucket = self.client.bucket(),
                         key = %key,
-                        gen_id,
+                        gen_id = gen_id.get(),
                         "S3 provider returned 501 NotImplemented for If-None-Match: *; \
                          falling back to HeadObject pre-check + unconditional PutObject (ensure bucket versioning is enabled)"
                     );
@@ -159,7 +160,7 @@ impl KeyFiles for S3KeyFiles {
 
     fn replace_if_unchanged(
         &self,
-        gen_id: u32,
+        gen_id: GenerationId,
         expected: &KeyFileVersion,
         bytes: &[u8],
     ) -> BoxFuture<'_, Result<KeyFileVersion, KeyStoreError>> {
@@ -189,7 +190,7 @@ impl KeyFiles for S3KeyFiles {
                     tracing::warn!(
                         bucket = self.client.bucket(),
                         key = %key,
-                        gen_id,
+                        gen_id = gen_id.get(),
                         "S3 provider returned 501 NotImplemented for If-Match on PutObject; \
                          falling back to HeadObject ETag check + unconditional PutObject (ensure bucket versioning is enabled)"
                     );
@@ -218,7 +219,7 @@ impl KeyFiles for S3KeyFiles {
         })
     }
 
-    fn location(&self, gen_id: u32) -> String {
+    fn location(&self, gen_id: GenerationId) -> String {
         let key = self.connection.gen_key_object_key(gen_id);
         format!("s3://{}/{key}", self.connection.bucket)
     }
@@ -256,7 +257,7 @@ mod tests {
         assert_eq!(
             s3_keys(&mock)?.list_generations().await?,
             ListedGenerations {
-                canonical: vec![1, 2],
+                canonical: vec![GenerationId::FIRST, GenerationId::try_from(2)?],
                 non_canonical: vec!["gen-0.age".to_string(), "gen-07.age".to_string()],
             }
         );
@@ -269,6 +270,7 @@ mod tests {
         let key_files = s3_keys(&mock)?;
         // Backblaze B2 refuses a condition with 501.
         for (gen_id, refuses_conditions) in [(1, false), (2, true)] {
+            let gen_id = GenerationId::try_from(gen_id)?;
             mock.set_reject_conditional_put(refuses_conditions);
             let missing = key_files.read(gen_id).await;
             assert!(matches!(missing, Err(KeyStoreError::Missing(_))));

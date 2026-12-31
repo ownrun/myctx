@@ -19,7 +19,7 @@ use myctx_test_stores::{
     MockS3Server, TestLocalEncFixture, test_encryption_options, test_s3_connection,
     test_s3_credentials, test_s3_store_options,
 };
-use myctx_types::{BlobId, BlobRef, StoreId, StoreName};
+use myctx_types::{BlobId, BlobRef, GenerationId, StoreId, StoreName};
 use secrecy::ExposeSecret as _;
 
 fn parsed(id: &age::pq::Identity) -> Result<AgeIdentities> {
@@ -329,10 +329,10 @@ async fn keys_rewrap_roundtrip_check_blocks_wrong_recipient_and_escape_hatch_all
     // With `--skip-roundtrip-check` escape hatch, rewrap succeeds and `id_unrelated` can open it.
     let out = rewrap_keys(&cli_bundle, None, &parsed_id1, NewKeyCheck::Skip).await?;
     assert_eq!(out.rewrapped.len(), 1);
-    let inspected = inspect_key(&pinned_boot, 1, &parsed_unrelated).await?;
+    let inspected = inspect_key(&pinned_boot, GenerationId::FIRST, &parsed_unrelated).await?;
     assert_eq!(inspected.commitment, init.commitment);
     assert_refused(
-        inspect_key(&pinned_boot, 1, &parsed_id1).await,
+        inspect_key(&pinned_boot, GenerationId::FIRST, &parsed_id1).await,
         "failed to decrypt key file",
     );
     Ok(())
@@ -394,7 +394,7 @@ async fn keys_rotate_gen_init_honors_min_next_gen_and_rejects_noncanonical_key_n
     };
     let bundle = s3_store(&mock, encryption)?;
     let out = add_generation(&bundle, Some(&parsed_id1)).await?;
-    assert_eq!(out.gen_id, 5);
+    assert_eq!(out.gen_id.get(), 5);
     assert_eq!(out.min_next_gen, 6);
     assert_eq!(out.location, "prod/keys/gen-5.age");
     assert!(out.roundtrip_verified);
@@ -444,7 +444,7 @@ async fn local_keys_rotate_gen_init_fails_closed_on_non_regular_canonical_key_en
 
     // 3. Removing the bogus entry allows normal rotation to mint `gen-2.age`.
     let out = add_generation(&bundle, Some(&fx.identities)).await?;
-    assert_eq!(out.gen_id, 2);
+    assert_eq!(out.gen_id.get(), 2);
     assert_eq!(out.min_next_gen, 3);
     assert!(fx.root.join("keys/gen-2.age").is_file());
     Ok(())
@@ -487,7 +487,7 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
     )
     .await?;
     assert_eq!(info.store_id, init.store_id);
-    assert_eq!(info.gen_id, 1);
+    assert_eq!(info.gen_id.get(), 1);
     assert_eq!(info.blob_id, blob_id);
     assert_eq!(info.plaintext_len, payload.len() as u64);
     assert_eq!(info.plaintext_sha256_hex, put.sha256_hex.as_str());
@@ -529,11 +529,11 @@ async fn an_interrupted_init_can_be_finished() -> Result<()> {
             fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o700))
         })?;
     let first = init(false).await?;
-    assert_eq!((first.gen_id, first.min_next_gen), (1, 2));
+    assert_eq!((first.gen_id.get(), first.min_next_gen), (1, 2));
     assert!(first.roundtrip_verified);
     // `inspect` also compares the ID in the marker with the one in the key.
     let check_marker = async |name: Option<&StoreName>| -> Result<()> {
-        let inspected = inspect_key(&setup, 1, &identities).await?;
+        let inspected = inspect_key(&setup, GenerationId::FIRST, &identities).await?;
         assert_eq!(inspected.store_id, first.store_id);
         assert_eq!(inspected.commitment, first.commitment);
         assert_eq!(inspected.marker_initial_store_name.as_ref(), name);
@@ -575,7 +575,7 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
     // Mint gen 2 via `rotate-gen --init-only`
     let g1_bundle = generation_1(&fx);
     let g2 = add_generation(&g1_bundle, Some(&fx.identities)).await?;
-    assert_eq!(g2.gen_id, 2);
+    assert_eq!(g2.gen_id.get(), 2);
     assert_eq!(g2.min_next_gen, 3);
     assert!(g2.roundtrip_verified);
 
@@ -593,7 +593,7 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
     let staged = |recipients: &[&AgeRecipient]| {
         let commitments = [&fx.commitment, &g2.commitment];
         let encryption = EncryptionOptions {
-            active_gen: 2,
+            active_gen: GenerationId::try_from(2)?,
             ..test_encryption_options(fx.store_id, &commitments, recipients)
         };
         local_store(&fx.root, encryption)
@@ -630,7 +630,10 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
     .await?;
     assert_eq!(out_step1.rewrapped.len(), 2);
     let boot = new_local_store(&fx.root, &fx.recipient)?;
-    let commitments = [(1, &fx.commitment), (2, &g2.commitment)];
+    let commitments = [
+        (GenerationId::FIRST, &fx.commitment),
+        (g2.gen_id, &g2.commitment),
+    ];
     for (gen_id, commitment) in commitments {
         let inspected = inspect_key(&boot, gen_id, &parsed_id2).await?;
         assert_eq!(&inspected.commitment, commitment);
@@ -695,7 +698,7 @@ async fn local_encrypted_recover_blob_from_store() -> Result<()> {
     )
     .await?;
     assert_eq!(info.store_id, init.store_id);
-    assert_eq!(info.gen_id, 1);
+    assert_eq!(info.gen_id.get(), 1);
     assert_eq!(info.blob_id, blob_id);
     assert_eq!(info.plaintext_len, payload.len() as u64);
     assert_eq!(info.plaintext_sha256_hex, put.sha256_hex.as_str());
@@ -813,7 +816,7 @@ async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result
     // 1. Zero-config: keys init automatically falls back on 501 and refuses duplicate overwrite.
     let boot = new_s3_store(&mock, &recipient(&id1)?)?;
     let init = init_keys(&boot, Some(&parsed_id1), false).await?;
-    assert_eq!(init.gen_id, 1);
+    assert_eq!(init.gen_id.get(), 1);
 
     assert_refused(
         init_keys(&boot, Some(&parsed_id1), false).await,
@@ -837,7 +840,7 @@ async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result
 
     // 3. rotate-gen --init-only automatically falls back on 501 and refuses duplicates.
     let rot = add_generation(&bundle, Some(&parsed(&id2)?)).await?;
-    assert_eq!(rot.gen_id, 2);
+    assert_eq!(rot.gen_id.get(), 2);
     assert_eq!(rot.min_next_gen, 3);
 
     Ok(())

@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use myctx_age_keys::{AgeIdentities, AgeRecipient};
 use myctx_secret::SecretText;
-use myctx_types::{BlobId, GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
+use myctx_types::{
+    BlobId, GenerationCommitment, GenerationId, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
+};
 use nutype::nutype;
 use url::Url;
 
@@ -21,7 +23,7 @@ pub enum RecipientPolicy {
 /// A generation of the store key that is accepted, and the hash that proves it is the right one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinnedGeneration {
-    pub id: u32,
+    pub id: GenerationId,
     pub commitment: GenerationCommitment,
 }
 
@@ -31,7 +33,7 @@ pub struct EncryptionOptions {
     pub store_id: StoreId,
     pub recipient_policy: RecipientPolicy,
     /// New files are encrypted with this generation.
-    pub active_gen: u32,
+    pub active_gen: GenerationId,
     /// No new generation gets a lower number. So the number of a deleted one is never used again.
     pub min_next_gen: u32,
     pub generations: Vec<PinnedGeneration>,
@@ -40,7 +42,7 @@ pub struct EncryptionOptions {
 }
 
 impl EncryptionOptions {
-    pub fn generation(&self, id: u32) -> Option<&PinnedGeneration> {
+    pub fn generation(&self, id: GenerationId) -> Option<&PinnedGeneration> {
         self.generations.iter().find(|g| g.id == id)
     }
 }
@@ -81,8 +83,9 @@ impl S3Connection {
     }
 
     /// `<prefix>/keys/gen-<N>.age`.
-    pub fn gen_key_object_key(&self, gen_id: u32) -> String {
-        self.prefix.join_key(&format!("keys/gen-{gen_id}.age"))
+    pub fn gen_key_object_key(&self, gen_id: GenerationId) -> String {
+        self.prefix
+            .join_key(&format!("keys/{}", gen_id.file_name()))
     }
 }
 
@@ -189,7 +192,10 @@ pub(crate) mod tests {
     fn object_keys_start_with_the_prefix_and_spread_blobs_over_folders() -> Result<()> {
         let (connection, _creds) =
             test_s3_connection_and_creds("https://s3.example.com".to_string(), "myctx-blobs", 120)?;
-        assert_eq!(connection.gen_key_object_key(1), "prod/keys/gen-1.age");
+        assert_eq!(
+            connection.gen_key_object_key(GenerationId::FIRST),
+            "prod/keys/gen-1.age"
+        );
         let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000abef")?;
         assert_eq!(
             connection.blob_object_key(blob_id),

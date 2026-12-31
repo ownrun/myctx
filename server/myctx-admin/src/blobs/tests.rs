@@ -1,4 +1,3 @@
-use std::num::NonZeroU32;
 use std::path::Path;
 
 use anyhow::Result;
@@ -9,7 +8,7 @@ use myctx_config::{
     GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
 };
 use myctx_test_stores::local_enc_store_toml_block;
-use myctx_types::{GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId};
+use myctx_types::{GenerationCommitment, GenerationId, S3Bucket, S3Prefix, S3Region, StoreId};
 use uuid::Uuid;
 
 use super::verify::validate_referenced_store_uris;
@@ -40,10 +39,10 @@ pub(super) fn test_s3_store_cfg(
             mode: EncryptionMode::Encrypted,
             store_id: Some(store_id),
             recipient_policy: RecipientPolicy::PqRequired,
-            active_gen: Some(NonZeroU32::MIN),
+            active_gen: Some(GenerationId::FIRST),
             min_next_gen: Some(2),
             generations: vec![GenerationConfig {
-                id: NonZeroU32::MIN,
+                id: GenerationId::FIRST,
                 commitment,
             }],
             recipients: vec![recipient],

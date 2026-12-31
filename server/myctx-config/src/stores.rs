@@ -204,7 +204,7 @@ pub fn encryption(encryption: &StoreEncryptionConfig) -> Result<EncryptionOption
             .generations
             .iter()
             .map(|generation| PinnedGeneration {
-                id: generation.id.get(),
+                id: generation.id,
                 commitment: generation.commitment.clone(),
             })
             .collect(),
@@ -228,7 +228,7 @@ mod tests {
     use myctx_age_keys::AgeRecipient;
     use myctx_blobs::options::{S3AccessKeyId, S3SecretAccessKey, S3SessionToken};
     use myctx_test_basics::test_pq_age_recipient;
-    use myctx_types::{GenerationCommitment, StoreId};
+    use myctx_types::{GenerationCommitment, GenerationId, StoreId};
 
     use super::*;
     use crate::{RuntimeSecrets, StoreSecrets};
@@ -347,15 +347,15 @@ recipients = ["{recipient}"]
                 encryption: EncryptionOptions {
                     store_id: StoreId::parse(LOCAL_ID)?,
                     recipient_policy: RecipientPolicy::LegacyReadOnly,
-                    active_gen: 2,
+                    active_gen: GenerationId::try_from(2)?,
                     min_next_gen: 4,
                     generations: vec![
                         PinnedGeneration {
-                            id: 1,
+                            id: GenerationId::FIRST,
                             commitment: commitment("a")?,
                         },
                         PinnedGeneration {
-                            id: 2,
+                            id: GenerationId::try_from(2)?,
                             commitment: commitment("b")?,
                         },
                     ],
@@ -401,10 +401,10 @@ recipients = ["{recipient}"]
                 encryption: EncryptionOptions {
                     store_id: StoreId::parse(S3_ID)?,
                     recipient_policy: RecipientPolicy::PqRequired,
-                    active_gen: 1,
+                    active_gen: GenerationId::FIRST,
                     min_next_gen: 2,
                     generations: vec![PinnedGeneration {
-                        id: 1,
+                        id: GenerationId::FIRST,
                         commitment: commitment("a")?,
                     }],
                     recipients,
