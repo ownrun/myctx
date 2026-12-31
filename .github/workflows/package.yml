@@ -80,10 +80,8 @@ jobs:
           container=$(docker create "myctx:$TAG")
           docker cp "$container:/usr/local/bin/myctx" "dist/${{ matrix.download }}"
           docker rm "$container"
-      - name: Upgrade the last release with the Linux download
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash .github/release/verify_upgrade.sh "dist/${{ matrix.download }}"
+      - name: Start the Linux download on the oldest supported Debian
+        run: docker run --rm -v "$PWD/dist/${{ matrix.download }}:/myctx:ro" debian:bookworm-slim /myctx --version
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.arch }}
@@ -113,7 +111,7 @@ jobs:
           path: dist
       - name: Load the image
         run: docker load --input dist/myctx-image-linux-amd64.tar.gz
-      - name: Sign in, save, share, search and restore a backup
+      - name: Sign in, save, share, search, restore a backup and upgrade the last release
         run: |
           tag=$(python3 .github/release/release.py version)
           MYCTX_IMAGE="myctx:$tag" cargo test --locked -p myctx-e2e-tests
