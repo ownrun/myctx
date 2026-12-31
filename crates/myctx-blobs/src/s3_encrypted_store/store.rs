@@ -9,7 +9,7 @@ use myctx_types::blob::{
     BlobError, BlobPutResult, BlobRef, BoxFuture, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES,
     LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len,
 };
-use myctx_types::{BlobId, Sha256Hex, StoreName};
+use myctx_types::{BlobId, GenerationId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
@@ -332,7 +332,7 @@ impl S3EncryptedBlobStore {
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-        target_gen_id: u32,
+        target_gen_id: GenerationId,
     ) -> Result<BlobPutResult, BlobError> {
         self.put_in_generation(reader, max_bytes, Some(target_gen_id))
             .await
@@ -343,7 +343,7 @@ impl S3EncryptedBlobStore {
         &self,
         mut reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-        gen_id: Option<u32>,
+        gen_id: Option<GenerationId>,
     ) -> Result<BlobPutResult, BlobError> {
         let (gen_id, generation_key) = self.keys.key_for_writing(
             &self.store_name,
@@ -420,7 +420,7 @@ impl S3EncryptedBlobStore {
         mut pending: Vec<u8>,
         max_bytes: u64,
         blob_id: BlobId,
-        gen_id: u32,
+        gen_id: GenerationId,
         generation_key: Arc<GenerationKey>,
     ) -> Result<BlobPutResult, BlobError> {
         let store_id = self.keys.store_id();

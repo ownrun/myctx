@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::num::NonZeroU32;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -10,7 +9,9 @@ use myctx_blobs::options::S3Credentials;
 use myctx_types::blob::{
     LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, MAX_STORE_RECIPIENTS, lcb2_ciphertext_len,
 };
-use myctx_types::{GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
+use myctx_types::{
+    GenerationCommitment, GenerationId, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
+};
 use serde::Deserialize;
 use url::Url;
 
@@ -119,7 +120,7 @@ impl RecipientPolicy {
 /// Single pinned generation entry in `[files.stores.<name>.encryption].generations`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenerationConfig {
-    pub id: NonZeroU32,
+    pub id: GenerationId,
     pub commitment: GenerationCommitment,
 }
 
@@ -131,7 +132,7 @@ pub struct StoreEncryptionConfig {
     pub store_id: Option<StoreId>,
     pub recipient_policy: RecipientPolicy,
     /// Pinned active write generation (`Some` in strict mode; optional in bootstrap mode).
-    pub active_gen: Option<NonZeroU32>,
+    pub active_gen: Option<GenerationId>,
     /// Durable monotonic lower bound for next allocated generation (`Some` in strict mode; optional in bootstrap mode).
     pub min_next_gen: Option<u32>,
     /// The generations that are accepted, each with the commitment of its key.
@@ -148,9 +149,8 @@ impl StoreEncryptionConfig {
     }
 
     /// Return the configured `active_gen` or fail if absent (strict mode guarantees `Some`).
-    pub fn require_active_gen(&self) -> Result<u32> {
+    pub fn require_active_gen(&self) -> Result<GenerationId> {
         self.active_gen
-            .map(NonZeroU32::get)
             .context("encrypted store encryption.active_gen is not configured")
     }
 
@@ -894,7 +894,7 @@ fn validate_store_encryption(
     let mut seen_gen_ids = HashSet::with_capacity(raw.generations.len());
     let mut max_gen_id: Option<u32> = None;
     raw.generations.into_iter().try_for_each(|g| {
-        let id = NonZeroU32::new(g.id).with_context(|| {
+        let id = GenerationId::try_from(g.id).ok().with_context(|| {
             format!("{label}.encryption.generations[].id must be at least 1, not 0")
         })?;
         if !seen_gen_ids.insert(id) {
@@ -917,7 +917,8 @@ fn validate_store_encryption(
     let active_gen = raw
         .active_gen
         .map(|entered| {
-            NonZeroU32::new(entered)
+            GenerationId::try_from(entered)
+                .ok()
                 .with_context(|| format!("{label}.encryption.active_gen must be at least 1, not 0"))
         })
         .transpose()?;

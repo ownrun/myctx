@@ -22,7 +22,7 @@ use myctx_test_basics::TestTempDir;
 use myctx_test_server::fixtures::{
     StoredBlob, attach_stored_file, check_attachment, encryption_toml_block, sha256_hex,
 };
-use myctx_types::{StoreId, StoreName};
+use myctx_types::{GenerationId, StoreId, StoreName};
 use uuid::Uuid;
 
 use crate::cli::cli_with;
@@ -131,7 +131,7 @@ prefix = "prod"
             let stored = if version == migrated {
                 readable.put(bytes, 1024).await?
             } else {
-                store.put_with_gen(bytes, 1024, 1).await?
+                store.put_with_gen(bytes, 1024, GenerationId::FIRST).await?
             };
             let blob = StoredBlob::from(&stored);
             let filename = format!("{contents}.txt");
@@ -148,8 +148,8 @@ prefix = "prod"
         }
         let owner = connect(&DatabaseUrl::try_new(db.owner_url.as_str().into())?).await?;
         let options = RotateGenReencryptOptions {
-            from_gen: 1,
-            to_gen: 2,
+            from_gen: GenerationId::FIRST,
+            to_gen: GenerationId::try_from(2)?,
             concurrency: 2,
             dry_run: false,
         };
@@ -204,7 +204,7 @@ prefix = "prod"
             )?)
             .await?;
             let options = VerifyBlobsOptions {
-                forbid_gen: Some(1),
+                forbid_gen: Some(GenerationId::FIRST),
                 ..Default::default()
             };
             let report = Box::pin(run_verify_blobs_encrypted(&store, &pool, options)).await?;

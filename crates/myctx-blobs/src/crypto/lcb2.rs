@@ -9,7 +9,7 @@ use myctx_types::blob::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
     LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
 };
-use myctx_types::{BlobId, BlobIdError, Sha256Hex, StoreId, StoreIdError};
+use myctx_types::{BlobId, BlobIdError, GenerationId, Sha256Hex, StoreId, StoreIdError};
 use nutype::nutype;
 use rand::Rng as _;
 use sha2::{Digest, Sha256};
@@ -87,7 +87,10 @@ pub enum Lcb2Error {
     #[error("LCB2 footer blob_id mismatch: expected {expected}, got {found}")]
     OtherBlob { expected: BlobId, found: BlobId },
     #[error("LCB2 blob references generation {gen_id}, which is not in store {store_id} allowlist")]
-    NoKey { gen_id: u32, store_id: StoreId },
+    NoKey {
+        gen_id: GenerationId,
+        store_id: StoreId,
+    },
     #[error("LCB2 EOF footer authentication failed")]
     DamagedFooter(#[source] aead::Error),
     #[error(transparent)]
@@ -160,7 +163,7 @@ pub fn derive_lcb2_stream_key(file_key: &FileKey, blob_id: BlobId) -> Result<Str
 /// `b"LCB2" || store_id[16] || gen_id_be32 || blob_id[16] || chunk_idx_be32 || is_final[1]`.
 pub fn build_record_aad(
     store_id: StoreId,
-    gen_id: u32,
+    gen_id: GenerationId,
     blob_id: BlobId,
     chunk_idx: u32,
     is_final: bool,
@@ -168,7 +171,7 @@ pub fn build_record_aad(
     let mut aad = [0u8; LCB2_RECORD_AAD_BYTES];
     aad[0..4].copy_from_slice(LCB2_MAGIC);
     aad[4..20].copy_from_slice(store_id.as_bytes());
-    aad[20..24].copy_from_slice(&gen_id.to_be_bytes());
+    aad[20..24].copy_from_slice(&gen_id.get().to_be_bytes());
     aad[24..40].copy_from_slice(blob_id.as_bytes());
     aad[40..44].copy_from_slice(&chunk_idx.to_be_bytes());
     aad[44] = u8::from(is_final);
@@ -247,7 +250,7 @@ pub fn decrypt_lcb2_record(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lcb2FooterHeader {
     pub store_id: StoreId,
-    pub gen_id: u32,
+    pub gen_id: GenerationId,
     pub blob_id: BlobId,
     pub plaintext_len: u64,
 }
@@ -302,15 +305,13 @@ fn parse_lcb2_footer_header(footer_bytes: &[u8]) -> Result<Lcb2FooterHeader, Lcb
     store_bytes.copy_from_slice(&footer_bytes[8..24]);
     let store_id = StoreId::from_uuid(Uuid::from_bytes(store_bytes)).map_err(Lcb2Error::StoreId)?;
 
-    let gen_id = u32::from_be_bytes([
+    let gen_id = GenerationId::try_from(u32::from_be_bytes([
         footer_bytes[24],
         footer_bytes[25],
         footer_bytes[26],
         footer_bytes[27],
-    ]);
-    if gen_id == 0 {
-        return Err(Lcb2Error::ZeroGeneration);
-    }
+    ]))
+    .map_err(|_zero| Lcb2Error::ZeroGeneration)?;
 
     let mut blob_bytes = [0u8; 16];
     blob_bytes.copy_from_slice(&footer_bytes[28..44]);
@@ -352,9 +353,6 @@ fn seal_lcb2_footer_with_nonce(
         blob_id,
         plaintext_len,
     } = header;
-    if gen_id == 0 {
-        return Err(Lcb2Error::ZeroGeneration);
-    }
     if plaintext_len > LCB2_MAX_PLAINTEXT_BYTES {
         return Err(Lcb2Error::TooLong(plaintext_len));
     }
@@ -365,7 +363,7 @@ fn seal_lcb2_footer_with_nonce(
     footer[6] = LCB2_CHUNK_LOG2;
     footer[7] = LCB2_FLAGS;
     footer[8..24].copy_from_slice(store_id.as_bytes());
-    footer[24..28].copy_from_slice(&gen_id.to_be_bytes());
+    footer[24..28].copy_from_slice(&gen_id.get().to_be_bytes());
     footer[28..44].copy_from_slice(blob_id.as_bytes());
     footer[44..52].copy_from_slice(&plaintext_len.to_be_bytes());
     footer[52..76].copy_from_slice(footer_nonce);
@@ -394,7 +392,7 @@ fn seal_lcb2_footer_with_nonce(
 pub fn seal_lcb2_footer(
     generation_key: &GenerationKey,
     store_id: StoreId,
-    gen_id: u32,
+    gen_id: GenerationId,
     blob_id: BlobId,
     plaintext_len: u64,
     file_key: &FileKey,
@@ -425,7 +423,7 @@ fn open_lcb2_footer_with_lookup<F, E>(
     lookup_key: F,
 ) -> Result<AuthenticatedLcb2Footer, E>
 where
-    F: FnOnce(u32) -> Result<Arc<GenerationKey>, E>,
+    F: FnOnce(GenerationId) -> Result<Arc<GenerationKey>, E>,
     E: From<Lcb2Error>,
 {
     let header = parse_lcb2_footer_header(footer_bytes)?;
@@ -624,7 +622,7 @@ pub fn plan_lcb2_range(
 pub fn encrypt_lcb2_bytes(
     plaintext: &[u8],
     store_id: StoreId,
-    gen_id: u32,
+    gen_id: GenerationId,
     generation_key: &GenerationKey,
     blob_id: BlobId,
 ) -> Result<(Vec<u8>, [u8; 32]), Lcb2Error> {
@@ -762,7 +760,7 @@ pub fn decrypt_lcb2_bytes(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveredBlobInfo {
     pub store_id: StoreId,
-    pub gen_id: u32,
+    pub gen_id: GenerationId,
     pub blob_id: BlobId,
     pub plaintext_len: u64,
     pub plaintext_sha256_hex: String,
@@ -784,7 +782,7 @@ pub fn decrypt_lcb2_reader_to_writer<R, W, F, E>(
 where
     R: Read + Seek,
     W: Write,
-    F: FnOnce(u32) -> Result<Arc<GenerationKey>, E>,
+    F: FnOnce(GenerationId) -> Result<Arc<GenerationKey>, E>,
     E: From<Lcb2Error>,
 {
     let total_ct_len = reader.seek(SeekFrom::End(0)).map_err(Lcb2Error::Read)?;
@@ -931,7 +929,7 @@ pub(crate) mod tests {
 
     fn make_store_keys(
         store_id: StoreId,
-        gen_id: u32,
+        gen_id: GenerationId,
         generation_key: GenerationKey,
     ) -> Result<StoreKeys> {
         let keys = HashMap::from([(gen_id, Arc::new(generation_key))]);
@@ -942,7 +940,7 @@ pub(crate) mod tests {
     fn deterministic_lcb2_vector_record_and_footer() -> Result<()> {
         let store_id = test_store_id()?;
         let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000a1b2")?;
-        let gen_id = 7u32;
+        let gen_id = GenerationId::try_from(7)?;
         let generation_key = fixed_generation_key()?;
         let file_key = fixed_file_key()?;
         let rec_nonce = fixed_nonce(0);
@@ -1026,7 +1024,7 @@ pub(crate) mod tests {
 
     /// A file as the code writes it, only with the fixed keys and nonces.
     fn write_file(blob_id: BlobId, contents: &[u8]) -> Result<Vec<u8>> {
-        let (store_id, gen_id) = (test_store_id()?, 7);
+        let (store_id, gen_id) = (test_store_id()?, GenerationId::try_from(7)?);
         let stream_key = derive_lcb2_stream_key(&fixed_file_key()?, blob_id)?;
         let chunks = contents.len().div_ceil(1 << 20).max(1);
         let mut file = (0..chunks).try_fold(Vec::new(), |mut file, index| {
@@ -1081,7 +1079,8 @@ pub(crate) mod tests {
     fn large_numbers_keep_their_bytes() -> Result<()> {
         let store_id = test_store_id()?;
         let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000a1b2")?;
-        let (chunk, gen_id, size) = (0x0102, 0x0102_0304, 0x01_0203_0405);
+        let (chunk, size) = (0x0102, 0x01_0203_0405);
+        let gen_id = GenerationId::try_from(0x0102_0304)?;
         let (generation_key, file_key) = (fixed_generation_key()?, fixed_file_key()?);
 
         let stream_key = derive_lcb2_stream_key(&file_key, blob_id)?;
@@ -1132,7 +1131,7 @@ pub(crate) mod tests {
     fn lcb2_roundtrip_and_offline_recover_sizes(#[case] size: usize) -> Result<()> {
         let store_id = test_store_id()?;
         let blob_id = test_blob_id()?;
-        let gen_id = 1u32;
+        let gen_id = GenerationId::FIRST;
         let generation_key = [0xABu8; 32];
         let keys = make_store_keys(store_id, gen_id, generation_key_from(generation_key)?)?;
 
@@ -1183,7 +1182,7 @@ pub(crate) mod tests {
     fn lcb2_rejects_tampering_reorder_truncation_extension_and_cross_domain() -> Result<()> {
         let store_id = test_store_id()?;
         let blob_id = test_blob_id()?;
-        let gen_id = 1u32;
+        let gen_id = GenerationId::FIRST;
         let generation_key = [0x5Au8; 32];
         let keys = make_store_keys(store_id, gen_id, generation_key_from(generation_key)?)?;
 
@@ -1276,11 +1275,17 @@ pub(crate) mod tests {
         ));
 
         // 8. Cross-gen (gen 1 revoked / only gen 2 loaded)
-        let other_generation_keys =
-            make_store_keys(store_id, 2, generation_key_from(generation_key)?)?;
+        let other_generation_keys = make_store_keys(
+            store_id,
+            GenerationId::try_from(2)?,
+            generation_key_from(generation_key)?,
+        )?;
         assert!(matches!(
             decrypt_lcb2_bytes(&ct, &other_generation_keys, blob_id, None, None),
-            Err(Lcb2Error::NoKey { gen_id: 1, .. })
+            Err(Lcb2Error::NoKey {
+                gen_id: GenerationId::FIRST,
+                ..
+            })
         ));
 
         // 9. Wrong expected checksum
@@ -1318,7 +1323,11 @@ pub(crate) mod tests {
     #[case::one_byte_less(199)]
     fn a_file_too_short_for_a_chunk_and_a_footer_is_refused(#[case] length: usize) -> Result<()> {
         let file = vec![0; length];
-        let keys = make_store_keys(test_store_id()?, 7, fixed_generation_key()?)?;
+        let keys = make_store_keys(
+            test_store_id()?,
+            GenerationId::try_from(7)?,
+            fixed_generation_key()?,
+        )?;
         assert!(matches!(
             decrypt_lcb2_bytes(&file, &keys, test_blob_id()?, None, None),
             Err(Lcb2Error::TooShort(found)) if found == length as u64
@@ -1341,7 +1350,13 @@ pub(crate) mod tests {
     #[case::too_long(1_048_617)]
     fn a_record_of_a_wrong_length_is_refused(#[case] length: usize) -> Result<()> {
         let stream_key = derive_lcb2_stream_key(&fixed_file_key()?, test_blob_id()?)?;
-        let aad = build_record_aad(test_store_id()?, 1, test_blob_id()?, 0, true);
+        let aad = build_record_aad(
+            test_store_id()?,
+            GenerationId::FIRST,
+            test_blob_id()?,
+            0,
+            true,
+        );
         assert!(matches!(
             decrypt_lcb2_record(&stream_key, &aad, &vec![0; length]),
             Err(Lcb2Error::RecordLength(found)) if found == length

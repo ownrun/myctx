@@ -3,7 +3,9 @@ use myctx_blobs::S3EncryptedGcStore;
 use myctx_config::S3StoreCliConfig;
 use myctx_config::stores;
 use myctx_db::{RowEntityUuid, RowValidated};
-use myctx_types::{MultipartUploadStatus, StoreId, StoreName, UploadUuid, VersionUuid};
+use myctx_types::{
+    GenerationId, MultipartUploadStatus, StoreId, StoreName, UploadUuid, VersionUuid,
+};
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
 
@@ -15,7 +17,7 @@ use crate::owner::assert_owner;
 pub struct DrainUploadsReport {
     pub store_name: StoreName,
     pub store_id: StoreId,
-    pub gen_filter: Option<u32>,
+    pub gen_filter: Option<GenerationId>,
     pub inspected: u64,
     pub reconciled_published: u64,
     pub aborted: u64,
@@ -35,12 +37,8 @@ pub struct DrainUploadsReport {
 pub async fn run_keys_drain_uploads(
     bundle: &S3StoreCliConfig,
     pool: &PgPool,
-    gen_filter: Option<u32>,
+    gen_filter: Option<GenerationId>,
 ) -> Result<DrainUploadsReport> {
-    if let Some(0) = gen_filter {
-        anyhow::bail!("--gen must be >= 1");
-    }
-
     assert_owner(pool)
         .await
         .context("keys drain-uploads MUST connect as PostgreSQL owner role `context`")?;
@@ -63,7 +61,7 @@ pub async fn run_keys_drain_uploads(
              ORDER BY created_at ASC, id ASC",
         )
         .bind(store_id.as_uuid())
-        .bind(i64::from(gen_id))
+        .bind(i64::from(gen_id.get()))
         .fetch_all(pool)
         .await
         .context("failed querying non-terminal mcp.blob_uploads rows for drain-uploads")?
@@ -246,7 +244,7 @@ pub async fn run_keys_drain_uploads(
                AND status NOT IN ('published', 'aborted')",
         )
         .bind(store_id.as_uuid())
-        .bind(i64::from(gen_id))
+        .bind(i64::from(gen_id.get()))
         .fetch_one(pool)
         .await
         .context("failed re-counting remaining non-terminal uploads")?

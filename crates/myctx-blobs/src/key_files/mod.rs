@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use myctx_age_keys::AgeIdentities;
+use myctx_types::GenerationId;
 use myctx_types::blob::BoxFuture;
 use tokio::task::JoinError;
 
@@ -49,7 +50,7 @@ pub struct VersionedKeyFile {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ListedGenerations {
     /// Canonical `gen-<N>.age` generation IDs (`N >= 1`, no leading zeros), sorted ascending.
-    pub canonical: Vec<u32>,
+    pub canonical: Vec<GenerationId>,
     /// Non-canonical `gen-*.age` filenames observed in `keys/` (e.g. `gen-07.age`, `gen-0.age`,
     /// `gen-abc.age`), sorted ascending.
     pub non_canonical: Vec<String>,
@@ -73,7 +74,7 @@ pub enum KeyStoreError {
          has not changed. If no command is running, delete {} and try again",
         lock.display()
     )]
-    Busy { gen_id: u32, lock: PathBuf },
+    Busy { gen_id: GenerationId, lock: PathBuf },
     #[error("the list of keys at {0} does not end or misses a page")]
     BrokenList(String),
     #[error("failed {action} {location}")]
@@ -124,51 +125,35 @@ pub trait KeyFiles: Send + Sync {
     fn list_generations(&self) -> BoxFuture<'_, Result<ListedGenerations, KeyStoreError>>;
 
     /// At most [`MAX_KEY_FILE_BYTES`] are read.
-    fn read(&self, gen_id: u32) -> BoxFuture<'_, Result<VersionedKeyFile, KeyStoreError>>;
+    fn read(&self, gen_id: GenerationId) -> BoxFuture<'_, Result<VersionedKeyFile, KeyStoreError>>;
 
     /// Refused if the file already exists.
     fn create(
         &self,
-        gen_id: u32,
+        gen_id: GenerationId,
         bytes: &[u8],
     ) -> BoxFuture<'_, Result<KeyFileVersion, KeyStoreError>>;
 
     /// Refused if the version of the present file is not `expected`.
     fn replace_if_unchanged(
         &self,
-        gen_id: u32,
+        gen_id: GenerationId,
         expected: &KeyFileVersion,
         bytes: &[u8],
     ) -> BoxFuture<'_, Result<KeyFileVersion, KeyStoreError>>;
 
     /// For messages, such as `s3://bucket/prefix/keys/gen-1.age`.
-    fn location(&self, gen_id: u32) -> String;
-}
-
-/// Strictly parse canonical `gen-<N>.age` filename (`N >= 1`, no leading zeros).
-pub fn parse_key_file_name(name: &str) -> Option<u32> {
-    let middle = name.strip_prefix("gen-")?.strip_suffix(".age")?;
-    if middle.is_empty() || !middle.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    if middle.starts_with('0') {
-        return None;
-    }
-    let gen_id: u32 = middle.parse().ok()?;
-    if gen_id == 0 {
-        return None;
-    }
-    Some(gen_id)
+    fn location(&self, gen_id: GenerationId) -> String;
 }
 
 /// Classify a `keys/` entry name into canonical vs non-canonical `gen-*.age` lists.
 pub(crate) fn classify_key_file_name(
     name: &str,
-    canonical: &mut Vec<u32>,
+    canonical: &mut Vec<GenerationId>,
     non_canonical: &mut Vec<String>,
 ) {
     if name.starts_with("gen-") && name.ends_with(".age") {
-        if let Some(gen_id) = parse_key_file_name(name) {
+        if let Some(gen_id) = GenerationId::from_file_name(name) {
             canonical.push(gen_id);
         } else {
             non_canonical.push(name.to_string());
@@ -224,20 +209,9 @@ pub(crate) mod tests {
             ClassicalKeys::Refused,
         )?;
         let store_id = StoreId::now_v7();
-        let (contents, _key, _commitment) = KeyFileContents::generate(store_id, 1)?;
+        let (contents, _key, _commitment) =
+            KeyFileContents::generate(store_id, GenerationId::FIRST)?;
         let file = contents.seal(&[recipient], RecipientPolicy::PqRequired)?;
         Ok((identities, store_id, file))
-    }
-
-    #[test]
-    fn only_exact_names_are_key_files() {
-        assert_eq!(parse_key_file_name("gen-1.age"), Some(1));
-        assert_eq!(parse_key_file_name("gen-42.age"), Some(42));
-        assert_eq!(parse_key_file_name("gen-0.age"), None);
-        assert_eq!(parse_key_file_name("gen-01.age"), None);
-        assert_eq!(parse_key_file_name(".gen-1.age.init-abc"), None);
-        assert_eq!(parse_key_file_name("gen-1.age.tmp"), None);
-        assert_eq!(parse_key_file_name("gen-abc.age"), None);
-        assert_eq!(parse_key_file_name("keys/gen-1.age"), None);
     }
 }

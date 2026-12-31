@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
-use myctx_types::{BlobId, Sha256Hex, StoreId, StoreName};
+use myctx_types::{BlobId, GenerationId, Sha256Hex, StoreId, StoreName};
 use tokio::io::AsyncRead;
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
@@ -89,7 +89,7 @@ impl EncryptedStore {
         let too_new = listed
             .canonical
             .iter()
-            .filter(|id| **id >= min_next_gen)
+            .filter(|id| id.get() >= min_next_gen)
             .map(|id| {
                 format!("gen-{id}.age in {location} has id >= min_next_gen ({min_next_gen})")
             });
@@ -106,7 +106,7 @@ impl EncryptedStore {
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-        target_gen_id: u32,
+        target_gen_id: GenerationId,
     ) -> Result<BlobPutResult, BlobError> {
         match self {
             Self::S3(s) => s.put_with_gen(reader, max_bytes, target_gen_id).await,

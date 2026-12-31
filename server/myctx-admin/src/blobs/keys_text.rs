@@ -2,13 +2,13 @@
 
 use myctx_blobs::maintenance::{FinishedInit, InspectedKey, NewGeneration};
 use myctx_config::{RecipientPolicy, StoreEncryptionConfig};
-use myctx_types::{GenerationCommitment, StoreId, StoreName};
+use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
 
 /// Render the exact copy-paste TOML snippet for `[files.stores.<name>.encryption]`.
 fn render_encryption_toml_snippet(
     store_name: &StoreName,
     store_id: StoreId,
-    gen_id: u32,
+    gen_id: GenerationId,
     min_next_gen: u32,
     commitment: &GenerationCommitment,
     encryption: &StoreEncryptionConfig,
@@ -138,7 +138,7 @@ mod tests {
         let outcome = InspectedKey {
             store_name: StoreName::parse_strict("local_enc")?,
             store_id: StoreId::now_v7(),
-            gen_id: 2,
+            gen_id: GenerationId::try_from(2)?,
             min_next_gen: 3,
             commitment: GenerationCommitment::try_new("b".repeat(64))?,
             location: "/srv/enc/keys/gen-2.age".to_string(),
@@ -160,7 +160,7 @@ mod tests {
         let enc = files
             .encrypted_store(&enc_name)
             .context("expected local_enc in parsed snippet config")?;
-        assert_eq!(enc.require_active_gen()?, 2);
+        assert_eq!(enc.require_active_gen()?, GenerationId::try_from(2)?);
         assert_eq!(enc.min_next_gen, Some(3));
         Ok(())
     }
@@ -172,7 +172,7 @@ mod tests {
         let outcome = InspectedKey {
             store_name: name.clone(),
             store_id: StoreId::now_v7(),
-            gen_id: 1,
+            gen_id: GenerationId::FIRST,
             min_next_gen: 2,
             commitment: GenerationCommitment::try_new("b".repeat(64))?,
             location: "/srv/old/keys/gen-1.age".to_owned(),
@@ -202,7 +202,7 @@ mod tests {
         let out = NewGeneration {
             store_name: StoreName::parse_strict("myb2")?,
             store_id: StoreId::now_v7(),
-            gen_id: 5,
+            gen_id: GenerationId::try_from(5)?,
             min_next_gen: 6,
             commitment: GenerationCommitment::try_new("c".repeat(64))?,
             location: "prod/keys/gen-5.age".to_string(),

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
-use myctx_types::{GenerationCommitment, StoreId, StoreName};
+use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
 use serde::Serialize;
 
 use crate::crypto::KeyFileContents;
@@ -57,7 +57,7 @@ fn refuse_overlap(options: &KeySetupOptions, target_root: &Path) -> Result<()> {
 pub struct NewGeneration {
     pub store_name: StoreName,
     pub store_id: StoreId,
-    pub gen_id: u32,
+    pub gen_id: GenerationId,
     pub min_next_gen: u32,
     pub commitment: GenerationCommitment,
     pub location: String,
@@ -100,7 +100,7 @@ pub async fn init_keys(
     }
 
     let store_id = StoreId::now_v7();
-    let gen_id = 1u32;
+    let gen_id = GenerationId::FIRST;
     let min_next_gen = 2u32;
 
     let (contents, generation_key, commitment) = KeyFileContents::generate(store_id, gen_id)?;
@@ -173,7 +173,7 @@ pub async fn init_keys(
 pub struct FinishedInit {
     pub store_name: StoreName,
     pub store_id: StoreId,
-    pub gen_id: u32,
+    pub gen_id: GenerationId,
     pub min_next_gen: u32,
     pub commitment: GenerationCommitment,
     pub initial_store_name: StoreName,
@@ -209,7 +209,7 @@ pub async fn finish_init(
         store_name: options.store_name.clone(),
         store_id: recovered.contents.store_id,
         gen_id: recovered.contents.gen_id,
-        min_next_gen: recovered.contents.gen_id.saturating_add(1),
+        min_next_gen: recovered.contents.gen_id.get().saturating_add(1),
         commitment: recovered.commitment,
         initial_store_name: recovered.marker.initial_store_name,
         marker_created: recovered.marker_created,
@@ -221,7 +221,7 @@ pub async fn finish_init(
 pub struct InspectedKey {
     pub store_name: StoreName,
     pub store_id: StoreId,
-    pub gen_id: u32,
+    pub gen_id: GenerationId,
     pub min_next_gen: u32,
     pub commitment: GenerationCommitment,
     pub location: String,
@@ -233,12 +233,9 @@ pub struct InspectedKey {
 /// `config.toml`.
 pub async fn inspect_key(
     options: &KeySetupOptions,
-    gen_id: u32,
+    gen_id: GenerationId,
     identities: &AgeIdentities,
 ) -> Result<InspectedKey> {
-    if gen_id == 0 {
-        anyhow::bail!("--gen must be >= 1");
-    }
     let outcome = match &options.location {
         KeyLocation::Local { blob_dir } => {
             let res = inspect_local_encrypted_store(blob_dir, gen_id, identities).await?;
@@ -246,7 +243,7 @@ pub async fn inspect_key(
                 store_name: options.store_name.clone(),
                 store_id: res.contents.store_id,
                 gen_id: res.contents.gen_id,
-                min_next_gen: res.contents.gen_id.saturating_add(1),
+                min_next_gen: res.contents.gen_id.get().saturating_add(1),
                 commitment: res.commitment,
                 location: res.location,
                 marker_initial_store_name: res.marker.map(|m| m.initial_store_name),
@@ -271,7 +268,7 @@ pub async fn inspect_key(
                 store_name: options.store_name.clone(),
                 store_id: contents.store_id,
                 gen_id: contents.gen_id,
-                min_next_gen: contents.gen_id.saturating_add(1),
+                min_next_gen: contents.gen_id.get().saturating_add(1),
                 commitment,
                 location: key_files.location(gen_id),
                 marker_initial_store_name: None,
@@ -284,7 +281,7 @@ pub async fn inspect_key(
 /// Summary of one generation re-wrapped by `myctx keys --store <name> rewrap`.
 #[derive(Debug, Clone, Serialize)]
 pub struct RewrappedKey {
-    pub gen_id: u32,
+    pub gen_id: GenerationId,
     pub object_key: String,
     pub old_etag: String,
     pub new_etag: String,
@@ -315,7 +312,7 @@ pub enum NewKeyCheck<'a> {
 /// `decrypt_identities` open the present key files.
 pub async fn rewrap_keys(
     options: &MaintenanceOptions,
-    target_gen: Option<u32>,
+    target_gen: Option<GenerationId>,
     decrypt_identities: &AgeIdentities,
     check: NewKeyCheck<'_>,
 ) -> Result<RewrappedKeys> {
@@ -474,11 +471,13 @@ pub async fn add_generation(
 
     let next_in_store = match max_existing_gen {
         Some(m) => m
-            .checked_add(1)
+            .next()
             .context("generation ID overflow: u32::MAX exhausted")?,
-        None => 1u32,
+        None => GenerationId::FIRST,
     };
-    let next_id = enc.min_next_gen.max(next_in_store);
+    let next_id = GenerationId::try_from(enc.min_next_gen).map_or(next_in_store, |min_next_gen| {
+        min_next_gen.max(next_in_store)
+    });
     if enc.generation(next_id).is_some() {
         anyhow::bail!(
             "computed next generation ID {next_id} already exists in [files.stores.{}.encryption].generations; raise min_next_gen above max configured generation",
@@ -486,7 +485,7 @@ pub async fn add_generation(
         );
     }
     let new_min_next_gen = next_id
-        .checked_add(1)
+        .next()
         .context("min_next_gen overflow: u32::MAX exhausted")?;
 
     let (contents, generation_key, commitment) = KeyFileContents::generate(store_id, next_id)?;
@@ -526,7 +525,7 @@ pub async fn add_generation(
         store_name: options.store_name.clone(),
         store_id,
         gen_id: next_id,
-        min_next_gen: new_min_next_gen,
+        min_next_gen: new_min_next_gen.get(),
         commitment,
         location,
         version: version.as_str().to_string(),

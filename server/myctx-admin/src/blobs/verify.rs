@@ -5,7 +5,7 @@ use clap::Args;
 use myctx_blobs::EncryptedStore;
 use myctx_config::stores;
 use myctx_config::{Config, FilesConfig};
-use myctx_types::{BlobRef, Sha256Hex, StoreName};
+use myctx_types::{BlobRef, GenerationId, Sha256Hex, StoreName};
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
 
@@ -17,7 +17,7 @@ use crate::owner::assert_owner;
 pub struct VerifyBlobsOptions {
     pub sample: Option<u64>,
     pub headers_only: bool,
-    pub forbid_gen: Option<u32>,
+    pub forbid_gen: Option<GenerationId>,
 }
 
 /// Per-blob failure diagnostic returned by `verify-blobs` (zero secret values).
@@ -248,7 +248,7 @@ pub struct VerifyBlobsArgs {
     headers_only: bool,
     /// Fail if any verified blob still uses the specified generation ID
     #[arg(long)]
-    forbid_gen: Option<u32>,
+    forbid_gen: Option<GenerationId>,
     #[command(flatten)]
     db: DatabaseUrlArg,
 }

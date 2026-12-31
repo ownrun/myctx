@@ -27,7 +27,9 @@ use myctx_test_server::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, encryption_toml_block, sha256_hex,
 };
 use myctx_test_stores::{MockS3Server, test_s3_credentials};
-use myctx_types::{BlobId, BlobRef, GenerationCommitment, Sha256Hex, StoreId, StoreName};
+use myctx_types::{
+    BlobId, BlobRef, GenerationCommitment, GenerationId, Sha256Hex, StoreId, StoreName,
+};
 use serde_json::json;
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
@@ -43,7 +45,7 @@ struct UploadRow<'a> {
     blob_id: BlobId,
     s3_key: &'a str,
     s3_upload_id: &'a str,
-    gen_id: u32,
+    gen_id: GenerationId,
     gen_commitment: &'a GenerationCommitment,
     total_size_bytes: u64,
     status: &'a str,
@@ -110,7 +112,7 @@ async fn insert_blob_upload_row(pool: &sqlx::PgPool, row: UploadRow<'_>) -> Resu
     .bind(blob_id.as_uuid())
     .bind(s3_key)
     .bind(s3_upload_id_opt)
-    .bind(i64::from(gen_id))
+    .bind(i64::from(gen_id.get()))
     .bind(gen_commitment.as_hex())
     .bind(vec![0x5Au8; 72]) // The commands only delete the wrapped key.
     .bind(resolved_mime)
@@ -348,7 +350,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
 
         // Initialize gen 1 on myb2 and gen 1 on my_r2.
         let b2_gen1 = init_keys(&stores::key_setup(&b2_boot), Some(&parsed_srv), false).await?;
-        assert_eq!(b2_gen1.gen_id, 1);
+        assert_eq!(b2_gen1.gen_id.get(), 1);
 
         let r2_boot_toml = format!(
             r#"
@@ -381,7 +383,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 }
             })?;
         let r2_gen1 = init_keys(&stores::key_setup(&r2_boot), Some(&parsed_srv), false).await?;
-        assert_eq!(r2_gen1.gen_id, 1);
+        assert_eq!(r2_gen1.gen_id.get(), 1);
 
         // Mint healthy gen 2 on myb2 right away so we have an unrelated healthy gen 2 during Playbook B!
         let b2_store = TestStore {
@@ -406,7 +408,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             },
         )?;
         let b2_gen2 = add_generation(&stores::maintenance(&b2_cli_g1)?, Some(&parsed_srv)).await?;
-        assert_eq!(b2_gen2.gen_id, 2);
+        assert_eq!(b2_gen2.gen_id.get(), 2);
         assert_eq!(b2_gen2.min_next_gen, 3);
         Ok::<_, anyhow::Error>((b2_gen1, r2_gen1, b2_gen2, b2_store))
     })
@@ -460,19 +462,19 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             b"%PDF-1.7\nPlaybook B object_committed published gen-1 file\n%%EOF".to_vec();
 
         let put_g1_active = s3_b2_g12
-            .put_with_gen(Box::pin(Cursor::new(g1_active_pt.clone())), 1024 * 1024, 1)
+            .put_with_gen(Box::pin(Cursor::new(g1_active_pt.clone())), 1024 * 1024, GenerationId::FIRST)
             .await?;
         let put_g1_arch = s3_b2_g12
-            .put_with_gen(Box::pin(Cursor::new(g1_arch_pt.clone())), 1024 * 1024, 1)
+            .put_with_gen(Box::pin(Cursor::new(g1_arch_pt.clone())), 1024 * 1024, GenerationId::FIRST)
             .await?;
         let put_g2_healthy = s3_b2_g12
-            .put_with_gen(Box::pin(Cursor::new(g2_healthy_pt.clone())), 1024 * 1024, 2)
+            .put_with_gen(Box::pin(Cursor::new(g2_healthy_pt.clone())), 1024 * 1024, GenerationId::try_from(2)?)
             .await?;
         let put_g1_pub_up = s3_b2_g12
             .put_with_gen(
                 Box::pin(Cursor::new(g1_pub_upload_pt.clone())),
                 1024 * 1024,
-                1,
+                GenerationId::FIRST,
             )
             .await?;
 
@@ -524,7 +526,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         // Mint gen 3 via `rotate-gen --init-only` (honoring `min_next_gen = 3` and `If-None-Match: *`).
         let b2_gen3 =
             add_generation(&stores::maintenance(&b2_cli_g12_enc)?, Some(&parsed_srv)).await?;
-        assert_eq!(b2_gen3.gen_id, 3);
+        assert_eq!(b2_gen3.gen_id.get(), 3);
         assert_eq!(b2_gen3.min_next_gen, 4);
         assert_eq!(b2_gen3.location, "prod/keys/gen-3.age");
         assert!(b2_gen3.roundtrip_verified);
@@ -552,7 +554,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 blob_id: open_upload.blob_id,
                 s3_key: &open_upload.s3_key,
                 s3_upload_id: &open_mpu_id,
-                gen_id: 1,
+                gen_id: GenerationId::FIRST,
                 gen_commitment: &b2_gen1.commitment,
                 total_size_bytes: open_size,
                 status: "open",
@@ -581,7 +583,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 blob_id: pub_up_blob_id,
                 s3_key: &pub_up_key,
                 s3_upload_id: "mpu-already-completed",
-                gen_id: 1,
+                gen_id: GenerationId::FIRST,
                 gen_commitment: &b2_gen1.commitment,
                 total_size_bytes: put_g1_pub_up.size_bytes,
                 status: "object_committed",
@@ -597,7 +599,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                     b"%PDF-1.7\nUnpublished object_committed\n%%EOF".to_vec(),
                 )),
                 1024 * 1024,
-                1,
+                GenerationId::FIRST,
             )
             .await?;
         let BlobRef::StoreV1 {
@@ -619,7 +621,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 blob_id: unpub_up_blob_id,
                 s3_key: &unpub_up_key,
                 s3_upload_id: "mpu-unpublished-committed",
-                gen_id: 1,
+                gen_id: GenerationId::FIRST,
                 gen_commitment: &b2_gen1.commitment,
                 total_size_bytes: put_g1_unpub_up.size_bytes,
                 status: "object_committed",
@@ -635,7 +637,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                     b"%PDF-1.7\nPublished completing upload\n%%EOF".to_vec(),
                 )),
                 1024 * 1024,
-                1,
+                GenerationId::FIRST,
             )
             .await?;
         let f_g1_comp_pub = Uuid::now_v7();
@@ -668,7 +670,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 blob_id: comp_pub_blob_id,
                 s3_key: &comp_pub_key,
                 s3_upload_id: "mpu-completing-published",
-                gen_id: 1,
+                gen_id: GenerationId::FIRST,
                 gen_commitment: &b2_gen1.commitment,
                 total_size_bytes: put_g1_comp_pub.size_bytes,
                 status: "completing",
@@ -717,8 +719,8 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &enc_b2_g12,
             &context_pool,
             RotateGenReencryptOptions {
-                from_gen: 1,
-                to_gen: 2,
+                from_gen: GenerationId::FIRST,
+                to_gen: GenerationId::try_from(2)?,
                 concurrency: 4,
                 dry_run: false,
             },
@@ -733,8 +735,8 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &enc_b2_g123,
             &context_pool,
             RotateGenReencryptOptions {
-                from_gen: 1,
-                to_gen: 2,
+                from_gen: GenerationId::FIRST,
+                to_gen: GenerationId::try_from(2)?,
                 concurrency: 4,
                 dry_run: false,
             },
@@ -749,8 +751,8 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &enc_b2_g123,
             &context_pool,
             RotateGenReencryptOptions {
-                from_gen: 1,
-                to_gen: 3,
+                from_gen: GenerationId::FIRST,
+                to_gen: GenerationId::try_from(3)?,
                 concurrency: 4,
                 dry_run: false,
             },
@@ -765,7 +767,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         // - `completing` (published) -> reconciled to `published`, S3 object preserved
         // - `object_committed` (unpublished) -> `aborted`, S3 object deleted
         // - `open` -> `aborted`, S3 multipart upload aborted
-        let drain_rep = run_keys_drain_uploads(&b2_cli_g123, &context_pool, Some(1)).await?;
+        let drain_rep = run_keys_drain_uploads(&b2_cli_g123, &context_pool, Some(GenerationId::FIRST)).await?;
         assert_eq!(drain_rep.inspected, 4);
         assert_eq!(drain_rep.reconciled_published, 2);
         assert_eq!(drain_rep.aborted, 2);
@@ -820,8 +822,8 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &enc_b2_g123,
             &context_pool,
             RotateGenReencryptOptions {
-                from_gen: 1,
-                to_gen: 3,
+                from_gen: GenerationId::FIRST,
+                to_gen: GenerationId::try_from(3)?,
                 concurrency: 4,
                 dry_run: true,
             },
@@ -839,8 +841,8 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &enc_b2_g123,
             &context_pool,
             RotateGenReencryptOptions {
-                from_gen: 1,
-                to_gen: 3,
+                from_gen: GenerationId::FIRST,
+                to_gen: GenerationId::try_from(3)?,
                 concurrency: 4,
                 dry_run: false,
             },
@@ -896,8 +898,8 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &enc_b2_g123,
             &context_pool,
             RotateGenReencryptOptions {
-                from_gen: 1,
-                to_gen: 3,
+                from_gen: GenerationId::FIRST,
+                to_gen: GenerationId::try_from(3)?,
                 concurrency: 4,
                 dry_run: false,
             },
@@ -948,7 +950,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             VerifyBlobsOptions {
                 sample: None,
                 headers_only: false,
-                forbid_gen: Some(1),
+                forbid_gen: Some(GenerationId::FIRST),
             },
         )
         .await?;
@@ -980,7 +982,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         )
         .await?;
         assert_eq!(rec_info.store_id, b2_gen1.store_id);
-        assert_eq!(rec_info.gen_id, 3);
+        assert_eq!(rec_info.gen_id.get(), 3);
         assert_eq!(rec_info.blob_id, g3_active_blob_id);
         assert_eq!(fs::read(&rec_out)?, g1_active_pt);
         #[cfg(unix)]
@@ -1486,7 +1488,7 @@ recipients = ["{pub_srv}"]
                 blob_id: gc_open_blob_id,
                 s3_key: &gc_open_key,
                 s3_upload_id: "mpu-gc-open",
-                gen_id: 1,
+                gen_id: GenerationId::FIRST,
                 gen_commitment: &gc_gen1.commitment,
                 total_size_bytes: 6 * 1024 * 1024,
                 status: "open",
@@ -1521,7 +1523,7 @@ recipients = ["{pub_srv}"]
                 blob_id: gc_comm_blob_id,
                 s3_key: &gc_comm_key,
                 s3_upload_id: "mpu-gc-committed",
-                gen_id: 1,
+                gen_id: GenerationId::FIRST,
                 gen_commitment: &gc_gen1.commitment,
                 total_size_bytes: put_gc_committed.size_bytes,
                 status: "object_committed",
@@ -1561,7 +1563,7 @@ recipients = ["{pub_srv}"]
                     blob_id: u_blob_id,
                     s3_key: &u_key,
                     s3_upload_id: &format!("mpu-{status}"),
-                    gen_id: 1,
+                    gen_id: GenerationId::FIRST,
                     gen_commitment: &gc_gen1.commitment,
                     total_size_bytes: put_u.size_bytes,
                     status,
@@ -1789,7 +1791,7 @@ default_store = "my_gc"
                 blob_id: BlobId::now_v7(),
                 s3_key: "gcprod/blobs/00/00/mismatched",
                 s3_upload_id: "mpu-mismatched-store-id",
-                gen_id: 1,
+                gen_id: GenerationId::FIRST,
                 gen_commitment: &gc_gen1.commitment,
                 total_size_bytes: 6 * 1024 * 1024,
                 status: "open",

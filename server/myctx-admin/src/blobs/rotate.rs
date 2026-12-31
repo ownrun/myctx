@@ -2,7 +2,7 @@ use anyhow::{Context as _, Result};
 use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::options::RecipientPolicy;
 use myctx_blobs::{BlobStore as _, EncryptedStore};
-use myctx_types::{BlobRef, Sha256Hex, StoreId, StoreName};
+use myctx_types::{BlobRef, GenerationId, Sha256Hex, StoreId, StoreName};
 use serde::Serialize;
 use sqlx::PgPool;
 
@@ -18,8 +18,8 @@ pub const MAX_ROTATE_GEN_CONCURRENCY: usize = 16;
 /// Options for `myctx keys --store <name> rotate-gen --from <X> --to <Y>`.
 #[derive(Debug, Clone)]
 pub struct RotateGenReencryptOptions {
-    pub from_gen: u32,
-    pub to_gen: u32,
+    pub from_gen: GenerationId,
+    pub to_gen: GenerationId,
     pub concurrency: usize,
     pub dry_run: bool,
 }
@@ -37,8 +37,8 @@ pub struct RotateGenFailure {
 pub struct RotateGenReencryptReport {
     pub store_name: StoreName,
     pub store_id: StoreId,
-    pub from_gen: u32,
-    pub to_gen: u32,
+    pub from_gen: GenerationId,
+    pub to_gen: GenerationId,
     pub dry_run: bool,
     pub scanned: u64,
     pub matched_from_gen: u64,
@@ -72,9 +72,6 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
     pool: &PgPool,
     opts: RotateGenReencryptOptions,
 ) -> Result<RotateGenReencryptReport> {
-    if opts.from_gen == 0 || opts.to_gen == 0 {
-        anyhow::bail!("--from and --to generation IDs must be >= 1");
-    }
     if opts.from_gen == opts.to_gen {
         anyhow::bail!(
             "--from ({}) and --to ({}) must specify distinct generation IDs",
@@ -145,7 +142,7 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
            AND status NOT IN ('published', 'aborted')",
     )
     .bind(store_id.as_uuid())
-    .bind(i64::from(opts.from_gen))
+    .bind(i64::from(opts.from_gen.get()))
     .fetch_one(pool)
     .await
     .context("failed checking non-terminal mcp.blob_uploads for rotate-gen Barrier Step 2")?;
@@ -235,8 +232,8 @@ async fn rotate_gen_one_row(
     store: &EncryptedStore,
     pool: &PgPool,
     cand: RotateGenCandidate,
-    from_gen: u32,
-    to_gen: u32,
+    from_gen: GenerationId,
+    to_gen: GenerationId,
     dry_run: bool,
 ) -> RotateGenRowOutcome {
     match rotate_gen_one_row_inner(store, pool, &cand, from_gen, to_gen, dry_run).await {
@@ -253,8 +250,8 @@ async fn rotate_gen_one_row_inner(
     store: &EncryptedStore,
     pool: &PgPool,
     cand: &RotateGenCandidate,
-    from_gen: u32,
-    to_gen: u32,
+    from_gen: GenerationId,
+    to_gen: GenerationId,
     dry_run: bool,
 ) -> Result<RotateGenRowOutcome> {
     let store_name = store.store_name();

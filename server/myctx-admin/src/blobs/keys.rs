@@ -12,7 +12,7 @@ use myctx_blobs::maintenance::{
 use myctx_config::stores;
 use myctx_config::{Config, load_store_identities};
 use myctx_secret::SecretText;
-use myctx_types::StoreName;
+use myctx_types::{GenerationId, StoreName};
 
 use crate::blobs::drain::run_keys_drain_uploads;
 use crate::blobs::keys_text::{
@@ -52,8 +52,8 @@ enum KeysAction {
     /// Show what is in a key file (`keys/gen-<N>.age`) and store marker
     Inspect {
         /// Generation ID to inspect (defaults to 1)
-        #[arg(long = "gen", default_value_t = 1)]
-        gen_id: u32,
+        #[arg(long = "gen", default_value_t = GenerationId::FIRST)]
+        gen_id: GenerationId,
         /// Owner-only age private identity file used to open the key file
         #[arg(long)]
         identity: PathBuf,
@@ -84,10 +84,10 @@ struct KeysRotateGenArgs {
     identity: Option<PathBuf>,
     /// Source generation ID to re-encrypt off (requires `--to`; must run as DB owner `context`)
     #[arg(long, requires = "to", conflicts_with = "init_only")]
-    from: Option<u32>,
+    from: Option<GenerationId>,
     /// Target generation ID to re-encrypt onto (requires `--from`; must equal configured `active_gen`)
     #[arg(long, requires = "from", conflicts_with = "init_only")]
-    to: Option<u32>,
+    to: Option<GenerationId>,
     /// Bounded concurrent row re-encryption workers (`1..=16`, default `4`)
     #[arg(long, conflicts_with = "init_only")]
     concurrency: Option<usize>,
@@ -112,7 +112,7 @@ struct KeysDrainUploadsArgs {
 struct KeysDrainUploadsTarget {
     /// Drain/abort non-terminal uploads pinned to a specific generation ID
     #[arg(long = "gen")]
-    gen_id: Option<u32>,
+    gen_id: Option<GenerationId>,
     /// Drain/abort all non-terminal uploads for this store regardless of generation ID
     #[arg(long)]
     all_gens: bool,
@@ -138,7 +138,7 @@ struct KeysRewrapArgs {
 struct KeysRewrapTarget {
     /// Re-wrap a single generation ID
     #[arg(long = "gen")]
-    gen_id: Option<u32>,
+    gen_id: Option<GenerationId>,
     /// Re-wrap every generation listed in `[files.stores.<name>.encryption].generations`
     #[arg(long)]
     all: bool,

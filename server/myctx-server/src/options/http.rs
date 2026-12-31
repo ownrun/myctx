@@ -43,14 +43,13 @@ pub fn http_options(config: &Config) -> HttpOptions {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
     use std::time::Duration;
 
     use myctx_config::{
         EncryptionMode, LocalEncryptedConfig, RecipientPolicy, RuntimeSecrets, StoreConfig,
         StoreEncryptionConfig,
     };
-    use myctx_types::{ProviderRegistrationMode, StoreId, StoreName};
+    use myctx_types::{GenerationId, ProviderRegistrationMode, StoreId, StoreName};
 
     use super::*;
 
@@ -194,7 +193,7 @@ max_initial_messages = 44
                 recipient_policy: RecipientPolicy::LegacyReadOnly,
                 recipients: vec![],
                 store_id: Some(StoreId::now_v7()),
-                active_gen: Some(NonZeroU32::MIN),
+                active_gen: Some(GenerationId::FIRST),
                 min_next_gen: Some(2),
                 generations: vec![],
             },

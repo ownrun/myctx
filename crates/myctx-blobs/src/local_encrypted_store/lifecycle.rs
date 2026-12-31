@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use jiff::Timestamp;
 use myctx_age_keys::AgeIdentities;
-use myctx_types::{GenerationCommitment, StoreId, StoreName};
+use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
 
 use crate::crypto::KeyFileContents;
 use crate::key_files::{KeyFileVersion, KeyFiles, LocalKeyFiles};
@@ -119,13 +119,16 @@ pub async fn init_local_encrypted_store(
 
     // Commit step A: `keys/gen-1.age` first.
     let key_files = LocalKeyFiles::new(keys_dir);
-    let version = key_files.create(1, key_file).await.with_context(|| {
-        format!(
-            "failed committing keys/gen-1.age for store {:?} at {}",
-            store_name,
-            root.display()
-        )
-    })?;
+    let version = key_files
+        .create(GenerationId::FIRST, key_file)
+        .await
+        .with_context(|| {
+            format!(
+                "failed committing keys/gen-1.age for store {:?} at {}",
+                store_name,
+                root.display()
+            )
+        })?;
 
     // Commit step B: `.myctx-store` last (initialization commit point).
     let marker = LocalStoreMarker {
@@ -137,7 +140,7 @@ pub async fn init_local_encrypted_store(
     };
     write_marker_exclusive(&root_dir, &marker)?;
 
-    Ok((key_files.location(1), version))
+    Ok((key_files.location(GenerationId::FIRST), version))
 }
 
 /// Finishes an interrupted `keys init`, and shows the store ID and the commitment from the key file. It
@@ -188,7 +191,7 @@ pub async fn recover_existing_local_encrypted_store(
     }
 
     let key_files = LocalKeyFiles::new(keys_dir);
-    let versioned = key_files.read(1).await.with_context(|| {
+    let versioned = key_files.read(GenerationId::FIRST).await.with_context(|| {
         format!(
             "cannot recover local encrypted store {:?} at {}: keys/gen-1.age missing or unreadable",
             store_name,
@@ -196,7 +199,7 @@ pub async fn recover_existing_local_encrypted_store(
         )
     })?;
     let (contents, _key, commitment) =
-        KeyFileContents::open_unverified(&versioned.bytes, identities, Some(1))
+        KeyFileContents::open_unverified(&versioned.bytes, identities, Some(GenerationId::FIRST))
             .context("failed decrypting keys/gen-1.age during --recover-existing")?;
 
     if let Some(existing_marker) = read_marker_from_dir(&root_dir)? {
@@ -237,7 +240,7 @@ pub async fn recover_existing_local_encrypted_store(
 /// writes nothing.
 pub async fn inspect_local_encrypted_store(
     root: &Path,
-    gen_id: u32,
+    gen_id: GenerationId,
     identities: &AgeIdentities,
 ) -> Result<LocalInspectResult> {
     refuse_plaintext_store(root)?;

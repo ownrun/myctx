@@ -27,7 +27,7 @@ use myctx_test_server::fixtures::{
 };
 use myctx_test_stores::{MockS3Server, test_s3_credentials};
 use myctx_transfers::FilesState;
-use myctx_types::{BlobRef, Sha256Hex, StoreName};
+use myctx_types::{BlobRef, GenerationId, Sha256Hex, StoreName};
 use serde_json::{Value, json};
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
@@ -117,7 +117,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     )?;
     let setup = stores::key_setup(&bootstrap_bundle);
     let init_outcome = init_keys(&setup, Some(&parsed_id1), false).await?;
-    assert_eq!(init_outcome.gen_id, 1);
+    assert_eq!(init_outcome.gen_id.get(), 1);
     assert_eq!(init_outcome.min_next_gen, 2);
     assert_eq!(init_outcome.location, "prod/keys/gen-1.age");
     assert!(init_outcome.roundtrip_verified);
@@ -899,7 +899,7 @@ recipients = [{recipients_toml}]
     )
     .await?;
     assert_eq!(rewrap_out.rewrapped.len(), 1);
-    assert_eq!(rewrap_out.rewrapped[0].gen_id, 1);
+    assert_eq!(rewrap_out.rewrapped[0].gen_id, GenerationId::FIRST);
     assert_ne!(
         rewrap_out.rewrapped[0].old_etag,
         rewrap_out.rewrapped[0].new_etag
@@ -970,7 +970,7 @@ recipients = [{recipients_toml}]
         VerifyBlobsOptions {
             sample: None,
             headers_only: true,
-            forbid_gen: Some(1),
+            forbid_gen: Some(GenerationId::FIRST),
         },
     )
     .await?;

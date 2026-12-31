@@ -25,7 +25,7 @@ use myctx_test_server::fixtures::{
     default_test_runtime_secrets, encryption_toml_block, sha256_hex,
 };
 use myctx_test_stores::{MockS3Server, test_s3_credentials};
-use myctx_types::{BlobRef, StoreId, StoreName};
+use myctx_types::{BlobRef, GenerationId, StoreId, StoreName};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::io::AsyncReadExt as _;
@@ -253,7 +253,7 @@ recipients = ["{pub1}"]
         Some(parsed_id1),
     ))
     .await?;
-    assert_eq!(enc_g2.gen_id, 2);
+    assert_eq!(enc_g2.gen_id.get(), 2);
 
     Ok((enc_g1, s3_g1, enc_g2))
 }
@@ -368,11 +368,15 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
     let pt2 = b"%PDF-1.7\nlocal encrypted gen1 archived payload\n%%EOF".to_vec();
     let put1 = ctx
         .local_enc_store
-        .put_with_gen(Box::pin(Cursor::new(pt1.clone())), 1024 * 1024, 1)
+        .put_with_gen(
+            Box::pin(Cursor::new(pt1.clone())),
+            1024 * 1024,
+            GenerationId::FIRST,
+        )
         .await?;
     let put2 = ctx
         .local_enc_store
-        .put_with_gen(Box::pin(Cursor::new(pt2)), 1024 * 1024, 1)
+        .put_with_gen(Box::pin(Cursor::new(pt2)), 1024 * 1024, GenerationId::FIRST)
         .await?;
     // The second one is from a version that did not record the size.
     sqlx::query("INSERT INTO context.blobs (sha256, uri) VALUES ($1, $2)")
@@ -404,13 +408,14 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
     .await?;
 
     // Rotate gen 1 -> 2
+    let second = GenerationId::try_from(2)?;
     let rotate = || {
         Box::pin(run_keys_rotate_gen_reencrypt_encrypted(
             &ctx.local_enc_store,
             &ctx.context_pool,
             RotateGenReencryptOptions {
-                from_gen: 1,
-                to_gen: 2,
+                from_gen: GenerationId::FIRST,
+                to_gen: second,
                 concurrency: 2,
                 dry_run: false,
             },
@@ -421,7 +426,7 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
     // address, waits for this transaction at its own update, and must then keep the new address.
     let moved = ctx
         .local_enc_store
-        .put_with_gen(Box::pin(Cursor::new(pt1)), 1024 * 1024, 1)
+        .put_with_gen(Box::pin(Cursor::new(pt1)), 1024 * 1024, GenerationId::FIRST)
         .await?;
     let moved_uri = moved.blob_ref.to_uri();
     let mut tx = ctx.context_pool.begin().await?;
@@ -477,7 +482,7 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
         VerifyBlobsOptions {
             sample: None,
             headers_only: false,
-            forbid_gen: Some(1),
+            forbid_gen: Some(GenerationId::FIRST),
         },
     ))
     .await?;
@@ -583,7 +588,7 @@ async fn phase_migrate_local_to_enc_and_recover(
         },
     ))
     .await?;
-    assert_eq!(rec_info.gen_id, 2);
+    assert_eq!(rec_info.gen_id.get(), 2);
     assert_eq!(rec_info.plaintext_sha256_hex, sha256_hex(&pt_cas));
     assert_eq!(fs::read(&rec_out)?, pt_cas);
     if let Err(err) = fs::remove_file(&rec_out)
