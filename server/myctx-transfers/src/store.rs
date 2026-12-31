@@ -54,18 +54,31 @@ impl FileStore {
     /// the database, a file can have them.
     pub async fn discard(&self, staged: Staged) {
         // Other stores name it by its contents, so it can belong to another upload.
-        if let BlobRef::StoreV1 { .. } = staged.blob_ref()
-            && let Err(err) = self.0.delete(staged.blob_ref()).await
-        {
-            tracing::warn!(error = %format!("{:#}", anyhow::Error::from(err)), "failed to delete staged blob");
+        let blob = staged.blob_ref();
+        if !matches!(blob, BlobRef::StoreV1 { .. }) {
+            return;
+        }
+        match self.0.delete(blob).await {
+            Ok(true) => {}
+            // It was stored a moment ago, so somebody else deleted it or the store lost it.
+            Ok(false) => {
+                tracing::warn!(%blob, size_bytes = staged.size_bytes(), "a new file was missing before the server deleted it");
+            }
+            Err(err) => {
+                tracing::warn!(%blob, error = %format!("{:#}", anyhow::Error::from(err)), "failed to delete staged blob");
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read as _;
+
     use myctx_blobs::LocalPlaintextBlobStore;
+    use myctx_blobs::options::RecipientPolicy;
     use myctx_test_basics::TestTempDir;
+    use myctx_test_stores::TestLocalEncFixture;
 
     use super::*;
 
@@ -79,6 +92,37 @@ mod tests {
         let blob = staged.blob_ref().clone();
         store.discard(staged).await;
         assert!(blobs.size(&blob).await?.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_new_file_that_is_missing_is_logged() -> anyhow::Result<()> {
+        // With a single subscriber, a parallel test that logs first can disable the log line.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+        let files =
+            TestLocalEncFixture::open_new("discard-missing", "photos", RecipientPolicy::PqRequired)
+                .await?;
+        let blobs = Arc::new(files.store.clone());
+        let store = FileStore::new(blobs.clone());
+        for missing in [false, true] {
+            let staged = store.stage(Box::pin(&b"Boiler"[..]), 6).await?;
+            let uri = staged.blob_ref().to_uri();
+            if missing {
+                assert!(blobs.delete(staged.blob_ref()).await?);
+            }
+            let (mut logs, writer) = std::io::pipe()?;
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(Arc::new(writer))
+                .finish();
+            let logging = tracing::subscriber::set_default(subscriber);
+            store.discard(staged).await;
+            drop(logging);
+            let mut logged = String::new();
+            logs.read_to_string(&mut logged)?;
+            let named = logged.contains("a new file was missing") && logged.contains(&uri);
+            assert_eq!(named, missing, "{logged}");
+        }
         Ok(())
     }
 }

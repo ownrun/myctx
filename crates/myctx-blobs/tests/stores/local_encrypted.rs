@@ -390,7 +390,7 @@ async fn cleanup_lists_only_files_in_their_own_folder() -> Result<()> {
 }
 
 #[tokio::test]
-async fn deleting_a_missing_file_is_no_error() -> Result<()> {
+async fn deleting_says_whether_the_file_was_there() -> Result<()> {
     let fx =
         TestLocalEncFixture::open_new("local-enc-delete", "local_enc", RecipientPolicy::PqRequired)
             .await?;
@@ -398,9 +398,9 @@ async fn deleting_a_missing_file_is_no_error() -> Result<()> {
         .store
         .put(Box::pin(Cursor::new(b"scan".to_vec())), 1024)
         .await?;
-    fx.store.delete(&put.blob_ref).await?;
+    assert!(fx.store.delete(&put.blob_ref).await?);
     assert_eq!(fx.store.size(&put.blob_ref).await?, None);
-    fx.store.delete(&put.blob_ref).await?;
+    assert!(!fx.store.delete(&put.blob_ref).await?);
     Ok(())
 }
 

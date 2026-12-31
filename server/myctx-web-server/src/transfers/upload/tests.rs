@@ -814,8 +814,9 @@ async fn single_shot_streaming_pump_aborts_immediately_when_blob_store_fails() -
         fn delete(
             &self,
             _blob_ref: &BlobRef,
-        ) -> Pin<Box<dyn std::future::Future<Output = Result<(), BlobError>> + Send + '_>> {
-            Box::pin(async { Ok(()) })
+        ) -> Pin<Box<dyn std::future::Future<Output = Result<bool, BlobError>> + Send + '_>>
+        {
+            Box::pin(async { Ok(false) })
         }
 
         fn size(

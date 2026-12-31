@@ -211,11 +211,13 @@ fn unlink_blob_in_shard(
 pub fn delete_local_encrypted_blob_sync(
     blobs_dir: &PinnedDir,
     blob_id: BlobId,
-) -> Result<(), BlobError> {
+) -> Result<bool, BlobError> {
     if let Some((_hh, _jj, jj_dir)) = unlink_blob_in_shard(blobs_dir, blob_id)? {
         jj_dir.sync().map_err(BlobError::Io)?;
+        Ok(true)
+    } else {
+        Ok(false)
     }
-    Ok(())
 }
 
 fn delete_local_encrypted_blobs_batch_sync(

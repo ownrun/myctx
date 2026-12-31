@@ -101,7 +101,7 @@ pub async fn text_of_files(env: &TestServer) -> Result<()> {
     let picture = add(env, "lost.png", "image/png", b"Lost picture").await?;
     for bytes in [&b"Lost note"[..], b"Lost picture"] {
         let stored = env.blobs.put(Box::pin(bytes), 100).await?;
-        env.blobs.delete(&stored.blob_ref).await?;
+        assert!(env.blobs.delete(&stored.blob_ref).await?);
     }
     let shown = read(lost, 0).await?;
     assert_eq!(shown["title"], "lost.txt", "{shown}");

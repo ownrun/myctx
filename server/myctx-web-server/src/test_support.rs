@@ -308,7 +308,7 @@ impl BlobStore for TestBlobStore {
     fn delete(
         &self,
         _blob_ref: &myctx_types::BlobRef,
-    ) -> myctx_types::BoxFuture<'_, Result<(), myctx_types::BlobError>> {
-        Box::pin(async { Ok(()) })
+    ) -> myctx_types::BoxFuture<'_, Result<bool, myctx_types::BlobError>> {
+        Box::pin(async { Ok(false) })
     }
 }

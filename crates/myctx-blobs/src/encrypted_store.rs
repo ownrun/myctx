@@ -168,7 +168,7 @@ impl BlobStore for EncryptedStore {
         }
     }
 
-    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<(), BlobError>> {
+    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>> {
         match self {
             Self::S3(s) => s.delete(blob_ref),
             Self::Local(l) => l.delete(blob_ref),

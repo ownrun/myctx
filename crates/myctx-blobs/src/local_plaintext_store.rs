@@ -454,7 +454,7 @@ impl BlobStore for LocalPlaintextBlobStore {
         })
     }
 
-    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<(), BlobError>> {
+    fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             if self.read_only {
@@ -466,8 +466,9 @@ impl BlobStore for LocalPlaintextBlobStore {
             let sha256_hex = Self::extract_local_sha256(&blob_ref)?;
             let path = self.blob_path(sha256_hex);
             match tokio::fs::remove_file(&path).await {
-                Err(e) if e.kind() != ErrorKind::NotFound => Err(BlobError::Io(e)),
-                _ => Ok(()),
+                Ok(()) => Ok(true),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(BlobError::Io(e)),
             }
         })
     }
@@ -873,9 +874,8 @@ mod tests {
         assert_eq!(page.entries[0].blob_ref, res1.blob_ref);
         assert!(page.next_cursor.is_none());
 
-        store.delete(&res1.blob_ref).await?;
-        assert_eq!(store.size(&res1.blob_ref).await?, None);
-        store.delete(&res1.blob_ref).await?;
+        assert!(store.delete(&res1.blob_ref).await?);
+        assert!(!store.delete(&res1.blob_ref).await?);
         assert!(store.size(&res1.blob_ref).await?.is_none());
 
         Ok(())
