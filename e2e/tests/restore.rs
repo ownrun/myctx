@@ -98,7 +98,7 @@ async fn a_backup_and_the_restore_key_are_enough_for_a_new_server() -> Result<()
     compose(&new, &format!("{psql} -d context"), &setup)?;
     let postgres = compose(&new, "ps -q postgres", b"")?;
     let mut restore = Command::new("bash");
-    restore.arg("../.github/release/restore_pg.sh");
+    restore.arg("restore_pg.sh");
     restore.args([str::from_utf8(&postgres)?.trim(), "context"]);
     run(&mut restore, &dump)?;
     let restored_unlogged = compose(

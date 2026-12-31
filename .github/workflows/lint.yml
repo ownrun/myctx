@@ -30,13 +30,13 @@ jobs:
       - name: Check workflows
         uses: kjanat/actionlint@1a9278318c43b72cdf644214128fb0786d210147 # v1.17
 
-      - name: Check packaging scripts
-        run: shellcheck .github/release/*.sh demo/preview/*.sh
+      - name: Check shell scripts
+        run: shellcheck .github/release/*.sh demo/preview/*.sh e2e/*.sh
 
       - name: Install Biome
         uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
-          tool: biome
+          tool: biome@2.6.12
           fallback: none
 
       - name: Check YAML files
@@ -107,6 +107,7 @@ jobs:
 
   dependencies:
     name: Dependencies and licenses
+    if: inputs.code
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout

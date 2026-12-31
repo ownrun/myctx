@@ -285,7 +285,7 @@ fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTemp
         .join(staging.strip_prefix("/")?)
         .join("context.dump");
     run(Command::new("bash")
-        .arg(project.join(".github/release/restore_pg.sh"))
+        .arg(project.join("e2e/restore_pg.sh"))
         .arg(
             std::env::var_os("MYCTX_TEST_POSTGRES_CONTAINER")
                 .context("set MYCTX_TEST_POSTGRES_CONTAINER for encrypted restore")?,
