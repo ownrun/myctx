@@ -8,7 +8,7 @@ use axum::{Json, Router, http::StatusCode, routing::post};
 use myctx_caller::Caller;
 use myctx_database::db::DbPools;
 use myctx_database::options::{DatabaseUrl, PoolOptions};
-use myctx_embeddings::{EmbeddingBackend, EncoderPlace, model_identity};
+use myctx_embeddings::{EmbeddingProvider, ProviderPlace};
 use myctx_sealing::Keys;
 use myctx_search::Search;
 use myctx_search::documents::{
@@ -101,17 +101,17 @@ async fn with_search(
 ) -> Result<()> {
     with_store(async |env| {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let backend = EmbeddingBackend::OpenAiCompatible {
+        let provider = EmbeddingProvider::OpenAiCompatible {
             endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
-            place: EncoderPlace::TrustedLocal,
+            place: ProviderPlace::TrustedLocal,
             model: "fixture".into(),
             dimensions: 4,
             token_file: None,
         };
-        let (model, _) = model_identity(&backend)?;
+        let model = provider.model_key()?;
         let options = SearchOptions {
             mode: EmbeddingMode::Hybrid,
-            profiles: [("default".parse()?, backend)].into(),
+            profiles: [("default".parse()?, provider)].into(),
             limits_embeddings: false,
         };
         let documents = seed_documents(env, &model).await?;

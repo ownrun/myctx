@@ -2,7 +2,6 @@ use anyhow::Result;
 use clap::{Args, Subcommand};
 use myctx_config::EmbeddingBackend;
 use myctx_config::search::embedding_profiles;
-use myctx_embeddings::check_provider;
 use myctx_schema::check_version;
 use sqlx::PgPool;
 
@@ -53,8 +52,8 @@ async fn check() -> Result<()> {
     let profiles = embedding_profiles(&EmbeddingBackend::profiles_from_env()?);
     anyhow::ensure!(!profiles.is_empty(), "no embedding provider is configured");
     let mut failed = 0;
-    for (name, backend) in &profiles {
-        match check_provider(backend).await.map_err(anyhow::Error::from) {
+    for (name, provider) in &profiles {
+        match provider.check().await.map_err(anyhow::Error::from) {
             Ok(check) => {
                 let (status, note) = match check.same_model {
                     Some(true) => ("ok", ", vectors match BGE-M3"),
@@ -64,8 +63,8 @@ async fn check() -> Result<()> {
                 failed += usize::from(check.same_model == Some(false));
                 println!(
                     "{name} {status} provider={} model={} query_ms={}{note}",
-                    check.provider,
-                    check.model,
+                    provider.name(),
+                    provider.model(),
                     check.query_duration.as_millis()
                 );
             }

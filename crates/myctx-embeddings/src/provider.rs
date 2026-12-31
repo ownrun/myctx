@@ -1,148 +1,124 @@
-use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+//! Which providers there are, and which model each of them runs.
 
 use myctx_types::{EmbeddingModelKey, EmbeddingModelKeyError};
-use reqwest::Client;
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use reqwest::Url;
+use sha2::{Digest as _, Sha256};
 
-use crate::embedding::Embedding;
-use crate::error::EmbeddingError;
-use crate::options::{BgeM3Host, EmbeddingBackend};
+use crate::credentials::{CloudflareAccountId, TokenFile};
 
-const DIMENSIONS: usize = 1024;
-const MODEL: &str = "@cf/baai/bge-m3";
-pub const BATCH_SIZE: usize = 8;
+pub(crate) const BGE_M3_AT_CLOUDFLARE: &str = "@cf/baai/bge-m3";
 
-#[derive(Deserialize)]
-struct Reply {
-    success: bool,
-    result: Vectors,
+/// Runs the BGE-M3 model behind the OpenAI request format. The vectors match the
+/// ones from Workers AI, so changing the provider keeps the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BgeM3Provider {
+    DeepInfra,
+    Novita,
+    /// Passes requests on to other companies that run the model.
+    OpenRouter,
+    OvhCloud,
+    SiliconFlow,
 }
 
-#[derive(Deserialize)]
-struct Vectors {
-    data: Vec<Embedding>,
-}
+impl BgeM3Provider {
+    pub const ALL: [Self; 5] = [
+        Self::DeepInfra,
+        Self::Novita,
+        Self::OpenRouter,
+        Self::OvhCloud,
+        Self::SiliconFlow,
+    ];
 
-fn decode(bytes: &[u8], expected: usize) -> Result<Vec<Embedding>, EmbeddingError> {
-    let reply: Reply = serde_json::from_slice(bytes)?;
-    let data = reply.result.data;
-    if !reply.success || data.len() != expected {
-        return Err(EmbeddingError::Incomplete);
-    }
-    if data.iter().any(|v| v.as_slice().len() != DIMENSIONS) {
-        return Err(EmbeddingError::WrongVectors);
-    }
-    Ok(data)
-}
-
-#[derive(Deserialize)]
-struct IndexedReply {
-    data: Vec<IndexedEmbedding>,
-}
-
-#[derive(Deserialize)]
-struct IndexedEmbedding {
-    index: usize,
-    embedding: Embedding,
-}
-
-fn decode_compatible(
-    bytes: &[u8],
-    expected: usize,
-    dimensions: usize,
-) -> Result<Vec<Embedding>, EmbeddingError> {
-    let mut reply: IndexedReply = serde_json::from_slice(bytes)?;
-    if reply.data.len() != expected {
-        return Err(EmbeddingError::Incomplete);
-    }
-    reply.data.sort_unstable_by_key(|row| row.index);
-    reply
-        .data
-        .into_iter()
-        .enumerate()
-        .map(|(n, row)| {
-            (n == row.index && row.embedding.as_slice().len() == dimensions)
-                .then_some(row.embedding)
-                .ok_or(EmbeddingError::WrongVectors)
-        })
-        .collect()
-}
-
-/// Stable vector identity and shape shared by registration and inference.
-pub fn model_identity(
-    provider: &EmbeddingBackend,
-) -> Result<(EmbeddingModelKey, i32), EmbeddingModelKeyError> {
-    let dimensions = match provider {
-        EmbeddingBackend::Cloudflare { .. } | EmbeddingBackend::BgeM3 { .. } => DIMENSIONS,
-        EmbeddingBackend::OpenAiCompatible { dimensions, .. } => *dimensions,
-    };
-    Ok((provider.model_key()?, dimensions as i32))
-}
-
-/// Provider and model names for logs and command output.
-pub fn describe(backend: &EmbeddingBackend) -> (&'static str, &str) {
-    match backend {
-        EmbeddingBackend::Cloudflare { .. } => ("cloudflare", MODEL),
-        EmbeddingBackend::BgeM3 { host, .. } => (host.name(), host.endpoint().1),
-        EmbeddingBackend::OpenAiCompatible { model, .. } => ("compatible", model),
-    }
-}
-
-pub struct ProviderCheck {
-    pub provider: &'static str,
-    pub model: String,
-    pub query_duration: Duration,
-    /// Whether the vectors match BGE-M3. None for any other model.
-    pub same_model: Option<bool>,
-}
-
-/// Distances between the fixed texts below, measured with the published
-/// BGE-M3 weights. The last one changes a lot if a host shortens long input.
-const BGE_M3_DISTANCES: [f64; 3] = [0.1448, 0.6210, 0.2381];
-
-fn matches_bge_m3(query: &Embedding, passages: &[Embedding]) -> bool {
-    passages.len() == BGE_M3_DISTANCES.len()
-        && passages
-            .iter()
-            .zip(BGE_M3_DISTANCES)
-            .all(|(p, expected)| (query.distance(p) - expected).abs() < 0.01)
-}
-
-/// Encode fixed texts. Sends nothing from the database.
-pub async fn check_provider(backend: &EmbeddingBackend) -> Result<ProviderCheck, EmbeddingError> {
-    let answer = "Renewing a passport takes about six weeks.";
-    let long = "7#4 ".repeat(350) + answer;
-    let deadline = Duration::from_secs(15);
-    let started = Instant::now();
-    let query = backend
-        .encode(&["How long does a passport renewal take?"], deadline)
-        .await?;
-    let query_duration = started.elapsed();
-    let texts = [answer, "Oil the bicycle chain once a month.", &long];
-    let passages = backend.encode(&texts, deadline).await?;
-    let (provider, model) = describe(backend);
-    let same_model = match backend {
-        EmbeddingBackend::OpenAiCompatible { .. } => None,
-        EmbeddingBackend::Cloudflare { .. } | EmbeddingBackend::BgeM3 { .. } => {
-            Some(query.iter().all(|q| matches_bge_m3(q, &passages)))
+    /// Its name in logs and in the output of commands.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::DeepInfra => "deepinfra",
+            Self::Novita => "novita",
+            Self::OpenRouter => "openrouter",
+            Self::OvhCloud => "ovhcloud",
+            Self::SiliconFlow => "siliconflow",
         }
-    };
-    Ok(ProviderCheck {
-        provider,
-        model: model.into(),
-        query_duration,
-        same_model,
-    })
+    }
+
+    /// The endpoint and the name that the model has there.
+    pub(crate) fn endpoint(self) -> (&'static str, &'static str) {
+        match self {
+            Self::DeepInfra => (
+                "https://api.deepinfra.com/v1/openai/embeddings",
+                "BAAI/bge-m3",
+            ),
+            Self::Novita => ("https://api.novita.ai/openai/v1/embeddings", "baai/bge-m3"),
+            Self::OpenRouter => ("https://openrouter.ai/api/v1/embeddings", "baai/bge-m3"),
+            Self::OvhCloud => (
+                "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/embeddings",
+                "bge-m3",
+            ),
+            Self::SiliconFlow => ("https://api.siliconflow.com/v1/embeddings", "BAAI/bge-m3"),
+        }
+    }
 }
 
-/// Only use direct, stateless inference. Never log inputs, responses, or credentials.
-impl EmbeddingBackend {
+/// Where a provider of one's own runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderPlace {
+    Remote,
+    /// On the machine of the server. Requests to it never go through a proxy.
+    Local,
+    /// Also on the machine of the server, and the administrator lets it have protected texts.
+    TrustedLocal,
+}
+
+/// Turns texts into vectors.
+#[derive(Debug, Clone)]
+pub enum EmbeddingProvider {
+    Cloudflare {
+        account_id: CloudflareAccountId,
+        token_file: TokenFile,
+    },
+    BgeM3 {
+        provider: BgeM3Provider,
+        token_file: TokenFile,
+    },
+    OpenAiCompatible {
+        endpoint: Url,
+        place: ProviderPlace,
+        model: String,
+        dimensions: usize,
+        token_file: Option<TokenFile>,
+    },
+}
+
+impl EmbeddingProvider {
+    /// Its name in logs and in the output of commands.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Cloudflare { .. } => "cloudflare",
+            Self::BgeM3 { provider, .. } => provider.name(),
+            Self::OpenAiCompatible { .. } => "compatible",
+        }
+    }
+
+    /// The name that the model has at this provider.
+    pub fn model(&self) -> &str {
+        match self {
+            Self::Cloudflare { .. } => BGE_M3_AT_CLOUDFLARE,
+            Self::BgeM3 { provider, .. } => provider.endpoint().1,
+            Self::OpenAiCompatible { model, .. } => model,
+        }
+    }
+
+    /// How many numbers each vector has.
+    pub fn dimensions(&self) -> usize {
+        match self {
+            Self::Cloudflare { .. } | Self::BgeM3 { .. } => 1024,
+            Self::OpenAiCompatible { dimensions, .. } => *dimensions,
+        }
+    }
+
     pub fn model_key(&self) -> Result<EmbeddingModelKey, EmbeddingModelKeyError> {
         // Includes the passage layout version. Bump when the input changes.
         match self {
-            // Hosts of the same model share its vectors.
+            // All providers of the same model share its vectors.
             Self::Cloudflare { .. } | Self::BgeM3 { .. } => {
                 EmbeddingModelKey::try_new("cloudflare/bge-m3/v1")
             }
@@ -164,262 +140,94 @@ impl EmbeddingBackend {
         }
     }
 
-    pub async fn encode(
-        &self,
-        texts: &[&str],
-        deadline: Duration,
-    ) -> Result<Vec<Embedding>, EmbeddingError> {
-        let started = Instant::now();
-        let result = send(self, texts, deadline).await;
-        let (provider, model) = describe(self);
-        tracing::debug!(
-            target: "myctx::embeddings",
-            provider,
-            model,
-            texts = texts.len(),
-            bytes = texts.iter().map(|t| t.len()).sum::<usize>(),
-            success = result.is_ok(),
-            elapsed_us = started.elapsed().as_micros() as u64,
-            "embedding request"
-        );
-        result
+    pub fn accepts_protected_inputs(&self) -> bool {
+        self.place() == ProviderPlace::TrustedLocal
     }
-}
 
-fn compatible_body(model: &str, texts: &[&str]) -> serde_json::Value {
-    serde_json::json!({"model":model,"input":texts,"encoding_format":"float"})
-}
-
-fn host_body(host: BgeM3Host, texts: &[&str]) -> serde_json::Value {
-    let mut body = compatible_body(host.endpoint().1, texts);
-    if host == BgeM3Host::OpenRouter {
-        // By default it may pick a host that stores the text.
-        body["provider"] = serde_json::json!({"data_collection":"deny"});
+    pub(crate) fn is_local(&self) -> bool {
+        self.place() != ProviderPlace::Remote
     }
-    body
-}
 
-async fn send(
-    backend: &EmbeddingBackend,
-    texts: &[&str],
-    deadline: Duration,
-) -> Result<Vec<Embedding>, EmbeddingError> {
-    static REMOTE: OnceLock<Client> = OnceLock::new();
-    static LOCAL: OnceLock<Client> = OnceLock::new();
-    let http = if backend.is_loopback() {
-        &LOCAL
-    } else {
-        &REMOTE
-    };
-    if !(1..=BATCH_SIZE).contains(&texts.len()) {
-        return Err(EmbeddingError::BatchSize(texts.len()));
+    fn place(&self) -> ProviderPlace {
+        match self {
+            Self::Cloudflare { .. } | Self::BgeM3 { .. } => ProviderPlace::Remote,
+            Self::OpenAiCompatible { place, .. } => *place,
+        }
     }
-    let client = match http.get() {
-        Some(client) => client.clone(),
-        None => {
-            let builder = Client::builder().redirect(reqwest::redirect::Policy::none());
-            let client = if backend.is_loopback() {
-                builder.no_proxy()
-            } else {
-                builder
+
+    pub(crate) fn token_file(&self) -> Option<&TokenFile> {
+        match self {
+            Self::Cloudflare { token_file, .. } | Self::BgeM3 { token_file, .. } => {
+                Some(token_file)
             }
-            .build()?;
-            http.get_or_init(|| client).clone()
-        }
-    };
-    let mut request = match backend {
-        EmbeddingBackend::Cloudflare { account_id, .. } => client
-            .post(format!(
-                "https://api.cloudflare.com/client/v4/accounts/{}/ai/run/{MODEL}",
-                account_id.as_ref().expose()
-            ))
-            .json(&serde_json::json!({"text":texts})),
-        EmbeddingBackend::BgeM3 { host, .. } => client
-            .post(host.endpoint().0)
-            .json(&host_body(*host, texts)),
-        EmbeddingBackend::OpenAiCompatible {
-            endpoint, model, ..
-        } => client
-            .post(endpoint.clone())
-            .json(&compatible_body(model, texts)),
-    };
-    if let Some(file) = backend.token_file().cloned() {
-        let token = tokio::task::spawn_blocking(move || (file.read)(&file.path))
-            .await
-            .map_err(anyhow::Error::from)
-            .flatten()
-            .map_err(EmbeddingError::Token)?;
-        request = request.bearer_auth(token.as_ref().expose());
-    }
-    let failed = |error: reqwest::Error| {
-        if error.is_timeout() {
-            EmbeddingError::Timeout(deadline)
-        } else {
-            error.into()
-        }
-    };
-    let mut response = request.timeout(deadline).send().await.map_err(failed)?;
-    if !response.status().is_success() {
-        return Err(EmbeddingError::Status(response.status()));
-    }
-    let mut bytes = Vec::new();
-    while let Some(part) = response.chunk().await.map_err(failed)? {
-        if bytes.len() + part.len() > 128 * 1024 * texts.len() {
-            return Err(EmbeddingError::Oversized);
-        }
-        bytes.extend_from_slice(&part);
-    }
-    match backend {
-        EmbeddingBackend::Cloudflare { .. } => decode(&bytes, texts.len()),
-        EmbeddingBackend::BgeM3 { .. } => decode_compatible(&bytes, texts.len(), DIMENSIONS),
-        EmbeddingBackend::OpenAiCompatible { dimensions, .. } => {
-            decode_compatible(&bytes, texts.len(), *dimensions)
+            Self::OpenAiCompatible { token_file, .. } => token_file.as_ref(),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     use anyhow::Result;
+    use rstest::rstest;
 
     use super::*;
-    use crate::options::{CloudflareAccountId, EmbeddingToken, EncoderPlace, TokenFile};
-
-    static READS: AtomicUsize = AtomicUsize::new(0);
 
     fn token_file() -> TokenFile {
-        fn read(path: &Path) -> Result<EmbeddingToken> {
-            assert_eq!(path, Path::new("/token"));
-            READS.fetch_add(1, Ordering::Relaxed);
-            Ok(EmbeddingToken::new("DEMO-token".into()))
-        }
         TokenFile {
             path: "/token".into(),
-            read,
+            read: |_| anyhow::bail!("this test needs no token"),
         }
     }
 
-    #[tokio::test]
-    async fn the_token_is_read_again_for_each_request() -> Result<()> {
-        // Nothing listens there any more, so each request fails after it has read the token.
-        let free = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-        let backend = EmbeddingBackend::OpenAiCompatible {
-            endpoint: format!("http://{free}/v1").parse()?,
-            place: EncoderPlace::Local,
-            model: "green".into(),
-            dimensions: 384,
-            token_file: Some(token_file()),
-        };
-        for reads in 1..=2 {
-            let sent = send(&backend, &["a"], Duration::from_secs(5)).await;
-            assert!(sent.is_err());
-            assert_eq!(READS.load(Ordering::Relaxed), reads);
-        }
-        Ok(())
-    }
-
-    const HOSTS: [BgeM3Host; 5] = [
-        BgeM3Host::DeepInfra,
-        BgeM3Host::Novita,
-        BgeM3Host::OpenRouter,
-        BgeM3Host::OvhCloud,
-        BgeM3Host::SiliconFlow,
-    ];
-
-    #[test]
-    fn compatible_batch_preserves_input_order_and_rejects_bad_indices() -> Result<()> {
-        let data = br#"{"data":[{"index":1,"embedding":[1,2]},{"index":0,"embedding":[3,4]}]}"#;
-        let batch = decode_compatible(data, 2, 2)?;
-        assert_eq!(batch[0].as_slice(), &[3.0, 4.0]);
-        assert!(decode_compatible(data, 1, 2).is_err());
-        assert!(decode_compatible(data, 2, 3).is_err());
-        let repeated = br#"{"data":[{"index":0,"embedding":[1,2]},{"index":0,"embedding":[3,4]}]}"#;
-        assert!(decode_compatible(repeated, 2, 2).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn hosts_of_one_model_share_its_stored_vectors() -> Result<()> {
-        let cloudflare = EmbeddingBackend::Cloudflare {
+    fn cloudflare() -> Result<EmbeddingProvider> {
+        Ok(EmbeddingProvider::Cloudflare {
             account_id: CloudflareAccountId::try_new("0".repeat(32).into())?,
             token_file: token_file(),
-        };
-        HOSTS.into_iter().for_each(|host| {
-            let backend = EmbeddingBackend::BgeM3 {
-                host,
-                token_file: token_file(),
-            };
-            assert_eq!(model_identity(&backend), model_identity(&cloudflare));
-        });
-        Ok(())
+        })
     }
 
-    #[test]
-    fn openrouter_must_avoid_hosts_that_store_text() {
-        HOSTS.into_iter().for_each(|host| {
-            let body = host_body(host, &["a"]);
-            assert_eq!(body["input"], serde_json::json!(["a"]));
-            assert_eq!(
-                body["provider"]["data_collection"] == "deny",
-                host == BgeM3Host::OpenRouter
-            );
-        });
-    }
-
-    #[test]
-    fn check_rejects_other_models_and_shortened_input() -> Result<()> {
-        let at = |distance: f64| {
-            let cos = 1.0 - distance;
-            Embedding::try_from(vec![cos as f32, (1.0 - cos * cos).sqrt() as f32])
-        };
-        let query = at(0.0)?;
-        [
-            ([0.145, 0.62, 0.24], true),
-            // The long passage cut at 512 tokens.
-            ([0.145, 0.62, 0.628], false),
-            // Averaged words instead of the first one.
-            ([0.084, 0.422, 0.24], false),
-        ]
-        .into_iter()
-        .try_for_each(|(distances, expected)| {
-            let passages = distances
-                .into_iter()
-                .map(at)
-                .collect::<Result<Vec<_>, _>>()?;
-            assert_eq!(matches_bge_m3(&query, &passages), expected);
-            assert!(!matches_bge_m3(&query, &passages[..2]));
-            anyhow::Ok(())
+    fn own(place: ProviderPlace) -> Result<EmbeddingProvider> {
+        Ok(EmbeddingProvider::OpenAiCompatible {
+            endpoint: "http://127.0.0.1:8080/v1".parse()?,
+            place,
+            model: "green".into(),
+            dimensions: 384,
+            token_file: None,
         })
     }
 
     #[test]
-    fn decoding_errors_do_not_repeat_the_response() {
-        let error = decode_compatible(br#"{"data":"private words"}"#, 1, 2)
-            .err()
-            .map(|e| format!("{:#}", anyhow::Error::from(e)));
-        assert!(error.is_some_and(|e| e.contains("Data error") && !e.contains("private")));
+    fn providers_of_one_model_share_its_stored_vectors() -> Result<()> {
+        let cloudflare = cloudflare()?;
+        BgeM3Provider::ALL.into_iter().for_each(|provider| {
+            let other = EmbeddingProvider::BgeM3 {
+                provider,
+                token_file: token_file(),
+            };
+            assert_eq!(other.model_key(), cloudflare.model_key());
+            assert_eq!(other.dimensions(), cloudflare.dimensions());
+        });
+        Ok(())
     }
 
-    #[test]
-    fn checks_batch_shape_and_values() -> Result<()> {
-        [
-            (vec![1.0; DIMENSIONS], true),
-            (vec![0.0; DIMENSIONS], false),
-            (vec![1.0; 12], false),
-        ]
-        .into_iter()
-        .try_for_each(|(vector, valid)| {
-            let bytes = serde_json::to_vec(
-                &serde_json::json!({"success":true, "result":{"data":[vector]}}),
-            )?;
-            assert_eq!(decode(&bytes, 1).is_ok(), valid);
-            assert!(decode(&bytes, 2).is_err());
-            anyhow::Ok(())
-        })?;
-        assert!(decode(br#"{"success":false}"#, 1).is_err());
+    #[rstest]
+    #[case::cloudflare(cloudflare(), (false, false))]
+    #[case::hosted(
+        Ok(EmbeddingProvider::BgeM3 { provider: BgeM3Provider::Novita, token_file: token_file() }),
+        (false, false)
+    )]
+    #[case::remote(own(ProviderPlace::Remote), (false, false))]
+    #[case::local(own(ProviderPlace::Local), (false, true))]
+    #[case::trusted(own(ProviderPlace::TrustedLocal), (true, true))]
+    fn protected_texts_and_the_proxy_depend_on_the_place(
+        #[case] provider: Result<EmbeddingProvider>,
+        #[case] expected: (bool, bool),
+    ) -> Result<()> {
+        let provider = provider?;
+        assert_eq!(
+            (provider.accepts_protected_inputs(), provider.is_local()),
+            expected
+        );
         Ok(())
     }
 }

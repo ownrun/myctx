@@ -6,7 +6,7 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_database::db::DbPools;
 use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid, collect_entity_uuids, from_sqlx};
-use myctx_embeddings::{BATCH_SIZE, Embedding, EmbeddingBackend, describe};
+use myctx_embeddings::{BATCH_SIZE, Embedding, EmbeddingProvider};
 use myctx_records::quotas;
 use myctx_types::{
     EffectiveScopes, EmbeddingModelKey, EmbeddingProfile, RecordUuid, UserId, VersionUuid,
@@ -26,7 +26,7 @@ const STEP: usize = 8 * BATCH_SIZE;
 struct Worker {
     name: EmbeddingProfile,
     model: EmbeddingModelKey,
-    provider: EmbeddingBackend,
+    provider: EmbeddingProvider,
     limits_embeddings: bool,
 }
 
@@ -123,7 +123,7 @@ async fn encode_parts(
         vectors.extend(
             worker
                 .provider
-                .encode(&texts, Duration::from_secs(15))
+                .embed(&texts, Duration::from_secs(15))
                 .await?,
         );
     }
@@ -317,7 +317,7 @@ pub async fn run_indexer(
 
 async fn run_profile(
     name: EmbeddingProfile,
-    provider: EmbeddingBackend,
+    provider: EmbeddingProvider,
     limits_embeddings: bool,
     pools: DbPools,
     poll_interval: Duration,
@@ -337,7 +337,7 @@ async fn run_profile(
         provider,
         limits_embeddings,
     };
-    let (provider, model) = describe(&worker.provider);
+    let (provider, model) = (worker.provider.name(), worker.provider.model());
     tracing::info!(profile = %worker.name, provider, model, protected, "embedding worker started");
     let mut paused = false;
     loop {

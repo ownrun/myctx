@@ -12,7 +12,7 @@ use myctx_api_tests::{with_configured_server, with_server};
 use myctx_config::EmbeddingDimensions;
 use myctx_config::search::search_options;
 use myctx_database::db::DbPools;
-use myctx_embeddings::{EmbeddingBackend, EncoderPlace, model_identity};
+use myctx_embeddings::{EmbeddingProvider, ProviderPlace};
 use myctx_search::embeddings::run_indexer;
 use myctx_search::options::SearchOptions;
 use myctx_search::text::{Extractor, queue_missing};
@@ -413,9 +413,9 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
 
 // The extractor signalled only its own process. Abandon committed claims
 // on a second connection, then let a fresh indexer discover the work by polling.
-async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result<()> {
+async fn recover_indexing(env: &TestServer, provider: EmbeddingProvider) -> Result<()> {
     let mut worker = PgConnection::connect(&env.proxy_url).await?;
-    let (model, _) = model_identity(&backend)?;
+    let model = provider.model_key()?;
     let claim = || {
         sqlx::query_scalar::<_, Uuid>(
             "SELECT ticket FROM mcp.claim_embedding_work('default',$1,false,false,$2)",
@@ -450,7 +450,7 @@ async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result
         env,
         run_indexer(
             SearchOptions {
-                profiles: [("default".parse()?, backend)].into(),
+                profiles: [("default".parse()?, provider)].into(),
                 ..Default::default()
             },
             replacement.clone(),
@@ -512,8 +512,8 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
         .remove("default")
         .context("encoder")?;
     let mut ordinary = trusted.clone();
-    if let EmbeddingBackend::OpenAiCompatible { place, .. } = &mut ordinary {
-        *place = EncoderPlace::Local;
+    if let EmbeddingProvider::OpenAiCompatible { place, .. } = &mut ordinary {
+        *place = ProviderPlace::Local;
     }
     let profile: EmbeddingProfile = "default".parse()?;
     let index = |backend| {

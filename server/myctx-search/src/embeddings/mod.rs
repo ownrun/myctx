@@ -8,7 +8,7 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_database::db::DbPools;
 use myctx_database::from_sqlx;
 use myctx_database::tx::UserTx;
-use myctx_embeddings::{EmbeddingBackend, EmbeddingError};
+use myctx_embeddings::{EmbeddingError, EmbeddingProvider};
 use myctx_records::quotas;
 use myctx_types::{EmbeddingModelKey, RecordKind, RecordPrefix};
 use sqlx::Row;
@@ -129,7 +129,7 @@ async fn try_search(
     let profiles = &options.profiles;
     let default = profiles.get("default");
     let default_key = default
-        .map(EmbeddingBackend::model_key)
+        .map(EmbeddingProvider::model_key)
         .transpose()
         .map_err(|e| unavailable("configuration", None, &e))
         .ok()?;
@@ -194,7 +194,7 @@ async fn try_search(
     }
     let started = Instant::now();
     let encoded =
-        tokio::time::timeout(QUERY_TIMEOUT, provider.encode(&[query], QUERY_TIMEOUT)).await;
+        tokio::time::timeout(QUERY_TIMEOUT, provider.embed(&[query], QUERY_TIMEOUT)).await;
     times.encode = Some(started.elapsed());
     drop(permit);
     times.outcome = Some("timeout");

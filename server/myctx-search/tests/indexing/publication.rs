@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
-use myctx_embeddings::{EmbeddingBackend, EncoderPlace, model_identity};
+use myctx_embeddings::{EmbeddingProvider, ProviderPlace};
 use myctx_search::embeddings::run_indexer;
 use myctx_search::options::SearchOptions;
 use myctx_test_database::enroll_embeddings;
@@ -22,14 +22,14 @@ use crate::{StoreFixture, begin_as, protect};
 pub async fn publication(env: &StoreFixture) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let backend = EmbeddingBackend::OpenAiCompatible {
+    let provider = EmbeddingProvider::OpenAiCompatible {
         endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
-        place: EncoderPlace::TrustedLocal,
+        place: ProviderPlace::TrustedLocal,
         model: "fixture".into(),
         dimensions: 3,
         token_file: None,
     };
-    let (model, _) = model_identity(&backend)?;
+    let model = provider.model_key()?;
     let started = Arc::new(Notify::new());
     let resume = Arc::new(Notify::new());
     let app = Router::new().route(
@@ -55,7 +55,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
     let (_shutdown, stop) = watch::channel(false);
     let worker = run_indexer(
         SearchOptions {
-            profiles: [("default".parse()?, backend)].into(),
+            profiles: [("default".parse()?, provider)].into(),
             ..Default::default()
         },
         env.pools.clone(),
@@ -133,12 +133,12 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
     let db = &env.ephemeral_admin_pool;
     enroll_embeddings(db, env.alice_id.as_uuid()).await?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let backend = EmbeddingBackend::OpenAiCompatible {
+    let provider = EmbeddingProvider::OpenAiCompatible {
         endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
         place: if local {
-            EncoderPlace::TrustedLocal
+            ProviderPlace::TrustedLocal
         } else {
-            EncoderPlace::Local
+            ProviderPlace::Local
         },
         model: "fixture".into(),
         dimensions: 3,
@@ -180,7 +180,7 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
     let (_shutdown, stop) = watch::channel(false);
     let worker = run_indexer(
         SearchOptions {
-            profiles: [("default".parse()?, backend)].into(),
+            profiles: [("default".parse()?, provider)].into(),
             ..Default::default()
         },
         env.pools.clone(),
@@ -235,9 +235,9 @@ pub async fn long_text(env: &StoreFixture) -> Result<()> {
     let db = &env.ephemeral_admin_pool;
     enroll_embeddings(db, env.alice_id.as_uuid()).await?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let backend = EmbeddingBackend::OpenAiCompatible {
+    let provider = EmbeddingProvider::OpenAiCompatible {
         endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
-        place: EncoderPlace::TrustedLocal,
+        place: ProviderPlace::TrustedLocal,
         model: "fixture".into(),
         dimensions: 3,
         token_file: None,
@@ -281,7 +281,7 @@ pub async fn long_text(env: &StoreFixture) -> Result<()> {
     let run = || {
         anyhow::Ok(run_indexer(
             SearchOptions {
-                profiles: [("default".parse()?, backend.clone())].into(),
+                profiles: [("default".parse()?, provider.clone())].into(),
                 ..Default::default()
             },
             env.pools.clone(),

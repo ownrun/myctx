@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
-use myctx_embeddings::{BgeM3Host, EmbeddingBackend, EmbeddingToken, EncoderPlace, TokenFile};
+use myctx_embeddings::{
+    BgeM3Provider, EmbeddingProvider, EmbeddingToken, ProviderPlace, TokenFile,
+};
 use myctx_search::options::{EmbeddingMode, SearchOptions};
 use myctx_types::EmbeddingProfile;
 
@@ -25,7 +27,7 @@ pub fn search_options(config: &Config) -> SearchOptions {
 /// The owner commands read only the profiles, without the other settings.
 pub fn embedding_profiles(
     profiles: &BTreeMap<EmbeddingProfile, crate::EmbeddingBackend>,
-) -> BTreeMap<EmbeddingProfile, EmbeddingBackend> {
+) -> BTreeMap<EmbeddingProfile, EmbeddingProvider> {
     profiles
         .iter()
         .map(|(name, backend)| (name.clone(), embedding_backend(backend)))
@@ -51,22 +53,22 @@ fn token_file(path: &Path) -> TokenFile {
     }
 }
 
-pub fn embedding_backend(backend: &crate::EmbeddingBackend) -> EmbeddingBackend {
+pub fn embedding_backend(backend: &crate::EmbeddingBackend) -> EmbeddingProvider {
     use crate::EmbeddingBackend as Settings;
 
     match backend {
         Settings::Cloudflare {
             account_id,
             token_file: path,
-        } => EmbeddingBackend::Cloudflare {
+        } => EmbeddingProvider::Cloudflare {
             account_id: account_id.clone(),
             token_file: token_file(path),
         },
         Settings::BgeM3 {
             host,
             token_file: path,
-        } => EmbeddingBackend::BgeM3 {
-            host: bge_m3_host(*host),
+        } => EmbeddingProvider::BgeM3 {
+            provider: bge_m3_host(*host),
             token_file: token_file(path),
         },
         Settings::OpenAiCompatible {
@@ -75,14 +77,14 @@ pub fn embedding_backend(backend: &crate::EmbeddingBackend) -> EmbeddingBackend 
             model,
             dimensions,
             token_file: path,
-        } => EmbeddingBackend::OpenAiCompatible {
+        } => EmbeddingProvider::OpenAiCompatible {
             endpoint: endpoint.clone(),
             place: if backend.accepts_protected_inputs() {
-                EncoderPlace::TrustedLocal
+                ProviderPlace::TrustedLocal
             } else if backend.is_loopback() {
-                EncoderPlace::Local
+                ProviderPlace::Local
             } else {
-                EncoderPlace::Remote
+                ProviderPlace::Remote
             },
             model: model.clone(),
             dimensions: dimensions.into_inner(),
@@ -91,13 +93,13 @@ pub fn embedding_backend(backend: &crate::EmbeddingBackend) -> EmbeddingBackend 
     }
 }
 
-fn bge_m3_host(host: crate::BgeM3Host) -> BgeM3Host {
+fn bge_m3_host(host: crate::BgeM3Host) -> BgeM3Provider {
     match host {
-        crate::BgeM3Host::DeepInfra => BgeM3Host::DeepInfra,
-        crate::BgeM3Host::Novita => BgeM3Host::Novita,
-        crate::BgeM3Host::OpenRouter => BgeM3Host::OpenRouter,
-        crate::BgeM3Host::OvhCloud => BgeM3Host::OvhCloud,
-        crate::BgeM3Host::SiliconFlow => BgeM3Host::SiliconFlow,
+        crate::BgeM3Host::DeepInfra => BgeM3Provider::DeepInfra,
+        crate::BgeM3Host::Novita => BgeM3Provider::Novita,
+        crate::BgeM3Host::OpenRouter => BgeM3Provider::OpenRouter,
+        crate::BgeM3Host::OvhCloud => BgeM3Provider::OvhCloud,
+        crate::BgeM3Host::SiliconFlow => BgeM3Provider::SiliconFlow,
     }
 }
 
@@ -158,7 +160,7 @@ mod tests {
         assert_eq!(mode, EmbeddingMode::Hybrid);
         assert_eq!(profiles.len(), 3);
 
-        let EmbeddingBackend::Cloudflare {
+        let EmbeddingProvider::Cloudflare {
             account_id,
             token_file,
         } = &profiles["default"]
@@ -168,13 +170,17 @@ mod tests {
         assert_eq!(account_id.as_ref().expose(), ACCOUNT);
         assert_eq!(token_file.path, Path::new("/keys/cloudflare"));
 
-        let EmbeddingBackend::BgeM3 { host, token_file } = &profiles["hosted"] else {
+        let EmbeddingProvider::BgeM3 {
+            provider,
+            token_file,
+        } = &profiles["hosted"]
+        else {
             anyhow::bail!("another service");
         };
-        assert_eq!(*host, BgeM3Host::Novita);
+        assert_eq!(*provider, BgeM3Provider::Novita);
         assert_eq!(token_file.path, Path::new("/keys/novita"));
 
-        let EmbeddingBackend::OpenAiCompatible {
+        let EmbeddingProvider::OpenAiCompatible {
             endpoint,
             place,
             model,
@@ -185,7 +191,7 @@ mod tests {
             anyhow::bail!("another service");
         };
         assert_eq!(endpoint.as_str(), "https://encoder.example.com/v1");
-        assert_eq!(*place, EncoderPlace::Remote);
+        assert_eq!(*place, ProviderPlace::Remote);
         assert_eq!((model.as_str(), *dimensions), ("green", 384));
         assert_eq!(
             token_file.as_ref().map(|token| token.path.as_path()),
@@ -228,15 +234,15 @@ mod tests {
     }
 
     #[rstest]
-    #[case::remote("https://encoder.example.com/v1", false, EncoderPlace::Remote)]
+    #[case::remote("https://encoder.example.com/v1", false, ProviderPlace::Remote)]
     // The settings refuse this one. Even so, its texts would not count as staying here.
-    #[case::remote_and_trusted("https://encoder.example.com/v1", true, EncoderPlace::Remote)]
-    #[case::local("http://127.0.0.1:8080/v1", false, EncoderPlace::Local)]
-    #[case::trusted("http://localhost:8080/v1", true, EncoderPlace::TrustedLocal)]
+    #[case::remote_and_trusted("https://encoder.example.com/v1", true, ProviderPlace::Remote)]
+    #[case::local("http://127.0.0.1:8080/v1", false, ProviderPlace::Local)]
+    #[case::trusted("http://localhost:8080/v1", true, ProviderPlace::TrustedLocal)]
     fn only_a_trusted_encoder_on_this_machine_gets_protected_texts(
         #[case] endpoint: &str,
         #[case] trusted_local: bool,
-        #[case] expected: EncoderPlace,
+        #[case] expected: ProviderPlace,
     ) -> Result<()> {
         let backend = embedding_backend(&Settings::OpenAiCompatible {
             endpoint: endpoint.parse().context("endpoint")?,
@@ -246,11 +252,11 @@ mod tests {
             token_file: None,
         });
         assert!(
-            matches!(&backend, EmbeddingBackend::OpenAiCompatible { place, .. } if *place == expected)
+            matches!(&backend, EmbeddingProvider::OpenAiCompatible { place, .. } if *place == expected)
         );
         assert_eq!(
             backend.accepts_protected_inputs(),
-            expected == EncoderPlace::TrustedLocal
+            expected == ProviderPlace::TrustedLocal
         );
         Ok(())
     }

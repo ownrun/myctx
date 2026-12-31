@@ -2,14 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use myctx_embeddings::EmbeddingBackend;
+use myctx_embeddings::EmbeddingProvider;
 use myctx_types::EmbeddingProfile;
 
 /// The default finds by words only.
 #[derive(Debug, Clone, Default)]
 pub struct SearchOptions {
     pub mode: EmbeddingMode,
-    pub profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
+    pub profiles: BTreeMap<EmbeddingProfile, EmbeddingProvider>,
     /// Whether anybody has a limit for embeddings. PostgreSQL knows and enforces it. Without one it is not asked.
     pub limits_embeddings: bool,
 }

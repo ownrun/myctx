@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result};
 use clap::Subcommand;
 use myctx_config::search::embedding_profiles;
-use myctx_embeddings::{EmbeddingBackend, model_identity};
+use myctx_embeddings::EmbeddingProvider;
 use myctx_types::{
     EmbeddingModelState, EmbeddingProfile, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION,
 };
@@ -37,7 +37,7 @@ pub enum ModelAction {
     },
 }
 
-type Profiles = BTreeMap<EmbeddingProfile, EmbeddingBackend>;
+type Profiles = BTreeMap<EmbeddingProfile, EmbeddingProvider>;
 
 pub(super) async fn command(pool: &PgPool, action: &ModelAction) -> Result<()> {
     let profiles = match action {
@@ -117,9 +117,10 @@ pub async fn run_models(pool: &PgPool, action: &ModelAction, profiles: &Profiles
     }
     match action {
         ModelAction::Add { name } | ModelAction::Activate { name } => {
-            let backend = profiles.get(name).context("unknown deployment profile")?;
-            let (key, dimensions) = model_identity(backend)?;
-            let trusted = backend.accepts_protected_inputs();
+            let provider = profiles.get(name).context("unknown deployment profile")?;
+            let key = provider.model_key()?;
+            let dimensions = i32::try_from(provider.dimensions())?;
+            let trusted = provider.accepts_protected_inputs();
             anyhow::ensure!(
                 sqlx::query_scalar::<_, bool>("SELECT to_regtype('public.vector') IS NOT NULL")
                     .fetch_one(&mut *tx)

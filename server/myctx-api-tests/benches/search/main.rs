@@ -12,7 +12,6 @@ use http::StatusCode;
 use myctx_api_tests::with_configured_server;
 use myctx_config::search::embedding_backend;
 use myctx_config::{EmbeddingBackend, EmbeddingDimensions};
-use myctx_embeddings::model_identity;
 use myctx_test_database::{begin_role_tx, enroll_embeddings};
 use myctx_test_server::fixtures::{TestServer, WebClient, json_str};
 use myctx_types::FILE_EXTRACTOR_VERSION;
@@ -145,7 +144,7 @@ async fn main() -> Result<()> {
         None => Results::new(),
     };
     let backend = encoder().await?;
-    let model = model_identity(&embedding_backend(&backend))?.0;
+    let model = embedding_backend(&backend).model_key()?;
     let mut results = Results::new();
     for &(mode, cases) in MODES {
         with_configured_server(

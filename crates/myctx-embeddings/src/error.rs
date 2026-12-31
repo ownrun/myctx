@@ -5,7 +5,7 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use serde_json::error::Category;
 
-use crate::provider::BATCH_SIZE;
+use crate::request::BATCH_SIZE;
 
 /// No variant has a text, the answer, a token or the web address, which can have an account ID. This is also true for
 /// the causes, so all of it can be in a log. The cause of [`Self::Token`] comes from the caller.
