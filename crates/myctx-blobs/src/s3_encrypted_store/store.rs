@@ -1,4 +1,5 @@
 use std::io::Cursor;
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -267,7 +268,8 @@ impl S3EncryptedBlobStore {
         let chunks_per_part = self.options.chunks_per_part_for(max_bytes)?;
         let part_ct_target = (u64::from(chunks_per_part) * LCB2_FULL_RECORD_BYTES) as usize;
 
-        let mut parts = PartWriter::start(self.client.clone(), key, part_ct_target)
+        let part_bytes = NonZeroUsize::new(part_ct_target).context("a part without chunks")?;
+        let mut parts = PartWriter::start(self.client.clone(), key, part_bytes)
             .await
             .map_err(anyhow::Error::from)?;
         let encrypted = async {

@@ -195,7 +195,7 @@ pub async fn qualify_s3_store(
             anyhow::bail!("qualification: HeadObject returned Some for missing key");
         }
 
-        // 9. Equal-size non-final multipart upload (K = 5 LCB2 records = 5_243_080 B >= 5 MiB)
+        // 9. Upload in parts: two of the smallest size that the limits allow, and a shorter last one
         let non_final_len = (min_chunks_per_part(client.limits()) * LCB2_FULL_RECORD_BYTES) as usize;
         let p1_bytes = Bytes::from(vec![0xAAu8; non_final_len]);
         let p2_bytes = Bytes::from(vec![0xBBu8; non_final_len]);

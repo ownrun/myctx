@@ -243,7 +243,7 @@ fn append_lcb2_record(
             )
         })
         .map_err(|err| {
-            // The contents must not stay there unencrypted.
+            // So that nobody sends or saves the contents unencrypted. The memory is not wiped.
             out.truncate(start);
             Lcb2Error::Encrypt(err)
         })?;

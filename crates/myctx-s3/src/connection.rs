@@ -13,7 +13,8 @@ pub enum S3SseMode {
     Aes256,
 }
 
-/// What a provider accepts. Whoever uses a provider with other limits changes them in [`S3Connection`].
+/// What a provider accepts. For a provider with other limits, change them in [`S3Connection`]. The caller can have
+/// stricter limits of its own.
 ///
 /// [`S3Client`](crate::S3Client) refuses more parts or deletions than this. The sizes are for the caller, who divides an
 /// object into parts.

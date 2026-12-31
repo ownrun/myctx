@@ -1,3 +1,5 @@
+use std::num::NonZeroUsize;
+
 use bytes::Bytes;
 
 use crate::client::S3Client;
@@ -7,13 +9,18 @@ use crate::types::{CompletedPart, S3Error};
 /// again.
 ///
 /// The object exists only after [`Self::finish`]. Without it, the parts are deleted: [`Self::abort`] waits for that, and
-/// dropping the writer starts it in the background.
+/// dropping the writer starts it in the background. If S3 cannot be reached or the program stops, they stay until a
+/// lifecycle rule of the bucket deletes them.
+///
+/// After a part that failed, or that nobody waited for, only the clean-up is left: the object would miss that part.
 pub struct PartWriter {
     client: S3Client,
     key: String,
     upload_id: String,
-    part_bytes: usize,
+    part_bytes: NonZeroUsize,
     buffer: Vec<u8>,
+    /// Parts whose request began. One is missing if `sent` has fewer.
+    begun: u32,
     sent: Vec<CompletedPart>,
     /// Whether S3 may still have parts to delete.
     is_open: bool,
@@ -30,17 +37,20 @@ pub enum PartWriterError {
         #[source]
         source: S3Error,
     },
+    #[error("S3 part {0} is missing, because sending it failed or was cancelled before")]
+    Missing(u32),
+    /// If the answer was lost, the object can exist.
     #[error("S3 CompleteMultipartUpload failed")]
     Join(#[source] S3Error),
 }
 
 impl PartWriter {
-    /// S3 refuses parts of less than 5 MiB, except the last one, and more than
-    /// [`S3Limits::max_parts`](crate::S3Limits::max_parts).
+    /// S3 refuses parts of less than [`S3Limits::min_part_bytes`](crate::S3Limits::min_part_bytes), except the last one,
+    /// and more than [`S3Limits::max_parts`](crate::S3Limits::max_parts).
     pub async fn start(
         client: S3Client,
         key: String,
-        part_bytes: usize,
+        part_bytes: NonZeroUsize,
     ) -> Result<Self, PartWriterError> {
         let upload_id = client
             .create_multipart_upload(&key)
@@ -52,6 +62,7 @@ impl PartWriter {
             upload_id,
             part_bytes,
             buffer: Vec::new(),
+            begun: 0,
             sent: Vec::new(),
             is_open: true,
         })
@@ -63,15 +74,17 @@ impl PartWriter {
     }
 
     pub async fn send_full_parts(&mut self) -> Result<(), PartWriterError> {
-        while self.buffer.len() >= self.part_bytes {
-            let rest = self.buffer.split_off(self.part_bytes);
+        while self.buffer.len() >= self.part_bytes.get() {
+            let rest = self.buffer.split_off(self.part_bytes.get());
             let part = std::mem::replace(&mut self.buffer, rest);
             self.send(part).await?;
         }
         Ok(())
     }
 
-    /// Sends all that is in the buffer as the last part, and joins the parts. Deletes them if that fails.
+    /// Sends the rest of the buffer as the last part, and joins the parts. Deletes them if that fails.
+    ///
+    /// After [`PartWriterError::Join`] the object can exist, if only the answer of S3 was lost.
     pub async fn finish(mut self) -> Result<(), PartWriterError> {
         let joined = self.send_last_and_join().await;
         if joined.is_ok() {
@@ -91,7 +104,10 @@ impl PartWriter {
 
     async fn send_last_and_join(&mut self) -> Result<(), PartWriterError> {
         let last = std::mem::take(&mut self.buffer);
-        self.send(last).await?;
+        if !last.is_empty() || self.begun == 0 {
+            self.send(last).await?;
+        }
+        self.refuse_missing_part()?;
         self.client
             .complete_multipart_upload(&self.key, &self.upload_id, &self.sent)
             .await
@@ -100,13 +116,22 @@ impl PartWriter {
     }
 
     async fn send(&mut self, part: Vec<u8>) -> Result<(), PartWriterError> {
-        let number = self.sent.last().map_or(1, |last| last.part_number + 1);
+        self.refuse_missing_part()?;
+        self.begun += 1;
+        let number = self.begun;
         let sent = self
             .client
             .upload_part(&self.key, &self.upload_id, number, Bytes::from(part))
             .await
             .map_err(|source| PartWriterError::Part { number, source })?;
         self.sent.push(sent);
+        Ok(())
+    }
+
+    fn refuse_missing_part(&self) -> Result<(), PartWriterError> {
+        if self.sent.len() < self.begun as usize {
+            return Err(PartWriterError::Missing(self.begun));
+        }
         Ok(())
     }
 }
@@ -138,7 +163,8 @@ async fn abort_and_log(client: &S3Client, key: &str, upload_id: &str) {
 mod tests {
     use std::time::Duration;
 
-    use anyhow::Result;
+    use anyhow::{Context as _, Result};
+    use futures_util::FutureExt as _;
     use http::StatusCode;
     use myctx_test_stores::MockS3Server;
     use rstest::rstest;
@@ -151,6 +177,7 @@ mod tests {
         let (connection, credentials) =
             test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 10)?;
         let client = S3Client::new(&connection, &credentials)?;
+        let part_bytes = NonZeroUsize::new(part_bytes).context("no size")?;
         let writer = PartWriter::start(client, "a/file".to_string(), part_bytes).await?;
         Ok((mock, writer))
     }
@@ -158,7 +185,8 @@ mod tests {
     #[rstest]
     #[case::nothing(0, 1)]
     #[case::less_than_a_part(9, 1)]
-    #[case::exactly_a_part(10, 2)]
+    #[case::exactly_a_part(10, 1)]
+    #[case::exactly_two_parts(20, 2)]
     #[case::two_parts_and_a_rest(23, 3)]
     #[tokio::test]
     async fn the_parts_give_the_object(#[case] size: u8, #[case] parts: usize) -> Result<()> {
@@ -169,7 +197,6 @@ mod tests {
             writer.send_full_parts().await?;
             assert!(writer.buffer().len() < 10);
         }
-        assert_eq!(writer.sent.len() + 1, parts);
         assert_eq!(mock.get_raw_object("a/file"), None);
         writer.finish().await?;
         assert_eq!(mock.get_raw_object("a/file"), Some(contents));
@@ -203,6 +230,35 @@ mod tests {
         ));
         assert_eq!(mock.active_multipart_uploads(), 0);
         assert_eq!(mock.get_raw_object("a/file"), None);
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::failed(true)]
+    #[case::cancelled(false)]
+    #[tokio::test]
+    async fn no_object_is_made_without_a_part(
+        #[case] fails: bool,
+        #[values(0, 5, 10)] more: usize,
+    ) -> Result<()> {
+        let (mock, mut writer) = start(10).await?;
+        writer.buffer().extend(0..10);
+        if fails {
+            mock.inject_next_error(StatusCode::FORBIDDEN, "AccessDenied", "not now");
+            assert!(writer.send_full_parts().await.is_err());
+        } else {
+            assert!(writer.send_full_parts().now_or_never().is_none());
+        }
+        writer.buffer().resize(more, 1);
+        let sent = writer.send_full_parts().await;
+        assert_eq!(sent.is_err(), more == 10, "{sent:?}");
+        let finished = writer.finish().await;
+        assert!(
+            matches!(finished, Err(PartWriterError::Missing(1))),
+            "{finished:?}"
+        );
+        assert_eq!(mock.get_raw_object("a/file"), None);
+        assert_eq!(mock.active_multipart_uploads(), 0);
         Ok(())
     }
 
