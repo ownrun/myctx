@@ -66,8 +66,8 @@ flowchart TB
     accTitle: How a user works with a mailbox through an assistant
     accDescr: The user tells the assistant what they want. The assistant chooses an action of the connector. Most actions happen without asking. To delete or to send, the user clicks first. Then the connector does it in the mailbox.
     U(["The user says<br/>what they want"]) --> A["The assistant<br/>chooses an action"]
-    A --> N["<b>Without asking</b><br/>Find, read, import,<br/>archive, save a draft"]
-    A --> E["<b>The user clicks</b><br/>Delete, send"]
+    A --> N["<b>Without asking</b><br/>Find, read<br/>Import, archive<br/>Save a draft"]
+    A --> E["<b>Asks first</b><br/>Delete, send"]
     N --> M(["Mailbox"])
     E --> M
     classDef now fill:#dcfce7,stroke:#15803d,color:#111827
