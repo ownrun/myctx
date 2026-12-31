@@ -454,8 +454,8 @@ async fn replace_data_key(
     )?;
     pool.close().await;
     println!(
-        "Encrypted again: {} texts, {} logins and {} uploads. Upload and download links ended.",
-        done.texts, done.logins, done.uploads
+        "Encrypted again: {} texts, {} logins, {} uploads and {} moved mails. Upload and download links ended.",
+        done.texts, done.logins, done.uploads, done.mail_changes
     );
     describe(&now);
     println!(

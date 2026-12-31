@@ -260,6 +260,8 @@ pub enum CallAction {
     Delete,
     Link,
     Unlink,
+    ArchiveMail,
+    UnarchiveMail,
 }
 
 impl CallAction {

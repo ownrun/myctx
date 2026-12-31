@@ -74,10 +74,12 @@ BEGIN
     'call_action',
     ARRAY[
       'create', 'update', 'restore_version', 'move', 'share', 'unshare', 'set_role', 'leave', 'add_member', 'remove_member',
-      'mark_sensitive', 'mark_ordinary', 'archive', 'restore', 'delete', 'link', 'unlink'
+      'mark_sensitive', 'mark_ordinary', 'archive', 'restore', 'delete', 'link', 'unlink', 'archive_mail', 'unarchive_mail'
     ],
     ARRAY['', 'Create', 'purge']
   ),
+  ('mail_action', ARRAY['archive', 'unarchive'], ARRAY['', 'Archive', 'delete']),
+  ('mail_change_state', ARRAY['done', 'failed', 'unknown'], ARRAY['', 'Done', 'kept']),
   ('acl_role', ARRAY['read', 'write', 'owner'], ARRAY['', 'Read', 'admin']),
   ('circle_access', ARRAY['read', 'write'], ARRAY['', 'Read', 'owner']),
   ('connector_kind', ARRAY['imap', 'paperless', 'bitwarden'], ARRAY['', 'IMAP', 'webdav']),

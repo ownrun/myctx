@@ -725,6 +725,7 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
             "last_sync_count": 0,
             "consecutive_errors": 0,
             "assistant_access": "ask",
+            "changes_explained": true,
             "assistants": [{ "id": "0123456789abcdef".repeat(4), "name": "Bot", "access": null, "selected": false }]
         }))
     };

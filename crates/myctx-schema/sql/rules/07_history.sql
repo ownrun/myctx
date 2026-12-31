@@ -313,6 +313,7 @@ BEGIN
   NEW.call_id := call::uuid;
   NEW.allowed := own IS NULL;
   NEW.call_action := CASE
+    WHEN NEW.table_name = 'ingest.mail_changes' THEN concat(NEW.new_data ->> 'action', '_mail')
     -- This trigger, and at most the one that writes the entry. Anything deeper followed from another change.
     WHEN pg_trigger_depth() > 2 THEN NULL
     WHEN NEW.table_name = 'context.records' THEN CASE
@@ -365,7 +366,8 @@ $$;
 -- last call of the page before. Everybody else gets nothing, and no error that would say more. The entries stay as long
 -- as the log: they go when the record is removed for good.
 --   records, circle, member, other: what and whom it was about. other is the second record of a link.
---   was, became: the role or space before and after. For several records only the one after.
+--   was, became: the role or space before and after. For several records only the one after. For mails, became is the
+--     name of the account.
 --   effects: what followed from the change, or came with it, such as new owners or a link. Not if the person
 --     can neither find a record of it nor see it in the trash: it may be one that they never saw.
 -- shortcut: with p_agent or p_access_only it reads the newer entries of the person until the page is full. Add an index
@@ -412,7 +414,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   CROSS JOIN LATERAL (
     SELECT coalesce(f.new_data, f.old_data) AS data, CASE f.table_name
       WHEN 'context.records' THEN 'space' WHEN 'context.record_circles' THEN 'access'
-      WHEN 'context.record_members' THEN 'role' WHEN 'context.circle_members' THEN 'role' END AS field) v
+      WHEN 'context.record_members' THEN 'role' WHEN 'context.circle_members' THEN 'role'
+      WHEN 'ingest.mail_changes' THEN 'account' END AS field) v
   CROSS JOIN LATERAL (
     SELECT coalesce(jsonb_agg(context._action_record(x.record_id, x.archived, x.version) ORDER BY x.first) FILTER (WHERE x.record_id IS NOT NULL), '[]') AS records,
       count(x.record_id) AS records_count, (

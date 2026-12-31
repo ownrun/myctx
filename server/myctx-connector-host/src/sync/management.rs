@@ -11,7 +11,7 @@ use crate::store::{
     ConnectedAccountChange, ConnectedAccountOwner, ConnectedAccountRecord,
 };
 use crate::sync::feed::{classify_email_status, resolve_email_statuses};
-use crate::sync::item::open_item;
+use crate::sync::item::open_items_of_one_account;
 use crate::sync::{ConnectedAccountSyncEngine, EmailImportStatus, items_of};
 
 /// A whole page of a list.
@@ -187,18 +187,7 @@ impl ConnectedAccountSyncEngine {
         audit: ConnectedAccountAuditMeta<'_>,
     ) -> Result<Vec<EmailImportStatus>, ServiceError> {
         let invalid = |text| ServiceError::tool(ErrorCode::InvalidInput, text);
-        if !(1..=MAX_DISMISSED_ITEMS).contains(&items.len()) {
-            return Err(invalid(format!(
-                "`items` takes 1 to {MAX_DISMISSED_ITEMS} items."
-            )));
-        }
-        let opened = items.iter().map(open_item).collect::<Result<Vec<_>, _>>()?;
-        let connected_account_id = opened[0].0;
-        if opened.iter().any(|(id, _)| *id != connected_account_id) {
-            return Err(invalid(
-                "All `items` must be from one connected account.".to_owned(),
-            ));
-        }
+        let (connected_account_id, opened) = open_items_of_one_account(items, MAX_DISMISSED_ITEMS)?;
         // A paused connected account too, if the list knew the import keys.
         let connected_account = self
             .connected_account_of_item(auth, connected_account_id)
@@ -206,7 +195,7 @@ impl ConnectedAccountSyncEngine {
         let system = items_of(self.system(connected_account.kind)?)?;
         let mut keys = opened
             .iter()
-            .map(|(_, reference)| {
+            .map(|reference| {
                 system
                     .key(connected_account_id, reference)
                     .map_err(service_error)

@@ -9,7 +9,7 @@ use myctx_database::{RowEntityUuid as _, RowTimestamp as _};
 use myctx_records::texts::{RowSealed as _, key_error};
 use myctx_sealing::KeyId;
 use myctx_sealing::Keys;
-use myctx_types::{RecordUuid, VersionUuid};
+use myctx_types::{MailChangeUuid, RecordUuid, VersionUuid};
 use sqlx::{AssertSqlSafe, Executor as _, PgConnection};
 use uuid::Uuid;
 
@@ -19,6 +19,7 @@ pub(super) struct Counts {
     pub texts: usize,
     pub logins: usize,
     pub uploads: usize,
+    pub mail_changes: usize,
 }
 
 const IN_USE: &str = "another program uses this database. Stop the server, the worker and all other commands first. Nothing was changed";
@@ -43,7 +44,8 @@ pub(super) async fn lock_alone(tx: &mut PgConnection) -> Result<()> {
             tx.execute("SET LOCAL lock_timeout = '5s'").await?;
             tx.execute(
                 "LOCK TABLE mcp.database_key, context.record_texts, context.record_versions, context.record_imports,
-                   ingest.connected_accounts, ingest.password_lists, ingest.password_sign_ins, mcp.blob_uploads, mcp.file_links
+                   ingest.connected_accounts, ingest.password_lists, ingest.password_sign_ins, ingest.mail_changes, mcp.blob_uploads,
+                   mcp.file_links
                  IN ACCESS EXCLUSIVE MODE",
             )
             .await
@@ -82,6 +84,7 @@ pub(super) async fn encrypt_again(
         texts: texts(tx, from, to).await?,
         logins: logins(tx, connectors, from, to).await?,
         uploads: uploads(tx, from, to).await?,
+        mail_changes: mail_changes(tx, from, to).await?,
     })
 }
 
@@ -208,6 +211,30 @@ async fn uploads(tx: &mut PgConnection, from: &Keys, to: &Keys) -> Result<usize>
         if new != old {
             sqlx::query("UPDATE mcp.blob_uploads SET sealed_description = $2 WHERE file_id = $1")
                 .bind(file.as_uuid())
+                .bind(new.as_bytes())
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    Ok(rows.len())
+}
+
+/// Where the mails were that somebody moved.
+async fn mail_changes(tx: &mut PgConnection, from: &Keys, to: &Keys) -> Result<usize> {
+    let rows = sqlx::query("SELECT id, sealed FROM ingest.mail_changes WHERE sealed IS NOT NULL")
+        .fetch_all(&mut *tx)
+        .await?;
+    for row in &rows {
+        let change: MailChangeUuid = row.entity_uuid("id")?;
+        let old = row.sealed("sealed")?;
+        let new = from
+            .open_mail_change(change, &old)
+            .and_then(|mail| to.seal_mail_change(change, &mail))
+            .map_err(key_error)
+            .with_context(|| format!("the moved mail {change} does not open"))?;
+        if new != old {
+            sqlx::query("UPDATE ingest.mail_changes SET sealed = $2 WHERE id = $1")
+                .bind(change.as_uuid())
                 .bind(new.as_bytes())
                 .execute(&mut *tx)
                 .await?;

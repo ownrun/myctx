@@ -19,7 +19,7 @@ use myctx_console_api::connected_accounts::{
 };
 use myctx_types::{AccountAccess, AgentId, ConnectedAccountUuid, ConnectorSettings, SpaceName};
 
-use self::access::{AccountAccessSection, NewAccountAccess};
+use self::access::{AccountAccessSection, NewAccountAccess, NewForAssistants};
 use self::bitwarden_form::BitwardenConnectedAccountEditor;
 use self::imap_form::ImapConnectedAccountEditor;
 pub use self::model::*;
@@ -470,6 +470,30 @@ pub fn ConnectedAccountsSettingsView(
         },
     );
 
+    let explained = Callback::new(move |id: ConnectedAccountUuid| {
+        let Some(client) = api_store.try_get_value() else {
+            return;
+        };
+        spawn_local(async move {
+            match client.explain_mail_changes(id).await {
+                Ok(env) => {
+                    let _ = set_connected_accounts.try_update(|list| {
+                        if let Some(slot) = list.iter_mut().find(|s| s.id == id) {
+                            *slot = env.connected_account;
+                        }
+                    });
+                }
+                Err(err) if is_auth_redirect_error(&err) => on_auth_err(err),
+                Err(err) => {
+                    let _ = on_flash.try_run(FlashMessage::err(format!(
+                        "Assistants cannot move mails here yet, because this was not saved: {}",
+                        err.message
+                    )));
+                }
+            }
+        });
+    });
+
     let new_access = RwSignal::new(AccountAccess::Ask);
     let submit_payload = Callback::new(
         move |(edit_id, mut payload): (Option<ConnectedAccountUuid>, ConnectedAccountPayload)| {
@@ -916,6 +940,8 @@ pub fn ConnectedAccountsSettingsView(
                     let live_connected_account = Signal::derive(move || {
                         connected_accounts.get().into_iter().find(|s| s.id == edit_id)
                     });
+                    // It stays until the person leaves the page, also after the server knows.
+                    let news = kind == ConnectorKindWire::Imap && !src.changes_explained;
                     let show_draft_banner = Signal::derive(move || {
                         pending_draft
                             .get()
@@ -1000,6 +1026,7 @@ pub fn ConnectedAccountsSettingsView(
                         }
                     };
                     view! {
+                        {news.then(|| view! { <NewForAssistants on_shown=Callback::new(move |()| explained.run(edit_id)) /> })}
                         {editor}
                         <AccountAccessSection
                             kind

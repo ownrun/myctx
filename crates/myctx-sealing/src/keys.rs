@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use myctx_secret::SecretBytes;
-use myctx_types::{RecordText, RecordUuid, VersionUuid};
+use myctx_types::{MailChangeUuid, RecordText, RecordUuid, VersionUuid};
 
 use crate::data_key::{DataKey, LoginPlace, OpenError, SealError};
 use crate::sealed_key::OpenedKey;
@@ -108,6 +108,26 @@ impl Keys {
     ) -> Result<RecordText, KeysError> {
         self.key()?
             .open_upload(file, sealed)
+            .map_err(KeysError::from)
+    }
+
+    pub fn seal_mail_change(
+        &self,
+        change: MailChangeUuid,
+        mail: &SecretBytes,
+    ) -> Result<SealedValue, KeysError> {
+        self.key_for_new_texts()?
+            .seal_mail_change(change, mail)
+            .map_err(KeysError::from)
+    }
+
+    pub fn open_mail_change(
+        &self,
+        change: MailChangeUuid,
+        sealed: &SealedValue,
+    ) -> Result<SecretBytes, KeysError> {
+        self.key()?
+            .open_mail_change(change, sealed)
             .map_err(KeysError::from)
     }
 

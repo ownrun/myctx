@@ -7,13 +7,13 @@ use myctx_types::{
     ConnectedAccountPrefixError, ConnectedAccountUuidError, DisplayNameError, DocumentTitleError,
     EmailDomainError, EmbeddingProfileError, ExternalKeyError, GenerationCommitmentError,
     ImapFolderError, ImapUidError, ImapUidValidityError, InvalidScopeCombination,
-    InviteTtlHoursError, LinkRelationError, MimeTypeError, OidcIssuerError, OidcProviderIdError,
-    OidcSubjectError, PaperlessDocIdError, QuestionUuidError, QuotaResource, RecordLevel,
-    RecordOrVersionUuidError, RecordPrefixError, RecordTextError, RecordTitleError, RecordUuid,
-    RecordUuidError, S3BucketError, S3PrefixError, S3RegionError, SessionUuidError, Sha256HexError,
-    ShortDescriptionError, SpaceNameError, StoreBlobUriError, StoreIdError, StoreNameError,
-    StoredOidcIssuerError, SyncPartError, TagError, UploadFilenameError, UploadUuidError,
-    UserIdError, UsernameError, ValidationError, VersionUuidError,
+    InviteTtlHoursError, LinkRelationError, MailChangeUuidError, MimeTypeError, OidcIssuerError,
+    OidcProviderIdError, OidcSubjectError, PaperlessDocIdError, QuestionUuidError, QuotaResource,
+    RecordLevel, RecordOrVersionUuidError, RecordPrefixError, RecordTextError, RecordTitleError,
+    RecordUuid, RecordUuidError, S3BucketError, S3PrefixError, S3RegionError, SessionUuidError,
+    Sha256HexError, ShortDescriptionError, SpaceNameError, StoreBlobUriError, StoreIdError,
+    StoreNameError, StoredOidcIssuerError, SyncPartError, TagError, UploadFilenameError,
+    UploadUuidError, UserIdError, UsernameError, ValidationError, VersionUuidError,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -288,6 +288,7 @@ impl_from_validation_error!(
     VersionUuidError,
     UploadUuidError,
     ConnectedAccountUuidError,
+    MailChangeUuidError,
     SessionUuidError,
     RecordOrVersionUuidError,
     QuestionUuidError,

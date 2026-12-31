@@ -10,7 +10,8 @@ use myctx_sealing::{DataKey, LoginPlace, OpenError, SealedKey, SealedValue};
 use myctx_test_basics::TestTempDir;
 use myctx_test_database::{TestDatabase, describe, isolated, replace_db_and_creds};
 use myctx_types::{
-    ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, RecordUuid, UserId, VersionUuid,
+    ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, MailChangeUuid, RecordUuid,
+    UserId, VersionUuid,
 };
 use sqlx::{Connection as _, Executor as _, PgConnection};
 
@@ -62,12 +63,14 @@ const DOCUMENT: &str = "01a2d000-0000-7000-8000-000000000042";
 const SECRET_FILE: &str = "00000000-0000-7000-8000-000000000004";
 const SOURCE: &str = "01a2d000-0000-7000-8000-000000000051";
 const UPLOAD: &str = "01a2d000-0000-7000-8000-000000000043";
+const MOVED_MAIL: &str = "01a2d000-0000-7000-8000-000000000044";
 /// Every encrypted value. `myctx db key replace-data-key` must know each of these columns, or it loses what is in them.
-const SEALED: [(&str, &str); 7] = [
+const SEALED: [(&str, &str); 8] = [
     ("context.record_imports", "sealed"),
     ("context.record_texts", "sealed"),
     ("context.record_versions", "sealed"),
     ("ingest.connected_accounts", "login"),
+    ("ingest.mail_changes", "sealed"),
     ("ingest.password_lists", "list"),
     ("ingest.password_sign_ins", "sign_in"),
     ("mcp.blob_uploads", "sealed_description"),
@@ -266,6 +269,13 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
             .bind(list.as_bytes())
             .execute(&db.admin)
             .await?;
+        let moved = key.seal_mail_change(MailChangeUuid::parse(MOVED_MAIL)?, &b"DEMO-moved".as_slice().into())?;
+        sqlx::query("INSERT INTO ingest.mail_changes (id, connected_account_id, action, sealed) VALUES ($1::uuid, $2::uuid, 'archive', $3)")
+            .bind(MOVED_MAIL)
+            .bind(SOURCE)
+            .bind(moved.as_bytes())
+            .execute(&db.admin)
+            .await?;
         let every_value = SEALED
             .map(|(table, column)| format!("SELECT '{table}', {column}::bytea FROM {table} WHERE {column} IS NOT NULL"))
             .join(" UNION ALL ")
@@ -324,7 +334,7 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
             .fetch_one(&db.admin)
             .await?;
         let done = cli_with(db, &[last_key, restore], &with_old, None)?;
-        assert!(done.contains("1 logins and 1 uploads") && !done.contains("DEMO-"), "{done}");
+        assert!(done.contains("1 logins, 1 uploads and 1 moved mails") && !done.contains("DEMO-"), "{done}");
         let shown = cli_with(db, &[last_key], &["db", "key", "show"], None)?;
         assert!(shown.contains(&last_public) && shown.contains(&restore_public), "{shown}");
         let old = key;
@@ -353,6 +363,10 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
             match table.as_str() {
                 "ingest.connected_accounts" => assert_eq!(key.open_login(&place, &value)?.expose(), LOGIN),
                 "ingest.password_lists" => assert_eq!(key.open_login(&list_place, &value)?.expose(), b"DEMO-list"),
+                "ingest.mail_changes" => {
+                    let change = MailChangeUuid::parse(MOVED_MAIL)?;
+                    assert_eq!(key.open_mail_change(change, &value)?.expose(), b"DEMO-moved");
+                }
                 "mcp.blob_uploads" => assert_eq!(key.open_upload(upload, &value)?.as_ref().expose(), "DEMO-upload"),
                 "context.record_imports" => assert_eq!(key.open_text(record, &value)?.as_ref().expose(), "DEMO-sender"),
                 // The command has opened each of them at its own record.

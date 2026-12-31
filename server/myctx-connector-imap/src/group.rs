@@ -23,7 +23,7 @@ const MAX_CONVERSATION_IDS: usize = 34;
 pub struct MailItem {
     #[serde(flatten)]
     place: ImapMessageFetchRef,
-    /// The end of its import key, to hide it without asking the server. Only a mail with a `Message-ID` has one here.
+    /// The end of its import key, to hide it without asking the server. In a list, only a mail with a `Message-ID` has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash: Option<String>,
 }
@@ -36,6 +36,11 @@ impl MailItem {
                 .and_then(|key| key.rsplit_once(':'))
                 .map(|(_, hash)| hash.to_owned()),
         }
+    }
+
+    /// The same mail in another folder.
+    pub fn moved_to(self, place: ImapMessageFetchRef) -> Self {
+        Self { place, ..self }
     }
 }
 

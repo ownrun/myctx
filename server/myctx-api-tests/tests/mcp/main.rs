@@ -10,6 +10,7 @@ mod core_flows;
 mod email_and_archive;
 mod file_text;
 mod imports;
+mod mail_changes;
 mod passwords;
 mod protocol;
 mod reading;
@@ -364,6 +365,32 @@ async fn assistants_that_import() -> Result<()> {
 #[tokio::test]
 async fn a_whole_thread() -> Result<()> {
     with_server(async |env| imports::a_whole_thread(env).await).await
+}
+
+#[tokio::test]
+async fn mails_go_to_the_archive_and_back() -> Result<()> {
+    with_server(async |env| mail_changes::mails_go_to_the_archive_and_back(env).await).await
+}
+
+#[tokio::test]
+async fn copies_of_a_mail_go_back_to_their_own_folders() -> Result<()> {
+    with_server(async |env| mail_changes::copies_of_a_mail_go_back_to_their_own_folders(env).await)
+        .await
+}
+
+#[tokio::test]
+async fn a_move_ends_without_its_caller() -> Result<()> {
+    with_server(async |env| mail_changes::a_move_ends_without_its_caller(env).await).await
+}
+
+#[tokio::test]
+async fn who_may_change_a_mailbox() -> Result<()> {
+    with_server(async |env| mail_changes::who_may_change_a_mailbox(env).await).await
+}
+
+#[tokio::test]
+async fn records_count_for_a_moved_mail() -> Result<()> {
+    with_server(async |env| mail_changes::records_count_for_a_moved_mail(env).await).await
 }
 
 #[tokio::test]

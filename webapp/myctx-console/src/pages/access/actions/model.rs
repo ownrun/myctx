@@ -1,6 +1,6 @@
 //! The words for what an assistant did. The records stand between the two parts, as links.
-use myctx_console_api::access::{ActionEffectView, ActionRecordView, ActionView};
-use myctx_types::{CallAction, CircleName, LinkRelation, RecordUuid, Username};
+use myctx_console_api::access::{ActionEffectView, ActionMailView, ActionRecordView, ActionView};
+use myctx_types::{CallAction, CircleName, LinkRelation, MailChangeState, RecordUuid, Username};
 
 /// A change, or what followed from one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +14,7 @@ pub struct Change {
     pub from: Option<String>,
     pub to: Option<String>,
     pub changed: Vec<String>,
+    pub mails: Vec<ActionMailView>,
 }
 
 impl Change {
@@ -28,6 +29,7 @@ impl Change {
             from: action.from.clone(),
             to: action.to.clone(),
             changed: action.changed.clone(),
+            mails: action.mails.clone(),
         }
     }
 
@@ -42,6 +44,7 @@ impl Change {
             from: None,
             to: effect.to,
             changed: Vec::new(),
+            mails: Vec::new(),
         }
     }
 
@@ -77,6 +80,8 @@ impl Change {
             CallAction::Link if !self.changed.is_empty() => "Changed the note on the link from",
             CallAction::Link => "Linked",
             CallAction::Unlink => "Removed the link from",
+            CallAction::ArchiveMail => return self.moved("Archived", "archive"),
+            CallAction::UnarchiveMail => return self.moved("Moved back", "move back"),
         }
         .to_string()
     }
@@ -121,8 +126,32 @@ impl Change {
             | CallAction::Archive
             | CallAction::Restore
             | CallAction::Delete => None,
+            CallAction::ArchiveMail | CallAction::UnarchiveMail => to("in"),
         }
         .unwrap_or_default()
+    }
+
+    fn moved(&self, done_word: &str, word: &str) -> String {
+        let all = self.mails.len();
+        let mails = if all == 1 { "mail" } else { "mails" };
+        let done = |mail: &&ActionMailView| mail.state == MailChangeState::Done;
+        match self.mails.iter().filter(done).count() {
+            // The details went with the account.
+            _ if all == 0 => format!("{done_word} mails"),
+            0 => format!("Tried to {word} {all} {mails}"),
+            done if done < all => format!("{done_word} {done} of {all} {mails}"),
+            _ => format!("{done_word} {all} {mails}"),
+        }
+    }
+
+    /// The button that moves the mails of this call back, if any can still be in the archive.
+    pub fn move_back_label(&self) -> Option<String> {
+        let some = self.mails.iter().filter(|mail| mail.can_move_back).count();
+        match self.mails.len() {
+            _ if some == 0 => None,
+            all if some < all => Some(format!("Move {some} of {all} back")),
+            _ => Some("Move back".to_string()),
+        }
     }
 
     /// The records of a call that archived several and that can still come back, with their revisions.
@@ -190,6 +219,7 @@ mod tests {
             from: None,
             to: None,
             changed: Vec::new(),
+            mails: Vec::new(),
         }
     }
 
@@ -295,6 +325,54 @@ mod tests {
         .into_iter()
         .for_each(|(change, expected)| assert_eq!(words(&change), expected));
         Ok(())
+    }
+
+    #[test]
+    fn mails_are_counted_by_what_happened() {
+        let mail = |state, can_move_back| ActionMailView {
+            subject: Some("Offer".to_string()),
+            sender: None,
+            state,
+            can_move_back,
+        };
+        let of = |action, mails| Change {
+            records: Vec::new(),
+            to: Some("Gmail".to_string()),
+            mails,
+            ..change(action)
+        };
+        let (done, failed, unknown) = (
+            mail(MailChangeState::Done, true),
+            mail(MailChangeState::Failed, false),
+            mail(MailChangeState::Unknown, true),
+        );
+        [
+            (
+                of(CallAction::ArchiveMail, Vec::new()),
+                "Archived mails in Gmail",
+                None,
+            ),
+            (
+                of(CallAction::ArchiveMail, vec![done.clone()]),
+                "Archived 1 mail in Gmail",
+                Some("Move back"),
+            ),
+            (
+                of(CallAction::ArchiveMail, vec![done, failed.clone(), unknown]),
+                "Archived 1 of 3 mails in Gmail",
+                Some("Move 2 of 3 back"),
+            ),
+            (
+                of(CallAction::UnarchiveMail, vec![failed.clone(), failed]),
+                "Tried to move back 2 mails in Gmail",
+                None,
+            ),
+        ]
+        .into_iter()
+        .for_each(|(change, words, button)| {
+            assert_eq!(format!("{}{}", change.before(), change.after()), words);
+            assert_eq!(change.move_back_label().as_deref(), button);
+        });
     }
 
     #[test]

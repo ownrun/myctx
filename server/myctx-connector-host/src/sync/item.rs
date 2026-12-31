@@ -1,7 +1,7 @@
 //! The texts that stand for an item or a place in a list outside of the server.
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use myctx_caller::ServiceError;
+use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{ConnectedAccountItem, ConnectedAccountItemError, ConnectedAccountUuid};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -25,6 +25,25 @@ pub(super) fn open_item(
     Ok(from_text(item.as_str()).ok_or(ConnectedAccountItemError)?)
 }
 
+/// The same for the items of one call, which must all be of one connected account.
+pub(super) fn open_items_of_one_account(
+    items: &[ConnectedAccountItem],
+    max: usize,
+) -> Result<(ConnectedAccountUuid, Vec<ItemRef>), ServiceError> {
+    let invalid = |text| ServiceError::tool(ErrorCode::InvalidInput, text);
+    let opened = items.iter().map(open_item).collect::<Result<Vec<_>, _>>()?;
+    let id = match opened.first() {
+        Some((id, _)) if opened.len() <= max => *id,
+        _ => return Err(invalid(format!("`items` takes 1 to {max} items."))),
+    };
+    if opened.iter().any(|(other, _)| *other != id) {
+        return Err(invalid(
+            "All `items` must be from one connected account.".to_owned(),
+        ));
+    }
+    Ok((id, opened.into_iter().map(|(_, item)| item).collect()))
+}
+
 /// The connected account that an item names. Anybody can write such a text, so this proves nothing.
 pub fn account_of_item(item: &ConnectedAccountItem) -> Result<ConnectedAccountUuid, ServiceError> {
     Ok(open_item(item)?.0)
@@ -43,7 +62,6 @@ pub(super) fn from_text<T: DeserializeOwned>(text: &str) -> Option<T> {
 
 #[cfg(test)]
 mod tests {
-    use myctx_caller::ErrorCode;
     use serde_json::json;
 
     use super::*;

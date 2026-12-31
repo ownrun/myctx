@@ -4,7 +4,8 @@ use myctx_caller::{ErrorCode, ServiceError};
 use myctx_secret::SecretText;
 use myctx_types::{
     AccountAccess, ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind,
-    EmailImportStatus, ExternalKey, ImportEmailStatus, RecordUuid, SyncMode, SyncPart,
+    EmailImportStatus, ExternalKey, ImportEmailStatus, MailAction, MailChangeState, RecordUuid,
+    SyncMode, SyncPart,
 };
 use nutype::nutype;
 use schemars::JsonSchema;
@@ -99,7 +100,7 @@ pub struct GetConnectedItemInput {
     pub item: String,
     /// 100..=40000 in all (default 8000, for a thread 40000).
     pub max_text_chars: Option<u32>,
-    /// Only for a mail: its whole conversation, also from the inbox, sent mails and archive.
+    /// Only for a mail.
     pub thread: Option<bool>,
 }
 
@@ -215,7 +216,6 @@ pub struct ImportConnectedItemsInput {
     pub save_files: Option<bool>,
     /// Only these, by `index`, of one mail.
     pub attachment_indices: Option<Vec<usize>>,
-    /// Document to link.
     pub link_to_id: Option<String>,
     pub link_relation: Option<String>,
     pub link_note: Option<String>,
@@ -272,11 +272,36 @@ pub struct ManageConnectedAccountInput {
     pub host_or_url: Option<String>,
     /// IMAP login, no passwords.
     pub username: Option<String>,
-    /// Default `manual` (Feed triage); set `auto` only if user asks.
+    /// Default `manual`. `auto` only if the person asks.
     pub sync_mode: Option<SyncMode>,
     pub enabled: Option<bool>,
-    /// To dismiss or undismiss, of one connected account.
+    /// Of one account.
     pub items: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMailInput {
+    pub action: MailAction,
+    /// 1..=100, of one account.
+    pub items: Vec<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ManageMailOutput {
+    /// In the order of `items`.
+    pub results: Vec<ManageMailResult>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ManageMailResult {
+    pub item: ConnectedAccountItem,
+    pub result: MailChangeState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_item: Option<ConnectedAccountItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// It has the token of a draft.

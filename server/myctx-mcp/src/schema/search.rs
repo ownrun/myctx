@@ -39,7 +39,6 @@ impl SearchPlace {
 pub struct SearchInput {
     /// Omit for the newest.
     pub query: Option<String>,
-    /// Default `myctx`.
     #[serde(rename = "in")]
     pub places: Option<Vec<SearchPlace>>,
     /// Only this connected account, without `in`.
@@ -56,7 +55,6 @@ pub struct SearchInput {
     pub folder: Option<String>,
     /// Of the copy in myctx.
     pub status: Option<ConnectedAccountStatusFilter>,
-    /// Default both.
     pub kind: Option<RecordKind>,
     pub space: Option<String>,
     /// This prefix and below.

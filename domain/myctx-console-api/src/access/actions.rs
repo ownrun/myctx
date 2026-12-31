@@ -1,6 +1,7 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AgentId, CallAction, CallUuid, CircleName, LinkRelation, RecordKind, RecordUuid, Username,
+    AgentId, CallAction, CallUuid, CircleName, LinkRelation, MailChangeState, RecordKind,
+    RecordUuid, Username,
 };
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +49,24 @@ pub struct ActionView {
     pub reason: Option<String>,
     /// The person allowed it with a click.
     pub allowed: bool,
+    /// Of a call that changed mails in a mailbox. `to` is the name of its account.
+    pub mails: Vec<ActionMailView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionMailView {
+    /// Missing after 90 days, like the sender.
+    pub subject: Option<String>,
+    pub sender: Option<String>,
+    pub state: MailChangeState,
+    pub can_move_back: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovedBackResponse {
+    pub moved: usize,
+    /// Why others did not move, each reason once.
+    pub errors: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1144,7 +1144,7 @@ async fn new_names_for_connected_accounts_keep_every_row() -> Result<()> {
             let all = format!(
                 "SELECT string_agg(r::text, chr(10) ORDER BY r) FROM (
                    SELECT replace(replace(r::text, '{name}_id', 'ID'), 'use_{name}s', 'USE')::jsonb FROM (
-                     SELECT to_jsonb(t) - 'assistant_access' FROM ingest.{name}s t UNION ALL SELECT to_jsonb(t) FROM ingest.password_lists t
+                     SELECT to_jsonb(t) - 'assistant_access' - 'changes_explained_at' FROM ingest.{name}s t UNION ALL SELECT to_jsonb(t) FROM ingest.password_lists t
                      UNION ALL SELECT to_jsonb(t) FROM ingest.password_sign_ins t UNION ALL SELECT to_jsonb(t) FROM mcp.setup_drafts t
                      {switch}) AS t (r)) AS t (r)"
             );
@@ -1160,6 +1160,54 @@ async fn new_names_for_connected_accounts_keep_every_row() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         assert_eq!(rows(&owner, "connected_account", "").await?, others);
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
+// The person let assistants only read in the accounts from before. And only the rows know where a moved mail was.
+#[tokio::test]
+async fn an_old_account_waits_until_the_person_knows_about_changes() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect_owner(db).await?;
+        let before = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20270122000001),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &before).await?;
+        let add = "INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
+                     SELECT id, $1, 'imap', '{}', decode('02' || repeat('00', 48), 'hex') FROM context.users";
+        sqlx::raw_sql("INSERT INTO context.users (username) VALUES ('alice')")
+            .execute(&owner)
+            .await?;
+        sqlx::query(add).bind("Old").execute(&owner).await?;
+        owner.close().await;
+        db.prepare().await?;
+
+        let owner = connect_owner(db).await?;
+        sqlx::query(add).bind("New").execute(&owner).await?;
+        let explained: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT name::text, changes_explained_at IS NOT NULL FROM ingest.connected_accounts ORDER BY name",
+        )
+        .fetch_all(&owner)
+        .await?;
+        assert_eq!(explained, [("New".to_owned(), true), ("Old".to_owned(), false)]);
+
+        sqlx::raw_sql(
+            "INSERT INTO ingest.mail_changes (id, connected_account_id, action)
+               SELECT uuidv7(), id, 'archive' FROM ingest.connected_accounts WHERE name = 'New'",
+        )
+        .execute(&owner)
+        .await?;
+        let refused = cmd_revert(&owner, &before).await.err().context("it was undone")?;
+        assert!(format!("{refused:#}").contains("has moved mails"), "{refused:#}");
+        sqlx::raw_sql("DELETE FROM ingest.mail_changes").execute(&owner).await?;
+        cmd_revert(&owner, &before).await?;
         owner.close().await;
         Ok(())
     })

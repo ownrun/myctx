@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
 use myctx_console_api::access::{
-    ActionAssistantView, ActionEffectView, ActionRecordView, ActionView, ActionsResponse,
+    ActionAssistantView, ActionEffectView, ActionMailView, ActionRecordView, ActionView,
+    ActionsResponse, MovedBackResponse,
 };
 use myctx_console_api::records::{ChangedRecordsResponse, RecordChangeView};
 use myctx_console_tests::fixtures::{
@@ -12,7 +13,9 @@ use myctx_console_tests::fixtures::{
     empty_records_response, signed_in_me,
 };
 use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_types::{AgentId, CallAction, CallUuid, LinkRelation, RecordKind, RecordUuid, Username};
+use myctx_types::{
+    AgentId, CallAction, CallUuid, LinkRelation, MailChangeState, RecordKind, RecordUuid, Username,
+};
 use serde_json::json;
 use tokio::sync::watch;
 
@@ -47,6 +50,7 @@ fn action(action: CallAction, records: Vec<ActionRecordView>) -> Result<ActionVi
         effects: Vec::new(),
         reason: None,
         allowed: false,
+        mails: Vec::new(),
     })
 }
 
@@ -332,5 +336,85 @@ async fn restore_all_says_if_everything_was_back_already() -> Result<()> {
         .eval_json("document.activeElement.getAttribute('role')")
         .await?;
     assert_eq!(focused, "checkbox");
+    page.close().await
+}
+
+#[tokio::test]
+async fn archived_mails_move_back() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    sign_in(&page).await?;
+    let mail = |subject: &str, state, can_move_back| ActionMailView {
+        subject: Some(subject.to_string()),
+        // A mail without a subject has no sender here either.
+        sender: Some(
+            if subject.is_empty() {
+                ""
+            } else {
+                "news@example.com"
+            }
+            .to_string(),
+        ),
+        state,
+        can_move_back,
+    };
+    let mut archived = action(CallAction::ArchiveMail, Vec::new())?;
+    archived.to = Some("Mail".to_string());
+    archived.mails = vec![
+        mail("Offer", MailChangeState::Done, true),
+        mail("", MailChangeState::Failed, false),
+        mail("Invoice", MailChangeState::Unknown, true),
+    ];
+    let path = format!("**/api/actions/{}/move-back", archived.id);
+    let moved = Arc::new(AtomicBool::new(false));
+    let is_moved = Arc::clone(&moved);
+    page.route("**/api/actions*", move |_| {
+        let mut action = archived.clone();
+        if is_moved.load(Ordering::Acquire) {
+            let mails = action.mails.iter_mut();
+            mails.for_each(|mail| mail.can_move_back = false);
+        }
+        std::future::ready(RouteAction::json(ActionsResponse {
+            actions: vec![action],
+            next_cursor: None,
+        }))
+    })
+    .await?;
+    page.route(path, move |req| {
+        if req.method != "POST" || !req.has_csrf("fixture") {
+            let error = api_error_with_code("Not a click", "invalid");
+            return std::future::ready(RouteAction::json_status(400, error));
+        }
+        moved.store(true, Ordering::Release);
+        std::future::ready(RouteAction::json(MovedBackResponse {
+            moved: 1,
+            errors: vec!["It is not in the archive.".to_string()],
+        }))
+    })
+    .await?;
+
+    page.goto(&env.url("/?tab=actions")).await?;
+    let row = page
+        .locator(".action-row")
+        .filter_has_text("Archived 1 of 3 mails in Mail");
+    row.wait_for().await?;
+    for text in [
+        "Offer",
+        "No subject",
+        "(did not move)",
+        "(nobody knows if it moved)",
+    ] {
+        row.get_by_text(text).wait_for().await?;
+    }
+    let text = row.inner_text().await?;
+    assert!(!text.contains("No subject \u{00B7}"), "{text}");
+    page.screenshots("actions-mails").await?;
+    let back = page.get_by_role("button", Some(NameMatch::exact("Move 2 of 3 back")));
+    back.click().await?;
+    page.get_by_text("Moved back: 1. It is not in the archive.")
+        .wait_for()
+        .await?;
+    back.wait_for_detached().await?;
+    row.wait_for().await?;
     page.close().await
 }

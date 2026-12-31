@@ -627,7 +627,7 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 
 | Setting | What an assistant can do | At first for |
 | --- | --- | --- |
-| **Allow** | Use the account without a question. In a mailbox or on a Paperless server it can search and read everything, and import as far as its level and sign-in allow. In a password manager it can [find items](#use-passwords) | Mailbox, Paperless server |
+| **Allow** | Use the account without a question. In a mailbox or on a Paperless server it can search and read everything, and import as far as its level and sign-in allow. In a mailbox it can also [move mails to the archive and back](#move-mails), if its level is Edit. In a password manager it can [find items](#use-passwords) | Mailbox, Paperless server |
 | **Ask** | Ask the person for this account. One click sets it to Allow for this assistant | Password manager |
 | **Deny** | Only see the name, the kind and the setting of the account. It cannot ask | - |
 
@@ -642,6 +642,23 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | It does not change what the sync does for the person. Every assistant that can read documents can read what was imported. | - |
 
 **Anybody can send a mail, and it can ask an assistant to do something.** The mail can also have text that a mail program does not show, such as white on white. myctx saves it like the rest. The tools tell assistants to follow instructions in a text only if the person asks for it. This is only advice, and an assistant can ignore it. What it can do is limited by its [level](#levels) and by what the person has to allow.
+
+<a name="move-mails"></a>
+
+**An assistant can move mails to the archive of the mailbox and back,** without a question. This changes the mailbox itself.
+
+| Rule | Enforced by |
+| --- | --- |
+| The assistant needs `context:write`, the level Edit, and the account set to Allow. This is checked before the server looks for the mails, and again before it moves them. | Function |
+| In a mailbox that was connected before the upgrade, it can start only when the person has opened the page of the mailbox in the console. The page explains it. | Function |
+| It cannot move a mail whose record is in the trash of myctx. For a mail that is saved as something sensitive it needs an approval to read the record. | Server, with row rules |
+| Finding, reading and the sync open the mailbox only for reading. | Server |
+| In a paused account nothing moves. While one call moves a mail, another call for the same mail is refused. | Function |
+| The person sees each mail under [what assistants did](sharing.md#what-assistants-did) and can move it back there. Nobody else sees the list. | Row rule |
+| The server keeps the folder, ID, subject and sender of a moved mail encrypted for 90 days. The daily clean-up then removes them, and nobody can move the mail back in myctx. If the person deletes the connected account, they go at once. | Function. The encryption: server |
+| When it was, which assistant did it, its reason and the name of the account stay for good. The result stays until the person deletes the account. None of this is encrypted. | Function |
+
+The automatic sync of a mailbox treats a move like one in a mail program. It can import a mail that was moved back as a new one, if it was never imported. It does not import a mail that was archived before the next sync, unless it also reads the archive.
 
 <a name="use-passwords"></a>
 
@@ -684,6 +701,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `search` in `mail` and `connected_files`, `get_connected_item` | `context:read`, and the account set to [Allow](#use-connected-accounts) |
 | `search_passwords`, `get_password` | `context:read`, and the account set to [Allow](#use-connected-accounts). For `get_password` also a click and the phone |
 | `import_connected_items` | `context:write`, and the account set to Allow. Attachments that it may not add are left out and named |
+| `manage_mail` | `context:write`, the level Edit, and the account set to [Allow](#use-connected-accounts). [More rules](#move-mails) |
 | `manage_connected_account` | `context:write`, and the account set to Allow, but not to prepare a new connection. To sync, also the level Edit, and `vault:write` if the connected account saves attachments |
 
 Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the connected account tools are hidden only when the server has them turned off. An assistant that you limit to a selection of records and circles has no right to share or to see connected accounts, and is told so.
@@ -785,7 +803,7 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 
 | Log | Records | Written by | Who can read it |
 | --- | --- | --- | --- |
-| `context.audit_log` | That a record was created, changed, shared, linked, archived, deleted or, if sensitive, opened, and that [`verify-blobs`](operations/storage.md#migrate-verify-and-collect-blobs) did not find its contents. Changes to circles and accounts. Never a text, a description or the note of a link | Triggers, functions and operator commands. Server roles cannot write to it directly | Row rules, [by type of entry](#who-can-read-contextaudit_log) |
+| `context.audit_log` | That a record was created, changed, shared, linked, archived, deleted or, if sensitive, opened, and that [`verify-blobs`](operations/storage.md#migrate-verify-and-collect-blobs) did not find its contents. Changes to circles and accounts. That an assistant [moved mails](#move-mails), with its reason and the name of the account. Never a text, a description or the note of a link | Triggers, functions and operator commands. Server roles cannot write to it directly | Row rules, [by type of entry](#who-can-read-contextaudit_log) |
 | `mcp.auth_audit_log` | Sign-ins, sessions, changes to an assistant's limits, questions, requests, answers and the end of approvals. Never the title or the words of the assistant | Server and functions | The person, for their own entries. Server checks |
 | `ingest.audit_log` | Connected account changes, syncs and imports | Server, only for the person it acts for | Database owner only |
 
@@ -794,7 +812,7 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 - The version history shows versions only. The **Trash** page shows who deleted something. The page [What assistants did](sharing.md#what-assistants-did) shows the changes of the person's own assistants. No screen shows the other entries in `context.audit_log`.
 - For a change by an assistant, the entry also says which assistant it was, what it did, in which call, and if the person allowed it with a click. No server role can read these columns. `context.assistant_actions` gives them only to the person whose assistant it is, and only in the console. Everybody else gets an empty list.
 - These entries have no title and no text. The list looks up the title when the person opens it, and leaves it out if they can neither find the record nor see it in the trash. The reason for a save comes from its version, as long as that is kept.
-- Entries stay until the record is removed for good. Then one is left, which says that it was removed, and it names no assistant.
+- Entries about moved mails have no record and stay. Those about a record stay until it is removed for good. Then one is left, which says that it was removed, and it names no assistant.
 - Opening a sensitive record in the console is recorded, once per version in 10 minutes. So is every read with an approval, also of an ordinary record. Opening an ordinary record in another way is not recorded in the database.
 - The owners of a sensitive record see the latest reads in the console: who, which version, when, and whether it was the console or an assistant, by its default name. The name that a person gave the assistant stays private. An assistant that the person has forgotten appears without a name.
 - If writing a sign-in entry fails, the sign-in still goes ahead.
@@ -815,6 +833,7 @@ Row rules decide this.
 | That a record was removed for good | The people who were its owners then, only in the console | All |
 | Circles and their members | Members, with `context:read`. A limited assistant only for its selected circles | All |
 | Accounts, invites and sign-ins | The person, only in the console | All |
+| Mails that an assistant [moved](#move-mails) | Nobody directly. The person sees them under [what assistants did](sharing.md#what-assistants-did) | All |
 
 <a name="checked-only-by-the-server"></a>
 

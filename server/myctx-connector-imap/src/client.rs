@@ -22,6 +22,9 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::{self, pki_types::ServerName};
 
 use crate::conversation::{ConversationRequest, FoundConversation, find_conversation};
+use crate::moves::{
+    FindToMove, MailMove, MailMoved, MovableMail, find_to_move, move_mails, not_tried,
+};
 use crate::settings::ImapCursor;
 
 /// `async-imap` logs passwords and emails at trace level, so `log/max_level_debug` compiles that out.
@@ -197,6 +200,33 @@ pub trait ImapTransport: Send + Sync {
                 "find_conversation is not implemented for this ImapTransport"
             )))
         })
+    }
+
+    /// Only reads. One result for each mail, in the same order.
+    fn find_to_move<'a>(
+        &'a self,
+        _cfg: &'a MailSettings,
+        _creds: &'a MailLogin,
+        _request: &'a FindToMove<'a>,
+        _allowed_private_hosts: &'a [Host],
+    ) -> BoxFuture<'a, Result<Vec<Result<MovableMail, ConnectorError>>, ConnectorError>> {
+        Box::pin(async {
+            Err(ConnectorError::Other(anyhow::anyhow!(
+                "find_to_move is not implemented for this ImapTransport"
+            )))
+        })
+    }
+
+    /// Changes the mailbox. One result for each mail, in the same order.
+    fn move_mails<'a>(
+        &'a self,
+        _cfg: &'a MailSettings,
+        _creds: &'a MailLogin,
+        moves: &'a [MailMove],
+        _deadline: TokioInstant,
+        _allowed_private_hosts: &'a [Host],
+    ) -> BoxFuture<'a, Vec<MailMoved>> {
+        Box::pin(async { moves.iter().map(|_| not_tried()).collect() })
     }
 }
 
@@ -464,10 +494,7 @@ impl ImapTransport for LiveImapTransport {
     ) -> BoxFuture<'a, Result<FoundConversation, ConnectorError>> {
         Box::pin(async move {
             let deadline = TokioInstant::now() + time;
-            let connect = connect_and_login_app(cfg, creds, allowed_private_hosts);
-            let mut session = timeout_at(deadline, connect).await.map_err(|_elapsed| {
-                ConnectorError::unavailable(Reason::TimedOut, "The mailbox did not answer in time.")
-            })??;
+            let mut session = connect_before(deadline, cfg, creds, allowed_private_hosts).await?;
             let request = ConversationRequest {
                 mail,
                 folders: &cfg.folders,
@@ -477,6 +504,51 @@ impl ImapTransport for LiveImapTransport {
             find_conversation(&mut session, &request).await
         })
     }
+
+    fn find_to_move<'a>(
+        &'a self,
+        cfg: &'a MailSettings,
+        creds: &'a MailLogin,
+        request: &'a FindToMove<'a>,
+        allowed_private_hosts: &'a [Host],
+    ) -> BoxFuture<'a, Result<Vec<Result<MovableMail, ConnectorError>>, ConnectorError>> {
+        Box::pin(async move {
+            let mut session =
+                connect_before(request.deadline, cfg, creds, allowed_private_hosts).await?;
+            find_to_move(&mut session, request).await
+        })
+    }
+
+    fn move_mails<'a>(
+        &'a self,
+        cfg: &'a MailSettings,
+        creds: &'a MailLogin,
+        moves: &'a [MailMove],
+        deadline: TokioInstant,
+        allowed_private_hosts: &'a [Host],
+    ) -> BoxFuture<'a, Vec<MailMoved>> {
+        Box::pin(async move {
+            match connect_before(deadline, cfg, creds, allowed_private_hosts).await {
+                Ok(mut session) => move_mails(&mut session, moves, deadline).await,
+                Err(error) => {
+                    tracing::warn!(%error, "a mailbox could not be opened to move mails");
+                    moves.iter().map(|_| not_tried()).collect()
+                }
+            }
+        })
+    }
+}
+
+async fn connect_before(
+    deadline: TokioInstant,
+    cfg: &MailSettings,
+    creds: &MailLogin,
+    allowed_private_hosts: &[Host],
+) -> Result<ImapSession, ConnectorError> {
+    let connect = connect_and_login_app(cfg, creds, allowed_private_hosts);
+    timeout_at(deadline, connect).await.map_err(|_elapsed| {
+        ConnectorError::unavailable(Reason::TimedOut, "The mailbox did not answer in time.")
+    })?
 }
 
 pub(crate) const SEARCH_FIELDS: &str = "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER])";

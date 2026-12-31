@@ -1,6 +1,6 @@
 # Let assistants work with connected accounts
 
-**Accepted.** The new words and the setting for each account are built so far. This page says how the rest will work. [Building it](#building) says what is there already and what is missing.
+**Accepted.** A part of it is built. [Building it](#building) says what is there already and what is missing.
 
 A user connects a mailbox, a Paperless server or a password manager to myctx once. From then on they work with it through their assistants, in the
 chat, and not by hand. The assistants never get the password that
@@ -223,14 +223,15 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 
 ## 6. Building it
 
-Assistants can already find, read and import, hide items or show them again, test, start the sync of a mailbox, and
-read a secret after the user allowed it. The rest is missing. Each step is useful alone:
+Assistants can already find, read and import, move mails to the archive and back, hide items or show them again, test,
+start the sync of a mailbox, and read a secret after the user allowed it. The rest is missing. Each step is useful alone:
 
 1. **The new words.** This is built. The old names of the tools are refused, and the answer says the new ones. In the settings, the commands and the links they still
    work.
 2. **Assistants see the accounts, and each account has Allow, Ask or Deny.** This is built. [Permissions](../permissions.md#use-connected-accounts) has
    the rules. If the user ends the limit of an assistant to some records, the settings count for it again.
-3. **Mail:** pull a whole thread, archive, delete, save a draft. The thread is built.
+3. **Mail:** pull a whole thread, archive, delete, save a draft. The thread and the archive are built. myctx keeps the folder, ID, subject and sender of a
+   moved mail encrypted for 90 days, and the user can move it back for that long.
 4. **Paperless:** upload and delete.
 5. **Send a mail.**
 6. **Save a new login.** First we check that the password manager lets myctx add one after the approval on the phone.

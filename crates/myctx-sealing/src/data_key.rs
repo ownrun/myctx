@@ -6,7 +6,8 @@ use hkdf::{Hkdf, InvalidLength};
 use hmac::{Hmac, Mac as _};
 use myctx_secret::{SecretBytes, SecretKey};
 use myctx_types::{
-    ConnectedAccountEndpoint, ConnectedAccountUuid, RecordText, RecordUuid, UserId, VersionUuid,
+    ConnectedAccountEndpoint, ConnectedAccountUuid, MailChangeUuid, RecordText, RecordUuid, UserId,
+    VersionUuid,
 };
 use nutype::nutype;
 use sha2::Sha256;
@@ -149,6 +150,23 @@ impl DataKey {
         readable(&self.open(&upload_place(file), sealed)?)
     }
 
+    /// Encrypt what is needed to move a mail back. The server of its mailbox can change, so it is no part of the place.
+    pub fn seal_mail_change(
+        &self,
+        change: MailChangeUuid,
+        mail: &SecretBytes,
+    ) -> Result<SealedValue, SealError> {
+        self.seal(&mail_change_place(change), mail.expose())
+    }
+
+    pub fn open_mail_change(
+        &self,
+        change: MailChangeUuid,
+        sealed: &SealedValue,
+    ) -> Result<SecretBytes, OpenError> {
+        self.open(&mail_change_place(change), sealed)
+    }
+
     /// Encrypt a login, or another part of a connected account.
     pub fn seal_login(
         &self,
@@ -242,6 +260,10 @@ fn text_place(record: RecordUuid) -> Vec<u8> {
 
 fn upload_place(file: VersionUuid) -> Vec<u8> {
     format!("myctx:upload:{file}").into_bytes()
+}
+
+fn mail_change_place(change: MailChangeUuid) -> Vec<u8> {
+    format!("myctx:mail-change:{change}").into_bytes()
 }
 
 /// Two places never look the same as long as no name of a part has the name of a connector with a colon in it, such as `imap:`,

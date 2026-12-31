@@ -9,8 +9,8 @@
 //! - The old addresses `POST /api/logout` and `/api/auth/sessions/revoke-all`.
 
 use myctx_types::{
-    AgentId, CircleName, ConnectedAccountUuid, QuestionUuid, RecordOrVersionUuid, RecordUuid,
-    SessionUuid, UploadUuid, Username,
+    AgentId, CallUuid, CircleName, ConnectedAccountUuid, QuestionUuid, RecordOrVersionUuid,
+    RecordUuid, SessionUuid, UploadUuid, Username,
 };
 
 use crate::access::*;
@@ -119,6 +119,10 @@ endpoints! {
     pub const LIST_ACTIONS:
         Endpoint<(), ActionsQuery, NoBody, ActionsResponse> =
         Endpoint::get("/api/actions");
+    /// The mails that one call moved to the archive.
+    pub const MOVE_MAILS_BACK:
+        Endpoint<CallUuid, (), EmptyJson, MovedBackResponse> =
+        Endpoint::post("/api/actions/{id}/move-back");
 
     // Finding records
 
@@ -295,6 +299,10 @@ endpoints! {
     pub const SET_ACCOUNT_ACCESS:
         Endpoint<ConnectedAccountUuid, (), AccountAccessRequest, ConnectedAccountEnvelope> =
         Endpoint::put("/api/connected-accounts/{id}/access");
+    /// The person has seen that assistants can also change mails in it.
+    pub const EXPLAIN_MAIL_CHANGES:
+        Endpoint<ConnectedAccountUuid, (), EmptyJson, ConnectedAccountEnvelope> =
+        Endpoint::post("/api/connected-accounts/{id}/explained");
     pub const SET_ASSISTANT_ACCOUNT:
         Endpoint<(ConnectedAccountUuid, AgentId), (), AssistantAccountRequest, ConnectedAccountEnvelope> =
         Endpoint::put("/api/connected-accounts/{id}/assistants/{agent}");

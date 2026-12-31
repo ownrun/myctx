@@ -338,9 +338,8 @@ For example, a message with a PDF arrives in Mom's mailbox:
 
 - **The names are used everywhere:** in the crates, the modules, the SQL files, the tables, the
   settings, the console and the tools.
-- **Sending needs a permission of its own.** The first connectors change nothing in the other system, and
-  who turned on "Use connected accounts" for an assistant only agreed to search and import. The first connector that
-  sends decides how a person allows it, and when they have to confirm.
+- **An action in the other system follows the setting of the account.** [Decision 0022](0022-connected-accounts.md#replaced)
+  says which actions ask the person first. It replaced the rule here that sending needs a permission of its own.
 - **Records never call a connector.** If a change of a record has to go out, `myctx-connector-host` looks for
   it, as search does for its index. So the arrows stay as they are, although data goes both ways.
 

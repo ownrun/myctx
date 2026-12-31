@@ -4,15 +4,15 @@ use myctx_console_api::access::{
     AgentRecordsView, AgentView, AnswerQuestionRequest, AnswerQuestionResponse,
     ChangeAccessRequest, CircleEnvelope, CirclesListQuery, CirclesListResponse,
     ConfirmCircleRequest, CreateCircleRequest, EndedApprovalsResponse, InactiveAgentView,
-    InviteCircleMemberRequest, LeaveRecordsRequest, MoveRecordsRequest, NewAgentDefaults,
-    OpenQuestionView, OptionalReasonRequest, QuestionView, RecordAgentView, RecordReadView,
-    RemoveCircleMemberResponse, SetRoleRequest, UpdateCircleRequest,
+    InviteCircleMemberRequest, LeaveRecordsRequest, MoveRecordsRequest, MovedBackResponse,
+    NewAgentDefaults, OpenQuestionView, OptionalReasonRequest, QuestionView, RecordAgentView,
+    RecordReadView, RemoveCircleMemberResponse, SetRoleRequest, UpdateCircleRequest,
 };
 use myctx_console_api::connected_accounts::PasswordRequestView;
 use myctx_console_api::endpoint::EmptyJson;
 use myctx_console_api::{OkResponse, endpoints};
 use myctx_types::{
-    AgentId, AgentName, AuditReason, CircleName, QuestionUuid, RecordUuid, Username,
+    AgentId, AgentName, AuditReason, CallUuid, CircleName, QuestionUuid, RecordUuid, Username,
 };
 
 use super::request::{ApiRequest, RouteGroup};
@@ -220,6 +220,15 @@ impl ConsoleApi {
     /// What the assistants of the person changed.
     pub fn actions(&self, query: &ActionsQuery) -> ApiCall<ActionsResponse> {
         self.call(ApiRequest::get(endpoints::LIST_ACTIONS, (), query))
+    }
+
+    /// Mails that an assistant archived with one call.
+    pub fn move_mails_back(&self, call: CallUuid) -> ApiCall<MovedBackResponse> {
+        self.call(ApiRequest::send(
+            endpoints::MOVE_MAILS_BACK,
+            call,
+            &EmptyJson {},
+        ))
     }
 
     /// What the person allowed and denied an assistant.

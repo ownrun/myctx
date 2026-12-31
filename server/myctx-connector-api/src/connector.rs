@@ -4,13 +4,14 @@ use anyhow::Context as _;
 use myctx_net_guard::Host;
 use myctx_types::{
     BoxFuture, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, DocumentTitle,
-    ExternalKey, SyncPart,
+    ExternalKey, MailAction, SyncPart,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::{
-    ConnectorError, Draft, ItemRef, Login, News, Page, Passwords, Preview, Query, Settings, Thread,
+    ConnectorError, Draft, ItemRef, Login, MailToFind, MailToMove, Moved, News, Page, Passwords,
+    PlannedMove, Preview, Query, Settings, Thread,
 };
 
 /// A sync gives up on a connector that needs longer for one part.
@@ -56,6 +57,11 @@ pub trait Connector: Send + Sync {
 
     /// If its items can belong to a conversation that somebody can read as a whole.
     fn threads(&self) -> Option<&dyn Threads> {
+        None
+    }
+
+    /// If myctx can move its mails to an archive.
+    fn moves(&self) -> Option<&dyn Moves> {
         None
     }
 
@@ -111,6 +117,28 @@ pub trait Threads: Send + Sync {
         item: &'a ItemRef,
         time: Duration,
     ) -> BoxFuture<'a, Result<Thread, ConnectorError>>;
+}
+
+/// The only part of a connector that changes something in the other system.
+pub trait Moves: Send + Sync {
+    /// Looks for mails that somebody wants to move, and changes nothing. Returns one result for each, in the same order.
+    /// Fails if nothing can be moved there.
+    fn find_to_move<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        action: MailAction,
+        mails: &'a [MailToFind],
+        time: Duration,
+    ) -> BoxFuture<'a, Result<Vec<Result<MailToMove, ConnectorError>>, ConnectorError>>;
+
+    /// Moves each of them once, and returns one result for each, in the same order. It starts none in the last quarter of
+    /// `time`.
+    fn move_mails<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        moves: &'a [PlannedMove],
+        time: Duration,
+    ) -> BoxFuture<'a, Vec<Moved>>;
 }
 
 pub trait Usernames {

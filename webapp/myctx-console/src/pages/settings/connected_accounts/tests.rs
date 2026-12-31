@@ -26,6 +26,7 @@ fn connected(id: ConnectedAccountUuid, settings: ConnectorSettings) -> Connected
         consecutive_errors: 0,
         last_error: None,
         assistant_access: AccountAccess::Allow,
+        changes_explained: true,
         assistants: Vec::new(),
     }
 }

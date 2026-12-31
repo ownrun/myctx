@@ -228,7 +228,7 @@ and the [search quality research](research/search-quality.md).
 
 - **`context`**: users, circles, [records](decisions/0019-standalone-files.md#27-tables) (documents and files) with their versions, extracted text, sharing, links, the words and vectors for search, the queue of the worker, assistants with their approvals, and the change log.
 - **`mcp`**: identities, invites, sessions, auth audit.
-- **`ingest`**: connected accounts, their encrypted logins, feed triage.
+- **`ingest`**: connected accounts, their encrypted logins, feed triage, mails that myctx moved in a mailbox.
 - **Blob stores**: immutable contents, [shared by all files that have them](decisions/0015-shared-contents.md), on local disk (plaintext or [encrypted](operations/storage.md#operate-encrypted-local-blob-stores)) or in [encrypted S3](operations/storage.md#operate-encrypted-s3-blob-stores).
 
 PostgreSQL tracks link and draft lifetimes, upload attempts and issuance limits. It stores digests of link tokens. Opening a sensitive file is logged before the download starts. If PostgreSQL is unavailable, the server returns HTTP 503. Retry after recovery.

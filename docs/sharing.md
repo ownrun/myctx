@@ -64,7 +64,7 @@ A selection never gives the assistant more access than you have. If its level al
 
 **Your mailboxes, Paperless servers and password managers** have a setting of their own. Open **Settings > Connected accounts**, choose the account, and pick one under **What assistants may do**:
 
-- **Allow:** assistants can use the account without asking you. A mailbox and a Paperless server start with this. An assistant can search and read everything there, also login codes in your mail, and anybody can send you a mail with instructions for it.
+- **Allow:** assistants can use the account without asking you. A mailbox and a Paperless server start with this. An assistant can search and read everything there, also login codes in your mail, and anybody can send you a mail with instructions for it. If its level is Edit, it can also move mails to the archive of your mailbox and back.
 - **Ask:** an assistant asks you once before it uses the account, and you allow it with a click. A password manager starts with this.
 - **Deny:** an assistant sees only the name, the kind and the setting of the account, and cannot ask.
 
@@ -142,6 +142,7 @@ Archiving a circle suspends access through it only. When a member leaves and no 
 
 - **Only who can open what** leaves out edits and links. It shows sharing, moving, circles, new records in a circle, restoring, and making something sensitive or ordinary.
 - Each entry links to its documents, files or circle, or to the trash. If one call archived several records, **Restore all** brings back those that nobody has changed since, without another question.
+- For mails that an assistant archived in your mailbox, it shows the subject and sender, and **Move back** puts them back where they were. Both work for 90 days.
 - Only you see the list, and assistants cannot read it. It does not show what an assistant only read, what somebody else's assistant changed, and what is gone for good.
 
 <a name="6-vault-access-and-attachments"></a>

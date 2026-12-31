@@ -21,18 +21,20 @@ use myctx_connector_api::{
 use myctx_connector_bitwarden::BitwardenConnector;
 use myctx_connector_host::Connectors;
 use myctx_connector_imap::{
-    FetchedMessage, FetchedSingleMessage, FolderFetchResult, FoundConversation, FoundMail,
-    ImapCursor, ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapTransport, MailConnector,
+    FetchedMessage, FetchedSingleMessage, FindToMove, FolderFetchResult, FoundConversation,
+    FoundMail, ImapCursor, ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapTransport,
+    MailConnector, MailMove, MailMoved, MovableMail, WantedMail,
 };
 use myctx_connector_paperless::PaperlessConnector;
 use myctx_net_guard::Host;
 use myctx_types::{
-    BoxFuture, ConnectorKind, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MailLogin,
-    MailSettings, ValidationError,
+    BoxFuture, ConnectorKind, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity,
+    MailAction, MailLogin, MailSettings, ValidationError,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify};
+use tokio::time::Instant;
 
 /// The connectors of the server. Only Paperless uses the network: see [`start_paperless`].
 pub fn mock_connectors() -> Connectors {
@@ -325,11 +327,18 @@ pub const WAITING_MAIL_SERVER: &str = "waits.example.com";
 pub static MAIL_WAITS: AtomicBool = AtomicBool::new(false);
 /// The mail server has the question, and it may answer.
 pub static WAITING_MAIL: (Notify, Notify) = (Notify::const_new(), Notify::const_new());
+/// The same two for its next move. They are its own, because the tests run at the same time.
+pub static MOVE_WAITS: AtomicBool = AtomicBool::new(false);
+pub static WAITING_MOVE: (Notify, Notify) = (Notify::const_new(), Notify::const_new());
 
-async fn wait_if_told(cfg: &MailSettings) {
-    if cfg.host == WAITING_MAIL_SERVER && MAIL_WAITS.swap(false, Ordering::Relaxed) {
-        WAITING_MAIL.0.notify_one();
-        WAITING_MAIL.1.notified().await;
+async fn wait_if_told(
+    cfg: &MailSettings,
+    waits: &AtomicBool,
+    (asked, may_answer): &(Notify, Notify),
+) {
+    if cfg.host == WAITING_MAIL_SERVER && waits.swap(false, Ordering::Relaxed) {
+        asked.notify_one();
+        may_answer.notified().await;
     }
 }
 
@@ -377,7 +386,7 @@ fn mock_message(message: &ImapMessageFetchRef) -> Result<FetchedSingleMessage, C
             message.uidvalidity
         )));
     }
-    let raw = match message.uid.get() {
+    let raw = match message.uid.get() % ARCHIVED_UID {
         101 => MAIL_101,
         202 => concat!(
             "From: USCIS <no-reply@uscis.dhs.gov>\r\n",
@@ -574,7 +583,7 @@ impl ImapTransport for MockImapTransport {
             if cfg.host == SLOW_MAIL_SERVER {
                 std::future::pending::<()>().await;
             }
-            wait_if_told(cfg).await;
+            wait_if_told(cfg, &MAIL_WAITS, &WAITING_MAIL).await;
             let folder = match &req.folder {
                 Some(folder) => folder.clone(),
                 None => ImapFolder::parse_or_inbox("").map_err(ValidationError::from)?,
@@ -656,7 +665,7 @@ impl ImapTransport for MockImapTransport {
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, ConnectorError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
-            wait_if_told(cfg).await;
+            wait_if_told(cfg, &MAIL_WAITS, &WAITING_MAIL).await;
             mock_message(message)
         })
     }
@@ -687,7 +696,7 @@ impl ImapTransport for MockImapTransport {
     ) -> BoxFuture<'a, Result<FoundConversation, ConnectorError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
-            wait_if_told(cfg).await;
+            wait_if_told(cfg, &MAIL_WAITS, &WAITING_MAIL).await;
             let replies = [208, 206, 205, 204, 203, 202];
             let uids = match replies.contains(&mail.uid.get()) {
                 true => replies.to_vec(),
@@ -712,6 +721,99 @@ impl ImapTransport for MockImapTransport {
             })
         })
     }
+
+    /// The inbox and the archive always have all mails, so this remembers nothing.
+    fn find_to_move<'a>(
+        &'a self,
+        cfg: &'a MailSettings,
+        creds: &'a MailLogin,
+        request: &'a FindToMove<'a>,
+        _allowed_private_hosts: &'a [Host],
+    ) -> BoxFuture<'a, Result<Vec<Result<MovableMail, ConnectorError>>, ConnectorError>> {
+        Box::pin(async move {
+            check_mock_imap_creds(creds)?;
+            wait_if_told(cfg, &MAIL_WAITS, &WAITING_MAIL).await;
+            let one = |wanted: &WantedMail| {
+                let (place, to) = match request.action {
+                    MailAction::Archive => (wanted.place.clone(), "Archive"),
+                    MailAction::Unarchive => {
+                        if wanted.place.folder.as_str() != "Archive" && wanted.message_id.is_none()
+                        {
+                            return Err(ConnectorError::Invalid(
+                                "This mail is not in the archive.".to_owned(),
+                            ));
+                        }
+                        let to = wanted.back_to.as_ref().map(ImapFolder::as_str);
+                        let to = to.filter(|to| *to != DELETED_FOLDER).unwrap_or("INBOX");
+                        (moved_place(&wanted.place, "Archive")?, to)
+                    }
+                };
+                let raw = mock_message(&place)?.raw_rfc822;
+                Ok(MovableMail {
+                    message_id: Some(format!("mock-{}", place.uid)),
+                    mail: FoundMail {
+                        place,
+                        raw_headers: raw.clone(),
+                        raw: Some(raw),
+                    },
+                    to: ImapFolder::try_new(to).map_err(ValidationError::from)?,
+                    stays: false,
+                })
+            };
+            Ok(request.mails.iter().map(one).collect())
+        })
+    }
+
+    fn move_mails<'a>(
+        &'a self,
+        cfg: &'a MailSettings,
+        _creds: &'a MailLogin,
+        moves: &'a [MailMove],
+        _deadline: Instant,
+        _allowed_private_hosts: &'a [Host],
+    ) -> BoxFuture<'a, Vec<MailMoved>> {
+        let one = |plan: &MailMove| match plan.place.uid.get() {
+            STAYS => MailMoved::Failed(ConnectorError::Refused(
+                "The mail server refused to move this mail.".to_owned(),
+            )),
+            NO_ANSWER_TO_MOVE => MailMoved::Unknown,
+            _ => match moved_place(&plan.place, plan.to.as_str()) {
+                Ok(place) => MailMoved::Done(Some(place)),
+                Err(error) => MailMoved::Failed(error),
+            },
+        };
+        Box::pin(async move {
+            wait_if_told(cfg, &MOVE_WAITS, &WAITING_MOVE).await;
+            moves.iter().map(one).collect()
+        })
+    }
+}
+
+/// The number of a mail in the folder `Archive` is this much higher than in the inbox, and twice this than elsewhere.
+pub const ARCHIVED_UID: u32 = 10_000;
+/// The person deletes this folder after its mails moved to the archive.
+pub const DELETED_FOLDER: &str = "Old school";
+/// The server refuses to move this mail.
+pub const STAYS: u32 = 204;
+/// The connection breaks while the server moves this mail.
+pub const NO_ANSWER_TO_MOVE: u32 = 205;
+
+/// The same mail in the inbox, and in the archive if it is there.
+fn moved_place(
+    place: &ImapMessageFetchRef,
+    to: &str,
+) -> Result<ImapMessageFetchRef, ConnectorError> {
+    let uid = match (place.folder.as_str(), to) {
+        ("Archive", "Archive") => place.uid.get(),
+        ("INBOX", "Archive") => place.uid.get() + ARCHIVED_UID,
+        (_, "Archive") => place.uid.get() + 2 * ARCHIVED_UID,
+        _ => place.uid.get() % ARCHIVED_UID,
+    };
+    Ok(ImapMessageFetchRef {
+        folder: ImapFolder::try_new(to).map_err(ValidationError::from)?,
+        uid: ImapUid::try_new(uid).map_err(ValidationError::from)?,
+        uidvalidity: place.uidvalidity,
+    })
 }
 
 /// Starts a Paperless-ngx server with one document and returns its address.
