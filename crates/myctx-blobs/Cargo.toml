@@ -12,7 +12,7 @@ futures-util = { workspace = true }
 hex = { workspace = true }
 jiff = { workspace = true }
 myctx-age-keys = { workspace = true }
-myctx-file-format = { workspace = true }
+myctx-file-encryption = { workspace = true }
 myctx-pinned-dir = { workspace = true }
 myctx-s3 = { workspace = true }
 myctx-types = { workspace = true }

@@ -15,25 +15,34 @@
 //! It uses neither the network nor files, and it does not log. It reads from and writes to what the caller has opened. No
 //! error or `Debug` shows a key.
 
-mod encryptor;
-mod key_file;
-mod lcb2;
-mod lcb2_stream;
+mod byte_ranges;
+mod chunk_records;
+mod decrypt_file;
+mod encrypt_file;
+mod error;
+#[cfg(test)]
+mod fixed_values;
+mod footer;
+mod sizes;
+mod store_keys;
 mod upload_state;
 
-pub use encryptor::{Lcb2Encryptor, encrypt_lcb2_bytes};
-pub use key_file::{
+pub use byte_ranges::{Lcb2RangePlan, plan_lcb2_range};
+pub use chunk_records::FileKey;
+pub use decrypt_file::{
+    RecoveredBlobInfo, VerifiedBlobReport, build_lcb2_decrypt_stream, decrypt_lcb2_bytes,
+    decrypt_lcb2_reader_to_writer, verify_lcb2_blob_with_footer,
+};
+pub use encrypt_file::{
+    Lcb2Encryptor, LimitedLcb2Encryptor, encrypt_lcb2_bytes, encrypt_lcb2_stream_to_writer,
+};
+pub use footer::{AuthenticatedLcb2Footer, open_lcb2_footer};
+pub use sizes::{
+    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_chunks, lcb2_ciphertext_len,
+};
+pub use store_keys::{
     KeyFileContents, KeyFileError, MAX_KEY_FILE_BYTES, MAX_STORE_RECIPIENTS, RecipientPolicy,
     RecoveryKey, StoreKeys, VerifiedKey, inspect_key_file,
-};
-pub use lcb2::{
-    AuthenticatedLcb2Footer, FileKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
-    Lcb2RangePlan, RecoveredBlobInfo, decrypt_lcb2_bytes, decrypt_lcb2_reader_to_writer,
-    lcb2_chunks, lcb2_ciphertext_len, open_lcb2_footer, plan_lcb2_range,
-};
-pub use lcb2_stream::{
-    LimitedLcb2Encryptor, VerifiedBlobReport, build_lcb2_decrypt_stream,
-    encrypt_lcb2_stream_to_writer, verify_lcb2_blob_with_footer,
 };
 pub use upload_state::{
     CheckpointError, SHA256_CHECKPOINT_BYTES, deserialize_sha256_checkpoint,

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use myctx_file_format::MAX_KEY_FILE_BYTES;
+use myctx_file_encryption::MAX_KEY_FILE_BYTES;
 use myctx_pinned_dir::{DirError, PinnedDir};
 use myctx_types::StoreName;
 

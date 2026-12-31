@@ -13,8 +13,8 @@ use anyhow::Context as _;
 use bytes::Bytes;
 use futures_util::future::{Either, select};
 use futures_util::{Stream, StreamExt as _};
-pub use myctx_file_format::CheckpointError;
-use myctx_file_format::{
+pub use myctx_file_encryption::CheckpointError;
+use myctx_file_encryption::{
     FileKey, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, Lcb2Encryptor,
     SHA256_CHECKPOINT_BYTES, VerifiedKey, deserialize_sha256_checkpoint, lcb2_chunks,
     lcb2_ciphertext_len, open_lcb2_footer, serialize_sha256_checkpoint, unwrap_file_key,

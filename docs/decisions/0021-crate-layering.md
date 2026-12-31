@@ -56,7 +56,7 @@ flowchart TB
         PIM["myctx-connector-imap"] --> EML["myctx-email"]
         PIM & PPA["myctx-connector-paperless"] & PBW["myctx-connector-bitwarden"] --> PAPI["myctx-connector-api"]
         BLOBS["myctx-blobs"] --> S3["myctx-s3"] & DIR["myctx-pinned-dir"]
-        BLOBS --> FORMAT["myctx-file-format"] --> AGE["myctx-age-keys"]
+        BLOBS --> FILEENC["myctx-file-encryption"] --> AGE["myctx-age-keys"]
         BLOBS --> AGE
         SEAL["myctx-sealing"] --> AGE
         PIM & PPA & PBW & PAPI --> GUARD["myctx-net-guard"]
@@ -96,7 +96,7 @@ flowchart TB
     class ROU,MCP,WEB,MD surface
     class PLG,TRA,REC,ACC,SEA,IDN service
     class DB,SCH database
-    class PIM,PPA,PBW,PAPI,EML,BLOBS,S3,DIR,FORMAT,AGE,SEAL,GUARD,CALLER engine
+    class PIM,PPA,PBW,PAPI,EML,BLOBS,S3,DIR,FILEENC,AGE,SEAL,GUARD,CALLER engine
     class API,TYPES,SECRET,HID shared
 ```
 
@@ -125,7 +125,8 @@ Some pairs are easy to confuse:
 | `myctx-connector-imap` and `myctx-email` | Gets the bytes of a message | Reads these bytes |
 | `myctx-transfers` and `myctx-records` | An upload while it runs: its parts, its link, who has it open | The file once it exists: name, space, versions |
 | `myctx-transfers` and `myctx-blobs` | Knows which upload or file of which person the bytes are | Encrypts and stores bytes |
-| `myctx-blobs` and `myctx-file-format` | Keeps files and their keys on a disk or in S3 | What the bytes of an encrypted file and a key file mean. It uses neither files nor the network |
+| `myctx-blobs` and `myctx-file-encryption` | Keeps files and their keys on a disk or in S3 | What the bytes of an encrypted file and a key file mean. It uses neither files nor the network |
+| `myctx-file-encryption` and `myctx-sealing` | Encrypts whole files, in chunks, so that a part can be read | Encrypts single values in the database, such as a password |
 | `myctx-blobs` and `myctx-pinned-dir` | Which folders and files a store has | Opens, writes and deletes one file in a folder, without following a link |
 | `myctx-blobs` and `myctx-s3` | What is in a store, and where: files, keys, uploads | Requests to S3 and their answers, also for an object that is sent in parts. It never knows what an object is for |
 
@@ -153,7 +154,7 @@ Each promise needs only the crates in the last column, not the whole code.
 | Text from others cannot run code in the console | One crate turns it into plain parts and drops unsafe links. The console never inserts HTML | `myctx-markdown` |
 | A text that somebody saves shows a person the same as an assistant reads | The shared types refuse the rest, and an import marks it | `myctx-hidden-text`, `myctx-types` |
 | Reading a strange email cannot load anything from the network | The parser has neither network nor database | `myctx-email` |
-| Nobody gets a byte of an encrypted file that was not checked | One crate encrypts files and opens them. It checks each part before it gives it out, and uses neither the network nor files | `myctx-file-format` |
+| Nobody gets a byte of an encrypted file that was not checked | One crate encrypts files and opens them. It checks each part before it gives it out, and uses neither the network nor files | `myctx-file-encryption` |
 | No crate sees the secrets of another one | Each gets only its own options | `myctx-config`, `myctx-server` |
 
 The compiler cannot stop a crate from using the network or files through the standard library.

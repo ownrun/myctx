@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
-use myctx_file_format::VerifiedBlobReport;
+use myctx_file_encryption::VerifiedBlobReport;
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::AsyncRead;

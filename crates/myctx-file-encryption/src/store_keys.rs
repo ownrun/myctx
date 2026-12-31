@@ -1,3 +1,5 @@
+//! The keys of a store, and the files in which they are saved.
+
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
@@ -481,7 +483,7 @@ pub(crate) mod tests {
     use secrecy::ExposeSecret as _;
 
     use super::*;
-    use crate::lcb2::tests::{fixed_generation_key, generation_key_from, test_store_id};
+    use crate::fixed_values::{fixed_generation_key, generation_key_from, test_store_id};
 
     pub(crate) fn verified_key(
         store_id: StoreId,

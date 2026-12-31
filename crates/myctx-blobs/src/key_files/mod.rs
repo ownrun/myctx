@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use myctx_age_keys::AgeIdentities;
-use myctx_file_format::{KeyFileError, StoreKeys, VerifiedKey};
+use myctx_file_encryption::{KeyFileError, StoreKeys, VerifiedKey};
 use myctx_pinned_dir::DirError;
 use myctx_s3::S3Error;
 use myctx_types::GenerationId;
@@ -193,7 +193,7 @@ pub async fn open_store_keys(
 pub(crate) mod tests {
     use anyhow::Result;
     use myctx_age_keys::{AgeRecipient, ClassicalKeys};
-    use myctx_file_format::KeyFileContents;
+    use myctx_file_encryption::KeyFileContents;
     use myctx_types::StoreId;
     use secrecy::ExposeSecret as _;
 

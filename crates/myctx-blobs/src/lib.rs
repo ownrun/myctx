@@ -6,7 +6,7 @@
 //! [`options`].
 //!
 //! - [`LocalPlaintextBlobStore`] keeps files as they are, each under its SHA-256. Only reading a whole file checks it.
-//! - [`EncryptedStore`] encrypts them, in a folder or in S3, in the format of `myctx-file-format`. Such a store has
+//! - [`EncryptedStore`] encrypts them, in a folder or in S3, in the format of `myctx-file-encryption`. Such a store has
 //!   numbered keys, called generations. Each is in a file `keys/gen-<N>.age`, encrypted for the `age` keys in the
 //!   options. In a folder, the file `.myctx-store` says which store it is.
 //!
@@ -41,7 +41,7 @@ pub use key_files::OpenStoreError;
 pub use layout::LocalStoreError;
 pub use local_encrypted_store::{LocalEncryptedBlobStore, LocalEncryptedGcStore, TmpSweepStats};
 pub use local_plaintext_store::LocalPlaintextBlobStore;
-pub use myctx_file_format::{
+pub use myctx_file_encryption::{
     LCB2_CHUNK_BYTES, LCB2_FULL_RECORD_BYTES, VerifiedBlobReport, lcb2_ciphertext_len,
 };
 pub use overlap::{OverlapError, refuse_overlapping_stores};
