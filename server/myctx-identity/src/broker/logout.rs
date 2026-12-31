@@ -1,12 +1,12 @@
 use jiff::SignedDuration;
 use jiff::Timestamp;
+use myctx_database::auth::audit::AuthAuditAction;
+use myctx_database::auth::backchannel_logout::{BackchannelLogout, apply_backchannel_logout};
 
-use super::OAuthState;
-use super::oidc::{
+use crate::broker::OAuthState;
+use crate::broker::oidc::{
     JWT_CLOCK_SKEW, OidcProviderRuntime, discover_oidc_provider, verify_backchannel_logout_token,
 };
-use crate::audit::AuthAuditAction;
-use crate::db::{LogoutRequest, apply_logout};
 
 const BCL_JTI_RETENTION: SignedDuration = SignedDuration::from_hours(24);
 
@@ -73,7 +73,7 @@ impl Backchannel<'_> {
         let Ok(issued_at) = Timestamp::from_second(claims.iat) else {
             return Err(LogoutError::Invalid("Invalid logout_token."));
         };
-        let request = LogoutRequest {
+        let request = BackchannelLogout {
             issuer: canonical_issuer,
             jti: claims.jti.trim(),
             issued_at,
@@ -85,7 +85,7 @@ impl Backchannel<'_> {
                 .filter(|s| !s.is_empty()),
             subject: claims.sub.as_deref(),
         };
-        let outcome = match apply_logout(&state.pools, &request).await {
+        let outcome = match apply_backchannel_logout(&state.pools, &request).await {
             Ok(Some(outcome)) => outcome,
             Ok(None) => {
                 return Err(LogoutError::Invalid("Replayed logout_token jti."));

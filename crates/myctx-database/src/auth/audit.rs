@@ -1,16 +1,16 @@
+//! The log of sign-ins and changes of accounts.
+
 use jiff::Timestamp;
-use myctx_caller::ServiceError;
-use myctx_database::db::DbPools;
-use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_caller::{Caller, ServiceError};
 use myctx_types::{AuditAction, SessionUuid, UserId};
-use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
-use crate::SignIns;
+use crate::auth::require_person;
+use crate::db::DbPools;
+use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 /// Always-on authentication & account lifecycle audit actions (`mcp.auth_audit_log`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthAuditAction {
     SessionLogin,
     SessionLogout,
@@ -41,10 +41,9 @@ impl AuthAuditAction {
 
 /// Persisted row from always-on `mcp.auth_audit_log`.
 #[derive(Debug, Clone)]
-pub struct AuthAuditRow {
+pub struct AuthAuditEvent {
     pub id: i64,
     pub occurred_at: Timestamp,
-    pub user_id: Option<UserId>,
     pub action: AuditAction,
     pub actor: String,
     pub provider_id: Option<String>,
@@ -61,18 +60,13 @@ pub struct NewAuthAuditEvent<'a> {
     pub actor: &'a str,
     pub provider_id: Option<&'a str>,
     pub session_id: Option<SessionUuid>,
+    /// The table only takes a JSON object.
     pub details: serde_json::Value,
 }
 
 /// Emit structured tracing and append a row to always-on `mcp.auth_audit_log`.
 /// Never fails an auth flow on DB write error (logs a warning instead).
 pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<'_>) {
-    // The table only takes a JSON object.
-    let details = if event.details.is_object() {
-        event.details.clone()
-    } else {
-        serde_json::json!({})
-    };
     tracing::info!(
         audit = true,
         action = event.action.as_str(),
@@ -80,7 +74,7 @@ pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<
         user_id = ?event.user_id,
         provider_id = ?event.provider_id,
         session_id = ?event.session_id,
-        details = %details,
+        details = %event.details,
         "auth audit event"
     );
 
@@ -93,7 +87,7 @@ pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<
     .bind(event.actor)
     .bind(event.provider_id)
     .bind(event.session_id.map(SessionUuid::into_uuid))
-    .bind(details)
+    .bind(&event.details)
     .execute(pools.system())
     .await
     {
@@ -106,54 +100,35 @@ pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<
     }
 }
 
-/// List recent always-on `mcp.auth_audit_log` entries for a single user (newest first).
-pub async fn list_user_auth_audit_log(
-    SignIns { pools }: &SignIns,
-    user_id: UserId,
+/// The latest entries about the caller, newest first. Only for the person, because it
+/// reads them with the rights of the server.
+pub async fn list_my_auth_audit_events(
+    Database { pools }: &Database,
+    caller: &Caller,
     limit: i64,
-) -> Result<Vec<AuthAuditRow>, ServiceError> {
-    list(pools, user_id, limit, "").await
-}
-
-/// Only sign-ins, sign-outs and linked sign-ins, not what assistants asked for.
-pub async fn list_user_sign_ins(
-    SignIns { pools }: &SignIns,
-    user_id: UserId,
-    limit: i64,
-) -> Result<Vec<AuthAuditRow>, ServiceError> {
-    list(pools, user_id, limit, "^(session|identity|invite|user)[.]").await
-}
-
-async fn list(
-    pools: &DbPools,
-    user_id: UserId,
-    limit: i64,
-    actions: &str,
-) -> Result<Vec<AuthAuditRow>, ServiceError> {
-    let clamped = limit.clamp(1, 100);
+) -> Result<Vec<AuthAuditEvent>, ServiceError> {
+    require_person(caller)?;
     let rows = sqlx::query(
-        "SELECT id, occurred_at, user_id,
+        "SELECT id, occurred_at,
                 CASE WHEN c.event_id IS NULL THEN action ELSE 'secret.invalidate' END AS action,
                 CASE WHEN c.event_id IS NULL THEN actor ELSE 'system' END AS actor,
                 provider_id, session_id, details
          FROM mcp.auth_audit_log e LEFT JOIN mcp.approval_audit_corrections c ON c.event_id = e.id
-         WHERE user_id = $1 AND action ~ $3
+         WHERE user_id = $1
          ORDER BY occurred_at DESC, id DESC
          LIMIT $2",
     )
-    .bind(user_id.as_uuid())
-    .bind(clamped)
-    .bind(actions)
+    .bind(caller.user_id().as_uuid())
+    .bind(limit)
     .fetch_all(pools.system())
     .await
     .map_err(from_sqlx)?;
 
     rows.into_iter()
         .map(|row| {
-            Ok(AuthAuditRow {
+            Ok(AuthAuditEvent {
                 id: row.get("id"),
                 occurred_at: row.timestamp("occurred_at"),
-                user_id: row.opt_entity_uuid("user_id")?,
                 action: row.validated("action")?,
                 actor: row.get("actor"),
                 provider_id: row.get("provider_id"),

@@ -3,10 +3,12 @@ name = "myctx-database"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "PostgreSQL pools and transactions, row decoding and error mapping for myctx"
+description = "What the myctx server reads and changes in PostgreSQL"
 
 [dependencies]
 anyhow = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
 myctx-caller = { workspace = true }
@@ -14,7 +16,9 @@ myctx-secret = { workspace = true }
 myctx-types = { workspace = true }
 nutype = { workspace = true }
 percent-encoding = { workspace = true }
-sqlx = { workspace = true, features = ["uuid"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { workspace = true, features = ["json", "uuid"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
@@ -23,7 +27,6 @@ zeroize = { workspace = true }
 [dev-dependencies]
 myctx-test-database = { workspace = true }
 rstest = { workspace = true }
-serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing-subscriber = { workspace = true }
 

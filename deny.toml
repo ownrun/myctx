@@ -53,16 +53,14 @@ deny = [
     "myctx-admin",
     "myctx-connector-host",
     "myctx-database",
-    "myctx-identity",
     "myctx-records",
     "myctx-schema",
     "myctx-search",
-    "myctx-server",
     "myctx-test-database",
     "myctx-test-server",
     "myctx-transfers",
   ] },
-  { crate = "myctx-database", reason = "web addresses and tools open no transaction, and myctx-blobs stays usable without the rest of the server", wrappers = [
+  { crate = "myctx-database", reason = "only who needs a topic that moved there, or still has queries of its own, and myctx-blobs stays usable without the rest of the server", wrappers = [
     "myctx-access",
     "myctx-admin",
     "myctx-api-tests",
@@ -73,6 +71,7 @@ deny = [
     "myctx-server",
     "myctx-test-server",
     "myctx-transfers",
+    "myctx-web-server",
   ] },
   { crate = "myctx-admin", reason = "it bypasses the access rules, so nothing that answers requests may use it", wrappers = [
     "myctx",

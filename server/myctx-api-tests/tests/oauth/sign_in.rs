@@ -5,11 +5,9 @@ use anyhow::{Context as _, Result};
 use http::{StatusCode, header};
 use jiff::Timestamp;
 use jsonwebtoken::EncodingKey;
-use myctx_caller::{ErrorCode, ServiceError};
-use myctx_identity::audit::AuthAuditAction;
-use myctx_identity::{
-    ConsoleSessionError, ReturnTo, SessionToken, SignInStart, WebSessionUser, encode_identity_id,
-};
+use myctx_database::auth::audit::AuthAuditAction;
+use myctx_database::auth::sign_ins::ReturnTo;
+use myctx_identity::{ConsoleSessionError, SessionToken, SignInStart, WebSessionUser};
 use myctx_test_server::fixtures::{
     TestServer, extract_html_input_value, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str,
@@ -363,19 +361,10 @@ async fn cutoff_of_tokens(env: &TestServer) -> Result<()> {
 
 /// The second identity may have another address, and the provider need not say when the person
 /// signed in. The browser sends only the cookie of this transaction.
-async fn link_and_unlink(env: &TestServer) -> Result<()> {
+async fn link_second_identity(env: &TestServer) -> Result<()> {
     let srv = MultiIdpServer::start(env).await?;
     let (_, token) = first_sign_in(&srv).await?;
     let sess = session(&srv, &token).await?;
-    let identities = async || {
-        sqlx::query_scalar::<_, String>(
-            "SELECT subject::text FROM mcp.user_identities WHERE user_id = $1 ORDER BY subject",
-        )
-        .bind(sess.user_id.as_uuid())
-        .fetch_all(&env.ephemeral_admin_pool)
-        .await
-    };
-
     let start = srv
         .oauth
         .begin_identity_link(sess.user_id, "second", ReturnTo::sanitize("/?tab=account"))
@@ -391,20 +380,13 @@ async fn link_and_unlink(env: &TestServer) -> Result<()> {
         )
         .await?;
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    assert_eq!(identities().await?, ["sub-demo", "sub-second"]);
-
-    let second = encode_identity_id(&srv.idp.issuer2, "sub-second");
-    srv.oauth.unlink_identity(&sess, &second).await?;
-    assert_eq!(identities().await?, ["sub-demo"]);
-    let first = encode_identity_id(&srv.idp.issuer1, "sub-demo");
-    assert!(matches!(
-        srv.oauth.unlink_identity(&sess, &first).await,
-        Err(ServiceError::Tool {
-            code: ErrorCode::LastIdentityProtected,
-            ..
-        })
-    ));
-    assert_eq!(identities().await?, ["sub-demo"]);
+    let identities: Vec<String> = sqlx::query_scalar(
+        "SELECT subject::text FROM mcp.user_identities WHERE user_id = $1 ORDER BY subject",
+    )
+    .bind(sess.user_id.as_uuid())
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(identities, ["sub-demo", "sub-second"]);
     Ok(())
 }
 
@@ -503,8 +485,8 @@ async fn a_cutoff_ends_older_sessions_and_sign_ins() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_second_identity_can_be_linked_and_unlinked_but_not_the_last() -> Result<()> {
-    with_database(link_and_unlink).await
+async fn a_second_identity_may_have_another_address() -> Result<()> {
+    with_database(link_second_identity).await
 }
 
 #[tokio::test]

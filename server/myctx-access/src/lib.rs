@@ -17,7 +17,6 @@ pub mod readers;
 pub mod requests;
 pub mod rights;
 pub mod sharing;
-pub mod users;
 
 use jiff::Timestamp;
 use myctx_caller::{BrokenRule, Caller, ErrorCode, ServiceError};

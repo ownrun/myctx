@@ -6,9 +6,7 @@
 //! token with each request. Both become a [`Caller`](myctx_caller::Caller), which says whose rights apply. The database
 //! keeps the hash of a session token and never the token.
 
-pub mod audit;
 pub mod broker;
-pub mod db;
 pub mod options;
 mod tokens;
 
@@ -17,19 +15,4 @@ pub use broker::{
     OidcProbeSummary, SignInStart, WebSessionUser, decode_identity_id, encode_identity_id,
     probe_oidc_provider_discovery_and_jwks,
 };
-use myctx_database::db::DbPools;
-pub use tokens::{AuthTxToken, CsrfSecret, CsrfToken, InviteToken, ReturnTo, SessionToken};
-
-/// What people see of their own sign-ins: accounts, sessions and the log. It cannot sign anybody in or out.
-///
-/// Routes and tools hold it and cannot reach the database in it. So they can only call the functions that take it.
-#[derive(Clone)]
-pub struct SignIns {
-    pools: DbPools,
-}
-
-impl SignIns {
-    pub fn new(pools: DbPools) -> Self {
-        Self { pools }
-    }
-}
+pub use tokens::{AuthTxToken, CsrfToken, InviteToken, SessionToken};

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use myctx_caller::{Caller, ErrorCode, SecretClient, ServiceError};
+use myctx_caller::{ErrorCode, SecretClient, ServiceError};
 use myctx_database::db::DbPools;
 use myctx_database::options::{DatabaseUrl, PoolOptions};
 use myctx_database::tx::UserTx;
@@ -10,14 +10,7 @@ use myctx_test_database::isolated;
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, SpaceName, UserId};
 use sqlx::postgres::PgPoolOptions;
 
-#[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
-fn caller(user: UserId, scopes: EffectiveScopes, actor: &str) -> Caller {
-    Caller::new(user, scopes, actor)
-}
-
-fn in_console(user: UserId) -> Caller {
-    caller(user, EffectiveScopes::console_full(), "console-ui")
-}
+use crate::{caller, connect, in_console};
 
 /// Who asks, as the access rules and the history see it.
 async fn seen(tx: &mut UserTx) -> Result<Vec<String>> {
@@ -318,9 +311,7 @@ async fn a_connection_keeps_nothing_for_its_next_user() -> Result<()> {
 #[ignore = "requires disposable PostgreSQL 18"]
 async fn a_lock_is_the_one_that_sql_takes_by_the_same_name() -> Result<()> {
     isolated(async |db| {
-        let proxy = PgPoolOptions::new().connect(&db.prepare().await?).await?;
-        let time = Duration::from_secs(5);
-        let pools = DbPools::from_pools(proxy.clone(), proxy, time, time);
+        let pools = connect(db).await?;
         let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
         let person = in_console(alice);
         let free = async |name: &str, seed: i64| -> Result<bool> {

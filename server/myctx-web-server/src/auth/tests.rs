@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use jiff::Timestamp;
-use myctx_identity::audit::AuthAuditRow;
+use myctx_database::auth::audit::AuthAuditEvent;
 use myctx_identity::{CsrfToken, WebSessionUser};
 use myctx_types::{AuditAction, DbRole, UserId};
 use serde_json::json;
@@ -18,10 +18,9 @@ use crate::test_support::*;
 fn activity_uses_record_keys_for_old_and_current_events() -> anyhow::Result<()> {
     let details = |action: &str, details| {
         anyhow::Ok(
-            auth_audit_entry_view(AuthAuditRow {
+            auth_audit_entry_view(AuthAuditEvent {
                 id: 1,
                 occurred_at: Timestamp::now(),
-                user_id: None,
                 action: AuditAction::try_new(action)?,
                 actor: "console".into(),
                 provider_id: None,
@@ -69,13 +68,8 @@ fn verify_csrf_cases(#[case] candidate: &str, #[case] expected: bool) -> anyhow:
         display_name: myctx_types::DisplayName::try_new("Alice")?,
         provider_id: Some(myctx_types::OidcProviderId::try_new("rauthy")?),
         oidc_issuer: myctx_types::StoredOidcIssuer::try_new("https://id.ts.example.com/auth/v1")?,
-        subject: myctx_types::OidcSubject::try_new("sub-alice")?,
         csrf_token: CsrfToken::from_request("token-abc-123").context("a token")?,
         authenticated_at: now,
-        eligibility_checked_at: now,
-        last_seen_at: now,
-        idle_expires_at: now + jiff::SignedDuration::from_hours(7 * 24),
-        absolute_expires_at: now + jiff::SignedDuration::from_hours(30 * 24),
     };
     let headers = HeaderMap::from_iter([(
         header::HeaderName::from_static("x-csrf-token"),
@@ -99,13 +93,8 @@ async fn require_fresh_auth_returns_403_reauth_json_when_stale() -> anyhow::Resu
         display_name: myctx_types::DisplayName::try_new("Alice")?,
         provider_id: Some(myctx_types::OidcProviderId::try_new("rauthy")?),
         oidc_issuer: myctx_types::StoredOidcIssuer::try_new("https://id.ts.example.com/auth/v1")?,
-        subject: myctx_types::OidcSubject::try_new("sub-alice")?,
         csrf_token: CsrfToken::from_request("tok").context("a token")?,
         authenticated_at: now,
-        eligibility_checked_at: now,
-        last_seen_at: now,
-        idle_expires_at: now + jiff::SignedDuration::from_hours(7 * 24),
-        absolute_expires_at: now + jiff::SignedDuration::from_hours(30 * 24),
     };
     assert!(require_fresh_auth(&state, &fresh_session).is_ok());
 
