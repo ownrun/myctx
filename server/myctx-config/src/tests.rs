@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_blobs::options::{S3AccessKeyId, S3Credentials, S3SecretAccessKey};
+use myctx_search::options::EmbeddingMode;
 use myctx_secret::SecretText;
 use myctx_types::{AuthScope, StoreId, StoreName};
 use rstest::rstest;

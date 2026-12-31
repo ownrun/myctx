@@ -1,16 +1,12 @@
 //! Turns the settings of embeddings into the options of `myctx-search`.
 
-use myctx_search::options::{EmbeddingMode, SearchOptions};
+use myctx_search::options::SearchOptions;
 
 use crate::Config;
 
 pub fn search_options(config: &Config) -> SearchOptions {
     SearchOptions {
-        mode: match config.embeddings.mode {
-            crate::EmbeddingMode::Off => EmbeddingMode::Off,
-            crate::EmbeddingMode::Fallback => EmbeddingMode::Fallback,
-            crate::EmbeddingMode::Hybrid => EmbeddingMode::Hybrid,
-        },
+        mode: config.embeddings.mode,
         profiles: config.secrets.embedding_profiles.clone(),
         limits_embeddings: config.quotas.limits_embeddings(),
     }
@@ -27,17 +23,6 @@ mod tests {
 
     fn secrets() -> RuntimeSecrets {
         RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context".into())
-    }
-
-    #[rstest]
-    #[case("off", EmbeddingMode::Off)]
-    #[case("fallback", EmbeddingMode::Fallback)]
-    #[case("hybrid", EmbeddingMode::Hybrid)]
-    fn every_mode_arrives(#[case] name: &str, #[case] expected: EmbeddingMode) -> Result<()> {
-        let settings = format!("[embeddings]\nmode = \"{name}\"");
-        let config = test_config("", &settings, secrets())?;
-        assert_eq!(search_options(&config).mode, expected);
-        Ok(())
     }
 
     #[rstest]

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use myctx_embeddings::EmbeddingProvider;
 use myctx_types::EmbeddingProfile;
+use serde::Deserialize;
 
 /// The default finds by words only.
 #[derive(Debug, Clone, Default)]
@@ -15,7 +16,8 @@ pub struct SearchOptions {
 }
 
 /// When a search also goes by meaning.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
 pub enum EmbeddingMode {
     #[default]
     Off,

@@ -1,11 +1,12 @@
 use anyhow::Result;
+use myctx_search::options::EmbeddingMode;
 
 use crate::Config;
 use crate::auth::ClientAuthMethod;
 
 impl Config {
     pub fn verify_runtime_prereqs(&self) -> Result<()> {
-        if self.embeddings.mode != crate::EmbeddingMode::Off {
+        if self.embeddings.mode != EmbeddingMode::Off {
             if self.secrets.embedding_profiles.is_empty() {
                 anyhow::bail!("embeddings require a provider in the service environment");
             }

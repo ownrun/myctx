@@ -6,19 +6,11 @@ use myctx_embeddings::{
     BgeM3Provider, CloudflareAccountId, EmbeddingDimensions, EmbeddingProvider, EmbeddingToken,
     Endpoint, ModelName, TokenFile,
 };
+use myctx_search::options::EmbeddingMode;
 use myctx_types::EmbeddingProfile;
 use serde::Deserialize;
 
 use crate::secret_file::read_secret_file;
-
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum EmbeddingMode {
-    #[default]
-    Off,
-    Fallback,
-    Hybrid,
-}
 
 #[derive(Debug, Clone, Copy, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
