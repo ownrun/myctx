@@ -415,7 +415,7 @@ This is the place after the move. [Section 5](#5-what-is-not-built-yet) says wha
 `myctx-access`, `myctx-records`, `myctx-caller` and the queries in the workflows still are as before. Until a topic
 moves, new code for it goes to the crate that has it now. Each step is a pull request of its own:
 
-1. `myctx-transactions` gets the name `myctx-database`, and `myctx-embeddings` becomes the only client of the provider.
+1. `myctx-embeddings` becomes the only client of the provider of embeddings.
 2. The search for accounts and the queries of sign-in move to `myctx-database`. What needs a key from the database is
    computed there, so the key does not leave it. Then we look at the result before we go on.
 3. `access` moves, then `records`, one module after the other. `Caller` and the errors go with them.
