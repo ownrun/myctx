@@ -2,8 +2,8 @@
 
 mod local_encrypted;
 mod maintenance;
+mod multipart_uploads;
 mod qualify;
-mod registry;
 mod s3_store;
 mod saved;
-mod uploads;
+mod store_registry;

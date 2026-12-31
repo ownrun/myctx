@@ -8,9 +8,11 @@ use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_admin::blobs::{VerifyBlobsOptions, run_keys_drain_uploads, run_verify_blobs_encrypted};
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
-use myctx_blobs::StoreRegistry;
 use myctx_blobs::maintenance::init_keys;
-use myctx_blobs::{LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
+use myctx_blobs::{
+    EncryptedStore, LCB2_FULL_RECORD_BYTES, S3EncryptedBlobStore, StoreRegistry,
+    lcb2_ciphertext_len,
+};
 use myctx_caller::{Caller, ServiceError};
 use myctx_config::stores;
 use myctx_config::{Config, S3StoreCliConfig, StoreSecrets};
@@ -887,10 +889,16 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     );
 
     // 1d. `verify-blobs` verifies all 3 multipart S3 objects (footers + full streaming decryption + SHA-256).
-    let enc_store = srv
-        .registry
-        .encrypted_store(&server_opts.store_name)
-        .context("missing encrypted store myb2")?;
+    let name = &server_opts.store_name;
+    let files = &srv.config.files;
+    let enc_store = S3EncryptedBlobStore::open(
+        name.clone(),
+        stores::s3_store(files.s3_store(name).context("store")?, files)?,
+        &test_s3_credentials(server_opts.access_key, server_opts.secret_key),
+        &server_opts.main_keys,
+    )
+    .await?;
+    let enc_store = EncryptedStore::S3(Arc::new(enc_store));
     let owner_pool = PgPoolOptions::new()
         .max_connections(2)
         .connect(env.context_url.as_ref().expose())

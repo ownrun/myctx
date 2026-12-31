@@ -1,22 +1,24 @@
+//! Makes, checks and replaces the keys of a store.
+
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
-use myctx_file_format::{KeyFileContents, VerifiedKey, inspect_key_file};
+use myctx_file_encryption::{KeyFileContents, VerifiedKey, inspect_key_file};
 use myctx_s3::S3Client;
 use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
 use serde::Serialize;
 
-use crate::key_files::{KeyFiles, S3KeyFiles};
-use crate::local_encrypted_store::{
+use crate::encrypted_store::key_files::{KeyFiles, S3KeyFiles};
+use crate::encrypted_store::local::{
     init_local_encrypted_store, inspect_local_encrypted_store, open_local_key_files,
     recover_existing_local_encrypted_store,
 };
+use crate::local_folder::overlap::refuse_overlap_before_create;
 use crate::options::{
     EncryptedStoreOptions, KeyLocation, KeySetupOptions, MaintenanceOptions, RecipientPolicy,
     S3Credentials, S3Location,
 };
-use crate::overlap::refuse_overlap_before_create;
 
 fn open_key_files(options: &MaintenanceOptions, store_id: StoreId) -> Result<Box<dyn KeyFiles>> {
     match &options.store {

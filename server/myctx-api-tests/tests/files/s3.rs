@@ -251,7 +251,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         Config::from_toml_and_secrets(&remote_only_toml, build_s3_secrets(&keys1))?;
     remote_only_cfg.verify_runtime_prereqs()?;
     let remote_only_reg = stores::open_registry(&remote_only_cfg).await?;
-    assert!(remote_only_reg.s3_store(&store_name).is_some());
+    assert!(
+        remote_only_reg
+            .multipart_upload_store(&store_name)
+            .is_some()
+    );
 
     // ------------------------------------------------------------------------
     // 4. Start live Axum server with `StoreRegistry` (`local` + `myb2`, `default_store = "myb2"`)

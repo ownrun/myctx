@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use myctx_blobs::uploads::FinishedUpload;
+use myctx_blobs::multipart_uploads::FinishUploadOutcome;
 use myctx_caller::ServiceError;
 use myctx_transactions::{RowEntityUuid, RowValidated, from_sqlx};
 use myctx_types::{MultipartUploadStatus, UploadUuid};
@@ -164,8 +164,8 @@ impl FileTransfers {
             }
         };
         match upload.finish(&parts).await {
-            FinishedUpload::NotStarted => {}
-            FinishedUpload::Stored { etag } => {
+            FinishUploadOutcome::NotStarted => {}
+            FinishUploadOutcome::Stored { etag } => {
                 let updated = sqlx::query(
                     "UPDATE mcp.blob_uploads
                      SET status = 'object_committed',
@@ -179,7 +179,7 @@ impl FileTransfers {
                 .await;
                 stats.completing_reconciled_committed += rows_or_warn(session.id, updated);
             }
-            FinishedUpload::Absent => {
+            FinishUploadOutcome::Absent => {
                 let updated = sqlx::query(
                     "UPDATE mcp.blob_uploads
                      SET status = 'abort_requested',
@@ -191,7 +191,7 @@ impl FileTransfers {
                 .await;
                 stats.completing_aborted += rows_or_warn(session.id, updated);
             }
-            FinishedUpload::Damaged(reason) => {
+            FinishUploadOutcome::Damaged(reason) => {
                 tracing::error!(
                     upload_id = %session.id,
                     blob_id = %session.upload.blob_id,
@@ -211,7 +211,7 @@ impl FileTransfers {
                 .await;
                 stats.completing_quarantined += rows_or_warn(session.id, updated);
             }
-            FinishedUpload::Rejected(s3_err) => {
+            FinishUploadOutcome::Rejected(s3_err) => {
                 tracing::warn!(
                     upload_id = %session.id,
                     error = %format!("{:#}", anyhow::Error::from(s3_err)),
@@ -228,9 +228,9 @@ impl FileTransfers {
                 .await;
                 stats.completing_aborted += rows_or_warn(session.id, updated);
             }
-            FinishedUpload::Unchecked(s3_err)
-            | FinishedUpload::NotFinished(s3_err)
-            | FinishedUpload::Uncertain(s3_err) => {
+            FinishUploadOutcome::Unchecked(s3_err)
+            | FinishUploadOutcome::NotFinished(s3_err)
+            | FinishUploadOutcome::Uncertain(s3_err) => {
                 tracing::warn!(
                     upload_id = %session.id,
                     error = %format!("{:#}", anyhow::Error::from(s3_err)),
@@ -397,11 +397,11 @@ impl FileTransfers {
         session: &UploadSessionRow,
         stats: &mut MultipartSweepStats,
     ) {
-        let s3_store = self
+        let upload_store = self
             .registry
             .as_ref()
-            .and_then(|reg| reg.s3_store(&session.store_name));
-        let Some(s3_store) = s3_store else {
+            .and_then(|reg| reg.multipart_upload_store(&session.store_name));
+        let Some(upload_store) = upload_store else {
             tracing::warn!(
                 upload_id = %session.id,
                 store = %session.store_name,
@@ -413,8 +413,7 @@ impl FileTransfers {
 
         // Step 5a: Abort multipart upload if an s3_upload_id exists (tolerates NoSuchUpload).
         if let Some(ref s3_upload_id) = session.upload.s3_upload_id
-            && let Err(err) = s3_store
-                .gc_store()
+            && let Err(err) = upload_store
                 .abort_upload(&session.upload.s3_key, s3_upload_id)
                 .await
         {
@@ -477,8 +476,7 @@ impl FileTransfers {
 
             match check_res {
                 Ok(Some(false)) => {
-                    if let Err(err) = s3_store
-                        .gc_store()
+                    if let Err(err) = upload_store
                         .delete_uploaded_object(&session.upload.s3_key)
                         .await
                     {

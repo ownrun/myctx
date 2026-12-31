@@ -1,4 +1,5 @@
 use std::io::Cursor;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -663,6 +664,24 @@ async fn cleanup_lists_only_files_in_their_own_folder() -> Result<()> {
     }
     assert_eq!(listed, [put.blob_ref]);
     assert_eq!(cursor, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_asks_for_no_more_deletions_than_the_provider_takes() -> Result<()> {
+    let fx = TestS3Fixture::open_default("myctx-blobs", "myb2").await?;
+    for contents in [b"one", b"two"] {
+        fx.store.put(Box::pin(Cursor::new(contents)), 100).await?;
+    }
+    let mut location = fx.options.location.clone();
+    location.connection.limits.max_deletions = NonZeroUsize::MIN;
+    let cleanup = S3EncryptedGcStore::open(fx.store_name.clone(), location, &fx.credentials)?;
+    let listed = cleanup.list_page(None, 10).await?.entries;
+
+    fx.mock.reset_request_count();
+    let done = cleanup.delete_batch(&listed).await?;
+    assert_eq!((done.deleted.len(), done.failed.len()), (2, 0));
+    assert_eq!(fx.mock.request_count(), 2);
     Ok(())
 }
 

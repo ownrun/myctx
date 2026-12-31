@@ -26,12 +26,13 @@ struct FoundCrate {
 /// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-transactions`. The
 /// file stores and their keys count too, because a store does not check who reads. All names that end with `BlobStore`
 /// belong to them.
-const DATABASE: [&str; 16] = [
+const DATABASE: [&str; 17] = [
     "DataKey",
     "DbPools",
     "EncryptedStore",
     "Executor",
     "Keys",
+    "MultipartUploadStore",
     "OpenedKey",
     "PgConnection",
     "PgExecutor",
@@ -546,6 +547,10 @@ fn tests_are_left_out(#[case] code: &str, #[case] expected: &str) {
 #[case::stores("pub fn registry(&self) -> Option<&Arc<StoreRegistry>> {", true)]
 #[case::contents_of_all_files("pub blobs: Arc<dyn BlobStore>,", true)]
 #[case::one_store("pub fn s3(&self) -> Option<Arc<S3EncryptedBlobStore>> {", true)]
+#[case::uploads_to_a_store(
+    "pub fn multipart_upload_store(&self) -> Option<MultipartUploadStore> {",
+    true
+)]
 #[case::all_of_the_stores("pub use myctx_blobs::*;", true)]
 #[case::own_store("impl BlobStore for DatabaseContents {", false)]
 #[case::as_ref_of_a_store("impl AsRef<dyn BlobStore> for Files {", true)]

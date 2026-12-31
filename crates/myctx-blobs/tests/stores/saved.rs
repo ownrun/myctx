@@ -1,6 +1,6 @@
 //! Do files, keys and uploads that an older version saved still open?
 //!
-//! The folders `saved` here and in `myctx-file-format` have them as they were written before. Never make them again to repair a test: then people
+//! The folders `saved` here and in `myctx-file-encryption` have them as they were written before. Never make them again to repair a test: then people
 //! cannot read their files.
 
 use std::io::Cursor;
@@ -16,8 +16,10 @@ use chacha20poly1305::aead::{Aead as _, KeyInit as _, Payload};
 use futures_util::stream;
 use hkdf::Hkdf;
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
+use myctx_blobs::multipart_uploads::{
+    CompletedPart, FinishUploadOutcome, MultipartUploadStore, RunningHash, SavedUpload,
+};
 use myctx_blobs::options::{EncryptionOptions, PinnedGeneration};
-use myctx_blobs::uploads::{CompletedPart, FinishedUpload, PartHash, SavedUpload};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, S3EncryptedBlobStore};
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{
@@ -46,13 +48,13 @@ fn saved_files() -> Result<[SavedFile; 3]> {
     let small = SavedFile {
         id: "01950a1b-0000-7000-8000-00000000a1b2",
         path: "blobs/a1/b2/01950a1b-0000-7000-8000-00000000a1b2",
-        encrypted: include_bytes!("../../../myctx-file-format/tests/saved/small.lcb2").to_vec(),
+        encrypted: include_bytes!("../../../myctx-file-encryption/tests/saved/small.lcb2").to_vec(),
         contents: b"deterministic LCB2 vector payload".to_vec(),
     };
     let empty = SavedFile {
         id: "01950a1b-0000-7000-8000-00000000010a",
         path: "blobs/01/0a/01950a1b-0000-7000-8000-00000000010a",
-        encrypted: include_bytes!("../../../myctx-file-format/tests/saved/empty.lcb2").to_vec(),
+        encrypted: include_bytes!("../../../myctx-file-encryption/tests/saved/empty.lcb2").to_vec(),
         contents: Vec::new(),
     };
     let id = "01950a1b-0000-7000-8000-00000000f7e8";
@@ -231,8 +233,9 @@ async fn a_local_store_opens_saved_files() -> Result<()> {
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
 
+    use myctx_blobs::LocalEncryptedBlobStore;
+    use myctx_blobs::maintenance::local_store_backup_paths;
     use myctx_blobs::options::LocalEncryptedOptions;
-    use myctx_blobs::{LocalEncryptedBlobStore, local_store_backup_paths};
 
     let dir = TestTempDir::new("saved-store")?;
     let set_mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
@@ -313,6 +316,7 @@ async fn a_store_without_encryption_names_files_by_their_hash() -> Result<()> {
 async fn a_saved_upload_becomes_a_readable_file() -> Result<()> {
     let (mock, store) = open_s3_store("").await?;
     let store = Arc::new(store);
+    let uploads = MultipartUploadStore::new(Arc::clone(&store));
     let id = "01950a1b-0000-7000-8000-00000000c5d6";
     let contents: Vec<u8> = (0..5 * CHUNK + 100)
         .map(|i| ((i * 31 + 7) & 0xFF) as u8)
@@ -339,7 +343,7 @@ async fn a_saved_upload_becomes_a_readable_file() -> Result<()> {
         )?),
         computed_sha256: None,
     };
-    let upload_id = store.start_upload(&saved).await?;
+    let upload_id = uploads.start_upload(&saved).await?;
     saved.s3_upload_id = Some(upload_id.clone());
 
     let (first, last) = contents.split_at(5 * CHUNK);
@@ -355,7 +359,7 @@ async fn a_saved_upload_becomes_a_readable_file() -> Result<()> {
             .context("no such upload")?,
     };
 
-    let upload = store.resume_upload(&saved)?;
+    let upload = uploads.resume_upload(&saved)?;
     let last = upload
         .part(2)?
         .store(
@@ -365,8 +369,8 @@ async fn a_saved_upload_becomes_a_readable_file() -> Result<()> {
         )
         .await?;
     let hash = Sha256Hex::try_new(hex::encode(Sha256::digest(&contents)))?;
-    assert_eq!(last.hash, PartHash::Final(hash));
+    assert_eq!(last.hash, RunningHash::Final(hash));
     let finished = upload.finish(&[first, last.completed]).await;
-    assert!(matches!(finished, FinishedUpload::Stored { .. }));
+    assert!(matches!(finished, FinishUploadOutcome::Stored { .. }));
     check_file(store.as_ref(), id, &contents).await
 }
