@@ -148,10 +148,20 @@ pub async fn migrate(mut conn: PgConnection, key: Option<&UpgradeKey>) -> Result
     Ok(())
 }
 
-/// Undo migrations. The rules go too, because they belong to the newer tables.
-pub async fn revert(mut conn: PgConnection, target: i64) -> Result<()> {
+/// Undo exactly the `planned` migrations, from the newest to the oldest, or change nothing. The rules go too, because they
+/// belong to the newer tables.
+pub async fn revert(mut conn: PgConnection, planned: &[i64]) -> Result<()> {
     let mut tx = conn.begin().await?;
     wait_for_others(&mut tx).await?;
+    let applied: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM public._sqlx_migrations ORDER BY version DESC")
+            .fetch_all(&mut *tx)
+            .await?;
+    // An upgrade can end between the plan and the lock.
+    let kept = applied.strip_prefix(planned).context(
+        "the migrations in the database are not the planned ones any more, because somebody upgraded it or went back meanwhile. Nothing was changed. Look at the new plan with --dry-run first",
+    )?;
+    let target = kept.first().copied().unwrap_or(0);
     remove_rules(&mut tx).await?;
     MIGRATOR
         .undo(&mut *tx, target)

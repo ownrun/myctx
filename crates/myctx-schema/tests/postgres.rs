@@ -11,7 +11,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_admin::database::DatabaseUrl;
+use myctx_admin::database::{DatabaseUrl, RevertArgs, cmd_revert, connect};
 use myctx_test_database::{
     TestDatabase, allow_temporary_objects, begin_role_tx, describe, exclusive, irreversible,
     isolated,
@@ -1767,27 +1767,55 @@ async fn migration_reversibility() -> Result<()> {
     .await
 }
 
-/// Otherwise it could take the rules away between two steps of the upgrade, which then fails because it calls one of them.
+/// Without the lock, it could take the rules away between two steps of the upgrade, which then fails because it calls one
+/// of them. And it must not undo what it did not name before the wait.
 #[tokio::test]
-async fn the_way_back_waits_for_an_upgrade() -> Result<()> {
+async fn the_way_back_waits_for_an_upgrade_and_then_keeps_to_its_plan() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
+        // The upgrade will bring the newest migration, so until then the database does not have it.
+        db.admin
+            .execute(
+                "UPDATE public._sqlx_migrations SET version = -version
+                 WHERE version = (SELECT max(version) FROM public._sqlx_migrations)",
+            )
+            .await?;
         let mut upgrade = db.admin.begin().await?;
         upgrade
             .execute("SELECT pg_advisory_xact_lock(hashtextextended('myctx.migrate', 0))")
             .await?;
-        let newest = myctx_schema::up_migrations().map(|m| m.version).max();
-        let conn = PgConnection::connect(&db.owner_url).await?;
+        upgrade
+            .execute("UPDATE public._sqlx_migrations SET version = -version WHERE version < 0")
+            .await?;
+        let owner = connect(&DatabaseUrl::try_new(db.owner_url.as_str().into())?).await?;
+        let last_one = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: None,
+            dry_run: false,
+            yes: true,
+        };
         let both = async {
-            tokio::try_join!(
-                myctx_schema::revert(conn, newest.context("no migration")?),
-                async { Ok(commit_once_blocked(&db.admin, upgrade).await?) },
+            tokio::join!(
+                cmd_revert(&owner, &last_one),
+                commit_once_blocked(&db.admin, upgrade),
             )
         };
-        tokio::time::timeout(Duration::from_secs(10), both)
+        let (reverted, upgraded) = tokio::time::timeout(Duration::from_secs(10), both)
             .await
-            .context("it did not wait")??;
-        Ok(())
+            .context("it did not wait")?;
+        upgraded?;
+        let error = reverted.err().context("undid another migration")?;
+        assert!(
+            error.to_string().contains("Nothing was changed"),
+            "{error:#}"
+        );
+
+        let applied: i64 = sqlx::query_scalar("SELECT count(*) FROM public._sqlx_migrations")
+            .fetch_one(&owner)
+            .await?;
+        assert_eq!(applied as usize, myctx_schema::up_migrations().count());
+        myctx_schema::check_access(&owner).await
     })
     .await
 }
