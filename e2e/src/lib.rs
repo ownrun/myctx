@@ -7,4 +7,5 @@
 
 pub mod agent;
 pub mod console;
+pub mod key;
 pub mod stack;

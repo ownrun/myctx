@@ -8,6 +8,7 @@ use std::process::Command;
 use anyhow::{Context as _, Result};
 use myctx_e2e_tests::agent::{ALICE, Agent, upload};
 use myctx_e2e_tests::console::{CONSOLE_URL, sign_in_to_console};
+use myctx_e2e_tests::key::Key;
 use myctx_e2e_tests::stack::{Settings, Stack, compose, run};
 use serde_json::{Value, json};
 
@@ -136,23 +137,6 @@ fn settings(config: String, server: &Key, restore_key: &Key) -> Settings {
         ("MYCTX_BLOBS_IDENTITIES", server.private.clone()),
         ("MYCTX_RESTORE_RECIPIENT", restore_key.public.clone()),
     ])
-}
-
-struct Key {
-    private: String,
-    public: String,
-}
-
-impl Key {
-    fn new() -> Result<Self> {
-        let new = "run --rm --no-deps -T bootstrap db key new";
-        let printed = String::from_utf8(compose(&Settings::new(), new, b"")?)?;
-        let (public, private) = printed.trim().split_once('\n').context("no key")?;
-        Ok(Self {
-            private: private.to_owned(),
-            public: public.trim_start_matches("# public key: ").to_owned(),
-        })
-    }
 }
 
 /// Save a sensitive note with a sensitive file, and the login of a mailbox. Returns both IDs.
