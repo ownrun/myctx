@@ -14,7 +14,7 @@ myctx-secret = { workspace = true }
 myctx-types = { workspace = true }
 nutype = { workspace = true }
 percent-encoding = { workspace = true }
-sqlx = { workspace = true, features = ["macros", "uuid", "json"] }
+sqlx = { workspace = true, features = ["uuid"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }

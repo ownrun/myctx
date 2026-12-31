@@ -124,7 +124,7 @@ async fn refuse_unknown_caller(pools: &DbPools) -> Result<()> {
                 ),
             }
         }
-        tx.roll_back().await;
+        tx.undo_or_log().await;
     }
     Ok(())
 }

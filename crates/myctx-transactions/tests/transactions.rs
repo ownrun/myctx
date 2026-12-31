@@ -26,7 +26,7 @@ async fn seen(tx: &mut UserTx) -> Result<Vec<String>> {
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
-async fn a_transaction_knows_who_asks_and_a_read_changes_nothing() -> Result<()> {
+async fn a_transaction_has_the_rights_of_who_asks_and_no_others() -> Result<()> {
     isolated(async |db| {
         // One connection, so that the next caller gets the one that the assistant used.
         let pool = PgPoolOptions::new()
@@ -151,6 +151,17 @@ async fn a_transaction_knows_who_asks_and_a_read_changes_nothing() -> Result<()>
             })
             .await?;
         assert_eq!(count().await?, 1);
+
+        sqlx::query("UPDATE context.users SET enabled = false WHERE id = $1")
+            .bind(alice.as_uuid())
+            .execute(&db.admin)
+            .await?;
+        // One after the other, because there is only one connection.
+        let refused = |tx| matches!(tx, Err(ServiceError::NotAllowed(_)));
+        assert!(refused(pools.begin_read_tx(&person).await));
+        assert!(refused(pools.begin_write_tx(&person).await));
+        assert!(refused(pools.begin_file_read_tx(&worker).await));
+        assert!(refused(pools.begin_file_write_tx(&worker).await));
         pools.close().await;
         Ok(())
     })
@@ -190,6 +201,46 @@ async fn the_pools_use_both_time_limits_of_their_options() -> Result<()> {
                 .await?;
             assert_eq!(left, "");
         }
+        Ok(())
+    })
+    .await
+}
+
+/// Also what outlives a transaction.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_connection_keeps_nothing_for_its_next_user() -> Result<()> {
+    isolated(async |db| {
+        let pools = DbPools::connect(&PoolOptions {
+            url: DatabaseUrl::try_new(db.prepare().await?.into())?,
+            max_connections: 1,
+            file_max_connections: 1,
+            statement_timeout: Duration::from_secs(10),
+            file_statement_timeout: Duration::from_secs(10),
+            quotas: String::new(),
+        })
+        .await?;
+        let left = async || -> Result<(String, String)> {
+            Ok(sqlx::query_as(
+                "SELECT current_user::text, coalesce(current_setting('myctx.actor', true), '')",
+            )
+            .fetch_one(pools.system())
+            .await?)
+        };
+        let clean = left().await?;
+        sqlx::query("SELECT set_config('role', 'myctx_user', false), set_config('myctx.actor', 'alice', false)")
+            .execute(pools.system())
+            .await?;
+        assert_eq!(left().await?, clean);
+
+        drop(pools.try_session_lock(42).await?.context("not free")?);
+        // It gets the same connection, so that one is back in the pool.
+        left().await?;
+        let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(42)")
+            .fetch_one(&db.admin)
+            .await?;
+        assert!(free);
+        pools.close().await;
         Ok(())
     })
     .await
