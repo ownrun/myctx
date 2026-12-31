@@ -68,7 +68,10 @@ here, so no crate has to know both. [Contributing](../../CONTRIBUTING.md) allows
 
 - With nothing connected, neither of them asked for a slow place.
 - With a mailbox and Paperless connected, both named the right place if the request did, such as "in paperless". For open requests, such as the payment to the dentist, one named all places and the
-  other only searched myctx. So `not_searched` matters, and we test the second step when `search` is built.
+  other only searched myctx.
+
+So `not_searched` matters. When `search` was built, two assistants got its real description and ten requests, some with a first answer that has nothing useful in it. Both then searched mail and Paperless
+in all three of these cases. When myctx already had the answer, neither of them did. This too was one run each, with made-up data.
 
 <a name="building"></a>
 

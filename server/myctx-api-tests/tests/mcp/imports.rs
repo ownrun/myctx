@@ -1031,6 +1031,10 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
         assert_eq!(group["error"].is_string(), failed, "{found}");
         assert_eq!(json_arr(group, "hits")?.is_empty(), failed, "{found}");
     }
+    // A cursor goes on with its own mailbox and asks no other.
+    let next = json!({ "in": ["mail"], "query": "weekly", "cursor": cursor });
+    let next = env.tool_ok(&jwt, "search", next).await?;
+    assert_eq!(next["groups"], json!([second]));
     let test = json!({ "action": "test", "account_id": id });
     let refused = env
         .tool_err(&jwt, "manage_connected_account", test, "QUERY_TIMEOUT")
