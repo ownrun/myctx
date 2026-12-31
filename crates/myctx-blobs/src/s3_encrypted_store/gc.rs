@@ -12,21 +12,11 @@ use crate::s3::{MAX_DELETE_OBJECTS_BATCH, S3Client, S3Error};
 
 /// Lists and deletes files of a store in S3. It has no key of the store, and never touches the key files in
 /// `<prefix>/keys/`.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct S3EncryptedGcStore {
     store_name: StoreName,
     connection: S3Connection,
     client: S3Client,
-}
-
-impl std::fmt::Debug for S3EncryptedGcStore {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("S3EncryptedGcStore")
-            .field("store_name", &self.store_name)
-            .field("bucket", &self.connection.bucket)
-            .field("prefix", &self.connection.prefix)
-            .finish()
-    }
 }
 
 impl S3EncryptedGcStore {

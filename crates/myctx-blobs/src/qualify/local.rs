@@ -330,7 +330,7 @@ pub fn qualify_local_store(root: &Path, is_encrypted: bool) -> Result<LocalQuali
         && let Err(err) = std::fs::remove_dir(root)
         && err.kind() != std::io::ErrorKind::NotFound
     {
-        tracing::warn!(error = %err, "failed to clean up temporary path");
+        tracing::warn!(path = %root.display(), error = %err, "failed to clean up temporary path");
     }
 
     let passed = checks.iter().all(|c| c.passed);

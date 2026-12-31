@@ -108,8 +108,14 @@ pub enum S3Error {
     #[error("S3 protocol error: {0}")]
     Protocol(String),
 
-    #[error("S3 signing error: {0}")]
-    Signing(String),
+    #[error("S3 sent XML that cannot be read")]
+    ReadXml(#[from] quick_xml::DeError),
+
+    #[error("failed to write the XML for S3")]
+    WriteXml(#[from] quick_xml::SeError),
+
+    #[error("failed to sign the request to S3")]
+    Signing(#[source] Box<dyn std::error::Error + Send + Sync>),
 
     /// `reqwest` says why only in its own causes.
     #[error("S3 transport error")]
@@ -157,6 +163,8 @@ impl S3Error {
             | Self::PreconditionFailed { .. }
             | Self::RangeNotSatisfiable { .. }
             | Self::Protocol(_)
+            | Self::ReadXml(_)
+            | Self::WriteXml(_)
             | Self::Signing(_)
             | Self::AnswerTimeout(_) => false,
         }

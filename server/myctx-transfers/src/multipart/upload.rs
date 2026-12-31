@@ -416,7 +416,8 @@ impl FileTransfers {
                         UploadError::coded(UploadErrorCode::InvalidPartLength, err.to_string())
                     }
                     StorePartError::CorruptCheckpoint(err) => ServiceError::Internal(
-                        anyhow::anyhow!("corrupt sha256_checkpoint on upload {upload_id}: {err}"),
+                        anyhow::Error::from(err)
+                            .context(format!("corrupt sha256_checkpoint on upload {upload_id}")),
                     )
                     .into(),
                     StorePartError::Internal(err) => ServiceError::Internal(err).into(),

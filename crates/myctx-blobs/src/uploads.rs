@@ -139,8 +139,8 @@ pub enum ResumeUploadError {
     GenerationNotLoaded,
     #[error("Upload encryption generation commitment no longer matches the keys of the store.")]
     OtherKey,
-    #[error("{0}")]
-    Internal(#[source] anyhow::Error),
+    #[error(transparent)]
+    Internal(anyhow::Error),
 }
 
 impl S3EncryptedBlobStore {
@@ -279,16 +279,16 @@ pub enum StorePartError<E> {
         received: u64,
         expected: u64,
     },
-    #[error("corrupt sha256_checkpoint: {0}")]
+    #[error("corrupt sha256_checkpoint")]
     CorruptCheckpoint(#[source] CheckpointError),
-    #[error("{0}")]
-    Internal(#[source] anyhow::Error),
+    #[error(transparent)]
+    Internal(anyhow::Error),
     /// S3 stopped reading in the middle of the part, with an error or without one.
     #[error("object storage stopped reading the part")]
-    StorageStopped(Option<S3Error>),
+    StorageStopped(#[source] Option<S3Error>),
     /// S3 did not confirm a part that was sent whole.
-    #[error("{0}")]
-    Storage(#[source] S3Error),
+    #[error(transparent)]
+    Storage(S3Error),
 }
 
 /// What became of an upload whose parts are all stored.
@@ -299,7 +299,7 @@ pub enum FinishedUpload {
     /// S3 knows neither the upload nor the object.
     Absent,
     /// There is an object, but its check failed. It stays in S3 until garbage collection deletes it.
-    Damaged(String),
+    Damaged(anyhow::Error),
     /// S3 no longer knows the upload, and the object could not be checked now.
     Unchecked(S3Error),
     /// S3 can never join these parts.
@@ -399,10 +399,10 @@ impl ResumedUpload {
         let total_size_bytes = saved.total_size_bytes;
         let blob_id = saved.blob_id;
         let Some(ref expected_sha) = saved.computed_sha256 else {
-            return FinishedUpload::Damaged("missing computed_sha256".to_string());
+            return FinishedUpload::Damaged(anyhow::anyhow!("missing computed_sha256"));
         };
         let Some(expected_ct_len) = lcb2_ciphertext_len(total_size_bytes) else {
-            return FinishedUpload::Damaged("ciphertext length overflow".to_string());
+            return FinishedUpload::Damaged(anyhow::anyhow!("ciphertext length overflow"));
         };
 
         let range = format!(
@@ -419,7 +419,7 @@ impl ResumedUpload {
             Ok(r) => r,
             Err(S3Error::NotFound { .. }) => return FinishedUpload::Absent,
             Err(S3Error::RangeNotSatisfiable { message, .. }) => {
-                return FinishedUpload::Damaged(format!(
+                return FinishedUpload::Damaged(anyhow::anyhow!(
                     "S3 416 Range Not Satisfiable on EOF footer fetch: {message}"
                 ));
             }
@@ -427,22 +427,22 @@ impl ResumedUpload {
         };
 
         let Some(cr) = resp.content_range else {
-            return FinishedUpload::Damaged(
-                "missing Content-Range header on EOF footer fetch".to_string(),
-            );
+            return FinishedUpload::Damaged(anyhow::anyhow!(
+                "missing Content-Range header on EOF footer fetch"
+            ));
         };
         if cr.total != expected_ct_len
             || cr.start != expected_ct_len - LCB2_FOOTER_BYTES
             || cr.end_inclusive != expected_ct_len - 1
         {
-            return FinishedUpload::Damaged(format!(
+            return FinishedUpload::Damaged(anyhow::anyhow!(
                 "EOF footer Content-Range mismatch: got {cr:?}, expected total {expected_ct_len}"
             ));
         }
         if let Some(cl) = resp.content_length
             && cl != LCB2_FOOTER_BYTES
         {
-            return FinishedUpload::Damaged(format!(
+            return FinishedUpload::Damaged(anyhow::anyhow!(
                 "EOF footer Content-Length {cl} != {LCB2_FOOTER_BYTES}"
             ));
         }
@@ -452,10 +452,10 @@ impl ResumedUpload {
             Err(e @ (S3Error::Transport(_) | S3Error::AnswerTimeout(_))) => {
                 return FinishedUpload::Unchecked(e);
             }
-            Err(e) => return FinishedUpload::Damaged(e.to_string()),
+            Err(e) => return FinishedUpload::Damaged(e.into()),
         };
         if footer_bytes.len() != LCB2_FOOTER_BYTES as usize {
-            return FinishedUpload::Damaged(format!(
+            return FinishedUpload::Damaged(anyhow::anyhow!(
                 "EOF footer truncated ({} bytes)",
                 footer_bytes.len()
             ));
@@ -463,21 +463,25 @@ impl ResumedUpload {
 
         let footer = match open_lcb2_footer(&footer_bytes, self.store.keys(), blob_id) {
             Ok(f) => f,
-            Err(e) => return FinishedUpload::Damaged(format!("AEAD open failed: {e}")),
+            Err(e) => {
+                return FinishedUpload::Damaged(
+                    anyhow::Error::from(e).context("cannot open the footer"),
+                );
+            }
         };
         if footer.header.gen_id != saved.gen_id {
-            return FinishedUpload::Damaged("footer gen_id mismatch".to_string());
+            return FinishedUpload::Damaged(anyhow::anyhow!("footer gen_id mismatch"));
         }
         if footer.header.plaintext_len != total_size_bytes {
-            return FinishedUpload::Damaged(format!(
+            return FinishedUpload::Damaged(anyhow::anyhow!(
                 "footer plaintext_len {} != expected {total_size_bytes}",
                 footer.header.plaintext_len
             ));
         }
         if !footer.matches_sha256_hex(expected_sha) {
-            return FinishedUpload::Damaged(
-                "footer plaintext_sha256 mismatch against computed_sha256".to_string(),
-            );
+            return FinishedUpload::Damaged(anyhow::anyhow!(
+                "footer plaintext_sha256 mismatch against computed_sha256"
+            ));
         }
 
         FinishedUpload::Stored { etag }

@@ -16,19 +16,10 @@ use crate::s3::{PutCondition, S3Client, S3Error};
 const MAX_KEY_LIST_PAGES: usize = 1000;
 
 /// [`KeyFiles`] implementation backed by an S3-compatible bucket.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct S3KeyFiles {
     client: S3Client,
     connection: S3Connection,
-}
-
-impl std::fmt::Debug for S3KeyFiles {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("S3KeyFiles")
-            .field("bucket", &self.connection.bucket)
-            .field("prefix", &self.connection.prefix)
-            .finish()
-    }
 }
 
 impl S3KeyFiles {

@@ -197,7 +197,7 @@ impl FileTransfers {
                     upload_id = %session.id,
                     blob_id = %session.upload.blob_id,
                     s3_key = %session.upload.s3_key,
-                    reason = %reason,
+                    reason = %format!("{reason:#}"),
                     "CRITICAL: the check of a completed S3 object failed; copy the object to inspect it, because gc-blobs deletes it after the grace period"
                 );
                 let updated = sqlx::query(
