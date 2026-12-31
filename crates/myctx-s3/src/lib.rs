@@ -15,16 +15,23 @@
 //! parts that it could not delete. The types of a login never show their value, and the header with the signature is
 //! marked as sensitive. The message of an error is the one of the server.
 
+mod answers;
+mod byte_range;
 mod client;
-mod connection;
+mod download;
+mod error;
+mod etag;
 mod multipart_object_writer;
-mod types;
+mod options;
 mod xml;
 
+pub use answers::CompletedPart;
+pub use byte_range::ByteRange;
 pub use client::S3Client;
-pub use connection::{
+pub use error::S3Error;
+pub use etag::PutCondition;
+pub use multipart_object_writer::{MultipartObjectWriter, MultipartObjectWriterError};
+pub use options::{
     S3AccessKeyId, S3Connection, S3Credentials, S3Limits, S3SecretAccessKey, S3SessionToken,
     S3SseMode,
 };
-pub use multipart_object_writer::{MultipartObjectWriter, MultipartObjectWriterError};
-pub use types::{ByteRange, CompletedPart, PutCondition, S3Error};
