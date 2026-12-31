@@ -3,6 +3,7 @@ members = [
   "crates/myctx-age-keys",
   "crates/myctx-blobs",
   "crates/myctx-connector-paperless",
+  "crates/myctx-database",
   "crates/myctx-email",
   "crates/myctx-file-encryption",
   "crates/myctx-hidden-text",
@@ -12,7 +13,6 @@ members = [
   "crates/myctx-s3",
   "crates/myctx-sealing",
   "crates/myctx-secret",
-  "crates/myctx-transactions",
   "database/myctx-schema",
   "database/myctx-schema-tests",
   "domain/myctx-console-api",
@@ -105,6 +105,7 @@ myctx-connector-imap = { path = "server/myctx-connector-imap" }
 myctx-connector-paperless = { path = "crates/myctx-connector-paperless" }
 myctx-console-api = { path = "domain/myctx-console-api" }
 myctx-console-tests = { path = "webapp/myctx-console-tests" }
+myctx-database = { path = "crates/myctx-database" }
 myctx-email = { path = "crates/myctx-email" }
 myctx-file-encryption = { path = "crates/myctx-file-encryption" }
 myctx-hidden-text = { path = "crates/myctx-hidden-text" }
@@ -124,7 +125,6 @@ myctx-server = { path = "server/myctx-server" }
 myctx-test-basics = { path = "server/myctx-test-basics" }
 myctx-test-server = { path = "server/myctx-test-server" }
 myctx-test-stores = { path = "server/myctx-test-stores" }
-myctx-transactions = { path = "crates/myctx-transactions" }
 myctx-transfers = { path = "server/myctx-transfers" }
 myctx-types = { path = "domain/myctx-types" }
 myctx-web-server = { path = "server/myctx-web-server" }

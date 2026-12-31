@@ -1462,8 +1462,8 @@ async fn verify_successive_edits(
     path: &str,
     version: i64,
 ) -> Result<()> {
+    use myctx_database::db::DbPools;
     use myctx_server::{ServerComponents, build_app};
-    use myctx_transactions::db::DbPools;
     use myctx_transfers::FilesState;
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::{Notify, Semaphore};

@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_connector_host::{ConnectedAccountDraft, Connections, Connectors};
+use myctx_database::db::DbPools;
 use myctx_schema_tests::isolated;
 use myctx_sealing::Keys;
-use myctx_transactions::db::DbPools;
 use myctx_types::UserId;
 use sqlx::PgPool;
 

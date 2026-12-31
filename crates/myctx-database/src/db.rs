@@ -90,7 +90,7 @@ impl DbPools {
     /// has no method that starts a transaction or takes a connection.
     ///
     /// ```compile_fail,E0599
-    /// async fn clean_up(pools: &myctx_transactions::db::DbPools) {
+    /// async fn clean_up(pools: &myctx_database::db::DbPools) {
     ///     use sqlx::Acquire as _;
     ///     let _tx = pools.system().begin().await; // Expected error: this cannot start a transaction.
     /// }

@@ -11,9 +11,9 @@ use myctx_access::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, access_role, load_document_acl_rows,
 };
 use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_database::tx::UserTx;
+use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_sealing::Keys;
-use myctx_transactions::tx::UserTx;
-use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     AclRole, RecordKind, RecordPrefix, RecordText, RecordUuid, SpaceName, VersionUuid,
 };

@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jsonwebtoken::{EncodingKey, Header, encode};
-use myctx_transactions::db::DbPools;
+use myctx_database::db::DbPools;
 use myctx_types::{OidcIssuer, OidcProviderId};
 use sqlx::postgres::PgPoolOptions;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};

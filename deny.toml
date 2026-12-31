@@ -52,6 +52,7 @@ deny = [
     "myctx-access",
     "myctx-admin",
     "myctx-connector-host",
+    "myctx-database",
     "myctx-identity",
     "myctx-records",
     "myctx-schema",
@@ -59,10 +60,9 @@ deny = [
     "myctx-search",
     "myctx-server",
     "myctx-test-server",
-    "myctx-transactions",
     "myctx-transfers",
   ] },
-  { crate = "myctx-transactions", reason = "web addresses and tools open no transaction, and myctx-blobs stays usable without the rest of the server", wrappers = [
+  { crate = "myctx-database", reason = "web addresses and tools open no transaction, and myctx-blobs stays usable without the rest of the server", wrappers = [
     "myctx-access",
     "myctx-admin",
     "myctx-api-tests",
@@ -89,6 +89,7 @@ deny = [
     "myctx-connector-imap",
     "myctx-connector-paperless",
     "myctx-console-tests",
+    "myctx-database",
     "myctx-e2e-tests",
     "myctx-identity",
     "myctx-mcp",
@@ -100,7 +101,6 @@ deny = [
     "myctx-test-basics",
     "myctx-test-server",
     "myctx-test-stores",
-    "myctx-transactions",
     "myctx-transfers",
     "myctx-web-server",
     # Not ours. An update of a dependency can add one.

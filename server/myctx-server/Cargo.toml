@@ -17,13 +17,13 @@ myctx-connector-bitwarden = { workspace = true }
 myctx-connector-host = { workspace = true }
 myctx-connector-imap = { workspace = true }
 myctx-connector-paperless = { workspace = true }
+myctx-database = { workspace = true }
 myctx-identity = { workspace = true }
 myctx-mcp = { workspace = true }
 myctx-records = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-search = { workspace = true }
-myctx-transactions = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
 myctx-web-server = { workspace = true }

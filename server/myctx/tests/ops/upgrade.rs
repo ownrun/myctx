@@ -393,7 +393,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
             ("UPDATE ingest.connected_accounts SET login = $2 WHERE id = $1::uuid", (SOURCE, late_login)),
         ] {
             let refused = sqlx::query(save).bind(late.0).bind(late.1.as_bytes()).execute(&db.admin).await;
-            let shown = myctx_transactions::from_sqlx(refused.err().context(save)?).to_string();
+            let shown = myctx_database::from_sqlx(refused.err().context(save)?).to_string();
             assert!(shown.contains("has to restart it"), "{save}: {shown}");
         }
         // The person starts the sign-in again. Everything else is there and opens only with the new key.

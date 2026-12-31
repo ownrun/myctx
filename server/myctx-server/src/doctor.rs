@@ -7,8 +7,8 @@ use myctx_config::stores;
 use myctx_config::{
     ClientAuthMethod, Config, LocalPlaintextConfig, ProviderRegistrationMode, StoreConfig,
 };
+use myctx_database::db::DbPools;
 use myctx_identity::probe_oidc_provider_discovery_and_jwks;
-use myctx_transactions::db::DbPools;
 use myctx_types::StoreName;
 
 use crate::options::oauth_options;

@@ -7,11 +7,11 @@ use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_api::{
     Answer, Login, PasswordItem, PasswordList, Passwords, Revealed, SignIn, WantedSecret,
 };
+use myctx_database::tx::UserTx;
+use myctx_database::{RowTimestamp as _, from_sqlx};
 use myctx_records::texts::RowSealed as _;
 use myctx_sealing::Keys;
 use myctx_sealing::SealedValue;
-use myctx_transactions::tx::UserTx;
-use myctx_transactions::{RowTimestamp as _, from_sqlx};
 use myctx_types::{
     AskedSecret, AssistantAction, ConnectedAccountName, ConnectedAccountUuid, QuestionUuid,
 };
