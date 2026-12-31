@@ -191,6 +191,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let files = Arc::new(FilesState::with_registry(
         Arc::new(file_options(&config)),
         env.pools.clone(),
+        env.keys.clone(),
         env.signals.clone(),
         registry.clone(),
     ));
@@ -198,6 +199,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let app = build_app(ServerComponents {
         config: config.clone(),
         pools: env.pools.clone(),
+        keys: env.keys.clone(),
         signals: env.signals.clone(),
         oauth,
         files,
@@ -562,7 +564,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     assert_eq!(readable, "");
     let file = VersionUuid::from_non_nil(file)?;
     let stored_description =
-        StoredText::sealed(sealed)?.open(|sealed| env.pools.keys().open_upload(file, sealed))?;
+        StoredText::sealed(sealed)?.open(|sealed| env.keys.open_upload(file, sealed))?;
     assert_eq!(stored_description.as_ref().expose(), full_description);
     assert_eq!(init_12m["part_size_bytes"], PART_PLAINTEXT_BYTES as u64);
     assert_eq!(init_12m["total_parts"], 3);
@@ -669,7 +671,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     .await?;
     assert!(vf_row.get::<bool, _>("sensitive"));
     assert_eq!(vf_row.get::<String, _>("body"), "");
-    let published = env.pools.keys().open_text(
+    let published = env.keys.open_text(
         RecordUuid::from_non_nil(file_12m_id)?,
         &vf_row.sealed("sealed")?,
     )?;
@@ -1810,6 +1812,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         .with_reason("late publisher race test");
     let late_res = commit_multipart_upload(
         &env.pools,
+        &env.keys,
         &env.signals,
         &caller,
         NewContents {
@@ -3210,11 +3213,11 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         .connect(&env.proxy_url)
         .await?;
     let timeout = Duration::from_secs(10);
-    let pools =
-        DbPools::from_pools(one.clone(), one, timeout, timeout).with_keys(env.pools.keys().clone());
+    let pools = DbPools::from_pools(one.clone(), one, timeout, timeout);
     let files = FilesState::with_registry(
         srv.transfers.options().clone(),
         pools,
+        env.keys.clone(),
         Signals::default(),
         srv.registry.clone(),
     );
@@ -3240,6 +3243,7 @@ async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<
     let files = FilesState::with_registry(
         Arc::new(options),
         env.pools.clone(),
+        env.keys.clone(),
         env.signals.clone(),
         srv.registry.clone(),
     );

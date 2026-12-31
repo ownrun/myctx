@@ -8,7 +8,7 @@ use crate::Records;
 
 /// Read a record with an approval that is in force, and log it.
 pub async fn open_approved(
-    Records { pools, .. }: &Records,
+    Records { pools, keys, .. }: &Records,
     caller: &Caller,
     id: RecordUuid,
     version: Option<i32>,
@@ -16,9 +16,7 @@ pub async fn open_approved(
     let mut tx = pools.begin_write_tx(caller).await?;
     let approved = read_approved(&mut tx, id, version)
         .await?
-        .map(|approved| {
-            approved.open(|id, text| text.open(|sealed| pools.keys().open_text(id, sealed)))
-        })
+        .map(|approved| approved.open(|id, text| text.open(|sealed| keys.open_text(id, sealed))))
         .transpose()?;
     tx.commit().await.map_err(from_sqlx)?;
     Ok(approved)

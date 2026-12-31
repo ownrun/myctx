@@ -247,6 +247,7 @@ pub struct TestServer {
     pub base_url: String,
     pub config: Arc<Config>,
     pub pools: DbPools,
+    pub keys: Keys,
     pub signals: Signals,
     pub sync_engine: Arc<ConnectedAccountSyncEngine>,
     embedding_work: Mutex<tokio::sync::watch::Receiver<()>>,
@@ -379,6 +380,7 @@ allowed_private_hosts = ["127.0.0.1"]
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         config.verify_runtime_prereqs()?;
         let pools = DbPools::connect(&pool_options(&config)?).await?;
+        let keys = Keys::load(pools.system(), config.secrets.main_key.as_ref()).await?;
         let registry = Arc::new(open_registry(&config).await?);
         let blobs: Arc<dyn BlobStore> = registry.clone();
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
@@ -386,12 +388,14 @@ allowed_private_hosts = ["127.0.0.1"]
         let files = Arc::new(FilesState::with_registry(
             Arc::new(file_options(&config)),
             pools.clone(),
+            keys.clone(),
             signals.clone(),
             registry,
         ));
         let sync_engine = Arc::new(ConnectedAccountSyncEngine::new(
             sync_options(&config),
             pools.clone(),
+            keys.clone(),
             signals.clone(),
             files.transfers.store().clone(),
             mock_connectors(),
@@ -420,6 +424,7 @@ allowed_private_hosts = ["127.0.0.1"]
                 sync_engine,
                 embedding_work: Mutex::new(signals.subscribe_embedding_work()),
                 pools,
+                keys,
                 signals,
                 oauth,
                 rauthy,
@@ -550,7 +555,7 @@ allowed_private_hosts = ["127.0.0.1"]
     ) -> Result<RecordUuid> {
         let mut tx = self.begin_user_tx(user).await?;
         let id = RecordUuid::now_v7();
-        let (body, sealed) = protect(self.pools.keys(), id, title, sensitive)?;
+        let (body, sealed) = protect(&self.keys, id, title, sensitive)?;
         sqlx::query(
             "SELECT context.add_record('document', $1, $2, p_body => $3, p_sensitive => $4, p_id => $5, p_sealed => $6)",
         )
@@ -582,7 +587,7 @@ allowed_private_hosts = ["127.0.0.1"]
             Uuid::now_v7(),
             file,
             StoredBlob::from(&put),
-            self.pools.keys(),
+            &self.keys,
         )
         .await?;
         tx.commit().await?;
@@ -714,11 +719,13 @@ allowed_private_hosts = ["127.0.0.1"]
             files: Arc::new(FilesState::new(
                 Arc::new(file_options(&config)),
                 self.pools.clone(),
+                self.keys.clone(),
                 self.signals.clone(),
                 self.blobs.clone(),
             )),
             config,
             pools: self.pools.clone(),
+            keys: self.keys.clone(),
             signals: self.signals.clone(),
             oauth,
             connected_accounts: None,

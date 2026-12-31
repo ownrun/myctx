@@ -237,11 +237,11 @@ async fn load_document_version_detail(
 
 /// Load a full document record (current or historical version) with ACLs, optional links and attached files.
 pub async fn get_document_detail(
-    Records { pools, .. }: &Records,
+    Records { pools, keys, .. }: &Records,
     caller: &Caller,
     params: GetDocumentParams,
 ) -> Result<DocumentDetailRecord, ServiceError> {
-    let keys = pools.keys().clone();
+    let keys = keys.clone();
     pools
         .with_read_tx(caller, move |tx| {
             Box::pin(async move { get_document_detail_in_tx(tx, params, &keys).await })
@@ -438,19 +438,19 @@ pub struct OpenedRecord {
 
 /// Load a record with its text for a person in the console. If it is sensitive, write down who opened it.
 pub async fn open_document(
-    Records { pools, .. }: &Records,
+    Records { pools, keys, .. }: &Records,
     caller: &Caller,
     params: GetDocumentParams,
 ) -> Result<OpenedRecord, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
-    let opened = open_document_in_tx(&mut tx, params, pools.keys()).await?;
+    let opened = open_document_in_tx(&mut tx, params, keys).await?;
     tx.commit().await.map_err(from_sqlx)?;
     Ok(opened)
 }
 
 /// Change a document or file at the revision that the person has seen, and open it.
 pub async fn patch_document(
-    Records { pools, .. }: &Records,
+    Records { pools, keys, .. }: &Records,
     caller: &Caller,
     id: RecordUuid,
     expected_revision: i32,
@@ -458,9 +458,9 @@ pub async fn patch_document(
     params: GetDocumentParams,
 ) -> Result<OpenedRecord, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
-    patch_record_in_tx(&mut tx, id, expected_revision, patch, pools.keys()).await?;
+    patch_record_in_tx(&mut tx, id, expected_revision, patch, keys).await?;
     // Return the exact version saved. A later writer may commit as soon as we release the row.
-    let opened = open_document_in_tx(&mut tx, params, pools.keys()).await?;
+    let opened = open_document_in_tx(&mut tx, params, keys).await?;
     tx.commit().await.map_err(from_sqlx)?;
     Ok(opened)
 }

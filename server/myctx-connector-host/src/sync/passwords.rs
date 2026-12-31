@@ -269,7 +269,7 @@ impl ConnectedAccountSyncEngine {
         let list = row.sealed("list")?;
         let list = connected_account
             .login_binding()
-            .open_part(self.pools.keys(), LIST, &list)?;
+            .open_part(&self.keys, LIST, &list)?;
         Ok(SavedPasswordList {
             list: PasswordList::from_bytes(&list).map_err(service_error)?,
             read_at: row.timestamp("read_at"),
@@ -377,7 +377,7 @@ impl ConnectedAccountSyncEngine {
             .await
             .map_err(service_error)?;
         let sign_in = connected_account.login_binding().seal_part(
-            self.pools.keys(),
+            &self.keys,
             &sign_in_part(request),
             started.sign_in.as_ref(),
         )?;
@@ -426,11 +426,10 @@ impl ConnectedAccountSyncEngine {
             // It ended, or PostgreSQL crashed, which empties the table.
             Poll::Nothing => return Ok(PasswordAnswer::Gone),
         };
-        let sign_in = connected_account.login_binding().open_part(
-            self.pools.keys(),
-            &sign_in_part(None),
-            &saved,
-        )?;
+        let sign_in =
+            connected_account
+                .login_binding()
+                .open_part(&self.keys, &sign_in_part(None), &saved)?;
         let sign_in = SignIn::new(sign_in);
         let approval = match passwords
             .poll(&connection, &sign_in)
@@ -554,7 +553,7 @@ impl ConnectedAccountSyncEngine {
             .await?;
         let connection = self.connection(&connected_account, &login);
         let sign_in = connected_account.login_binding().open_part(
-            self.pools.keys(),
+            &self.keys,
             &sign_in_part(Some(request)),
             &saved,
         )?;
@@ -653,7 +652,7 @@ impl ConnectedAccountSyncEngine {
         // Not the names: the log is not encrypted.
         let details = json!({ "items": list.items.len(), "unreadable": list.unreadable });
         let list = connected_account.login_binding().seal_part(
-            self.pools.keys(),
+            &self.keys,
             LIST,
             &list.to_bytes().map_err(service_error)?,
         )?;

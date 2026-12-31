@@ -5,6 +5,7 @@ use myctx_caller::{ErrorCode, ServiceError};
 use myctx_connector_host::sync::ConnectedAccountSyncEngine;
 use myctx_identity::options::ProviderOptions;
 use myctx_records::signals::Signals;
+use myctx_transactions::Keys;
 use myctx_types::ProviderRegistrationMode;
 use uuid::Uuid;
 
@@ -78,6 +79,7 @@ fn connected_accounts_handle(
         sync: Arc::new(ConnectedAccountSyncEngine::new(
             test_sync_options(),
             lazy_pools(TEST_DB_URL)?,
+            Keys::default(),
             Signals::default(),
             state.transfers.store().clone(),
             crate::test_support::test_connected_accounts(),

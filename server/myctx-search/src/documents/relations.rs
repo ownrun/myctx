@@ -76,16 +76,11 @@ const MAX_REFERENCE_LIMIT: i64 = 5;
 const MAX_SHARED_TAGS_CANDIDATES: i64 = 24;
 
 pub async fn load(
-    Search { pools, .. }: &Search,
+    Search { pools, keys, .. }: &Search,
     caller: &Caller,
     document_id: RecordUuid,
 ) -> Result<Option<DocumentRelations>, ServiceError> {
-    load_in_tx(
-        &mut pools.begin_read_tx(caller).await?,
-        document_id,
-        pools.keys(),
-    )
-    .await
+    load_in_tx(&mut pools.begin_read_tx(caller).await?, document_id, keys).await
 }
 
 pub async fn load_in_tx(

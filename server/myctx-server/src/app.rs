@@ -13,6 +13,7 @@ use myctx_records::Records;
 use myctx_records::changes::Changes;
 use myctx_records::signals::Signals;
 use myctx_search::Search;
+use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::{FileTransfers, FilesState};
 use myctx_web_server::{Readiness, WebServer};
@@ -23,6 +24,7 @@ use crate::options::{http_options, mcp_options};
 pub struct ServerComponents {
     pub config: Arc<Config>,
     pub pools: DbPools,
+    pub keys: Keys,
     pub signals: Signals,
     pub oauth: Arc<OAuthState>,
     pub files: Arc<FilesState>,
@@ -34,6 +36,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let ServerComponents {
         config,
         pools,
+        keys,
         signals,
         oauth,
         files,
@@ -41,11 +44,20 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     } = components;
 
     let access = Access::new(pools.clone());
-    let records = Records::new(pools.clone(), signals.clone());
-    let changes = Changes::new(pools.clone(), signals, config.server.trash_days);
-    let search = Search::new(Arc::new(search_options(&config)), pools.clone());
+    let records = Records::new(pools.clone(), keys.clone(), signals.clone());
+    let changes = Changes::new(
+        pools.clone(),
+        keys.clone(),
+        signals,
+        config.server.trash_days,
+    );
+    let search = Search::new(
+        Arc::new(search_options(&config)),
+        pools.clone(),
+        keys.clone(),
+    );
     let sign_ins = SignIns::new(pools.clone());
-    let connections = Connections::new(pools.clone(), crate::connectors::connectors());
+    let connections = Connections::new(pools.clone(), keys, crate::connectors::connectors());
     let mcp = myctx_mcp::streamable_http_service(ToolDeps {
         options: Arc::new(mcp_options(&config)?),
         access: access.clone(),
@@ -197,6 +209,7 @@ blob_dir = "{}"
         let files = Arc::new(FilesState::new(
             Arc::new(file_options(&config)),
             pools.clone(),
+            Keys::default(),
             signals.clone(),
             blobs,
         ));
@@ -204,6 +217,7 @@ blob_dir = "{}"
         let app = build_app(ServerComponents {
             config: config.clone(),
             pools,
+            keys: Keys::default(),
             signals,
             oauth,
             files,
@@ -911,6 +925,7 @@ recipients = ["{pub_rec}"]
         let files = Arc::new(FilesState::with_registry(
             Arc::new(file_options(&config)),
             pools.clone(),
+            Keys::default(),
             signals.clone(),
             registry.clone(),
         ));
@@ -918,6 +933,7 @@ recipients = ["{pub_rec}"]
         let app = build_app(ServerComponents {
             config,
             pools,
+            keys: Keys::default(),
             signals,
             oauth,
             files,

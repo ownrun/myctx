@@ -7,6 +7,7 @@ use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
 use myctx_records::files::place::UploadPlace;
 use myctx_schema_tests::{isolated, new_data_key};
+use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::options::FileOptions;
 use myctx_transfers::{FileLinks, MintUploadRequest};
@@ -60,8 +61,9 @@ async fn capacity_is_shared_across_replicas() -> Result<()> {
             max_capabilities: 1,
             ..options()
         };
-        let a = FileLinks::new(&first, &options);
-        let b = FileLinks::new(&second, &options);
+        let keys = Keys::default();
+        let a = FileLinks::new(&first, &keys, &options);
+        let b = FileLinks::new(&second, &keys, &options);
         let scopes = EffectiveScopes::from_scopes([AuthScope::VaultRead])?;
         let for_alice = Caller::new(alice_id, scopes.clone(), "test");
         let for_bob = Caller::new(bob_id, scopes, "test");
@@ -88,7 +90,8 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
         let pools = replica(&db.prepare().await?).await?;
         let alice_id = UserId::from_non_nil(db.create_user("alice").await?)?;
         let options = options();
-        let caps = FileLinks::new(&pools, &options);
+        let keys = Keys::default();
+        let caps = FileLinks::new(&pools, &keys, &options);
         let request = MintUploadRequest {
             place: UploadPlace::New {
                 space: None,
@@ -166,10 +169,11 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
 async fn a_link_for_a_sensitive_file_keeps_its_description_encrypted() -> Result<()> {
     isolated(async |db| {
         let (_, key, _) = new_data_key()?;
-        let pools = replica(&db.prepare().await?).await?.with_keys(key.into());
+        let pools = replica(&db.prepare().await?).await?;
+        let keys = Keys::from(key);
         let alice_id = UserId::from_non_nil(db.create_user("alice").await?)?;
         let options = options();
-        let caps = FileLinks::new(&pools, &options);
+        let caps = FileLinks::new(&pools, &keys, &options);
         let request = MintUploadRequest {
             place: UploadPlace::New {
                 space: None,

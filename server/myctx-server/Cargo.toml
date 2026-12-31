@@ -9,6 +9,7 @@ description = "Puts the server and the worker of myctx together and runs them"
 anyhow = { workspace = true }
 axum = { workspace = true }
 myctx-access = { workspace = true }
+myctx-age-keys = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
@@ -35,7 +36,6 @@ zeroize = { workspace = true }
 [dev-dependencies]
 age = { workspace = true }
 jsonwebtoken = { workspace = true }
-myctx-age-keys = { workspace = true }
 myctx-secret = { workspace = true }
 myctx-test-basics = { workspace = true }
 myctx-test-stores = { workspace = true }

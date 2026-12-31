@@ -171,31 +171,25 @@ pub fn map_file(row: &PgRow) -> Result<FileRow, ServiceError> {
 /// Load a file, also an archived one, by its own ID or by the ID of one of its versions. A version that is not there
 /// is `None`, like a file.
 pub async fn load_file(
-    Records { pools, .. }: &Records,
+    Records { pools, keys, .. }: &Records,
     caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,
 ) -> Result<Option<FileRow>, ServiceError> {
-    load_file_in_tx(
-        &mut pools.begin_read_tx(caller).await?,
-        id,
-        version,
-        pools.keys(),
-    )
-    .await
+    load_file_in_tx(&mut pools.begin_read_tx(caller).await?, id, version, keys).await
 }
 
 /// Load a file with its contents for a person in the console. If they will be `shown` and the file is sensitive, write
 /// down who opened it.
 pub async fn open_file_contents(
-    Records { pools, .. }: &Records,
+    Records { pools, keys, .. }: &Records,
     caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,
     shown: bool,
 ) -> Result<Option<(FileRow, FileContents)>, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
-    let Some(mut file) = load_file_in_tx(&mut tx, id, version, pools.keys()).await? else {
+    let Some(mut file) = load_file_in_tx(&mut tx, id, version, keys).await? else {
         return Ok(None);
     };
     let Some(contents) = file.contents.take() else {
@@ -354,7 +348,7 @@ pub(crate) async fn own_attached_in_tx(
 
 /// Go back to an earlier version by adding a new one like it: title, text, tags, dates and the contents of a file.
 pub async fn restore_version(
-    Records { pools, signals }: &Records,
+    Records { pools, signals, .. }: &Records,
     caller: &Caller,
     id: RecordUuid,
     expected_revision: i32,

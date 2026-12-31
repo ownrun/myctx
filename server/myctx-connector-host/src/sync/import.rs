@@ -139,7 +139,7 @@ impl ConnectedAccountSyncEngine {
                         can_add_files,
                     )
                     .await?;
-                let keys = self.pools.keys().clone();
+                let keys = self.keys.clone();
                 self.pools
                     .with_write_tx(&auth.caller.with_reason(reason.into_inner()), move |tx| {
                         Box::pin(update_conversation_in_tx(
@@ -164,7 +164,7 @@ impl ConnectedAccountSyncEngine {
                     staged,
                     link,
                 };
-                let keys = self.pools.keys().clone();
+                let keys = self.keys.clone();
                 self.pools
                     .with_write_tx(&auth.caller.with_reason(reason.into_inner()), move |tx| {
                         Box::pin(insert_document_in_tx(tx, new, keys))
@@ -525,7 +525,7 @@ pub(super) struct StagedFile {
 /// Query imported-document counts and up to 5 most recent active imported documents per connected account
 /// across all caller-visible spaces, respecting full RLS.
 pub async fn query_connected_account_import_stats(
-    Connections { pools, systems }: &Connections,
+    Connections { pools, systems, .. }: &Connections,
     auth: &AuthUser,
     connected_account_ids: &[ConnectedAccountUuid],
 ) -> Result<HashMap<ConnectedAccountUuid, ConnectedAccountImportStats>, ServiceError> {

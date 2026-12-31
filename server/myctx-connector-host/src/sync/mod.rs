@@ -21,6 +21,7 @@ use myctx_connector_api::{Connection, Connector, ConnectorError, ItemRef, Items,
 use myctx_records::Records;
 use myctx_records::imports::ImportLink;
 use myctx_records::signals::Signals;
+use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::FileStore;
 use myctx_types::{ConnectedAccountUuid, ConnectorKind, ExternalKey, RecordUuid, UserId};
@@ -63,6 +64,7 @@ fn items_of(system: &dyn Connector) -> Result<&dyn Items, ServiceError> {
 pub struct ConnectedAccountSyncEngine {
     options: SyncOptions,
     pools: DbPools,
+    keys: Keys,
     signals: Signals,
     connections: Connections,
     records: Records,
@@ -85,6 +87,7 @@ impl ConnectedAccountSyncEngine {
     pub fn new(
         options: SyncOptions,
         pools: DbPools,
+        keys: Keys,
         signals: Signals,
         store: FileStore,
         systems: Connectors,
@@ -96,9 +99,10 @@ impl ConnectedAccountSyncEngine {
                 max_file_bytes: options.max_blob_bytes.min(options.max_message_bytes as u64),
             },
             options,
-            connections: Connections::new(pools.clone(), systems),
-            records: Records::new(pools.clone(), signals.clone()),
+            connections: Connections::new(pools.clone(), keys.clone(), systems),
+            records: Records::new(pools.clone(), keys.clone(), signals.clone()),
             pools,
+            keys,
             signals,
             store,
             in_flight: Mutex::new(HashSet::new()),
@@ -137,7 +141,7 @@ impl ConnectedAccountSyncEngine {
 
     /// Names the data key in the log.
     pub fn key_id(&self) -> Option<String> {
-        self.pools.keys().id()
+        self.keys.id()
     }
 
     pub fn wake_scheduler(&self) {
@@ -237,7 +241,7 @@ impl ConnectedAccountSyncEngine {
                 system.wording().paused,
             ));
         }
-        let login = connected_account.open_login(self.pools.keys())?;
+        let login = connected_account.open_login(&self.keys)?;
         Ok((connected_account, system, login))
     }
 }

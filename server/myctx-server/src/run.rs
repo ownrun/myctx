@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_access::users::EnabledUser;
+use myctx_age_keys::AgeIdentities;
 use myctx_config::Config;
 use myctx_config::search::search_options;
 use myctx_config::stores;
@@ -10,6 +11,7 @@ use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
 use myctx_identity::OAuthState;
 use myctx_records::signals::Signals;
 use myctx_search::options::EmbeddingMode;
+use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transactions::options::PoolOptions;
 use myctx_transfers::{FileTransfers, FilesState};
@@ -57,17 +59,39 @@ where
         .context("timed out waiting for database startup")
 }
 
-pub(crate) async fn connect_database(options: &PoolOptions) -> Result<(DbPools, Vec<EnabledUser>)> {
+pub(crate) struct Database {
+    pub pools: DbPools,
+    pub keys: Keys,
+    pub enabled_users: Vec<EnabledUser>,
+}
+
+/// `main_key` opens the data key.
+pub(crate) async fn connect_database(
+    options: &PoolOptions,
+    main_key: Option<&AgeIdentities>,
+) -> Result<Database> {
     let pools = DbPools::connect(options).await?;
+    let keys = open_keys(&pools, main_key).await?;
     myctx_schema::check_version(pools.system()).await?;
     let enabled_users = boot_self_check(&pools).await?;
-    Ok((pools, enabled_users))
+    Ok(Database {
+        pools,
+        keys,
+        enabled_users,
+    })
+}
+
+pub(crate) async fn open_keys(pools: &DbPools, main_key: Option<&AgeIdentities>) -> Result<Keys> {
+    Keys::load(pools.system(), main_key)
+        .await
+        .context("failed to open the data key")
 }
 
 /// What the server and the worker both need.
 struct Runtime {
     config: Arc<Config>,
     pools: DbPools,
+    keys: Keys,
     signals: Signals,
     enabled_users: Vec<EnabledUser>,
     oauth: Arc<OAuthState>,
@@ -79,21 +103,23 @@ impl Runtime {
     async fn start(wait_for_db: Duration) -> Result<Self> {
         let mut config = Config::load_from_env()?;
         config.verify_runtime_prereqs()?;
-        let (pools, enabled_users) = {
-            // Before the wait, because a wrong setting does not become right. They have the main key in them, so they
-            // end here.
-            let options = pool_options(&config)?;
-            wait_for_database(wait_for_db, || connect_database(&options)).await?
-        };
+        // Before the wait, because a wrong setting does not become right.
+        let options = pool_options(&config)?;
+        let main_key = config.secrets.main_key.as_ref();
+        let Database {
+            pools,
+            keys,
+            enabled_users,
+        } = wait_for_database(wait_for_db, || connect_database(&options, main_key)).await?;
 
         let store_registry = Arc::new(stores::open_registry(&config).await?);
         // Drop and zeroize all private age keys immediately after eager boot validation.
         config.secrets.drop_private_keys();
-        if pools.keys().id().is_none() {
+        if keys.id().is_none() {
             tracing::warn!(
                 "the database has no key, so sensitive records and new connected services are refused. `myctx db migrate` makes one"
             );
-        } else if !pools.keys().has_restore_key() {
+        } else if !keys.has_restore_key() {
             tracing::warn!(
                 "there is no restore key, so nothing can become sensitive. Make one with `myctx db key new`, set its public part as MYCTX_RESTORE_RECIPIENT and run `myctx db migrate`"
             );
@@ -104,13 +130,15 @@ impl Runtime {
         let files = Arc::new(FilesState::with_registry(
             Arc::new(file_options(&config)),
             pools.clone(),
+            keys.clone(),
             signals.clone(),
             store_registry,
         ));
-        let sync = if config.connectors.are_on(pools.keys().id().is_some()) {
+        let sync = if config.connectors.are_on(keys.id().is_some()) {
             Some(Arc::new(ConnectedAccountSyncEngine::new(
                 sync_options(&config),
                 pools.clone(),
+                keys.clone(),
                 signals.clone(),
                 files.transfers.store().clone(),
                 connectors(),
@@ -121,6 +149,7 @@ impl Runtime {
         Ok(Self {
             config,
             pools,
+            keys,
             signals,
             enabled_users,
             oauth,
@@ -245,6 +274,7 @@ pub async fn serve(
     let Runtime {
         config,
         pools,
+        keys,
         signals,
         enabled_users,
         oauth,
@@ -256,6 +286,7 @@ pub async fn serve(
     let app = build_app(ServerComponents {
         config: config.clone(),
         pools: pools.clone(),
+        keys,
         signals,
         oauth,
         files,

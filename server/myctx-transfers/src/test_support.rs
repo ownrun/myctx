@@ -4,6 +4,7 @@ use std::time::Duration;
 use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_records::signals::Signals;
 use myctx_test_basics::TestTempDir;
+use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use sqlx::postgres::PgPoolOptions;
 
@@ -48,6 +49,7 @@ pub fn local_files() -> anyhow::Result<LocalFiles> {
     let state = Arc::new(FilesState::new(
         Arc::new(test_options()),
         pools,
+        Keys::default(),
         Signals::default(),
         blobs,
     ));

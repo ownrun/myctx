@@ -5,6 +5,7 @@ use anyhow::Context as _;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_records::signals::Signals;
+use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::FileStore;
 use myctx_transfers::options::FileOptions;
@@ -46,13 +47,18 @@ pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
     ToolDeps {
         options: Arc::new(test_options()),
         access: Access::new(pools.clone()),
-        records: Records::new(pools.clone(), signals.clone()),
-        changes: Changes::new(pools.clone(), signals.clone(), 3),
-        search: Search::new(Arc::default(), pools.clone()),
-        connections: Connections::new(pools.clone(), myctx_connector_host::Connectors::new([])),
+        records: Records::new(pools.clone(), Keys::default(), signals.clone()),
+        changes: Changes::new(pools.clone(), Keys::default(), signals.clone(), 3),
+        search: Search::new(Arc::default(), pools.clone(), Keys::default()),
+        connections: Connections::new(
+            pools.clone(),
+            Keys::default(),
+            myctx_connector_host::Connectors::new([]),
+        ),
         transfers: Arc::new(FileTransfers::new(
             Arc::new(test_file_options()),
             pools.clone(),
+            Keys::default(),
             signals,
             FileStore::new(blobs),
         )),

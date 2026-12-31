@@ -3,6 +3,7 @@ use std::time::Duration;
 use anyhow::Result;
 use myctx_connector_host::{ConnectedAccountDraft, Connections, Connectors};
 use myctx_schema_tests::isolated;
+use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_types::UserId;
 use sqlx::PgPool;
@@ -21,7 +22,7 @@ async fn only_the_owner_can_consume_a_draft_once_across_replicas() -> Result<()>
         let pools = [connect(&url).await?, connect(&url).await?];
         let [first, second] = pools
             .clone()
-            .map(|pools| Connections::new(pools, Connectors::new([])));
+            .map(|pools| Connections::new(pools, Keys::default(), Connectors::new([])));
         let owner = UserId::from_non_nil(db.create_user("alice").await?)?;
         let other = UserId::from_non_nil(db.create_user("bob").await?)?;
         let (draft, _) = ConnectedAccountDraft {

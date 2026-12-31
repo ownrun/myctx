@@ -15,6 +15,7 @@ use myctx_search::documents::{
 use myctx_search::embeddings::{model_identity, run_indexer};
 use myctx_search::lists::RecordFilter;
 use myctx_search::options::{EmbeddingBackend, EmbeddingMode, EncoderPlace, SearchOptions};
+use myctx_transactions::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transactions::options::{DatabaseUrl, PoolOptions};
 use myctx_types::{
@@ -215,7 +216,11 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
     with_search(async |env, options, _, model, _| {
         let files @ [report, scan, name] = seed_files(env, model).await?;
         let ctx = console_caller(env);
-        let index = Search::new(Arc::new(options.clone()), env.pools.clone());
+        let index = Search::new(
+            Arc::new(options.clone()),
+            env.pools.clone(),
+            Keys::default(),
+        );
         let search = async |text: &str| {
             query_search_documents(&index, &ctx, search_query(text, 9), 0..9)
                 .await
@@ -313,7 +318,6 @@ async fn search_timing_and_fallback(#[case] text: &str, #[case] outcome: &str) -
             file_max_connections: 2,
             statement_timeout: Duration::from_secs(10),
             file_statement_timeout: Duration::from_secs(30),
-            main_key: None,
             quotas,
         })
         .await?;
@@ -384,7 +388,11 @@ async fn check_revocation(
     (article, retained): (Uuid, Uuid),
 ) -> Result<()> {
     let (agent, ctx) = assistant(env).await?;
-    let index = Search::new(Arc::new(options.clone()), env.pools.clone());
+    let index = Search::new(
+        Arc::new(options.clone()),
+        env.pools.clone(),
+        Keys::default(),
+    );
     let search = async |text: &str| {
         query_search_documents(&index, &ctx, search_query(text, 2), 0..2)
             .await
@@ -442,7 +450,7 @@ async fn check_search_timing(
         .with_writer(path.reopen()?)
         .finish();
     let hits = query_search_documents(
-        &Search::new(Arc::new(options.clone()), pools.clone()),
+        &Search::new(Arc::new(options.clone()), pools.clone(), Keys::default()),
         &console_caller(env),
         search_query(text, 1),
         0..1,
@@ -480,7 +488,7 @@ async fn check_search_timing(
         let mut keywords = options.clone();
         keywords.mode = EmbeddingMode::Off;
         let expected = query_search_documents(
-            &Search::new(Arc::new(keywords), pools.clone()),
+            &Search::new(Arc::new(keywords), pools.clone(), Keys::default()),
             &console_caller(env),
             search_query(text, 2),
             0..2,

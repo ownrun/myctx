@@ -301,7 +301,7 @@ pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
             env.alice_id,
             &ConnectedAccountEndpoint::of(ConnectorKind::Imap, "imap.gmail.com:993:implicit"),
         );
-        let login = place.open(env.pools.keys(), &row.sealed("login")?)?;
+        let login = place.open(&env.keys, &row.sealed("login")?)?;
         assert!(
             login
                 .as_json()

@@ -167,7 +167,6 @@ async fn the_pools_use_both_time_limits_of_their_options() -> Result<()> {
             file_max_connections: 1,
             statement_timeout: Duration::from_secs(11),
             file_statement_timeout: Duration::from_secs(47),
-            main_key: None,
             quotas: "{}".into(),
         })
         .await?;

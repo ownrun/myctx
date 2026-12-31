@@ -27,15 +27,17 @@ use crate::signals::Signals;
 #[derive(Clone)]
 pub struct Changes {
     pools: DbPools,
+    keys: Keys,
     signals: Signals,
     /// How long what is deleted stays in the trash.
     trash_days: u16,
 }
 
 impl Changes {
-    pub fn new(pools: DbPools, signals: Signals, trash_days: u16) -> Self {
+    pub fn new(pools: DbPools, keys: Keys, signals: Signals, trash_days: u16) -> Self {
         Self {
             pools,
+            keys,
             signals,
             trash_days,
         }
@@ -88,7 +90,7 @@ pub async fn change_in_console(
     if matches!(action, AssistantAction::MarkOrdinary { .. })
         && let Some(change) = &ran.change
     {
-        let now = make_ordinary(&mut tx, &change.records, changes.pools.keys()).await?;
+        let now = make_ordinary(&mut tx, &change.records, &changes.keys).await?;
         ran.done.records.iter_mut().for_each(|record| {
             let revision = now.iter().find(|now| now.id == record.id);
             if let (Some(found), Some(now)) = (&mut record.found, revision) {

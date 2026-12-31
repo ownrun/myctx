@@ -121,7 +121,7 @@ impl ConnectedAccountSyncEngine {
         if system.usernames().is_none() {
             return Ok(None);
         }
-        store::username_of(system, &connected_account.open_login(self.pools.keys())?)
+        store::username_of(system, &connected_account.open_login(&self.keys)?)
     }
 
     /// A disabled connected account may still be tested before it is re-enabled.
@@ -152,7 +152,7 @@ impl ConnectedAccountSyncEngine {
                 short: "This server does not know this kind of connected account.",
             })?;
         let login = connected_account
-            .open_login(self.pools.keys())
+            .open_login(&self.keys)
             .map_err(|error| TestFailure {
                 error,
                 short: system.wording().login_locked,

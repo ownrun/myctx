@@ -716,6 +716,7 @@ mod tests {
     use myctx_connector_host::ConnectedAccountsHandle;
     use myctx_connector_host::options::SyncOptions;
     use myctx_records::signals::Signals;
+    use myctx_transactions::Keys;
     use myctx_transactions::db::DbPools;
     use rstest::rstest;
     use sqlx::postgres::PgPoolOptions;
@@ -1113,6 +1114,7 @@ mod tests {
                 allowed_private_hosts: Vec::new(),
             },
             pools,
+            Keys::default(),
             Signals::default(),
             deps.transfers.store().clone(),
             myctx_connector_host::Connectors::new([]),
