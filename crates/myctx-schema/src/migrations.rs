@@ -1,7 +1,8 @@
 //! The changes of tables and data, and which of them a database has.
 
-use sqlx::PgExecutor;
+use anyhow::{Context as _, Result};
 use sqlx::migrate::{Migration, Migrator};
+use sqlx::{PgConnection, PgExecutor};
 
 pub static MIGRATOR: Migrator = sqlx::migrate!("sql/migrations");
 
@@ -10,6 +11,15 @@ pub fn up_migrations() -> impl Iterator<Item = &'static Migration> {
     MIGRATOR
         .iter()
         .filter(|m| m.migration_type.is_up_migration())
+}
+
+/// Run what is missing, up to the version `last` or all.
+pub(crate) async fn run_migrations(conn: &mut PgConnection, last: Option<i64>) -> Result<()> {
+    match last {
+        Some(last) => MIGRATOR.run_to(last, conn).await,
+        None => MIGRATOR.run(conn).await,
+    }
+    .context("failed to apply sqlx migrations")
 }
 
 /// A migration that the database has recorded.

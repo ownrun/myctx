@@ -7,7 +7,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
-use myctx_schema::{OldLogin, OpenField, SecretField, Secrets};
+use myctx_schema::{OldLogin, OldSecrets, OpenField, SecretField, UpgradeKey};
 use myctx_sealing::{DataKey, LoginPlace, SealedKey, SealedValue};
 use myctx_test_database::{TestDatabase, describe, exclusive, new_data_key};
 use myctx_types::{
@@ -163,13 +163,12 @@ async fn upgrade(db: &TestDatabase) -> Result<AgeIdentities> {
             .context("the value, name and document do not belong together")
     };
     let (sealed, key, main_key) = new_data_key()?;
-    let secrets = Secrets {
+    let old = OldSecrets {
         open_field: Some(&open),
         seal_login: Some(&seal_login),
-        new_key: Some((sealed, key)),
-        data_key: None,
     };
-    myctx_schema::migrate(PgConnection::connect(&db.owner_url).await?, &secrets).await?;
+    let conn = PgConnection::connect(&db.owner_url).await?;
+    myctx_schema::migrate(conn, Some(&UpgradeKey::New(sealed, key)), &old).await?;
     Ok(main_key)
 }
 
@@ -231,13 +230,11 @@ async fn an_upgrade_without_the_values_of_the_fields_changes_nothing() -> Result
         for (open_field, reason) in attempts {
             let conn = PgConnection::connect(&db.owner_url).await?;
             let (sealed, key, _) = new_data_key()?;
-            let secrets = Secrets {
+            let old = OldSecrets {
                 open_field,
                 seal_login: Some(&seal_login),
-                new_key: Some((sealed, key)),
-                data_key: None,
             };
-            let error = myctx_schema::migrate(conn, &secrets)
+            let error = myctx_schema::migrate(conn, Some(&UpgradeKey::New(sealed, key)), &old)
                 .await
                 .err()
                 .context("the upgrade must fail")?;

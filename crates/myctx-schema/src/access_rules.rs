@@ -8,10 +8,10 @@ use sqlx::{AssertSqlSafe, Executor as _, PgConnection, PgExecutor};
 use crate::names;
 
 /// All of `sql/rules/` in the order of the numbers. The first file removes the loaded rules.
-pub(crate) static RULES: Migrator = sqlx::migrate!("sql/rules");
+static RULES: Migrator = sqlx::migrate!("sql/rules");
 
 /// Identifies the rules of this binary.
-pub(crate) fn rules_version() -> String {
+fn rules_version() -> String {
     let hash = RULES
         .iter()
         .fold(Sha256::new_with_prefix(names::RULE), |hash, file| {
@@ -21,10 +21,15 @@ pub(crate) fn rules_version() -> String {
 }
 
 /// The database keeps the version as a comment on a schema, which every login can read.
-pub(crate) async fn loaded_rules_version(db: impl PgExecutor<'_>) -> sqlx::Result<Option<String>> {
+async fn loaded_rules_version(db: impl PgExecutor<'_>) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar("SELECT obj_description(to_regnamespace('context'), 'pg_namespace')")
         .fetch_one(db)
         .await
+}
+
+/// Whether the database has exactly the rules of this binary.
+pub(crate) async fn has_these_rules(db: impl PgExecutor<'_>) -> sqlx::Result<bool> {
+    Ok(loaded_rules_version(db).await? == Some(rules_version()))
 }
 
 pub(crate) async fn access_problems(db: impl PgExecutor<'_>) -> Result<Vec<String>> {
@@ -51,5 +56,24 @@ pub(crate) async fn remove_rules(conn: &mut PgConnection) -> Result<()> {
             .await
             .context("failed to remove the access rules")?;
     }
+    Ok(())
+}
+
+pub(crate) async fn load_rules(conn: &mut PgConnection) -> Result<()> {
+    for file in RULES.iter() {
+        conn.execute(AssertSqlSafe(file.sql.as_ref()))
+            .await
+            .with_context(|| {
+                format!(
+                    "failed to load the access rules ({}). Create the roles first with `myctx db setup-sql`",
+                    file.description
+                )
+            })?;
+    }
+    conn.execute(AssertSqlSafe(format!(
+        "COMMENT ON SCHEMA context IS '{}'",
+        rules_version()
+    )))
+    .await?;
     Ok(())
 }

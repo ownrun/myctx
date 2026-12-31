@@ -53,7 +53,7 @@ async fn replica(env: &TestServer) -> anyhow::Result<(Arc<FilesState>, DbPools, 
     options.max_concurrent_transfers = 1;
     let pools = DbPools::connect(&pool_options(&env.config)?).await?;
     let keys =
-        myctx_schema::load_keys(pools.system(), env.config.secrets.main_key.as_ref()).await?;
+        myctx_schema::open_data_key(pools.system(), env.config.secrets.main_key.as_ref()).await?;
     let state = FilesState::new(
         Arc::new(options),
         pools.clone(),

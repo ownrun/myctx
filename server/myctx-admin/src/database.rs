@@ -8,8 +8,8 @@ use myctx_config::{OldSourcesKey, load_old_secrets_key, load_old_sources_key};
 use myctx_connector_host::{Connectors, LoginBinding};
 pub use myctx_database::options::DatabaseUrl;
 use myctx_schema::{
-    MIGRATOR, OldLogin, SETUP_SQL, SecretField, Secrets, applied_migrations, check_access,
-    check_version, up_migrations,
+    MIGRATOR, OldLogin, OldSecrets, SETUP_SQL, SecretField, UpgradeKey, applied_migrations,
+    check_access, check_version, up_migrations,
 };
 use myctx_sealing::{DataKey, SealedValue};
 use myctx_secret::SecretText;
@@ -18,7 +18,7 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 use zeroize::Zeroizing;
 
-use super::data_key::{KeyArgs, RestoreRecipientArg, add_restore_key, cmd_key, keys_for_upgrade};
+use super::data_key::{KeyArgs, RestoreRecipientArg, add_restore_key, cmd_key, key_for_upgrade};
 use super::old_login::OldLogin as OpenOldLogin;
 use super::provision::{BootstrapArgs, cmd_bootstrap};
 use super::secret_fields::SecretCipher;
@@ -256,16 +256,14 @@ pub async fn cmd_migrate(
         };
         reseal_login(key, old_key, old, connected_accounts)
     };
-    let (new_key, data_key) = keys_for_upgrade(pool, &keys.restore).await?;
-    let made_key = new_key.is_some();
-    let secrets = Secrets {
+    let key = key_for_upgrade(pool, &keys.restore).await?;
+    let old = OldSecrets {
         open_field: Some(&open_field),
         seal_login: Some(&seal_login),
-        new_key,
-        data_key,
     };
-    myctx_schema::migrate(pool.acquire().await?.detach(), &secrets).await?;
+    myctx_schema::migrate(pool.acquire().await?.detach(), key.as_ref(), &old).await?;
     println!("Migrations and access rules are up to date.");
+    let made_key = matches!(key, Some(UpgradeKey::New(..)));
     add_restore_key(pool, &keys.restore, made_key).await?;
     cmd_status(pool).await
 }

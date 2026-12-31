@@ -1430,7 +1430,7 @@ pub async fn merge_users(
     .fetch_one(pool)
     .await?;
     let keys = if has_connected_accounts {
-        myctx_schema::load_keys(pool, main_key).await?
+        myctx_schema::open_data_key(pool, main_key).await?
     } else {
         Keys::default()
     };

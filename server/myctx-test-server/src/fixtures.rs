@@ -376,7 +376,7 @@ allowed_private_hosts = ["127.0.0.1"]
         config.verify_runtime_prereqs()?;
         let pools = DbPools::connect(&pool_options(&config)?).await?;
         let keys =
-            myctx_schema::load_keys(pools.system(), config.secrets.main_key.as_ref()).await?;
+            myctx_schema::open_data_key(pools.system(), config.secrets.main_key.as_ref()).await?;
         let registry = Arc::new(open_registry(&config).await?);
         let blobs: Arc<dyn BlobStore> = registry.clone();
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);

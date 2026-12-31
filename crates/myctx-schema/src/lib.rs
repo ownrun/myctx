@@ -19,10 +19,10 @@ mod old_versions;
 mod upgrade;
 
 pub use access_rules::check_access;
-pub use data_key::{allow_all_keys, load_keys};
+pub use data_key::{UpgradeKey, allow_all_keys, open_data_key};
 pub use migrations::{AppliedMigration, MIGRATOR, applied_migrations, up_migrations};
-pub use old_versions::{OldLogin, OpenField, SealLogin, SecretField};
-pub use upgrade::{Secrets, check_version, migrate, revert};
+pub use old_versions::{OldLogin, OldSecrets, OpenField, SealLogin, SecretField};
+pub use upgrade::{check_version, migrate, revert};
 
 /// Roles, extensions and owner of the database.
 pub const SETUP_SQL: &str = include_str!("../sql/setup.sql");

@@ -5,7 +5,7 @@ use myctx_admin::database::{
 };
 use myctx_connector_host::Connectors;
 use myctx_hidden_text::mark_hidden;
-use myctx_schema::{MIGRATOR, Secrets, check_version};
+use myctx_schema::{MIGRATOR, OldSecrets, UpgradeKey, check_version};
 use myctx_sealing::SealedValue;
 use myctx_test_database::{
     TestDatabase, begin_role_tx, describe, exclusive, isolated, new_data_key,
@@ -628,7 +628,7 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
             .await?;
 
         // Without the key nobody can read which mails the sensitive conversation has.
-        let error = myctx_schema::migrate(PgConnection::connect(&db.owner_url).await?, &Secrets::default())
+        let error = myctx_schema::migrate(PgConnection::connect(&db.owner_url).await?, None, &OldSecrets::default())
             .await
             .err()
             .context("the upgrade must fail")?;
@@ -639,11 +639,9 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
                 .await?;
         assert!(!started, "changed something before it refused");
 
-        let secrets = Secrets {
-            data_key: Some(sealed_key.open(&main_key)?.key),
-            ..Secrets::default()
-        };
-        myctx_schema::migrate(PgConnection::connect(&db.owner_url).await?, &secrets).await?;
+        let present = UpgradeKey::Present(sealed_key.open(&main_key)?.key);
+        let conn = PgConnection::connect(&db.owner_url).await?;
+        myctx_schema::migrate(conn, Some(&present), &OldSecrets::default()).await?;
         let found = sqlx::query_as::<_, (Uuid, String, Option<String>, Option<Vec<u8>>, bool)>(
             "SELECT record_id, external_key::text, sender::text, sealed::bytea, sent_at IS NOT DISTINCT FROM '2026-12-20 09:00Z'
              FROM context.record_imports ORDER BY record_id, external_key COLLATE \"C\"",

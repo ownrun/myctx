@@ -5,13 +5,13 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
 use anyhow::{Context as _, Result};
-use myctx_sealing::{DataKey, SealedValue};
+use myctx_sealing::{DataKey, OpenedKey, SealedValue};
 use myctx_types::{RecordUuid, VersionUuid};
 use sqlx::types::Uuid;
 use sqlx::{Executor as _, PgConnection};
 use zeroize::Zeroizing;
 
-use crate::migrations::MIGRATOR;
+use crate::migrations::{MIGRATOR, run_migrations};
 
 // shortcut: only one installation is older than the baseline. Remove this once it is upgraded.
 const BASELINE: i64 = 20261227000001;
@@ -19,10 +19,10 @@ const BASELINE: i64 = 20261227000001;
 const LAST_BEFORE_BASELINE: RangeInclusive<i64> = 20261226000003..=20261226000004;
 
 /// Turns documents and files into records, and adds secret fields to the text of their documents.
-pub(crate) const RECORDS: i64 = 20270101000001;
-pub(crate) const LAST_BEFORE_RECORDS: i64 = 20261231000006;
+const RECORDS: i64 = 20270101000001;
+const LAST_BEFORE_RECORDS: i64 = 20261231000006;
 /// Moves the words of texts to a table of their own.
-pub(crate) const LONG_TEXTS: i64 = 20270102000001;
+const LONG_TEXTS: i64 = 20270102000001;
 /// Sensitive texts and logins are encrypted.
 pub(crate) const SEALED_TEXTS: i64 = 20270103000001;
 
@@ -62,6 +62,45 @@ pub struct OldLogin {
 /// Decrypts a login with its old key and encrypts it with the new one.
 pub type SealLogin<'a> = dyn Fn(&DataKey, &OldLogin) -> Result<SealedValue> + Send + Sync + 'a;
 
+/// Reads what older versions encrypted with other keys.
+#[derive(Default)]
+pub struct OldSecrets<'a> {
+    /// Needed if there are secret fields from before the records.
+    pub open_field: Option<&'a OpenField<'a>>,
+    /// Needed if there are logins from before the data key.
+    pub seal_login: Option<&'a SealLogin<'a>>,
+}
+
+/// Run the migrations before [`SEALED_TEXTS`], and encrypt what that one stores. `newest` is the last one that the
+/// database has.
+pub(crate) async fn prepare_sealing(
+    conn: &mut PgConnection,
+    newest: Option<i64>,
+    new_key: Option<&OpenedKey>,
+    old: &OldSecrets<'_>,
+) -> Result<()> {
+    let mut fields = Fields::new();
+    if newest.is_none_or(|version| version < RECORDS) {
+        run_migrations(conn, Some(LAST_BEFORE_RECORDS)).await?;
+        if let Some(open_field) = old.open_field {
+            fields = read_fields(conn, open_field).await?;
+        }
+    }
+    run_migrations(conn, Some(LONG_TEXTS)).await?;
+    let Some(new_key) = new_key else {
+        return Ok(());
+    };
+    // Without a restore key, the migration refuses a database that has something sensitive.
+    if new_key.restore_key().is_some() {
+        seal_texts(conn, &new_key.key, &fields).await?;
+        seal_uploads(conn, &new_key.key).await?;
+    }
+    if let Some(seal_login) = old.seal_login {
+        seal_logins(conn, &new_key.key, seal_login).await?;
+    }
+    Ok(())
+}
+
 /// The baseline creates what the migrations before it created. Record it instead of running it.
 pub(crate) async fn adopt_baseline(conn: &mut PgConnection) -> Result<()> {
     let newest: Option<i64> = sqlx::query_scalar(
@@ -84,14 +123,11 @@ pub(crate) async fn adopt_baseline(conn: &mut PgConnection) -> Result<()> {
 }
 
 /// What stands for the values of the fields of each document until they are encrypted.
-pub(crate) type Fields = HashMap<Uuid, Vec<(String, Zeroizing<String>)>>;
+type Fields = HashMap<Uuid, Vec<(String, Zeroizing<String>)>>;
 
 /// Read the secret fields. The migration to records puts them into the texts, but PostgreSQL never gets a value: it
 /// works with random placeholders.
-pub(crate) async fn read_fields(
-    conn: &mut PgConnection,
-    open_field: &OpenField<'_>,
-) -> Result<Fields> {
+async fn read_fields(conn: &mut PgConnection, open_field: &OpenField<'_>) -> Result<Fields> {
     let rows: Vec<(Uuid, Uuid, String, String)> = sqlx::query_as(
         "SELECT v.id, e.document_id, e.name, v.value::text
          FROM vault.field_versions v JOIN vault.entries e ON e.id = v.entry_id",
@@ -148,11 +184,7 @@ fn placeholder(value: &str) -> String {
 
 /// Encrypt each different text of each sensitive record for the migration that stores them so.
 // shortcut: holds all of them in memory and sends them at once, fine up to some hundred MB. Batch them beyond that.
-pub(crate) async fn seal_texts(
-    conn: &mut PgConnection,
-    key: &DataKey,
-    fields: &Fields,
-) -> Result<()> {
+async fn seal_texts(conn: &mut PgConnection, key: &DataKey, fields: &Fields) -> Result<()> {
     let rows: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT r.id, t.body::text FROM context.record_texts t JOIN context.records r ON r.id = t.record_id
          WHERE r.sensitive
@@ -193,7 +225,7 @@ pub(crate) async fn seal_texts(
 }
 
 /// Encrypt the descriptions of sensitive uploads.
-pub(crate) async fn seal_uploads(conn: &mut PgConnection, key: &DataKey) -> Result<()> {
+async fn seal_uploads(conn: &mut PgConnection, key: &DataKey) -> Result<()> {
     let rows: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT file_id, description FROM mcp.blob_uploads WHERE sensitive AND description <> ''",
     )
@@ -221,7 +253,7 @@ pub(crate) async fn seal_uploads(conn: &mut PgConnection, key: &DataKey) -> Resu
 }
 
 /// Encrypt the login of each source with the data key.
-pub(crate) async fn seal_logins(
+async fn seal_logins(
     conn: &mut PgConnection,
     key: &DataKey,
     seal_login: &SealLogin<'_>,
