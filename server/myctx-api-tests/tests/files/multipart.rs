@@ -459,6 +459,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 #[case::cleanup_keeps_published_contents(cleanup_keeps_published_contents)]
 #[case::approved_replacement(approved_replacement)]
 #[case::limits_of_a_person(limits_of_a_person)]
+#[case::finish_after_an_error_of_s3(finish_after_an_error_of_s3)]
 #[tokio::test]
 async fn upload<F>(#[case] scenario: F) -> Result<()>
 where
@@ -2188,7 +2189,7 @@ async fn completion_reconciliation(env: &TestServer, fixture: UploadFixture) -> 
         StatusCode::OK
     );
 
-    // Inject S3 503 on CompleteMultipartUpload -> returns 503 + Retry-After: 5 AND preserves `completing`!
+    // Inject S3 503 on CompleteMultipartUpload -> returns 503 + Retry-After: 5, and the upload is open again.
     mock_s3.inject_next_error(
         StatusCode::SERVICE_UNAVAILABLE,
         "SlowDown",
@@ -2218,7 +2219,7 @@ async fn completion_reconciliation(env: &TestServer, fixture: UploadFixture) -> 
         .bind(up_7)
         .fetch_one(&env.ephemeral_admin_pool)
         .await?;
-    assert_eq!(row_7.get::<String, _>("status"), "completing");
+    assert_eq!(row_7.get::<String, _>("status"), "open");
     let s3_up_7: String = row_7.get("s3_upload_id");
 
     // Simulate S3 having completed the MPU out-of-band (so CompleteMultipartUpload returns NoSuchUpload,
@@ -2232,9 +2233,11 @@ async fn completion_reconciliation(env: &TestServer, fixture: UploadFixture) -> 
         Some(expected_lc_7)
     );
 
-    // Mark `completing` stale (> 15m) so sweeper runs NoSuchUpload + 160B EOF footer reconciliation!
+    // As if the attempt never came back (> 15m), so sweeper runs NoSuchUpload + 160B EOF footer reconciliation!
     sqlx::query(
-        "UPDATE mcp.blob_uploads SET updated_at = now() - interval '20 minutes' WHERE id = $1",
+        "UPDATE mcp.blob_uploads
+         SET status = 'completing', updated_at = now() - interval '20 minutes'
+         WHERE id = $1",
     )
     .bind(up_7)
     .execute(&env.ephemeral_admin_pool)
@@ -2451,7 +2454,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
         document_a,
         ..
     } = fixture;
-    // R1 (P1-1): Ambiguous HTTP-200 error preserves `completing` (503 + Retry-After: 5),
+    // R1 (P1-1): an error in an HTTP-200 answer opens the upload again (503 + Retry-After: 5),
     // while definite S3 400 InvalidPart transitions `completing -> abort_requested` (409 UPLOAD_CONFLICT).
     let payload_r1 = make_pdf_payload(5 * MIB, 0xC1);
     let init_r1: Value = env
@@ -2488,7 +2491,6 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
         StatusCode::OK
     );
 
-    // Non-retryable post-200 error body MUST preserve `completing` and return 503 + Retry-After: 5.
     mock_s3.inject_complete_http200_error("AmbiguousPost200Code", "uncertain completion after 200");
     let ambig_resp = env
         .http
@@ -2514,15 +2516,9 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
             .bind(up_r1)
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
-    assert_eq!(r1_status_after_ambig, "completing");
+    assert_eq!(r1_status_after_ambig, "open");
 
-    // Backdate `completing` > 15m and inject definite S3 400 InvalidPart -> 409 UPLOAD_CONFLICT + abort_requested.
-    sqlx::query(
-        "UPDATE mcp.blob_uploads SET updated_at = now() - interval '20 minutes' WHERE id = $1",
-    )
-    .bind(up_r1)
-    .execute(&env.ephemeral_admin_pool)
-    .await?;
+    // The next attempt gets a definite S3 400 InvalidPart -> 409 UPLOAD_CONFLICT + abort_requested.
     mock_s3.inject_next_error(
         StatusCode::BAD_REQUEST,
         "InvalidPart",
@@ -3218,5 +3214,119 @@ async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<
         .fetch_one(&env.ephemeral_admin_pool)
         .await?;
     assert_eq!(status, "abort_requested");
+    Ok(())
+}
+
+/// After an answer of S3 the user can try again or cancel at once. Without one, S3 may still be at work.
+async fn finish_after_an_error_of_s3(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        mock_s3,
+        srv,
+        alice_cookie,
+        alice_csrf,
+        document_a,
+        ..
+    } = fixture;
+    let alice = Console {
+        env,
+        base_url: &srv.base_url,
+        cookie: &alice_cookie,
+        csrf: &alice_csrf,
+    };
+    let place = json!({ "attach_to": document_a });
+    let contents = make_pdf_payload(MIB, 0xD1);
+    let fail_to_finish = async |code: &str| -> Result<Uuid> {
+        let upload = alice.send_parts(place.clone(), &contents).await?;
+        mock_s3.inject_next_error(StatusCode::SERVICE_UNAVAILABLE, code, "later");
+        alice
+            .complete(upload, StatusCode::SERVICE_UNAVAILABLE)
+            .await?;
+        Ok(upload)
+    };
+
+    let join_parts = async |upload: Uuid| -> Result<String> {
+        let row = sqlx::query("SELECT s3_upload_id, s3_key FROM mcp.blob_uploads WHERE id = $1")
+            .bind(upload)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+        mock_s3
+            .finalize_multipart_upload_out_of_band(row.get("s3_upload_id"))
+            .context("no such upload")?;
+        Ok(row.get("s3_key"))
+    };
+    let status_of = async |upload: Uuid| -> Result<String> {
+        Ok(
+            sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id = $1")
+                .bind(upload)
+                .fetch_one(&env.ephemeral_admin_pool)
+                .await?,
+        )
+    };
+
+    let again = fail_to_finish("SlowDown").await?;
+    alice.complete(again, StatusCode::CREATED).await?;
+
+    // S3 had joined the parts before its error.
+    let joined = fail_to_finish("SlowDown").await?;
+    join_parts(joined).await?;
+    let file = alice.complete(joined, StatusCode::CREATED).await?;
+    let id = file["file_id"].as_str().context("file_id")?;
+    let (status, saved) = alice.contents(id).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(saved == contents);
+
+    let cancelled = fail_to_finish("SlowDown").await?;
+    let s3_key = join_parts(cancelled).await?;
+    let cancel = async |upload: Uuid| {
+        let path = format!("/api/content/files/multipart/{upload}");
+        alice
+            .send(reqwest::Method::DELETE, &path, "", "application/json")
+            .await
+    };
+    assert_eq!(cancel(cancelled).await?.0, StatusCode::NO_CONTENT);
+    srv.transfers.run_sweeper_once().await?;
+    assert_eq!(status_of(cancelled).await?, "aborted");
+    assert!(mock_s3.get_raw_object(&s3_key).is_none());
+
+    let unclear = fail_to_finish("").await?;
+    let busy = alice.complete(unclear, StatusCode::CONFLICT).await?;
+    assert_eq!(busy["code"], "COMPLETION_IN_PROGRESS");
+    assert_eq!(cancel(unclear).await?.0, StatusCode::CONFLICT);
+
+    // A clear error of the second attempt says nothing about the first.
+    let set_age = async |upload: Uuid, age: &str| -> Result<()> {
+        sqlx::query("UPDATE mcp.blob_uploads SET updated_at = now() - $2::interval WHERE id = $1")
+            .bind(upload)
+            .bind(age)
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
+        Ok(())
+    };
+    set_age(unclear, "20 minutes").await?;
+    mock_s3.inject_next_error(StatusCode::SERVICE_UNAVAILABLE, "SlowDown", "later");
+    alice
+        .complete(unclear, StatusCode::SERVICE_UNAVAILABLE)
+        .await?;
+    assert_eq!(status_of(unclear).await?, "completing");
+
+    // Another attempt takes over while S3 still works on the first.
+    let late = alice.send_parts(place.clone(), &contents).await?;
+    mock_s3.inject_next_error(StatusCode::SERVICE_UNAVAILABLE, "SlowDown", "later");
+    mock_s3.delay_next_answer(Duration::from_secs(2));
+    let claimed = async {
+        while status_of(late).await? != "completing" {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    };
+    let take_over = async {
+        tokio::time::timeout(Duration::from_secs(10), claimed).await??;
+        set_age(late, "1 minute").await
+    };
+    tokio::try_join!(
+        alice.complete(late, StatusCode::SERVICE_UNAVAILABLE),
+        take_over
+    )?;
+    assert_eq!(status_of(late).await?, "completing");
     Ok(())
 }

@@ -304,7 +304,10 @@ pub enum FinishedUpload {
     Unchecked(S3Error),
     /// S3 can never join these parts.
     Rejected(S3Error),
-    /// The object may exist. Try again.
+    /// S3 is not working on these parts. Trying again now is safe.
+    NotFinished(S3Error),
+    /// S3 may still be joining the parts, and until then it may know neither the upload nor the object.
+    /// Trying again too early could look like [`Self::Absent`].
     Uncertain(S3Error),
     /// The upload has no `s3_upload_id`.
     NotStarted,
@@ -389,6 +392,7 @@ impl ResumedUpload {
             Err(s3_err) if is_definite_complete_rejection(&s3_err) => {
                 FinishedUpload::Rejected(s3_err)
             }
+            Err(s3_err) if has_stopped_joining(&s3_err) => FinishedUpload::NotFinished(s3_err),
             Err(s3_err) => FinishedUpload::Uncertain(s3_err),
         }
     }
@@ -771,11 +775,52 @@ fn is_definite_complete_rejection(err: &S3Error) -> bool {
     )
 }
 
+/// Whether S3 never got the request, or answered it with an error of its own. A proxy may answer while S3
+/// is still at work: with a `502` or `504`, or without the XML of S3, and then the code is `HTTP503`.
+fn has_stopped_joining(err: &S3Error) -> bool {
+    match err {
+        S3Error::HttpStatus { code, .. } if code == "OperationAborted" => false,
+        S3Error::HttpStatus { status, code, .. } => {
+            matches!(status, 200 | 400..=407 | 409..=498 | 500 | 503)
+                && *code != format!("HTTP{status}")
+        }
+        S3Error::Transport(err) => err.is_connect(),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn only_a_clear_answer_of_s3_says_that_it_stopped() {
+        let stopped = |status, code: &str| {
+            has_stopped_joining(&S3Error::HttpStatus {
+                status,
+                code: code.to_string(),
+                message: String::new(),
+                retry_after: None,
+            })
+        };
+        assert!(stopped(200, "InternalError"));
+        assert!(stopped(403, "AccessDenied"));
+        assert!(stopped(500, "InternalError"));
+        assert!(stopped(503, "SlowDown"));
+
+        assert!(!stopped(500, "HTTP500"));
+        assert!(!stopped(503, "HTTP503"));
+        assert!(!stopped(408, "RequestTimeout"));
+        assert!(!stopped(409, "OperationAborted"));
+        assert!(!stopped(499, "ClientClosedRequest"));
+        assert!(!stopped(502, "BadGateway"));
+        assert!(!stopped(504, "GatewayTimeout"));
+        assert!(!has_stopped_joining(&S3Error::AnswerTimeout(
+            Duration::from_secs(120)
+        )));
+    }
 
     #[test]
     fn only_parts_that_can_never_be_joined_end_an_upload() {

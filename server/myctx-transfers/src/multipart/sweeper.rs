@@ -229,7 +229,9 @@ impl FileTransfers {
                 .await;
                 stats.completing_aborted += rows_or_warn(session.id, updated);
             }
-            FinishedUpload::Unchecked(s3_err) | FinishedUpload::Uncertain(s3_err) => {
+            FinishedUpload::Unchecked(s3_err)
+            | FinishedUpload::NotFinished(s3_err)
+            | FinishedUpload::Uncertain(s3_err) => {
                 tracing::warn!(
                     upload_id = %session.id,
                     error = %format!("{:#}", anyhow::Error::from(s3_err)),

@@ -502,8 +502,8 @@ async fn lost_answer_to_finish_is_settled_by_the_footer() -> Result<()> {
         "InternalError",
         "try again",
     );
-    let uncertain = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(uncertain, FinishedUpload::Uncertain(_)));
+    let failed = uploads.finish(&saved, &parts).await?;
+    assert!(matches!(failed, FinishedUpload::NotFinished(_)));
 
     uploads
         .mock
@@ -592,7 +592,7 @@ async fn a_footer_that_comes_too_slowly_does_not_end_the_upload() -> Result<()> 
 }
 
 #[tokio::test]
-async fn finish_tells_a_refusal_from_a_missing_start() -> Result<()> {
+async fn finish_says_what_went_wrong() -> Result<()> {
     let uploads = Uploads::open().await?;
     let contents = payload(PART);
     let mut saved = uploads.start(contents.len()).await?;
@@ -603,6 +603,24 @@ async fn finish_tells_a_refusal_from_a_missing_start() -> Result<()> {
         .inject_next_error(StatusCode::BAD_REQUEST, "InvalidPart", "no");
     let rejected = uploads.finish(&saved, &parts).await?;
     assert!(matches!(rejected, FinishedUpload::Rejected(_)));
+
+    // Only an answer of S3 itself says that it stopped, not one of a proxy.
+    for (code, stopped) in [("SlowDown", true), ("", false)] {
+        uploads
+            .mock
+            .inject_next_error(StatusCode::SERVICE_UNAVAILABLE, code, "later");
+        let finished = uploads.finish(&saved, &parts).await?;
+        assert_eq!(
+            matches!(finished, FinishedUpload::NotFinished(_)),
+            stopped,
+            "{finished:?}"
+        );
+        assert_eq!(
+            matches!(finished, FinishedUpload::Uncertain(_)),
+            !stopped,
+            "{finished:?}"
+        );
+    }
 
     saved.s3_upload_id = None;
     let not_started = uploads.finish(&saved, &parts).await?;
