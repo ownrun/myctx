@@ -516,8 +516,8 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     // Another size or checksum than recorded
     let other_sha256 = Sha256Hex::try_new("0".repeat(64))?;
     for (size, sha256, reason) in [
-        (51, &put.sha256_hex, "is not the recorded size 51"),
-        (50, &other_sha256, "is not the recorded checksum"),
+        (51, &put.sha256_hex, "footer has 50, expected 51"),
+        (50, &other_sha256, "does not match the expected checksum"),
     ] {
         let opened = fx
             .store

@@ -485,16 +485,9 @@ impl ResumedUpload {
         if footer.header.gen_id != saved.gen_id {
             return FinishedUpload::Damaged(anyhow::anyhow!("footer gen_id mismatch"));
         }
-        if footer.header.plaintext_len != total_size_bytes {
-            return FinishedUpload::Damaged(anyhow::anyhow!(
-                "footer plaintext_len {} != expected {total_size_bytes}",
-                footer.header.plaintext_len
-            ));
-        }
-        if !footer.matches_sha256_hex(expected_sha) {
-            return FinishedUpload::Damaged(anyhow::anyhow!(
-                "footer plaintext_sha256 mismatch against computed_sha256"
-            ));
+        if let Err(err) = footer.check(expected_ct_len, Some(total_size_bytes), Some(expected_sha))
+        {
+            return FinishedUpload::Damaged(err.into());
         }
 
         FinishedUpload::Stored { etag }

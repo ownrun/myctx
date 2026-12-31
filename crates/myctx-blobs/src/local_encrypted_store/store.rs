@@ -410,7 +410,7 @@ impl BlobStore for LocalEncryptedBlobStore {
             let upstream: Pin<Box<dyn AsyncRead + Send>> =
                 Box::pin(async_file.take(plan.expected_payload_bytes()));
 
-            build_lcb2_decrypt_stream(upstream, blob_id, footer, plan).await
+            build_lcb2_decrypt_stream(upstream, &footer, plan).await
         })
     }
 
