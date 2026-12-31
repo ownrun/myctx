@@ -23,7 +23,7 @@ impl ItemRef {
     pub fn read<T: DeserializeOwned>(&self) -> Result<T, ConnectorError> {
         T::deserialize(&self.0).map_err(|err| {
             ConnectorError::Invalid(format!(
-                "This is not an item of this connected_account: {err}."
+                "This is not an item of this connected account: {err}."
             ))
         })
     }

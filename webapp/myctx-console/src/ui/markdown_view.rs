@@ -499,7 +499,7 @@ mod tests {
             "/API/connected-accounts/Draft/tok",
             "/api/connected-accounts/%64raft/tok",
             "/%61pi%2Fconnected-accounts/draft/tok",
-            "/&#97;pi/connected_accounts/draft/tok",
+            "/&#97;pi/connected-accounts/draft/tok",
             "//api//connected-accounts/draft/tok",
             "//?draft=secret",
             "//?space=family",

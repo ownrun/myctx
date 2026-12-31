@@ -115,7 +115,7 @@ pub(super) fn MobileSettingsTopbar(
                                                     }
                                                 >
                                                     <Icon name=IconName::ArrowLeft size=IconSize::Sm />
-                                                    <span>"ConnectedAccounts"</span>
+                                                    <span>"Connected accounts"</span>
                                                 </button>
                                                 <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
                                                 <span class="topbar-crumb-title">{sub_title}</span>
@@ -241,7 +241,7 @@ pub(super) fn MobileSettingsDirectory(
                                             <Icon name=IconName::Mail size=IconSize::Sm />
                                         </span>
                                         <span class="settings-dir-text">
-                                            <span class="settings-dir-title">"ConnectedAccounts"</span>
+                                            <span class="settings-dir-title">"Connected accounts"</span>
                                             <span class="settings-dir-sub">
                                                 {move || {
                                                     let list = state.connected_accounts.get();

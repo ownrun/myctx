@@ -1,4 +1,4 @@
--- One mailbox or server of a person is now called a connected account, and the kind of system a connector. Only names change.
+-- What a person connects is now called a connected account, and the kind of system a connector. Only names change.
 ALTER DOMAIN context.plugin_name RENAME TO connected_account_name;
 ALTER DOMAIN context.plugin_kind RENAME TO connector_kind;
 ALTER DOMAIN context.connected_account_name RENAME CONSTRAINT plugin_name_check TO connected_account_name_check;
@@ -6,9 +6,12 @@ ALTER DOMAIN context.connector_kind RENAME CONSTRAINT plugin_kind_check TO conne
 
 ALTER TABLE ingest.plugins RENAME TO connected_accounts;
 ALTER TABLE ingest.connected_accounts RENAME CONSTRAINT plugins_config_check TO connected_accounts_config_check;
-ALTER TABLE ingest.connected_accounts RENAME CONSTRAINT plugins_consecutive_errors_check TO connected_accounts_consecutive_errors_check;
-ALTER TABLE ingest.connected_accounts RENAME CONSTRAINT plugins_last_sync_count_check TO connected_accounts_last_sync_count_check;
-ALTER TABLE ingest.connected_accounts RENAME CONSTRAINT plugins_owner_user_id_fkey TO connected_accounts_owner_user_id_fkey;
+ALTER TABLE ingest.connected_accounts
+RENAME CONSTRAINT plugins_consecutive_errors_check TO connected_accounts_consecutive_errors_check;
+ALTER TABLE ingest.connected_accounts
+RENAME CONSTRAINT plugins_last_sync_count_check TO connected_accounts_last_sync_count_check;
+ALTER TABLE ingest.connected_accounts
+RENAME CONSTRAINT plugins_owner_user_id_fkey TO connected_accounts_owner_user_id_fkey;
 ALTER TABLE ingest.connected_accounts RENAME CONSTRAINT plugins_pkey TO connected_accounts_pkey;
 ALTER TABLE ingest.sync_places RENAME COLUMN plugin_id TO connected_account_id;
 ALTER TABLE ingest.password_lists RENAME COLUMN plugin_id TO connected_account_id;
@@ -16,8 +19,10 @@ ALTER TABLE ingest.password_sign_ins RENAME COLUMN plugin_id TO connected_accoun
 ALTER TABLE ingest.email_triage RENAME COLUMN plugin_id TO connected_account_id;
 ALTER TABLE ingest.audit_log RENAME COLUMN plugin_id TO connected_account_id;
 ALTER TABLE ingest.sync_places RENAME CONSTRAINT sync_places_plugin_id_fkey TO sync_places_connected_account_id_fkey;
-ALTER TABLE ingest.password_lists RENAME CONSTRAINT password_lists_plugin_id_fkey TO password_lists_connected_account_id_fkey;
-ALTER TABLE ingest.password_sign_ins RENAME CONSTRAINT password_sign_ins_plugin_id_fkey TO password_sign_ins_connected_account_id_fkey;
+ALTER TABLE ingest.password_lists
+RENAME CONSTRAINT password_lists_plugin_id_fkey TO password_lists_connected_account_id_fkey;
+ALTER TABLE ingest.password_sign_ins
+RENAME CONSTRAINT password_sign_ins_plugin_id_fkey TO password_sign_ins_connected_account_id_fkey;
 ALTER TABLE ingest.email_triage RENAME CONSTRAINT email_triage_plugin_id_fkey TO email_triage_connected_account_id_fkey;
 ALTER INDEX ingest.idx_ingest_plugins_due RENAME TO idx_ingest_connected_accounts_due;
 ALTER INDEX ingest.uq_ingest_plugins_owner_name RENAME TO uq_ingest_connected_accounts_owner_name;

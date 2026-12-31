@@ -233,7 +233,7 @@ fn build_nav_targets(
     if connectors_enabled {
         targets.push(NavTarget {
             key: "nav:connected_accounts".to_string(),
-            label: "ConnectedAccounts".to_string(),
+            label: "Connected accounts".to_string(),
             keywords:
                 "settings connected accounts plugins connectors sources imap email paperless sync mailboxes accounts"
                     .to_string(),

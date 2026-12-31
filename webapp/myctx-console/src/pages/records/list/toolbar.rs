@@ -109,7 +109,7 @@ pub(super) fn filter_chips(now: &ListFilter) -> Vec<(String, ListFilter)> {
     }
     if let Some(connected_account) = connected_account_prefix {
         chips.push(chip(
-            format!("ConnectedAccount: {connected_account}"),
+            format!("Connected account: {connected_account}"),
             &|f| {
                 f.connected_account_prefix = None;
             },

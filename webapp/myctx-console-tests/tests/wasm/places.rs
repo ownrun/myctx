@@ -325,7 +325,7 @@ async fn a_filter_changes_only_its_part_of_the_address() -> Result<()> {
     .await?;
     remove("From connected accounts").await?;
     address(&page, "/?space=alice&prefix=Travel&tag=home&src=0123abcd").await?;
-    remove("ConnectedAccount: 0123abcd").await?;
+    remove("Connected account: 0123abcd").await?;
     address(&page, "/?space=alice&prefix=Travel&tag=home").await?;
 
     page.goto(&env.url(all)).await?;

@@ -408,7 +408,7 @@ pub(super) fn PrimaryRail(
 
                 <Show when=move || can_import.get()>
                     <div class="rail-group">
-                        <div class="rail-group-label">"ConnectedAccounts"</div>
+                        <div class="rail-group-label">"Connected accounts"</div>
                         <div class="rail-space-node">
                             <div
                                 class="rail-space-row"
@@ -705,7 +705,7 @@ pub(super) fn SettingsRail(
                         >
                             <span class="rail-nav-left">
                                 <Icon name=IconName::Mail size=IconSize::Sm />
-                                <span class="rail-nav-label">"ConnectedAccounts"</span>
+                                <span class="rail-nav-label">"Connected accounts"</span>
                             </span>
                             <Show when=move || has_connected_account_errors.get()>
                                 <span class="status-dot status-dot-err" aria-label="Connected account has sync error"></span>

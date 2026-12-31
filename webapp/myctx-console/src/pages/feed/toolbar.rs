@@ -79,7 +79,7 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
         }
         srcs.into_iter().for_each(|s| {
             let mut opt = DropdownOption::new(s.id.to_string(), s.name.clone())
-                .group("ConnectedAccounts")
+                .group("Connected accounts")
                 .icon(system(s.kind()).icon)
                 .checked(cur == Some(s.id));
             if !s.enabled {
@@ -443,7 +443,7 @@ pub(super) fn FeedTopbar(
                                         if state.connected_accounts.with(|connected_accounts| only_mail(connected_accounts)) {
                                             "Mailbox".to_string()
                                         } else {
-                                            "ConnectedAccounts".to_string()
+                                            "Connected accounts".to_string()
                                         }
                                     })
                                     options=menus.scope_menu_options
@@ -636,7 +636,7 @@ pub(super) fn FeedMobileFilterbar(
                             if state.connected_accounts.with(|connected_accounts| only_mail(connected_accounts)) {
                                 "Mailbox".to_string()
                             } else {
-                                "ConnectedAccounts".to_string()
+                                "Connected accounts".to_string()
                             }
                         })
                         options=menus.scope_menu_options

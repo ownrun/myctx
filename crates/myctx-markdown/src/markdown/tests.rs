@@ -282,7 +282,7 @@ fn only_known_targets_are_links_however_they_are_written() -> anyhow::Result<()>
         "[label][]\n\n[label]: data:text/html,x",
         "[label]\n\n[label]: //evil.example",
         "[label][ref]\n\n[ref]: https://console.example.com/?draft=secret",
-        "[label](https://console.example.com/&#97;pi/connected_accounts/draft/tok)",
+        "[label](https://console.example.com/&#97;pi/connected-accounts/draft/tok)",
         "[label](https://console.example.com/docs/1?draft&#61;secret)",
     ]
     .into_iter()

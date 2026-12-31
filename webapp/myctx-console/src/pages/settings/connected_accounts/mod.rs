@@ -399,7 +399,7 @@ pub fn ConnectedAccountsSettingsView(
                 if !alive_tok.load(Ordering::Acquire) {
                     if let Err(err) = res {
                         let _ = on_flash.try_run(FlashMessage::err(format!(
-                            "Failed to save connected_account: {}",
+                            "Failed to save connected account: {}",
                             err.message
                         )));
                     }
@@ -463,7 +463,7 @@ pub fn ConnectedAccountsSettingsView(
                             let _ = set_editor_error.try_set(Some(err.message));
                         } else {
                             let _ = on_flash.try_run(FlashMessage::err(format!(
-                                "Failed to save connected_account: {}",
+                                "Failed to save connected account: {}",
                                 err.message
                             )));
                         }
@@ -494,7 +494,7 @@ pub fn ConnectedAccountsSettingsView(
                     <section class="section-block" aria-label="Recurring connected accounts">
                         <div class="settings-d2-pane-head connected-accounts-pane-head">
                             <div class="settings-d2-pane-copy">
-                                <h1>"ConnectedAccounts"</h1>
+                                <h1>"Connected accounts"</h1>
                             </div>
                             <div class="section-head-actions">
                                 <button
@@ -672,7 +672,7 @@ pub fn ConnectedAccountsSettingsView(
                                     }
                                 >
                                     <Icon name=IconName::ArrowLeft size=IconSize::Sm />
-                                    <span>"ConnectedAccounts"</span>
+                                    <span>"Connected accounts"</span>
                                 </button>
                                 <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
                                 <span class="topbar-crumb-title">"Add connected account"</span>

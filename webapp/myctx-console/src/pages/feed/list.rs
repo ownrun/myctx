@@ -99,7 +99,7 @@ pub(super) fn FeedListPane(
                                     {move || if only_mail.get() { "Sender / Subject" } else { "Connected account / Title" }}
                                 </span>
                                 <span role="columnheader">
-                                    {move || if only_mail.get() { "Mailbox" } else { "ConnectedAccount" }}
+                                    {move || if only_mail.get() { "Mailbox" } else { "Connected account" }}
                                 </span>
                                 <span role="columnheader">"Attach"</span>
                                 <span class="feed-col-right" role="columnheader">"Date"</span>
@@ -246,7 +246,7 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
                                             let _ = state.on_open_connected_accounts_settings.try_run(());
                                         }
                                     >
-                                        "ConnectedAccounts"
+                                        "Connected accounts"
                                     </button>
                                 })}
                             </div>

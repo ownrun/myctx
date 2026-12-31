@@ -512,7 +512,7 @@ pub(super) fn ReaderInspector(
                                             {ext_key.map(|ek| {
                                                 let is_email_key = ek.starts_with("email:");
                                                 let pfx_opt = is_email_key.then(|| src_prefix.clone()).flatten();
-                                                let prop_key = if pfx_opt.is_some() { "ConnectedAccount" } else { "Item key" };
+                                                let prop_key = if pfx_opt.is_some() { "Connected account" } else { "Item key" };
                                                 view! {
                                                     <div class="insp-prop-row">
                                                         <span class="insp-prop-key">{prop_key}</span>
@@ -665,7 +665,7 @@ pub(super) fn ReaderInspector(
                                                         })}
                                                         {env.source.map(|v| view! {
                                                             <div class="insp-email-row">
-                                                                <span class="insp-prop-key">"ConnectedAccount"</span>
+                                                                <span class="insp-prop-key">"Connected account"</span>
                                                                 <span class="insp-prop-muted">{v}</span>
                                                             </div>
                                                         })}

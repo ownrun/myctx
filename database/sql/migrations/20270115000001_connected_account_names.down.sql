@@ -6,7 +6,8 @@ ALTER DOMAIN context.plugin_kind RENAME CONSTRAINT connector_kind_check TO plugi
 
 ALTER TABLE ingest.connected_accounts RENAME TO plugins;
 ALTER TABLE ingest.plugins RENAME CONSTRAINT connected_accounts_config_check TO plugins_config_check;
-ALTER TABLE ingest.plugins RENAME CONSTRAINT connected_accounts_consecutive_errors_check TO plugins_consecutive_errors_check;
+ALTER TABLE ingest.plugins
+RENAME CONSTRAINT connected_accounts_consecutive_errors_check TO plugins_consecutive_errors_check;
 ALTER TABLE ingest.plugins RENAME CONSTRAINT connected_accounts_last_sync_count_check TO plugins_last_sync_count_check;
 ALTER TABLE ingest.plugins RENAME CONSTRAINT connected_accounts_owner_user_id_fkey TO plugins_owner_user_id_fkey;
 ALTER TABLE ingest.plugins RENAME CONSTRAINT connected_accounts_pkey TO plugins_pkey;
@@ -16,8 +17,10 @@ ALTER TABLE ingest.password_sign_ins RENAME COLUMN connected_account_id TO plugi
 ALTER TABLE ingest.email_triage RENAME COLUMN connected_account_id TO plugin_id;
 ALTER TABLE ingest.audit_log RENAME COLUMN connected_account_id TO plugin_id;
 ALTER TABLE ingest.sync_places RENAME CONSTRAINT sync_places_connected_account_id_fkey TO sync_places_plugin_id_fkey;
-ALTER TABLE ingest.password_lists RENAME CONSTRAINT password_lists_connected_account_id_fkey TO password_lists_plugin_id_fkey;
-ALTER TABLE ingest.password_sign_ins RENAME CONSTRAINT password_sign_ins_connected_account_id_fkey TO password_sign_ins_plugin_id_fkey;
+ALTER TABLE ingest.password_lists
+RENAME CONSTRAINT password_lists_connected_account_id_fkey TO password_lists_plugin_id_fkey;
+ALTER TABLE ingest.password_sign_ins
+RENAME CONSTRAINT password_sign_ins_connected_account_id_fkey TO password_sign_ins_plugin_id_fkey;
 ALTER TABLE ingest.email_triage RENAME CONSTRAINT email_triage_connected_account_id_fkey TO email_triage_plugin_id_fkey;
 ALTER INDEX ingest.idx_ingest_connected_accounts_due RENAME TO idx_ingest_plugins_due;
 ALTER INDEX ingest.uq_ingest_connected_accounts_owner_name RENAME TO uq_ingest_plugins_owner_name;

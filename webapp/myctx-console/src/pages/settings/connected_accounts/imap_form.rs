@@ -348,7 +348,7 @@ pub(super) fn ImapConnectedAccountEditor(
                         }
                     >
                         <Icon name=IconName::ArrowLeft size=IconSize::Sm />
-                        <span>"ConnectedAccounts"</span>
+                        <span>"Connected accounts"</span>
                     </button>
                     <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
                     <span class="topbar-crumb-title">

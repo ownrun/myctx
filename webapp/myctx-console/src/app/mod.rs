@@ -293,7 +293,7 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
         ConsoleRoute::Circles { .. } => "Circles".to_string(),
         ConsoleRoute::Settings(s) => match s.tab {
             SettingsTab::Account => "Account".to_string(),
-            SettingsTab::ConnectedAccounts => "ConnectedAccounts".to_string(),
+            SettingsTab::ConnectedAccounts => "Connected accounts".to_string(),
             SettingsTab::Agents => "Assistants".to_string(),
         },
     });
