@@ -349,6 +349,13 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     let change = with_password("app-password-secret")?;
     let (connected_account, _) =
         create_connected_account_with_limit(&connections, &caller, owner, 5, change, audit).await?;
+    let change = with_password("app-password-secret")?;
+    let same_name =
+        create_connected_account_with_limit(&connections, &caller, owner, 5, change, audit).await;
+    assert!(
+        matches!(&same_name, Err(ServiceError::Conflict(text)) if text.contains("\"Personal IMAP\" already exists")),
+        "{same_name:?}"
+    );
     let change = with_password(wrong)?;
     let updated = update_connected_account_tx(
         &connections,

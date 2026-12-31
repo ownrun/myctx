@@ -6,13 +6,15 @@ use jiff_sqlx::ToSqlx;
 use myctx_access::users::find_enabled_user;
 use myctx_blobs::S3EncryptedBlobStore;
 use myctx_blobs::uploads::{CompletedPart, FinishedUpload, ResumedUpload};
-use myctx_caller::{Caller, ServiceError};
+use myctx_caller::{BrokenRule, Caller, ServiceError};
 use myctx_records::files::contents::{
     NewContents, PublishedUpload, UploadedFileResult, uploaded_file,
 };
 use myctx_records::files::place::{NewFileDetails, UploadPlace};
 use myctx_records::quotas::check_upload;
-use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_transactions::{
+    RowEntityUuid, RowTimestamp, RowValidated, answer_for_constraint, from_sqlx,
+};
 use myctx_types::{
     AgentId, AuditReason, AuthScope, BlobPutResult, BlobRef, EffectiveScopes, MimeType,
     MultipartUploadStatus, RecordText, RecordUuid, SpaceName, StoreName, TokenHash, UploadUuid,
@@ -85,9 +87,7 @@ impl FileTransfers {
         let created_at: Timestamp = row.timestamp("created_at");
         let user_id: UserId = row.entity_uuid("user_id")?;
         let Some(user) = find_enabled_user(&self.pools, user_id).await? else {
-            return Err(ServiceError::NotAllowed(
-                "User account is disabled.".to_string(),
-            ));
+            return Err(BrokenRule::UserDisabled.answer());
         };
         if let Some(cutoff) = user.tokens_valid_after
             && created_at < cutoff
@@ -315,7 +315,7 @@ impl FileTransfers {
         let max_open = self.options.max_open_uploads_per_user as i64;
 
         // Serialize per-user quota check + `initializing` row insert BEFORE calling S3.
-        let mut init_tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
+        let mut init_tx = self.pools.begin_system_tx().await?;
         init_tx
             .lock(
                 &format!(
@@ -431,16 +431,14 @@ impl FileTransfers {
         .bind(details)
         .execute(&mut *init_tx)
         .await
-        .map_err(|err| match err.as_database_error() {
-            Some(refused) if refused.constraint() == Some("uq_mcp_blob_uploads_cap_hash") => {
-                ServiceError::Conflict(
-                    "An active upload session already exists for this upload link.".into(),
-                )
-            }
-            _ => from_sqlx(err),
-        })?;
+        .map_err(answer_for_constraint(
+            "uq_mcp_blob_uploads_cap_hash",
+            ServiceError::Conflict(
+                "An active upload session already exists for this upload link.".into(),
+            ),
+        ))?;
 
-        init_tx.commit().await.map_err(from_sqlx)?;
+        init_tx.commit().await?;
 
         // Call S3 CreateMultipartUpload outside any DB transaction.
         let s3_upload_id = match s3_store.start_upload(&saved).await {
@@ -708,7 +706,7 @@ impl FileTransfers {
 
         // Brief FOR UPDATE transition step. `claim` makes the upload `completing` when it is committed.
         let (claim, session, upload, parts) = {
-            let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
+            let mut tx = self.pools.begin_system_tx().await?;
             let row = sqlx::query(session_select_sql!("WHERE id = $1 FOR UPDATE"))
                 .bind(upload_id.as_uuid())
                 .fetch_optional(&mut *tx)
@@ -737,7 +735,7 @@ impl FileTransfers {
             match session.status {
                 MultipartUploadStatus::Published => {
                     // The answer takes a connection of its own.
-                    tx.commit().await.map_err(from_sqlx)?;
+                    tx.commit().await?;
                     return Ok((
                         UploadCompletion::AlreadyPublished,
                         self.fetch_published_file_result(caller, &session).await?,
@@ -757,7 +755,7 @@ impl FileTransfers {
                 }
                 MultipartUploadStatus::ObjectCommitted => {
                     // Publishing locks the row again. If it is dropped, the next attempt can do it at once.
-                    tx.commit().await.map_err(from_sqlx)?;
+                    tx.commit().await?;
                     return self
                         .publish_object_committed_session(caller, &session)
                         .await;
@@ -832,7 +830,7 @@ impl FileTransfers {
                         .execute(&mut *tx)
                         .await
                         .map_err(from_sqlx)?;
-                        tx.commit().await.map_err(from_sqlx)?;
+                        tx.commit().await?;
                         return Err(UploadError::coded(
                             UploadErrorCode::ChecksumMismatch,
                             "Uploaded content SHA-256 does not match expected_sha256.",
@@ -876,7 +874,7 @@ impl FileTransfers {
         tokio::spawn(
             async move {
                 let result = async {
-                    claim.commit().await.map_err(from_sqlx)?;
+                    claim.commit().await?;
                     transfers
                         .advance_completing_to_object_committed(&session, &upload, &parts)
                         .await?;
@@ -1094,7 +1092,7 @@ impl FileTransfers {
     ) -> Result<(UploadCompletion, UploadedFileResult), UploadError> {
         // Check under advisory lock whether a prior attempt already committed `context.record_versions`.
         {
-            let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
+            let mut tx = self.pools.begin_system_tx().await?;
             tx.lock(&upload_lock(session.file_id), 0).await?;
 
             let current_status =
@@ -1108,7 +1106,7 @@ impl FileTransfers {
 
             match current_status {
                 Some(MultipartUploadStatus::Published) => {
-                    tx.commit().await.map_err(from_sqlx)?;
+                    tx.commit().await?;
                     let res = self.fetch_published_file_result(caller, session).await?;
                     return Ok((UploadCompletion::AlreadyPublished, res));
                 }
@@ -1131,11 +1129,11 @@ impl FileTransfers {
                         .execute(&mut *tx)
                         .await
                         .map_err(from_sqlx)?;
-                        tx.commit().await.map_err(from_sqlx)?;
+                        tx.commit().await?;
                         let res = self.fetch_published_file_result(caller, session).await?;
                         return Ok((UploadCompletion::Created, res));
                     }
-                    tx.commit().await.map_err(from_sqlx)?;
+                    tx.commit().await?;
                 }
                 _ => {
                     return Err(UploadError::coded(
@@ -1248,7 +1246,7 @@ impl FileTransfers {
                     let mut is_pub = false;
                     // Preserve the publish outcome even if recording it requires a later retry.
                     let recorded = async {
-                        let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
+                        let mut tx = self.pools.begin_system_tx().await?;
                         tx.lock(&upload_lock(session.file_id), 0).await?;
                         is_pub =
                             sqlx::query_scalar::<_, bool>("SELECT mcp.check_file_published($1)")
@@ -1270,7 +1268,7 @@ impl FileTransfers {
                             .execute(&mut *tx)
                             .await
                             .map_err(from_sqlx)?;
-                        tx.commit().await.map_err(from_sqlx)?;
+                        tx.commit().await?;
                         Ok::<(), ServiceError>(())
                     }
                     .await;
@@ -1353,7 +1351,7 @@ impl FileTransfers {
         self.load_session_access(caller, upload_id).await?;
 
         let cleanup_target: Option<(StoreName, String, Option<String>, bool)> = {
-            let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
+            let mut tx = self.pools.begin_system_tx().await?;
             let row = sqlx::query(
                 "SELECT
                    user_id,
@@ -1413,7 +1411,7 @@ impl FileTransfers {
                     .execute(&mut *tx)
                     .await
                     .map_err(from_sqlx)?;
-                    tx.commit().await.map_err(from_sqlx)?;
+                    tx.commit().await?;
                     Some((
                         row.validated("store_name")?,
                         row.get("s3_key"),

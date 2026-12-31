@@ -1,7 +1,6 @@
 //! Open what an assistant may read only because the person approved it.
 use myctx_access::approvals::{ApprovedRecord, read_approved};
 use myctx_caller::{Caller, ServiceError};
-use myctx_transactions::from_sqlx;
 use myctx_types::RecordUuid;
 
 use crate::Records;
@@ -23,6 +22,6 @@ pub async fn open_approved(
             })
         })
         .transpose()?;
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     Ok(approved)
 }

@@ -307,11 +307,9 @@ async fn search_timing_and_fallback(#[case] text: &str, #[case] outcome: &str) -
             limits_embeddings: outcome == "quota",
             ..options.clone()
         };
-        let quotas = if options.limits_embeddings {
-            json!({"server": {"embedding_bytes": 0}, "users": {}}).to_string()
-        } else {
-            String::new()
-        };
+        let quotas = options
+            .limits_embeddings
+            .then(|| json!({"server": {"embedding_bytes": 0}, "users": {}}).to_string());
         let pools = DbPools::connect(&PoolOptions {
             url: DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
             max_connections: 10,

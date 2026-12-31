@@ -2623,8 +2623,8 @@ fn a_setting_has_a_limit(
 #[rstest]
 #[case("db_max_connections", &["1", "18"], &[("0", "must be at least 1, not 0.")])]
 #[case("db_file_pool_connections", &["1", "12"], &[("0", "must be at least 1, not 0.")])]
-#[case("db_statement_timeout", &["'0s'", "'1ms'"], &[("'999us'", "must be at least 1ms, or 0s for no limit, not 999µs.")])]
-#[case("db_file_statement_timeout", &["'0s'", "'1ms'"], &[("'999us'", "must be at least 1ms, or 0s for no limit, not 999µs.")])]
+#[case("db_statement_timeout", &["'0s'", "'1ms'", "'24h'"], &[("'999us'", "must be between 1ms and 24h, or 0s for no limit, not 999µs."), ("'24h 1ms'", "must be between 1ms and 24h, or 0s for no limit, not 24h 1ms.")])]
+#[case("db_file_statement_timeout", &["'0s'", "'1ms'", "'24h'"], &[("'999us'", "must be between 1ms and 24h, or 0s for no limit, not 999µs."), ("'24h 1ms'", "must be between 1ms and 24h, or 0s for no limit, not 24h 1ms.")])]
 fn a_setting_of_the_database_has_a_limit(
     #[case] setting: &str,
     #[case] accepted: &[&str],

@@ -155,7 +155,8 @@ async fn replacing_page(env: &StoreFixture) -> Result<()> {
         {
             tokio::task::yield_now().await;
         }
-        editor.commit().await
+        editor.commit().await?;
+        Ok(())
     };
     let publish = async {
         let locked: bool = sqlx::query_scalar("SELECT context.lock_embedding_page($1,$2,1,1)")
@@ -169,7 +170,8 @@ async fn replacing_page(env: &StoreFixture) -> Result<()> {
             .fetch_one(&mut *worker)
             .await?;
         assert!(active.is_none(), "an old page could be published");
-        worker.rollback().await
+        worker.rollback().await?;
+        anyhow::Ok(())
     };
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         tokio::try_join!(replace, publish)

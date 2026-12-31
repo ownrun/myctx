@@ -175,7 +175,7 @@ pub async fn insert_audit_event(
     let written = async {
         let mut tx = pools.begin_write_tx(caller).await?;
         insert_audit_row(&mut tx, event, details).await?;
-        tx.commit().await.map_err(from_sqlx)
+        tx.commit().await
     }
     .await;
     if let Err(err) = written {

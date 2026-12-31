@@ -65,7 +65,7 @@ pub async fn set_triage_with_audit(
         )
         .await?;
     }
-    tx.commit().await.map_err(from_sqlx)
+    tx.commit().await
 }
 
 /// For an assistant, an item whose record is in the trash is an item that never existed.
@@ -100,7 +100,7 @@ pub async fn undismiss_triage_key(
         .execute(&mut *tx)
         .await
         .map_err(from_sqlx)?;
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     Ok(res.rows_affected() > 0)
 }
 
@@ -132,7 +132,7 @@ pub async fn list_known_keys(
     .fetch_all(&mut *tx)
     .await
     .map_err(from_sqlx)?;
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
 
     let mut known = KnownKeys::default();
     rows.into_iter().for_each(|row| {

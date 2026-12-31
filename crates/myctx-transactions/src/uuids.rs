@@ -4,7 +4,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
-use crate::error::from_sqlx;
+use crate::error::{from_sqlx, invalid_value};
 
 /// Read `uuid` columns into the types of our IDs.
 pub trait RowEntityUuid {
@@ -26,7 +26,7 @@ impl RowEntityUuid for PgRow {
         T::Error: std::error::Error + Send + Sync + 'static,
     {
         let raw: Uuid = self.try_get(column).map_err(from_sqlx)?;
-        T::try_from(raw).map_err(|err| ServiceError::Internal(err.into()))
+        T::try_from(raw).map_err(|err| invalid_value(column, err))
     }
 
     fn opt_entity_uuid<T>(&self, column: &str) -> Result<Option<T>, ServiceError>
@@ -35,7 +35,7 @@ impl RowEntityUuid for PgRow {
         T::Error: std::error::Error + Send + Sync + 'static,
     {
         let raw: Option<Uuid> = self.try_get(column).map_err(from_sqlx)?;
-        raw.map(|id| T::try_from(id).map_err(|err| ServiceError::Internal(err.into())))
+        raw.map(|id| T::try_from(id).map_err(|err| invalid_value(column, err)))
             .transpose()
     }
 }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_caller::{Caller, ServiceError};
+use myctx_caller::{BrokenRule, Caller, ServiceError};
 use myctx_types::BoxFuture;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions};
 use sqlx::{Executor, PgExecutor, PgPool};
@@ -30,8 +30,8 @@ async fn reset(conn: &mut PgConnection) -> sqlx::Result<bool> {
 #[derive(Debug, Clone)]
 pub struct DbPools {
     main: PgPool,
-    file: PgPool,
-    quotas: Arc<str>,
+    old_contents: PgPool,
+    quotas: Option<Arc<str>>,
     statement_timeout: Duration,
     file_statement_timeout: Duration,
 }
@@ -43,7 +43,7 @@ impl DbPools {
             .as_ref()
             .expose()
             .parse()
-            .context("invalid MYCTX_DB_URL")?;
+            .context("cannot use the address of the database")?;
 
         let main = PgPoolOptions::new()
             .max_connections(options.max_connections)
@@ -53,7 +53,7 @@ impl DbPools {
             .await
             .context("failed to connect main PostgreSQL pool")?;
 
-        let file = PgPoolOptions::new()
+        let old_contents = PgPoolOptions::new()
             .max_connections(options.file_max_connections)
             .idle_timeout(Duration::from_secs(30))
             .acquire_timeout(Duration::from_secs(5))
@@ -64,24 +64,25 @@ impl DbPools {
 
         Ok(Self {
             main,
-            file,
-            quotas: Arc::from(options.quotas.as_str()),
+            old_contents,
+            quotas: options.quotas.as_deref().map(Arc::from),
             statement_timeout: options.statement_timeout,
             file_statement_timeout: options.file_statement_timeout,
         })
     }
 
-    /// Only for tests, which bring pools with other logins or limits.
+    /// Only for tests, which bring pools with other logins or limits. Nothing cleans their connections for the next
+    /// user, unless the pool does it itself.
     pub fn from_pools(
         main: PgPool,
-        file: PgPool,
+        old_contents: PgPool,
         statement_timeout: Duration,
         file_statement_timeout: Duration,
     ) -> Self {
         Self {
             main,
-            file,
-            quotas: Arc::from(""),
+            old_contents,
+            quotas: None,
             statement_timeout,
             file_statement_timeout,
         }
@@ -101,8 +102,12 @@ impl DbPools {
     }
 
     /// A transaction without a person, for sign-in, links, uploads and the queues of background work.
-    pub async fn begin_system_tx(&self) -> sqlx::Result<SystemTx> {
-        self.main.begin().await.map(SystemTx::new)
+    pub async fn begin_system_tx(&self) -> Result<SystemTx, ServiceError> {
+        self.main
+            .begin()
+            .await
+            .map(SystemTx::new)
+            .map_err(from_sqlx)
     }
 
     /// The same pools with more time for a statement, for work with the contents of files.
@@ -116,13 +121,15 @@ impl DbPools {
 
     /// Read with the rights of the caller. PostgreSQL refuses every change. Nothing has to be committed.
     pub async fn begin_read_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
-        self.begin(&self.main, caller, READ_ONLY).await
+        self.begin(&self.main, self.statement_timeout, caller, READ_ONLY)
+            .await
     }
 
     /// Read and change with the rights of the caller. A read with an approval needs this too, because it is logged.
     /// Dropping the transaction rolls back.
     pub async fn begin_write_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
-        self.begin(&self.main, caller, READ_WRITE).await
+        self.begin(&self.main, self.statement_timeout, caller, READ_WRITE)
+            .await
     }
 
     /// Like [`Self::begin_read_tx`], for work that owns what it needs.
@@ -139,36 +146,46 @@ impl DbPools {
     where
         F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, ServiceError>>,
     {
-        self.with_write_tx_err(caller, f).await
-    }
-
-    /// [`Self::with_write_tx`] for work with its own error type.
-    pub async fn with_write_tx_err<T, E, F>(&self, caller: &Caller, f: F) -> Result<T, E>
-    where
-        E: From<ServiceError>,
-        F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, E>>,
-    {
         run(self.begin_write_tx(caller).await?, f).await
     }
 
-    /// [`Self::begin_read_tx`] on the pool for contents that are still in the database.
-    pub async fn begin_file_read_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
-        self.begin(&self.file, caller, READ_ONLY).await
+    /// [`Self::begin_read_tx`] for contents that are still in the database: on their pool, and with the time for files.
+    pub async fn begin_old_contents_read_tx(
+        &self,
+        caller: &Caller,
+    ) -> Result<UserTx, ServiceError> {
+        self.begin(
+            &self.old_contents,
+            self.file_statement_timeout,
+            caller,
+            READ_ONLY,
+        )
+        .await
     }
 
-    /// [`Self::begin_write_tx`] on the pool for contents that are still in the database.
-    pub async fn begin_file_write_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
-        self.begin(&self.file, caller, READ_WRITE).await
+    /// The same as [`Self::begin_old_contents_read_tx`], for a read that is logged.
+    pub async fn begin_old_contents_write_tx(
+        &self,
+        caller: &Caller,
+    ) -> Result<UserTx, ServiceError> {
+        self.begin(
+            &self.old_contents,
+            self.file_statement_timeout,
+            caller,
+            READ_WRITE,
+        )
+        .await
     }
 
     async fn begin(
         &self,
         pool: &PgPool,
+        statement_timeout: Duration,
         caller: &Caller,
         begin_sql: &'static str,
     ) -> Result<UserTx, ServiceError> {
         let mut tx = pool.begin_with(begin_sql).await.map_err(from_sqlx)?;
-        let timeout_str = format!("{}ms", self.statement_timeout.as_millis());
+        let timeout_str = format!("{}ms", statement_timeout.as_millis());
         let scopes_guc = caller.scopes().to_guc_value();
 
         // One statement checks the account and sets the rights, so nobody gets them without the check. They end with
@@ -201,7 +218,7 @@ impl DbPools {
         .bind(&timeout_str)
         .bind(caller.actor())
         .bind(caller.reason())
-        .bind(&*self.quotas)
+        .bind(self.quotas.as_deref().unwrap_or_default())
         .bind(
             caller
                 .secret_client()
@@ -218,38 +235,36 @@ impl DbPools {
         .await
         {
             Ok(Some(_)) => return Ok(UserTx::new(tx)),
-            Ok(None) => {
-                ServiceError::NotAllowed("User account is disabled or does not exist.".to_string())
-            }
+            // Also if there is no such account.
+            Ok(None) => BrokenRule::UserDisabled.answer(),
             Err(err) => from_sqlx(err),
         };
-        tx::undo(tx).await;
+        tx::rollback_or_log(tx).await;
         Err(refused)
     }
 
     /// Whether there are limits that PostgreSQL enforces.
     pub fn has_quotas(&self) -> bool {
-        !self.quotas.is_empty()
+        self.quotas.is_some()
     }
 
     pub async fn close(&self) {
         self.main.close().await;
-        self.file.close().await;
+        self.old_contents.close().await;
     }
 }
 
-async fn run<T, E, F>(mut tx: UserTx, f: F) -> Result<T, E>
+async fn run<T, F>(mut tx: UserTx, f: F) -> Result<T, ServiceError>
 where
-    E: From<ServiceError>,
-    F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, E>>,
+    F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, ServiceError>>,
 {
     match f(&mut tx).await {
         Ok(val) => {
-            tx.commit().await.map_err(from_sqlx)?;
+            tx.commit().await?;
             Ok(val)
         }
         Err(err) => {
-            tx.undo_or_log().await;
+            tx.rollback_or_log().await;
             Err(err)
         }
     }

@@ -64,14 +64,17 @@ pub async fn commit_multipart_upload(
     staged: BlobPutResult,
     version: VersionUuid,
 ) -> Result<UploadedFileResult, UploadError> {
-    let keys = keys.clone();
-    // The contents of old files are in the database, so this can take longer.
-    let published = pools
-        .with_file_timeout()
-        .with_write_tx_err(caller, move |tx| {
-            Box::pin(async move { publish_multipart_upload(tx, new, staged, version, &keys).await })
-        })
-        .await?;
+    // The contents are stored already, so this gets more time than other work.
+    let mut tx = pools.with_file_timeout().begin_write_tx(caller).await?;
+    let published = match publish_multipart_upload(&mut tx, new, staged, version, keys).await {
+        Ok(published) => published,
+        Err(err) => {
+            // Not only when it is dropped, because the caller takes the same lock next.
+            tx.rollback_or_log().await;
+            return Err(err);
+        }
+    };
+    tx.commit().await?;
     signals.wake_file_indexing();
     Ok(published)
 }
@@ -91,7 +94,7 @@ pub(crate) async fn commit_upload(
     origin: UploadOrigin,
 ) -> Result<UploadedFileResult, ServiceError> {
     let keys = keys.clone();
-    // The contents of old files are in the database, so this can take longer.
+    // The contents are stored already, so this gets more time than other work.
     let published = pools
         .with_file_timeout()
         .with_write_tx(caller, move |tx| {

@@ -24,7 +24,7 @@ pub async fn get_place(
     .fetch_optional(&mut *tx)
     .await
     .map_err(from_sqlx)?;
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     Ok(place)
 }
 
@@ -72,5 +72,5 @@ pub async fn save_place(
     }
     .map_err(from_sqlx)?;
     require_current_connected_account(saved.rows_affected() == 1)?;
-    tx.commit().await.map_err(from_sqlx)
+    tx.commit().await
 }

@@ -451,7 +451,7 @@ pub async fn open_document(
 ) -> Result<OpenedRecord, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
     let opened = open_document_in_tx(&mut tx, params, keys).await?;
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     Ok(opened)
 }
 
@@ -468,7 +468,7 @@ pub async fn patch_document(
     patch_record_in_tx(&mut tx, id, expected_revision, patch, keys).await?;
     // Return the exact version saved. A later writer may commit as soon as we release the row.
     let opened = open_document_in_tx(&mut tx, params, keys).await?;
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     Ok(opened)
 }
 

@@ -1,6 +1,5 @@
 //! The only code that has the rights of the person because an assistant asked. It tries the change and undoes it.
 use myctx_caller::{Caller, ServiceError};
-use myctx_transactions::from_sqlx;
 use myctx_types::{AUDIT_ACTOR_UI, AssistantAction, EffectiveScopes};
 
 use super::Changes;
@@ -18,7 +17,7 @@ pub(super) async fn try_as_person(
     let person = Caller::new(user, EffectiveScopes::console_full(), AUDIT_ACTOR_UI);
     let mut tx = changes.pools.begin_write_tx(&person).await?;
     let tried = run_request(&mut tx, user, action, changes.trash_days).await;
-    let undone = tx.rollback().await.map_err(from_sqlx);
+    let undone = tx.rollback().await;
     tried?;
     undone
 }

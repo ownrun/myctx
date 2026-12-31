@@ -348,6 +348,10 @@ fn split_key(key: Option<&ExternalKey>) -> (Option<&str>, Option<&str>) {
     }
 }
 
+/// For a space and a key. A sign-in has the same number in `02_users.sql`, but its names always contain `chr(31)`, which
+/// is in no space and no key.
+const DOCUMENT_KEY_LOCK: i64 = 7105;
+
 /// The document that the key names in this space, if there is one to update.
 async fn document_to_update(
     tx: &mut UserTx,
@@ -355,8 +359,11 @@ async fn document_to_update(
     key: &ExternalKey,
 ) -> Result<Option<RecordUuid>, ServiceError> {
     // Two first saves under one key must not create two documents, also from two members of a circle.
-    tx.lock(&format!("{}/{}", space.as_str(), key.as_str()), 7105)
-        .await?;
+    tx.lock(
+        &format!("{}/{}", space.as_str(), key.as_str()),
+        DOCUMENT_KEY_LOCK,
+    )
+    .await?;
     let found = sqlx::query(
         "SELECT f.record_id, f.usable, d.title, d.revision, d.space, d.archived_at IS NOT NULL AS archived,
                 context.my_record_access(d.id) >= 2 AS can_write,

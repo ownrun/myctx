@@ -89,7 +89,7 @@ pub async fn run(env: &TestServer) -> Result<()> {
         })
     }
     assert!(env.pools.with_read_tx(&a, read).await?);
-    assert!(read(&mut env.pools.begin_file_read_tx(&a).await?).await?);
+    assert!(read(&mut env.pools.begin_old_contents_read_tx(&a).await?).await?);
 
     // Keep a document transaction open during the race. A shared lock across
     // resources would time out here. Rollback must free both storage counters.

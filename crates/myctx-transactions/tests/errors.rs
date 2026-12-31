@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
-use myctx_caller::BrokenRule;
+use myctx_caller::{BrokenRule, ServiceError};
 use myctx_schema_tests::isolated;
-use myctx_transactions::from_sqlx;
+use myctx_transactions::{answer_for_constraint, from_sqlx};
 use serde_json::json;
 
 /// SQLSTATE | `DETAIL` | constraint or unique index | code | text for the app
@@ -58,11 +58,19 @@ LC429 | embedding_bytes | - | quota_exceeded | Usage quota exceeded.
 LC429 | something_new | - | quota_exceeded | Usage quota exceeded.
 02000 | identity_not_found | - | not_found | Resource not found.
 P0002 | - | - | not_found | Resource not found.
-23503 | - | - | not_found | Referenced circle or document does not exist.
+23503 | - | - | not_found | Something that this refers to does not exist.
+22P02 | - | - | invalid_input | Malformed UUID, date, or parameter value.
+22007 | - | - | invalid_input | Malformed UUID, date, or parameter value.
 22023 | - | - | invalid_input | Malformed UUID, date, or parameter value.
 57014 | - | - | query_timeout | The database took too long. Narrow a search by space or tag, or split a long text, and retry.
-55P03 | - | - | lock_timeout | Document is currently being modified by another request; please retry shortly.
+55P03 | - | - | lock_timeout | Somebody else is changing this right now. Please retry shortly.
+40P01 | - | - | lock_timeout | Somebody else is changing this right now. Please retry shortly.
 53300 | - | - | query_timeout | Database unavailable. Please retry.
+57P01 | - | - | query_timeout | Database unavailable. Please retry.
+57P02 | - | - | query_timeout | Database unavailable. Please retry.
+57P03 | - | - | query_timeout | Database unavailable. Please retry.
+08001 | - | - | query_timeout | Database unavailable. Please retry.
+08006 | - | - | query_timeout | Database unavailable. Please retry.
 XX000 | - | - | internal_error | An internal server error occurred.";
 
 #[tokio::test]
@@ -106,6 +114,18 @@ async fn every_refusal_keeps_its_code_and_text() -> Result<()> {
             // `replace-data-key` makes that one, and it is no index.
             let known = !["", "something_new", "sealed_value_data_key"].contains(&constraint);
             assert_eq!(exists, known, "{line}");
+        }
+        for (constraint, expected) in [
+            ("boats_name", "There is a boat with this name."),
+            ("cars_name", "Resource already exists."),
+        ] {
+            let refused = sqlx::query("SELECT pg_temp.refuse('23505', '', 'boats_name')")
+                .execute(&mut *conn)
+                .await;
+            let answer = ServiceError::Conflict("There is a boat with this name.".into());
+            let answer = refused.map_err(answer_for_constraint(constraint, answer)).err();
+            let shown = answer.context("PostgreSQL did not refuse it")?.to_string();
+            assert_eq!(shown, expected);
         }
         Ok(())
     })

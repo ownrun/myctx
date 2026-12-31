@@ -9,7 +9,7 @@ use std::ops::{Deref, DerefMut};
 use myctx_caller::ServiceError;
 use sqlx::{PgConnection, Postgres, Transaction};
 
-use crate::from_sqlx;
+use crate::error::from_sqlx;
 
 /// A transaction with the rights of one person or assistant. The access rules apply. Only
 /// [`DbPools`](crate::db::DbPools) starts one, after it checked that the account is enabled.
@@ -35,7 +35,8 @@ pub struct UserTx(Transaction<'static, Postgres>);
 #[must_use = "it is undone unless it is committed"]
 pub struct SystemTx(Transaction<'static, Postgres>);
 
-pub(crate) async fn undo(tx: Transaction<'static, Postgres>) {
+/// Only log a failure, so that it does not replace the error of the caller.
+pub(crate) async fn rollback_or_log(tx: Transaction<'static, Postgres>) {
     if let Err(err) = tx.rollback().await {
         tracing::warn!(error = %err, "transaction rollback failed");
     }
@@ -48,12 +49,14 @@ macro_rules! transaction {
                 Self(tx)
             }
 
-            pub async fn commit(self) -> sqlx::Result<()> {
-                self.0.commit().await
+            pub async fn commit(self) -> Result<(), ServiceError> {
+                self.0.commit().await.map_err(from_sqlx)
             }
 
-            /// Wait for the lock with this name, and keep it until the transaction ends. The names of each `seed` are
-            /// their own. SQL takes the same lock with `pg_advisory_xact_lock(hashtextextended(name, seed))`.
+            /// Wait for the lock with this name, and keep it until the transaction ends. The same name with another
+            /// `seed` is another lock. So a topic has a seed that nothing else uses, also not in `database/sql/rules/`,
+            /// or names that nothing else can have. SQL takes the same lock with
+            /// `pg_advisory_xact_lock(hashtextextended(name, seed))`.
             pub async fn lock(&mut self, name: &str, seed: i64) -> Result<(), ServiceError> {
                 sqlx::query(
                     "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, $2))",
@@ -67,13 +70,8 @@ macro_rules! transaction {
             }
 
             /// Undo everything. Dropping it does the same later.
-            pub async fn rollback(self) -> sqlx::Result<()> {
-                self.0.rollback().await
-            }
-
-            /// Like [`Self::rollback`], but only log a failure, so that it does not replace the result of the caller.
-            pub async fn undo_or_log(self) {
-                undo(self.0).await;
+            pub async fn rollback(self) -> Result<(), ServiceError> {
+                self.0.rollback().await.map_err(from_sqlx)
             }
         }
 
@@ -95,3 +93,10 @@ macro_rules! transaction {
 
 transaction!(UserTx);
 transaction!(SystemTx);
+
+impl UserTx {
+    /// Like [`Self::rollback`], for a caller that already has an error to return.
+    pub async fn rollback_or_log(self) {
+        rollback_or_log(self.0).await;
+    }
+}

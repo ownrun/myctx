@@ -12,7 +12,6 @@ use myctx_access::sharing::FileLeftOut;
 use myctx_caller::{Caller, ServiceError};
 use myctx_sealing::Keys;
 use myctx_transactions::db::DbPools;
-use myctx_transactions::from_sqlx;
 use myctx_transactions::tx::UserTx;
 use myctx_types::{AssistantAction, Sha256Hex};
 
@@ -82,7 +81,7 @@ pub async fn change_in_console(
         _ => false,
     };
     if unseen && let Some(change) = ran.change.take() {
-        tx.rollback().await.map_err(from_sqlx)?;
+        tx.rollback().await?;
         return Ok(ConsoleAnswer::Look {
             change,
             files_left_out: ran.done.files_left_out,
@@ -121,7 +120,7 @@ async fn commit(
     action: &AssistantAction,
     (tx, ran): (UserTx, Ran),
 ) -> Result<AccessChanged, ServiceError> {
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     let ordinary = matches!(action, AssistantAction::MarkOrdinary { .. });
     if ordinary || matches!(action, AssistantAction::Move { .. }) {
         changes.signals.wake_file_indexing();

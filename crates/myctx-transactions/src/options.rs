@@ -5,25 +5,32 @@ use std::time::Duration;
 use myctx_secret::SecretText;
 use nutype::nutype;
 use percent_encoding::percent_decode_str;
+use sqlx::postgres::PgConnectOptions;
 use zeroize::Zeroizing;
 
 /// The address of a PostgreSQL database, usually with a password.
 ///
 /// The password is before the `@`, and it is clear where it ends. Otherwise `sqlx` could take a part of it for something
-/// else, such as a setting, and show it in the log.
+/// else, such as a setting, and show it in the log. `sqlx` can read all of the address.
 #[nutype(
     sanitize(with = |url: SecretText| normalize(url.expose())),
-    validate(with = check_login, error = UnclearDatabaseUrl),
+    validate(with = check, error = DatabaseUrlError),
     derive(Debug, Clone, AsRef)
 )]
 pub struct DatabaseUrl(SecretText);
 
 /// Does not show the address, because it has the password in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "the address of the database must look like postgresql://user:password@host/database, with the password only before the @, and without tabs and line breaks. Write %40 for every other @ and %23 for every #. In the password, also write %2F for /, %3F for ? and %25 for %"
-)]
-pub struct UnclearDatabaseUrl;
+#[derive(Debug, thiserror::Error)]
+pub enum DatabaseUrlError {
+    #[error(
+        "the address of the database must look like postgresql://user:password@host/database, with the password only before the @, and without tabs and line breaks. Write %40 for every other @ and %23 for every #. In the password, also write %2F for /, %3F for ? and %25 for %"
+    )]
+    Unclear,
+    #[error(
+        "the address of the database has a host, a port or a setting after the ? that cannot be used"
+    )]
+    Unreadable(#[source] sqlx::Error),
+}
 
 #[derive(Debug, Clone)]
 pub struct PoolOptions {
@@ -31,14 +38,16 @@ pub struct PoolOptions {
     pub max_connections: u32,
     /// Connections for old files that are still in the database.
     pub file_max_connections: u32,
+    /// For a transaction of a person. All other work has the limit of the login.
     pub statement_timeout: Duration,
     /// The same for a transaction with a file.
     pub file_statement_timeout: Duration,
-    /// The setting `myctx.quotas` of each transaction of a person. Only PostgreSQL reads it. Empty if there is no limit.
-    pub quotas: String,
+    /// The setting `myctx.quotas` of each transaction of a person, as JSON that only PostgreSQL reads. None if there is no
+    /// limit.
+    pub quotas: Option<String>,
 }
 
-/// Makes an address for `psql` work in `sqlx`. [`check_login`] then says which ones are refused.
+/// Makes an address for `psql` work in `sqlx`. [`check`] then says which ones are refused.
 /// 1. Strips `sslrootcert=system` (used by `libpq`, rejected by `sqlx` + `rustls-webpki`).
 /// 2. Gives the address of a Unix socket, `postgres(ql)://<user>[:<pass>]@/<db>?...host=/...`, a host, because
 ///    `url::Url` refuses a login without one. `sqlx` then uses the socket from the setting.
@@ -64,25 +73,30 @@ fn normalize(raw: &str) -> SecretText {
     [login, host, path, separator, &query].concat().into()
 }
 
+fn check(url: &SecretText) -> Result<(), DatabaseUrlError> {
+    refuse_unclear(url)?;
+    // Only now, because it logs the settings that it does not know.
+    url.expose()
+        .parse::<PgConnectOptions>()
+        .map(drop)
+        .map_err(DatabaseUrlError::Unreadable)
+}
+
 /// For `sqlx`, a `/` or `?` ends the login. If one of them is in the password, the `@` before the host comes after it.
 /// Without `//` there is no login, and `sqlx` takes all of it for the name of the database. It also drops tabs, line
 /// breaks and all that follows a `#` without a word, which would change the password or the host.
 ///
 /// In a setting, a `&` in the password would start the next setting, and `sqlx` logs the ones that it does not know.
-/// `sslpassword` of `psql` is one of these.
-fn check_login(url: &SecretText) -> Result<(), UnclearDatabaseUrl> {
-    let (_, address) = split_scheme(url.expose()).ok_or(UnclearDatabaseUrl)?;
+/// `sslpassword` of `psql` is one of these. After another separator, such as `;`, the password is a part of the setting
+/// before it, and `sqlx` shows that too.
+fn refuse_unclear(url: &SecretText) -> Result<(), DatabaseUrlError> {
+    let (_, address) = split_scheme(url.expose()).ok_or(DatabaseUrlError::Unclear)?;
     let (_, after_login) = address.split_once(['/', '?']).unwrap_or_default();
     let (_, settings) = address.split_once('?').unwrap_or_default();
-    let has_password = settings
-        .split('&')
-        .filter_map(|setting| setting.split('=').next())
-        .any(|name| {
-            let name = percent_decode_str(name).decode_utf8_lossy();
-            name.to_lowercase().ends_with("password")
-        });
+    let settings = percent_decode_str(settings).decode_utf8_lossy();
+    let has_password = settings.to_lowercase().contains("password=");
     if has_password || after_login.contains('@') || address.contains(['#', '\t', '\n', '\r']) {
-        return Err(UnclearDatabaseUrl);
+        return Err(DatabaseUrlError::Unclear);
     }
     Ok(())
 }
@@ -159,10 +173,6 @@ mod tests {
         "postgresql://alice@example.com:p@ss@db.example/context",
         "postgresql://alice@example.com:p@ss@db.example/context"
     )]
-    #[case::non_socket_empty_host_untouched(
-        "postgresql://context@/context?host=db.example",
-        "postgresql://context@/context?host=db.example"
-    )]
     fn an_address_for_psql_also_works_here(
         #[case] raw: &str,
         #[case] expected: &str,
@@ -188,6 +198,12 @@ mod tests {
     #[case::an_escaped_name_of_a_setting("postgresql://db.example/context?passw%6Frd=horse")]
     #[case::a_password_for_a_certificate("postgresql://db.example/context?sslpassword=horse")]
     #[case::capital_letters("postgresql://db.example/context?sslmode=require&Password=horse")]
+    #[case::a_password_after_a_wrong_separator(
+        "postgresql://alice@db.example/context?sslmode=require;password=horse"
+    )]
+    #[case::the_same_after_an_unknown_setting(
+        "postgresql://alice@db.example/context?connect_timeout=10;password=horse"
+    )]
     #[case::two_possible_hosts("postgresql://alice:pass@db.example/report@archive.example/2025")]
     #[case::a_setting("postgresql://db.example:5432?user=alice@example.com")]
     #[case::a_setting_after_an_ipv6_host("postgresql://[::1]?user=alice@example.com")]
@@ -201,10 +217,28 @@ mod tests {
     #[case::a_carriage_return("postgresql://alice:12\rhorse@db.example/context")]
     #[case::a_tab("postgresql://alice:12\thorse@db.example/context")]
     fn an_unclear_address_is_refused(#[case] raw: &str) {
-        assert_eq!(
-            DatabaseUrl::try_new(raw.into()).err(),
-            Some(UnclearDatabaseUrl)
-        );
+        assert!(matches!(
+            DatabaseUrl::try_new(raw.into()),
+            Err(DatabaseUrlError::Unclear)
+        ));
+    }
+
+    #[rstest]
+    #[case::the_highest_port("postgresql://alice:horse@db.example:65535/context", true)]
+    #[case::a_port_that_is_too_high("postgresql://alice:horse@db.example:65536/context", false)]
+    #[case::a_known_sslmode("postgresql://alice:horse@db.example/context?sslmode=require", true)]
+    #[case::an_unknown_sslmode("postgresql://alice:horse@db.example/context?sslmode=on", false)]
+    #[case::a_login_without_a_host("postgresql://alice:horse@/context?host=db.example", false)]
+    fn an_address_that_sqlx_cannot_read_is_refused(#[case] raw: &str, #[case] accepted: bool) {
+        match DatabaseUrl::try_new(raw.into()) {
+            Ok(_) => assert!(accepted),
+            Err(error) => {
+                assert!(!accepted);
+                assert!(matches!(error, DatabaseUrlError::Unreadable(_)));
+                let shown = format!("{:?}", anyhow::Error::new(error));
+                assert!(!shown.contains("horse"), "{shown}");
+            }
+        }
     }
 
     #[test]

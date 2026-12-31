@@ -198,7 +198,7 @@ pub async fn open_file_contents(
     if file.sensitive && shown {
         log_opened(&mut tx, contents.version_id).await?;
     }
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     Ok(Some((file, contents)))
 }
 
@@ -354,7 +354,7 @@ pub async fn restore_version(
     expected_revision: i32,
     version: i32,
 ) -> Result<RecordChange, ServiceError> {
-    let mut tx = pools.begin_file_write_tx(caller).await?;
+    let mut tx = pools.begin_write_tx(caller).await?;
     let revision = restore_version_in_tx(&mut tx, id, expected_revision, version).await?;
     let row = sqlx::query("SELECT kind, title FROM context.records WHERE id = $1")
         .bind(id.as_uuid())
@@ -368,7 +368,7 @@ pub async fn restore_version(
         revision,
         changed: revision != expected_revision,
     };
-    tx.commit().await.map_err(from_sqlx)?;
+    tx.commit().await?;
     if restored.changed {
         signals.wake_file_indexing();
     }

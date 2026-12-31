@@ -277,7 +277,7 @@ impl FileTransfers {
         for row in &committed_rows {
             let session = parse_session_row(row)?;
             let reconcile_res: Result<(), ServiceError> = async {
-                let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
+                let mut tx = self.pools.begin_system_tx().await?;
                 tx.lock(&upload_lock(session.file_id), 0).await?;
 
                 let locked = sqlx::query(
@@ -291,13 +291,13 @@ impl FileTransfers {
                 .await
                 .map_err(from_sqlx)?;
                 let Some(locked) = locked else {
-                    tx.commit().await.map_err(from_sqlx)?;
+                    tx.commit().await?;
                     return Ok(());
                 };
                 let cur_status: MultipartUploadStatus = locked.validated("status")?;
                 let cur_expired: bool = locked.get("is_expired");
                 if cur_status != MultipartUploadStatus::ObjectCommitted {
-                    tx.commit().await.map_err(from_sqlx)?;
+                    tx.commit().await?;
                     return Ok(());
                 }
 
@@ -319,7 +319,7 @@ impl FileTransfers {
                     .execute(&mut *tx)
                     .await
                     .map_err(from_sqlx)?;
-                    tx.commit().await.map_err(from_sqlx)?;
+                    tx.commit().await?;
                     stats.object_committed_published += r.rows_affected();
                 } else if cur_expired {
                     // Durably commit `abort_requested` under the advisory lock BEFORE any
@@ -334,7 +334,7 @@ impl FileTransfers {
                     .execute(&mut *tx)
                     .await
                     .map_err(from_sqlx)?;
-                    tx.commit().await.map_err(from_sqlx)?;
+                    tx.commit().await?;
                     stats.object_committed_expired_to_abort += r.rows_affected();
                 } else {
                     // Active within TTL and not yet published: leave `object_committed` for client retry. The
@@ -344,7 +344,7 @@ impl FileTransfers {
                         .execute(&mut *tx)
                         .await
                         .map_err(from_sqlx)?;
-                    tx.commit().await.map_err(from_sqlx)?;
+                    tx.commit().await?;
                 }
                 Ok(())
             }
@@ -434,7 +434,7 @@ impl FileTransfers {
             session.s3_etag.is_some() || session.next_part_number > session.upload.total_parts;
         if may_have_assembled {
             let check_res: Result<Option<bool>, ServiceError> = async {
-                let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
+                let mut tx = self.pools.begin_system_tx().await?;
                 tx.lock(&upload_lock(session.file_id), 0).await?;
 
                 let cur_status =
@@ -446,7 +446,7 @@ impl FileTransfers {
                         .map(|row| row.validated::<MultipartUploadStatus>("status"))
                         .transpose()?;
                 if cur_status != Some(MultipartUploadStatus::AbortRequested) {
-                    tx.commit().await.map_err(from_sqlx)?;
+                    tx.commit().await?;
                     return Ok(None);
                 }
 
@@ -467,10 +467,10 @@ impl FileTransfers {
                     .execute(&mut *tx)
                     .await
                     .map_err(from_sqlx)?;
-                    tx.commit().await.map_err(from_sqlx)?;
+                    tx.commit().await?;
                     return Ok(Some(true));
                 }
-                tx.commit().await.map_err(from_sqlx)?;
+                tx.commit().await?;
                 Ok(Some(false))
             }
             .await;
