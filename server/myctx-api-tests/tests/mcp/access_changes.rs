@@ -1237,11 +1237,20 @@ pub async fn limited_assistants_cannot_ask(env: &TestServer) -> Result<()> {
 pub async fn moving_needs_write_there(env: &TestServer) -> Result<()> {
     let (bob, alice_jwt) = (env.bob_jwt()?, env.alice_jwt()?);
     let create = json!({ "action": "create", "circle": "garden", "reason": "test" });
-    env.tool_ok(&alice_jwt, "manage_circle", create).await?;
+    let twice = async |call: Value, text: &str| -> Result<()> {
+        env.tool_ok(&alice_jwt, "manage_circle", call.clone())
+            .await?;
+        let refused = env
+            .tool_err(&alice_jwt, "manage_circle", call, "EXTERNAL_KEY_CONFLICT")
+            .await?;
+        assert_eq!(refused["error"]["message"], text);
+        Ok(())
+    };
+    twice(create, "A circle with this name already exists.").await?;
     let invite = json!({
         "action": "add_member", "circle": "garden", "member": env.bob_role, "role": "read", "reason": "test"
     });
-    env.tool_ok(&alice_jwt, "manage_circle", invite).await?;
+    twice(invite, "Member is already in this circle.").await?;
     for kind in [RecordKind::Document, RecordKind::File] {
         let id = add_for_bob(env, kind).await?;
         let space = async || -> Result<Value> {

@@ -25,6 +25,7 @@ zeroize = { workspace = true }
 [dev-dependencies]
 myctx-schema-tests = { workspace = true }
 rstest = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true }
 
 [lints]
