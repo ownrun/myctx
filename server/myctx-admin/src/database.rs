@@ -18,7 +18,7 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 use zeroize::Zeroizing;
 
-use super::data_key::{KeyArgs, RecoveryRecipientArg, cmd_key, keys_for_upgrade};
+use super::data_key::{KeyArgs, RestoreRecipientArg, cmd_key, keys_for_upgrade};
 use super::old_login::OldLogin as OpenOldLogin;
 use super::provision::{BootstrapArgs, cmd_bootstrap};
 use super::secret_fields::SecretCipher;
@@ -102,7 +102,7 @@ pub struct UpgradeKeyArgs {
     #[arg(long)]
     sources_key_file: Option<String>,
     #[command(flatten)]
-    recovery: RecoveryRecipientArg,
+    restore: RestoreRecipientArg,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -252,7 +252,7 @@ pub async fn cmd_migrate(pool: &PgPool, keys: &UpgradeKeyArgs, plugins: &Plugins
         };
         reseal_login(key, old_key, old, plugins)
     };
-    let (new_key, data_key) = keys_for_upgrade(pool, &keys.recovery).await?;
+    let (new_key, data_key) = keys_for_upgrade(pool, &keys.restore).await?;
     let secrets = Secrets {
         open_field: Some(&open_field),
         seal_login: Some(&seal_login),

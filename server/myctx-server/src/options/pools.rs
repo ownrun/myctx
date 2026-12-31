@@ -13,7 +13,7 @@ pub fn pool_options(config: &Config) -> Result<PoolOptions> {
         file_max_connections: config.server.db_file_pool_connections.into_inner(),
         statement_timeout: config.server.db_statement_timeout.into_inner(),
         file_statement_timeout: config.server.db_file_statement_timeout.into_inner(),
-        server_key: config.secrets.server_key.clone(),
+        main_key: config.secrets.main_key.clone(),
         quotas: quota_options(&config.quotas)?,
     })
 }
@@ -62,9 +62,9 @@ client_id = "first-client"
     }
 
     /// No value here is the default, so a setting that gets lost on its way changes the result.
-    fn options(server_key: &AgeIdentities) -> Result<PoolOptions> {
+    fn options(main_key: &AgeIdentities) -> Result<PoolOptions> {
         let mut secrets = RuntimeSecrets::empty_for_db_url(URL.into());
-        secrets.server_key = Some(server_key.clone());
+        secrets.main_key = Some(main_key.clone());
         pool_options(&test_config(
             r#"
 db_max_connections = 9
@@ -95,7 +95,7 @@ content_bytes = 70
             file_max_connections,
             statement_timeout,
             file_statement_timeout,
-            server_key,
+            main_key,
             quotas:
                 QuotaOptions {
                     policy,
@@ -110,8 +110,8 @@ content_bytes = 70
         assert_eq!((max_connections, file_max_connections), (9, 3));
         assert_eq!(statement_timeout, Duration::from_secs(11));
         assert_eq!(file_statement_timeout, Duration::from_secs(47));
-        let server_key = server_key.context("no server key")?;
-        assert_eq!(server_key.recipients()?, [public]);
+        let main_key = main_key.context("no main key")?;
+        assert_eq!(main_key.recipients()?, [public]);
         let policy: serde_json::Value = serde_json::from_str(&policy)?;
         assert_eq!(policy["period"], "day");
         assert_eq!(policy["server"]["file_bytes"], json!(1000));
@@ -140,8 +140,8 @@ content_bytes = 70
     #[test]
     fn debug_output_has_no_secret() -> Result<()> {
         let (private, _public) = new_identity()?;
-        let server_key = AgeIdentities::parse(private.as_ref(), ClassicalKeys::Refused)?;
-        let shown = format!("{:?}", options(&server_key)?);
+        let main_key = AgeIdentities::parse(private.as_ref(), ClassicalKeys::Refused)?;
+        let shown = format!("{:?}", options(&main_key)?);
         assert!(shown.contains("file_max_connections: 3"), "{shown}");
         ["db-password", private.as_ref().expose()]
             .into_iter()

@@ -29,16 +29,16 @@ services:
     profiles: [admin]
     environment:
       DATABASE_URL_FILE: /run/secrets/owner_url
-      # Sensitive records and plugins: uncomment every line with server_key or SERVER_KEY in this file.
-      # MYCTX_SERVER_KEY_FILE: /etc/myctx/server_key
-      MYCTX_RECOVERY_RECIPIENT: ${MYCTX_RECOVERY_RECIPIENT:-}
+      # Sensitive records and plugins: uncomment every line with main_key or MAIN_KEY in this file.
+      # MYCTX_MAIN_KEY_FILE: /etc/myctx/main_key
+      MYCTX_RESTORE_RECIPIENT: ${MYCTX_RESTORE_RECIPIENT:-}
       # Only for `db migrate` of a version that still has secret fields or its own key for plugins.
       MYCTX_SECRETS_KEY: ${MYCTX_SECRETS_KEY:-}
       MYCTX_SOURCES_KEY: ${MYCTX_SOURCES_KEY:-}
     secrets:
       - owner_url
-      # - source: server_key
-      #   target: /etc/myctx/server_key
+      # - source: main_key
+      #   target: /etc/myctx/main_key
     networks:
       - internal
 
@@ -55,7 +55,7 @@ services:
       MYCTX_CONFIG: /etc/myctx/config.toml
       MYCTX_DB_URL_FILE: /etc/myctx/db_url
       # Set provider client_secret_env / introspection_client_secret_env vars as needed.
-      # MYCTX_SERVER_KEY_FILE: /etc/myctx/server_key
+      # MYCTX_MAIN_KEY_FILE: /etc/myctx/main_key
       RUST_LOG: info,myctx=info,sqlx=warn
     volumes:
       - ./config.toml:/etc/myctx/config.toml:ro
@@ -64,8 +64,8 @@ services:
       # Use an explicit target outside Podman's /run/secrets on a read-only root.
       - source: db_url
         target: /etc/myctx/db_url
-      # - source: server_key
-      #   target: /etc/myctx/server_key
+      # - source: main_key
+      #   target: /etc/myctx/main_key
     read_only: true
     tmpfs:
       - /tmp:size=16m,noexec,nosuid
@@ -112,8 +112,8 @@ secrets:
     file: ./secrets/owner_url
   db_url:
     file: ./secrets/db_url
-  # server_key:
-  #   file: ./secrets/server_key
+  # main_key:
+  #   file: ./secrets/main_key
 
 networks:
   internal:

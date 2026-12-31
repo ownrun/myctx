@@ -154,8 +154,8 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
         }
 
         // 3. The key that opens the data key
-        if config.secrets.server_key.is_some() {
-            parts.push("server key ok".to_string());
+        if config.secrets.main_key.is_some() {
+            parts.push("main key ok".to_string());
         }
 
         // All other settings and secrets that stop the server when it starts.
@@ -533,7 +533,7 @@ blob_dir = "{}"
             db_url: "postgres://myctx_mcp:supersecret@127.0.0.1:5432/context".into(),
             oidc_client_secrets: Default::default(),
             introspection_client_secret: None,
-            server_key: None,
+            main_key: None,
             embedding_profiles: Default::default(),
             store_secrets: Default::default(),
         };
@@ -820,12 +820,12 @@ default_scopes = ["context:read", "context:write"]
     }
 
     #[test]
-    fn check_1_needs_a_server_key_for_plugins() -> anyhow::Result<()> {
-        let dir = myctx_test_basics::TestTempDir::new("doc-server-key")?;
+    fn check_1_needs_a_main_key_for_plugins() -> anyhow::Result<()> {
+        let dir = myctx_test_basics::TestTempDir::new("doc-main-key")?;
         let (private, _public) = new_identity()?;
-        let server_key = AgeIdentities::parse(private.as_ref(), ClassicalKeys::Refused)?;
+        let main_key = AgeIdentities::parse(private.as_ref(), ClassicalKeys::Refused)?;
 
-        let make_cfg = |enabled: bool, server_key: Option<AgeIdentities>| {
+        let make_cfg = |enabled: bool, main_key: Option<AgeIdentities>| {
             let toml = format!(
                 r#"
 [server]
@@ -854,7 +854,7 @@ enabled = {enabled}
                 db_url: "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
                 oidc_client_secrets: Default::default(),
                 introspection_client_secret: None,
-                server_key,
+                main_key,
                 embedding_profiles: Default::default(),
                 store_secrets: Default::default(),
             };
@@ -864,12 +864,12 @@ enabled = {enabled}
         // 1. plugins.enabled = true without key -> FAIL
         let c_missing = check_config_and_secrets(&make_cfg(true, None)?);
         assert!(!c_missing.passed);
-        assert!(c_missing.detail.contains("MYCTX_SERVER_KEY"));
+        assert!(c_missing.detail.contains("MYCTX_MAIN_KEY"));
 
         // 2. plugins.enabled = true with a key -> PASS
-        let c_ok = check_config_and_secrets(&make_cfg(true, Some(server_key))?);
+        let c_ok = check_config_and_secrets(&make_cfg(true, Some(main_key))?);
         assert!(c_ok.passed, "expected pass, got: {}", c_ok.detail);
-        assert!(c_ok.detail.contains("server key ok"));
+        assert!(c_ok.detail.contains("main key ok"));
 
         // 3. What only the start of the server checks -> FAIL
         let mut no_provider = make_cfg(false, None)?;

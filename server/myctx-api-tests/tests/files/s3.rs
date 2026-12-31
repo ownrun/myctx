@@ -47,7 +47,7 @@ use uuid::Uuid;
 /// - Permanent coexistence: downloading pre-existing `blob:sha256/...` + new `store:myb2/v1/...` from same document
 /// - `keys rewrap` PQ rotation (`id1` -> `id2`) with `If-Match` CAS; reopening with ONLY `id2` works & `id1` fails
 /// - `verify-blobs` passes intact, fails on 1-byte tamper, and streaming full `GET` aborts short of `Content-Length`
-/// - Standalone offline `recover-blob` decrypts raw S3 ciphertext + `gen-1.age` + offline recovery key with zero DB/S3
+/// - Standalone offline `recover-blob` decrypts raw S3 ciphertext + `gen-1.age` + offline restore key with zero DB/S3
 /// - `doctor` check `[3]` passes on valid store and warns on unlisted `gen-99.age`
 #[expect(
     clippy::disallowed_methods,
@@ -57,7 +57,7 @@ pub async fn s3_files(env: &TestServer) -> Result<()> {
     let mock_s3 = MockS3Server::start("myctx-api-blobs").await?;
     let store_name = StoreName::parse_strict("myb2")?;
 
-    // Generate 3 distinct hybrid PQ age identities: server id1, server id2 (rotated), and offline recovery key.
+    // Generate 3 distinct hybrid PQ age identities: server id1, server id2 (rotated), and offline restore key.
     let id1 = age::pq::Identity::generate();
     let id2 = age::pq::Identity::generate();
     let recovery_id = age::pq::Identity::generate();

@@ -9,7 +9,7 @@ services:
     environment:
 @DOMAIN@      MYCTX_DB_URL: postgresql://myctx_mcp:${MYCTX_MCP_PASSWORD:?required}@postgres:5432/context
       # Opens sensitive records. Without it, they are off.
-      MYCTX_SERVER_KEY: ${MYCTX_SERVER_KEY:-}
+      MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
       MYCTX_CONFIG_TOML: &config |
         @CONFIG@
     volumes:
@@ -50,8 +50,8 @@ services:
       # For other commands of the database owner, such as: docker compose run --rm bootstrap db key show
       DATABASE_URL: postgresql://context:${CONTEXT_OWNER_PASSWORD:?required}@postgres:5432/context
       # Both turn on sensitive records.
-      MYCTX_SERVER_KEY: ${MYCTX_SERVER_KEY:-}
-      MYCTX_RECOVERY_RECIPIENT: ${MYCTX_RECOVERY_RECIPIENT:-}
+      MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
+      MYCTX_RESTORE_RECIPIENT: ${MYCTX_RESTORE_RECIPIENT:-}
       # Only for the upgrade of a version that still has secret fields or its own key for plugins.
       MYCTX_SECRETS_KEY: ${MYCTX_SECRETS_KEY:-}
       MYCTX_SOURCES_KEY: ${MYCTX_SOURCES_KEY:-}

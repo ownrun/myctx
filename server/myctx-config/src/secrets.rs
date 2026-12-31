@@ -33,7 +33,7 @@ pub struct RuntimeSecrets {
     /// Optional RFC 7662 token introspection client secret.
     pub introspection_client_secret: Option<SecretText>,
     /// The private `age` key that opens the key for sensitive texts and logins in the database.
-    pub server_key: Option<AgeIdentities>,
+    pub main_key: Option<AgeIdentities>,
     /// Per-store S3 credentials and `age` private identities keyed by `StoreName`.
     pub store_secrets: HashMap<StoreName, StoreSecrets>,
 }
@@ -45,7 +45,7 @@ impl RuntimeSecrets {
             db_url,
             oidc_client_secrets: HashMap::new(),
             introspection_client_secret: None,
-            server_key: None,
+            main_key: None,
             embedding_profiles: Default::default(),
             store_secrets: HashMap::new(),
         }
@@ -78,7 +78,7 @@ impl RuntimeSecrets {
 
     /// Forget the private keys that opened the other keys at the start.
     pub fn drop_private_keys(&mut self) {
-        self.server_key = None;
+        self.main_key = None;
         self.store_secrets.values_mut().for_each(|entry| {
             entry.identities = None;
         });
@@ -94,12 +94,41 @@ impl RuntimeSecrets {
 }
 
 /// The key that `myctx db migrate` and the other commands of the database owner use.
-pub fn load_server_key() -> Result<Option<AgeIdentities>> {
-    find_server_key(&|name: &str| std::env::var(name).ok())
+pub fn load_main_key() -> Result<Option<AgeIdentities>> {
+    find_main_key(&|name: &str| std::env::var(name).ok())
 }
 
-fn find_server_key(lookup_var: &impl Fn(&str) -> Option<String>) -> Result<Option<AgeIdentities>> {
-    load_identities("MYCTX_SERVER_KEY", ClassicalKeys::Refused, lookup_var)
+fn find_main_key(lookup_var: &impl Fn(&str) -> Option<String>) -> Result<Option<AgeIdentities>> {
+    refuse_old_name(
+        "MYCTX_SERVER_KEY",
+        "MYCTX_MAIN_KEY",
+        &["", "_FILE"],
+        lookup_var,
+    )?;
+    load_identities("MYCTX_MAIN_KEY", ClassicalKeys::Refused, lookup_var)
+}
+
+/// v0.2.0 had other names for the settings of the two keys. If both names are set, the new one counts, so that a
+/// person can go back to v0.2.0. A setting that can also name a file has the endings `""` and `"_FILE"`.
+pub fn refuse_old_name(
+    old: &str,
+    new: &str,
+    endings: &[&str],
+    lookup_var: impl Fn(&str) -> Option<String>,
+) -> Result<()> {
+    let find = |name: &str| {
+        endings
+            .iter()
+            .map(|ending| format!("{name}{ending}"))
+            .find(|name| lookup_var(name).is_some_and(|value| !value.trim().is_empty()))
+    };
+    if find(new).is_none()
+        && let Some(found) = find(old)
+    {
+        let now = found.replace(old, new);
+        anyhow::bail!("{found} has a new name: {now}. Rename the setting and keep its value");
+    }
+    Ok(())
 }
 
 /// The private `age` keys for a new encrypted store, for a command that can do without them.
@@ -195,7 +224,7 @@ pub fn load_runtime_secrets_with(
         None
     };
 
-    let server_key = find_server_key(&lookup_var)?;
+    let main_key = find_main_key(&lookup_var)?;
 
     let store_secrets = resolve_all_store_secrets(s3_stores, encrypted_stores, &lookup_var)?;
 
@@ -204,7 +233,7 @@ pub fn load_runtime_secrets_with(
         db_url,
         oidc_client_secrets,
         introspection_client_secret,
-        server_key,
+        main_key,
         store_secrets,
     })
 }

@@ -39,14 +39,18 @@ sandbox=(--network "container:$pg" --user 65532:65532 --read-only)
 # myctx BINARY DATABASE ARGUMENTS...
 myctx() {
   docker run --rm "${sandbox[@]}" -v "$1:/myctx:ro" \
-    -e "DATABASE_URL=postgresql://context:context@127.0.0.1/$2" -e MYCTX_SERVER_KEY -e MYCTX_RECOVERY_RECIPIENT \
+    -e "DATABASE_URL=postgresql://context:context@127.0.0.1/$2" -e MYCTX_MAIN_KEY -e MYCTX_RESTORE_RECIPIENT \
+    -e MYCTX_SERVER_KEY -e MYCTX_RECOVERY_RECIPIENT \
     "$debian" /myctx "${@:3}"
 }
 
-MYCTX_SERVER_KEY=$(myctx "$old" installed db key new | tail -n 1)
-myctx "$old" installed db key new > "$scratch/recovery_key"
-MYCTX_RECOVERY_RECIPIENT=$(sed -n 's/^# public key: //p' "$scratch/recovery_key")
-export MYCTX_SERVER_KEY MYCTX_RECOVERY_RECIPIENT
+MYCTX_MAIN_KEY=$(myctx "$old" installed db key new | tail -n 1)
+myctx "$old" installed db key new > "$scratch/restore_key"
+MYCTX_RESTORE_RECIPIENT=$(sed -n 's/^# public key: //p' "$scratch/restore_key")
+# v0.2.0 knows only these names. Remove them after the next release.
+MYCTX_SERVER_KEY=$MYCTX_MAIN_KEY
+MYCTX_RECOVERY_RECIPIENT=$MYCTX_RESTORE_RECIPIENT
+export MYCTX_MAIN_KEY MYCTX_RESTORE_RECIPIENT MYCTX_SERVER_KEY MYCTX_RECOVERY_RECIPIENT
 
 sql installed -c 'CREATE DATABASE recovered'
 for db in installed recovered; do myctx "$old" "$db" db setup-sql | sql "$db"; done
@@ -66,7 +70,7 @@ for db in installed recovered; do
   server=$(docker run -d "${sandbox[@]}" --tmpfs /var/lib/myctx:uid=65532,gid=65532,mode=0700 \
     -v "$binary:/myctx:ro" -v "$scratch/config.toml:/config.toml:ro" \
     -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
-    -e MYCTX_SERVER_KEY -e MYCTX_CONFIG=/config.toml -e "MYCTX_DB_URL=postgresql://myctx_mcp:runtime@127.0.0.1/$db" \
+    -e MYCTX_MAIN_KEY -e MYCTX_CONFIG=/config.toml -e "MYCTX_DB_URL=postgresql://myctx_mcp:runtime@127.0.0.1/$db" \
     "$debian" /myctx serve)
   attempts=0
   until docker exec "$server" /myctx healthcheck 2>/dev/null; do

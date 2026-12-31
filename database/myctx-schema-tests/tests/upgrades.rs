@@ -553,7 +553,7 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
         myctx_schema::revert(PgConnection::connect(&db.owner_url).await?, BEFORE).await?;
-        let (sealed_key, key, server_key) = new_data_key()?;
+        let (sealed_key, key, main_key) = new_data_key()?;
         let name = |n: u128| RecordUuid::from_non_nil(Uuid::from_u128(n));
         let mail = |n: u8| format!("email:{}:{}", "a".repeat(32), n.to_string().repeat(24));
         let list = |mails: &[u8]| {
@@ -631,7 +631,7 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
             .await
             .err()
             .context("the upgrade must fail")?;
-        assert!(format!("{error:#}").contains("MYCTX_SERVER_KEY"), "{error:#}");
+        assert!(format!("{error:#}").contains("MYCTX_MAIN_KEY"), "{error:#}");
         let started: bool =
             sqlx::query_scalar("SELECT to_regclass('context.record_imports') IS NOT NULL")
                 .fetch_one(&db.admin)
@@ -639,7 +639,7 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
         assert!(!started, "changed something before it refused");
 
         let secrets = Secrets {
-            data_key: Some(sealed_key.open(&server_key)?.key),
+            data_key: Some(sealed_key.open(&main_key)?.key),
             ..Secrets::default()
         };
         myctx_schema::migrate(PgConnection::connect(&db.owner_url).await?, &secrets).await?;

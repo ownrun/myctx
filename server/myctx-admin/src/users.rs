@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_age_keys::AgeIdentities;
 use myctx_caller::ServiceError;
-use myctx_config::load_server_key;
+use myctx_config::load_main_key;
 use myctx_db::{Keys, RowTimestamp, RowValidated, format_ts};
 use myctx_plugin_host::store::{PluginRecord, parse_plugin_row};
 use myctx_plugin_host::{LoginBinding, Plugins};
@@ -1331,7 +1331,7 @@ async fn retire_merged_source_user_and_audit(
 pub async fn merge_users(
     pool: &PgPool,
     args: &UsersMergeArgs,
-    server_key: Option<&AgeIdentities>,
+    main_key: Option<&AgeIdentities>,
     systems: &Plugins,
 ) -> Result<MergeReport> {
     assert_owner(pool).await?;
@@ -1343,7 +1343,7 @@ pub async fn merge_users(
     .fetch_one(pool)
     .await?;
     let keys = if has_plugins {
-        Keys::load(pool, server_key).await?
+        Keys::load(pool, main_key).await?
     } else {
         Keys::default()
     };
@@ -1902,7 +1902,7 @@ pub async fn run_users_cmd(args: UsersArgs, systems: &Plugins) -> Result<()> {
         }
         UsersCommand::Merge(merge_args) => {
             let report =
-                merge_users(&pool, &merge_args, load_server_key()?.as_ref(), systems).await?;
+                merge_users(&pool, &merge_args, load_main_key()?.as_ref(), systems).await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }

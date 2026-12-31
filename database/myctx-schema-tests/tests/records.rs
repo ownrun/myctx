@@ -109,11 +109,11 @@ fn seal_login(key: &DataKey, old: &OldLogin) -> Result<SealedValue> {
 }
 
 /// What the server reads from the database after the upgrade.
-async fn open_texts(db: &TestDatabase, server_key: &AgeIdentities) -> Result<()> {
+async fn open_texts(db: &TestDatabase, main_key: &AgeIdentities) -> Result<()> {
     let (sealed, proof) = sqlx::query_as("SELECT sealed, proof FROM mcp.sealed_database_key()")
         .fetch_one(&db.admin)
         .await?;
-    let key = SealedKey { sealed, proof }.open(server_key)?.key;
+    let key = SealedKey { sealed, proof }.open(main_key)?.key;
     db.admin
         .execute("CREATE TABLE test.opened (sealed bytea PRIMARY KEY, body text)")
         .await?;
@@ -137,7 +137,7 @@ async fn open_texts(db: &TestDatabase, server_key: &AgeIdentities) -> Result<()>
     Ok(())
 }
 
-/// Returns the server key.
+/// Returns the main key.
 async fn upgrade(db: &TestDatabase) -> Result<AgeIdentities> {
     let values: HashMap<(String, String, String), String> =
         sqlx::query_as::<_, (String, String, String, String)>(
@@ -160,7 +160,7 @@ async fn upgrade(db: &TestDatabase) -> Result<AgeIdentities> {
             .cloned()
             .context("the value, name and document do not belong together")
     };
-    let (sealed, key, server_key) = new_data_key()?;
+    let (sealed, key, main_key) = new_data_key()?;
     let secrets = Secrets {
         open_field: Some(&open),
         seal_login: Some(&seal_login),
@@ -168,7 +168,7 @@ async fn upgrade(db: &TestDatabase) -> Result<AgeIdentities> {
         data_key: None,
     };
     myctx_schema::migrate(PgConnection::connect(&db.owner_url).await?, &secrets).await?;
-    Ok(server_key)
+    Ok(main_key)
 }
 
 #[tokio::test]
@@ -178,11 +178,11 @@ async fn everyone_keeps_what_they_had() -> Result<()> {
         db.admin.execute(include_str!("upgrade/before.sql")).await?;
         look(db, "old", "old").await?;
         db.admin.execute(include_str!("upgrade/traps.sql")).await?;
-        let server_key = upgrade(db).await?;
+        let main_key = upgrade(db).await?;
         db.admin
             .execute("DROP EVENT TRIGGER traps; DROP FUNCTION test.trap() CASCADE")
             .await?;
-        open_texts(db, &server_key).await?;
+        open_texts(db, &main_key).await?;
         db.admin.execute(include_str!("upgrade/after.sql")).await?;
         look(db, "new", "new").await?;
         for check in [
@@ -282,9 +282,9 @@ async fn the_upgrade_can_be_undone_while_the_old_tables_can_hold_everything(
             .await?;
         db.admin.execute(include_str!("upgrade/before.sql")).await?;
         look(db, "old", "old").await?;
-        let server_key = upgrade(db).await?;
+        let main_key = upgrade(db).await?;
         // Encrypted texts cannot go back either, so somebody with the key has to open them first.
-        open_texts(db, &server_key).await?;
+        open_texts(db, &main_key).await?;
         db.admin
             .execute(
                 "SET LOCAL session_replication_role = replica;

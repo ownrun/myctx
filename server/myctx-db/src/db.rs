@@ -85,7 +85,7 @@ impl DbPools {
             .await
             .context("failed to connect legacy BYTEA PostgreSQL pool")?;
 
-        let keys = Keys::load(&main, options.server_key.as_ref())
+        let keys = Keys::load(&main, options.main_key.as_ref())
             .await
             .context("failed to open the data key")?;
         let QuotaOptions {

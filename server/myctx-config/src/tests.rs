@@ -53,7 +53,7 @@ fn minimal_secrets() -> RuntimeSecrets {
         db_url: "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
         oidc_client_secrets: HashMap::new(),
         introspection_client_secret: None,
-        server_key: None,
+        main_key: None,
         embedding_profiles: Default::default(),
         store_secrets: HashMap::new(),
     }
@@ -2705,7 +2705,7 @@ fn s3_store_changed(from: &str, to: &str) -> Result<Config> {
 
 #[cfg(unix)]
 #[rstest]
-#[case::server_key("MYCTX_SERVER_KEY_FILE", false)]
+#[case::main_key("MYCTX_MAIN_KEY_FILE", false)]
 #[case::sign_in("MYCTX_CLIENT_FILE", false)]
 #[case::introspection("MYCTX_INTROSPECT_FILE", false)]
 #[case::s3_id("MYCTX_STORE_MYB2_ACCESS_KEY_ID_FILE", false)]
@@ -2766,9 +2766,56 @@ fn a_secret_that_others_can_read_is_refused_at_the_start(
     Ok(())
 }
 
+/// Without this, a server with the old setting would say that it has no key.
+#[rstest]
+#[case::key("MYCTX_SERVER_KEY", "MYCTX_MAIN_KEY")]
+#[case::file("MYCTX_SERVER_KEY_FILE", "MYCTX_MAIN_KEY_FILE")]
+fn the_old_name_of_the_main_key_is_refused(#[case] old: &str, #[case] new: &str) -> Result<()> {
+    let auth = Config::from_toml_and_secrets(&base_toml(""), minimal_secrets())?.auth;
+    let dir = tempfile::tempdir()?;
+    let ((old_key, _), (new_key, new_public)) = (new_identity()?, new_identity()?);
+    let value = |name: &str, key: &str| -> Result<String> {
+        if new.ends_with("_FILE") {
+            secret_file(&dir, name, key)
+        } else {
+            Ok(key.to_owned())
+        }
+    };
+    let old_value = value("old", old_key.as_ref().expose())?;
+    let new_value = value("new", new_key.as_ref().expose())?;
+    let load = |settings: &[(&str, &str)]| {
+        load_runtime_secrets_with(&auth, &[], &BTreeMap::new(), |asked| {
+            [("MYCTX_DB_URL", "postgres://127.0.0.1/context")]
+                .iter()
+                .chain(settings)
+                .find(|(name, _)| *name == asked)
+                .map(|(_, value)| (*value).to_owned())
+        })
+    };
+    let old = (old, old_value.as_str());
+    // Compose passes on a setting that is not in `.env` as an empty one.
+    [&[old][..], &[old, (new, "")]]
+        .into_iter()
+        .try_for_each(|settings| {
+            let error = load(settings).err().context("the old name was accepted")?;
+            let shown = format!("{error:#}");
+            assert!(
+                shown.contains(&format!("{} has a new name: {new}.", old.0)),
+                "{shown}"
+            );
+            assert!(!shown.contains(old_key.as_ref().expose()), "{shown}");
+            anyhow::Ok(())
+        })?;
+    let both = load(&[old, (new, &new_value)])?;
+    let main_key = both.main_key.context("no main key")?;
+    assert_eq!(main_key.recipients()?, [new_public]);
+    assert!(load(&[])?.main_key.is_none());
+    Ok(())
+}
+
 /// `takes_old` is whether a classical key is enough. No key takes a text that is not a key.
 #[rstest]
-#[case::server_key("MYCTX_SERVER_KEY", "legacy-read-only", false)]
+#[case::main_key("MYCTX_MAIN_KEY", "legacy-read-only", false)]
 #[case::new_store("MYCTX_STORE_LOCAL_ENC_IDENTITIES", "pq-required", false)]
 #[case::all_stores("MYCTX_BLOBS_IDENTITIES", "pq-required", false)]
 #[case::old_store("MYCTX_STORE_LOCAL_ENC_IDENTITIES", "legacy-read-only", true)]

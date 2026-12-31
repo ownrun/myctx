@@ -971,10 +971,10 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let rec_dir = TestTempDir::new("p3-e2e-recover")?;
         let rec_out = rec_dir.join("recovered-g3.pdf");
         let recovery = stores::maintenance(&b2_cli_g23)?;
-        let recovery_key = AgeIdentities::parse(&id_rec_str.as_str().into(), ClassicalKeys::Refused)?;
+        let restore_key = AgeIdentities::parse(&id_rec_str.as_str().into(), ClassicalKeys::Refused)?;
         let rec_info = recover_blob_from_store(
             &recovery,
-            recovery_key.clone(),
+            restore_key.clone(),
             &RecoverBlobFromStoreOptions {
                 blob_id: g3_active_blob_id,
                 output_path: rec_out.clone(),
@@ -995,7 +995,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         assert!(
             recover_blob_from_store(
                 &recovery,
-                recovery_key,
+                restore_key,
                 &RecoverBlobFromStoreOptions {
                     blob_id: g3_active_blob_id,
                     output_path: rec_out.clone(),

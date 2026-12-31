@@ -18,13 +18,13 @@ use tokio::sync::{Mutex, Semaphore, SemaphorePermit, oneshot};
 use url::Url;
 use uuid::Uuid;
 
-/// A key as the database holds it, the same key opened, and the server key that opens it.
+/// A key as the database holds it, the same key opened, and the main key that opens it.
 pub fn new_data_key() -> Result<(SealedKey, DataKey, AgeIdentities)> {
     let (secret, _) = new_identity()?;
-    let (_, recovery) = new_identity()?;
-    let server = AgeIdentities::parse(secret.as_ref(), ClassicalKeys::Refused)?;
-    let (sealed, key) = SealedKey::generate(&server, &recovery)?;
-    Ok((sealed, key, server))
+    let (_, restore) = new_identity()?;
+    let main = AgeIdentities::parse(secret.as_ref(), ClassicalKeys::Refused)?;
+    let (sealed, key) = SealedKey::generate(&main, &restore)?;
+    Ok((sealed, key, main))
 }
 
 #[derive(Clone)]

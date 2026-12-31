@@ -1,5 +1,5 @@
 //! The restore of a standalone stack in docs/operations/backup-and-restore.md, on a server that has
-//! nothing but a backup and the recovery key.
+//! nothing but a backup and the restore key.
 //!
 //! In a file of its own, because Cargo runs these one after the other.
 
@@ -27,19 +27,19 @@ blob_dir = "/var/lib/myctx/blobs-encrypted"
 "#;
 
 #[tokio::test]
-async fn a_backup_and_the_recovery_key_are_enough_for_a_new_server() -> Result<()> {
+async fn a_backup_and_the_restore_key_are_enough_for_a_new_server() -> Result<()> {
     let stack = Stack::empty()?;
-    let (recovery, server) = (Key::new()?, Key::new()?);
+    let (restore, server) = (Key::new()?, Key::new()?);
     let config = include_str!("../setup/myctx.toml").to_owned() + FILE_STORE;
-    let recipients = [&server.public, &recovery.public];
+    let recipients = [&server.public, &restore.public];
     let encryption = format!(
         "[files.stores.local_enc.encryption]\nmode = \"encrypted\"\n\
          recipient_policy = \"pq-required\"\nrecipients = {recipients:?}\n"
     );
-    let old = settings(config.clone() + &encryption, &server, &recovery);
+    let old = settings(config.clone() + &encryption, &server, &restore);
     let init = "run --rm --no-deps -T myctx keys --store local_enc init";
     let config = config + str::from_utf8(&compose(&old, init, b"")?)?;
-    let old = settings(config.clone(), &server, &recovery);
+    let old = settings(config.clone(), &server, &restore);
     stack.start_all(&old).await?;
     let agent = Agent::connect(ALICE, &["vault:read", "vault:write"]).await?;
     let (note, file) = save(&agent).await?;
@@ -87,7 +87,7 @@ async fn a_backup_and_the_recovery_key_are_enough_for_a_new_server() -> Result<(
 
     let new_server = Key::new()?;
     let config = config.replace(&server.public, &new_server.public);
-    let new = settings(config, &new_server, &recovery);
+    let new = settings(config, &new_server, &restore);
     compose(&new, "up -d --wait postgres", b"")?;
     compose(&new, "run --rm -T bootstrap", b"")?;
     let rename = b"ALTER DATABASE context RENAME TO context_empty;\nCREATE DATABASE context;";
@@ -110,7 +110,7 @@ async fn a_backup_and_the_recovery_key_are_enough_for_a_new_server() -> Result<(
     compose(&new, "cp -a - myctx:/var/lib/myctx", &files)?;
     compose(&new, "cp -a - rauthy:/app/data", &accounts)?;
 
-    let reseal = "run --rm -T bootstrap db key reseal --recovery-key-file /dev/stdin";
+    let reseal = "run --rm -T bootstrap db key reseal --restore-key-file /dev/stdin";
     let rewrap = "run --rm --no-deps -T myctx \
         keys --store local_enc rewrap --all --identity /dev/stdin";
     [reseal, rewrap]
@@ -119,21 +119,21 @@ async fn a_backup_and_the_recovery_key_are_enough_for_a_new_server() -> Result<(
             let refused = compose(&new, command, new_server.private.as_bytes());
             assert!(
                 refused.is_err(),
-                "opened without the recovery key: {command}"
+                "opened without the restore key: {command}"
             );
-            compose(&new, command, recovery.private.as_bytes()).map(drop)
+            compose(&new, command, restore.private.as_bytes()).map(drop)
         })?;
     stack.start_all(&new).await?;
     // An agent that was connected before goes on, and the person can sign in.
     check(&agent, &note, &file).await
 }
 
-fn settings(config: String, server: &Key, recovery: &Key) -> Settings {
+fn settings(config: String, server: &Key, restore: &Key) -> Settings {
     Settings::from([
         ("MYCTX_CONFIG_TOML", config),
-        ("MYCTX_SERVER_KEY", server.private.clone()),
+        ("MYCTX_MAIN_KEY", server.private.clone()),
         ("MYCTX_BLOBS_IDENTITIES", server.private.clone()),
-        ("MYCTX_RECOVERY_RECIPIENT", recovery.public.clone()),
+        ("MYCTX_RESTORE_RECIPIENT", restore.public.clone()),
     ])
 }
 

@@ -147,9 +147,9 @@ sudo journalctl -u myctx -u myctx-worker -n 30 --no-pager
 | `the access rules in the database are not the ones of this myctx version` | Run `myctx db migrate` of the version that you want to start. |
 | `the database has migration ..., which this myctx version does not know` | Start the newer version, or use it to [undo the upgrade](#undo-an-upgrade). |
 | `myctx db migrate` stops at a secret field, a plugin or a key | See [if the upgrade stops](operations/secrets.md#if-the-server-does-not-start). |
-| `MYCTX_SERVER_KEY_FILE and MYCTX_SERVER_KEY are missing` | Give the server its [key](operations/secrets.md#keys). If it is lost, use the [recovery key](operations/secrets.md#lost-server-key). |
+| `MYCTX_MAIN_KEY_FILE and MYCTX_MAIN_KEY are missing` | Give the server its [key](operations/secrets.md#keys). If it is lost, use the [restore key](operations/secrets.md#lost-server-key). |
 | `its mode is ..., so others can use it` | Make the user that runs myctx the owner of the named file, and set mode `0600`. |
-| `the data key was not sealed by a server with this server key` | This is another server key, or somebody changed the key in the database. Find the right one, or use the [recovery key](operations/secrets.md#lost-server-key). |
+| `the data key was not sealed by a server with this main key` | This is another main key, or somebody changed the key in the database. Find the right one, or use the [restore key](operations/secrets.md#lost-server-key). |
 
 `docker compose exec` does not work while the container restarts. Run `docker compose run --rm myctx doctor` instead.
 

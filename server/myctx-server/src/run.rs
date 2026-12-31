@@ -79,7 +79,7 @@ impl Runtime {
         let mut config = Config::load_from_env()?;
         config.verify_runtime_prereqs()?;
         let (pools, enabled_users) = {
-            // Before the wait, because a wrong setting does not become right. They have the server key in them, so they
+            // Before the wait, because a wrong setting does not become right. They have the main key in them, so they
             // end here.
             let options = pool_options(&config)?;
             wait_for_database(wait_for_db, || connect_database(&options)).await?
