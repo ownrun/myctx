@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use anyhow::{Context as _, Result};
 use jiff::{SignedDuration, Timestamp};
 use myctx_caller::{Caller, ErrorCode};
@@ -16,24 +14,11 @@ use myctx_database::auth::sessions::{
 };
 use myctx_database::db::DbPools;
 use myctx_schema_tests::{TestDatabase, isolated};
-use myctx_types::{EffectiveScopes, OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId};
-use sqlx::postgres::PgPoolOptions;
+use myctx_types::{OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId};
+
+use crate::{connect, in_console};
 
 const ISSUER: &str = "https://auth.example.com";
-
-#[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
-fn in_console(user: UserId) -> Caller {
-    Caller::new(user, EffectiveScopes::console_full(), "console-ui")
-}
-
-async fn connect(db: &TestDatabase) -> Result<DbPools> {
-    let pool = PgPoolOptions::new()
-        .max_connections(2)
-        .connect(&db.prepare().await?)
-        .await?;
-    let timeout = Duration::from_secs(10);
-    Ok(DbPools::from_pools(pool.clone(), pool, timeout, timeout))
-}
 
 /// Somebody with two sign-ins at the provider, `name` and `name-2`, one session, and one entry in the log.
 async fn signed_in(
