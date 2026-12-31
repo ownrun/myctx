@@ -5,8 +5,7 @@ use std::io::Cursor;
 use anyhow::Result;
 use myctx_blobs::options::{RecipientPolicy, StoreOptions};
 use myctx_blobs::{
-    BlobStore as _, EncryptedStore, LocalStoreError, OpenRegistryError, OpenStoreError,
-    StoreRegistry,
+    BlobStore as _, LocalStoreError, OpenRegistryError, OpenStoreError, StoreRegistry,
 };
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{TestLocalEncFixture, TestS3Fixture};
@@ -37,7 +36,7 @@ async fn registry_routes_writes_to_default_s3_and_reads_coexisting_local_and_s3(
     ]);
     let registry = StoreRegistry::open(s3_fx.store_name.clone(), stores).await?;
     assert_eq!(registry.default_store_name(), &s3_fx.store_name);
-    assert!(registry.s3_store(&s3_fx.store_name).is_some());
+    assert!(registry.multipart_upload_store(&s3_fx.store_name).is_some());
 
     // New write via registry goes to default_store ("my_r2")
     let s3_put = registry
@@ -105,14 +104,17 @@ async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
     let registry = StoreRegistry::open(enc_fx.store_name.clone(), stores).await?;
 
     assert_eq!(registry.default_store_name(), &enc_fx.store_name);
-    assert!(matches!(
-        registry.encrypted_store(&enc_fx.store_name),
-        Some(EncryptedStore::Local(_))
-    ));
-    assert!(matches!(
-        registry.encrypted_store(&s3_fx.store_name),
-        Some(EncryptedStore::S3(_))
-    ));
+    assert!(registry.multipart_upload_store(&s3_fx.store_name).is_some());
+    assert!(
+        registry
+            .multipart_upload_store(&enc_fx.store_name)
+            .is_none()
+    );
+    assert!(
+        registry
+            .multipart_upload_store(&local_plaintext_name)
+            .is_none()
+    );
 
     // Default write goes to LocalEncrypted
     let enc_put = registry
@@ -159,6 +161,24 @@ async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
                 "{:?} of {expected:?}",
                 opened.err()
             );
+        }
+    }
+
+    for (put, name) in [(&enc_put, &enc_fx.store_name), (&s3_put, &s3_fx.store_name)] {
+        let BlobRef::StoreV1 { blob_id, .. } = put.blob_ref else {
+            anyhow::bail!("not in an encrypted store");
+        };
+        let size = put.size_bytes;
+        let report = registry
+            .verify_blob(name, blob_id, size, &put.sha256_hex)
+            .await?;
+        assert!(report.full_payload_verified);
+        for (name, sha256) in [
+            (name, &other_sha256),
+            (&local_plaintext_name, &put.sha256_hex),
+        ] {
+            let verified = registry.verify_blob(name, blob_id, size, sha256).await;
+            assert!(matches!(verified, Err(BlobError::Internal(_))));
         }
     }
 

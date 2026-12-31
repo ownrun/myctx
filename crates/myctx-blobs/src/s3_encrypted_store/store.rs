@@ -1,4 +1,5 @@
 use std::io::Cursor;
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -6,12 +7,12 @@ use anyhow::Context as _;
 use bytes::Bytes;
 use myctx_age_keys::AgeIdentities;
 use myctx_file_format::{
-    AuthenticatedLcb2Footer, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
-    Lcb2RangePlan, Lcb2StreamEncryptor, StoreKeys, VerifiedBlobReport, VerifiedKey,
-    build_lcb2_decrypt_stream, encrypt_lcb2_bytes, lcb2_ciphertext_len, open_lcb2_footer,
-    plan_lcb2_range, verify_lcb2_blob_with_footer,
+    AuthenticatedLcb2Footer, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, Lcb2RangePlan,
+    LimitedLcb2Encryptor, StoreKeys, VerifiedBlobReport, VerifiedKey, build_lcb2_decrypt_stream,
+    encrypt_lcb2_bytes, lcb2_ciphertext_len, open_lcb2_footer, plan_lcb2_range,
+    verify_lcb2_blob_with_footer,
 };
-use myctx_s3::{ByteRange, CompletedPart, MAX_UPLOAD_PARTS, PutCondition, S3Client, S3Error};
+use myctx_s3::{ByteRange, MultipartObjectWriter, PutCondition, S3Client, S3Error};
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
@@ -28,57 +29,6 @@ pub struct S3EncryptedBlobStore {
     options: S3StoreOptions,
     client: S3Client,
     keys: Arc<StoreKeys>,
-}
-
-/// Drop guard that triggers a best-effort background `AbortMultipartUpload` if a streaming
-/// `S3EncryptedBlobStore::put` future is dropped/cancelled mid-transfer.
-struct MultipartAbortGuard {
-    client: S3Client,
-    key: String,
-    upload_id: Option<String>,
-}
-
-async fn abort_and_log(client: &S3Client, key: &str, upload_id: &str) {
-    if let Err(err) = client.abort_multipart_upload(key, upload_id).await {
-        let error = format!("{:#}", anyhow::Error::from(err));
-        tracing::warn!(key, upload_id, error, "failed to abort S3 multipart upload");
-    }
-}
-
-impl MultipartAbortGuard {
-    fn new(client: S3Client, key: String, upload_id: String) -> Self {
-        Self {
-            client,
-            key,
-            upload_id: Some(upload_id),
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.upload_id = None;
-    }
-
-    /// Keeps the ID until S3 has answered, so that `drop` can still abort if this is cancelled.
-    async fn abort_now(&mut self) {
-        if let Some(uid) = &self.upload_id {
-            abort_and_log(&self.client, &self.key, uid).await;
-            self.disarm();
-        }
-    }
-}
-
-impl Drop for MultipartAbortGuard {
-    fn drop(&mut self) {
-        if let Some(uid) = self.upload_id.take() {
-            let client = self.client.clone();
-            let key = self.key.clone();
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move { abort_and_log(&client, &key, &uid).await });
-            } else {
-                tracing::warn!(%key, upload_id = %uid, "cannot abort S3 multipart upload without a runtime");
-            }
-        }
-    }
 }
 
 impl S3EncryptedBlobStore {
@@ -164,11 +114,7 @@ impl S3EncryptedBlobStore {
                         "expected_size {size} exceeds LCB2_MAX_PLAINTEXT_BYTES"
                     ))
                 })?;
-                ByteRange::Span {
-                    first: total - LCB2_FOOTER_BYTES,
-                    last: total - 1,
-                    total,
-                }
+                ByteRange::last_of(LCB2_FOOTER_BYTES, total)
             }
             None => ByteRange::Last(LCB2_FOOTER_BYTES),
         };
@@ -196,12 +142,6 @@ impl S3EncryptedBlobStore {
             .into_bytes_bounded(LCB2_FOOTER_BYTES as usize)
             .await
             .with_context(|| format!("failed reading S3 EOF footer bytes for {key}"))?;
-        if footer_bytes.len() != LCB2_FOOTER_BYTES as usize {
-            return Err(BlobError::Internal(anyhow::anyhow!(
-                "S3 EOF footer truncated ({} bytes) for {key}",
-                footer_bytes.len()
-            )));
-        }
 
         let footer = open_lcb2_footer(
             &footer_bytes,
@@ -291,11 +231,7 @@ impl S3EncryptedBlobStore {
             let (ct, plaintext_sha256) = encrypt_lcb2_bytes(&buf, &encryption_key, blob_id)
                 .context("LCB2 encryption failed")?;
             let ct_len = ct.len() as u64;
-            if ct_len > self.options.provider_max_object_bytes {
-                return Err(BlobError::PayloadTooLarge(
-                    "Encrypted file exceeds S3 provider maximum object size.".to_string(),
-                ));
-            }
+            self.options.check_object_size(ct_len)?;
 
             // The key is new, so a repeated request can only replace the same bytes.
             self.client
@@ -323,57 +259,27 @@ impl S3EncryptedBlobStore {
     async fn put_multipart_streaming(
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
-        mut pending: Vec<u8>,
+        pending: Vec<u8>,
         max_bytes: u64,
         blob_id: BlobId,
         encryption_key: VerifiedKey,
     ) -> Result<BlobPutResult, BlobError> {
         let key = self.options.location.blob_object_key(blob_id);
-        let max_chunks = if max_bytes == 0 {
-            1
-        } else {
-            ((max_bytes - 1) / LCB2_CHUNK_BYTES) + 1
-        };
-        let for_part_limit = max_chunks.div_ceil(u64::from(MAX_UPLOAD_PARTS));
-        let per_part = u64::from(self.options.chunks_per_part).max(for_part_limit);
-        let provider_max = u64::from(self.options.provider_max_chunks_per_part);
-        if per_part > provider_max {
-            return Err(BlobError::PayloadTooLarge(format!(
-                "Upload limit requires {per_part} chunks/part, exceeding provider limit {provider_max}."
-            )));
-        }
-        let max_ct_for_limit = lcb2_ciphertext_len(max_bytes).ok_or_else(|| {
-            BlobError::PayloadTooLarge("File exceeds LCB2 maximum plaintext size.".to_string())
-        })?;
-        if max_ct_for_limit > self.options.provider_max_object_bytes {
-            return Err(BlobError::PayloadTooLarge(
-                "Upload exceeds S3 provider maximum object size.".to_string(),
-            ));
-        }
+        let chunks_per_part = self.options.chunks_per_part_for(max_bytes)?;
+        let part_ct_target = (u64::from(chunks_per_part) * LCB2_FULL_RECORD_BYTES) as usize;
 
-        let part_ct_target =
-            usize::try_from(per_part * LCB2_FULL_RECORD_BYTES).map_err(|_out_of_range| {
-                BlobError::PayloadTooLarge(
-                    "Configured multipart part size exceeds platform usize.".into(),
-                )
-            })?;
-
-        let upload_id = self
-            .client
-            .create_multipart_upload(&key)
+        let part_bytes = NonZeroUsize::new(part_ct_target).context("a part without chunks")?;
+        let mut parts = MultipartObjectWriter::start(self.client.clone(), key, part_bytes)
             .await
-            .context("S3 CreateMultipartUpload failed")?;
-        let mut abort_guard =
-            MultipartAbortGuard::new(self.client.clone(), key.clone(), upload_id.clone());
-
-        let result: Result<BlobPutResult, BlobError> = async {
-            let mut encryptor = Lcb2StreamEncryptor::new(encryption_key, blob_id, max_bytes)?;
-            let mut part_ct = Vec::with_capacity(part_ct_target + LCB2_FULL_RECORD_BYTES as usize);
-            let mut part_number = 1u32;
-            let mut completed_parts: Vec<CompletedPart> = Vec::new();
+            .map_err(anyhow::Error::from)?;
+        let encrypted = async {
+            let mut encryptor = LimitedLcb2Encryptor::new(encryption_key, blob_id, max_bytes)?;
+            parts
+                .buffer()
+                .reserve(part_ct_target + LCB2_FULL_RECORD_BYTES as usize);
             let mut read_scratch = vec![0u8; 64 * 1024];
 
-            let mut combined = Cursor::new(std::mem::take(&mut pending)).chain(reader);
+            let mut combined = Cursor::new(pending).chain(reader);
             loop {
                 let n = combined
                     .read(&mut read_scratch)
@@ -382,66 +288,30 @@ impl S3EncryptedBlobStore {
                 if n == 0 {
                     break;
                 }
-                encryptor.push_plaintext(&read_scratch[..n], &mut part_ct)?;
-                while part_ct.len() >= part_ct_target {
-                    if part_number >= MAX_UPLOAD_PARTS {
-                        return Err(BlobError::PayloadTooLarge(format!(
-                            "Upload exceeds the S3 limit of {MAX_UPLOAD_PARTS} parts."
-                        )));
-                    }
-                    let rest = part_ct.split_off(part_ct_target);
-                    let to_upload = std::mem::replace(&mut part_ct, rest);
-                    let completed = self
-                        .client
-                        .upload_part(&key, &upload_id, part_number, Bytes::from(to_upload))
-                        .await
-                        .with_context(|| format!("S3 UploadPart {part_number} failed"))?;
-                    completed_parts.push(completed);
-                    part_number += 1;
-                }
+                encryptor.push(&read_scratch[..n], parts.buffer())?;
+                parts.send_full_parts().await.map_err(anyhow::Error::from)?;
             }
-
-            let summary = encryptor.finish(&mut part_ct)?;
-            if part_ct.is_empty() {
-                return Err(BlobError::Internal(anyhow::anyhow!(
-                    "unexpected empty final multipart buffer"
-                )));
-            }
-
-            let completed = self
-                .client
-                .upload_part(&key, &upload_id, part_number, Bytes::from(part_ct))
-                .await
-                .with_context(|| format!("S3 final UploadPart {part_number} failed"))?;
-            completed_parts.push(completed);
-
-            self.client
-                .complete_multipart_upload(&key, &upload_id, &completed_parts)
-                .await
-                .context("S3 CompleteMultipartUpload failed")?;
-
-            Ok(BlobPutResult {
-                blob_ref: BlobRef::StoreV1 {
-                    store: self.store_name.clone(),
-                    blob_id,
-                },
-                sha256_hex: summary.plaintext_sha256_hex,
-                size_bytes: summary.plaintext_len,
-                stored_size_bytes: Some(summary.ciphertext_len),
-            })
+            encryptor.finish(parts.buffer())
         }
         .await;
 
-        match result {
-            Ok(ok) => {
-                abort_guard.disarm();
-                Ok(ok)
-            }
+        let summary = match encrypted {
+            Ok(summary) => summary,
             Err(err) => {
-                abort_guard.abort_now().await;
-                Err(err)
+                parts.abort().await;
+                return Err(err);
             }
-        }
+        };
+        parts.finish().await.map_err(anyhow::Error::from)?;
+        Ok(BlobPutResult {
+            blob_ref: BlobRef::StoreV1 {
+                store: self.store_name.clone(),
+                blob_id,
+            },
+            sha256_hex: summary.plaintext_sha256_hex,
+            size_bytes: summary.plaintext_len,
+            stored_size_bytes: Some(summary.ciphertext_len),
+        })
     }
 }
 

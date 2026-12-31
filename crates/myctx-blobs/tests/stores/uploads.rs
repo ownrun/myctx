@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -6,10 +8,10 @@ use bytes::Bytes;
 use futures_util::{StreamExt as _, stream};
 use http::StatusCode;
 use myctx_age_keys::AgeIdentities;
-use myctx_blobs::options::{RecipientPolicy, S3Credentials, S3StoreOptions};
+use myctx_blobs::options::{RecipientPolicy, S3Credentials, S3Limits, S3StoreOptions};
 use myctx_blobs::uploads::{
-    CompletedPart, FinishedUpload, MultipartFraming, PartHash, ResumeUploadError, S3Error,
-    SavedUpload, StorePartError,
+    CompletedPart, FinishUploadOutcome, MultipartUploadPlan, MultipartUploadStore,
+    ResumeUploadError, RunningHash, S3Error, SavedUpload, StorePartError,
 };
 use myctx_blobs::{BlobStore as _, S3EncryptedBlobStore, UploadCleanupError, lcb2_ciphertext_len};
 use myctx_test_stores::{
@@ -24,15 +26,16 @@ use tokio::io::AsyncReadExt as _;
 const PART: usize = 5 * 1024 * 1024;
 const MAX_PROXIED_CHUNKS: u32 = 64;
 const MIB: u64 = 1024 * 1024;
+const RECORD: u64 = MIB + 40;
 
-struct Uploads {
+struct TestUploads {
     mock: MockS3Server,
     store: Arc<S3EncryptedBlobStore>,
     credentials: S3Credentials,
     identities: AgeIdentities,
 }
 
-impl Uploads {
+impl TestUploads {
     async fn open() -> Result<Self> {
         let fixture =
             TestS3Fixture::open_new("part-uploads", "my_s3", "prod", 1024 * 1024, 5, PART).await?;
@@ -42,6 +45,10 @@ impl Uploads {
             credentials: fixture.credentials,
             identities: fixture.identities,
         })
+    }
+
+    fn multipart_upload_store(&self) -> MultipartUploadStore {
+        MultipartUploadStore::new(Arc::clone(&self.store))
     }
 
     /// Opens the store again, now only for reading.
@@ -61,16 +68,16 @@ impl Uploads {
     }
 
     async fn start(&self, size: usize) -> Result<SavedUpload> {
-        let framing =
-            MultipartFraming::compute(size as u64, MAX_PROXIED_CHUNKS, self.store.options())?;
-        let mut saved = self.store.new_upload(&framing)?;
-        saved.s3_upload_id = Some(self.store.start_upload(&saved).await?);
+        let plan =
+            MultipartUploadPlan::compute(size as u64, MAX_PROXIED_CHUNKS, self.store.options())?;
+        let mut saved = self.multipart_upload_store().new_upload(&plan)?;
+        saved.s3_upload_id = Some(self.multipart_upload_store().start_upload(&saved).await?);
         Ok(saved)
     }
 
     /// Stores one part and saves what the next request needs.
     async fn send(&self, saved: &mut SavedUpload, number: u32, contents: &[u8]) -> Result<Sent> {
-        let upload = self.store.resume_upload(saved)?;
+        let upload = self.multipart_upload_store().resume_upload(saved)?;
         let mut records = 0;
         let head = contents[..contents.len().min(12)].to_vec();
         let rest = chunks(&contents[head.len()..]);
@@ -82,8 +89,8 @@ impl Uploads {
             })
             .await?;
         match stored.hash {
-            PartHash::Checkpoint(state) => saved.sha256_checkpoint = Some(state.to_vec()),
-            PartHash::Final(sha256) => {
+            RunningHash::Checkpoint(state) => saved.sha256_checkpoint = Some(state.to_vec()),
+            RunningHash::Final(sha256) => {
                 saved.sha256_checkpoint = None;
                 saved.computed_sha256 = Some(sha256);
             }
@@ -106,8 +113,16 @@ impl Uploads {
         Ok(parts)
     }
 
-    async fn finish(&self, saved: &SavedUpload, parts: &[CompletedPart]) -> Result<FinishedUpload> {
-        Ok(self.store.resume_upload(saved)?.finish(parts).await)
+    async fn finish(
+        &self,
+        saved: &SavedUpload,
+        parts: &[CompletedPart],
+    ) -> Result<FinishUploadOutcome> {
+        Ok(self
+            .multipart_upload_store()
+            .resume_upload(saved)?
+            .finish(parts)
+            .await)
     }
 
     fn upload_id<'a>(&self, saved: &'a SavedUpload) -> Result<&'a str> {
@@ -162,21 +177,21 @@ fn a_file_gets_the_smallest_parts_that_fit(
     #[case] total_parts: u32,
 ) -> Result<()> {
     let options = options_with_chunks(configured_chunks)?;
-    let framing = MultipartFraming::compute(size, MAX_PROXIED_CHUNKS, &options)?;
-    let expected = MultipartFraming {
+    let plan = MultipartUploadPlan::compute(size, MAX_PROXIED_CHUNKS, &options)?;
+    let expected = MultipartUploadPlan {
         total_size_bytes: size,
         chunks_per_part,
         part_size_bytes: u64::from(chunks_per_part) * MIB,
         total_parts,
     };
-    assert_eq!(framing, expected);
+    assert_eq!(plan, expected);
     Ok(())
 }
 
 #[test]
 fn a_file_that_cannot_be_uploaded_in_parts_is_refused() -> Result<()> {
     let compute = |size, options: &S3StoreOptions| {
-        MultipartFraming::compute(size, MAX_PROXIED_CHUNKS, options)
+        MultipartUploadPlan::compute(size, MAX_PROXIED_CHUNKS, options)
     };
     let is_too_large = |size, options: &S3StoreOptions| {
         matches!(compute(size, options), Err(BlobError::PayloadTooLarge(_)))
@@ -188,23 +203,30 @@ fn a_file_that_cannot_be_uploaded_in_parts_is_refused() -> Result<()> {
     ));
     assert!(is_too_large(640_000 * MIB + 1, &options));
 
-    let mut few_chunks = options.clone();
-    few_chunks.provider_max_chunks_per_part = 5;
-    compute(MIB, &few_chunks)?;
-    few_chunks.provider_max_chunks_per_part = 4;
-    assert!(is_too_large(MIB, &few_chunks));
+    let with_limits = |change: fn(&mut S3Limits)| {
+        let mut options = options.clone();
+        change(&mut options.location.connection.limits);
+        options
+    };
+    compute(MIB, &with_limits(|l| l.max_part_bytes = 5 * RECORD + 160))?;
+    let small_parts = with_limits(|l| l.max_part_bytes = 5 * RECORD + 159);
+    assert!(is_too_large(MIB, &small_parts));
 
-    let mut small_objects = options;
-    small_objects.provider_max_object_bytes = lcb2_ciphertext_len(MIB).context("too large")?;
-    compute(MIB, &small_objects)?;
-    small_objects.provider_max_object_bytes -= 1;
+    compute(MIB, &with_limits(|l| l.max_object_bytes = RECORD + 160))?;
+    let small_objects = with_limits(|l| l.max_object_bytes = RECORD + 159);
     assert!(is_too_large(MIB, &small_objects));
+
+    let few_parts = with_limits(|l| l.max_parts = NonZeroU32::MIN.saturating_add(1));
+    let plan = compute(50 * MIB, &few_parts)?;
+    assert_eq!((plan.chunks_per_part, plan.total_parts), (25, 2));
+    let large_parts = with_limits(|l| l.min_part_bytes = 10 * RECORD);
+    assert_eq!(compute(50 * MIB, &large_parts)?.chunks_per_part, 10);
     Ok(())
 }
 
 #[tokio::test]
 async fn parts_of_separate_requests_become_one_readable_file() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let contents = payload(2 * PART + 1024 * 1024 + 37);
     let mut saved = uploads.start(contents.len()).await?;
     assert_eq!(saved.encrypted_dek.as_ref().map(Vec::len), Some(72));
@@ -221,7 +243,10 @@ async fn parts_of_separate_requests_become_one_readable_file() -> Result<()> {
 
     let parts = [first.completed, second.completed, third.completed];
     let finished = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(finished, FinishedUpload::Stored { etag: Some(_) }));
+    assert!(matches!(
+        finished,
+        FinishUploadOutcome::Stored { etag: Some(_) }
+    ));
 
     let object = uploads
         .mock
@@ -248,6 +273,29 @@ async fn parts_of_separate_requests_become_one_readable_file() -> Result<()> {
     Ok(())
 }
 
+/// The caller renews the lease of an upload in `after_record`, also if the next contents take long.
+#[tokio::test]
+async fn a_full_record_does_not_wait_for_the_next_contents() -> Result<()> {
+    let uploads = TestUploads::open().await?;
+    let saved = uploads.start(PART).await?;
+    let records = Cell::new(0);
+    let chunk = Bytes::from(payload(1024 * 1024));
+    let rest = stream::iter(0..5).map(|before| {
+        assert_eq!(records.get(), before);
+        Ok::<_, Stopped>(chunk.clone())
+    });
+    let resumed = uploads.multipart_upload_store().resume_upload(&saved)?;
+    resumed
+        .part(1)?
+        .store(Vec::new(), Some(rest), |_| {
+            records.set(records.get() + 1);
+            async { Ok(()) }
+        })
+        .await?;
+    assert_eq!(records.get(), 4);
+    Ok(())
+}
+
 #[rstest]
 #[case::one_byte(1)]
 #[case::one_full_chunk(1024 * 1024)]
@@ -257,12 +305,12 @@ async fn parts_of_separate_requests_become_one_readable_file() -> Result<()> {
 #[case::two_full_parts(2 * PART)]
 #[tokio::test]
 async fn an_upload_of_any_size_can_be_read(#[case] size: usize) -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let contents = payload(size);
     let mut saved = uploads.start(size).await?;
     let parts = uploads.send_all(&mut saved, &contents).await?;
     let finished = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(finished, FinishedUpload::Stored { .. }));
+    assert!(matches!(finished, FinishUploadOutcome::Stored { .. }));
 
     let sha256 = Sha256Hex::try_new(hex::encode(Sha256::digest(&contents)))?;
     assert_eq!(saved.computed_sha256.as_ref(), Some(&sha256));
@@ -282,16 +330,16 @@ async fn an_upload_of_any_size_can_be_read(#[case] size: usize) -> Result<()> {
 
 #[tokio::test]
 async fn sizes_of_all_parts_add_up_to_the_object() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let size = 2 * PART + 1;
-    let framing =
-        MultipartFraming::compute(size as u64, MAX_PROXIED_CHUNKS, uploads.store.options())?;
+    let plan =
+        MultipartUploadPlan::compute(size as u64, MAX_PROXIED_CHUNKS, uploads.store.options())?;
     let saved = uploads.start(size).await?;
-    let upload = uploads.store.resume_upload(&saved)?;
+    let upload = uploads.multipart_upload_store().resume_upload(&saved)?;
 
-    let total = (1..=framing.total_parts).try_fold(0, |total, number| {
+    let total = (1..=plan.total_parts).try_fold(0, |total, number| {
         let sizes = upload.part(number)?.sizes();
-        let is_final = number == framing.total_parts;
+        let is_final = number == plan.total_parts;
         let before = u64::from(number - 1) * PART as u64;
         let contents = (size as u64 - before).min(PART as u64);
         let footer = if is_final { 160 } else { 0 };
@@ -305,13 +353,13 @@ async fn sizes_of_all_parts_add_up_to_the_object() -> Result<()> {
     })?;
     assert_eq!(Some(total), lcb2_ciphertext_len(size as u64));
     assert!(upload.part(0).is_err());
-    assert!(upload.part(framing.total_parts + 1).is_err());
+    assert!(upload.part(plan.total_parts + 1).is_err());
     Ok(())
 }
 
 #[tokio::test]
 async fn sizes_that_do_not_fit_together_are_refused() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let saved = uploads.start(2 * PART).await?;
     let mib = 1024 * 1024;
     let long_final_part = SavedUpload {
@@ -329,45 +377,57 @@ async fn sizes_that_do_not_fit_together_are_refused() -> Result<()> {
     [long_final_part, no_final_part, other_chunks]
         .iter()
         .try_for_each(|bad| {
-            let upload = uploads.store.resume_upload(bad)?;
+            let upload = uploads.multipart_upload_store().resume_upload(bad)?;
             assert!(upload.part(1).is_err());
             assert!(upload.part(2).is_err());
             anyhow::Ok(())
         })?;
-    assert!(uploads.store.resume_upload(&saved)?.part(2).is_ok());
+    assert!(
+        uploads
+            .multipart_upload_store()
+            .resume_upload(&saved)?
+            .part(2)
+            .is_ok()
+    );
     Ok(())
 }
 
 #[tokio::test]
 async fn read_only_store_refuses_new_uploads_and_parts() -> Result<()> {
-    let mut uploads = Uploads::open().await?;
+    let mut uploads = TestUploads::open().await?;
     let contents = payload(PART);
     let mut saved = uploads.start(contents.len()).await?;
     let parts = uploads.send_all(&mut saved, &contents).await?;
 
     uploads.make_read_only().await?;
-    let framing = MultipartFraming::compute(
+    let plan = MultipartUploadPlan::compute(
         contents.len() as u64,
         MAX_PROXIED_CHUNKS,
         uploads.store.options(),
     )?;
-    assert!(!uploads.store.accepts_uploads());
+    assert!(!uploads.multipart_upload_store().accepts_uploads());
     assert!(matches!(
-        uploads.store.new_upload(&framing),
+        uploads.multipart_upload_store().new_upload(&plan),
         Err(BlobError::Forbidden(_))
     ));
-    assert!(uploads.store.resume_upload(&saved)?.part(1).is_err());
+    assert!(
+        uploads
+            .multipart_upload_store()
+            .resume_upload(&saved)?
+            .part(1)
+            .is_err()
+    );
     let finished = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(finished, FinishedUpload::Stored { .. }));
+    assert!(matches!(finished, FinishUploadOutcome::Stored { .. }));
     Ok(())
 }
 
 #[tokio::test]
 async fn failed_part_says_why_and_can_be_sent_again() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let contents = payload(PART + 10);
     let mut saved = uploads.start(contents.len()).await?;
-    let upload = uploads.store.resume_upload(&saved)?;
+    let upload = uploads.multipart_upload_store().resume_upload(&saved)?;
     let part = upload.part(1)?;
     let go_on = |_| async { Ok::<(), Stopped>(()) };
     uploads.mock.set_record_part_attempts(true);
@@ -433,7 +493,7 @@ async fn failed_part_says_why_and_can_be_sent_again() -> Result<()> {
     let id = uploads.upload_id(&saved)?;
     assert!(!uploads.mock.recorded_part_attempts(id, 1).is_empty());
     let finished = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(finished, FinishedUpload::Stored { .. }));
+    assert!(matches!(finished, FinishUploadOutcome::Stored { .. }));
     let sha256 = saved.computed_sha256.context("no hash")?;
     uploads
         .store
@@ -449,9 +509,9 @@ async fn failed_part_says_why_and_can_be_sent_again() -> Result<()> {
 
 #[tokio::test]
 async fn a_part_that_s3_ends_does_not_wait_for_the_caller() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let saved = uploads.start(PART).await?;
-    let upload = uploads.store.resume_upload(&saved)?;
+    let upload = uploads.multipart_upload_store().resume_upload(&saved)?;
     uploads.mock.set_refuse_parts_unread(true);
 
     let silent: Contents<'_> = stream::pending().boxed();
@@ -472,7 +532,7 @@ async fn a_part_that_s3_ends_does_not_wait_for_the_caller() -> Result<()> {
 
 #[tokio::test]
 async fn unusable_state_stops_a_part_before_s3() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let saved = uploads.start(2 * PART).await?;
     let go_on = |_| async { Ok::<(), Stopped>(()) };
     uploads.mock.reset_request_count();
@@ -486,7 +546,7 @@ async fn unusable_state_stops_a_part_before_s3() -> Result<()> {
         ..saved.clone()
     };
     for bad in [other_size, no_key] {
-        let upload = uploads.store.resume_upload(&bad)?;
+        let upload = uploads.multipart_upload_store().resume_upload(&bad)?;
         let result = upload
             .part(1)?
             .store(Vec::new(), Some(chunks(&[0; 12])), go_on)
@@ -494,17 +554,19 @@ async fn unusable_state_stops_a_part_before_s3() -> Result<()> {
         assert!(matches!(result, Err(StorePartError::Internal(_))));
     }
 
-    let missing = uploads.store.resume_upload(&saved)?;
+    let missing = uploads.multipart_upload_store().resume_upload(&saved)?;
     let missing = missing
         .part(2)?
         .store(Vec::new(), Some(chunks(&[0; 12])), go_on)
         .await;
     assert!(matches!(missing, Err(StorePartError::Internal(_))));
 
-    let corrupt = uploads.store.resume_upload(&SavedUpload {
-        sha256_checkpoint: Some(vec![0xFF; 106]),
-        ..saved
-    })?;
+    let corrupt = uploads
+        .multipart_upload_store()
+        .resume_upload(&SavedUpload {
+            sha256_checkpoint: Some(vec![0xFF; 106]),
+            ..saved
+        })?;
     let corrupt = corrupt
         .part(2)?
         .store(Vec::new(), Some(chunks(&[0; 12])), go_on)
@@ -516,9 +578,9 @@ async fn unusable_state_stops_a_part_before_s3() -> Result<()> {
 
 #[tokio::test]
 async fn resume_refuses_another_store_prefix_or_key() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let saved = uploads.start(PART).await?;
-    let resume = |saved: SavedUpload| uploads.store.resume_upload(&saved).err();
+    let resume = |saved: SavedUpload| uploads.multipart_upload_store().resume_upload(&saved).err();
 
     assert!(resume(saved.clone()).is_none());
     assert!(matches!(
@@ -554,7 +616,7 @@ async fn resume_refuses_another_store_prefix_or_key() -> Result<()> {
 
 #[tokio::test]
 async fn lost_answer_to_finish_is_settled_by_the_footer() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let contents = payload(PART + 10);
     let mut saved = uploads.start(contents.len()).await?;
     let parts = uploads.send_all(&mut saved, &contents).await?;
@@ -565,7 +627,7 @@ async fn lost_answer_to_finish_is_settled_by_the_footer() -> Result<()> {
         "try again",
     );
     let failed = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(failed, FinishedUpload::NotFinished(_)));
+    assert!(matches!(failed, FinishUploadOutcome::NotFinished(_)));
 
     uploads
         .mock
@@ -578,16 +640,16 @@ async fn lost_answer_to_finish_is_settled_by_the_footer() -> Result<()> {
         .mock
         .inject_next_error(StatusCode::FORBIDDEN, "AccessDenied", "not now");
     let unchecked = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(unchecked, FinishedUpload::Unchecked(_)));
+    assert!(matches!(unchecked, FinishUploadOutcome::Unchecked(_)));
     let stored = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(stored, FinishedUpload::Stored { .. }));
+    assert!(matches!(stored, FinishUploadOutcome::Stored { .. }));
 
     let other_file = SavedUpload {
         computed_sha256: Some(Sha256Hex::try_new("0".repeat(64))?),
         ..saved.clone()
     };
     let damaged = uploads.finish(&other_file, &parts).await?;
-    assert!(matches!(damaged, FinishedUpload::Damaged(_)));
+    assert!(matches!(damaged, FinishUploadOutcome::Damaged(_)));
 
     assert!(
         uploads
@@ -595,7 +657,7 @@ async fn lost_answer_to_finish_is_settled_by_the_footer() -> Result<()> {
             .mutate_object_bytes(&saved.s3_key, true, |bytes| bytes.push(0))
     );
     let longer = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(longer, FinishedUpload::Damaged(_)));
+    assert!(matches!(longer, FinishUploadOutcome::Damaged(_)));
 
     assert!(
         uploads
@@ -608,7 +670,7 @@ async fn lost_answer_to_finish_is_settled_by_the_footer() -> Result<()> {
             })
     );
     let damaged = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(damaged, FinishedUpload::Damaged(_)));
+    assert!(matches!(damaged, FinishUploadOutcome::Damaged(_)));
     assert!(uploads.mock.get_raw_object(&saved.s3_key).is_some());
 
     assert!(
@@ -617,7 +679,7 @@ async fn lost_answer_to_finish_is_settled_by_the_footer() -> Result<()> {
             .mutate_object_bytes(&saved.s3_key, true, |bytes| bytes.clear())
     );
     let empty = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(empty, FinishedUpload::Damaged(_)));
+    assert!(matches!(empty, FinishUploadOutcome::Damaged(_)));
 
     uploads
         .store
@@ -625,18 +687,18 @@ async fn lost_answer_to_finish_is_settled_by_the_footer() -> Result<()> {
         .delete_uploaded_object(&saved.s3_key)
         .await?;
     let absent = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(absent, FinishedUpload::Absent));
+    assert!(matches!(absent, FinishUploadOutcome::Absent));
     Ok(())
 }
 
 #[tokio::test]
 async fn a_footer_that_comes_too_slowly_does_not_end_the_upload() -> Result<()> {
-    let mut uploads = Uploads::open().await?;
+    let mut uploads = TestUploads::open().await?;
     let contents = payload(100);
     let mut saved = uploads.start(contents.len()).await?;
     let parts = uploads.send_all(&mut saved, &contents).await?;
     let stored = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(stored, FinishedUpload::Stored { .. }));
+    assert!(matches!(stored, FinishUploadOutcome::Stored { .. }));
 
     let usual = uploads.store.options().location.connection.request_timeout;
     uploads
@@ -647,7 +709,7 @@ async fn a_footer_that_comes_too_slowly_does_not_end_the_upload() -> Result<()> 
     assert!(
         matches!(
             unchecked,
-            FinishedUpload::Unchecked(S3Error::AnswerTimeout(_))
+            FinishUploadOutcome::Unchecked(S3Error::AnswerTimeout(_))
         ),
         "{unchecked:?}"
     );
@@ -657,13 +719,13 @@ async fn a_footer_that_comes_too_slowly_does_not_end_the_upload() -> Result<()> 
         .reopen(|options| options.location.connection.request_timeout = usual)
         .await?;
     let stored = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(stored, FinishedUpload::Stored { .. }));
+    assert!(matches!(stored, FinishUploadOutcome::Stored { .. }));
     Ok(())
 }
 
 #[tokio::test]
 async fn finish_says_what_went_wrong() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let contents = payload(PART);
     let mut saved = uploads.start(contents.len()).await?;
     let parts = uploads.send_all(&mut saved, &contents).await?;
@@ -672,7 +734,7 @@ async fn finish_says_what_went_wrong() -> Result<()> {
         .mock
         .inject_next_error(StatusCode::BAD_REQUEST, "InvalidPart", "no");
     let rejected = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(rejected, FinishedUpload::Rejected(_)));
+    assert!(matches!(rejected, FinishUploadOutcome::Rejected(_)));
 
     // Only an answer of S3 itself says that it stopped, not one of a proxy.
     for (code, stopped) in [("SlowDown", true), ("", false)] {
@@ -681,12 +743,12 @@ async fn finish_says_what_went_wrong() -> Result<()> {
             .inject_next_error(StatusCode::SERVICE_UNAVAILABLE, code, "later");
         let finished = uploads.finish(&saved, &parts).await?;
         assert_eq!(
-            matches!(finished, FinishedUpload::NotFinished(_)),
+            matches!(finished, FinishUploadOutcome::NotFinished(_)),
             stopped,
             "{finished:?}"
         );
         assert_eq!(
-            matches!(finished, FinishedUpload::Uncertain(_)),
+            matches!(finished, FinishUploadOutcome::Uncertain(_)),
             !stopped,
             "{finished:?}"
         );
@@ -694,35 +756,54 @@ async fn finish_says_what_went_wrong() -> Result<()> {
 
     saved.s3_upload_id = None;
     let not_started = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(not_started, FinishedUpload::NotStarted));
+    assert!(matches!(not_started, FinishUploadOutcome::NotStarted));
     Ok(())
 }
 
 #[tokio::test]
 async fn abort_drops_the_parts_and_can_be_repeated() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let contents = payload(PART);
     let mut saved = uploads.start(2 * PART).await?;
     uploads.send(&mut saved, 1, &contents).await?;
     assert_eq!(uploads.mock.active_multipart_uploads(), 1);
     let id = uploads.upload_id(&saved)?;
     uploads
-        .store
-        .gc_store()
+        .multipart_upload_store()
         .abort_upload(&saved.s3_key, id)
         .await?;
     assert_eq!(uploads.mock.active_multipart_uploads(), 0);
     uploads
-        .store
-        .gc_store()
+        .multipart_upload_store()
         .abort_upload(&saved.s3_key, id)
         .await?;
     Ok(())
 }
 
 #[tokio::test]
+async fn the_caller_learns_which_files_are_sent_in_parts() -> Result<()> {
+    let uploads = TestUploads::open().await?;
+    let cutoff = uploads.store.options().upload_cutoff_bytes;
+    assert_eq!(uploads.multipart_upload_store().cutoff_bytes(), cutoff);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_object_of_an_upload_can_be_deleted() -> Result<()> {
+    let uploads = TestUploads::open().await?;
+    let saved = uploads.start(PART).await?;
+    uploads.mock.put_raw_object(&saved.s3_key, vec![1]);
+    uploads
+        .multipart_upload_store()
+        .delete_uploaded_object(&saved.s3_key)
+        .await?;
+    assert_eq!(uploads.mock.get_raw_object(&saved.s3_key), None);
+    Ok(())
+}
+
+#[tokio::test]
 async fn cleanup_refuses_everything_but_the_files_of_its_store() -> Result<()> {
-    let uploads = Uploads::open().await?;
+    let uploads = TestUploads::open().await?;
     let contents = payload(PART);
     let mut saved = uploads.start(2 * PART).await?;
     uploads.send(&mut saved, 1, &contents).await?;
@@ -745,16 +826,16 @@ async fn cleanup_refuses_everything_but_the_files_of_its_store() -> Result<()> {
     assert!(uploads.mock.get_raw_object(&key_file).is_some());
 
     uploads.mock.reset_request_count();
-    let cleanup = uploads.store.gc_store();
+    let cleanup = uploads.multipart_upload_store();
     for key in &refused {
         let deleted = cleanup.delete_uploaded_object(key).await;
         assert!(
-            matches!(deleted, Err(UploadCleanupError::OtherKey { .. })),
+            matches!(deleted, Err(UploadCleanupError::OtherObject { .. })),
             "{key}"
         );
         let aborted = cleanup.abort_upload(key, upload_id).await;
         assert!(
-            matches!(aborted, Err(UploadCleanupError::OtherKey { .. })),
+            matches!(aborted, Err(UploadCleanupError::OtherObject { .. })),
             "{key}"
         );
     }

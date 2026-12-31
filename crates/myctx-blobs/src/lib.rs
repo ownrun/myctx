@@ -42,8 +42,7 @@ pub use layout::LocalStoreError;
 pub use local_encrypted_store::{LocalEncryptedBlobStore, LocalEncryptedGcStore, TmpSweepStats};
 pub use local_plaintext_store::LocalPlaintextBlobStore;
 pub use myctx_file_format::{
-    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, VerifiedBlobReport,
-    lcb2_ciphertext_len,
+    LCB2_CHUNK_BYTES, LCB2_FULL_RECORD_BYTES, VerifiedBlobReport, lcb2_ciphertext_len,
 };
 pub use overlap::{OverlapError, refuse_overlapping_stores};
 pub use qualify::{

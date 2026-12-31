@@ -337,9 +337,11 @@ async fn setup_local_encrypted_e2e(env: &TestServer) -> Result<Box<LocalEncrypte
     .await?;
     tx.commit().await?;
 
-    let local_enc_store = registry
-        .encrypted_store(&local_enc_name)
-        .context("missing local_enc in registry")?;
+    let local_enc_store = Box::pin(stores::open_encrypted_stores(&full_cfg))
+        .await?
+        .into_iter()
+        .find_map(|(name, store)| (name == local_enc_name).then_some(store))
+        .context("missing local_enc")?;
 
     Ok(Box::new(LocalEncryptedE2eCtx {
         context_pool,
@@ -625,7 +627,7 @@ async fn phase_migrate_enc_to_s3_and_verify_all(
 
     validate_all_referenced_encrypted_stores(&ctx.full_cfg.files, &ctx.context_pool).await?;
     let mut total_verified = 0u64;
-    for (_sname, estore) in ctx.registry.encrypted_stores() {
+    for (_sname, estore) in Box::pin(stores::open_encrypted_stores(&ctx.full_cfg)).await? {
         let rep = Box::pin(run_verify_blobs_encrypted(
             &estore,
             &ctx.context_pool,

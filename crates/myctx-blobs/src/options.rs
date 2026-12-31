@@ -3,10 +3,15 @@
 use std::path::PathBuf;
 
 use myctx_age_keys::{AgeIdentities, AgeRecipient};
+use myctx_file_format::{
+    LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_chunks, lcb2_ciphertext_len,
+};
 pub use myctx_file_format::{MAX_STORE_RECIPIENTS, RecipientPolicy};
 pub use myctx_s3::{
-    S3AccessKeyId, S3Connection, S3Credentials, S3SecretAccessKey, S3SessionToken, S3SseMode,
+    S3AccessKeyId, S3Connection, S3Credentials, S3Limits, S3SecretAccessKey, S3SessionToken,
+    S3SseMode,
 };
+use myctx_types::blob::BlobError;
 use myctx_types::{BlobId, GenerationCommitment, GenerationId, S3Prefix, StoreId, StoreName};
 
 /// A generation of the store key that is accepted, and the hash that proves it is the right one.
@@ -66,8 +71,23 @@ impl S3Location {
     }
 }
 
-/// S3 wants at least 5 MiB in each part of a file, except the last one.
-pub const MIN_CHUNKS_PER_PART: u32 = 5;
+/// The fewest whole chunks that each part of a file must have, except the last one.
+pub(crate) const fn min_chunks_per_part(limits: &S3Limits) -> u64 {
+    limits.min_part_bytes.div_ceil(LCB2_FULL_RECORD_BYTES)
+}
+
+/// The most chunks that fit in a part of this size, also if the end of the file follows.
+pub fn max_chunks_per_part(part_bytes: u64) -> u32 {
+    let chunks = part_bytes.saturating_sub(LCB2_FOOTER_BYTES) / LCB2_FULL_RECORD_BYTES;
+    u32::try_from(chunks).unwrap_or(u32::MAX)
+}
+
+/// With the usual limits of S3.
+pub const MIN_CHUNKS_PER_PART: u32 = min_chunks_per_part(&S3Limits::DEFAULT) as u32;
+
+/// A provider must take at least a part of this size.
+pub const MIN_PROVIDER_MAX_PART_BYTES: u64 =
+    MIN_CHUNKS_PER_PART as u64 * LCB2_FULL_RECORD_BYTES + LCB2_FOOTER_BYTES;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct S3StoreOptions {
@@ -77,9 +97,45 @@ pub struct S3StoreOptions {
     pub upload_cutoff_bytes: u64,
     /// `LCB2` chunks in each part of a larger file, except the last one.
     pub chunks_per_part: u32,
-    /// The most `LCB2` chunks that fit in a part at this provider.
-    pub provider_max_chunks_per_part: u32,
-    pub provider_max_object_bytes: u64,
+}
+
+impl S3StoreOptions {
+    pub(crate) fn limits(&self) -> &S3Limits {
+        &self.location.connection.limits
+    }
+
+    /// The chunks in each part of a file that has up to so many bytes: as many as the settings say, or more if it
+    /// would have too many parts.
+    pub(crate) fn chunks_per_part_for(&self, plaintext_len: u64) -> Result<u32, BlobError> {
+        let ciphertext_len = lcb2_ciphertext_len(plaintext_len).ok_or_else(|| {
+            BlobError::PayloadTooLarge("File exceeds LCB2 maximum plaintext size.".to_string())
+        })?;
+        self.check_object_size(ciphertext_len)?;
+        let limits = self.limits();
+        let needed = lcb2_chunks(plaintext_len)
+            .div_ceil(limits.max_parts.get().into())
+            .max(self.chunks_per_part.into())
+            .max(min_chunks_per_part(limits));
+        let most = max_chunks_per_part(limits.max_part_bytes);
+        u32::try_from(needed)
+            .ok()
+            .filter(|chunks| *chunks <= most)
+            .ok_or_else(|| {
+                BlobError::PayloadTooLarge(format!(
+                    "File requires {needed} chunks per part, exceeding S3 provider ceiling ({most})."
+                ))
+            })
+    }
+
+    pub(crate) fn check_object_size(&self, ciphertext_len: u64) -> Result<(), BlobError> {
+        let most = self.limits().max_object_bytes;
+        if ciphertext_len > most {
+            return Err(BlobError::PayloadTooLarge(format!(
+                "Encrypted file has {ciphertext_len} bytes, exceeding S3 provider maximum object size ({most})."
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]

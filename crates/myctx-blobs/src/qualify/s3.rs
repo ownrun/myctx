@@ -3,7 +3,7 @@ use bytes::Bytes;
 use myctx_file_format::LCB2_FULL_RECORD_BYTES;
 use myctx_s3::{ByteRange, PutCondition, S3Client};
 
-use crate::options::{MIN_CHUNKS_PER_PART, S3Connection, S3Credentials};
+use crate::options::{S3Connection, S3Credentials, min_chunks_per_part};
 
 /// Result of [`qualify_s3_store`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,8 +195,8 @@ pub async fn qualify_s3_store(
             anyhow::bail!("qualification: HeadObject returned Some for missing key");
         }
 
-        // 9. Equal-size non-final multipart upload (K = 5 LCB2 records = 5_243_080 B >= 5 MiB)
-        let non_final_len = (u64::from(MIN_CHUNKS_PER_PART) * LCB2_FULL_RECORD_BYTES) as usize;
+        // 9. Upload in parts: two of the smallest size that the limits allow, and a shorter last one
+        let non_final_len = (min_chunks_per_part(client.limits()) * LCB2_FULL_RECORD_BYTES) as usize;
         let p1_bytes = Bytes::from(vec![0xAAu8; non_final_len]);
         let p2_bytes = Bytes::from(vec![0xBBu8; non_final_len]);
         let p3_bytes = Bytes::from(vec![0xCCu8; 256]);

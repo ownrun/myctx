@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
 use myctx_blobs::uploads::{
-    PartHash, PartSizes, ResumedUpload, StorePartError, StoredPart, UploadPart,
+    PartSizes, ResumedUpload, RunningHash, StorePartError, StoredPart, UploadPart,
 };
 use myctx_caller::ServiceError;
 use myctx_transactions::from_sqlx;
@@ -462,8 +462,8 @@ impl FileTransfers {
         let upload_id = claimed.session.id;
         let part_number = uploaded.stored.completed.part_number;
         let (checkpoint_bytes, computed_sha256) = match uploaded.stored.hash {
-            PartHash::Checkpoint(cp) => (Some(cp.to_vec()), None),
-            PartHash::Final(hex) => (None, Some(hex)),
+            RunningHash::Checkpoint(cp) => (Some(cp.to_vec()), None),
+            RunningHash::Final(hex) => (None, Some(hex)),
         };
 
         let next_part_after = part_number + 1;

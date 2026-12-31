@@ -9,8 +9,8 @@ use anyhow::{Context as _, Result};
 use myctx_age_keys::AgeIdentities;
 use myctx_blobs::options::{
     EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
-    MaintenanceOptions, PinnedGeneration, RecipientPolicy, S3Connection, S3Credentials, S3Location,
-    S3SseMode, S3StoreOptions, StoreOptions,
+    MaintenanceOptions, PinnedGeneration, RecipientPolicy, S3Connection, S3Credentials, S3Limits,
+    S3Location, S3SseMode, S3StoreOptions, StoreOptions,
 };
 use myctx_blobs::{EncryptedStore, StoreRegistry};
 use myctx_types::StoreName;
@@ -172,8 +172,6 @@ pub fn s3_store(store: &S3StoreConfig, files: &FilesConfig) -> Result<S3StoreOpt
         encryption: encryption(&store.encryption)?,
         upload_cutoff_bytes: store.effective_upload_cutoff_bytes(files),
         chunks_per_part: store.effective_chunks_per_part(files),
-        provider_max_chunks_per_part: store.provider_max_chunks_per_part(),
-        provider_max_object_bytes: store.provider_max_object_bytes,
     })
 }
 
@@ -190,6 +188,11 @@ pub fn s3_location(store: &S3StoreConfig) -> S3Location {
             },
             request_timeout: store.request_timeout.into_inner(),
             connect_timeout: store.connect_timeout.into_inner(),
+            limits: S3Limits {
+                max_part_bytes: store.provider_max_part_bytes.into_inner(),
+                max_object_bytes: store.provider_max_object_bytes,
+                ..S3Limits::DEFAULT
+            },
         },
         prefix: store.prefix.clone(),
     }
@@ -399,6 +402,11 @@ recipients = ["{recipient}"]
                         sse: S3SseMode::Aes256,
                         request_timeout: Duration::from_secs(90),
                         connect_timeout: Duration::from_secs(4),
+                        limits: S3Limits {
+                            max_part_bytes: 104_857_600,
+                            max_object_bytes: 1_099_511_627_776,
+                            ..S3Limits::DEFAULT
+                        },
                     },
                     prefix: myctx_types::S3Prefix::try_new("prod")?,
                 },
@@ -415,8 +423,6 @@ recipients = ["{recipient}"]
                 },
                 upload_cutoff_bytes: 3_145_728,
                 chunks_per_part: 9,
-                provider_max_chunks_per_part: 99,
-                provider_max_object_bytes: 1_099_511_627_776,
             }
         );
         Ok(())
