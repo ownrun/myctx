@@ -108,8 +108,8 @@ impl MultipartFraming {
 
 /// What the caller must save between the requests of one upload, in the form it is saved.
 ///
-/// The caller must protect it from changes. [`S3EncryptedBlobStore::resume_upload`] checks the store
-/// and the key, and the wrapped key opens only for the same store, generation, blob and size. But
+/// The caller must protect it from changes. [`S3EncryptedBlobStore::resume_upload`] checks the store,
+/// its prefix and the key, and the wrapped key opens only for the same store, generation, blob and size. But
 /// a checkpoint of another upload is not noticed, and gives the file a wrong hash.
 #[derive(Clone)]
 pub struct SavedUpload {
@@ -137,6 +137,9 @@ pub struct SavedUpload {
 pub enum ResumeUploadError {
     #[error("Upload store_id no longer matches live store configuration.")]
     OtherStore,
+    /// A finished file is read from the prefix of the settings, so nobody could open this one.
+    #[error("Upload began under another prefix than the store has now.")]
+    OtherPrefix,
     #[error("Upload encryption generation has been revoked.")]
     GenerationNotLoaded,
     #[error("Upload encryption generation commitment no longer matches the keys of the store.")]
@@ -198,7 +201,7 @@ impl S3EncryptedBlobStore {
             .await
     }
 
-    /// Check that `saved` belongs to this store and to a key that is still loaded.
+    /// Check that `saved` belongs to this store and its prefix, and to a key that is still loaded.
     pub fn resume_upload(
         self: &Arc<Self>,
         saved: &SavedUpload,
@@ -207,6 +210,9 @@ impl S3EncryptedBlobStore {
         let store_id = keys.store_id();
         if store_id != saved.store_id {
             return Err(ResumeUploadError::OtherStore);
+        }
+        if self.options().connection.blob_object_key(saved.blob_id) != saved.s3_key {
+            return Err(ResumeUploadError::OtherPrefix);
         }
         let Some(generation_key) = keys.key(saved.gen_id) else {
             return Err(ResumeUploadError::GenerationNotLoaded);
