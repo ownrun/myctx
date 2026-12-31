@@ -188,16 +188,18 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             }
 
             let bundle = Config::load_encrypted_store_for_keys_init(&store_name)?;
+            let encryption = bundle.target.encryption();
+            if !force && (encryption.store_id.is_some() || !encryption.generations.is_empty()) {
+                anyhow::bail!(
+                    "store {store_name:?} already configures `store_id` or `generations` in config.toml; refusing to mint a fresh store_id (pass --force only if intentionally re-initializing a clean S3 bucket/prefix)"
+                );
+            }
             let verify_identities = match &identity {
                 Some(path) => Some(read_identities("--identity", path, ClassicalKeys::Refused)?),
                 None => load_store_identities(&store_name)?,
             };
-            let outcome = init_keys(
-                &stores::key_setup(&bundle),
-                verify_identities.as_ref(),
-                force,
-            )
-            .await?;
+            let outcome =
+                init_keys(&stores::key_setup(&bundle), verify_identities.as_ref()).await?;
             drop(verify_identities);
             let verify_note = if outcome.roundtrip_verified {
                 "round-trip decryption verified"

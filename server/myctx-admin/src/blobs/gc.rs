@@ -16,6 +16,7 @@ use serde::Serialize;
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
 
+use crate::blobs::verify::validate_referenced_store_uris;
 use crate::owner::OwnerTx;
 use crate::owner::assert_owner;
 
@@ -39,6 +40,7 @@ pub struct GcStats {
     pub would_free_bytes: u64,
     pub deleted: u64,
     pub freed_bytes: u64,
+    /// Files that could not be deleted, and one more if the store could not be cleaned completely.
     pub failed: u64,
 }
 
@@ -110,43 +112,10 @@ pub struct StoreGcReport {
     pub store: StoreName,
     pub store_type: StoreKind,
     pub dry_run: bool,
-    pub scanned: u64,
-    pub referenced: u64,
-    pub skipped_grace: u64,
-    pub eligible: u64,
-    pub would_delete: u64,
-    pub would_free_bytes: u64,
-    pub deleted: u64,
-    pub freed_bytes: u64,
-    pub failed: u64,
+    #[serde(flatten)]
+    pub stats: GcStats,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tmp_orphans: Option<TmpSweepStats>,
-}
-
-impl StoreGcReport {
-    fn from_stats(
-        store: StoreName,
-        store_type: StoreKind,
-        dry_run: bool,
-        stats: GcStats,
-        tmp_orphans: Option<TmpSweepStats>,
-    ) -> Self {
-        Self {
-            store,
-            store_type,
-            dry_run,
-            scanned: stats.scanned,
-            referenced: stats.referenced,
-            skipped_grace: stats.skipped_grace,
-            eligible: stats.eligible,
-            would_delete: stats.would_delete,
-            would_free_bytes: stats.would_free_bytes,
-            deleted: stats.deleted,
-            freed_bytes: stats.freed_bytes,
-            failed: stats.failed,
-            tmp_orphans,
-        }
-    }
 }
 
 /// Aggregate report across all swept stores returned by [`run_gc_blobs_with_options`].
@@ -384,28 +353,39 @@ pub async fn run_gc_blobs_with_options(
     for (store_name, gc_store) in prepared {
         let store_type = gc_store.store_type();
         let referenced = live_refs_by_store.remove(&store_name).unwrap_or_default();
-        let stats = sweep_unreferenced_blobs_with_options(
-            gc_store.as_gc(),
-            &referenced,
-            effective_grace,
-            cutoff_now,
-            opts.dry_run,
-        )
-        .await
-        .with_context(|| format!("gc-blobs sweep failed for store {store_name:?}"))?;
-
-        let tmp_orphans = match &gc_store {
-            PreparedGcStore::LocalEncrypted(local_enc) => {
-                let tmp_stats = local_enc
-                    .sweep_tmp_orphans(effective_grace, cutoff_now, opts.dry_run)
-                    .await
-                    .with_context(|| {
-                        format!("gc-blobs .tmp/*.part sweep failed for store {store_name:?}")
-                    })?;
-                Some(tmp_stats)
+        // Outside of what can fail, so that the report also has what was deleted before.
+        let mut stats = GcStats::default();
+        let mut tmp_orphans = None;
+        let swept = async {
+            sweep_unreferenced_blobs_with_limits(
+                gc_store.as_gc(),
+                &referenced,
+                effective_grace,
+                cutoff_now,
+                opts.dry_run,
+                MAX_GC_PAGES,
+                &mut stats,
+            )
+            .await?;
+            if let PreparedGcStore::LocalEncrypted(local_enc) = &gc_store {
+                tmp_orphans = Some(
+                    local_enc
+                        .sweep_tmp_orphans(effective_grace, cutoff_now, opts.dry_run)
+                        .await
+                        .context("cannot clean .tmp")?,
+                );
             }
-            PreparedGcStore::LocalPlaintext(_) | PreparedGcStore::S3Encrypted(_) => None,
-        };
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(error) = swept {
+            stats.failed += 1;
+            tracing::error!(
+                store = %store_name,
+                error = %format_args!("{error:#}"),
+                "gc-blobs could not clean this store completely and goes on with the others"
+            );
+        }
 
         tracing::info!(
             store = %store_name,
@@ -424,17 +404,17 @@ pub async fn run_gc_blobs_with_options(
             tmp_deleted = tmp_orphans.map_or(0, |t| t.deleted),
             tmp_would_delete = tmp_orphans.map_or(0, |t| t.would_delete),
             tmp_failed = tmp_orphans.map_or(0, |t| t.failed),
-            "gc-blobs store sweep completed"
+            "gc-blobs store sweep ended"
         );
 
         accumulate_store_gc_totals(&mut totals, &stats, tmp_orphans);
-        store_reports.push(StoreGcReport::from_stats(
-            store_name,
+        store_reports.push(StoreGcReport {
+            store: store_name,
             store_type,
-            opts.dry_run,
+            dry_run: opts.dry_run,
             stats,
             tmp_orphans,
-        ));
+        });
     }
 
     Ok(GcBlobsReport {
@@ -460,27 +440,12 @@ async fn validate_referenced_stores_against_config(
             .await
             .context("gc-blobs failed checking store:* rows in context.blobs")?;
 
-    all_store_uris.iter().try_for_each(|uri| {
-        let Some(BlobRef::StoreV1 { store, .. }) = BlobRef::parse_uri(uri) else {
-            anyhow::bail!(
-                "gc-blobs encountered invalid or unparseable store uri {uri:?} in \
-                 context.blobs; refusing to sweep to prevent data loss"
-            );
-        };
-        if config.files.encrypted_store(&store).is_none() {
-            anyhow::bail!(
-                "gc-blobs refused: context.blobs references encrypted store {store:?} (via {uri:?}) \
-                 which is not configured as an encrypted store in [files.stores]; refusing to sweep \
-                 to prevent wiping a renamed or repointed store"
-            );
-        }
-        Ok(())
-    })?;
+    validate_referenced_store_uris(&config.files, &all_store_uris)?;
 
     let upload_stores = sqlx::query(
         "SELECT DISTINCT store_name, store_id
          FROM mcp.blob_uploads
-         WHERE status IN ('initializing', 'open', 'completing', 'object_committed', 'abort_requested')",
+         WHERE status NOT IN ('published', 'aborted')",
     )
     .fetch_all(&mut **tx)
     .await
@@ -553,13 +518,15 @@ async fn load_encrypted_store_live_references(
         "SELECT DISTINCT blob_id, store_id
          FROM mcp.blob_uploads
          WHERE store_name = $1
-           AND status IN ('initializing', 'open', 'completing', 'object_committed', 'abort_requested')",
+           AND status NOT IN ('published', 'aborted')",
     )
     .bind(store_name.as_str())
     .fetch_all(&mut **tx)
     .await
     .with_context(|| {
-        format!("gc-blobs failed querying non-terminal mcp.blob_uploads for S3 store {store_name:?}")
+        format!(
+            "gc-blobs failed querying non-terminal mcp.blob_uploads for S3 store {store_name:?}"
+        )
     })?;
 
     // 2. The contents of all files (active and archived) in this store.
@@ -627,37 +594,38 @@ async fn sweep_unreferenced_blobs(
     sweep_unreferenced_blobs_with_options(store, referenced, grace_period, now, false).await
 }
 
-/// Core paginated GC sweep logic with explicit `dry_run` mode and pagination loop guards.
-pub async fn sweep_unreferenced_blobs_with_options(
+#[cfg(test)]
+async fn sweep_unreferenced_blobs_with_options(
     store: &dyn BlobStoreGc,
     referenced: &HashSet<BlobRef>,
     grace_period: Duration,
     now: SystemTime,
     dry_run: bool,
 ) -> Result<GcStats> {
+    let mut stats = GcStats::default();
     sweep_unreferenced_blobs_with_limits(
         store,
         referenced,
         grace_period,
         now,
         dry_run,
-        GC_LIST_PAGE_LIMIT,
         MAX_GC_PAGES,
+        &mut stats,
     )
-    .await
+    .await?;
+    Ok(stats)
 }
 
+/// Deletes all files of a store that nobody refers to, page by page. `stats` has what was done, also after an error.
 async fn sweep_unreferenced_blobs_with_limits(
     store: &dyn BlobStoreGc,
     referenced: &HashSet<BlobRef>,
     grace_period: Duration,
     now: SystemTime,
     dry_run: bool,
-    page_limit: usize,
     max_pages: usize,
-) -> Result<GcStats> {
-    let mut stats = GcStats::default();
-
+    stats: &mut GcStats,
+) -> Result<()> {
     let mut cursor: Option<String> = None;
     let mut seen_cursors: HashSet<String> = HashSet::new();
     let mut pages_fetched: usize = 0;
@@ -671,7 +639,7 @@ async fn sweep_unreferenced_blobs_with_limits(
         }
 
         let page = store
-            .list_page(cursor.as_deref(), page_limit)
+            .list_page(cursor.as_deref(), GC_LIST_PAGE_LIMIT)
             .await
             .context("failed to enumerate blob page")?;
 
@@ -741,7 +709,7 @@ async fn sweep_unreferenced_blobs_with_limits(
         }
     }
 
-    Ok(stats)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1169,26 +1137,30 @@ mod tests {
             .is_err()
         );
 
-        // 4. Exceeding max_pages safety cap
-        let endless = StubGcStore::new(vec![
-            Some("p1".to_string()),
-            Some("p2".to_string()),
-            Some("p3".to_string()),
-            Some("p4".to_string()),
-        ]);
-        let err = sweep_unreferenced_blobs_with_limits(
-            &endless,
-            &HashSet::new(),
-            GC_GRACE_PERIOD,
-            now,
-            true,
-            1000,
-            2,
-        )
-        .await
-        .err()
-        .context("excessive pages must fail")?;
-        assert!(err.to_string().contains("exceeding safety cap"));
+        // 4. Exceeding max_pages safety cap. What was done before is still counted.
+        for (dry_run, deleted, would_delete) in [(true, 0, 2), (false, 2, 0)] {
+            let endless = StubGcStore::new(
+                ["p1", "p2", "p3", "p4"]
+                    .map(|p| Some(p.to_string()))
+                    .to_vec(),
+            );
+            let mut stats = GcStats::default();
+            let err = sweep_unreferenced_blobs_with_limits(
+                &endless,
+                &HashSet::new(),
+                GC_GRACE_PERIOD,
+                now,
+                dry_run,
+                2,
+                &mut stats,
+            )
+            .await
+            .err()
+            .context("excessive pages must fail")?;
+            assert!(err.to_string().contains("exceeding safety cap"));
+            assert_eq!((stats.scanned, stats.eligible), (2, 2));
+            assert_eq!((stats.deleted, stats.would_delete), (deleted, would_delete));
+        }
         Ok(())
     }
 
@@ -1503,13 +1475,13 @@ required_scopes = ["context:read"]
         let report = GcBlobsReport {
             dry_run: false,
             grace_period_secs: 0,
-            stores: vec![StoreGcReport::from_stats(
-                store_name.clone(),
-                StoreKind::LocalEncrypted,
-                false,
-                blob_stats,
-                Some(tmp_stats),
-            )],
+            stores: vec![StoreGcReport {
+                store: store_name.clone(),
+                store_type: StoreKind::LocalEncrypted,
+                dry_run: false,
+                stats: blob_stats,
+                tmp_orphans: Some(tmp_stats),
+            }],
             totals,
         };
         let json = serde_json::to_value(&report)?;

@@ -127,15 +127,6 @@ pub async fn copy_and_verify_single_blob(
         .await
         .with_context(|| format!("failed opening source blob {src_ref}"))?;
 
-    if let Some(exp_size) = expected_size
-        && stream.total_size != exp_size
-    {
-        anyhow::bail!(
-            "source blob {src_ref} size {} does not match expected size {exp_size}",
-            stream.total_size
-        );
-    }
-
     write_and_verify(
         registry,
         stream,
@@ -191,60 +182,22 @@ async fn write_and_verify(
     Ok(put)
 }
 
+/// Reads the whole copy back, which checks its size and SHA-256.
 async fn verify_destination_blob(registry: &StoreRegistry, put: &BlobPutResult) -> Result<()> {
-    match &put.blob_ref {
-        BlobRef::StoreV1 { store, blob_id } => {
-            let report = registry
-                .verify_blob(store, *blob_id, put.size_bytes, &put.sha256_hex)
-                .await
-                .with_context(|| {
-                    format!(
-                        "encrypted readback verification failed for newly migrated blob {}",
-                        put.blob_ref
-                    )
-                })?;
-            if !report.full_payload_verified
-                || report.plaintext_len != put.size_bytes
-                || !bool::from(
-                    report
-                        .plaintext_sha256_hex
-                        .as_bytes()
-                        .ct_eq(put.sha256_hex.as_bytes()),
-                )
-            {
-                anyhow::bail!(
-                    "encrypted readback verification mismatch for newly migrated blob {}",
-                    put.blob_ref
-                );
-            }
-        }
-        BlobRef::LocalSha256(_) => {
-            let mut stream = registry
-                .open_range(
-                    &put.blob_ref,
-                    0,
-                    None,
-                    Some(put.size_bytes),
-                    &put.sha256_hex,
-                )
-                .await
-                .with_context(|| {
-                    format!(
-                        "local readback open failed for newly migrated blob {}",
-                        put.blob_ref
-                    )
-                })?;
-            // Reading all of it checks its size and SHA-256.
-            tokio::io::copy(&mut stream.reader, &mut tokio::io::sink())
-                .await
-                .with_context(|| {
-                    format!(
-                        "local readback read failed for newly migrated blob {}",
-                        put.blob_ref
-                    )
-                })?;
-        }
-    }
+    let failed = || format!("cannot read back the new copy {}", put.blob_ref);
+    let mut stream = registry
+        .open_range(
+            &put.blob_ref,
+            0,
+            None,
+            Some(put.size_bytes),
+            &put.sha256_hex,
+        )
+        .await
+        .with_context(failed)?;
+    tokio::io::copy(&mut stream.reader, &mut tokio::io::sink())
+        .await
+        .with_context(failed)?;
     Ok(())
 }
 
@@ -476,9 +429,6 @@ async fn migrate_one_row_inner(
         let stream = BlobRangeStream {
             reader: Box::pin(Cursor::new(data)),
             total_size: len,
-            start: 0,
-            end_inclusive: len.saturating_sub(1),
-            content_length: len,
         };
         write_and_verify(registry, stream, to_store, size, &sha256, verify).await?
     };
@@ -611,7 +561,16 @@ mod tests {
     async fn copy_and_verify_supports_local_to_s3_s3_to_s3_s3_to_local() -> Result<()> {
         let local_root = myctx_test_basics::TestTempDir::uncreated("migrate-local");
         let s3_a = make_s3_store("s3_a", "mig-bucket-a", "a", RecipientPolicy::PqRequired).await?;
-        let s3_b = make_s3_store("s3_b", "mig-bucket-b", "b", RecipientPolicy::PqRequired).await?;
+        // Each file here is too large for one request, so opening it reads only the footer.
+        let s3_b = TestS3Fixture::open_new(
+            "mig-bucket-b",
+            "s3_b",
+            "b",
+            16,
+            5,
+            DEFAULT_MOCK_MIN_PART_BYTES,
+        )
+        .await?;
         let policy = RecipientPolicy::LegacyReadOnly;
         let s3_ro = make_s3_store("s3_ro", "mig-bucket-ro", "ro", policy).await?;
         let local_name = StoreName::try_new("local")?;
@@ -705,6 +664,35 @@ mod tests {
                 .get_raw_object(&s3_b.options.location.blob_object_key(id_b))
                 .is_some()
         );
+        // A copy that is damaged where only the contents are, and not the footer, is noticed.
+        let key_b = s3_b.options.location.blob_object_key(id_b);
+        let saved = s3_b.mock.get_raw_object(&key_b).context("no copy")?;
+        let mut damaged = saved.clone();
+        damaged[0] ^= 1;
+        s3_b.mock.put_raw_object(&key_b, damaged);
+        let refused = verify_destination_blob(&registry, &s3_b_put).await.err();
+        let refused = refused.map(|error| format!("{error:#}"));
+        assert!(
+            refused
+                .as_ref()
+                .is_some_and(|error| error.contains("record authentication failed")),
+            "{refused:?}"
+        );
+        s3_b.mock.put_raw_object(&key_b, saved);
+        // Three requests save the copy. With `verify`, two more read its footer and its contents.
+        for (verify, requests) in [(false, 3), (true, 5)] {
+            s3_b.mock.reset_request_count();
+            copy_and_verify_single_blob(
+                &registry,
+                &s3_a_row1.blob_ref,
+                &name_b,
+                Some(s3_a_row1.size_bytes),
+                &s3_a_row1.sha256_hex,
+                verify,
+            )
+            .await?;
+            assert_eq!(s3_b.mock.request_count(), requests);
+        }
         // Source s3_a blob MUST NOT be deleted during migration.
         assert!(s3_a.store.size(&s3_a_row1.blob_ref).await?.is_some());
 
@@ -724,6 +712,17 @@ mod tests {
         assert_eq!(restored_local.blob_ref, local_put.blob_ref);
         assert_eq!(restored_local.size_bytes, payload.len() as u64);
         assert!(local.size(&local_put.blob_ref).await?.is_some());
+        // A local copy opens although it is damaged. Only reading it shows that.
+        let sha256 = restored_local.sha256_hex.as_str();
+        let file = [&sha256[..2], &sha256[2..4], sha256]
+            .iter()
+            .fold(local_root.path().join("sha256"), |path, part| {
+                path.join(part)
+            });
+        assert_eq!(fs::read(&file)?, payload);
+        fs::write(&file, vec![0; payload.len()])?;
+        let refused = verify_destination_blob(&registry, &restored_local).await;
+        assert!(refused.is_err());
 
         // 4. Writing to a LegacyReadOnly S3 store MUST be rejected!
         let ro_err = registry

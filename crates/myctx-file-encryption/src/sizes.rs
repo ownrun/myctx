@@ -54,7 +54,10 @@ mod tests {
     #[case::ten_mib(10_485_760, Some(10_486_320))]
     #[case::max_plaintext(LCB2_MAX_PLAINTEXT_BYTES, Some(LCB2_MAX_PLAINTEXT_BYTES + LCB2_MAX_CHUNKS * 40 + 160))]
     #[case::above_max_plaintext(LCB2_MAX_PLAINTEXT_BYTES + 1, None)]
-    fn lcb2_ciphertext_len_matches_rfc_vectors(#[case] pt: u64, #[case] expected: Option<u64>) {
+    fn an_encrypted_file_has_40_bytes_more_for_each_chunk_and_160_at_the_end(
+        #[case] pt: u64,
+        #[case] expected: Option<u64>,
+    ) {
         assert_eq!(lcb2_ciphertext_len(pt), expected);
     }
 }

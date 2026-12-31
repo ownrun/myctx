@@ -238,11 +238,20 @@ async fn rotate_gen_one_row(
 ) -> RotateGenRowOutcome {
     match rotate_gen_one_row_inner(store, pool, &cand, from_gen, to_gen, dry_run).await {
         Ok(outcome) => outcome,
-        Err(err) => RotateGenRowOutcome::Failed(RotateGenFailure {
-            sha256: cand.sha256,
-            uri: cand.uri,
-            error: format!("{err:#}"),
-        }),
+        Err(err) => {
+            let error = format!("{err:#}");
+            tracing::warn!(
+                sha256 = %cand.sha256,
+                uri = %cand.uri,
+                %error,
+                "keys rotate-gen could not encrypt a file again"
+            );
+            RotateGenRowOutcome::Failed(RotateGenFailure {
+                sha256: cand.sha256,
+                uri: cand.uri,
+                error,
+            })
+        }
     }
 }
 

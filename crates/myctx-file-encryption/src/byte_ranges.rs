@@ -1,14 +1,14 @@
 //! Which records are needed to read a part of a file?
 
 use crate::sizes::{
-    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_RECORD_OVERHEAD_BYTES,
-    lcb2_chunks, lcb2_ciphertext_len,
+    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
+    LCB2_RECORD_OVERHEAD_BYTES, lcb2_chunks, lcb2_ciphertext_len,
 };
 
 /// Why a part of a file cannot be read. It is about the question and not about the file.
 #[derive(Debug, thiserror::Error)]
 pub enum RangeError {
-    #[error("plaintext_len {0} exceeds LCB2_MAX_PLAINTEXT_BYTES")]
+    #[error("plaintext_len {0} is more than {max}", max = LCB2_MAX_PLAINTEXT_BYTES)]
     TooLong(u64),
     #[error("invalid byte range for 0-byte LCB2 blob")]
     OfEmpty,
@@ -26,7 +26,6 @@ pub struct Lcb2RangePlan {
     pub(crate) num_chunks: u64,
     pub(crate) last_rec_len: usize,
     pub start: u64,
-    pub end_inclusive: u64,
     pub content_length: u64,
     pub(crate) c_first: u64,
     pub(crate) c_last: u64,
@@ -75,7 +74,6 @@ pub fn plan_lcb2_range(
             num_chunks: 1,
             last_rec_len: LCB2_RECORD_OVERHEAD_BYTES as usize,
             start: 0,
-            end_inclusive: 0,
             content_length: 0,
             c_first: 0,
             c_last: 0,
@@ -93,9 +91,8 @@ pub fn plan_lcb2_range(
             plaintext_len,
         });
     }
-    let end = end_inclusive
-        .unwrap_or(plaintext_len - 1)
-        .min(plaintext_len - 1);
+    let last = plaintext_len - 1;
+    let end = end_inclusive.map_or(last, |end| end.min(last));
     if end < start {
         return Err(RangeError::End { start, end });
     }
@@ -119,7 +116,6 @@ pub fn plan_lcb2_range(
         num_chunks,
         last_rec_len,
         start,
-        end_inclusive: end,
         content_length,
         c_first,
         c_last,
@@ -138,7 +134,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lcb2_range_plan_matches_rfc_boundary_table() -> Result<()> {
+    fn a_range_needs_only_the_records_that_it_touches() -> Result<()> {
         // 10 MiB single byte: bytes=0-0 -> c 0..=0, ct 0..=1_048_615
         let p1 = plan_lcb2_range(10_485_760, 0, Some(0))?;
         assert_eq!(p1.total_ct_len, 10_486_320);
@@ -151,6 +147,7 @@ mod tests {
         let p2 = plan_lcb2_range(10_485_760, 1_048_575, Some(1_048_576))?;
         assert_eq!((p2.c_first, p2.c_last), (0, 1));
         assert_eq!((p2.ct_start, p2.ct_end), (0, 2_097_231));
+        assert_eq!(p2.expected_payload_bytes(), 2_097_232);
         assert_eq!((p2.skip_first, p2.take_last), (1_048_575, 1));
         assert!(!p2.is_full_span);
 
@@ -176,7 +173,7 @@ mod tests {
 
         // An end after the file means its last byte
         let p6 = plan_lcb2_range(10, 3, Some(99))?;
-        assert_eq!((p6.end_inclusive, p6.content_length), (9, 7));
+        assert_eq!(p6.content_length, 7);
 
         // Past EOF rejected
         assert!(matches!(

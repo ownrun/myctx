@@ -22,6 +22,8 @@ use myctx_test_stores::{
 use myctx_types::{BlobId, BlobRef, GenerationCommitment, GenerationId, StoreId, StoreName};
 use secrecy::ExposeSecret as _;
 
+use crate::assert_refused;
+
 fn parsed(id: &age::pq::Identity) -> Result<AgeIdentities> {
     Ok(AgeIdentities::parse(
         &id.to_string().expose_secret().into(),
@@ -49,7 +51,6 @@ fn new_store(
         location,
         recipient_policy: RecipientPolicy::PqRequired,
         recipients: vec![key.clone()],
-        has_pinned_keys: false,
         local_roots,
     })
 }
@@ -128,15 +129,6 @@ async fn put_file(fx: &TestLocalEncFixture, contents: &'static [u8]) -> Result<(
     let (hh, jj) = blob_id.shard_components();
     let folder = fx.root.join("blobs").join(hh).join(jj);
     Ok((blob_id, folder.join(blob_id.to_string())))
-}
-
-#[track_caller]
-fn assert_refused<T>(result: Result<T>, reason: &str) {
-    let shown = result.err().map(|error| format!("{error:#}"));
-    assert!(
-        shown.as_ref().is_some_and(|shown| shown.contains(reason)),
-        "expected an error with {reason:?}, got {shown:?}"
-    );
 }
 
 #[tokio::test]
@@ -317,17 +309,7 @@ async fn keys_rewrap_roundtrip_check_blocks_wrong_recipient_and_escape_hatch_all
     let parsed_unrelated = parsed(&id_unrelated)?;
 
     let bootstrap = new_s3_store(&mock, &recipient(&id1)?)?;
-    let init = init_keys(&bootstrap, Some(&parsed_id1), false).await?;
-
-    // `keys init` refuses when store_id/generations already pinned unless `--force`
-    let pinned_boot = KeySetupOptions {
-        has_pinned_keys: true,
-        ..bootstrap
-    };
-    assert_refused(
-        init_keys(&pinned_boot, Some(&parsed_id1), false).await,
-        "refusing to mint a fresh store_id",
-    );
+    let init = init_keys(&bootstrap, Some(&parsed_id1)).await?;
 
     // `keys rewrap` to the key of `id_unrelated` while holding ONLY `id1`:
     // - default (`skip_roundtrip_check = false`) MUST FAIL BEFORE PUT (preserving gen-1.age intact!)
@@ -355,12 +337,37 @@ async fn keys_rewrap_roundtrip_check_blocks_wrong_recipient_and_escape_hatch_all
     // With `--skip-roundtrip-check` escape hatch, rewrap succeeds and `id_unrelated` can open it.
     let out = rewrap_keys(&cli_bundle, None, &parsed_id1, NewKeyCheck::Skip).await?;
     assert_eq!(out.rewrapped.len(), 1);
-    let inspected = inspect_key(&pinned_boot, GenerationId::FIRST, &parsed_unrelated).await?;
+    let inspected = inspect_key(&bootstrap, GenerationId::FIRST, &parsed_unrelated).await?;
     assert_eq!(inspected.commitment, init.commitment);
     assert_refused(
-        inspect_key(&pinned_boot, GenerationId::FIRST, &parsed_id1).await,
+        inspect_key(&bootstrap, GenerationId::FIRST, &parsed_id1).await,
         "failed to decrypt key file",
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_key_that_its_owner_cannot_open_is_not_saved() -> Result<()> {
+    let base = TestTempDir::new("lc-unrelated-key")?;
+    let mock = MockS3Server::start("unrelated-key-bucket").await?;
+    let key = recipient(&age::pq::Identity::generate())?;
+    let unrelated = parsed(&age::pq::Identity::generate())?;
+    let reason = "so it was not saved";
+
+    let folder = base.join("enc");
+    let local = new_local_store(&folder, &key)?;
+    assert_refused(init_keys(&local, Some(&unrelated)).await, reason);
+    assert!(!folder.exists());
+
+    let s3 = new_s3_store(&mock, &key)?;
+    assert_refused(init_keys(&s3, Some(&unrelated)).await, reason);
+    assert!(mock.list_keys().is_empty());
+
+    let first = init_keys(&s3, None).await?;
+    let encryption = test_encryption_options(first.store_id, &[&first.commitment], &[&key]);
+    let options = s3_store(&mock, encryption)?;
+    assert_refused(add_generation(&options, Some(&unrelated)).await, reason);
+    assert_eq!(mock.list_keys(), ["prod/keys/gen-1.age"]);
     Ok(())
 }
 
@@ -370,7 +377,7 @@ async fn the_keys_of_a_read_only_store_are_never_written() -> Result<()> {
     let id = age::pq::Identity::generate();
     let (key, identities) = (recipient(&id)?, parsed(&id)?);
     let setup = new_s3_store(&mock, &key)?;
-    let init = init_keys(&setup, None, false).await?;
+    let init = init_keys(&setup, None).await?;
 
     let recipient_policy = RecipientPolicy::LegacyReadOnly;
     let setup = KeySetupOptions {
@@ -384,7 +391,7 @@ async fn the_keys_of_a_read_only_store_are_never_written() -> Result<()> {
     let options = s3_store(&mock, encryption)?;
     mock.reset_request_count();
     assert_refused(
-        init_keys(&setup, None, false).await,
+        init_keys(&setup, None).await,
         "\"legacy-read-only\" and cannot be initialized",
     );
     assert_refused(
@@ -409,7 +416,7 @@ async fn keys_rotate_gen_init_honors_min_next_gen_and_rejects_noncanonical_key_n
     let parsed_id1 = parsed(&id1)?;
 
     let boot = new_s3_store(&mock, &key1)?;
-    let init = init_keys(&boot, Some(&parsed_id1), false).await?;
+    let init = init_keys(&boot, Some(&parsed_id1)).await?;
 
     // Put a higher retired key `gen-4.age` in S3 AND set `min_next_gen = 3` in config ->
     // next_id MUST be max(3, 4 + 1) = 5, new min_next_gen = 6!
@@ -422,7 +429,7 @@ async fn keys_rotate_gen_init_honors_min_next_gen_and_rejects_noncanonical_key_n
     let out = add_generation(&bundle, Some(&parsed_id1)).await?;
     assert_eq!(out.gen_id.get(), 5);
     assert_eq!(out.min_next_gen, 6);
-    assert_eq!(out.location, "prod/keys/gen-5.age");
+    assert_eq!(out.location, "s3://rotate-init-bucket/prod/keys/gen-5.age");
     assert!(out.roundtrip_verified);
 
     // Non-canonical leading-zero key `gen-07.age` MUST fail closed!
@@ -486,7 +493,7 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
     let parsed_id1 = parsed(&id1)?;
 
     let boot = new_s3_store(&mock, &key1)?;
-    let init = init_keys(&boot, Some(&parsed_id1), false).await?;
+    let init = init_keys(&boot, Some(&parsed_id1)).await?;
 
     let bundle = s3_store(
         &mock,
@@ -545,7 +552,7 @@ async fn an_interrupted_init_can_be_finished() -> Result<()> {
     let id = age::pq::Identity::generate();
     let identities = parsed(&id)?;
     let setup = new_local_store(&root, &recipient(&id)?)?;
-    let init = async |force| init_keys(&setup, Some(&identities), force).await;
+    let init = async || init_keys(&setup, Some(&identities)).await;
 
     // It stopped after it made the folders.
     ["", "keys", "blobs", ".tmp"]
@@ -554,10 +561,9 @@ async fn an_interrupted_init_can_be_finished() -> Result<()> {
             fs::create_dir(root.join(name))?;
             fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o700))
         })?;
-    let first = init(false).await?;
+    let first = init().await?;
     assert_eq!((first.gen_id.get(), first.min_next_gen), (1, 2));
     assert!(first.roundtrip_verified);
-    // `inspect` also compares the ID in the marker with the one in the key.
     let check_marker = async |name: Option<&StoreName>| -> Result<()> {
         let inspected = inspect_key(&setup, GenerationId::FIRST, &identities).await?;
         assert_eq!(inspected.store_id, first.store_id);
@@ -567,13 +573,11 @@ async fn an_interrupted_init_can_be_finished() -> Result<()> {
     };
     check_marker(Some(&setup.store_name)).await?;
     let key = fs::read(root.join("keys/gen-1.age"))?;
-    assert_refused(init(false).await, "already initialized");
-    assert_refused(init(true).await, "already initialized");
+    assert_refused(init().await, "already initialized");
 
     // It stopped before it wrote the marker. Another start must not replace the key.
     fs::remove_file(root.join(".myctx-store"))?;
-    assert_refused(init(false).await, "(interrupted init)");
-    assert_refused(init(true).await, "(interrupted init)");
+    assert_refused(init().await, "(interrupted init)");
     assert_eq!(fs::read(root.join("keys/gen-1.age"))?, key);
     check_marker(None).await?;
 
@@ -587,6 +591,19 @@ async fn an_interrupted_init_can_be_finished() -> Result<()> {
     assert!(!again.marker_created);
     assert_eq!(again.store_id, first.store_id);
     assert_eq!(again.commitment, first.commitment);
+
+    // The key file of another store, which the same person can open.
+    let other_root = base.join("other");
+    let other = new_local_store(&other_root, &recipient(&id)?)?;
+    init_keys(&other, Some(&identities)).await?;
+    fs::copy(
+        other_root.join("keys/gen-1.age"),
+        root.join("keys/gen-1.age"),
+    )?;
+    let reason = "does not match keys/gen-1.age";
+    assert_refused(finish_init(&setup, &identities).await, reason);
+    let inspected = inspect_key(&setup, GenerationId::FIRST, &identities).await;
+    assert_refused(inspected, reason);
     Ok(())
 }
 
@@ -697,7 +714,7 @@ async fn local_encrypted_recover_blob_from_store() -> Result<()> {
     let parsed_id1 = parsed(&id1)?;
 
     let boot = new_local_store(&enc_dir, &key1)?;
-    let init = init_keys(&boot, Some(&parsed_id1), false).await?;
+    let init = init_keys(&boot, Some(&parsed_id1)).await?;
 
     let cli_bundle = local_store(
         &enc_dir,
@@ -792,12 +809,9 @@ async fn init_and_recover_refuse_a_folder_that_overlaps_through_a_symlink() -> R
 
     std::os::unix::fs::symlink(&cas_dir, &symlink_to_cas)?;
 
+    assert_refused(init_keys(&boot1, None).await, "must not be a symlink");
     assert_refused(
-        init_keys(&boot1, None, false).await,
-        "must not be a symlink",
-    );
-    assert_refused(
-        init_keys(&boot2, None, false).await,
+        init_keys(&boot2, None).await,
         "resolves inside configured local store",
     );
     assert!(
@@ -810,7 +824,7 @@ async fn init_and_recover_refuse_a_folder_that_overlaps_through_a_symlink() -> R
     let real_enc = base.join("real_enc");
     let parent_alias = base.join("parent_alias");
     let solo_boot = new_local_store(&real_enc, &key1)?;
-    let _ = init_keys(&solo_boot, None, false).await?;
+    let _ = init_keys(&solo_boot, None).await?;
 
     let recover_boot = beside(&parent_alias.join("real_enc"), &real_enc)?;
     std::os::unix::fs::symlink(base.path(), &parent_alias)?;
@@ -822,7 +836,7 @@ async fn init_and_recover_refuse_a_folder_that_overlaps_through_a_symlink() -> R
     // 4. Disjoint newly-created target succeeds with sibling `local` store configured.
     let disjoint_new = base.join("disjoint_new");
     let disjoint_boot = beside(&disjoint_new, &cas_dir)?;
-    let init_ok = init_keys(&disjoint_boot, None, false).await?;
+    let init_ok = init_keys(&disjoint_boot, None).await?;
     assert!(disjoint_new.join(".myctx-store").exists());
     let recover_ok = finish_init(&disjoint_boot, &id1).await?;
     assert_eq!(recover_ok.store_id, init_ok.store_id);
@@ -841,12 +855,17 @@ async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result
 
     // 1. Zero-config: keys init automatically falls back on 501 and refuses duplicate overwrite.
     let boot = new_s3_store(&mock, &recipient(&id1)?)?;
-    let init = init_keys(&boot, Some(&parsed_id1), false).await?;
+    let init = init_keys(&boot, Some(&parsed_id1)).await?;
     assert_eq!(init.gen_id.get(), 1);
 
-    assert_refused(
-        init_keys(&boot, Some(&parsed_id1), false).await,
-        "already exists",
+    let again = init_keys(&boot, Some(&parsed_id1)).await;
+    let shown = again.err().map(|error| format!("{error:#}"));
+    assert!(
+        shown.as_ref().is_some_and(|shown| {
+            shown.contains("already exists")
+                && shown.contains("myctx keys --store myb2 inspect --gen 1 --identity")
+        }),
+        "{shown:?}"
     );
 
     // 2. keys rewrap automatically falls back on 501 and rotates recipients cleanly.

@@ -113,10 +113,13 @@ recipients = ["{pub1}", "{pub_recovery}"]
         ClassicalKeys::Refused,
     )?;
     let setup = stores::key_setup(&bootstrap_bundle);
-    let init_outcome = init_keys(&setup, Some(&parsed_id1), false).await?;
+    let init_outcome = init_keys(&setup, Some(&parsed_id1)).await?;
     assert_eq!(init_outcome.gen_id.get(), 1);
     assert_eq!(init_outcome.min_next_gen, 2);
-    assert_eq!(init_outcome.location, "prod/keys/gen-1.age");
+    assert_eq!(
+        init_outcome.location,
+        format!("s3://{}/prod/keys/gen-1.age", mock_s3.bucket())
+    );
     assert!(init_outcome.roundtrip_verified);
     assert_eq!(init_outcome.commitment.as_str().len(), 64);
     let snippet = render_keys_init_snippet(&init_outcome, bootstrap_bundle.target.encryption());
@@ -127,7 +130,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 
     // Second `keys init` MUST fail closed (refusing overwrite of `gen-1.age`).
     assert!(
-        init_keys(&setup, Some(&parsed_id1), false).await.is_err(),
+        init_keys(&setup, Some(&parsed_id1)).await.is_err(),
         "second keys init must fail, because the key exists"
     );
 

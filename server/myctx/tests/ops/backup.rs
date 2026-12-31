@@ -58,7 +58,7 @@ async fn a_restored_backup_opens_all_files() -> Result<()> {
         );
         let new_store =
             Config::from_toml_for_encrypted_keys_init_with_env(&new_store, &name, |_| None)?;
-        let first = init_keys(&stores::key_setup(&new_store), Some(&parsed), false).await?;
+        let first = init_keys(&stores::key_setup(&new_store), Some(&parsed)).await?;
         let generations = |active, all: &[(u32, &str)]| {
             encryption_toml_block(
                 "local_enc",

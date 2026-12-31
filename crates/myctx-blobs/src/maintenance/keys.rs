@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use myctx_age_keys::AgeIdentities;
+use myctx_age_keys::{AgeIdentities, AgeRecipient};
 use myctx_file_encryption::{KeyFileContents, VerifiedKey, inspect_key_file};
 use myctx_s3::S3Client;
 use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
@@ -69,18 +69,38 @@ pub struct NewGeneration {
     pub roundtrip_verified: bool,
 }
 
-/// Initialize generation 1 of any encrypted store (`LocalEncrypted` or `S3Encrypted`) in bootstrap mode:
-/// - Refuses to run when `[files.stores.<name>.encryption]` already pins `store_id` or `generations`
-///   unless `force == true`.
-/// - For `LocalEncrypted`, NEVER overwrites an existing `.myctx-store` or `keys/gen-1.age`
-///   (even with `force == true`) and fails closed if `sha256` exists.
-/// - Mints a fresh immutable `StoreId` (UUIDv7) and random 32-byte `generation_key`.
-/// - Encrypts `KeyFileContents` strictly to configured PQ recipients (`recipient_policy = "pq-required"`).
-/// - If `verify_identities` is supplied, verifies round-trip decryption & commitment match BEFORE commit.
+/// Makes the key of a generation, and its key file for `recipients`. With `identities`, they must open the file, so
+/// that nobody starts to use a key that is lost already.
+fn new_key_file(
+    store_id: StoreId,
+    gen_id: GenerationId,
+    recipients: &[AgeRecipient],
+    identities: Option<&AgeIdentities>,
+) -> Result<(Vec<u8>, GenerationCommitment)> {
+    let (contents, commitment) = KeyFileContents::generate(store_id, gen_id)?;
+    let key_file = contents
+        .seal(recipients)
+        .with_context(|| format!("failed encrypting the key file of generation {gen_id}"))?;
+    drop(contents);
+    if let Some(identities) = identities {
+        VerifiedKey::open(&key_file, identities, store_id, gen_id, &commitment).with_context(
+            || {
+                format!(
+                    "the private key cannot open the new key file of generation {gen_id}, so it was not saved. `recipients` in the settings must have its public key"
+                )
+            },
+        )?;
+    }
+    Ok((key_file, commitment))
+}
+
+/// Makes the first key of a store, and its folders if it is local. Never replaces a key or a store that is there.
+///
+/// Whoever calls this with settings that already name keys gets a store with another ID. The files that were saved
+/// before do not open with it.
 pub async fn init_keys(
     options: &KeySetupOptions,
     verify_identities: Option<&AgeIdentities>,
-    force: bool,
 ) -> Result<NewGeneration> {
     if options.recipient_policy != RecipientPolicy::PqRequired {
         anyhow::bail!(
@@ -88,41 +108,12 @@ pub async fn init_keys(
             options.store_name
         );
     }
-    if !force && options.has_pinned_keys {
-        anyhow::bail!(
-            "store {:?} already configures `store_id` or `generations` in config.toml; refusing to mint a fresh store_id (pass --force only if intentionally re-initializing a clean S3 bucket/prefix)",
-            options.store_name
-        );
-    }
-    if options.recipients.is_empty() {
-        anyhow::bail!(
-            "store {:?} must configure at least one hybrid PQ age recipient (age1pq1...)",
-            options.store_name
-        );
-    }
-
     let store_id = StoreId::now_v7();
     let gen_id = GenerationId::FIRST;
     let min_next_gen = 2u32;
 
-    let (contents, commitment) = KeyFileContents::generate(store_id, gen_id)?;
-    let ciphertext = contents
-        .seal(&options.recipients, options.recipient_policy)
-        .context("failed encrypting the key file of generation 1")?;
-    drop(contents);
-
-    let roundtrip_verified = if let Some(identities) = verify_identities {
-        let recovered =
-            VerifiedKey::open(&ciphertext, identities, store_id, gen_id, &commitment)
-                .context(
-                    "keys init round-trip decryption failed: configured identity cannot decrypt configured recipients",
-                )?;
-        drop(recovered);
-        true
-    } else {
-        false
-    };
-
+    let (ciphertext, commitment) =
+        new_key_file(store_id, gen_id, &options.recipients, verify_identities)?;
     let key_file_bytes = ciphertext.len();
     let (location, version) = match &options.location {
         KeyLocation::Local { blob_dir } => {
@@ -141,17 +132,18 @@ pub async fn init_keys(
             location,
             credentials,
         } => {
-            let key = location.gen_key_object_key(gen_id);
             let key_files = open_s3_key_files(&options.store_name, location, credentials)?;
+            let location = key_files.location(gen_id);
             let ver = key_files
                 .create(gen_id, &ciphertext)
                 .await
                 .with_context(|| {
                     format!(
-                        "failed uploading initial generation key {key:?} exclusively (refusing to overwrite existing key)"
+                        "failed uploading the first key file {location:?}. If an earlier `keys init` was interrupted, `myctx keys --store {} inspect --gen 1 --identity <path>` prints the settings of its key",
+                        options.store_name
                     )
                 })?;
-            (key, ver.as_str().to_string())
+            (location, ver.as_str().to_string())
         }
     };
 
@@ -165,7 +157,7 @@ pub async fn init_keys(
         version,
         key_file_bytes,
         recipient_count: options.recipients.len(),
-        roundtrip_verified,
+        roundtrip_verified: verify_identities.is_some(),
     })
 }
 
@@ -373,7 +365,7 @@ pub async fn rewrap_keys(
         })?;
 
         let new_ct = KeyFileContents::from(&generation_key)
-            .seal(&enc.recipients, RecipientPolicy::PqRequired)
+            .seal(&enc.recipients)
             .with_context(|| {
                 format!(
                     "failed re-encrypting generation {} to current recipients",
@@ -446,13 +438,6 @@ pub async fn add_generation(
             options.store_name
         );
     }
-    if enc.recipients.is_empty() {
-        anyhow::bail!(
-            "store {:?} must configure at least one hybrid PQ age recipient (age1pq1...)",
-            options.store_name
-        );
-    }
-
     let store_id = enc.store_id;
 
     let key_files = open_key_files(options, store_id)?;
@@ -485,28 +470,9 @@ pub async fn add_generation(
         .next()
         .context("min_next_gen overflow: u32::MAX exhausted")?;
 
-    let (contents, commitment) = KeyFileContents::generate(store_id, next_id)?;
-    let ciphertext = contents
-        .seal(&enc.recipients, RecipientPolicy::PqRequired)
-        .with_context(|| format!("failed encrypting the key file of generation {next_id}"))?;
-    drop(contents);
-
-    let roundtrip_verified = if let Some(identities) = verify_identities {
-        let recovered =
-            VerifiedKey::open(&ciphertext, identities, store_id, next_id, &commitment)
-                .context(
-                    "rotate-gen --init-only round-trip decryption failed: loaded identity cannot decrypt configured recipients",
-                )?;
-        drop(recovered);
-        true
-    } else {
-        false
-    };
-
-    let location = match &options.store {
-        EncryptedStoreOptions::S3 { store, .. } => store.location.gen_key_object_key(next_id),
-        EncryptedStoreOptions::Local(_) => key_files.location(next_id),
-    };
+    let (ciphertext, commitment) =
+        new_key_file(store_id, next_id, &enc.recipients, verify_identities)?;
+    let location = key_files.location(next_id);
     let key_file_bytes = ciphertext.len();
     let version = key_files
         .create(next_id, &ciphertext)
@@ -527,6 +493,6 @@ pub async fn add_generation(
         version: version.as_str().to_string(),
         key_file_bytes,
         recipient_count: enc.recipients.len(),
-        roundtrip_verified,
+        roundtrip_verified: verify_identities.is_some(),
     })
 }

@@ -195,8 +195,6 @@ pub struct KeySetupOptions {
     pub location: KeyLocation,
     pub recipient_policy: RecipientPolicy,
     pub recipients: Vec<AgeRecipient>,
-    /// The settings already name the keys of this store, so new ones would replace them.
-    pub has_pinned_keys: bool,
     /// The folders of all local stores. A new store must not be inside another one.
     pub local_roots: Vec<(StoreName, PathBuf)>,
 }

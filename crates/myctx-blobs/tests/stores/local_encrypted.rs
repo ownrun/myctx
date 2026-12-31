@@ -21,14 +21,7 @@ use myctx_types::{BlobId, Sha256Hex, StoreId, StoreName};
 use rstest::rstest;
 use tokio::io::AsyncReadExt as _;
 
-#[track_caller]
-fn assert_refused<T>(result: Result<T, impl Into<anyhow::Error>>, reason: &str) {
-    let shown = result.err().map(|error| format!("{:#}", error.into()));
-    assert!(
-        shown.as_ref().is_some_and(|shown| shown.contains(reason)),
-        "expected an error with {reason:?}, got {shown:?}"
-    );
-}
+use crate::assert_refused;
 
 #[tokio::test]
 async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
@@ -100,7 +93,6 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
                     &put.sha256_hex,
                 )
                 .await?;
-            assert_eq!(range.content_length, end - start + 1);
             let mut slice = Vec::new();
             range.reader.read_to_end(&mut slice).await?;
             assert_eq!(slice, payload[start as usize..=end as usize]);
@@ -110,14 +102,12 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
         let hdr = store
             .verify_blob(*blob_id, Some(put.size_bytes), Some(&put.sha256_hex), true)
             .await?;
-        assert!(!hdr.full_payload_verified);
         assert_eq!(hdr.store_id, store_id);
         assert_eq!(hdr.gen_id.get(), 1);
 
         let full_rep = store
             .verify_blob(*blob_id, Some(put.size_bytes), Some(&put.sha256_hex), false)
             .await?;
-        assert!(full_rep.full_payload_verified);
         assert_eq!(full_rep.plaintext_sha256_hex, put.sha256_hex);
 
         // The file of the blob and the key file are enough to read it.
@@ -466,7 +456,6 @@ async fn a_range_must_start_in_the_file_and_may_end_after_it(
     let mut contents = String::new();
     range.reader.read_to_string(&mut contents).await?;
     assert_eq!(contents, expected);
-    assert_eq!(range.content_length, expected.len() as u64);
     Ok(())
 }
 

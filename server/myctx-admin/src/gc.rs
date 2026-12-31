@@ -148,8 +148,7 @@ pub async fn cmd_gc_blobs(args: &GcBlobsArgs) -> Result<()> {
             .filter_map(|s| s.tmp_orphans.as_ref().map(|t| t.failed))
             .fold(0u64, u64::saturating_add);
         anyhow::bail!(
-            "gc-blobs reported failed deletion(s) across {} store(s) (totals.failed={}, tmp_orphans.failed={tmp_failed})",
-            report.stores.len(),
+            "gc-blobs could not delete everything (totals.failed={}, tmp_orphans.failed={tmp_failed}). The log names each file and store",
             report.totals.failed
         );
     }
@@ -199,15 +198,7 @@ mod tests {
                 store: StoreName::parse_strict("local_enc")?,
                 store_type: myctx_types::StoreKind::LocalEncrypted,
                 dry_run: false,
-                scanned: 2,
-                referenced: 2,
-                skipped_grace: 0,
-                eligible: 0,
-                would_delete: 0,
-                would_free_bytes: 0,
-                deleted: 0,
-                freed_bytes: 0,
-                failed: 0,
+                stats: GcStats::default(),
                 tmp_orphans: Some(TmpSweepStats {
                     scanned: 1,
                     skipped_grace: 0,

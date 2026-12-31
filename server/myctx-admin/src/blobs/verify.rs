@@ -81,7 +81,7 @@ pub fn validate_referenced_store_uris(files: &FilesConfig, uris: &[String]) -> R
     if !malformed.is_empty() {
         let samples: Vec<&str> = malformed.iter().take(5).map(String::as_str).collect();
         anyhow::bail!(
-            "verify-blobs --all-stores refused: context.blobs contains {} malformed store:* uri(s) (e.g. {:?})",
+            "refused, because context.blobs contains {} malformed store:* uri(s) (e.g. {:?})",
             malformed.len(),
             samples
         );
@@ -89,7 +89,7 @@ pub fn validate_referenced_store_uris(files: &FilesConfig, uris: &[String]) -> R
     if !unconfigured.is_empty() {
         let names: Vec<&str> = unconfigured.iter().map(String::as_str).collect();
         anyhow::bail!(
-            "verify-blobs --all-stores refused: context.blobs references encrypted store(s) not configured in [files.stores]: {} (restore or configure all referenced stores before verifying)",
+            "refused, because context.blobs references encrypted store(s) not configured in [files.stores]: {}. Was a store renamed, or are its settings missing?",
             names.join(", ")
         );
     }

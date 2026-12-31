@@ -383,13 +383,15 @@ impl PinnedDir {
     }
 
     /// Atomically create a new exclusive regular file (`0600`) relative to `self.fd`.
-    ///
-    /// If post-creation `fchmod` fails, unlinks the newly created entry before returning the error
-    /// so no partial file is leaked.
     fn create_exclusive_file_0600(&self, name: &str) -> io::Result<File> {
-        self.create_exclusive_file_0600_with(name, |fd| {
-            fchmod(fd, Mode::from_raw_mode(0o600)).map_err(io::Error::from)
-        })
+        validate_single_component(name)?;
+        let fd = openat(
+            &*self.fd,
+            name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )?;
+        Ok(File::from(fd))
     }
 
     /// Atomically create a new exclusive regular file (`0600`) paired with a [`RemoveOnDrop`]
@@ -403,32 +405,6 @@ impl PinnedDir {
         let file = self.create_exclusive_file_0600(&name)?;
         let guard = RemoveOnDrop::file(self.clone(), name);
         Ok((file, guard))
-    }
-
-    /// [`Self::create_exclusive_file_0600`] with another step than its `fchmod` after creating.
-    pub fn create_exclusive_file_0600_with<F>(&self, name: &str, post_create: F) -> io::Result<File>
-    where
-        F: FnOnce(&OwnedFd) -> io::Result<()>,
-    {
-        validate_single_component(name)?;
-        let fd = openat(
-            &*self.fd,
-            name,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o600),
-        )
-        .map_err(io::Error::from)?;
-        if let Err(err) = post_create(&fd) {
-            drop(fd);
-            if let Err(err) =
-                unlinkat(&*self.fd, name, AtFlags::empty()).map_err(std::io::Error::from)
-                && err.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(path = %self.path.join(name).display(), error = %err, "failed to clean up temporary path");
-            }
-            return Err(err);
-        }
-        Ok(File::from(fd))
     }
 
     /// Atomically publish `src_dir/src_name` to `dst_dir/dst_name` without replacing an existing
@@ -901,7 +877,6 @@ pub fn create_root_dir_0700_and_sync_parent(root: &Path) -> Result<PinnedDir, Di
 
 #[cfg(test)]
 mod tests {
-    use std::io;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::time::Duration;
 
@@ -1056,26 +1031,6 @@ mod tests {
         assert!(!should_fallback_fullfsync_to_fsync(Errno::IO));
         assert!(!should_fallback_fullfsync_to_fsync(Errno::INVAL));
         assert!(!should_fallback_fullfsync_to_fsync(Errno::BADF));
-    }
-
-    #[test]
-    fn create_exclusive_file_0600_unlinks_entry_if_post_create_fails() -> Result<()> {
-        let root = temp_dir("create-cleanup");
-        let safe = create_root_dir_0700_and_sync_parent(root.path())?;
-
-        let err = safe
-            .create_exclusive_file_0600_with("aborted.part", |_| {
-                Err(io::Error::other("injected post-create fchmod failure"))
-            })
-            .err()
-            .context("injected failure must propagate")?;
-        assert_eq!(err.kind(), ErrorKind::Other);
-        assert!(
-            !root.join("aborted.part").exists(),
-            "aborted exclusive create must unlink newly created file"
-        );
-
-        Ok(())
     }
 
     #[tokio::test]

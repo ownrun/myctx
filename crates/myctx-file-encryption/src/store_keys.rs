@@ -47,10 +47,6 @@ pub enum RecipientPolicy {
 /// Why a key file cannot be written, opened or used.
 #[derive(Debug, thiserror::Error)]
 pub enum KeyFileError {
-    #[error(
-        "stores with recipient_policy = \"legacy-read-only\" are strictly forbidden from writing key files"
-    )]
-    ReadOnlyStore,
     #[error("a key file requires 1..={max} PQ recipients (got {0})", max = MAX_STORE_RECIPIENTS)]
     RecipientCount(usize),
     #[error(transparent)]
@@ -218,15 +214,8 @@ impl KeyFileContents {
         })
     }
 
-    /// The key file, encrypted for 1 to 16 post-quantum `recipients`. Refused for a read-only store.
-    pub fn seal(
-        &self,
-        recipients: &[AgeRecipient],
-        policy: RecipientPolicy,
-    ) -> Result<Vec<u8>, KeyFileError> {
-        if policy == RecipientPolicy::LegacyReadOnly {
-            return Err(KeyFileError::ReadOnlyStore);
-        }
+    /// The key file, encrypted for 1 to 16 post-quantum `recipients`.
+    pub fn seal(&self, recipients: &[AgeRecipient]) -> Result<Vec<u8>, KeyFileError> {
         if recipients.is_empty() || recipients.len() > MAX_STORE_RECIPIENTS {
             return Err(KeyFileError::RecipientCount(recipients.len()));
         }
@@ -573,7 +562,7 @@ pub(crate) mod tests {
             .collect::<Result<Vec<_>, _>>()?;
         let (contents, _commitment) =
             KeyFileContents::generate(test_store_id()?, GenerationId::try_from(u32::MAX)?)?;
-        let file = contents.seal(&recipients, RecipientPolicy::PqRequired)?;
+        let file = contents.seal(&recipients)?;
         assert!(file.len() <= MAX_KEY_FILE_BYTES, "{}", file.len());
         Ok(())
     }
@@ -587,7 +576,7 @@ pub(crate) mod tests {
 
         let store_id = test_store_id()?;
         let (contents, commitment) = KeyFileContents::generate(store_id, GenerationId::FIRST)?;
-        let ct = contents.seal(&[r1.clone(), r2], RecipientPolicy::PqRequired)?;
+        let ct = contents.seal(&[r1.clone(), r2])?;
         // Two PQ stanzas + GREASE + payload fits comfortably in 3-5 KiB
         assert!(ct.len() > 2500 && ct.len() < 8192);
 
@@ -628,20 +617,13 @@ pub(crate) mod tests {
             }) if expected.get() == 2
         ));
 
-        // LegacyReadOnly policy is strictly forbidden as writer
-        let seal = |recipients: &[AgeRecipient], policy| contents.seal(recipients, policy);
-        assert!(matches!(
-            seal(std::slice::from_ref(&r1), RecipientPolicy::LegacyReadOnly),
-            Err(KeyFileError::ReadOnlyStore)
-        ));
-
         // Classical & mixed PQ+classical recipients rejected
         let classical_rec = AgeRecipient::try_new(test_classical_age_recipient(9)?)?;
         [vec![r1, classical_rec.clone()], vec![classical_rec]]
             .iter()
             .for_each(|recipients| {
                 assert!(matches!(
-                    seal(recipients, RecipientPolicy::PqRequired),
+                    contents.seal(recipients),
                     Err(KeyFileError::Recipient(_))
                 ));
             });
@@ -703,6 +685,8 @@ pub(crate) mod tests {
             Ok(inspect_key_file(&file, &identities, GenerationId::FIRST))
         };
         assert!(open(contents("3", algorithm, key))?.is_ok());
+        let newer = open(contents("4", algorithm, key))?;
+        assert!(matches!(newer, Err(KeyFileError::Version(4))));
         let in_wrong_place = open(contents(&format!("\"{key}\""), algorithm, key))?;
         assert!(matches!(in_wrong_place, Err(KeyFileError::Json)));
         let as_algorithm = open(contents("3", key, key))?;

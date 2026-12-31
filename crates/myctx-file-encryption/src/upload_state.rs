@@ -33,7 +33,7 @@ pub const SHA256_CHECKPOINT_BYTES: usize = 106;
 /// Why the wrapped key of an unfinished upload cannot be made or opened.
 #[derive(Debug, thiserror::Error)]
 pub enum WrappedFileKeyError {
-    #[error("the file size {0} exceeds LCB2_MAX_PLAINTEXT_BYTES")]
+    #[error("the file size {0} is more than {max}", max = LCB2_MAX_PLAINTEXT_BYTES)]
     TooLong(u64),
     #[error("failed to encrypt the file key with XChaCha20-Poly1305")]
     Encrypt(#[source] aead::Error),

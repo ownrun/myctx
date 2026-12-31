@@ -57,6 +57,16 @@ impl LocalEncryptedBlobStore {
             options.encryption.store_id,
             false,
         )?;
+        if marker.initial_store_name != store_name {
+            tracing::warn!(
+                store = %store_name,
+                initial_store_name = %marker.initial_store_name,
+                store_id = %marker.store_id,
+                root = %root_dir.path().display(),
+                "encrypted local store marker initial_store_name differs from configured store name \
+                 (store_id matches; destructive gc-blobs will fail closed until names align)"
+            );
+        }
         let keys_dir = open_store_folder(&root_dir, &store_name, "keys")?;
         let blobs_dir = open_store_folder(&root_dir, &store_name, "blobs")?;
         let tmp_dir = open_store_folder(&root_dir, &store_name, ".tmp")?;
@@ -84,7 +94,7 @@ impl LocalEncryptedBlobStore {
         &self.options
     }
 
-    pub fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &Path {
         self.root_dir.path()
     }
 
