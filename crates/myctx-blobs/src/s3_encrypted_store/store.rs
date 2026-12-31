@@ -597,7 +597,7 @@ impl BlobStore for S3EncryptedBlobStore {
             let upstream = self
                 .fetch_payload_reader(blob_id, &footer_etag, plan)
                 .await?;
-            build_lcb2_decrypt_stream(upstream, blob_id, footer, plan).await
+            build_lcb2_decrypt_stream(upstream, &footer, plan).await
         })
     }
 

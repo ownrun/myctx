@@ -61,7 +61,7 @@ pub enum Lcb2Error {
     Encrypt(#[source] aead::Error),
     #[error("LCB2 record authentication failed")]
     DamagedRecord(#[source] aead::Error),
-    /// Which record it was, if a whole file is read.
+    /// Which record of the file it was.
     #[error("failed opening LCB2 record {index}")]
     Record {
         index: u64,
@@ -150,11 +150,11 @@ impl FileKey {
 
 /// Encrypts the contents of one file. It is derived from the [`FileKey`] and never saved.
 #[nutype(constructor(visibility = private), derive(Debug, AsRef))]
-pub struct StreamKey(SecretKey<32>);
+struct StreamKey(SecretKey<32>);
 
 /// Derive the domain-separated 32-byte `LCB2` record stream key from `file_key` and `blob_id`:
 /// `HKDF-SHA256(ikm = file_key, salt = blob_id[16], info = b"myctx-lcb2-stream-v1")`.
-pub fn derive_lcb2_stream_key(file_key: &FileKey, blob_id: BlobId) -> Result<StreamKey, Lcb2Error> {
+fn derive_lcb2_stream_key(file_key: &FileKey, blob_id: BlobId) -> Result<StreamKey, Lcb2Error> {
     file_key.as_ref().expose_to(|key| {
         let hk = Hkdf::<Sha256>::new(Some(blob_id.as_bytes()), key);
         let mut out = vec![0u8; 32];
@@ -165,7 +165,7 @@ pub fn derive_lcb2_stream_key(file_key: &FileKey, blob_id: BlobId) -> Result<Str
 
 /// Construct the exact 45-byte per-record Associated Data:
 /// `b"LCB2" || store_id[16] || gen_id_be32 || blob_id[16] || chunk_idx_be32 || is_final[1]`.
-pub fn build_record_aad(
+fn build_record_aad(
     store_id: StoreId,
     gen_id: GenerationId,
     blob_id: BlobId,
@@ -224,7 +224,7 @@ fn encrypt_lcb2_record(
 }
 
 /// Decrypt and authenticate a single `LCB2` record (`nonce[24] || ct || tag[16]`).
-pub fn decrypt_lcb2_record(
+fn decrypt_lcb2_record(
     stream_key: &StreamKey,
     aad: &[u8; LCB2_RECORD_AAD_BYTES],
     record: &[u8],
@@ -273,9 +273,42 @@ impl AuthenticatedLcb2Footer {
     }
 
     /// Constant-time comparison with the recorded checksum.
-    pub fn matches_sha256_hex(&self, expected_hex: &Sha256Hex) -> bool {
+    fn matches_sha256_hex(&self, expected_hex: &Sha256Hex) -> bool {
         let actual_hex = self.plaintext_sha256_hex();
         bool::from(actual_hex.as_bytes().ct_eq(expected_hex.as_bytes()))
+    }
+
+    /// Whether the encrypted file has the length that the footer says, and is the file that the caller wants.
+    pub fn check(
+        &self,
+        total_ct_len: u64,
+        expected_size: Option<u64>,
+        expected_sha256: Option<&Sha256Hex>,
+    ) -> Result<(), Lcb2Error> {
+        let plaintext_len = self.header.plaintext_len;
+        let expected_ct_len =
+            lcb2_ciphertext_len(plaintext_len).ok_or(Lcb2Error::TooLong(plaintext_len))?;
+        if total_ct_len != expected_ct_len {
+            return Err(Lcb2Error::Length {
+                expected: expected_ct_len,
+                plaintext_len,
+                found: total_ct_len,
+            });
+        }
+        if let Some(expected) = expected_size
+            && plaintext_len != expected
+        {
+            return Err(Lcb2Error::OtherSize {
+                expected,
+                found: plaintext_len,
+            });
+        }
+        if let Some(expected) = expected_sha256
+            && !self.matches_sha256_hex(expected)
+        {
+            return Err(Lcb2Error::OtherHash);
+        }
+        Ok(())
     }
 }
 
@@ -776,6 +809,90 @@ pub fn encrypt_lcb2_bytes(
     Ok((out, end.plaintext_sha256))
 }
 
+/// Decrypts the records of one file, or of a range of it, in their order.
+///
+/// Whoever reads the whole file gets its last chunk only if the hash of all chunks is the one in the footer.
+#[derive(Debug)]
+pub struct RecordOpener {
+    header: Lcb2FooterHeader,
+    stream_key: StreamKey,
+    plan: Lcb2RangePlan,
+    next_index: u64,
+    hasher: Option<Sha256>,
+    plaintext_sha256: [u8; 32],
+}
+
+/// The record that [`RecordOpener::open`] wants next.
+#[derive(Debug, Clone, Copy)]
+pub struct NextRecord {
+    pub index: u64,
+    pub len: usize,
+}
+
+impl RecordOpener {
+    /// For the records of `plan`, which was made for the size in this footer.
+    pub fn new(footer: &AuthenticatedLcb2Footer, plan: Lcb2RangePlan) -> Result<Self, Lcb2Error> {
+        Ok(Self {
+            header: footer.header,
+            stream_key: derive_lcb2_stream_key(&footer.file_key, footer.header.blob_id)?,
+            plan,
+            next_index: plan.c_first,
+            hasher: plan.is_full_span.then(Sha256::new),
+            plaintext_sha256: footer.plaintext_sha256,
+        })
+    }
+
+    /// For all records of the file.
+    pub fn whole(footer: &AuthenticatedLcb2Footer) -> Result<Self, Lcb2Error> {
+        let plaintext_len = footer.header.plaintext_len;
+        let plan = plan_lcb2_range(plaintext_len, 0, None)
+            .map_err(|_too_long| Lcb2Error::TooLong(plaintext_len))?;
+        Self::new(footer, plan)
+    }
+
+    /// `None` after the last record.
+    pub fn next_record(&self) -> Option<NextRecord> {
+        (self.next_index <= self.plan.c_last).then(|| NextRecord {
+            index: self.next_index,
+            len: self.plan.record_len(self.next_index),
+        })
+    }
+
+    /// Decrypts the next record.
+    pub fn open(&mut self, record: &[u8]) -> Result<Vec<u8>, Lcb2Error> {
+        let NextRecord { index, .. } = self
+            .next_record()
+            .filter(|next| next.len == record.len())
+            .ok_or(Lcb2Error::RecordsEnd)?;
+        let is_final = index + 1 == self.plan.num_chunks;
+        let aad = build_record_aad(
+            self.header.store_id,
+            self.header.gen_id,
+            self.header.blob_id,
+            u32::try_from(index)
+                .map_err(|_out_of_range| Lcb2Error::TooLong(self.plan.plaintext_len))?,
+            is_final,
+        );
+        let chunk = decrypt_lcb2_record(&self.stream_key, &aad, record).map_err(|source| {
+            Lcb2Error::Record {
+                index,
+                source: Box::new(source),
+            }
+        })?;
+        self.next_index += 1;
+        if let Some(hasher) = &mut self.hasher {
+            hasher.update(&chunk);
+            if is_final {
+                let sha256: [u8; 32] = hasher.finalize_reset().into();
+                if !bool::from(sha256.ct_eq(&self.plaintext_sha256)) {
+                    return Err(Lcb2Error::DamagedContents);
+                }
+            }
+        }
+        Ok(chunk)
+    }
+}
+
 /// Decrypt and completely authenticate an in-memory `LCB2` object (used by small-object single-trip
 /// `GET` fast path so every record and whole-object SHA-256 are verified before sending headers).
 pub fn decrypt_lcb2_bytes(
@@ -792,74 +909,24 @@ pub fn decrypt_lcb2_bytes(
 
     let footer_offset = ciphertext.len() - LCB2_FOOTER_BYTES as usize;
     let footer = open_lcb2_footer(&ciphertext[footer_offset..], keys, expected_blob_id)?;
-    let plaintext_len = footer.header.plaintext_len;
-    let expected_ct_len =
-        lcb2_ciphertext_len(plaintext_len).ok_or(Lcb2Error::TooLong(plaintext_len))?;
-    if total_ct_len != expected_ct_len {
-        return Err(Lcb2Error::Length {
-            expected: expected_ct_len,
-            plaintext_len,
-            found: total_ct_len,
-        });
-    }
-    if let Some(expected) = expected_size
-        && plaintext_len != expected
-    {
-        return Err(Lcb2Error::OtherSize {
-            expected,
-            found: plaintext_len,
-        });
-    }
-    if let Some(exp_sha) = expected_sha256
-        && !footer.matches_sha256_hex(exp_sha)
-    {
-        return Err(Lcb2Error::OtherHash);
-    }
+    footer.check(total_ct_len, expected_size, expected_sha256)?;
 
-    let num_chunks = lcb2_num_chunks(plaintext_len)?;
-    let last_rec_len = lcb2_last_record_len(plaintext_len)?;
-    let stream_key = derive_lcb2_stream_key(&footer.file_key, expected_blob_id)?;
-
-    let mut plaintext = Vec::with_capacity(usize::try_from(plaintext_len).unwrap_or(0));
-    let mut hasher = Sha256::new();
-    let mut offset = 0usize;
-
-    (0..num_chunks).try_for_each(|chunk_idx| {
-        let chunk_idx_u32 =
-            u32::try_from(chunk_idx).map_err(|_out_of_range| Lcb2Error::TooLong(plaintext_len))?;
-        let is_final = chunk_idx + 1 == num_chunks;
-        let rec_len = if is_final {
-            last_rec_len
-        } else {
-            LCB2_FULL_RECORD_BYTES as usize
+    let mut opener = RecordOpener::whole(&footer)?;
+    let mut rest = &ciphertext[..footer_offset];
+    let mut plaintext =
+        Vec::with_capacity(usize::try_from(footer.header.plaintext_len).unwrap_or(0));
+    std::iter::from_fn(|| {
+        let next = opener.next_record()?;
+        let Some((record, after)) = rest.split_at_checked(next.len) else {
+            return Some(Err(Lcb2Error::RecordsEnd));
         };
-        let end = offset + rec_len;
-        if end > footer_offset {
-            return Err(Lcb2Error::RecordsEnd);
-        }
-        let aad = build_record_aad(
-            footer.header.store_id,
-            footer.header.gen_id,
-            expected_blob_id,
-            chunk_idx_u32,
-            is_final,
-        );
-        let pt_chunk = decrypt_lcb2_record(&stream_key, &aad, &ciphertext[offset..end])?;
-        hasher.update(&pt_chunk);
-        plaintext.extend_from_slice(&pt_chunk);
-        offset = end;
-        Ok(())
+        rest = after;
+        Some(opener.open(record))
+    })
+    .try_for_each(|chunk| {
+        plaintext.extend_from_slice(&chunk?);
+        Ok::<_, Lcb2Error>(())
     })?;
-
-    if offset != footer_offset || plaintext.len() as u64 != plaintext_len {
-        return Err(Lcb2Error::RecordsEnd);
-    }
-
-    let computed_sha: [u8; 32] = hasher.finalize().into();
-    if !bool::from(computed_sha.ct_eq(&footer.plaintext_sha256)) {
-        return Err(Lcb2Error::DamagedContents);
-    }
-
     Ok((plaintext, footer))
 }
 
@@ -908,86 +975,33 @@ where
 
     let footer =
         open_lcb2_footer_with_lookup(&footer_buf, expected_store_id, expected_blob_id, lookup_key)?;
-    let plaintext_len = footer.header.plaintext_len;
-    let expected_ct_len =
-        lcb2_ciphertext_len(plaintext_len).ok_or(Lcb2Error::TooLong(plaintext_len))?;
-    if total_ct_len != expected_ct_len {
-        return Err(Lcb2Error::Length {
-            expected: expected_ct_len,
-            plaintext_len,
-            found: total_ct_len,
-        }
-        .into());
-    }
-
-    let num_chunks = lcb2_num_chunks(plaintext_len)?;
-    let last_rec_len = lcb2_last_record_len(plaintext_len)?;
-    let stream_key = derive_lcb2_stream_key(&footer.file_key, expected_blob_id)?;
+    footer.check(total_ct_len, None, None)?;
 
     reader.seek(SeekFrom::Start(0)).map_err(Lcb2Error::Read)?;
+    let mut opener = RecordOpener::whole(&footer)?;
+    // No record is longer than the first one.
+    let mut buffer = vec![0u8; opener.next_record().map_or(0, |next| next.len)];
+    std::iter::from_fn(|| {
+        let NextRecord { index, len } = opener.next_record()?;
+        let chunk = reader
+            .read_exact(&mut buffer[..len])
+            .map_err(|err| Lcb2Error::Record {
+                index,
+                source: Box::new(Lcb2Error::Read(err)),
+            })
+            .and_then(|()| opener.open(&buffer[..len]));
+        Some(chunk)
+    })
+    .try_for_each(|chunk| writer.write_all(&chunk?).map_err(Lcb2Error::Write))?;
+    writer.flush().map_err(Lcb2Error::Write)?;
 
-    let mut rec_buf = vec![0u8; LCB2_FULL_RECORD_BYTES as usize];
-    let mut hasher = Sha256::new();
-    let mut written_bytes = 0u64;
-
-    (0..num_chunks)
-        .find_map(|chunk_idx| {
-            let in_record = |source| Lcb2Error::Record {
-                index: chunk_idx,
-                source: Box::new(source),
-            };
-            let mut recover_record = || -> Result<Option<RecoveredBlobInfo>, Lcb2Error> {
-                let chunk_idx_u32 = u32::try_from(chunk_idx)
-                    .map_err(|_out_of_range| Lcb2Error::TooLong(plaintext_len))?;
-                let is_final = chunk_idx + 1 == num_chunks;
-                let rec_len = if is_final {
-                    last_rec_len
-                } else {
-                    LCB2_FULL_RECORD_BYTES as usize
-                };
-                reader
-                    .read_exact(&mut rec_buf[..rec_len])
-                    .map_err(|err| in_record(Lcb2Error::Read(err)))?;
-                let aad = build_record_aad(
-                    footer.header.store_id,
-                    footer.header.gen_id,
-                    expected_blob_id,
-                    chunk_idx_u32,
-                    is_final,
-                );
-                let pt_chunk = decrypt_lcb2_record(&stream_key, &aad, &rec_buf[..rec_len])
-                    .map_err(in_record)?;
-                hasher.update(&pt_chunk);
-                written_bytes += pt_chunk.len() as u64;
-
-                if is_final {
-                    if written_bytes != plaintext_len {
-                        return Err(Lcb2Error::RecordsEnd);
-                    }
-                    let computed_sha: [u8; 32] = std::mem::take(&mut hasher).finalize().into();
-                    if !bool::from(computed_sha.ct_eq(&footer.plaintext_sha256)) {
-                        return Err(Lcb2Error::DamagedContents);
-                    }
-                    if !pt_chunk.is_empty() {
-                        writer.write_all(&pt_chunk).map_err(Lcb2Error::Write)?;
-                    }
-                    writer.flush().map_err(Lcb2Error::Write)?;
-                    return Ok(Some(RecoveredBlobInfo {
-                        store_id: footer.header.store_id,
-                        gen_id: footer.header.gen_id,
-                        blob_id: footer.header.blob_id,
-                        plaintext_len,
-                        plaintext_sha256_hex: hex::encode(computed_sha),
-                    }));
-                }
-
-                writer.write_all(&pt_chunk).map_err(Lcb2Error::Write)?;
-                Ok(None)
-            };
-            recover_record().transpose()
-        })
-        .unwrap_or(Err(Lcb2Error::RecordsEnd))
-        .map_err(E::from)
+    Ok(RecoveredBlobInfo {
+        store_id: footer.header.store_id,
+        gen_id: footer.header.gen_id,
+        blob_id: footer.header.blob_id,
+        plaintext_len: footer.header.plaintext_len,
+        plaintext_sha256_hex: footer.plaintext_sha256_hex(),
+    })
 }
 
 #[cfg(test)]
@@ -1308,7 +1322,7 @@ pub(crate) mod tests {
         flipped_rec[40] ^= 0x80;
         assert!(matches!(
             decrypt_lcb2_bytes(&flipped_rec, &keys, blob_id, None, None),
-            Err(Lcb2Error::DamagedRecord(_))
+            Err(Lcb2Error::Record { index: 0, source }) if matches!(*source, Lcb2Error::DamagedRecord(_))
         ));
 
         // 2. Bit-flip in footer
@@ -1329,7 +1343,7 @@ pub(crate) mod tests {
         reordered[r..2 * r].copy_from_slice(&rec0);
         assert!(matches!(
             decrypt_lcb2_bytes(&reordered, &keys, blob_id, None, None),
-            Err(Lcb2Error::DamagedRecord(_))
+            Err(Lcb2Error::Record { index: 0, source }) if matches!(*source, Lcb2Error::DamagedRecord(_))
         ));
 
         // 4. Truncation (drop 1 byte)
@@ -1406,6 +1420,51 @@ pub(crate) mod tests {
             ),
             Err(Lcb2Error::OtherHash)
         ));
+
+        // 10. Wrong expected size
+        assert!(matches!(
+            decrypt_lcb2_bytes(&ct, &keys, blob_id, Some(2_300_001), None),
+            Err(Lcb2Error::OtherSize {
+                expected: 2_300_001,
+                found: 2_300_000
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_next_record_is_opened() -> Result<()> {
+        let blob_id = test_blob_id()?;
+        let file = write_file(blob_id, b"x")?;
+        let (record, footer) = file.split_at(41);
+        let (gen_id, key) = (GenerationId::try_from(7)?, fixed_generation_key()?);
+        let keys = make_store_keys(test_store_id()?, gen_id, key)?;
+        let mut opener = RecordOpener::whole(&open_lcb2_footer(footer, &keys, blob_id)?)?;
+
+        assert!(matches!(
+            opener.open(&record[..40]),
+            Err(Lcb2Error::RecordsEnd)
+        ));
+        assert_eq!(opener.open(record)?, b"x");
+        assert!(matches!(opener.open(record), Err(Lcb2Error::RecordsEnd)));
+        Ok(())
+    }
+
+    #[test]
+    fn offline_recovery_refuses_bytes_between_the_last_chunk_and_the_footer() -> Result<()> {
+        let mut file = write_file(test_blob_id()?, b"x")?;
+        file.insert(41, 0);
+        let key = Arc::new(fixed_generation_key()?);
+        let mut out = Vec::new();
+        let recovered = decrypt_lcb2_reader_to_writer(
+            &mut Cursor::new(file),
+            &mut out,
+            test_store_id()?,
+            test_blob_id()?,
+            |_| Ok(key),
+        );
+        assert!(matches!(recovered, Err(Lcb2Error::Length { .. })));
+        assert!(out.is_empty());
         Ok(())
     }
 
