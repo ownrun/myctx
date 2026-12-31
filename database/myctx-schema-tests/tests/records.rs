@@ -10,7 +10,9 @@ use myctx_age_keys::AgeIdentities;
 use myctx_schema::{OldLogin, OpenField, SecretField, Secrets};
 use myctx_schema_tests::{TestDatabase, describe, exclusive, new_data_key};
 use myctx_sealing::{DataKey, LoginPlace, SealedKey, SealedValue};
-use myctx_types::{ConnectedAccountUuid, RecordUuid, UserId};
+use myctx_types::{
+    ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, RecordUuid, UserId,
+};
 use rstest::rstest;
 use sqlx::types::Uuid;
 use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection};
@@ -94,18 +96,18 @@ async fn differences(db: &TestDatabase, old: &str, new: &str) -> Result<Vec<Stri
         .await?)
 }
 
-fn login_place(old: &OldLogin) -> Result<LoginPlace<'static>> {
-    Ok(LoginPlace {
-        connected_account: ConnectedAccountUuid::from_non_nil(old.id)?,
-        owner: UserId::parse("01a2d000-0000-7000-8000-000000000001")?,
-        endpoint: "imap:imap.example.com:993:implicit",
-        part: None,
-    })
-}
-
 /// Encrypts the bytes that the old column has, instead of decrypting them first.
 fn seal_login(key: &DataKey, old: &OldLogin) -> Result<SealedValue> {
-    Ok(key.seal_login(&login_place(old)?, &old.credentials_enc.as_slice().into())?)
+    let place = LoginPlace {
+        connected_account: ConnectedAccountUuid::from_non_nil(old.id)?,
+        owner: UserId::parse("01a2d000-0000-7000-8000-000000000001")?,
+        endpoint: &ConnectedAccountEndpoint::of(
+            ConnectorKind::Imap,
+            "imap.example.com:993:implicit",
+        ),
+        part: None,
+    };
+    Ok(key.seal_login(&place, &old.credentials_enc.as_slice().into())?)
 }
 
 /// What the server reads from the database after the upgrade.

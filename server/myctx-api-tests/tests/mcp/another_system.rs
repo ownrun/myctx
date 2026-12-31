@@ -23,9 +23,9 @@ use myctx_connector_host::{
 use myctx_server::options::sync_options;
 use myctx_test_server::fixtures::TestServer;
 use myctx_types::{
-    AuditReason, BoxFuture, ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid,
-    ConnectorKind, EffectiveScopes, ExternalKey, ImportEmailStatus, RecordPrefix, SyncMode,
-    SyncPart, Username, ValidationError,
+    AuditReason, BoxFuture, ConnectedAccountEndpoint, ConnectedAccountItem, ConnectedAccountName,
+    ConnectedAccountUuid, ConnectorKind, EffectiveScopes, ExternalKey, ImportEmailStatus,
+    RecordPrefix, SyncMode, SyncPart, Username, ValidationError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -75,7 +75,7 @@ fn note_key(
 fn settings_of(settings: &NotebookSettings) -> Result<Settings, ConnectorError> {
     Ok(Settings {
         saved: Settings::json(settings)?,
-        endpoint: format!("notebooks:{}", settings.address),
+        endpoint: ConnectedAccountEndpoint::of(KIND, &settings.address),
         sync_mode: settings.sync_mode,
         sync_every: Duration::from_secs(60),
         parts: settings

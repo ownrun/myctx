@@ -5,7 +5,7 @@ use myctx_connector_api::Login;
 use myctx_db::Keys;
 use myctx_sealing::{LoginPlace, SealedValue};
 use myctx_secret::SecretBytes;
-use myctx_types::{ConnectedAccountUuid, UserId};
+use myctx_types::{ConnectedAccountEndpoint, ConnectedAccountUuid, UserId};
 
 /// Whose login it is and where it is sent. A login opens only for the same connected account, owner and server, so a changed row
 /// cannot send a password elsewhere.
@@ -13,16 +13,19 @@ use myctx_types::{ConnectedAccountUuid, UserId};
 pub struct LoginBinding {
     connected_account: ConnectedAccountUuid,
     owner: UserId,
-    endpoint: String,
+    endpoint: ConnectedAccountEndpoint,
 }
 
 impl LoginBinding {
-    /// `endpoint` is the one of the [`Settings`](myctx_connector_api::Settings).
-    pub fn new(connected_account: ConnectedAccountUuid, owner: UserId, endpoint: &str) -> Self {
+    pub fn new(
+        connected_account: ConnectedAccountUuid,
+        owner: UserId,
+        endpoint: &ConnectedAccountEndpoint,
+    ) -> Self {
         Self {
             connected_account,
             owner,
-            endpoint: endpoint.to_owned(),
+            endpoint: endpoint.clone(),
         }
     }
 

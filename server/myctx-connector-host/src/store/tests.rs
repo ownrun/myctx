@@ -1,7 +1,7 @@
 use myctx_connector_api::Login;
 use myctx_db::Keys;
 use myctx_schema_tests::new_data_key;
-use myctx_types::{ConnectedAccountUuid, UserId};
+use myctx_types::{ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, UserId};
 use uuid::Uuid;
 
 use super::*;
@@ -57,11 +57,12 @@ fn a_login_opens_only_for_its_connected_account_owner_and_server() -> anyhow::Re
         ConnectedAccountUuid::now_v7(),
         UserId::from_non_nil(Uuid::now_v7())?,
     );
-    let endpoint = "imap:imap.example.com:993:implicit";
+    let mailbox = |server| ConnectedAccountEndpoint::of(ConnectorKind::Imap, server);
+    let endpoint = &mailbox("imap.example.com:993:implicit");
     let binding = LoginBinding::new(connected_account, owner, endpoint);
     let password = Login::of(&serde_json::json!({ "password": "app-password" }))?;
     let login = binding.seal(&keys, &password)?;
-    let open = |connected_account, owner, endpoint: &str| {
+    let open = |connected_account, owner, endpoint: &ConnectedAccountEndpoint| {
         LoginBinding::new(connected_account, owner, endpoint).open(&keys, &login)
     };
     let opened = open(connected_account, owner, endpoint)?;
@@ -70,13 +71,13 @@ fn a_login_opens_only_for_its_connected_account_owner_and_server() -> anyhow::Re
     let other = UserId::from_non_nil(Uuid::now_v7())?;
     assert!(open(connected_account, other, endpoint).is_err());
     [
-        "imap:evil.example.com:993:implicit",
-        "paperless:https://imap.example.com",
+        mailbox("evil.example.com:993:implicit"),
+        ConnectedAccountEndpoint::of(ConnectorKind::Paperless, "imap.example.com:993:implicit"),
     ]
     .into_iter()
     .for_each(|endpoint| {
         assert!(
-            open(connected_account, owner, endpoint).is_err(),
+            open(connected_account, owner, &endpoint).is_err(),
             "{endpoint}"
         )
     });
@@ -91,10 +92,11 @@ fn a_part_of_a_connected_account_opens_only_as_itself() -> anyhow::Result<()> {
         ConnectedAccountUuid::now_v7(),
         UserId::from_non_nil(Uuid::now_v7())?,
     );
+    let vault = |server| ConnectedAccountEndpoint::of(ConnectorKind::Bitwarden, server);
     let binding = LoginBinding::new(
         connected_account,
         owner,
-        "bitwarden:https://vault.example.com",
+        &vault("https://vault.example.com"),
     );
     let list = binding.seal_part(&keys, "list", &b"{}"[..].into())?;
     assert_eq!(binding.open_part(&keys, "list", &list)?.expose(), b"{}");
@@ -102,11 +104,7 @@ fn a_part_of_a_connected_account_opens_only_as_itself() -> anyhow::Result<()> {
     assert!(binding.open(&keys, &list).is_err());
     let login = binding.seal(&keys, &Login::of(&serde_json::json!({}))?)?;
     assert!(binding.open_part(&keys, "list", &login).is_err());
-    let moved = LoginBinding::new(
-        connected_account,
-        owner,
-        "bitwarden:https://evil.example.com",
-    );
+    let moved = LoginBinding::new(connected_account, owner, &vault("https://evil.example.com"));
     assert!(moved.open_part(&keys, "list", &list).is_err());
     Ok(())
 }

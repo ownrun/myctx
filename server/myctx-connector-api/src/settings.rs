@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::Context as _;
-use myctx_types::{SyncMode, SyncPart};
+use myctx_types::{ConnectedAccountEndpoint, SyncMode, SyncPart};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -12,8 +12,8 @@ use crate::ConnectorError;
 pub struct Settings {
     /// The JSON in the database. It is an object with a field `sync_mode`.
     pub saved: Value,
-    /// The server that gets the login. Every saved login names it, so this text must stay the same.
-    pub endpoint: String,
+    /// The server that gets the login.
+    pub endpoint: ConnectedAccountEndpoint,
     pub sync_mode: SyncMode,
     pub sync_every: Duration,
     /// What syncs on its own, such as folders. Empty if there are no parts.

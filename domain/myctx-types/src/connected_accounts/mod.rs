@@ -61,6 +61,18 @@ impl ConnectorKind {
     }
 }
 
+/// The server that gets the login of a connected account, such as `imap:imap.example.com:993:implicit`. Every saved login
+/// names it and opens only with the same text. It starts with the kind, so no two connectors have the same one.
+#[nutype(derive(Debug, Clone, PartialEq, Eq, Display), constructor(visibility = private))]
+pub struct ConnectedAccountEndpoint(String);
+
+impl ConnectedAccountEndpoint {
+    /// `server` must stay the same text as long as it is the same server.
+    pub fn of(kind: ConnectorKind, server: impl std::fmt::Display) -> Self {
+        Self::new(format!("{kind}:{server}"))
+    }
+}
+
 /// The settings of one connection, as its system has them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

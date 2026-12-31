@@ -173,7 +173,7 @@ fn only_the_server_changes_the_endpoint() -> anyhow::Result<()> {
         fields.extend(changes.as_object().context("not an object")?.clone());
         let mut config: MailSettings = serde_json::from_value(settings)?;
         validate_and_normalize(&mut config)?;
-        Ok(settings_of(&config)?.endpoint)
+        Ok(settings_of(&config)?.endpoint.to_string())
     };
     let same = endpoint(serde_json::json!({}))?;
     assert_eq!(same, "imap:imap.gmail.com:993:implicit");

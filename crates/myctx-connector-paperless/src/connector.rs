@@ -315,7 +315,10 @@ mod tests {
                 "sync_mode": "manual",
             })
         );
-        assert_eq!(checked.endpoint, "paperless:https://paperless.example.com");
+        assert_eq!(
+            checked.endpoint.to_string(),
+            "paperless:https://paperless.example.com"
+        );
         assert_eq!(checked.sync_mode, SyncMode::Manual);
         assert_eq!(
             PaperlessConnector.read_settings(checked.saved.clone())?,

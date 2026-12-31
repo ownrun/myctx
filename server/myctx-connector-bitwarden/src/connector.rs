@@ -5,7 +5,9 @@ use myctx_connector_api::{
     PasswordList, Passwords, Reason, Revealed, Settings, Tested, Usernames, WantedSecret, Wording,
 };
 use myctx_net_guard::{ConnectError, Host};
-use myctx_types::{BitwardenSettings, BoxFuture, ConnectorKind, SyncMode};
+use myctx_types::{
+    BitwardenSettings, BoxFuture, ConnectedAccountEndpoint, ConnectorKind, SyncMode,
+};
 use serde_json::{Map, Value};
 
 use crate::client::normalize;
@@ -25,7 +27,7 @@ pub struct BitwardenConnector;
 fn settings_of(settings: &BitwardenSettings) -> Result<Settings, ConnectorError> {
     let mut found = Settings {
         saved: Settings::json(settings)?,
-        endpoint: format!("bitwarden:{}", settings.base_url),
+        endpoint: ConnectedAccountEndpoint::of(ConnectorKind::Bitwarden, &settings.base_url),
         sync_mode: SyncMode::Manual,
         // It never syncs on its own.
         sync_every: Duration::from_secs(300),
@@ -248,7 +250,10 @@ mod tests {
             checked.saved,
             json!({"base_url": "https://vault.example.com", "sync_mode": "manual"})
         );
-        assert_eq!(checked.endpoint, "bitwarden:https://vault.example.com");
+        assert_eq!(
+            checked.endpoint.to_string(),
+            "bitwarden:https://vault.example.com"
+        );
         assert_eq!(
             BitwardenConnector.read_settings(checked.saved.clone())?,
             checked
