@@ -137,6 +137,10 @@ async fn an_upgrade_never_replaces_the_key_of_the_database() -> Result<()> {
             upgrade(Some(UpgradeKey::New(first, opened))).await?,
             expected
         );
+        // As after `myctx db key replace-data-key`. Only a key that the database takes may end this rule.
+        db.admin
+            .execute("ALTER DOMAIN context.sealed_value ADD CONSTRAINT sealed_value_data_key CHECK (true)")
+            .await?;
         let (second, opened, _) = new_data_key()?;
         assert_eq!(
             upgrade(Some(UpgradeKey::New(second, opened))).await?,
@@ -144,6 +148,12 @@ async fn an_upgrade_never_replaces_the_key_of_the_database() -> Result<()> {
         );
         assert_eq!(upgrade(Some(UpgradeKey::Present(present))).await?, expected);
         assert_eq!(upgrade(None).await?, expected);
+        let rules: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_constraint WHERE conname = 'sealed_value_data_key'",
+        )
+        .fetch_one(&db.admin)
+        .await?;
+        assert_eq!(rules, 1);
         Ok(())
     })
     .await

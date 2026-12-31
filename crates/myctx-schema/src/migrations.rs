@@ -30,7 +30,7 @@ pub struct AppliedMigration {
     pub success: bool,
 }
 
-/// From the oldest to the newest. Empty before the first [`migrate`].
+/// From the oldest to the newest. Empty before the first [`migrate`](crate::migrate).
 pub async fn applied_migrations(
     db: impl PgExecutor<'_> + Copy,
 ) -> sqlx::Result<Vec<AppliedMigration>> {

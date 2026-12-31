@@ -18,11 +18,11 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 use zeroize::Zeroizing;
 
-use super::data_key::{KeyArgs, RestoreRecipientArg, add_restore_key, cmd_key, key_for_upgrade};
-use super::old_login::OldLogin as OpenOldLogin;
-use super::provision::{BootstrapArgs, cmd_bootstrap};
-use super::secret_fields::SecretCipher;
+use crate::data_key::{KeyArgs, RestoreRecipientArg, add_restore_key, cmd_key, key_for_upgrade};
+use crate::old_login::OldLogin as OpenOldLogin;
 use crate::owner::assert_owner;
+use crate::provision::{BootstrapArgs, cmd_bootstrap};
+use crate::secret_fields::SecretCipher;
 
 #[derive(Subcommand)]
 pub enum DbCommand {

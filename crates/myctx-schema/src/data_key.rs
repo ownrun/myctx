@@ -9,7 +9,7 @@ use sqlx::{Executor as _, PgConnection, PgExecutor};
 pub enum UpgradeKey {
     /// For a database without one.
     New(SealedKey, OpenedKey),
-    /// The one that the database has.
+    /// The one that the database has. Needed if there are sensitive mails from before `context.record_imports`.
     Present(DataKey),
 }
 
@@ -47,7 +47,8 @@ pub async fn open_data_key(
     Ok(SealedKey { sealed, proof }.open(main_key)?.into())
 }
 
-/// Save a new key, unless the database has one. `may_have_values` says whether it can have encrypted values already.
+/// Save a new key, unless the database has one. `may_have_values` is false if this upgrade encrypted all values itself,
+/// with the new key.
 pub(crate) async fn save_data_key(
     conn: &mut PgConnection,
     new_key: &SealedKey,

@@ -12,7 +12,7 @@ use sqlx::{Executor as _, PgConnection};
 
 use crate::migrations::run_migrations;
 
-/// Sources are called plugins.
+/// The last migration before `context.record_imports`.
 const PLUGIN_NAMES: i64 = 20270108000001;
 
 /// Of a single mail only the first version counts, because that is what the import saved.
