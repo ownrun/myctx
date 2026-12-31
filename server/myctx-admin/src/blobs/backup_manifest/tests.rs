@@ -82,7 +82,7 @@ impl TestLocalEncFixture {
         let boot_toml = local_enc_toml("local_enc", &enc_dir, None, &[&pub1], None, None);
         let boot =
             Config::from_toml_for_encrypted_keys_init_with_env(&boot_toml, &store_name, |_| None)?;
-        let init = init_keys(&stores::key_setup(&boot), Some(&parsed_id1), false).await?;
+        let init = init_keys(&stores::key_setup(&boot), Some(&parsed_id1)).await?;
         Ok(Self {
             base,
             enc_dir,

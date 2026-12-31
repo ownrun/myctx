@@ -106,6 +106,19 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
     let config = format!("{store}{printed}");
     // `--identity` is enough. The lost key of the server is not read.
     let lost = [(STORE_KEYS, missing)];
+    // A second store ID in the same settings would make all files useless. Even `--force` replaces no key.
+    let without_id: String = config
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("store_id"))
+        .collect();
+    assert_ne!(without_id, config);
+    [&config, &without_id].into_iter().try_for_each(|config| {
+        let why = ["already configures `store_id` or `generations`", "--force"];
+        refused(config, &lost, &init, why).map(drop)
+    })?;
+    let forced = [&init[..], &["--force"]].concat();
+    let why = ["is already initialized", "local_enc"];
+    refused(&config, &[(STORE_KEYS, &old)], &forced, why)?;
     let inspect = |file| [&keys[..], &["inspect", "--identity", file]].concat();
     done(&config, &lost, &inspect(&old))?;
     done(

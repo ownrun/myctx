@@ -350,7 +350,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         );
 
         // Initialize gen 1 on myb2 and gen 1 on my_r2.
-        let b2_gen1 = init_keys(&stores::key_setup(&b2_boot), Some(&parsed_srv), false).await?;
+        let b2_gen1 = init_keys(&stores::key_setup(&b2_boot), Some(&parsed_srv)).await?;
         assert_eq!(b2_gen1.gen_id.get(), 1);
 
         let r2_boot_toml = format!(
@@ -383,7 +383,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                     _ => None,
                 }
             })?;
-        let r2_gen1 = init_keys(&stores::key_setup(&r2_boot), Some(&parsed_srv), false).await?;
+        let r2_gen1 = init_keys(&stores::key_setup(&r2_boot), Some(&parsed_srv)).await?;
         assert_eq!(r2_gen1.gen_id.get(), 1);
 
         // Mint healthy gen 2 on myb2 right away so we have an unrelated healthy gen 2 during Playbook B!
@@ -531,7 +531,10 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             add_generation(&stores::maintenance(&b2_cli_g12_enc)?, Some(&parsed_srv)).await?;
         assert_eq!(b2_gen3.gen_id.get(), 3);
         assert_eq!(b2_gen3.min_next_gen, 4);
-        assert_eq!(b2_gen3.location, "prod/keys/gen-3.age");
+        assert_eq!(
+            b2_gen3.location,
+            format!("s3://{}/prod/keys/gen-3.age", mock_b2.bucket())
+        );
         assert!(b2_gen3.roundtrip_verified);
         let hint = render_keys_update_hint(&b2_gen3);
         assert!(hint.contains("active_gen = 3"));
@@ -1405,7 +1408,7 @@ recipients = ["{pub_srv}"]
                 _ => None,
             },
         )?;
-        let gc_gen1 = init_keys(&stores::key_setup(&gc_boot), Some(&parsed_srv), false).await?;
+        let gc_gen1 = init_keys(&stores::key_setup(&gc_boot), Some(&parsed_srv)).await?;
         let gc_store_block = TestStore {
             name: "my_gc",
             mock: &mock_gc,
