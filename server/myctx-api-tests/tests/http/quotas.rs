@@ -76,11 +76,11 @@ pub async fn run(env: &TestServer) -> Result<()> {
     let a = caller(env.alice_id);
     let b = caller(env.bob_id);
     let second = DbPools::connect(&pool_options(&env.config)?).await?;
-    // Both pools must reset write policy before ordinary reads.
+    // Reads of both pools know the limits too, and still change nothing.
     fn read<'a>(tx: &'a mut UserTx) -> myctx_types::BoxFuture<'a, Result<bool, ServiceError>> {
         Box::pin(async move {
             sqlx::query_scalar::<_, bool>(
-                "SELECT current_setting('myctx.quotas') = ''
+                "SELECT current_setting('myctx.quotas')::jsonb->'server'->'documents' = '3'
                     AND current_setting('transaction_read_only') = 'on'",
             )
             .fetch_one(&mut **tx)

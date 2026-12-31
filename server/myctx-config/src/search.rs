@@ -20,6 +20,7 @@ pub fn search_options(config: &Config) -> SearchOptions {
             crate::EmbeddingMode::Hybrid => EmbeddingMode::Hybrid,
         },
         profiles: embedding_profiles(&config.secrets.embedding_profiles),
+        limits_embeddings: config.quotas.limits_embeddings(),
     }
 }
 
@@ -150,7 +151,12 @@ mod tests {
 
     #[test]
     fn every_setting_of_the_profiles_arrives() -> Result<()> {
-        let SearchOptions { mode, profiles } = options("hybrid")?;
+        let SearchOptions {
+            mode,
+            profiles,
+            limits_embeddings,
+        } = options("hybrid")?;
+        assert!(!limits_embeddings);
         assert_eq!(mode, EmbeddingMode::Hybrid);
         assert_eq!(profiles.len(), 3);
 
@@ -196,6 +202,22 @@ mod tests {
     #[case("hybrid", EmbeddingMode::Hybrid)]
     fn every_mode_arrives(#[case] name: &str, #[case] expected: EmbeddingMode) -> Result<()> {
         assert_eq!(options(name)?.mode, expected);
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::none("", false)]
+    #[case::server("[quotas.server]\nembedding_bytes = 5", true)]
+    #[case::everybody("[quotas.per_user]\nembedding_bytes = 0", true)]
+    #[case::one_person("[quotas.users.alice]\nembedding_bytes = 0", true)]
+    #[case::files("[quotas.users.alice]\nfile_bytes = 0", false)]
+    #[case::documents("[quotas.server]\ndocuments = 1", false)]
+    fn a_limit_for_anybody_counts(#[case] settings: &str, #[case] expected: bool) -> Result<()> {
+        let secrets = RuntimeSecrets::empty_for_db_url(
+            "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
+        );
+        let config = test_config("", settings, secrets)?;
+        assert_eq!(search_options(&config).limits_embeddings, expected);
         Ok(())
     }
 

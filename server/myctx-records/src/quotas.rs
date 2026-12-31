@@ -67,15 +67,13 @@ impl UploadBudget {
 
 /// Reserve the whole input before the first request to the provider. False if the quota does not allow it. A failure
 /// or timeout does not establish that the provider did no work, so nothing is given back.
+/// `limits_embeddings` in the options of search says whether anybody has such a limit. Without one, nobody has to ask.
 pub async fn reserve_embedding_bytes(
     pools: &DbPools,
     caller: &Caller,
     record: Option<RecordUuid>,
     bytes: usize,
 ) -> Result<bool, ServiceError> {
-    if !pools.limits_embeddings() {
-        return Ok(true);
-    }
     let bytes = i64::try_from(bytes)
         .map_err(|_out_of_range| ServiceError::Invalid("Invalid embedding size.".into()))?;
     let result = pools
@@ -105,8 +103,7 @@ pub async fn upload_budget(
     caller: &Caller,
     target: UploadTarget,
 ) -> Result<UploadBudget, ServiceError> {
-    if !pools.has_quotas() || (!pools.limits_files() && matches!(target, UploadTarget::NewVersion))
-    {
+    if !pools.has_quotas() {
         return Ok(UploadBudget::default());
     }
     let edited = match target {
@@ -114,7 +111,7 @@ pub async fn upload_budget(
         _ => None,
     };
     pools
-        .with_quota_read_tx(caller, move |tx| {
+        .with_read_tx(caller, move |tx| {
             Box::pin(async move {
                 let (file_bytes, content_bytes) = sqlx::query_as(
                     "SELECT file_bytes, content_bytes FROM context.upload_budget($1, $2)",

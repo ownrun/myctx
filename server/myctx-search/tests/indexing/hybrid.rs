@@ -7,14 +7,14 @@ use anyhow::{Context, Result};
 use axum::{Json, Router, http::StatusCode, routing::post};
 use myctx_caller::Caller;
 use myctx_db::db::DbPools;
-use myctx_db::options::{DatabaseUrl, PoolOptions, QuotaOptions};
+use myctx_db::options::{DatabaseUrl, PoolOptions};
 use myctx_schema_tests::enroll_embeddings;
 use myctx_search::Search;
 use myctx_search::documents::{
     DocumentListRow, DocumentSortOrder, SearchDocumentsQuery, load_search_previews,
     query_search_documents,
 };
-use myctx_search::embeddings::model_identity;
+use myctx_search::embeddings::{model_identity, run_indexer};
 use myctx_search::lists::RecordFilter;
 use myctx_search::options::{EmbeddingBackend, EmbeddingMode, EncoderPlace, SearchOptions};
 use myctx_types::{
@@ -24,7 +24,7 @@ use rstest::rstest;
 use serde_json::{Value, json};
 use sqlx::Executor as _;
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
@@ -110,6 +110,7 @@ async fn with_search(
         let options = SearchOptions {
             mode: EmbeddingMode::Hybrid,
             profiles: [("default".parse()?, backend)].into(),
+            limits_embeddings: false,
         };
         let documents = seed_documents(env, &model).await?;
         let gate = Arc::new(EncoderGate::default());
@@ -297,14 +298,14 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn search_timing_and_fallback(#[case] text: &str, #[case] outcome: &str) -> Result<()> {
     with_search(async |env, options, gate, _, _| {
-        let quotas = if outcome == "quota" {
-            QuotaOptions {
-                policy: json!({"server": {"embedding_bytes": 0}, "users": {}}).to_string(),
-                limits_embeddings: true,
-                limits_files: false,
-            }
+        let options = &SearchOptions {
+            limits_embeddings: outcome == "quota",
+            ..options.clone()
+        };
+        let quotas = if options.limits_embeddings {
+            json!({"server": {"embedding_bytes": 0}, "users": {}}).to_string()
         } else {
-            QuotaOptions::default()
+            String::new()
         };
         let pools = DbPools::connect(&PoolOptions {
             url: DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
@@ -323,6 +324,9 @@ async fn search_timing_and_fallback(#[case] text: &str, #[case] outcome: &str) -
         )
         .await
         .context("search failed to finish")??;
+        if options.limits_embeddings {
+            check_indexer_waits(env, options, &pools).await?;
+        }
         pools.close().await;
         assert_eq!(
             gate.calls.load(Ordering::Relaxed),
@@ -331,6 +335,33 @@ async fn search_timing_and_fallback(#[case] text: &str, #[case] outcome: &str) -
         Ok(())
     })
     .await
+}
+
+/// The indexer puts a document back for later if the limit does not allow it.
+async fn check_indexer_waits(
+    env: &StoreFixture,
+    options: &SearchOptions,
+    pools: &DbPools,
+) -> Result<()> {
+    let (_shutdown, stop) = watch::channel(false);
+    let worker = run_indexer(options.clone(), pools.clone(), env.signals.clone(), stop);
+    let put_back = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM context.embedding_work WHERE lease IS NULL AND ready_at > now())",
+        )
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        () = worker => anyhow::bail!("indexer stopped early"),
+        result = tokio::time::timeout(Duration::from_secs(20), put_back) => {
+            result.context("the indexer did not try the document")?
+        }
+    }
 }
 
 fn search_query(text: &str, limit: i32) -> SearchDocumentsQuery {

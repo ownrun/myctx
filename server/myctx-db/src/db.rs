@@ -12,7 +12,7 @@ use sqlx::{Executor, PgExecutor, PgPool};
 use self::tx::{SystemTx, UserTx};
 use crate::error::from_sqlx;
 use crate::keys::Keys;
-use crate::options::{PoolOptions, QuotaOptions};
+use crate::options::PoolOptions;
 
 const READ_ONLY: &str = "BEGIN TRANSACTION READ ONLY";
 const READ_WRITE: &str = "BEGIN TRANSACTION READ WRITE";
@@ -34,9 +34,7 @@ async fn reset(conn: &mut PgConnection) -> sqlx::Result<bool> {
 pub struct DbPools {
     main: PgPool,
     file: PgPool,
-    quota_policy: Arc<str>,
-    limit_embeddings: bool,
-    limit_files: bool,
+    quotas: Arc<str>,
     statement_timeout: Duration,
     file_statement_timeout: Duration,
     keys: Keys,
@@ -71,17 +69,10 @@ impl DbPools {
         let keys = Keys::load(&main, options.main_key.as_ref())
             .await
             .context("failed to open the data key")?;
-        let QuotaOptions {
-            policy,
-            limits_embeddings,
-            limits_files,
-        } = &options.quotas;
         Ok(Self {
             main,
             file,
-            quota_policy: Arc::from(policy.as_str()),
-            limit_embeddings: *limits_embeddings,
-            limit_files: *limits_files,
+            quotas: Arc::from(options.quotas.as_str()),
             statement_timeout: options.statement_timeout,
             file_statement_timeout: options.file_statement_timeout,
             keys,
@@ -98,9 +89,7 @@ impl DbPools {
         Self {
             main,
             file,
-            quota_policy: Arc::from(""),
-            limit_embeddings: false,
-            limit_files: false,
+            quotas: Arc::from(""),
             statement_timeout,
             file_statement_timeout,
             keys: Keys::default(),
@@ -150,14 +139,13 @@ impl DbPools {
 
     /// Read with the rights of the caller. PostgreSQL refuses every change. Nothing has to be committed.
     pub async fn begin_read_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
-        self.begin(&self.main, caller, READ_ONLY, "").await
+        self.begin(&self.main, caller, READ_ONLY).await
     }
 
     /// Read and change with the rights of the caller. A read with an approval needs this too, because it is logged.
     /// Dropping the transaction rolls back.
     pub async fn begin_write_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
-        self.begin(&self.main, caller, READ_WRITE, &self.quota_policy)
-            .await
+        self.begin(&self.main, caller, READ_WRITE).await
     }
 
     /// Like [`Self::begin_read_tx`], for work that owns what it needs.
@@ -188,13 +176,12 @@ impl DbPools {
 
     /// [`Self::begin_read_tx`] on the pool for contents that are still in the database.
     pub async fn begin_file_read_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
-        self.begin(&self.file, caller, READ_ONLY, "").await
+        self.begin(&self.file, caller, READ_ONLY).await
     }
 
     /// [`Self::begin_write_tx`] on the pool for contents that are still in the database.
     pub async fn begin_file_write_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
-        self.begin(&self.file, caller, READ_WRITE, &self.quota_policy)
-            .await
+        self.begin(&self.file, caller, READ_WRITE).await
     }
 
     async fn begin(
@@ -202,7 +189,6 @@ impl DbPools {
         pool: &PgPool,
         caller: &Caller,
         begin_sql: &'static str,
-        quota_policy: &str,
     ) -> Result<UserTx, ServiceError> {
         let mut tx = pool.begin_with(begin_sql).await.map_err(from_sqlx)?;
         let timeout_str = format!("{}ms", self.statement_timeout.as_millis());
@@ -238,7 +224,7 @@ impl DbPools {
         .bind(&timeout_str)
         .bind(caller.actor())
         .bind(caller.reason())
-        .bind(quota_policy)
+        .bind(&*self.quotas)
         .bind(
             caller
                 .secret_client()
@@ -264,30 +250,9 @@ impl DbPools {
         Err(refused)
     }
 
-    /// Whether a policy limits how much embeddings read.
-    pub fn limits_embeddings(&self) -> bool {
-        self.limit_embeddings
-    }
-
-    /// Whether a policy can refuse a write.
+    /// Whether there are limits that PostgreSQL enforces.
     pub fn has_quotas(&self) -> bool {
-        !self.quota_policy.is_empty()
-    }
-
-    /// Whether a policy limits how much the files of a person take.
-    pub fn limits_files(&self) -> bool {
-        self.limit_files
-    }
-
-    /// Like [`Self::with_read_tx`], but it also knows the policy, to see early what a write would refuse.
-    pub async fn with_quota_read_tx<T, F>(&self, caller: &Caller, f: F) -> Result<T, ServiceError>
-    where
-        F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, ServiceError>>,
-    {
-        let tx = self
-            .begin(&self.main, caller, READ_ONLY, &self.quota_policy)
-            .await?;
-        run(tx, f).await
+        !self.quotas.is_empty()
     }
 
     pub async fn close(&self) {

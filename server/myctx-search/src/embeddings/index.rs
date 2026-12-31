@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
@@ -18,7 +17,7 @@ use uuid::Uuid;
 
 use super::provider::{BATCH_SIZE, EmbeddingProvider, describe};
 use super::vector::Embedding;
-use crate::options::EmbeddingBackend;
+use crate::options::{EmbeddingBackend, SearchOptions};
 
 const WINDOW: usize = 1600;
 const OVERLAP: usize = 160;
@@ -30,6 +29,7 @@ struct Worker {
     name: EmbeddingProfile,
     model: EmbeddingModelKey,
     provider: EmbeddingBackend,
+    limits_embeddings: bool,
 }
 
 impl Worker {
@@ -104,7 +104,9 @@ async fn encode_parts(
     parts: &[Chunk],
 ) -> Result<ControlFlow<Progress, Vec<Embedding>>> {
     let bytes = parts.iter().map(|part| part.input.len()).sum();
-    if !quotas::reserve_embedding_bytes(pools, caller, Some(id), bytes).await? {
+    if worker.limits_embeddings
+        && !quotas::reserve_embedding_bytes(pools, caller, Some(id), bytes).await?
+    {
         // Reservations are billed to the account of the record, regardless of writer.
         return Ok(ControlFlow::Break(Progress::Deferred));
     }
@@ -291,16 +293,18 @@ async fn publish(
 /// Each profile has independent leases and retry delays. Dropping the
 /// supervisor also cancels workers waiting for their next inference.
 pub async fn run_indexer(
-    profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
+    options: SearchOptions,
     pools: DbPools,
     signals: Signals,
     shutdown: watch::Receiver<bool>,
 ) {
     let mut workers = tokio::task::JoinSet::new();
-    profiles.into_iter().for_each(|(name, provider)| {
+    let limits_embeddings = options.limits_embeddings;
+    options.profiles.into_iter().for_each(|(name, provider)| {
         workers.spawn(run_profile(
             name,
             provider,
+            limits_embeddings,
             pools.clone(),
             signals.clone(),
             shutdown.clone(),
@@ -316,6 +320,7 @@ pub async fn run_indexer(
 async fn run_profile(
     name: EmbeddingProfile,
     provider: EmbeddingBackend,
+    limits_embeddings: bool,
     pools: DbPools,
     signals: Signals,
     mut shutdown: watch::Receiver<bool>,
@@ -332,6 +337,7 @@ async fn run_profile(
         name,
         model,
         provider,
+        limits_embeddings,
     };
     let (provider, model) = describe(&worker.provider);
     tracing::info!(profile = %worker.name, provider, model, protected, "embedding worker started");

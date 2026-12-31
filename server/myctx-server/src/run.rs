@@ -151,7 +151,7 @@ impl Runtime {
         ));
         if embeddings_on {
             jobs.spawn(myctx_search::embeddings::run_indexer(
-                search.profiles,
+                search,
                 pools.clone(),
                 signals.clone(),
                 shutdown.clone(),

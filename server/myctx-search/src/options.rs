@@ -13,6 +13,8 @@ use reqwest::Url;
 pub struct SearchOptions {
     pub mode: EmbeddingMode,
     pub profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
+    /// Whether anybody has a limit for embeddings. PostgreSQL knows and enforces it. Without one it is not asked.
+    pub limits_embeddings: bool,
 }
 
 /// When a search also goes by meaning.

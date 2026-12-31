@@ -34,11 +34,11 @@ pub struct QuotasConfig {
 }
 
 impl QuotasConfig {
-    pub fn any_limit(&self, field: impl Fn(&QuotaLimits) -> Option<u64>) -> bool {
+    pub fn limits_embeddings(&self) -> bool {
         [&self.server, &self.per_user]
             .into_iter()
             .chain(self.users.values())
-            .any(|limits| field(limits).is_some())
+            .any(|limits| limits.embedding_bytes.is_some())
     }
 }
 
@@ -50,8 +50,8 @@ mod tests {
     fn zero_is_a_limit_and_typos_are_errors() -> anyhow::Result<()> {
         let q: QuotasConfig =
             toml::from_str("period='day'\n[per_user]\ndocuments=3\n[users.alice]\nfile_bytes=0")?;
-        assert!(q.any_limit(|l| l.file_bytes));
-        assert!(!q.any_limit(|l| l.embedding_bytes));
+        let alice = q.users.values().next().map(|limits| limits.file_bytes);
+        assert_eq!(alice, Some(Some(0)));
         assert_eq!(q.period, QuotaPeriod::Day);
         [
             "period='week'",
