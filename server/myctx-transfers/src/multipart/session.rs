@@ -1139,6 +1139,9 @@ impl FileTransfers {
             }
         }
 
+        // The settings can have changed since S3 finished the object, and then nobody could open the file.
+        self.resume_session_upload(session, false)?;
+
         let store_name = session.store_name.clone();
         let blob_id = session.upload.blob_id;
         let total_size_bytes = session.upload.total_size_bytes;

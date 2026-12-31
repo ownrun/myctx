@@ -478,6 +478,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 #[case::limits_of_a_person(limits_of_a_person)]
 #[case::finish_after_an_error_of_s3(finish_after_an_error_of_s3)]
 #[case::finish_after_the_page_is_closed(finish_after_the_page_is_closed)]
+#[case::finish_under_another_prefix(finish_under_another_prefix)]
 #[tokio::test]
 async fn upload<F>(#[case] scenario: F) -> Result<()>
 where
@@ -3401,5 +3402,55 @@ async fn finish_after_the_page_is_closed(env: &TestServer, fixture: UploadFixtur
     assert!(alice.contents(id).await?.1 == contents);
     let failed = finish_and_close(true).await?;
     reaches(failed, "open").await?;
+    Ok(())
+}
+
+/// S3 finished the object, and the server stopped before it published the file. Then the prefix changed.
+async fn finish_under_another_prefix(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        srv,
+        alice_cookie,
+        alice_csrf,
+        ..
+    } = fixture;
+    let alice = Console {
+        env,
+        base_url: &srv.base_url,
+        cookie: &alice_cookie,
+        csrf: &alice_csrf,
+    };
+    let upload = alice
+        .send_parts(json!({}), &make_pdf_payload(MIB, 0xE1))
+        .await?;
+    sqlx::query("UPDATE mcp.blob_uploads SET status = 'object_committed' WHERE id = $1")
+        .bind(upload)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    // The saved key is the one of another prefix. That is the same as other settings, without another server.
+    let move_key = async |change: &'static str| {
+        sqlx::query(change)
+            .bind(upload)
+            .execute(&env.ephemeral_admin_pool)
+            .await
+    };
+    let away = "UPDATE mcp.blob_uploads SET s3_key = 'old/' || s3_key WHERE id = $1";
+    let back = "UPDATE mcp.blob_uploads SET s3_key = substr(s3_key, 5) WHERE id = $1";
+
+    move_key(away).await?;
+    let refused = alice.complete(upload, StatusCode::CONFLICT).await?;
+    assert_eq!(refused["error"]["code"], "GENERATION_REVOKED", "{refused}");
+    let is_published: bool = sqlx::query_scalar(
+        "SELECT mcp.check_file_published(file_id) FROM mcp.blob_uploads WHERE id = $1",
+    )
+    .bind(upload)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert!(!is_published);
+
+    // With the old prefix it goes on. Once the file is there, the answer stays the same.
+    move_key(back).await?;
+    alice.complete(upload, StatusCode::CREATED).await?;
+    move_key(away).await?;
+    alice.complete(upload, StatusCode::OK).await?;
     Ok(())
 }
