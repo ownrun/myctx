@@ -479,6 +479,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 #[case::finish_after_an_error_of_s3(finish_after_an_error_of_s3)]
 #[case::finish_after_the_page_is_closed(finish_after_the_page_is_closed)]
 #[case::finish_under_another_prefix(finish_under_another_prefix)]
+#[case::finish_while_the_trash_is_emptied(finish_while_the_trash_is_emptied)]
 #[tokio::test]
 async fn upload<F>(#[case] scenario: F) -> Result<()>
 where
@@ -3452,5 +3453,92 @@ async fn finish_under_another_prefix(env: &TestServer, fixture: UploadFixture) -
     alice.complete(upload, StatusCode::CREATED).await?;
     move_key(away).await?;
     alice.complete(upload, StatusCode::OK).await?;
+    Ok(())
+}
+
+/// The upload replaces an earlier version, whose time in the trash is over, with the contents that the file has now.
+/// The trash is emptied after the upload may publish and before it gets the file.
+async fn finish_while_the_trash_is_emptied(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        mock_s3,
+        srv,
+        alice_cookie,
+        alice_csrf,
+        ..
+    } = fixture;
+    let admin = &env.ephemeral_admin_pool;
+    let alice = Console {
+        env,
+        base_url: &srv.base_url,
+        cookie: &alice_cookie,
+        csrf: &alice_csrf,
+    };
+    let contents = make_pdf_payload(MIB, 0xF1);
+    let first = alice.send_parts(json!({}), &contents).await?;
+    let file = alice.complete(first, StatusCode::CREATED).await?["file_id"].clone();
+    let path = file.as_str().context("file_id")?.to_owned();
+    let place = json!({"replace_file_id": file, "expected_revision": 1});
+    let upload = alice.send_parts(place, &contents).await?;
+
+    // Another name makes a second version with the same contents.
+    let edit = json!({"expected_revision": 1, "title": "Later.pdf"});
+    let (status, edited) = alice
+        .send(
+            reqwest::Method::PATCH,
+            &format!("/api/content/records/{path}"),
+            edit.to_string(),
+            "application/json",
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{edited:?}");
+    let record = Uuid::parse_str(&path)?;
+    let overdue = sqlx::query(
+        "UPDATE context.record_versions SET purge_at = now() - interval '1 hour'
+         WHERE record_id = $1 AND version = 1",
+    )
+    .bind(record)
+    .execute(admin)
+    .await?;
+    assert_eq!(overdue.rows_affected(), 1);
+
+    let mut tx = admin.begin().await?;
+    let blocker: i32 =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM context.records WHERE id = $1 FOR UPDATE")
+            .bind(record)
+            .fetch_one(&mut *tx)
+            .await?;
+    let empty_trash = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(blocker)
+        .fetch_one(admin)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let versions: i32 = sqlx::query_scalar("SELECT versions FROM context.purge_trash()")
+            .fetch_one(&mut *tx)
+            .await?;
+        assert_eq!(versions, 1);
+        tx.commit().await?;
+        anyhow::Ok(())
+    };
+    let finish = alice.complete(upload, StatusCode::CONFLICT);
+    let (refused, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(finish, empty_trash)
+    })
+    .await??;
+    assert_eq!(refused["error"]["code"], "UPLOAD_ABORTED", "{refused}");
+
+    srv.transfers.run_sweeper_once().await?;
+    let (status, key): (String, String) =
+        sqlx::query_as("SELECT status, s3_key FROM mcp.blob_uploads WHERE id = $1")
+            .bind(upload)
+            .fetch_one(admin)
+            .await?;
+    assert_eq!(status, "aborted");
+    assert!(mock_s3.get_raw_object(&key).is_none());
+    assert_eq!(alice.contents(&path).await?, (StatusCode::OK, contents));
     Ok(())
 }

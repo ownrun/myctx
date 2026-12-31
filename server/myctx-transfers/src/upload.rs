@@ -90,6 +90,12 @@ async fn publish_multipart_upload(
     version: VersionUuid,
     keys: &Keys,
 ) -> Result<UploadedFileResult, UploadError> {
+    let ended = || {
+        UploadError::coded(
+            UploadErrorCode::UploadAborted,
+            "Upload session is no longer publishable.",
+        )
+    };
     acquire_upload_advisory_lock(tx, version).await?;
     let publishable: bool = sqlx::query_scalar("SELECT context.assert_upload_publishable($1, $2)")
         .bind(version.as_uuid())
@@ -97,19 +103,20 @@ async fn publish_multipart_upload(
         .fetch_one(&mut **tx)
         .await?;
     if !publishable {
-        return Err(UploadError::coded(
-            UploadErrorCode::UploadAborted,
-            "Upload session is no longer publishable.",
-        ));
+        return Err(ended());
     }
     let published = publish_version(tx, new, Staged(staged), version, keys)
         .await
         .map_err(UploadError::App)?;
-    sqlx::query("SELECT context.note_upload_published($1, $2)")
+    // The emptied trash can have ended the upload since, and then the server deletes its object.
+    let is_published: bool = sqlx::query_scalar("SELECT context.note_upload_published($1, $2)")
         .bind(version.as_uuid())
         .bind(published.version_id.as_uuid())
-        .execute(&mut **tx)
+        .fetch_one(&mut **tx)
         .await?;
+    if !is_published {
+        return Err(ended());
+    }
     Ok(published)
 }
 
