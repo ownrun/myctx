@@ -13,8 +13,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use myctx_admin::database::{DatabaseUrl, RevertArgs, cmd_revert, connect};
 use myctx_test_database::{
-    TestDatabase, allow_temporary_objects, begin_role_tx, describe, exclusive, irreversible,
-    isolated,
+    TestDatabase, begin_role_tx, describe, exclusive, irreversible, isolated,
 };
 use percent_encoding::percent_decode_str;
 use rstest::rstest;
@@ -64,7 +63,15 @@ async fn sql(#[files("sql/*/*.tests/*.sql")] file: PathBuf) -> Result<()> {
 
     isolated(async |db| {
         db.prepare().await?;
-        allow_temporary_objects(&db.admin).await?;
+        // The tests create temporary objects as a request role. A deployment never allows this.
+        db.admin
+            .execute(
+                "DO $$ BEGIN
+                   EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO myctx_user',
+                                  current_database());
+                 END $$",
+            )
+            .await?;
 
         let url = Url::parse(&env::var("MYCTX_TEST_ADMIN_URL")?)?;
         let output = Command::new("psql")
