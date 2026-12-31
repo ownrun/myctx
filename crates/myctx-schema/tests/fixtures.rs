@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_test_database::{exclusive, isolated};
+use myctx_schema::{OldSecrets, UpgradeKey, migrate};
+use myctx_test_database::{exclusive, isolated, new_data_key};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 
 #[tokio::test]
@@ -95,6 +96,64 @@ async fn server_requires_its_exact_schema() -> Result<()> {
                 Some("42501")
             );
         }
+        Ok(())
+    })
+    .await
+}
+
+/// The server opens the key before it checks the version, so it must get as far as the message about that.
+#[tokio::test]
+async fn a_database_from_before_the_data_key_gives_no_key() -> Result<()> {
+    isolated(async |db| {
+        // It has no tables yet.
+        db.with_sibling(async |empty| {
+            let keys = myctx_schema::open_data_key(&empty.admin, None).await?;
+            assert!(keys.id().is_none());
+            Ok(())
+        })
+        .await
+    })
+    .await
+}
+
+/// A second setup job can bring a key of its own, and most upgrades run without one.
+#[tokio::test]
+async fn an_upgrade_never_replaces_the_key_of_the_database() -> Result<()> {
+    isolated(async |db| {
+        let upgrade = async |key: Option<UpgradeKey>| -> Result<Vec<Vec<u8>>> {
+            let conn = PgConnection::connect(&db.owner_url).await?;
+            migrate(conn, key.as_ref(), &OldSecrets::default()).await?;
+            Ok(
+                sqlx::query_scalar("SELECT sealed::bytea FROM mcp.database_key")
+                    .fetch_all(&db.admin)
+                    .await?,
+            )
+        };
+        assert!(upgrade(None).await?.is_empty());
+        let (first, opened, main_key) = new_data_key()?;
+        let expected = [first.sealed.clone()];
+        let present = first.open(&main_key)?.key;
+        assert_eq!(
+            upgrade(Some(UpgradeKey::New(first, opened))).await?,
+            expected
+        );
+        // As after `myctx db key replace-data-key`. Only a key that the database takes may end this rule.
+        db.admin
+            .execute("ALTER DOMAIN context.sealed_value ADD CONSTRAINT sealed_value_data_key CHECK (true)")
+            .await?;
+        let (second, opened, _) = new_data_key()?;
+        assert_eq!(
+            upgrade(Some(UpgradeKey::New(second, opened))).await?,
+            expected
+        );
+        assert_eq!(upgrade(Some(UpgradeKey::Present(present))).await?, expected);
+        assert_eq!(upgrade(None).await?, expected);
+        let rules: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_constraint WHERE conname = 'sealed_value_data_key'",
+        )
+        .fetch_one(&db.admin)
+        .await?;
+        assert_eq!(rules, 1);
         Ok(())
     })
     .await

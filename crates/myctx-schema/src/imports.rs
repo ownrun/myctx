@@ -10,6 +10,11 @@ use myctx_types::{RecordText, RecordUuid, ShortDescription};
 use sqlx::types::Uuid;
 use sqlx::{Executor as _, PgConnection};
 
+use crate::migrations::run_migrations;
+
+/// The last migration before `context.record_imports`.
+const PLUGIN_NAMES: i64 = 20270108000001;
+
 /// Of a single mail only the first version counts, because that is what the import saved.
 /// The import wrote what counts above the first line `---`. PostgreSQL can only cut there if it can read the text.
 /// A record that left its space can have more behind its key.
@@ -28,8 +33,22 @@ struct Mail {
     sent_at: Option<Timestamp>,
 }
 
+/// Run the migrations before `context.record_imports`, and read the mails for it. Does nothing if the database has it.
+pub(crate) async fn prepare_imports(conn: &mut PgConnection, key: Option<&DataKey>) -> Result<()> {
+    // Not by its number, because a later one can be applied already.
+    let remembers_imports: bool =
+        sqlx::query_scalar("SELECT to_regclass('context.record_imports') IS NOT NULL")
+            .fetch_one(&mut *conn)
+            .await?;
+    if remembers_imports {
+        return Ok(());
+    }
+    run_migrations(conn, Some(PLUGIN_NAMES)).await?;
+    read_mails(conn, key).await
+}
+
 /// Put the mails into a temporary table for the migration.
-pub async fn read_mails(conn: &mut PgConnection, key: Option<&DataKey>) -> Result<()> {
+async fn read_mails(conn: &mut PgConnection, key: Option<&DataKey>) -> Result<()> {
     let mut mails = Vec::new();
     {
         // One text at a time, because all of them can be large.

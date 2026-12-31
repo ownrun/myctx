@@ -155,7 +155,8 @@ async fn create_migrated(pool: &PgPool, url: &str, password: &str) -> Result<Str
         let owner = replace_db_and_creds(url, Some("context"), Some(password), &name)?;
         myctx_schema::migrate(
             PgConnection::connect(&owner).await?,
-            &myctx_schema::Secrets::default(),
+            None,
+            &myctx_schema::OldSecrets::default(),
         )
         .await
     }
@@ -370,7 +371,8 @@ impl TestDatabase {
         self.admin.execute(myctx_schema::SETUP_SQL).await?;
         myctx_schema::migrate(
             PgConnection::connect(&self.owner_url).await?,
-            &myctx_schema::Secrets::default(),
+            None,
+            &myctx_schema::OldSecrets::default(),
         )
         .await?;
         if roles.proxy.is_none() {

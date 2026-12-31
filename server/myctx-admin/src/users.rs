@@ -17,12 +17,12 @@ use serde::Serialize;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::auth::{
+use crate::auth::{
     UserIdentityListItem, UsersIdentitiesArgs, UsersInviteArgs, UsersLinkArgs,
     UsersRevokeSessionsArgs, UsersUnlinkArgs, create_user_invite, link_user_identity,
     list_user_identities, revoke_user_sessions, unlink_user_identity,
 };
-use super::database::{connect_same_version, resolve_owner_database_url};
+use crate::database::{connect_same_version, resolve_owner_database_url};
 use crate::owner::OwnerTx;
 use crate::owner::{assert_owner, begin_owner_tx};
 
@@ -1430,7 +1430,7 @@ pub async fn merge_users(
     .fetch_one(pool)
     .await?;
     let keys = if has_connected_accounts {
-        myctx_schema::load_keys(pool, main_key).await?
+        myctx_schema::open_data_key(pool, main_key).await?
     } else {
         Keys::default()
     };

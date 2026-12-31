@@ -8,9 +8,9 @@ use clap::{Args, Subcommand};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_config::{load_main_key, missing_main_key_file, refuse_old_name};
 use myctx_connector_host::Connectors;
-use myctx_schema::{allow_all_keys, check_version};
+use myctx_schema::{UpgradeKey, allow_all_keys, check_version};
 use myctx_sealing::Keys;
-use myctx_sealing::{DataKey, OpenedKey, SealedKey, SealedKeyError};
+use myctx_sealing::{OpenedKey, SealedKey, SealedKeyError};
 use myctx_secret::SecretText;
 use sqlx::{Executor as _, PgExecutor, PgPool};
 use tempfile::NamedTempFile;
@@ -180,10 +180,10 @@ fn make_main_key(file: &Path) -> Result<()> {
 
 /// A new key for a database without one, if there is a main key. It also makes that one if the settings name a file
 /// for it. Otherwise the key that the database has, if the main key opens it.
-pub(super) async fn keys_for_upgrade(
+pub(super) async fn key_for_upgrade(
     pool: &PgPool,
     restore: &RestoreRecipientArg,
-) -> Result<(Option<(SealedKey, OpenedKey)>, Option<DataKey>)> {
+) -> Result<Option<UpgradeKey>> {
     let may_have_one: bool =
         sqlx::query_scalar("SELECT to_regclass('mcp.database_key') IS NOT NULL")
             .fetch_one(pool)
@@ -210,8 +210,8 @@ pub(super) async fn keys_for_upgrade(
                 "Warning: this main key does not open the data key, so the server will not start with it. Use the right one, or replace it with `myctx db key reseal`."
             );
         }
-        let key = opened.and_then(Result::ok).map(|opened| opened.key);
-        return Ok((None, key));
+        let opened = opened.and_then(Result::ok);
+        return Ok(opened.map(|opened| UpgradeKey::Present(opened.key)));
     }
     let restore = restore.parse()?;
     let Some(main) = main else {
@@ -219,10 +219,10 @@ pub(super) async fn keys_for_upgrade(
             restore.is_none(),
             "a restore key alone is not enough. Set MYCTX_MAIN_KEY_FILE or MYCTX_MAIN_KEY too"
         );
-        return Ok((None, None));
+        return Ok(None);
     };
-    let new_key = SealedKey::generate(&main, restore.as_ref())?;
-    Ok((Some(new_key), None))
+    let (sealed, opened) = SealedKey::generate(&main, restore.as_ref())?;
+    Ok(Some(UpgradeKey::New(sealed, opened)))
 }
 
 /// Seal the data key for the first restore key too. To replace a restore key, people also need a new main key, so that
@@ -259,7 +259,7 @@ pub(super) async fn add_restore_key(
         return Ok(());
     };
     let Ok(opened) = sealed.open(&main) else {
-        // For a key that was there before, `keys_for_upgrade` has said it.
+        // For a key that was there before, `key_for_upgrade` has said it.
         if made_key {
             println!(
                 "Warning: another setup job with another main key has made the data key, so the server will not start with this one. Give all jobs and the server the same main key."
