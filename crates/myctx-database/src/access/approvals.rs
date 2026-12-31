@@ -496,21 +496,6 @@ pub struct DeniedRequest {
     pub ends_at: Timestamp,
 }
 
-/// Like [`approvals`], for several assistants in their order.
-pub async fn approvals_by_agent(
-    Database { pools }: &Database,
-    caller: &Caller,
-    agents: &[AgentId],
-    limit: Option<u32>,
-) -> Result<Vec<Approvals>, ServiceError> {
-    let mut tx = pools.begin_read_tx(caller).await?;
-    let mut found = Vec::with_capacity(agents.len());
-    for agent in agents {
-        found.push(approvals_in_tx(&mut tx, agent, limit).await?);
-    }
-    Ok(found)
-}
-
 /// What the person decided about an assistant and still holds, last used first. `limit` cuts only the approvals.
 pub async fn approvals(
     Database { pools }: &Database,
@@ -518,14 +503,7 @@ pub async fn approvals(
     agent: &AgentId,
     limit: Option<u32>,
 ) -> Result<Approvals, ServiceError> {
-    approvals_in_tx(&mut pools.begin_read_tx(caller).await?, agent, limit).await
-}
-
-async fn approvals_in_tx(
-    tx: &mut UserTx,
-    agent: &AgentId,
-    limit: Option<u32>,
-) -> Result<Approvals, ServiceError> {
+    let mut tx = pools.begin_read_tx(caller).await?;
     let rows = sqlx::query(
         "SELECT g.record_id, r.kind, r.title, r.space, r.sensitive, coalesce(g.level, g.asked) AS level,
                 g.denied_at IS NOT NULL AS denied,
@@ -536,7 +514,7 @@ async fn approvals_in_tx(
          ORDER BY greatest(g.last_read_at, g.granted_at, g.denied_at) DESC, g.record_id",
     )
     .bind(agent.as_str())
-    .fetch_all(&mut **tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(from_sqlx)?;
     let denied_requests = sqlx::query(
@@ -550,7 +528,7 @@ async fn approvals_in_tx(
          FROM context.action_requests q WHERE q.agent_id = $1 AND q.denied_at IS NOT NULL ORDER BY q.denied_at DESC",
     )
     .bind(agent.as_str())
-    .fetch_all(&mut **tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(from_sqlx)?
     .into_iter()
@@ -569,7 +547,7 @@ async fn approvals_in_tx(
         "SELECT context.agent_paused_until(a) AS until FROM context.agents a WHERE a.agent_id = $1",
     )
     .bind(agent.as_str())
-    .fetch_optional(&mut **tx)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(from_sqlx)?
     .and_then(|row| row.opt_timestamp("until"));

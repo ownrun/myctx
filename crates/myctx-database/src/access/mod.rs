@@ -102,7 +102,7 @@ pub async fn check_access_each(tx: &mut UserTx) -> Result<(), ServiceError> {
 }
 
 /// Resolve an enabled user's UUID by username via `context.resolve_user_id($1)`.
-pub(crate) async fn resolve_enabled_user_id(
+async fn resolve_enabled_user_id(
     tx: &mut UserTx,
     member: &Username,
     not_found_msg: &'static str,

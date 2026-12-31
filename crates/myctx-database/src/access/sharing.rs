@@ -18,7 +18,7 @@ use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 
 /// Lock the records whose access this transaction changes, and their approvals. `circle` is one that loses them, because
 /// its owner can take out what somebody else owns.
-pub(crate) async fn lock_approvals(
+pub(super) async fn lock_approvals(
     tx: &mut UserTx,
     ids: &[RecordUuid],
     circle: Option<&CircleName>,
@@ -96,7 +96,7 @@ pub struct FileToShare {
     pub can_share: bool,
 }
 
-pub(crate) async fn files_to_share(
+async fn files_to_share(
     tx: &mut UserTx,
     document: RecordUuid,
     member: Option<&Username>,
@@ -133,7 +133,7 @@ pub(crate) async fn files_to_share(
 }
 
 /// The files that the person or circle can still see (`shared`), or cannot.
-pub(crate) async fn files_by_share(
+pub(super) async fn files_by_share(
     tx: &mut UserTx,
     document: RecordUuid,
     member: Option<&Username>,
@@ -196,7 +196,7 @@ pub enum AccessChange {
 }
 
 impl AccessChange {
-    pub(crate) async fn lock(
+    pub(super) async fn lock(
         &self,
         tx: &mut UserTx,
         ids: &[RecordUuid],

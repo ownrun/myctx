@@ -12,6 +12,7 @@ use crate::access::rights::{
 };
 use crate::access::sharing::{FileToShare, files_by_share, lock_approvals};
 use crate::access::{MemberOrder, check_access_each, check_access_once, resolve_enabled_user_id};
+use crate::auth::users::list_enabled_users;
 use crate::tx::UserTx;
 use crate::{
     RowEntityUuid, RowTimestamp, RowValidated, answer_for_constraint, collect_entity_uuids,
@@ -112,20 +113,14 @@ pub struct KnownUser {
 pub async fn list_known_users(
     Database { pools }: &Database,
 ) -> Result<Vec<KnownUser>, ServiceError> {
-    let mut users = sqlx::query("SELECT username, display_name FROM mcp.users_ro WHERE enabled")
-        .fetch_all(pools.system())
-        .await
-        .map_err(from_sqlx)?
+    Ok(list_enabled_users(pools)
+        .await?
         .into_iter()
-        .map(|row| {
-            Ok(KnownUser {
-                username: row.validated("username")?,
-                display_name: row.get("display_name"),
-            })
+        .map(|user| KnownUser {
+            username: user.username,
+            display_name: user.display_name.into_inner(),
         })
-        .collect::<Result<Vec<_>, ServiceError>>()?;
-    users.sort_by(|a, b| a.username.as_str().cmp(b.username.as_str()));
-    Ok(users)
+        .collect())
 }
 
 /// `Dad (dad)`. Anyone can choose a display name, so the username is always there.
@@ -970,7 +965,7 @@ pub async fn leave_circle_in_tx(
 // Document Access (document_members & document_circles)
 // ============================================================================
 
-pub(crate) async fn fetch_document_access_meta(
+async fn fetch_document_access_meta(
     tx: &mut UserTx,
     document_id: RecordUuid,
 ) -> Result<(Option<Timestamp>, i16), ServiceError> {
@@ -1019,7 +1014,7 @@ async fn require_owner(
 }
 
 /// What the members of a circle can do with a record that is shared with it.
-pub(crate) async fn shared_with_circle(
+pub(super) async fn shared_with_circle(
     tx: &mut UserTx,
     record: RecordUuid,
     circle: &CircleName,
@@ -1110,7 +1105,7 @@ pub async fn left_circle(tx: &mut UserTx) -> Result<BTreeSet<RecordUuid>, Servic
 }
 
 /// The role that somebody has directly, not through a circle.
-pub(crate) async fn shared_with_member(
+pub(super) async fn shared_with_member(
     tx: &mut UserTx,
     record: RecordUuid,
     member: &Username,
@@ -1128,7 +1123,7 @@ pub(crate) async fn shared_with_member(
     .transpose()
 }
 
-pub(crate) async fn add_member(
+pub(super) async fn add_member(
     tx: &mut UserTx,
     document_id: RecordUuid,
     member: &Username,
@@ -1161,7 +1156,7 @@ pub(crate) async fn add_member(
 }
 
 /// Returns whether they had another role.
-pub(crate) async fn change_member_role(
+pub(super) async fn change_member_role(
     tx: &mut UserTx,
     caller_user_id: UserId,
     document_id: RecordUuid,
@@ -1188,7 +1183,7 @@ pub(crate) async fn change_member_role(
 }
 
 /// The caller has called [`lock_approvals`].
-pub(crate) async fn remove_member(
+pub(super) async fn remove_member(
     tx: &mut UserTx,
     document_id: RecordUuid,
     member: &Username,
@@ -1233,7 +1228,7 @@ pub(crate) async fn remove_member(
     Ok(())
 }
 
-pub(crate) async fn leave(tx: &mut UserTx, document_id: RecordUuid) -> Result<(), ServiceError> {
+pub(super) async fn leave(tx: &mut UserTx, document_id: RecordUuid) -> Result<(), ServiceError> {
     fetch_document_access_meta(tx, document_id).await?;
     check_assistant(tx, document_id, true).await?;
 
@@ -1256,7 +1251,7 @@ pub(crate) async fn leave(tx: &mut UserTx, document_id: RecordUuid) -> Result<()
 }
 
 /// Whether the caller can share records with the circle, or give it more rights than before.
-pub(crate) async fn require_circle_to_share(
+pub(super) async fn require_circle_to_share(
     tx: &mut UserTx,
     circle: &CircleName,
 ) -> Result<(), ServiceError> {
@@ -1290,7 +1285,7 @@ pub(crate) async fn require_circle_to_share(
     Ok(())
 }
 
-pub(crate) async fn link_circle(
+pub(super) async fn link_circle(
     tx: &mut UserTx,
     document_id: RecordUuid,
     circle: &CircleName,
@@ -1323,7 +1318,7 @@ pub(crate) async fn link_circle(
 }
 
 /// Returns whether the circle had another level.
-pub(crate) async fn change_circle_access(
+pub(super) async fn change_circle_access(
     tx: &mut UserTx,
     document_id: RecordUuid,
     circle: &CircleName,
@@ -1366,7 +1361,7 @@ pub(crate) async fn change_circle_access(
 }
 
 /// Whoever owns the record or the circle can take it out.
-pub(crate) async fn require_owner_of_either(
+pub(super) async fn require_owner_of_either(
     tx: &mut UserTx,
     document_id: RecordUuid,
     circle: &CircleName,
@@ -1393,7 +1388,7 @@ fn not_yours_to_unlink(circle: &CircleName) -> ServiceError {
 }
 
 /// The caller has called [`lock_approvals`].
-pub(crate) async fn unlink_circle(
+pub(super) async fn unlink_circle(
     tx: &mut UserTx,
     document_id: RecordUuid,
     circle: &CircleName,
