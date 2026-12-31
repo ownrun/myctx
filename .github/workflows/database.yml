@@ -75,4 +75,4 @@ jobs:
       - name: Test access rules, migrations and upgrades
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: cargo test --locked -p myctx-schema -- --include-ignored --nocapture
+        run: cargo test --locked -p myctx-schema -p myctx-test-database -- --include-ignored --nocapture

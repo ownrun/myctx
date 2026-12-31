@@ -1,3 +1,5 @@
+//! In a file of its own: next to a test that waits for all databases, the second one here would wait behind it forever.
+
 use std::time::Duration;
 
 use anyhow::Result;
@@ -5,6 +7,7 @@ use myctx_test_database::{exclusive, isolated};
 use sqlx::{Connection, PgConnection};
 
 #[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
 async fn prepared_database_tracks_migrations_and_releases_roles() -> Result<()> {
     isolated(async |db| {
         let proxy_url = db.prepare().await?;
