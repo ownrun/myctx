@@ -5,12 +5,12 @@ use clap::Args;
 use myctx_blobs::EncryptedStore;
 use myctx_config::stores;
 use myctx_config::{Config, FilesConfig};
-use myctx_types::{BlobRef, GenerationId, Sha256Hex, StoreName};
+use myctx_types::{BlobError, BlobRef, GenerationId, Sha256Hex, StoreName};
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
 
 use crate::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
-use crate::owner::assert_owner;
+use crate::owner::{assert_owner, begin_owner_tx};
 
 /// Options for `myctx-mcp verify-blobs`.
 #[derive(Debug, Clone, Default)]
@@ -100,6 +100,8 @@ pub fn validate_referenced_store_uris(files: &FilesConfig, uris: &[String]) -> R
 /// (`LocalEncrypted` or `S3Encrypted`).
 ///
 /// Enforces `current_user == 'context'` so Row-Level Security can never hide files.
+///
+/// For contents that the store does not have, the audit log gets an entry for each version of a file that uses them.
 pub async fn run_verify_blobs_encrypted(
     store: &EncryptedStore,
     pool: &PgPool,
@@ -143,6 +145,7 @@ pub async fn run_verify_blobs_encrypted(
     let mut checked = 0u64;
     let mut verified = 0u64;
     let mut failures = Vec::new();
+    let mut missing = Vec::new();
 
     for row in rows {
         checked = checked.saturating_add(1);
@@ -213,6 +216,9 @@ pub async fn run_verify_blobs_encrypted(
                 }
             }
             Err(err) => {
+                if matches!(err, BlobError::NotFound(_)) {
+                    missing.push(uri.clone());
+                }
                 failures.push(VerifyBlobFailure {
                     sha256,
                     uri,
@@ -220,6 +226,13 @@ pub async fn run_verify_blobs_encrypted(
                 });
             }
         }
+    }
+
+    // Not an error, because the report says more and must not get lost.
+    if !missing.is_empty()
+        && let Err(err) = log_missing(pool, &missing).await
+    {
+        tracing::error!(error = %format!("{err:#}"), "cannot write to the audit log that contents are missing");
     }
 
     let failed = failures.len() as u64;
@@ -231,6 +244,22 @@ pub async fn run_verify_blobs_encrypted(
         failed,
         failures,
     })
+}
+
+/// Contents that were moved or removed since they were read from the database have no such address any more, and get no
+/// entry.
+async fn log_missing(pool: &PgPool, uris: &[String]) -> Result<()> {
+    let mut tx = begin_owner_tx(pool, "verify-blobs").await?;
+    sqlx::query(
+        "SELECT context.log_change(v.record_id, 'MISSING', '{}', v.id)
+         FROM context.record_versions v JOIN context.blobs b ON b.sha256 = v.checksum
+         WHERE b.uri = ANY($1)",
+    )
+    .bind(uris)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 #[derive(Args)]

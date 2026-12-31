@@ -24,7 +24,8 @@ CREATE TABLE context.audit_log (
   call_id uuid,
   call_action context.call_action,
   allowed boolean,
-  CONSTRAINT audit_log_action_check CHECK (action IN ('INSERT', 'UPDATE', 'DELETE', 'READ')),
+  -- MISSING changes nothing: `myctx verify-blobs` did not find the contents of this version in the store.
+  CONSTRAINT audit_log_action_check CHECK (action IN ('INSERT', 'UPDATE', 'DELETE', 'READ', 'MISSING')),
   CONSTRAINT audit_log_record CHECK (
     (record_id IS NULL) = (
       table_name IN (
