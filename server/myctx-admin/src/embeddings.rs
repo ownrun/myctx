@@ -54,7 +54,7 @@ async fn check() -> Result<()> {
     anyhow::ensure!(!profiles.is_empty(), "no embedding provider is configured");
     let mut failed = 0;
     for (name, backend) in &profiles {
-        match check_provider(backend).await {
+        match check_provider(backend).await.map_err(anyhow::Error::from) {
             Ok(check) => {
                 let (status, note) = match check.same_model {
                     Some(true) => ("ok", ", vectors match BGE-M3"),

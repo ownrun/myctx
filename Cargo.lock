@@ -3631,7 +3631,6 @@ dependencies = [
  "myctx-test-database",
  "myctx-transfers",
  "myctx-types",
- "reqwest",
  "rstest",
  "serde",
  "serde_json",

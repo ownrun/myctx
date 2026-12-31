@@ -8,11 +8,12 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_database::db::DbPools;
 use myctx_database::from_sqlx;
 use myctx_database::tx::UserTx;
-use myctx_embeddings::EmbeddingBackend;
+use myctx_embeddings::{EmbeddingBackend, EmbeddingError};
 use myctx_records::quotas;
 use myctx_types::{EmbeddingModelKey, RecordKind, RecordPrefix};
 use sqlx::Row;
 use tokio::sync::Semaphore;
+use tokio::time::error::Elapsed;
 
 pub use self::index::run_indexer;
 use crate::documents::{
@@ -51,6 +52,16 @@ fn unavailable(stage: &'static str, profile: Option<&str>, error: &dyn std::fmt:
         error = %error,
         "semantic search failed, using keyword results"
     );
+}
+
+/// Leaves out an answer that came too late, no matter who noticed it: the deadline of the search and the one of the
+/// request end at almost the same time.
+fn in_time<T>(
+    encoded: Result<Result<T, EmbeddingError>, Elapsed>,
+) -> Option<Result<T, EmbeddingError>> {
+    encoded
+        .ok()
+        .filter(|result| !matches!(result, Err(EmbeddingError::Timeout(_))))
 }
 
 /// Check enrollment and accessible vectors before sending any query text.
@@ -186,22 +197,18 @@ async fn try_search(
         tokio::time::timeout(QUERY_TIMEOUT, provider.encode(&[query], QUERY_TIMEOUT)).await;
     times.encode = Some(started.elapsed());
     drop(permit);
-    // The HTTP client and the outer deadline can expire on the same poll.
-    let encoded = encoded.ok().filter(|result| {
-        !result.as_ref().is_err_and(|e| {
-            e.downcast_ref::<reqwest::Error>()
-                .is_some_and(reqwest::Error::is_timeout)
-        })
-    });
     times.outcome = Some("timeout");
-    let Some(encoded) = encoded else {
+    let Some(encoded) = in_time(encoded) else {
         let error = format!("no reply within {} ms", QUERY_TIMEOUT.as_millis());
         unavailable("encoder", Some(&name), &error);
         return None;
     };
     times.outcome = Some("encoder_error");
     let vector = encoded
-        .map_err(|e| unavailable("encoder", Some(&name), &format_args!("{e:#}")))
+        .map_err(|e| {
+            let error = anyhow::Error::from(e);
+            unavailable("encoder", Some(&name), &format_args!("{error:#}"));
+        })
         .ok()?
         .pop()?;
     times.outcome = Some("scoring_error");
@@ -427,6 +434,17 @@ mod tests {
         assert_eq!(fuse(rows()?, vec![], 1).len(), 1);
         assert_eq!(fuse(vec![], rows()?, 1).len(), 1);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn both_deadlines_are_the_same_outcome() {
+        let limit = Duration::ZERO;
+        let search = tokio::time::timeout(limit, std::future::pending()).await;
+        assert!(search.is_err() && in_time::<()>(search).is_none());
+        assert!(in_time::<()>(Ok(Err(EmbeddingError::Timeout(limit)))).is_none());
+        // Any other error is one of the provider.
+        assert!(in_time::<()>(Ok(Err(EmbeddingError::Incomplete))).is_some_and(|e| e.is_err()));
+        assert!(in_time(Ok(Ok(()))).is_some_and(|vectors| vectors.is_ok()));
     }
 
     #[test]

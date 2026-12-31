@@ -1,31 +1,18 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
 use myctx_types::{EmbeddingModelKey, EmbeddingModelKeyError};
 use reqwest::Client;
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
 use crate::embedding::Embedding;
+use crate::error::EmbeddingError;
 use crate::options::{BgeM3Host, EmbeddingBackend};
 
 const DIMENSIONS: usize = 1024;
 const MODEL: &str = "@cf/baai/bge-m3";
 pub const BATCH_SIZE: usize = 8;
-
-/// Serde can quote the response, which may repeat the input. Keep the position only.
-fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    serde_json::from_slice(bytes).map_err(|e| {
-        anyhow::anyhow!(
-            "invalid embedding response ({:?} error at line {} column {})",
-            e.classify(),
-            e.line(),
-            e.column()
-        )
-    })
-}
 
 #[derive(Deserialize)]
 struct Reply {
@@ -38,17 +25,15 @@ struct Vectors {
     data: Vec<Embedding>,
 }
 
-fn decode(bytes: &[u8], expected: usize) -> Result<Vec<Embedding>> {
-    let reply: Reply = parse(bytes)?;
+fn decode(bytes: &[u8], expected: usize) -> Result<Vec<Embedding>, EmbeddingError> {
+    let reply: Reply = serde_json::from_slice(bytes)?;
     let data = reply.result.data;
-    anyhow::ensure!(
-        reply.success && data.len() == expected,
-        "incomplete embedding response"
-    );
-    anyhow::ensure!(
-        data.iter().all(|v| v.as_slice().len() == DIMENSIONS),
-        "wrong Cloudflare vector size"
-    );
+    if !reply.success || data.len() != expected {
+        return Err(EmbeddingError::Incomplete);
+    }
+    if data.iter().any(|v| v.as_slice().len() != DIMENSIONS) {
+        return Err(EmbeddingError::WrongVectors);
+    }
     Ok(data)
 }
 
@@ -63,23 +48,24 @@ struct IndexedEmbedding {
     embedding: Embedding,
 }
 
-fn decode_compatible(bytes: &[u8], expected: usize, dimensions: usize) -> Result<Vec<Embedding>> {
-    let mut reply: IndexedReply = parse(bytes)?;
-    anyhow::ensure!(
-        reply.data.len() == expected,
-        "incomplete embedding response"
-    );
+fn decode_compatible(
+    bytes: &[u8],
+    expected: usize,
+    dimensions: usize,
+) -> Result<Vec<Embedding>, EmbeddingError> {
+    let mut reply: IndexedReply = serde_json::from_slice(bytes)?;
+    if reply.data.len() != expected {
+        return Err(EmbeddingError::Incomplete);
+    }
     reply.data.sort_unstable_by_key(|row| row.index);
     reply
         .data
         .into_iter()
         .enumerate()
         .map(|(n, row)| {
-            anyhow::ensure!(
-                n == row.index && row.embedding.as_slice().len() == dimensions,
-                "invalid embedding index or dimensions"
-            );
-            Ok(row.embedding)
+            (n == row.index && row.embedding.as_slice().len() == dimensions)
+                .then_some(row.embedding)
+                .ok_or(EmbeddingError::WrongVectors)
         })
         .collect()
 }
@@ -125,7 +111,7 @@ fn matches_bge_m3(query: &Embedding, passages: &[Embedding]) -> bool {
 }
 
 /// Encode fixed texts. Sends nothing from the database.
-pub async fn check_provider(backend: &EmbeddingBackend) -> Result<ProviderCheck> {
+pub async fn check_provider(backend: &EmbeddingBackend) -> Result<ProviderCheck, EmbeddingError> {
     let answer = "Renewing a passport takes about six weeks.";
     let long = "7#4 ".repeat(350) + answer;
     let deadline = Duration::from_secs(15);
@@ -178,7 +164,11 @@ impl EmbeddingBackend {
         }
     }
 
-    pub async fn encode(&self, texts: &[&str], deadline: Duration) -> Result<Vec<Embedding>> {
+    pub async fn encode(
+        &self,
+        texts: &[&str],
+        deadline: Duration,
+    ) -> Result<Vec<Embedding>, EmbeddingError> {
         let started = Instant::now();
         let result = send(self, texts, deadline).await;
         let (provider, model) = describe(self);
@@ -213,7 +203,7 @@ async fn send(
     backend: &EmbeddingBackend,
     texts: &[&str],
     deadline: Duration,
-) -> Result<Vec<Embedding>> {
+) -> Result<Vec<Embedding>, EmbeddingError> {
     static REMOTE: OnceLock<Client> = OnceLock::new();
     static LOCAL: OnceLock<Client> = OnceLock::new();
     let http = if backend.is_loopback() {
@@ -221,10 +211,9 @@ async fn send(
     } else {
         &REMOTE
     };
-    anyhow::ensure!(
-        !texts.is_empty() && texts.len() <= BATCH_SIZE,
-        "invalid batch size"
-    );
+    if !(1..=BATCH_SIZE).contains(&texts.len()) {
+        return Err(EmbeddingError::BatchSize(texts.len()));
+    }
     let client = match http.get() {
         Some(client) => client.clone(),
         None => {
@@ -255,23 +244,29 @@ async fn send(
             .json(&compatible_body(model, texts)),
     };
     if let Some(file) = backend.token_file().cloned() {
-        let token = tokio::task::spawn_blocking(move || (file.read)(&file.path)).await??;
+        let token = tokio::task::spawn_blocking(move || (file.read)(&file.path))
+            .await
+            .map_err(anyhow::Error::from)
+            .flatten()
+            .map_err(EmbeddingError::Token)?;
         request = request.bearer_auth(token.as_ref().expose());
     }
-    // The URL can hold an account ID, and this error is logged.
-    let mut response = request
-        .timeout(deadline)
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(reqwest::Error::without_url)?;
-    anyhow::ensure!(response.status().is_success(), "embedding request failed");
+    let failed = |error: reqwest::Error| {
+        if error.is_timeout() {
+            EmbeddingError::Timeout(deadline)
+        } else {
+            error.into()
+        }
+    };
+    let mut response = request.timeout(deadline).send().await.map_err(failed)?;
+    if !response.status().is_success() {
+        return Err(EmbeddingError::Status(response.status()));
+    }
     let mut bytes = Vec::new();
-    while let Some(part) = response.chunk().await? {
-        anyhow::ensure!(
-            bytes.len() + part.len() <= 128 * 1024 * texts.len(),
-            "oversized embedding response"
-        );
+    while let Some(part) = response.chunk().await.map_err(failed)? {
+        if bytes.len() + part.len() > 128 * 1024 * texts.len() {
+            return Err(EmbeddingError::Oversized);
+        }
         bytes.extend_from_slice(&part);
     }
     match backend {
@@ -287,6 +282,8 @@ async fn send(
 mod tests {
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use anyhow::Result;
 
     use super::*;
     use crate::options::{CloudflareAccountId, EmbeddingToken, EncoderPlace, TokenFile};
@@ -402,7 +399,7 @@ mod tests {
     fn decoding_errors_do_not_repeat_the_response() {
         let error = decode_compatible(br#"{"data":"private words"}"#, 1, 2)
             .err()
-            .map(|e| format!("{e:#}"));
+            .map(|e| format!("{:#}", anyhow::Error::from(e)));
         assert!(error.is_some_and(|e| e.contains("Data error") && !e.contains("private")));
     }
 

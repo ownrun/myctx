@@ -3,10 +3,12 @@
 //! Never knows: Records, people, searches, the database or limits of use.
 
 mod embedding;
+mod error;
 mod options;
 mod provider;
 
 pub use embedding::Embedding;
+pub use error::EmbeddingError;
 pub use options::{
     BgeM3Host, CloudflareAccountId, EmbeddingBackend, EmbeddingToken, EncoderPlace, TokenFile,
 };

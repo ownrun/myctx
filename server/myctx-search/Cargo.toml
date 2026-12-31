@@ -17,7 +17,6 @@ myctx-records = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
-reqwest = { workspace = true }
 serde = { workspace = true }
 sqlx = { workspace = true, features = ["uuid", "json"] }
 tokio = { workspace = true, features = ["time", "sync"] }
