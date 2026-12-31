@@ -236,16 +236,13 @@ pub fn decrypt_lcb2_reader_to_writer(
     })
 }
 
-/// Result of verifying an encrypted `LCB2` blob (`myctx verify-blobs` and migration readback).
+/// What the footer of a checked file says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedBlobReport {
-    pub blob_id: BlobId,
     pub store_id: StoreId,
     pub gen_id: GenerationId,
     pub plaintext_len: u64,
-    pub ciphertext_len: u64,
     pub plaintext_sha256_hex: Sha256Hex,
-    pub full_payload_verified: bool,
 }
 
 /// Reads the records of a file and opens them.
@@ -339,10 +336,8 @@ pub async fn build_lcb2_decrypt_stream(
     Ok(Box::pin(StreamReader::new(Box::pin(chunks))))
 }
 
-/// Single-pass `LCB2` verification using an already-authenticated footer.
-///
-/// Captures `VerifiedBlobReport` metadata directly from `footer` so callers never perform a
-/// redundant second footer fetch after draining the payload stream.
+/// Checks a file whose footer was opened. Without `footer_only`, it reads all records and compares the hash of the
+/// contents. `open_payload` is called only then.
 pub async fn verify_lcb2_blob_with_footer<F, Fut>(
     footer: AuthenticatedLcb2Footer,
     footer_only: bool,
@@ -355,25 +350,21 @@ where
     let Lcb2FooterHeader {
         store_id,
         gen_id,
-        blob_id,
         plaintext_len,
+        ..
     } = *footer.header();
-    let plan = plan_lcb2_range(plaintext_len, 0, None).context("LCB2 plan error")?;
-    let plaintext_sha256_hex =
-        Sha256Hex::try_new(footer.plaintext_sha256_hex()).context("invalid footer sha256 hex")?;
-
+    let report = VerifiedBlobReport {
+        store_id,
+        gen_id,
+        plaintext_len,
+        plaintext_sha256_hex: Sha256Hex::try_new(footer.plaintext_sha256_hex())
+            .context("invalid footer sha256 hex")?,
+    };
     if footer_only {
-        return Ok(VerifiedBlobReport {
-            blob_id,
-            store_id,
-            gen_id,
-            plaintext_len,
-            ciphertext_len: plan.total_ct_len,
-            plaintext_sha256_hex,
-            full_payload_verified: false,
-        });
+        return Ok(report);
     }
 
+    let plan = plan_lcb2_range(plaintext_len, 0, None).context("LCB2 plan error")?;
     let upstream = open_payload(plan).await?;
     let mut reader = build_lcb2_decrypt_stream(upstream, &footer, plan).await?;
 
@@ -395,15 +386,7 @@ where
         )));
     }
 
-    Ok(VerifiedBlobReport {
-        blob_id,
-        store_id,
-        gen_id,
-        plaintext_len,
-        ciphertext_len: plan.total_ct_len,
-        plaintext_sha256_hex,
-        full_payload_verified: true,
-    })
+    Ok(report)
 }
 
 #[cfg(test)]

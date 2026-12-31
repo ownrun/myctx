@@ -706,11 +706,11 @@ async fn phase_identity_free_gc_local_enc(
     .await?;
     assert_eq!(gc_report.stores.len(), 1);
     assert_eq!(
-        gc_report.stores[0].referenced, 2,
+        gc_report.stores[0].stats.referenced, 2,
         "active + soft-archived local_enc references must be preserved"
     );
     assert!(
-        gc_report.stores[0].deleted >= 5,
+        gc_report.stores[0].stats.deleted >= 5,
         "expected unreferenced gen-1 + migrated gen-2 blobs reaped, got: {:?}",
         gc_report.stores[0]
     );
@@ -786,7 +786,7 @@ async fn phase_gc_goes_on_after_a_store_that_fails(
     let failed: Vec<_> = report
         .stores
         .iter()
-        .map(|s| (s.store.as_str(), s.failed))
+        .map(|s| (s.store.as_str(), s.stats.failed))
         .collect();
     assert_eq!(
         failed,
@@ -1044,10 +1044,9 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                 let BlobRef::StoreV1 { blob_id, .. } = put.blob_ref else {
                     anyhow::bail!("expected StoreV1");
                 };
-                let ver = store
+                store
                     .verify_blob(blob_id, Some(put.size_bytes), Some(&put.sha256_hex), false)
                     .await?;
-                assert!(ver.full_payload_verified);
                 Ok(())
             })
         })

@@ -5,11 +5,9 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
-use myctx_file_encryption::VerifiedBlobReport;
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
-use myctx_types::{BlobId, Sha256Hex, StoreName};
+use myctx_types::{Sha256Hex, StoreName};
 use tokio::io::AsyncRead;
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
@@ -269,24 +267,6 @@ impl StoreRegistry {
             }
             _ => None,
         }
-    }
-
-    /// See [`EncryptedStore::verify_blob`]. It checks the whole file.
-    pub async fn verify_blob(
-        &self,
-        store: &StoreName,
-        blob_id: BlobId,
-        expected_size: u64,
-        expected_sha256: &Sha256Hex,
-    ) -> Result<VerifiedBlobReport, BlobError> {
-        let encrypted = self
-            .stores
-            .get(store)
-            .and_then(ManagedStore::as_encrypted)
-            .with_context(|| format!("no encrypted store {store:?} on this server"))?;
-        encrypted
-            .verify_blob(blob_id, Some(expected_size), Some(expected_sha256), false)
-            .await
     }
 
     fn resolve_for_ref(&self, blob_ref: &BlobRef) -> Result<Arc<dyn BlobStore>, BlobError> {

@@ -348,7 +348,7 @@ impl S3Client {
         )))
     }
 
-    /// 6a. `UploadPart` (buffered): `PUT /<key>?partNumber=N&uploadId=ID`.
+    /// `UploadPart` (buffered): `PUT /<key>?partNumber=N&uploadId=ID`.
     /// Retries identical buffered bytes on transient 5xx/429 errors.
     pub async fn upload_part(
         &self,
@@ -384,7 +384,7 @@ impl S3Client {
         .await
     }
 
-    /// 6b. `UploadPart` (streaming, `UNSIGNED-PAYLOAD`, single attempt -- never replays consumed stream).
+    /// `UploadPart` (streaming, `UNSIGNED-PAYLOAD`, single attempt -- never replays consumed stream).
     pub async fn upload_part_stream(
         &self,
         key: &str,

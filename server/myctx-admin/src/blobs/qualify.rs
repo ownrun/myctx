@@ -71,8 +71,8 @@ pub fn cmd_local_qualify(args: LocalQualifyArgs) -> Result<()> {
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "store_name": bundle.store_name.as_str(),
-            "root": report.root,
-            "is_encrypted": report.is_encrypted,
+            "root": bundle.blob_dir,
+            "is_encrypted": bundle.is_encrypted,
             "passed": report.passed,
             "checks": report.checks,
         }))?

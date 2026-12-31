@@ -164,24 +164,6 @@ async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
         }
     }
 
-    for (put, name) in [(&enc_put, &enc_fx.store_name), (&s3_put, &s3_fx.store_name)] {
-        let BlobRef::StoreV1 { blob_id, .. } = put.blob_ref else {
-            anyhow::bail!("not in an encrypted store");
-        };
-        let size = put.size_bytes;
-        let report = registry
-            .verify_blob(name, blob_id, size, &put.sha256_hex)
-            .await?;
-        assert!(report.full_payload_verified);
-        for (name, sha256) in [
-            (name, &other_sha256),
-            (&local_plaintext_name, &put.sha256_hex),
-        ] {
-            let verified = registry.verify_blob(name, blob_id, size, sha256).await;
-            assert!(matches!(verified, Err(BlobError::Internal(_))));
-        }
-    }
-
     // Mount-aware readiness check passes for all local stores
     registry.verify_local_stores_health()?;
 

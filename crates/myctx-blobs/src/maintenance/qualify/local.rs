@@ -1,5 +1,7 @@
+use std::fs::File;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use myctx_pinned_dir::{
@@ -37,12 +39,21 @@ impl LocalQualifyCheck {
 }
 
 /// Aggregate report returned by [`qualify_local_store`] (`myctx local-qualify`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalQualifyReport {
-    pub root: PathBuf,
-    pub is_encrypted: bool,
     pub passed: bool,
     pub checks: Vec<LocalQualifyCheck>,
+}
+
+/// Some disks give a new file other rights than it asked for. A store does not open if others can read its keys.
+fn check_only_owner_can_read(new_file: &File) -> Result<()> {
+    let mode = new_file.metadata()?.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        anyhow::bail!(
+            "a new file has mode {mode:04o} and not 0600, so others can read it. Mount the disk with other options, or use another one"
+        );
+    }
+    Ok(())
 }
 
 fn probe_publish_between(
@@ -57,6 +68,7 @@ fn probe_publish_between(
         let dst = format!(".qualify-dst-{probe_id}");
 
         let (mut f1, mut g_s1) = src_dir.create_exclusive_temp_file_0600(s1.clone())?;
+        check_only_owner_can_read(&f1)?;
         f1.write_all(b"immutable-1")?;
         sync_fd(&f1)?;
         drop(f1);
@@ -217,8 +229,6 @@ pub fn qualify_local_store(root: &Path, is_encrypted: bool) -> Result<LocalQuali
                 Err(err.into()),
             ));
             return Ok(LocalQualifyReport {
-                root: root.to_path_buf(),
-                is_encrypted,
                 passed: false,
                 checks,
             });
@@ -331,10 +341,33 @@ pub fn qualify_local_store(root: &Path, is_encrypted: bool) -> Result<LocalQuali
     }
 
     let passed = checks.iter().all(|c| c.passed);
-    Ok(LocalQualifyReport {
-        root: root.to_path_buf(),
-        is_encrypted,
-        passed,
-        checks,
-    })
+    Ok(LocalQualifyReport { passed, checks })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::Permissions;
+
+    use myctx_test_basics::TestTempDir;
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case(0o600, true)]
+    #[case(0o400, true)]
+    #[case(0o640, false)]
+    #[case(0o604, false)]
+    #[case(0o755, false)]
+    fn a_new_file_that_others_can_read_is_refused(
+        #[case] mode: u32,
+        #[case] private: bool,
+    ) -> Result<()> {
+        let dir = TestTempDir::new("qualify-mode")?;
+        let file = File::create(dir.join("probe"))?;
+        file.set_permissions(Permissions::from_mode(mode))?;
+        let checked = check_only_owner_can_read(&file);
+        assert_eq!(checked.is_ok(), private, "{checked:?}");
+        Ok(())
+    }
 }

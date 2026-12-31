@@ -1860,7 +1860,7 @@ default_store = "my_gc"
         .await
         .err()
         .context("gc-blobs must fail closed on malformed store:* URI in context.record_versions")?;
-        assert!(bad_uri_err.to_string().contains("invalid or unparseable"));
+        assert!(bad_uri_err.to_string().contains("malformed"));
         assert!(mock_gc.get_raw_object(&gc_expired_key).is_some());
         sqlx::query("DELETE FROM context.record_versions WHERE id = $1")
             .bind(bad_uri_file)

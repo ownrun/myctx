@@ -32,8 +32,8 @@ const LCB2_FLAGS: u8 = 0x00;
 /// Exact EOF footer AAD prefix length (`0..52`).
 const LCB2_FOOTER_AAD_BYTES: usize = 52;
 
-/// Unauthenticated header fields parsed from bytes `0..52` of a 160-byte `LCB2` EOF footer.
-/// Must be authenticated via `open_lcb2_footer_*` before trusting any field.
+/// Which file this is, and its size: bytes `0..52` of the footer. They are checked if they come from
+/// [`AuthenticatedLcb2Footer::header`], but not yet if they come from `parse_lcb2_footer_header`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lcb2FooterHeader {
     pub store_id: StoreId,

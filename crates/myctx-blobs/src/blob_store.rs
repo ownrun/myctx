@@ -14,9 +14,6 @@ use tokio::io::AsyncRead;
 pub struct BlobRangeStream {
     pub reader: Pin<Box<dyn AsyncRead + Send>>,
     pub total_size: u64,
-    pub start: u64,
-    pub end_inclusive: u64,
-    pub content_length: u64,
 }
 
 impl BlobRangeStream {
@@ -25,9 +22,6 @@ impl BlobRangeStream {
         Self {
             reader,
             total_size: plan.plaintext_len,
-            start: plan.start,
-            end_inclusive: plan.end_inclusive,
-            content_length: plan.content_length,
         }
     }
 
@@ -47,9 +41,6 @@ impl BlobRangeStream {
         Ok(Self {
             reader: Box::pin(Cursor::new(plaintext)),
             total_size,
-            start: 0,
-            end_inclusive: total_size.saturating_sub(1),
-            content_length: total_size,
         })
     }
 }

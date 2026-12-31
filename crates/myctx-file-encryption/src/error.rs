@@ -8,7 +8,8 @@ use myctx_secret::KeyLengthError;
 use myctx_types::{BlobId, BlobIdError, GenerationId, StoreId, StoreIdError};
 
 use crate::sizes::{
-    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_RECORD_OVERHEAD_BYTES,
+    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
+    LCB2_RECORD_OVERHEAD_BYTES,
 };
 
 /// Why a file in the `LCB2` format cannot be written or read.
@@ -49,7 +50,7 @@ pub enum Lcb2Error {
     BlobId(#[source] BlobIdError),
     #[error("LCB2 gen_id must be >= 1")]
     ZeroGeneration,
-    #[error("plaintext_len {0} exceeds LCB2_MAX_PLAINTEXT_BYTES")]
+    #[error("plaintext_len {0} is more than {max}", max = LCB2_MAX_PLAINTEXT_BYTES)]
     TooLong(u64),
     #[error("LCB2 footer store_id mismatch: expected {expected}, got {found}")]
     OtherStore { expected: StoreId, found: StoreId },
@@ -72,7 +73,7 @@ pub enum Lcb2Error {
     Derive(#[from] InvalidLength),
     #[error(transparent)]
     KeyLength(#[from] KeyLengthError),
-    #[error("LCB2 ciphertext too short ({0} bytes, minimum 200)")]
+    #[error("LCB2 ciphertext too short ({0} bytes, at least {min})", min = LCB2_RECORD_OVERHEAD_BYTES + LCB2_FOOTER_BYTES)]
     TooShort(u64),
     #[error(
         "LCB2 ciphertext length mismatch: expected {expected} for plaintext_len {plaintext_len}, got {found}"

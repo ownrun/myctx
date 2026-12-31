@@ -94,7 +94,7 @@ impl LocalEncryptedBlobStore {
         &self.options
     }
 
-    pub fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &Path {
         self.root_dir.path()
     }
 

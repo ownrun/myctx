@@ -254,11 +254,10 @@ async fn parts_of_separate_requests_become_one_readable_file() -> Result<()> {
         .context("no object")?;
     let size = contents.len() as u64;
     assert_eq!(Some(object.len() as u64), lcb2_ciphertext_len(size));
-    let report = uploads
+    uploads
         .store
         .verify_blob(saved.blob_id, Some(size), Some(&sha256), false)
         .await?;
-    assert!(report.full_payload_verified);
     let blob_ref = BlobRef::StoreV1 {
         store: uploads.store.store_name().clone(),
         blob_id: saved.blob_id,
