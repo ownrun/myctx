@@ -122,7 +122,13 @@ Lost, with no evidence of disclosure:
 As the [database owner](../operations.md#run-administration-commands), outside backup and key-maintenance windows:
 
 - `myctx migrate-blobs` copies stored contents to another store, and the files then use the new copy. `--verify` reads it back. The old copies stay until the next `gc-blobs` or daily `gc`. Until then, you can still migrate back. Stop the daily one first if you want to keep that choice for longer. Keep both stores configured as long as files or copies are in them.
-- `myctx migrate-blobs --from database` moves small files that older versions kept in PostgreSQL. You cannot move them back.
+- <a name="move-files-out-of-the-database"></a>**Move small files that older versions kept in PostgreSQL yourself.** Nothing does it for you. They still open, but are not encrypted in the database. The first command only counts them, as `total_candidates`. If that is 0, you are done. Make a [backup](backup-and-restore.md#back-up-the-instance) before the second one, because you cannot move them back. Replace `STORE` with the name of your store.
+
+  ```sh
+  myctx migrate-blobs --from database --to STORE --dry-run
+  myctx migrate-blobs --from database --to STORE
+  ```
+
 - `myctx verify-blobs --all-stores` reads the contents in all encrypted stores and checks them. It does not check unencrypted stores. If a store does not have the contents of a file, `context.audit_log` also gets an entry with the action `MISSING` for each version that uses them. Each run adds them again until the contents are back.
 - `myctx recover-blob --help`: decrypt one blob without PostgreSQL. With `--key-file`, also pass `--commitment` with the `commitment` of that generation, from a `config.toml` that is not from the same backup. Otherwise nobody checks that the key file is the real one, and somebody who can write to your storage or backup could have replaced it together with the blob.
 - `myctx gc-blobs` deletes stored contents that no file uses. Archived files, earlier versions and files in the trash still use theirs. Keep the grace period while uploads may be active.
