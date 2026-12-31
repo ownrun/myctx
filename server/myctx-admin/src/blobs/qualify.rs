@@ -42,7 +42,7 @@ pub async fn cmd_s3_qualify(args: S3QualifyArgs) -> Result<()> {
         None => bundle.store.prefix.join_key("_qualify"),
     };
     let report = qualify_s3_store(
-        &stores::s3_connection(&bundle.store),
+        &stores::s3_location(&bundle.store).connection,
         &bundle.credentials,
         &probe_prefix,
     )

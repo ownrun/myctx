@@ -11,9 +11,9 @@ use myctx_blobs::uploads::{
     CompletedPart, FinishedUpload, MultipartFraming, PartHash, ResumeUploadError, S3Error,
     SavedUpload, StorePartError,
 };
-use myctx_blobs::{BlobStore as _, S3EncryptedBlobStore, lcb2_ciphertext_len};
+use myctx_blobs::{BlobStore as _, S3EncryptedBlobStore, UploadCleanupError, lcb2_ciphertext_len};
 use myctx_test_stores::{
-    MockS3Server, TestS3Fixture, test_encryption_options, test_s3_connection, test_s3_store_options,
+    MockS3Server, TestS3Fixture, test_encryption_options, test_s3_location, test_s3_store_options,
 };
 use myctx_types::blob::BlobError;
 use myctx_types::{BlobRef, GenerationCommitment, GenerationId, Sha256Hex, StoreId};
@@ -138,11 +138,11 @@ fn payload(size: usize) -> Vec<u8> {
 }
 
 fn options_with_chunks(chunks_per_part: u32) -> Result<S3StoreOptions> {
-    let connection = test_s3_connection("https://s3.example", "bucket", "prod")?;
+    let location = test_s3_location("https://s3.example", "bucket", "prod")?;
     let encryption = test_encryption_options(StoreId::now_v7(), &[], &[]);
     Ok(S3StoreOptions {
         chunks_per_part,
-        ..test_s3_store_options(connection, encryption)
+        ..test_s3_store_options(location, encryption)
     })
 }
 
@@ -638,9 +638,9 @@ async fn a_footer_that_comes_too_slowly_does_not_end_the_upload() -> Result<()> 
     let stored = uploads.finish(&saved, &parts).await?;
     assert!(matches!(stored, FinishedUpload::Stored { .. }));
 
-    let usual = uploads.store.options().connection.request_timeout;
+    let usual = uploads.store.options().location.connection.request_timeout;
     uploads
-        .reopen(|options| options.connection.request_timeout = Duration::from_secs(1))
+        .reopen(|options| options.location.connection.request_timeout = Duration::from_secs(1))
         .await?;
     uploads.mock.set_drip_bodies(true);
     let unchecked = uploads.finish(&saved, &parts).await?;
@@ -654,7 +654,7 @@ async fn a_footer_that_comes_too_slowly_does_not_end_the_upload() -> Result<()> 
 
     uploads.mock.set_drip_bodies(false);
     uploads
-        .reopen(|options| options.connection.request_timeout = usual)
+        .reopen(|options| options.location.connection.request_timeout = usual)
         .await?;
     let stored = uploads.finish(&saved, &parts).await?;
     assert!(matches!(stored, FinishedUpload::Stored { .. }));
@@ -727,8 +727,8 @@ async fn cleanup_refuses_everything_but_the_files_of_its_store() -> Result<()> {
     let mut saved = uploads.start(2 * PART).await?;
     uploads.send(&mut saved, 1, &contents).await?;
     let upload_id = uploads.upload_id(&saved)?;
-    let connection = &uploads.store.options().connection;
-    let key_file = connection.gen_key_object_key(GenerationId::FIRST);
+    let location = &uploads.store.options().location;
+    let key_file = location.gen_key_object_key(GenerationId::FIRST);
     let blobs = saved
         .s3_key
         .strip_suffix(&saved.blob_id.to_string())
@@ -748,9 +748,15 @@ async fn cleanup_refuses_everything_but_the_files_of_its_store() -> Result<()> {
     let cleanup = uploads.store.gc_store();
     for key in &refused {
         let deleted = cleanup.delete_uploaded_object(key).await;
-        assert!(matches!(deleted, Err(S3Error::OtherKey { .. })), "{key}");
+        assert!(
+            matches!(deleted, Err(UploadCleanupError::OtherKey { .. })),
+            "{key}"
+        );
         let aborted = cleanup.abort_upload(key, upload_id).await;
-        assert!(matches!(aborted, Err(S3Error::OtherKey { .. })), "{key}");
+        assert!(
+            matches!(aborted, Err(UploadCleanupError::OtherKey { .. })),
+            "{key}"
+        );
     }
     assert_eq!(uploads.mock.request_count(), 0);
     assert!(uploads.mock.get_raw_object(&key_file).is_some());

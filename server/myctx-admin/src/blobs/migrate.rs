@@ -677,11 +677,11 @@ mod tests {
         };
         let ct1 = s3_a
             .mock
-            .get_raw_object(&s3_a.options.connection.blob_object_key(id1))
+            .get_raw_object(&s3_a.options.location.blob_object_key(id1))
             .context("row1 ciphertext missing")?;
         let ct2 = s3_a
             .mock
-            .get_raw_object(&s3_a.options.connection.blob_object_key(id2))
+            .get_raw_object(&s3_a.options.location.blob_object_key(id2))
             .context("row2 ciphertext missing")?;
         assert_ne!(
             ct1, ct2,
@@ -707,7 +707,7 @@ mod tests {
         };
         assert!(
             s3_b.mock
-                .get_raw_object(&s3_b.options.connection.blob_object_key(id_b))
+                .get_raw_object(&s3_b.options.location.blob_object_key(id_b))
                 .is_some()
         );
         // Source s3_a blob MUST NOT be deleted during migration.

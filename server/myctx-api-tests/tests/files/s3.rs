@@ -993,7 +993,7 @@ recipients = [{recipients_toml}]
     // streaming full `GET` aborts strictly short of `Content-Length`!
     let large_s3_key = s3_store_v2
         .options()
-        .connection
+        .location
         .blob_object_key(large_blob_id);
     assert!(mock_s3.mutate_object_bytes(&large_s3_key, false, |bytes| {
         // Flip a ciphertext byte inside the final record so earlier records may have streamed
@@ -1052,7 +1052,7 @@ recipients = [{recipients_toml}]
     let Some(BlobRef::StoreV1 { blob_id, .. }) = BlobRef::parse(&damaged_uri) else {
         anyhow::bail!("expected an encrypted store, got {damaged_uri}")
     };
-    let damaged_key = s3_store_v2.options().connection.blob_object_key(blob_id);
+    let damaged_key = s3_store_v2.options().location.blob_object_key(blob_id);
     assert!(mock_s3.mutate_object_bytes(&damaged_key, false, |bytes| {
         let idx = bytes.len() - 200;
         bytes[idx] ^= 0x01;

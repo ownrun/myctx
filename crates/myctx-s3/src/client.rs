@@ -10,20 +10,20 @@ use aws_sigv4::sign::v4;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use bytes::Bytes;
-use futures_util::TryStreamExt as _;
+use futures_util::{Stream, TryStreamExt as _};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use md5::{Digest as _, Md5};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rand::RngExt as _;
 use url::Url;
 
-use crate::options::{S3Connection, S3Credentials, S3SseMode};
-use crate::s3::types::{
+use crate::connection::{S3Connection, S3Credentials, S3SseMode};
+use crate::types::{
     ByteRange, CompleteMultipartOutput, CompletedPart, ContentRangeHeader, DeleteObjectsOutput,
     GetObjectOutput, HeadObjectOutput, ListObjectsV2Output, MAX_DELETE_OBJECTS_BATCH,
     MAX_UPLOAD_PARTS, PutCondition, PutObjectOutput, S3Error, normalize_etag,
 };
-use crate::s3::xml::{
+use crate::xml::{
     build_complete_multipart_xml, build_delete_objects_xml, parse_complete_multipart_xml,
     parse_delete_objects_xml, parse_initiate_multipart_upload_xml, parse_list_objects_v2_xml,
     try_parse_s3_xml_error,
@@ -110,10 +110,6 @@ impl S3Client {
             streaming_upload_timeout,
             credentials: credentials.clone(),
         })
-    }
-
-    pub fn bucket(&self) -> &str {
-        &self.bucket
     }
 
     /// Return the total per-part timeout applied to streaming uploads (`upload_part_stream`).
@@ -378,7 +374,7 @@ impl S3Client {
         upload_id: &str,
         part_number: u32,
         content_length: u64,
-        body: reqwest::Body,
+        body: impl Stream<Item = std::io::Result<Bytes>> + Send + 'static,
     ) -> Result<CompletedPart, S3Error> {
         if !(1..=MAX_UPLOAD_PARTS).contains(&part_number) {
             return Err(S3Error::Protocol(format!(
@@ -393,7 +389,7 @@ impl S3Client {
                 Some(key),
                 &[("partNumber", &part_num_str), ("uploadId", upload_id)],
                 &extra_headers,
-                body,
+                reqwest::Body::wrap_stream(body),
             )
             .await?;
         let status = resp.status();
@@ -441,7 +437,7 @@ impl S3Client {
 
         // Do NOT blindly retry CompleteMultipartUpload on ambiguous transport error, because
         // S3 may have already committed the object and a retry would return 404 NoSuchUpload.
-        // `ResumedUpload::finish` reads the footer to learn what happened.
+        // The caller has to look at the object to learn what happened.
         let resp = self
             .send_signed_buffered(
                 Method::POST,
@@ -984,14 +980,35 @@ mod tests {
     use anyhow::{Context as _, Result};
     use futures_util::StreamExt as _;
     use myctx_test_stores::MockS3Server;
+    use myctx_types::{S3Bucket, S3Region};
     use rstest::rstest;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::key_files::S3KeyFiles;
-    use crate::options::tests::test_s3_connection_and_creds;
-    use crate::options::{S3AccessKeyId, S3SecretAccessKey, S3SessionToken};
+    use crate::connection::{S3AccessKeyId, S3SecretAccessKey, S3SessionToken};
+
+    fn test_s3_connection_and_creds(
+        endpoint: String,
+        bucket: &str,
+        request_timeout_secs: u64,
+    ) -> Result<(S3Connection, S3Credentials)> {
+        let connection = S3Connection {
+            endpoint: endpoint.parse()?,
+            region: S3Region::try_new("us-east-1")?,
+            bucket: S3Bucket::try_new(bucket)?,
+            path_style: true,
+            sse: S3SseMode::None,
+            request_timeout: Duration::from_secs(request_timeout_secs),
+            connect_timeout: Duration::from_secs(10),
+        };
+        let credentials = S3Credentials {
+            access_key_id: S3AccessKeyId::new("AKIA".into()),
+            secret_access_key: S3SecretAccessKey::new("SECRET".into()),
+            session_token: None,
+        };
+        Ok((connection, credentials))
+    }
 
     #[test]
     fn debug_shows_no_secret() -> Result<()> {
@@ -1002,7 +1019,7 @@ mod tests {
         credentials.session_token = Some(S3SessionToken::new("hidden-token".into()));
 
         let client = S3Client::new(&connection, &credentials)?;
-        let shown = format!("{:?}", S3KeyFiles::new(client, connection));
+        let shown = format!("{client:?} {connection:?}");
 
         assert!(shown.contains("REDACTED"), "{shown}");
         assert!(!shown.contains("hidden"), "{shown}");
@@ -1149,10 +1166,15 @@ mod tests {
             Ok::<Bytes, std::io::Error>(Bytes::from_static(b"partial-chunk"))
         })
         .chain(futures_util::stream::pending());
-        let body = reqwest::Body::wrap_stream(stalled_stream);
 
         let Err(err) = client
-            .upload_part_stream("prod/blobs/part", "upload-1", 1, 1024 * 1024, body)
+            .upload_part_stream(
+                "prod/blobs/part",
+                "upload-1",
+                1,
+                1024 * 1024,
+                stalled_stream,
+            )
             .await
         else {
             anyhow::bail!("stalled upload_part_stream must time out");
@@ -1182,13 +1204,7 @@ mod tests {
             Ok::<Bytes, std::io::Error>(Bytes::from_static(b"0123456789"))
         });
         let part = S3Client::new(&connection, &creds)?
-            .upload_part_stream(
-                key,
-                &upload_id,
-                1,
-                40,
-                reqwest::Body::wrap_stream(slow_body),
-            )
+            .upload_part_stream(key, &upload_id, 1, 40, slow_body)
             .await?;
         assert_eq!(part.part_number, 1);
         Ok(())

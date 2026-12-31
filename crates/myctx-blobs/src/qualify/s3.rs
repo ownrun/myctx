@@ -1,9 +1,9 @@
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
+use myctx_s3::{ByteRange, PutCondition, S3Client};
 
 use crate::crypto::LCB2_FULL_RECORD_BYTES;
 use crate::options::{MIN_CHUNKS_PER_PART, S3Connection, S3Credentials};
-use crate::s3::{ByteRange, PutCondition, S3Client};
 
 /// Result of [`qualify_s3_store`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,7 +108,7 @@ pub async fn qualify_s3_store(
             }
             Err(err) if err.is_not_implemented() => {
                 tracing::warn!(
-                    bucket = client.bucket(),
+                    bucket = %connection.bucket,
                     "S3 provider returned 501 NotImplemented for conditional PutObject; \
                      qualifying with unconditional PutObject (enable bucket versioning)"
                 );

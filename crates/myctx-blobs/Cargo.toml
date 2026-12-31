@@ -8,25 +8,19 @@ description = "Keeps the files of myctx in a folder or in S3, encrypted or not"
 [dependencies]
 age = { workspace = true }
 anyhow = { workspace = true }
-aws-credential-types = { workspace = true }
-aws-sigv4 = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
 chacha20poly1305 = { workspace = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
 hkdf = { workspace = true }
-http = { workspace = true }
 jiff = { workspace = true }
 myctx-age-keys = { workspace = true }
+myctx-s3 = { workspace = true }
 myctx-secret = { workspace = true }
 myctx-types = { workspace = true }
-md-5 = { workspace = true }
 nutype = { workspace = true }
-percent-encoding = { workspace = true }
-quick-xml = { workspace = true }
 rand = { workspace = true }
-reqwest = { workspace = true }
 rustix = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -36,11 +30,11 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util", "sync", "time"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
-url = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+http = { workspace = true }
 myctx-test-basics = { workspace = true }
 myctx-test-stores = { workspace = true }
 rstest = { workspace = true }

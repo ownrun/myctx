@@ -12,7 +12,7 @@ use myctx_blobs::{
     BlobStore as _, BlobStoreGc as _, EncryptedStore, OpenStoreError, S3EncryptedBlobStore,
     S3EncryptedGcStore, lcb2_ciphertext_len,
 };
-use myctx_test_stores::{MockS3Server, TestS3Fixture, test_s3_connection, test_s3_credentials};
+use myctx_test_stores::{MockS3Server, TestS3Fixture, test_s3_credentials, test_s3_location};
 use myctx_types::blob::BlobError;
 use myctx_types::{BlobRef, GenerationId, StoreName};
 use rstest::rstest;
@@ -122,7 +122,7 @@ async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_gc() -> Result
         mock.get_raw_object(
             &store
                 .options()
-                .connection
+                .location
                 .gen_key_object_key(GenerationId::FIRST)
         )
         .is_some(),
@@ -182,7 +182,7 @@ async fn s3_blob_store_multipart_streaming_r2_compliance_and_tamper_detection() 
     let BlobRef::StoreV1 { blob_id, .. } = &put.blob_ref else {
         anyhow::bail!("expected StoreV1");
     };
-    let key = store.options().connection.blob_object_key(*blob_id);
+    let key = store.options().location.blob_object_key(*blob_id);
     mock.mutate_object_bytes(&key, false, |bytes| {
         bytes[2_000_000] ^= 0x40;
     });
@@ -249,7 +249,7 @@ async fn s3_blob_store_aborts_multipart_on_oversized_stream_and_rejects_bad_comm
         Err(OpenStoreError::Generations(_))
     ));
     let mut other_prefix = fx.options.clone();
-    other_prefix.connection.prefix = "other".parse()?;
+    other_prefix.location.prefix = "other".parse()?;
     let missing = open(other_prefix)
         .await
         .err()
@@ -261,7 +261,7 @@ async fn s3_blob_store_aborts_multipart_on_oversized_stream_and_rejects_bad_comm
     );
     let gen_key = store
         .options()
-        .connection
+        .location
         .gen_key_object_key(GenerationId::FIRST);
     assert!(mock.mutate_object_bytes(&gen_key, true, |bytes| {
         if let Some(last) = bytes.last_mut() {
@@ -290,7 +290,7 @@ async fn s3_blob_store_maps_footer_416_and_range_200_and_full_span_206_tamper_to
     let BlobRef::StoreV1 { blob_id, .. } = &put.blob_ref else {
         anyhow::bail!("expected StoreV1");
     };
-    let key = store.options().connection.blob_object_key(*blob_id);
+    let key = store.options().location.blob_object_key(*blob_id);
 
     // 1. S3 returning 200 OK on Range GET -> 500 Internal integrity error
     mock.set_ignore_range_return_200(true);
@@ -408,7 +408,7 @@ async fn an_error_says_why_s3_cannot_be_reached() -> Result<()> {
     // No other test can get this port, only root may use it.
     let store = S3EncryptedGcStore::open(
         StoreName::try_new("myb2")?,
-        test_s3_connection("http://127.0.0.1:1", "bucket", "prod")?,
+        test_s3_location("http://127.0.0.1:1", "bucket", "prod")?,
         &test_s3_credentials("key", "secret"),
     )?;
     let refused = store.list_page(None, 10).await;
@@ -613,7 +613,7 @@ async fn a_large_file_with_another_length_or_without_an_etag_is_not_read() -> Re
     let BlobRef::StoreV1 { blob_id, .. } = &put.blob_ref else {
         anyhow::bail!("expected StoreV1");
     };
-    let key = store.options().connection.blob_object_key(*blob_id);
+    let key = store.options().location.blob_object_key(*blob_id);
     assert!(mock.mutate_object_bytes(&key, true, |bytes| bytes.push(0)));
     let shown = why_refused().await?;
     assert!(shown.contains("Content-Range mismatch"), "{shown}");

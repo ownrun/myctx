@@ -5,6 +5,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use bytes::Bytes;
 use myctx_age_keys::AgeIdentities;
+use myctx_s3::{ByteRange, CompletedPart, MAX_UPLOAD_PARTS, PutCondition, S3Client, S3Error};
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, GenerationId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
@@ -22,7 +23,6 @@ use crate::crypto::{
 };
 use crate::key_files::{OpenStoreError, S3KeyFiles, open_store_keys};
 use crate::options::{S3Credentials, S3StoreOptions};
-use crate::s3::{ByteRange, CompletedPart, MAX_UPLOAD_PARTS, PutCondition, S3Client, S3Error};
 use crate::s3_encrypted_store::gc::S3EncryptedGcStore;
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) S3-compatible blob store.
@@ -94,8 +94,8 @@ impl S3EncryptedBlobStore {
         credentials: &S3Credentials,
         identities: &AgeIdentities,
     ) -> Result<Self, OpenStoreError> {
-        let client = S3Client::new(&options.connection, credentials)?;
-        let key_files = S3KeyFiles::new(client.clone(), options.connection.clone());
+        let client = S3Client::new(&options.location.connection, credentials)?;
+        let key_files = S3KeyFiles::new(client.clone(), options.location.clone());
         let keys = open_store_keys(&options.encryption, &key_files, identities).await?;
 
         Ok(Self {
@@ -107,7 +107,7 @@ impl S3EncryptedBlobStore {
     }
 
     pub(crate) fn key_files(&self) -> S3KeyFiles {
-        S3KeyFiles::new(self.client.clone(), self.options.connection.clone())
+        S3KeyFiles::new(self.client.clone(), self.options.location.clone())
     }
 
     pub fn store_name(&self) -> &StoreName {
@@ -130,7 +130,7 @@ impl S3EncryptedBlobStore {
     pub fn gc_store(&self) -> S3EncryptedGcStore {
         S3EncryptedGcStore::from_client(
             self.store_name.clone(),
-            self.options.connection.clone(),
+            self.options.location.clone(),
             self.client.clone(),
         )
     }
@@ -164,7 +164,7 @@ impl S3EncryptedBlobStore {
         expected_size: Option<u64>,
         expected_sha256: Option<&Sha256Hex>,
     ) -> Result<(AuthenticatedLcb2Footer, String, u64), BlobError> {
-        let key = self.options.connection.blob_object_key(blob_id);
+        let key = self.options.location.blob_object_key(blob_id);
         let range = match expected_size {
             Some(size) => {
                 let total = lcb2_ciphertext_len(size).ok_or_else(|| {
@@ -230,7 +230,7 @@ impl S3EncryptedBlobStore {
         footer_etag: &str,
         plan: Lcb2RangePlan,
     ) -> Result<Pin<Box<dyn AsyncRead + Send>>, BlobError> {
-        let key = self.options.connection.blob_object_key(blob_id);
+        let key = self.options.location.blob_object_key(blob_id);
         let range = ByteRange::Span {
             first: plan.ct_start,
             last: plan.ct_end,
@@ -290,7 +290,7 @@ impl S3EncryptedBlobStore {
         }
 
         if hit_eof && (buf.len() as u64) <= self.options.upload_cutoff_bytes {
-            let key = self.options.connection.blob_object_key(blob_id);
+            let key = self.options.location.blob_object_key(blob_id);
             let plaintext_len = buf.len() as u64;
             let (ct, plaintext_sha256) =
                 encrypt_lcb2_bytes(&buf, store_id, gen_id, &generation_key, blob_id)
@@ -335,7 +335,7 @@ impl S3EncryptedBlobStore {
         generation_key: Arc<GenerationKey>,
     ) -> Result<BlobPutResult, BlobError> {
         let store_id = self.keys.store_id();
-        let key = self.options.connection.blob_object_key(blob_id);
+        let key = self.options.location.blob_object_key(blob_id);
         let max_chunks = if max_bytes == 0 {
             1
         } else {
@@ -482,7 +482,7 @@ impl BlobStore for S3EncryptedBlobStore {
                 && (end_inclusive.is_none()
                     || (exp_pt_len > 0 && end_inclusive == Some(exp_pt_len - 1)))
             {
-                let key = self.options.connection.blob_object_key(blob_id);
+                let key = self.options.location.blob_object_key(blob_id);
                 let max_ct = lcb2_ciphertext_len(self.options.upload_cutoff_bytes)
                     .and_then(|n| usize::try_from(n).ok())
                     .unwrap_or(usize::MAX);
@@ -541,7 +541,7 @@ impl BlobStore for S3EncryptedBlobStore {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let blob_id = blob_ref.blob_id_in(&self.store_name)?;
-            let key = self.options.connection.blob_object_key(blob_id);
+            let key = self.options.location.blob_object_key(blob_id);
             let exists = self
                 .client
                 .head_object(&key)

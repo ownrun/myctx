@@ -3009,8 +3009,6 @@ version = "0.2.0"
 dependencies = [
  "age",
  "anyhow",
- "aws-credential-types",
- "aws-sigv4",
  "base64 0.23.1",
  "bytes",
  "chacha20poly1305",
@@ -3019,17 +3017,14 @@ dependencies = [
  "hkdf",
  "http",
  "jiff",
- "md-5",
  "myctx-age-keys",
+ "myctx-s3",
  "myctx-secret",
  "myctx-test-basics",
  "myctx-test-stores",
  "myctx-types",
  "nutype",
- "percent-encoding",
- "quick-xml",
  "rand 0.10.5",
- "reqwest",
  "rstest",
  "rustix",
  "secrecy",
@@ -3041,7 +3036,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "url",
  "uuid",
  "zeroize",
 ]
@@ -3446,6 +3440,36 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "myctx-s3"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "aws-credential-types",
+ "aws-sigv4",
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "http",
+ "jiff",
+ "md-5",
+ "myctx-secret",
+ "myctx-test-stores",
+ "myctx-types",
+ "nutype",
+ "percent-encoding",
+ "quick-xml",
+ "rand 0.10.5",
+ "reqwest",
+ "rstest",
+ "serde",
+ "thiserror 2.0.24",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
 ]
 
 [[package]]

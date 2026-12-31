@@ -4,7 +4,7 @@ use bytes::Bytes;
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 
-use crate::s3::types::{
+use crate::types::{
     CompletedPart, DeleteObjectError, DeleteObjectsOutput, ListObjectsV2Output, S3Error,
     S3ListedObject, normalize_etag,
 };

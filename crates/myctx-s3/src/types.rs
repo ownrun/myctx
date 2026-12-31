@@ -66,7 +66,8 @@ pub fn normalize_etag(raw: &str) -> Result<String, S3Error> {
     Ok(format!("\"{inner}\""))
 }
 
-/// When a new object may be written. A server may also refuse the condition with 501 or ignore it: see `KeyFiles`.
+/// When a new object may be written. A server may also refuse the condition with 501 or
+/// ignore it without an error, so the caller has to be ready for both.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PutCondition {
     None,
@@ -81,10 +82,6 @@ pub enum PutCondition {
 pub enum S3Error {
     #[error("S3 object not found: {key}")]
     NotFound { key: String },
-
-    /// Nothing was sent to S3.
-    #[error("S3 key {key} does not belong to a file of this store")]
-    OtherKey { key: String },
 
     #[error("S3 precondition failed (HTTP {status}, code={code}): {message}")]
     PreconditionFailed {
@@ -139,15 +136,15 @@ impl S3Error {
             || matches!(self, Self::HttpStatus { code, .. } if code == "NoSuchUpload")
     }
 
-    pub(crate) fn is_precondition_failed(&self) -> bool {
+    pub fn is_precondition_failed(&self) -> bool {
         matches!(self, Self::PreconditionFailed { .. })
     }
 
-    pub(crate) fn is_range_not_satisfiable(&self) -> bool {
+    pub fn is_range_not_satisfiable(&self) -> bool {
         matches!(self, Self::RangeNotSatisfiable { .. })
     }
 
-    pub(crate) fn is_not_implemented(&self) -> bool {
+    pub fn is_not_implemented(&self) -> bool {
         matches!(
             self,
             Self::HttpStatus { status, code, .. }
@@ -166,7 +163,6 @@ impl S3Error {
             }
             Self::Transport(err) => err.is_timeout() || err.is_connect() || err.is_request(),
             Self::NotFound { .. }
-            | Self::OtherKey { .. }
             | Self::PreconditionFailed { .. }
             | Self::RangeNotSatisfiable { .. }
             | Self::Protocol(_)
@@ -212,7 +208,7 @@ pub enum ByteRange {
 
 impl ByteRange {
     /// Whether S3 sent exactly these bytes. Without a `length`, it did not say how many it sends.
-    pub fn is(self, found: ContentRangeHeader, length: Option<u64>) -> bool {
+    pub(crate) fn is(self, found: ContentRangeHeader, length: Option<u64>) -> bool {
         let sent = found.end_inclusive - found.start + 1;
         length.is_none_or(|length| length == sent)
             && match self {
@@ -332,7 +328,7 @@ impl AsyncRead for DeadlineReader {
 }
 
 impl GetObjectOutput {
-    pub fn new(
+    pub(crate) fn new(
         etag: Option<String>,
         content_length: Option<u64>,
         request_timeout: Duration,
@@ -350,7 +346,7 @@ impl GetObjectOutput {
 
     /// Override the wall-clock deadline enforced by [`Self::into_async_read`].
     #[cfg(test)]
-    pub fn with_stream_deadline(mut self, timeout: Duration) -> Self {
+    pub(crate) fn with_stream_deadline(mut self, timeout: Duration) -> Self {
         self.stream_timeout = timeout;
         self
     }

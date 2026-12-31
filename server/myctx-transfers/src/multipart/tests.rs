@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_records::files::place::UploadPlace;
-use myctx_test_stores::{test_encryption_options, test_s3_connection, test_s3_store_options};
+use myctx_test_stores::{test_encryption_options, test_s3_location, test_s3_store_options};
 use myctx_types::{EffectiveScopes, RecordLevel, RecordUuid, StoreId, UserId, Username};
 use uuid::Uuid;
 
@@ -15,7 +15,7 @@ use crate::test_support::test_options;
 fn an_upload_in_parts_keeps_to_the_limits_of_the_settings() -> Result<()> {
     let options = test_options();
     let store = test_s3_store_options(
-        test_s3_connection("https://s3.example.test", "test-bucket", "prod")?,
+        test_s3_location("https://s3.example.test", "test-bucket", "prod")?,
         test_encryption_options(StoreId::now_v7(), &[], &[]),
     );
     let empty_file = compute_multipart_framing(0, &options, &store);

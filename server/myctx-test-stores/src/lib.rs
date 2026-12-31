@@ -1,7 +1,8 @@
 //! What do the tests of encrypted stores share?
 //!
-//! The tests inside `myctx-blobs` can use only the fake S3 server. The other helpers have types of `myctx-blobs`, and those
-//! tests are compiled with a second, different copy of them. The tests in its `tests/` can use everything.
+//! The tests inside `myctx-s3` can use only the fake S3 server, and those inside `myctx-blobs` also the connection and the
+//! login. The other helpers have types of the crate under test, and its tests are compiled with a second, different copy
+//! of them. The tests in the `tests/` of `myctx-blobs` can use everything.
 
 mod mock_s3;
 
@@ -18,7 +19,7 @@ use myctx_blobs::S3EncryptedBlobStore;
 use myctx_blobs::maintenance::{NewGeneration, init_keys};
 use myctx_blobs::options::{
     EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
-    PinnedGeneration, RecipientPolicy, S3AccessKeyId, S3Connection, S3Credentials,
+    PinnedGeneration, RecipientPolicy, S3AccessKeyId, S3Connection, S3Credentials, S3Location,
     S3SecretAccessKey, S3SseMode, S3StoreOptions, StoreOptions,
 };
 #[cfg(unix)]
@@ -37,12 +38,11 @@ pub fn test_s3_credentials(access_key: &str, secret_key: &str) -> S3Credentials 
     }
 }
 
-pub fn test_s3_connection(endpoint: &str, bucket: &str, prefix: &str) -> Result<S3Connection> {
+pub fn test_s3_connection(endpoint: &str, bucket: &str) -> Result<S3Connection> {
     Ok(S3Connection {
         endpoint: endpoint.parse()?,
         region: S3Region::try_new("auto")?,
         bucket: S3Bucket::try_new(bucket)?,
-        prefix: S3Prefix::try_new(prefix)?,
         path_style: true,
         sse: S3SseMode::None,
         request_timeout: Duration::from_secs(120),
@@ -50,13 +50,20 @@ pub fn test_s3_connection(endpoint: &str, bucket: &str, prefix: &str) -> Result<
     })
 }
 
+pub fn test_s3_location(endpoint: &str, bucket: &str, prefix: &str) -> Result<S3Location> {
+    Ok(S3Location {
+        connection: test_s3_connection(endpoint, bucket)?,
+        prefix: S3Prefix::try_new(prefix)?,
+    })
+}
+
 /// Options with the limits of Cloudflare R2, single requests up to 1 MiB, and 5 chunks in a part.
 pub fn test_s3_store_options(
-    connection: S3Connection,
+    location: S3Location,
     encryption: EncryptionOptions,
 ) -> S3StoreOptions {
     S3StoreOptions {
-        connection,
+        location,
         encryption,
         upload_cutoff_bytes: 1024 * 1024,
         chunks_per_part: 5,
@@ -260,23 +267,23 @@ impl TestS3Fixture {
         let pq_id = age::pq::Identity::generate();
         let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
         let store_name = StoreName::try_new(store_name_str)?;
-        let connection = test_s3_connection(&mock.endpoint(), mock.bucket(), prefix)?;
+        let location = test_s3_location(&mock.endpoint(), mock.bucket(), prefix)?;
         let credentials = test_s3_credentials("AKIA_TEST", "SECRET_TEST");
-        let location = KeyLocation::S3 {
-            connection: Box::new(connection.clone()),
+        let keys = KeyLocation::S3 {
+            location: Box::new(location.clone()),
             credentials: credentials.clone(),
         };
         let NewGeneration {
             store_id,
             commitment,
             ..
-        } = init_test_keys(&store_name, location, &recipient).await?;
+        } = init_test_keys(&store_name, keys, &recipient).await?;
         mock.reset_request_count();
         let options = S3StoreOptions {
             upload_cutoff_bytes,
             chunks_per_part,
             ..test_s3_store_options(
-                connection,
+                location,
                 EncryptionOptions {
                     recipient_policy: policy,
                     ..test_encryption_options(store_id, &[&commitment], &[&recipient])

@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use bytes::Bytes;
+use myctx_s3::{PutCondition, S3Client, S3Error};
 use myctx_types::GenerationId;
 use myctx_types::blob::BoxFuture;
 
@@ -9,8 +10,7 @@ use crate::key_files::{
     KeyFileVersion, KeyFiles, KeyStoreError, ListedGenerations, VersionedKeyFile,
     classify_key_file_name,
 };
-use crate::options::S3Connection;
-use crate::s3::{PutCondition, S3Client, S3Error};
+use crate::options::S3Location;
 
 /// Maximum pagination iterations when listing `keys/gen-*.age` in S3.
 const MAX_KEY_LIST_PAGES: usize = 1000;
@@ -19,12 +19,12 @@ const MAX_KEY_LIST_PAGES: usize = 1000;
 #[derive(Clone, Debug)]
 pub struct S3KeyFiles {
     client: S3Client,
-    connection: S3Connection,
+    store: S3Location,
 }
 
 impl S3KeyFiles {
-    pub fn new(client: S3Client, connection: S3Connection) -> Self {
-        Self { client, connection }
+    pub fn new(client: S3Client, store: S3Location) -> Self {
+        Self { client, store }
     }
 
     async fn refuse_existing(&self, key: &str, location: &str) -> Result<(), KeyStoreError> {
@@ -51,9 +51,9 @@ fn failed(action: &'static str, location: &str) -> impl FnOnce(S3Error) -> KeySt
 impl KeyFiles for S3KeyFiles {
     fn list_generations(&self) -> BoxFuture<'_, Result<ListedGenerations, KeyStoreError>> {
         Box::pin(async move {
-            let keys_dir = self.connection.prefix.join_key("keys");
+            let keys_dir = self.store.prefix.join_key("keys");
             let prefix = format!("{keys_dir}/");
-            let location = format!("s3://{}/{prefix}", self.connection.bucket);
+            let location = format!("s3://{}/{prefix}", self.store.connection.bucket);
             let mut canonical = Vec::new();
             let mut non_canonical = Vec::new();
             let mut cursor: Option<String> = None;
@@ -97,7 +97,7 @@ impl KeyFiles for S3KeyFiles {
 
     fn read(&self, gen_id: GenerationId) -> BoxFuture<'_, Result<VersionedKeyFile, KeyStoreError>> {
         Box::pin(async move {
-            let key = self.connection.gen_key_object_key(gen_id);
+            let key = self.store.gen_key_object_key(gen_id);
             let location = self.location(gen_id);
             let resp = match self.client.get_object(&key).await {
                 Err(S3Error::NotFound { .. }) => return Err(KeyStoreError::Missing(location)),
@@ -122,7 +122,7 @@ impl KeyFiles for S3KeyFiles {
     ) -> BoxFuture<'_, Result<KeyFileVersion, KeyStoreError>> {
         let payload = Bytes::copy_from_slice(bytes);
         Box::pin(async move {
-            let key = self.connection.gen_key_object_key(gen_id);
+            let key = self.store.gen_key_object_key(gen_id);
             let location = self.location(gen_id);
             // A provider may ignore the condition of the request below without an error. The condition
             // stays, because only it stops two commands that run at the same time.
@@ -138,7 +138,7 @@ impl KeyFiles for S3KeyFiles {
                 }
                 Err(err) if err.is_not_implemented() => {
                     tracing::warn!(
-                        bucket = self.client.bucket(),
+                        bucket = %self.store.connection.bucket,
                         key = %key,
                         gen_id = gen_id.get(),
                         "S3 provider returned 501 NotImplemented for If-None-Match: *; \
@@ -166,7 +166,7 @@ impl KeyFiles for S3KeyFiles {
         let expected = expected.clone();
         let payload = Bytes::copy_from_slice(bytes);
         Box::pin(async move {
-            let key = self.connection.gen_key_object_key(gen_id);
+            let key = self.store.gen_key_object_key(gen_id);
             let location = self.location(gen_id);
             let KeyFileVersion::S3Etag(Some(expected_etag)) = expected else {
                 return Err(KeyStoreError::UnknownVersion(location));
@@ -187,7 +187,7 @@ impl KeyFiles for S3KeyFiles {
                 }
                 Err(err) if err.is_not_implemented() => {
                     tracing::warn!(
-                        bucket = self.client.bucket(),
+                        bucket = %self.store.connection.bucket,
                         key = %key,
                         gen_id = gen_id.get(),
                         "S3 provider returned 501 NotImplemented for If-Match on PutObject; \
@@ -219,25 +219,26 @@ impl KeyFiles for S3KeyFiles {
     }
 
     fn location(&self, gen_id: GenerationId) -> String {
-        let key = self.connection.gen_key_object_key(gen_id);
-        format!("s3://{}/{key}", self.connection.bucket)
+        let key = self.store.gen_key_object_key(gen_id);
+        format!("s3://{}/{key}", self.store.connection.bucket)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
-    use myctx_test_stores::MockS3Server;
-    use reqwest::StatusCode;
+    use http::StatusCode;
+    use myctx_test_stores::{MockS3Server, test_s3_connection, test_s3_credentials};
 
     use super::*;
-    use crate::options::tests::test_s3_connection_and_creds;
 
     fn s3_keys(mock: &MockS3Server) -> Result<S3KeyFiles> {
-        let (connection, login) =
-            test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 120)?;
-        let client = S3Client::new(&connection, &login)?;
-        Ok(S3KeyFiles::new(client, connection))
+        let store = S3Location {
+            connection: test_s3_connection(&mock.endpoint(), mock.bucket())?,
+            prefix: "prod".parse()?,
+        };
+        let client = S3Client::new(&store.connection, &test_s3_credentials("AKIA", "SECRET"))?;
+        Ok(S3KeyFiles::new(client, store))
     }
 
     #[tokio::test]
