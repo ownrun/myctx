@@ -397,7 +397,7 @@ pub async fn cmd_revert(pool: &PgPool, args: &RevertArgs) -> Result<()> {
         );
     }
 
-    myctx_schema::revert(pool.acquire().await?.detach(), target).await?;
+    myctx_schema::revert(pool.acquire().await?.detach(), &to_revert).await?;
     println!(
         "Reverted {} migration(s) down to version {target}. Now nobody but the owner has access. Run `myctx db migrate` of the version you go back to.",
         to_revert.len()

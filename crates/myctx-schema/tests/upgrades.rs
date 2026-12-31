@@ -423,7 +423,15 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
     const BEFORE: i64 = 20270108000001;
     isolated(async |db| {
         db.prepare().await?;
-        myctx_schema::revert(PgConnection::connect(&db.owner_url).await?, BEFORE).await?;
+        let owner = connect_owner(db).await?;
+        let to_before = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(BEFORE),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &to_before).await?;
         let (sealed_key, opened, main_key) = new_data_key()?;
         let key = opened.key;
         let name = |n: u128| RecordUuid::from_non_nil(Uuid::from_u128(n));
@@ -561,8 +569,7 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
         assert_eq!(found, expected);
 
         // The version before needs the lists in the texts.
-        let back = async || myctx_schema::revert(PgConnection::connect(&db.owner_url).await?, BEFORE).await;
-        let error = back().await.err().context("the lists are gone")?;
+        let error = cmd_revert(&owner, &to_before).await.err().context("the lists are gone")?;
         assert!(format!("{error:#}").contains("Restore the backup"), "{error:#}");
         silently(
             db,
@@ -570,7 +577,7 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
                (SELECT 'Email thread' || chr(10) || '- **Message-Keys:** ' || string_agg(i.external_key, ', ') FROM context.record_imports i WHERE i.record_id = t.record_id)",
         )
         .await?;
-        back().await
+        cmd_revert(&owner, &to_before).await
     })
     .await
 }
