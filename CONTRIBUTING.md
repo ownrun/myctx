@@ -78,7 +78,7 @@ Read what [permissions](docs/permissions.md) and the [decisions](docs/decisions/
 ### Rules for docs
 
 - **Explain each fact in one place.** Search the [guides](docs/README.md) for it first, and link to it. Do not repeat what changes often, such as counts, defaults, and lists of crates, commands or SQL objects.
-- **Two guides follow the code.** Update [permissions](docs/permissions.md) with each change of a policy, grant, scope or MCP tool. Add a row to [actions](docs/actions.md) for each new console route or MCP action.
+- **Three guides follow the code.** Update [permissions](docs/permissions.md) with each change of a policy, grant, scope or MCP tool. Add a row to [actions](docs/actions.md) for each new console route or MCP action. Update [Assistant tools](docs/tools.md) with each change of an MCP tool.
 - **Steps for one release** go to the [changelog](CHANGELOG.md), not to a guide.
 - **Describe what stays.** Name a crate, not the folder where it is today, and do not describe what we are about to remove.
 - **Write short and simple sentences** that are exactly true. No em-dashes, smart quotes, arrows or emoji, also not in code.
