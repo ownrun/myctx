@@ -1,6 +1,6 @@
 # Let assistants work with connected accounts
 
-**Proposed.** This page says how it will work. [Building it](#building) says what is there already and what is missing.
+**Accepted.** Not built yet. This page says how it will work. [Building it](#building) says what is there already and what is missing.
 
 A user connects a mailbox, a Paperless server or a password manager to myctx once. From then on they work with it through their assistants, in the
 chat, and not by hand. The assistants never get the password that
@@ -22,7 +22,7 @@ For example, a user writes in the chat:
 | --- | --- |
 | "What did the school write about the trip?" | Finds the mail, pulls the whole thread and reads it |
 | "Keep that, with the form" | Imports the thread and its attachment into myctx |
-| "Say that we are coming" | Writes the answer. The user sees it and clicks **Send** |
+| "Say that we are coming" | Writes the answer and returns a link. The user opens it, sees the mail and clicks **Send** |
 | "Delete the old newsletters" | Returns a link to one list. The user opens it and allows all with one click |
 | "Get the password of the router" | Finds the entry and returns a link. The user allows it there and on their phone, and the assistant gets the password |
 
@@ -35,11 +35,12 @@ For example, a user writes in the chat:
 | Pull a whole thread | Without asking | - | - |
 | Import into myctx | Without asking | Without asking | - |
 | Save something new there | Without asking, as a draft | Without asking, as an upload from myctx | **Asks first, also on the phone,** for each new login |
-| Archive | Without asking | - | - |
+| Archive, or move back from the archive | Without asking | - | - |
 | Delete | **Asks first** | **Asks first** | - |
 | Send | **Asks first** | - | - |
 | Hide something from the list of new items, or show it again | Without asking | Without asking | - |
-| Test the connection, or start the sync if it is on | Without asking | Without asking | - |
+| Test the connection | Without asking | Without asking | - |
+| Start the sync, if it is on | Without asking | - | - |
 
 - **Without asking:** the assistant does it immediately, and the user sees changes afterwards in the [list](#rules).
 - **Asks first:** nothing happens until the user [allows it with a click](#12-what-does-asking-mean), every time.
@@ -101,8 +102,8 @@ page of the account lists these assistants, so the user sees who still has acces
 
 | | What |
 | --- | --- |
-| **Without asking** | Find and read everything in a mailbox or Paperless, also private mails and login codes, except what the user marked as sensitive in myctx. Find the entries of a password manager, without their secrets. Pull a thread, import, archive, save a draft, upload, and the other actions in [1.1](#11-what-a-connector-offers) that do not ask |
-| **Only if the user allows it** | Once: use an account that is set to Ask. Each time: move something to the trash, send a mail, read a secret from a password manager, save a new login there. For a time that the user chooses: read what is marked as sensitive |
+| **Without asking** | Find and read everything in a mailbox or Paperless, also private mails and login codes, except what the user marked as sensitive or deleted in myctx. Find the entries of a password manager, without their secrets. Pull a thread, import, archive, save a draft, upload, and the other actions in [1.1](#11-what-a-connector-offers) that do not ask |
+| **Only if the user allows it** | Until the user changes it: use an account that is set to Ask. Each time: move something to the trash, send a mail. Each time, also on the phone: read a secret from a password manager, save a new login there. For a time that the user chooses: read what is marked as sensitive |
 | **Only the user, by hand** | Enter the password of an account, change its settings, disconnect it, choose Allow, Ask or Deny |
 | **Not possible through myctx** | See the password with which myctx signs in to an account, delete for good, empty the trash of the other system, change its filters or forwarding, and all that is not in the table in [1.1](#11-what-a-connector-offers) |
 
@@ -115,7 +116,7 @@ assistant does elsewhere with something that it has read, and who clicks, if an 
 | --- | --- |
 | Keep one assistant out of one account | Sets this assistant to Ask or Deny on the page of the account |
 | Decide about each assistant that wants to use an account | Sets the account to Ask |
-| Let an assistant find and read, but change nothing | Sets its [level](../permissions.md#levels) to Find or Read |
+| Let an assistant find and read in accounts, but import and change nothing | Sets its [level](../permissions.md#levels) to Find or Read |
 | Keep an assistant out of all accounts | [Limits it to some records](../permissions.md#limits-set-by-the-person) |
 | Keep out all assistants that come later, until the user allows more | Turns on [**Limit new assistants**](../sharing.md#agent-access) |
 | Be asked before something in myctx is read | Marks it as sensitive |
@@ -129,13 +130,15 @@ there is a document in myctx, and the travel assistant can read it, unless the u
 
 - **A connector** knows one kind of system, such as mailboxes. **An account** is one mailbox or server that a user connected. These words replace
   "plugin", which sounds like something to install.
-- **A copy in myctx is a record like any other.** The user can mark it as sensitive. Then reading the original asks too, as today.
+- **A copy in myctx is a record like any other.** The user can mark it as sensitive. Then opening or importing the
+  original asks too, as today, and so does pulling a thread with it. If a record is in the trash of myctx, assistants do not see its original either.
 - **To upload a sensitive document,** an assistant needs an [approval](../permissions.md#approvals) to read it, as today. The upload itself does not ask again.
 - **The user sees every change** in the list of [what assistants did](0020-console-and-assistant-actions.md#actions-list), and a button there moves archived mail back to where it was.
-- **Of a password manager** an assistant sees [everything but the secrets](../permissions.md#use-passwords), as today. For that, myctx keeps an encrypted list of the entries, without
+- **Of a password manager** an assistant sees the names, websites, usernames and [some other fields](../permissions.md#use-passwords), but no secret, as today. It cannot
+  ask for a secret of an entry for which the password manager wants the master password again. The list of entries is saved encrypted in myctx, without
   secrets. The user loads and updates it with their phone.
-- **Delete means the trash of the other system.** If it has none, the assistant gives the user a link to the item, and the user
-  deletes it by hand.
+- **Delete means the trash of the other system.** If it has none, nothing asks: the assistant only gives the user a link to the item, and the user
+  deletes it there by hand.
 - **The automatic sync** stays as it is: off for a new account, and it can be turned on. It then imports mails by itself.
 - **Each change ends as done, failed or unknown.** If myctx stops while it sends a mail, nobody knows if the mail went
   out. Then the result is unknown, and myctx does not try again by itself, because the mail could go out twice. For the code, the rules for
@@ -171,14 +174,15 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 
 | Decision | Rule until now | New rule |
 | --- | --- | --- |
-| [0020, 1 and 4](0020-console-and-assistant-actions.md#plugins) | "Use plugins" and "Use passwords" each open all accounts of their kind to an assistant, and are off at first | Each account has a setting of its own: Allow, Ask or Deny. Each assistant sees all accounts |
+| [0020, 1 and 4](0020-console-and-assistant-actions.md#plugins) | "Use plugins" and "Use passwords" each open all accounts of their kind to an assistant, and are off at first | Each account has a setting of its own: Allow, Ask or Deny. An assistant sees all accounts, unless it is [limited to some records or unknown](#boundary) |
 | [0020, 1](0020-console-and-assistant-actions.md#decision) | Nothing else asks than what the five rules name | Sending a mail and saving a login ask too |
+| [0020, 2.2](0020-console-and-assistant-actions.md#limited) | An assistant can always ask for more rights | Not for an account that is set to Deny |
 | [0020, 2.5](0020-console-and-assistant-actions.md#actions-list) | Each entry in the list leads to where it can be undone | A mail that was sent cannot be taken back |
 | [0020, 3](0020-console-and-assistant-actions.md#one-click) | For most changes, the page shows what the server tried, and all of it happens or nothing | A change in another system cannot be tried, and each item has its own result |
 | [0021, 2.3](0021-crate-layering.md#23-what-a-person-can-check) | A plugin never sees our records | It gets the one text or file that goes to the other system |
 | [0021, 2.3, 2.4 and 3](0021-crate-layering.md#24-the-type-says-whose-rights-apply) | `myctx-records` makes every change that an assistant asks for, in the transaction of the click | For another system, the crate that runs the connectors makes the change. The click is one transaction and each result another |
-| [0021, 2.2 and 2.9](0021-crate-layering.md#22-one-question-for-each-crate) | A trait says what a plugin must be able to do | [Types](#types) say which actions each system has. The trait only passes them on |
-| [0021, 2.9](0021-crate-layering.md#29-plugins) | Giving something to another system needs a permission of its own. The word is "plugin" | An assistant that can use the account and has the level Edit can also send, with a click for each mail. The words are "connector" and "account" |
+| [0021, 2.2 and 2.9](0021-crate-layering.md#22-one-question-for-each-crate) | A trait says what a plugin must be able to do | [Types](#types) say which actions each system has. The host chooses the system by the type of the action |
+| [0021, 2.9](0021-crate-layering.md#29-plugins) | Giving something to another system needs a permission of its own. The word is "plugin" | An assistant that can use the account and has the level Edit can do that. The table in [1.1](#11-what-a-connector-offers) says when it asks. The words are "connector" and "account" |
 
 **After an upgrade,** for the accounts that are connected already:
 
@@ -209,10 +213,11 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 
 ## 6. Building it
 
-Assistants can already find, read and import, hide items, test, start the sync, and read a secret after the user allowed it. The rest is missing. Each step is useful alone:
+Assistants can already find, read and import, hide items or show them again, test, start the sync of a mailbox, and
+read a secret after the user allowed it. The rest is missing. Each step is useful alone:
 
 1. **The new words,** before version 1.0. The old names of the tools are refused, and the answer says the new ones.
-2. **Assistants see all accounts, and each account has Allow, Ask or Deny.** The two switches go away. The boundary in
+2. **Assistants see the accounts, and each account has Allow, Ask or Deny.** The two switches go away. The boundary in
    [1.3](#boundary) then moves to [permissions](../permissions.md), which says what is true today.
 3. **Mail:** pull a whole thread, archive, delete, save a draft. Today an assistant reads a thread mail by mail.
 4. **Paperless:** upload and delete.
@@ -233,6 +238,7 @@ pub enum MailAction {
     ReadThread(MailRef),
     Import(Vec<MailRef>),
     Archive(Vec<MailRef>),
+    Unarchive(Vec<MailRef>),
     SaveDraft(NewMail),
     Delete(Vec<MailRef>),
     Send(NewMail),
@@ -274,10 +280,13 @@ pub enum ItemResult { Done, Failed, Unknown }
 The names are a draft. Hiding an item, the test and the sync are left out here.
 
 - **`asks` is one `match` without a default case.** Who adds an action has to say there if it asks, or the code does not compile.
-- **An action that waits for a click is saved encrypted,** because it can hold a mail or a password. Today a request is saved as plain JSON.
+- **A mail or a password that waits for a click is saved encrypted.** The kind of the action and the IDs stay readable, because PostgreSQL checks them. Today
+  a request is saved as plain JSON.
 - **The setting of an account is a column,** and a table has the assistants with a setting of their own.
-- **A small trait stays** between `myctx-plugin-host` and the crate of each system, because the host does not use these crates. It takes the action of its
-  system and returns the results. It does not say what a system can do.
+- **`myctx-plugin-host` checks and prepares each action.** For an upload it reads the record with the rights of the assistant and hands over only the text or
+  the file. It also searches the saved list of a password manager.
+- **One small trait stays for each system,** because the host does not use the crates of the systems. Mail and Paperless take their action and return the
+  results. A password manager keeps its steps for the phone, as today.
 
 Tests will check each row of the table in [1.1](#11-what-a-connector-offers). In step 2 we also send mails with instructions to several assistants, to see which
 of them follow.
