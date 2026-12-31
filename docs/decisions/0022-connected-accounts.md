@@ -24,13 +24,14 @@ For example, a user writes in the chat:
 | "Keep that, with the form" | Imports the thread and its attachment into myctx |
 | "Say that we are coming" | Writes the answer. The user sees it and clicks **Send** |
 | "Delete the old newsletters" | Returns a link to one list. The user opens it and allows all with one click |
+| "Get the password of the router" | Finds the entry and returns a link. The user allows it there and on their phone, and the assistant gets the password |
 
 ### 1.1 What a connector offers
 
 | Action | Mailbox | Paperless | Password manager | Does it ask? |
 | --- | --- | --- | --- | --- |
 | Find | Yes | Yes | Yes | No |
-| Read | Yes | Yes | - | No |
+| Read a mail or a document | Yes | Yes | - | No |
 | Pull a whole thread | Yes | - | - | No |
 | Import into myctx | Yes | Yes | - | No |
 | Hide something from the list of new items, or show it again | Yes | Yes | - | No |
@@ -40,7 +41,7 @@ For example, a user writes in the chat:
 | Upload from myctx | - | Yes | - | No |
 | Delete | Yes | Yes | - | Every time |
 | Send | Yes | - | - | Every time |
-| See a password or another secret | - | - | Yes | Every time, and on the phone |
+| Read a secret, such as a password | - | - | Yes | Every time, and on the phone |
 
 A dash means that the connector does not offer it. Another connector can
 offer other actions, and says for each one if it asks.
@@ -54,7 +55,8 @@ The assistant returns a link. It opens a page of the console, the web pages of m
 
 - **To delete:** the whole list. The user can take items out, and allows the rest with one click.
 - **To send:** one mail, with its receivers and the whole text.
-- **To show a secret:** which one. After the click, the user also approves it on their phone. Each secret asks alone.
+- **To read a secret:** which one, and for which assistant. After the click, the user also approves it on their phone, because only the phone can unlock the
+  password manager. Then the assistant gets this one secret, once. myctx does not keep it, but it can stay in the chat. Each secret asks alone.
 
 ```mermaid
 flowchart TB
@@ -97,7 +99,7 @@ page of the account lists these assistants, so the user sees who still has acces
 | | What |
 | --- | --- |
 | **Allowed at once** | Find and read everything in a mailbox or Paperless, also private mails and login codes, except what the user marked as sensitive in myctx. Find the entries of a password manager, without their secrets. Pull a thread, import, archive, save a draft, upload, and the other actions in [1.1](#11-what-a-connector-offers) that do not ask |
-| **Only if the user allows it** | Once: use an account that is set to Ask. Each time: move something to the trash, send a mail, see a secret from a password manager. For a time that the user chooses: read what is marked as sensitive |
+| **Only if the user allows it** | Once: use an account that is set to Ask. Each time: move something to the trash, send a mail, read a secret from a password manager. For a time that the user chooses: read what is marked as sensitive |
 | **Only the user, by hand** | Enter the password of an account, change its settings, disconnect it, choose Allow, Ask or Deny |
 | **Not possible through myctx** | See the password with which myctx signs in to an account, delete for good, empty the trash of the other system, change its filters or forwarding, and all that is not in the table in [1.1](#11-what-a-connector-offers) |
 
@@ -201,7 +203,7 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 
 ## 6. Building it
 
-Assistants can already find, read and import, hide items, test, start the sync, and ask for a secret. The rest is missing. Each step is useful alone:
+Assistants can already find, read and import, hide items, test, start the sync, and read a secret after the user allowed it. The rest is missing. Each step is useful alone:
 
 1. **The new words,** before version 1.0. The old names of the tools are refused, and the answer says the new ones.
 2. **Assistants see all accounts, and each account has Allow, Ask or Deny.** The two switches go away. The boundary in
