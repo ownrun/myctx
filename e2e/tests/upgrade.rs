@@ -37,7 +37,7 @@ async fn an_upgrade_keeps_what_people_saved_and_who_may_open_it() -> Result<()> 
 
     let search = json!({"query": "boat"});
     let alice = Agent::connect(ALICE, &[]).await?;
-    let found = alice.call("search_records", search.clone()).await?["records"].take();
+    let found = alice.call("search", search.clone()).await?["groups"][0]["hits"].take();
     let finds = |id: &Value| {
         let mut records = found.as_array().into_iter().flatten();
         records.any(|record| record["id"] == *id)
@@ -54,7 +54,7 @@ async fn an_upgrade_keeps_what_people_saved_and_who_may_open_it() -> Result<()> 
 
     let bob = Agent::connect(BOB, &[]).await?;
     assert_eq!(
-        bob.call("search_records", search).await?["records"],
+        bob.call("search", search).await?["groups"][0]["hits"],
         json!([])
     );
     let refused = async |id: &Value| bob.call_refused("get_record", json!({"id": id})).await;
