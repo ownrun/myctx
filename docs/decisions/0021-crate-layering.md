@@ -72,7 +72,7 @@ flowchart TB
     P3 --> DB
     P3 --> P1
     ADM --> SCH
-    P2 --> SEAL
+    SCH --> SEAL
     P2 --> CALLER
     P1 --> TYPES
     WEB -. "HTTP" .-> ROU
@@ -143,7 +143,7 @@ Each promise needs only the crates in the last column, not the whole code.
 | Routes and tools cannot open a stored file without a check of who asks | They have no access to the file stores. They save new bytes and get files through one service, which asks PostgreSQL first | `myctx-transfers`, `database/sql/rules/` |
 | The code for documents cannot touch stored bytes | It has no access to the file store | `myctx-records` |
 | A file link does only what it was made for | All that works with a file link, also without sign-in, is in one crate | `myctx-transfers` |
-| A web address or a tool cannot use a key | Only services get the opened keys | `myctx-sealing`, `myctx-transactions` |
+| A web address or a tool cannot use a key | Only services get the opened keys. The server hands them out at the start | `myctx-sealing`, `deny.toml` |
 | A connector sees neither our records nor another login | It has no way to the database. It gets one login for one call | The crate of that connector |
 | Text from others cannot run code in the console | One crate turns it into plain parts and drops unsafe links. The console never inserts HTML | `myctx-markdown` |
 | A text that somebody saves shows a person the same as an assistant reads | The shared types refuse the rest, and an import marks it | `myctx-hidden-text`, `myctx-types` |

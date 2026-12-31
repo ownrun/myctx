@@ -3,14 +3,16 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_access::sharing::{CannotSee, cannot_see};
 use myctx_caller::ServiceError;
+use myctx_sealing::Keys;
 use myctx_transactions::tx::UserTx;
-use myctx_transactions::{Keys, RowTimestamp, RowValidated, from_sqlx};
+use myctx_transactions::{RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     RecordPrefix, RecordText, RecordUuid, Sha256Hex, SpaceName, UploadFilename, VersionUuid,
 };
 use sqlx::Row;
 
 use crate::files::place::{UploadPlace, current_file, file_to_replace, require_document};
+use crate::texts::{stored_text, text};
 
 /// A file after an upload.
 #[derive(Debug, Clone)]
@@ -76,7 +78,7 @@ pub async fn add_contents(
             let title = place.file_name(&filename, &mime_type)?;
             // The encrypted text belongs to its record, so choose the ID here.
             let id = RecordUuid::now_v7();
-            let body = keys.stored_text(id, *sensitive, description)?;
+            let body = stored_text(keys, id, *sensitive, description)?;
             sqlx::query(
                 "SELECT context.add_record('file', coalesce($1, context.acting_user()), $2, $3, p_prefix => $4,
                    p_sensitive => $5, p_mime => $6, p_checksum => $7, p_version => $8, p_attach_to => $9,
@@ -201,7 +203,7 @@ pub async fn uploaded_file(
         prefix: row.validated("prefix")?,
         sensitive: row.get("sensitive"),
         filename: row.get("title"),
-        description: keys.text(file.id, &row)?.unwrap_or_default(),
+        description: text(keys, file.id, &row)?.unwrap_or_default(),
         mime_type,
         size_bytes,
         checksum,

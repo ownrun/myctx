@@ -18,6 +18,7 @@ use myctx_connector_imap::{
     ImapTransport as _, LiveImapTransport, check_login, settings_of, validate_and_normalize,
 };
 use myctx_records::signals::Signals;
+use myctx_records::texts::key_error;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::FileStore;
 use myctx_types::{
@@ -168,7 +169,7 @@ pub async fn upsert_connected_account(
         enabled_users,
     } = connect_database(&pool_options(&config)?, config.secrets.main_key.as_ref()).await?;
     // Before the login goes to the other server.
-    keys.require_for_logins()?;
+    keys.require_for_logins().map_err(key_error)?;
 
     let Some(owner_user) = enabled_users.iter().find(|u| {
         if let Some(uid) = parsed_uid {

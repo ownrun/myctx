@@ -7,10 +7,10 @@ use myctx_access::{
 };
 use myctx_caller::{Caller, ServiceError};
 use myctx_records::documents::links::load_document_links_by_dir;
+use myctx_records::texts::text;
+use myctx_sealing::Keys;
 use myctx_transactions::tx::UserTx;
-use myctx_transactions::{
-    Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids,
-};
+use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     DocumentLinkDirection, LinkRelation, RecordKind, RecordUuid, RelatedDocumentKind, SpaceName,
 };
@@ -109,7 +109,7 @@ pub async fn load_in_tx(
     check_access_once(tx).await?;
     let target_space: String = target.get("space");
     // Only someone who may read the text learns what it refers to.
-    let target_body = keys.text(document_id, &target)?;
+    let target_body = text(keys, document_id, &target)?;
     let target_tags: Vec<String> = target.get("tags");
     let target_external_key: Option<String> = target.get("external_key");
 

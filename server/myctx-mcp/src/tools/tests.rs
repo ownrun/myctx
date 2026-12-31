@@ -5,7 +5,7 @@ use anyhow::Context as _;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_records::signals::Signals;
-use myctx_transactions::Keys;
+use myctx_sealing::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::FileStore;
 use myctx_transfers::options::FileOptions;

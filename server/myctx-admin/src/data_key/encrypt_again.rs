@@ -5,8 +5,10 @@ use anyhow::{Context as _, Result};
 use jiff_sqlx::ToSqlx as _;
 use myctx_connector_host::Connectors;
 use myctx_connector_host::store::parse_connected_account_row;
+use myctx_records::texts::{RowSealed as _, key_error};
 use myctx_sealing::KeyId;
-use myctx_transactions::{Keys, RowEntityUuid as _, RowTimestamp as _, RowValidated as _};
+use myctx_sealing::Keys;
+use myctx_transactions::{RowEntityUuid as _, RowTimestamp as _};
 use myctx_types::{RecordUuid, VersionUuid};
 use sqlx::{AssertSqlSafe, Executor as _, PgConnection};
 use uuid::Uuid;
@@ -110,6 +112,7 @@ async fn texts(tx: &mut PgConnection, from: &Keys, to: &Keys) -> Result<usize> {
             let new = from
                 .open_text(record, &old)
                 .and_then(|text| to.seal_text(record, &text))
+                .map_err(key_error)
                 .with_context(|| format!("a text of the record {record} does not open"))?;
             if new == old {
                 continue;
@@ -200,6 +203,7 @@ async fn uploads(tx: &mut PgConnection, from: &Keys, to: &Keys) -> Result<usize>
         let new = from
             .open_upload(file, &old)
             .and_then(|description| to.seal_upload(file, &description))
+            .map_err(key_error)
             .with_context(|| format!("the description of the upload {file} does not open"))?;
         if new != old {
             sqlx::query("UPDATE mcp.blob_uploads SET sealed_description = $2 WHERE file_id = $1")

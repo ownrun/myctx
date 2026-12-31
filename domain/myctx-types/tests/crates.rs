@@ -26,11 +26,13 @@ struct FoundCrate {
 /// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-transactions`. The
 /// file stores and their keys count too, because a store does not check who reads. All names that end with `BlobStore`
 /// belong to them.
-const DATABASE: [&str; 14] = [
+const DATABASE: [&str; 16] = [
+    "DataKey",
     "DbPools",
     "EncryptedStore",
     "Executor",
     "Keys",
+    "OpenedKey",
     "PgConnection",
     "PgExecutor",
     "PgPool",
@@ -155,7 +157,7 @@ fn gives_database(code: &str) -> Vec<String> {
                     gives.trim_end_matches("BlobStore")
                 }
             } else if item.starts_with("pub use ")
-                && ["myctx_blobs", "myctx_transactions", "sqlx"]
+                && ["myctx_blobs", "myctx_sealing", "myctx_transactions", "sqlx"]
                     .iter()
                     .any(|all| item.contains(all))
             {
@@ -524,7 +526,7 @@ fn tests_are_left_out(#[case] code: &str, #[case] expected: &str) {
 #[rstest]
 #[case::field("pub struct Files {\n    pub pools: DbPools,\n}", true)]
 #[case::field_of_a_tuple("pub struct Files(pub Arc<DbPools>);", true)]
-#[case::result("pub fn keys(&self) -> &myctx_transactions::Keys {", true)]
+#[case::result("pub fn keys(&self) -> &myctx_sealing::Keys {", true)]
 #[case::result_on_its_own_line(
     "pub async fn begin(\n    pools: &DbPools,\n) -> Result<UserTx, ServiceError> {",
     true
@@ -550,6 +552,7 @@ fn tests_are_left_out(#[case] code: &str, #[case] expected: &str) {
 #[case::keys_of_a_store("pub keys: Arc<StoreKeys>,", true)]
 #[case::whole_crate("pub use sqlx;", true)]
 #[case::glob("pub use myctx_transactions::*;", true)]
+#[case::glob_of_keys("pub use myctx_sealing::*;", true)]
 #[case::module("pub use myctx_transactions::db;", true)]
 #[case::as_ref("impl AsRef<DbPools> for Records {", true)]
 #[case::borrow(

@@ -5,8 +5,9 @@ use jiff_sqlx::ToSqlx;
 use myctx_access::{MemberOrder, load_document_acl_rows};
 use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
 use myctx_hidden_text::{first_hidden, without_noise};
+use myctx_sealing::Keys;
 use myctx_transactions::tx::UserTx;
-use myctx_transactions::{Keys, RowEntityUuid, RowTimestamp, RowValidated, StoredText, from_sqlx};
+use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     DocumentTitle, ExternalKey, RecordKind, RecordLevel, RecordPrefix, RecordText, RecordTitle,
     RecordUuid, SpaceName,
@@ -19,6 +20,7 @@ use uuid::Uuid;
 use super::archive::{check_edit, lock_record};
 use crate::Records;
 use crate::signals::Signals;
+use crate::texts::{StoredText, stored_text};
 
 /// Fields a save under a key may leave out. An omitted field keeps its stored value.
 #[derive(Debug, Default)]
@@ -206,7 +208,7 @@ async fn save_fields(
     let body = patch
         .body
         .clone()
-        .map(|body| keys.stored_text(id, before.get("sensitive"), body))
+        .map(|body| stored_text(keys, id, before.get("sensitive"), body))
         .transpose()?;
     let saved: i32 =
         sqlx::query_scalar("SELECT context.save_record($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)")
@@ -470,7 +472,7 @@ pub async fn upsert_document(
                 }
                 let id = RecordUuid::now_v7();
                 let body = fields.body.unwrap_or_default();
-                let body = keys.stored_text(id, sensitive, body)?;
+                let body = stored_text(&keys, id, sensitive, body)?;
                 let id: Option<Uuid> = sqlx::query_scalar(
                     "SELECT context.add_record(
                        p_kind => 'document', p_space => $1, p_title => $2, p_body => $3, p_tags => $4,

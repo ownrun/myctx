@@ -9,8 +9,9 @@ use myctx_caller::ServiceError;
 use myctx_config::load_main_key;
 use myctx_connector_host::store::{ConnectedAccountRecord, parse_connected_account_row};
 use myctx_connector_host::{Connectors, LoginBinding};
+use myctx_sealing::Keys;
 use myctx_secret::SecretText;
-use myctx_transactions::{Keys, RowTimestamp, RowValidated, format_ts};
+use myctx_transactions::{RowTimestamp, RowValidated, format_ts};
 use myctx_types::{CircleName, DisplayName, OidcIssuer, OidcSubject, RecordKind, UserId, Username};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
@@ -1348,7 +1349,7 @@ pub async fn merge_users(
     .fetch_one(pool)
     .await?;
     let keys = if has_connected_accounts {
-        Keys::load(pool, main_key).await?
+        myctx_schema::load_keys(pool, main_key).await?
     } else {
         Keys::default()
     };

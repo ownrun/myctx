@@ -5,7 +5,7 @@ use myctx_caller::{ErrorCode, ServiceError};
 use myctx_connector_host::sync::ConnectedAccountSyncEngine;
 use myctx_identity::options::ProviderOptions;
 use myctx_records::signals::Signals;
-use myctx_transactions::Keys;
+use myctx_sealing::Keys;
 use myctx_types::ProviderRegistrationMode;
 use uuid::Uuid;
 

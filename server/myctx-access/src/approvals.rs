@@ -5,8 +5,7 @@ use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_transactions::tx::UserTx;
 use myctx_transactions::{
-    RowEntityUuid, RowTimestamp, RowValidated, StoredText, collect_entity_uuids, from_sqlx,
-    to_raw_uuids,
+    RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
 };
 use myctx_types::{
     AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, CircleName, QuestionUuid,
@@ -15,6 +14,7 @@ use myctx_types::{
 };
 use serde::Deserialize;
 use sqlx::Row;
+use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 
 use crate::Access;
@@ -144,16 +144,16 @@ pub struct ApprovedRecord {
 /// for an empty one.
 pub struct SealedApprovedRecord {
     record: ApprovedRecord,
-    text: StoredText,
+    row: PgRow,
 }
 
 impl SealedApprovedRecord {
-    /// `open_text` opens the text of the record with this ID.
+    /// `open_text` reads the text of the record with this ID from the columns `body` and `sealed`.
     pub fn open(
         mut self,
-        open_text: impl FnOnce(RecordUuid, &StoredText) -> Result<RecordText, ServiceError>,
+        open_text: impl FnOnce(RecordUuid, &PgRow) -> Result<RecordText, ServiceError>,
     ) -> Result<ApprovedRecord, ServiceError> {
-        self.record.body = open_text(self.record.record_id, &self.text)?;
+        self.record.body = open_text(self.record.record_id, &self.row)?;
         Ok(self.record)
     }
 }
@@ -192,10 +192,7 @@ pub async fn read_approved(
                     change_reason: row.get("change_reason"),
                     replaced_at: row.opt_timestamp("replaced_at"),
                 };
-                Ok::<_, ServiceError>(SealedApprovedRecord {
-                    record,
-                    text: StoredText::from_row(&row, "body")?,
-                })
+                Ok::<_, ServiceError>(SealedApprovedRecord { record, row })
             })
             .transpose()?;
     if approved.is_none() && version.is_some() {

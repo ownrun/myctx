@@ -4,8 +4,9 @@ use core::fmt;
 use jiff::Timestamp;
 use myctx_access::sharing::{CannotSee, cannot_see_new};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_sealing::Keys;
 use myctx_transactions::tx::UserTx;
-use myctx_transactions::{Keys, RowEntityUuid, RowValidated, StoredText, from_sqlx};
+use myctx_transactions::{RowEntityUuid, RowValidated, from_sqlx};
 use myctx_types::{
     RecordKind, RecordLevel, RecordPrefix, RecordText, RecordTitle, RecordUuid, SpaceName, Tag,
     UploadFilename, Username, VersionUuid,
@@ -16,6 +17,7 @@ use uuid::Uuid;
 
 use crate::Records;
 use crate::documents::save::{aliases_refused, normalize_search_aliases};
+use crate::texts::{StoredText, key_error};
 
 /// What a new file can have besides its place, contents and text, like a new document.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,7 +243,7 @@ impl UploadPlace {
         Ok(match self {
             Self::New {
                 sensitive: true, ..
-            } => StoredText::Sealed(keys.seal_upload(file, &description)?),
+            } => StoredText::Sealed(keys.seal_upload(file, &description).map_err(key_error)?),
             Self::New { .. } => StoredText::Readable(description),
             Self::Replace { .. } => StoredText::Readable(RecordText::default()),
         })
