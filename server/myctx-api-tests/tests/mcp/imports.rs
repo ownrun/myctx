@@ -714,9 +714,14 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     let found = env.tool_ok(&jwt, find, json!({})).await?;
     assert_eq!(found["not_searched"], slow, "{found}");
     assert!(found.get("not_connected").is_none(), "{found}");
-    // An app that may only read files does not hear of the mailbox.
+    // An app that may only read files does not hear of the mailbox, if the server takes such a sign-in.
     let files_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "vault:read")?;
-    let found = env.tool_ok(&files_only, find, json!({})).await?;
+    let mut config = (*env.config).clone();
+    config.auth.external_as.required_scopes = vec!["vault:read".into()];
+    let found = env
+        .tool_on_replica(config.into(), &files_only, find, json!({}))
+        .await?;
+    assert_eq!(found["groups"][0]["state"], "ok", "{found}");
     assert!(found.get("not_searched").is_none(), "{found}");
     let scans = json!({ "in": ["connected_files"] });
     let scans = env.tool_ok(&jwt, find, scans).await?;
