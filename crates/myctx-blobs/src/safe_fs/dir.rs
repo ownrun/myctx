@@ -765,20 +765,15 @@ impl Drop for SafeEntryGuard {
 pub struct OpenedOrCreatedRootDir {
     /// Pinned non-symlink directory descriptor for `<root>`.
     pub dir: SafeDir,
-    /// `true` ONLY when this invocation's own leaf `mkdirat` call returned `Ok(())`
-    /// (never `true` if the leaf already existed or raced with `EEXIST`).
-    pub leaf_created: bool,
+    /// Only if this call made the folder itself, not if it was there already or somebody else was faster.
     created_leaf_parent: Option<(OwnedFd, OsString)>,
 }
 
 impl OpenedOrCreatedRootDir {
     /// Remove the empty leaf directory ONLY if this invocation's own leaf `mkdirat` created it,
-    /// using the pinned parent directory descriptor. Returns `Ok(false)` when `leaf_created` is
-    /// `false` or the entry is already absent.
+    /// using the pinned parent directory descriptor. Returns `Ok(false)` if it did not, or the
+    /// entry is already absent.
     pub fn remove_created_leaf(&mut self) -> io::Result<bool> {
-        if !self.leaf_created {
-            return Ok(false);
-        }
         let Some((parent_fd, leaf_name)) = self.created_leaf_parent.take() else {
             return Ok(false);
         };
@@ -797,7 +792,7 @@ impl OpenedOrCreatedRootDir {
     /// Enforce mode `0700` on `<root>` and durably sync `<root>` when this invocation created it.
     pub fn finalize_0700(self) -> Result<SafeDir, DirError> {
         self.dir.ensure_mode_0700()?;
-        if self.leaf_created {
+        if self.created_leaf_parent.is_some() {
             self.dir.synced()?;
         }
         Ok(self.dir)
@@ -845,7 +840,6 @@ where
             let dir = SafeDir::from_opened_dir_fd(fd, root.to_path_buf(), false)?;
             return Ok(OpenedOrCreatedRootDir {
                 dir,
-                leaf_created: false,
                 created_leaf_parent: None,
             });
         }
@@ -888,7 +882,6 @@ where
         let dir = SafeDir::from_opened_dir_fd(fd, root.to_path_buf(), false)?;
         return Ok(OpenedOrCreatedRootDir {
             dir,
-            leaf_created: false,
             created_leaf_parent: None,
         });
     }
@@ -903,7 +896,6 @@ where
     .map_err(|err| DirError::io("opening existing ancestor directory", ancestor, err))?;
     let cur_path = ancestor.to_path_buf();
     let mut before_leaf = Some(before_leaf_mkdir);
-    let mut leaf_created = false;
     let mut created_leaf_parent: Option<(OwnedFd, OsString)> = None;
 
     let (leaf_fd, _) = missing_components.iter().enumerate().try_fold(
@@ -931,11 +923,8 @@ where
                 Mode::empty(),
             )
             .map_err(|err| DirError::io(OPENING, &next_path, err))?;
-            if is_leaf {
-                leaf_created = created_this;
-                if created_this {
-                    created_leaf_parent = Some((parent_fd, comp.clone()));
-                }
+            if is_leaf && created_this {
+                created_leaf_parent = Some((parent_fd, comp.clone()));
             }
             Ok((child_fd, next_path))
         },
@@ -943,7 +932,6 @@ where
     let dir = SafeDir::from_opened_dir_fd(leaf_fd, root.to_path_buf(), false)?;
     Ok(OpenedOrCreatedRootDir {
         dir,
-        leaf_created,
         created_leaf_parent,
     })
 }

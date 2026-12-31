@@ -142,7 +142,6 @@ mod tests {
             min_next_gen: 3,
             commitment: GenerationCommitment::try_new("b".repeat(64))?,
             envelope_location: "/srv/enc/keys/gen-2.age".to_string(),
-            marker_present: true,
             marker_initial_store_name: Some(StoreName::parse_strict("local_enc")?),
         };
         let snippet = render_keys_inspect_snippet(
@@ -177,7 +176,6 @@ mod tests {
             min_next_gen: 2,
             commitment: GenerationCommitment::try_new("b".repeat(64))?,
             envelope_location: "/srv/old/keys/gen-1.age".to_owned(),
-            marker_present: false,
             marker_initial_store_name: None,
         };
         [

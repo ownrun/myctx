@@ -455,19 +455,18 @@ fn create_root_dir_creates_multi_level_ancestors_and_propagates_parent_open_erro
 fn open_or_create_root_dir_tracks_eexist_without_chmod_or_removal() -> Result<()> {
     let base = TestTempDir::new("safefs-eexist-race")?;
 
-    // 1. Pre-existing 0755 directory: leaf_created == false, mode preserved, no removal.
+    // 1. Pre-existing 0755 directory: mode preserved, no removal.
     let existing = base.join("existing");
     fs::create_dir(&existing)?;
     fs::set_permissions(&existing, fs::Permissions::from_mode(0o755))?;
     let mut opened_existing = open_or_create_root_dir_and_sync_parent(&existing)?;
-    assert!(!opened_existing.leaf_created);
     assert_eq!(fs::metadata(&existing)?.permissions().mode() & 0o777, 0o755);
     assert!(!opened_existing.remove_created_leaf()?);
     assert!(existing.exists());
 
     // 2. Concurrent creation race: initial openat gets ENOENT, then another actor creates
     //    the leaf with mode 0755 right before our leaf mkdirat (which observes EEXIST).
-    //    Must report leaf_created == false, MUST NOT chmod before validation, and MUST NOT
+    //    MUST NOT chmod before validation, and MUST NOT
     //    remove the directory on cleanup.
     let raced = base.join("raced_leaf");
     let raced_clone = raced.clone();
@@ -475,10 +474,6 @@ fn open_or_create_root_dir_tracks_eexist_without_chmod_or_removal() -> Result<()
         fs::create_dir(&raced_clone)?;
         fs::set_permissions(&raced_clone, fs::Permissions::from_mode(0o755))
     })?;
-    assert!(
-        !opened_raced.leaf_created,
-        "EEXIST on leaf mkdirat must report leaf_created = false"
-    );
     assert_eq!(
         fs::metadata(&raced)?.permissions().mode() & 0o777,
         0o755,
@@ -502,10 +497,9 @@ fn open_or_create_root_dir_tracks_eexist_without_chmod_or_removal() -> Result<()
     assert!(raced.exists());
     assert_eq!(fs::metadata(&raced)?.permissions().mode() & 0o777, 0o755);
 
-    // 3. Genuine leaf creation: leaf_created == true, and remove_created_leaf removes it.
+    // 3. Genuine leaf creation: remove_created_leaf removes it.
     let fresh = base.join("fresh_leaf");
     let mut opened_fresh = open_or_create_root_dir_and_sync_parent(&fresh)?;
-    assert!(opened_fresh.leaf_created);
     assert!(fresh.exists());
     assert!(opened_fresh.remove_created_leaf()?);
     assert!(!fresh.exists());

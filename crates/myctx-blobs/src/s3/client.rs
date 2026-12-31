@@ -125,7 +125,6 @@ impl S3Client {
         &self,
         key: &str,
         body: Bytes,
-        content_type: Option<&str>,
         condition: PutCondition,
     ) -> Result<PutObjectOutput, S3Error> {
         let is_conditional = !matches!(condition, PutCondition::None);
@@ -142,10 +141,8 @@ impl S3Client {
             let body = body.clone();
             let cond = condition_header.clone();
             async move {
-                let mut extra_headers = Vec::new();
-                if let Some(ct) = content_type {
-                    extra_headers.push(("content-type", ct.to_string()));
-                }
+                let mut extra_headers =
+                    vec![("content-type", "application/octet-stream".to_string())];
                 if self.sse == S3SseMode::Aes256 {
                     extra_headers.push(("x-amz-server-side-encryption", "AES256".to_string()));
                 }
@@ -243,14 +240,12 @@ impl S3Client {
                     }
                     None => None,
                 };
-                let last_modified = parse_last_modified(headers);
 
                 Ok(new_get_object_output(
                     status,
                     etag,
                     content_length,
                     content_range,
-                    last_modified,
                     self.request_timeout,
                     resp,
                 ))
@@ -279,11 +274,9 @@ impl S3Client {
                 S3Error::Protocol(format!("HeadObject for {key} missing Content-Length"))
             })?;
             let etag = extract_optional_etag(headers)?;
-            let last_modified = parse_last_modified(headers);
             Ok(Some(HeadObjectOutput {
                 content_length,
                 etag,
-                last_modified,
             }))
         })
         .await
@@ -305,16 +298,9 @@ impl S3Client {
     }
 
     /// 5. `CreateMultipartUpload`: `POST /<key>?uploads`, returning `UploadId`.
-    pub async fn create_multipart_upload(
-        &self,
-        key: &str,
-        content_type: Option<&str>,
-    ) -> Result<String, S3Error> {
+    pub async fn create_multipart_upload(&self, key: &str) -> Result<String, S3Error> {
         self.retry_loop(|| async move {
-            let mut extra_headers = Vec::new();
-            if let Some(ct) = content_type {
-                extra_headers.push(("content-type", ct.to_string()));
-            }
+            let mut extra_headers = vec![("content-type", "application/octet-stream".to_string())];
             if self.sse == S3SseMode::Aes256 {
                 extra_headers.push(("x-amz-server-side-encryption", "AES256".to_string()));
             }
@@ -918,14 +904,6 @@ fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
     s.parse::<u64>()
         .ok()
         .map(|secs| Duration::from_secs(secs).min(MAX_BACKOFF))
-}
-
-pub fn parse_last_modified(headers: &HeaderMap) -> Option<SystemTime> {
-    let val = headers.get(http::header::LAST_MODIFIED)?;
-    let s = val.to_str().ok()?.trim();
-    httpdate::parse_http_date(s)
-        .ok()
-        .or_else(|| s.parse::<jiff::Timestamp>().ok()?.try_into().ok())
 }
 
 async fn read_bounded_xml_body(

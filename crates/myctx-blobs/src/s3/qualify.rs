@@ -60,7 +60,6 @@ pub async fn run_s3_provider_qualification(
             .put_object(
                 &cas_key,
                 Bytes::from_static(b"v1-payload-bytes"),
-                Some("application/octet-stream"),
                 PutCondition::IfNoneMatchStar,
             )
             .await
@@ -71,7 +70,6 @@ pub async fn run_s3_provider_qualification(
                     .put_object(
                         &cas_key,
                         Bytes::from_static(b"overwrite-attempt"),
-                        None,
                         PutCondition::IfNoneMatchStar,
                     )
                     .await
@@ -88,7 +86,6 @@ pub async fn run_s3_provider_qualification(
                     .put_object(
                         &cas_key,
                         Bytes::from_static(b"stale-cas"),
-                        None,
                         PutCondition::IfMatch(stale_etag.to_string()),
                     )
                     .await
@@ -105,7 +102,6 @@ pub async fn run_s3_provider_qualification(
                     .put_object(
                         &cas_key,
                         v2_bytes.clone(),
-                        Some("application/octet-stream"),
                         PutCondition::IfMatch(put1.etag.clone()),
                     )
                     .await
@@ -122,7 +118,6 @@ pub async fn run_s3_provider_qualification(
                     .put_object(
                         &cas_key,
                         Bytes::from_static(b"v1-payload-bytes"),
-                        Some("application/octet-stream"),
                         PutCondition::None,
                     )
                     .await
@@ -131,7 +126,6 @@ pub async fn run_s3_provider_qualification(
                     .put_object(
                         &cas_key,
                         v2_bytes.clone(),
-                        Some("application/octet-stream"),
                         PutCondition::None,
                     )
                     .await
@@ -213,7 +207,7 @@ pub async fn run_s3_provider_qualification(
         let p2_bytes = Bytes::from(vec![0xBBu8; non_final_len]);
         let p3_bytes = Bytes::from(vec![0xCCu8; 256]);
         let upload_id = client
-            .create_multipart_upload(&mpu_key, Some("application/octet-stream"))
+            .create_multipart_upload(&mpu_key)
             .await
             .context("qualification: CreateMultipartUpload failed")?;
         open_mpu = Some((mpu_key.clone(), upload_id.clone()));
@@ -250,7 +244,7 @@ pub async fn run_s3_provider_qualification(
 
         // 10. AbortMultipartUpload (+ idempotent second abort tolerating NoSuchUpload)
         let abort_uid = client
-            .create_multipart_upload(&abort_key, None)
+            .create_multipart_upload(&abort_key)
             .await
             .context("qualification: CreateMultipartUpload for abort failed")?;
         open_mpu = Some((abort_key.clone(), abort_uid.clone()));
@@ -277,12 +271,12 @@ pub async fn run_s3_provider_qualification(
             page.objects.into_iter().for_each(|obj| {
                 listed_keys.push(obj.key);
             });
-            if !page.is_truncated {
+            cursor = page.next_continuation_token;
+            if cursor.is_none() {
                 break;
             }
-            cursor = page.next_continuation_token;
-            if cursor.is_none() || pages > 10 {
-                anyhow::bail!("qualification: ListObjectsV2 truncated without valid continuation token");
+            if pages > 10 {
+                anyhow::bail!("qualification: ListObjectsV2 has more pages than files");
             }
         }
         listed_keys.sort();

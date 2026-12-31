@@ -222,7 +222,6 @@ pub struct PutObjectOutput {
 pub struct HeadObjectOutput {
     pub content_length: u64,
     pub etag: Option<String>,
-    pub last_modified: Option<SystemTime>,
 }
 
 /// Output of `GetObject` (metadata + streaming body).
@@ -231,7 +230,6 @@ pub struct GetObjectOutput {
     pub etag: Option<String>,
     pub content_length: Option<u64>,
     pub content_range: Option<ContentRangeHeader>,
-    pub last_modified: Option<SystemTime>,
     request_timeout: Duration,
     stream_timeout: Duration,
     response: reqwest::Response,
@@ -242,7 +240,6 @@ pub fn new_get_object_output(
     etag: Option<String>,
     content_length: Option<u64>,
     content_range: Option<ContentRangeHeader>,
-    last_modified: Option<SystemTime>,
     request_timeout: Duration,
     response: reqwest::Response,
 ) -> GetObjectOutput {
@@ -252,7 +249,6 @@ pub fn new_get_object_output(
         etag,
         content_length,
         content_range,
-        last_modified,
         request_timeout,
         stream_timeout,
         response,
@@ -266,7 +262,6 @@ impl fmt::Debug for GetObjectOutput {
             .field("etag", &self.etag)
             .field("content_length", &self.content_length)
             .field("content_range", &self.content_range)
-            .field("last_modified", &self.last_modified)
             .finish()
     }
 }
@@ -372,7 +367,6 @@ pub struct CompleteMultipartOutput {
 pub struct S3ListedObject {
     pub key: String,
     pub size: u64,
-    pub etag: Option<String>,
     pub last_modified: SystemTime,
 }
 
@@ -380,7 +374,7 @@ pub struct S3ListedObject {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListObjectsV2Output {
     pub objects: Vec<S3ListedObject>,
-    pub is_truncated: bool,
+    /// `None` on the last page.
     pub next_continuation_token: Option<String>,
 }
 

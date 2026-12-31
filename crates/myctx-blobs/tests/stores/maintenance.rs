@@ -541,7 +541,6 @@ async fn an_interrupted_init_can_be_finished() -> Result<()> {
         let inspected = run_keys_inspect(&setup, 1, &identities).await?;
         assert_eq!(inspected.store_id, first.store_id);
         assert_eq!(inspected.commitment, first.commitment);
-        assert_eq!(inspected.marker_present, name.is_some());
         assert_eq!(inspected.marker_initial_store_name.as_ref(), name);
         Ok(())
     };

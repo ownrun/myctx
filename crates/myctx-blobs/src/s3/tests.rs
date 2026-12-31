@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use futures_util::StreamExt as _;
-use http::{HeaderMap, HeaderValue, StatusCode};
+use http::StatusCode;
 use myctx_test_stores::MockS3Server;
 use myctx_types::{BlobId, S3Bucket, S3Prefix, S3Region};
 use rstest::rstest;
@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 
 use super::*;
 use crate::options::{S3AccessKeyId, S3Connection, S3Credentials, S3SecretAccessKey, S3SseMode};
-use crate::s3::client::{normalize_etag, parse_last_modified};
+use crate::s3::client::normalize_etag;
 use crate::s3::types::{
     ContentRangeHeader, MAX_STREAM_DOWNLOAD_TIMEOUT, MIN_STREAM_DOWNLOAD_TIMEOUT,
     compute_stream_download_timeout,
@@ -100,7 +100,7 @@ fn a_content_range_must_fit_together(#[case] raw: &str, #[case] expected: Option
 }
 
 #[test]
-fn xml_serde_handles_error_root_interleaved_delete_result_and_httpdate() -> Result<()> {
+fn xml_serde_handles_error_root_and_interleaved_delete_result() -> Result<()> {
     // Only top-level <Error> matches try_parse_s3_xml_error (not CompleteMultipartUploadResult)
     let ok_complete = r#"<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUploadResult><ETag>"abc"</ETag></CompleteMultipartUploadResult>"#;
     assert!(try_parse_s3_xml_error(ok_complete, StatusCode::OK, None).is_none());
@@ -135,26 +135,6 @@ fn xml_serde_handles_error_root_interleaved_delete_result_and_httpdate() -> Resu
         std::str::from_utf8(&del_req)?,
         "<Delete><Quiet>false</Quiet><Object><Key>a&amp;b</Key></Object></Delete>"
     );
-
-    // parse_last_modified supports all RFC 9110 HTTP-date formats via httpdate
-    [
-        "Sun, 06 Nov 1994 08:49:37 GMT",
-        "Sunday, 06-Nov-94 08:49:37 GMT",
-        "Sun Nov  6 08:49:37 1994",
-    ]
-    .into_iter()
-    .try_for_each(|date_str| {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            http::header::LAST_MODIFIED,
-            HeaderValue::from_str(date_str)?,
-        );
-        assert!(
-            parse_last_modified(&headers).is_some(),
-            "failed on {date_str}"
-        );
-        anyhow::Ok(())
-    })?;
     Ok(())
 }
 
@@ -174,7 +154,6 @@ async fn conditional_put_object_does_not_retry_on_ambiguous_500() -> Result<()> 
         .put_object(
             "prod/keys/gen-1.age",
             Bytes::from_static(b"envelope"),
-            None,
             PutCondition::IfNoneMatchStar,
         )
         .await
@@ -342,7 +321,7 @@ async fn a_streamed_part_may_take_longer_than_the_request_timeout() -> Result<()
         test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 120)?;
     let key = "prod/blobs/part";
     let upload_id = S3Client::new(&connection, &creds)?
-        .create_multipart_upload(key, None)
+        .create_multipart_upload(key)
         .await?;
 
     connection.request_timeout = Duration::from_millis(200);
@@ -417,9 +396,7 @@ async fn a_failure_of_s3_is_tried_again_or_reported() -> Result<()> {
     let client = S3Client::new(&connection, &login)?;
 
     // 1. HTTP 200 OK with <Error> XML on CompleteMultipartUpload detected as error
-    let uid = client
-        .create_multipart_upload("r2/http200-err", None)
-        .await?;
+    let uid = client.create_multipart_upload("r2/http200-err").await?;
     let p = client
         .upload_part("r2/http200-err", &uid, 1, Bytes::from_static(b"final-part"))
         .await?;
@@ -448,7 +425,6 @@ async fn a_failure_of_s3_is_tried_again_or_reported() -> Result<()> {
         .put_object(
             "r2/retry-ok",
             Bytes::from_static(b"retried-payload"),
-            None,
             PutCondition::IfNoneMatchStar,
         )
         .await?;
@@ -469,7 +445,6 @@ async fn a_failure_of_s3_is_tried_again_or_reported() -> Result<()> {
         .put_object(
             "r2/fail-del",
             Bytes::from_static(b"sticky"),
-            None,
             PutCondition::None,
         )
         .await?;
@@ -482,4 +457,33 @@ async fn a_failure_of_s3_is_tried_again_or_reported() -> Result<()> {
     assert_eq!(del.errors[0].key, "r2/fail-del");
     assert_eq!(del.errors[0].code, "AccessDenied");
     Ok(())
+}
+
+#[rstest]
+#[case::the_last_page_has_no_token(
+    "false",
+    "<NextContinuationToken>more</NextContinuationToken>",
+    Some(None)
+)]
+#[case::a_page_in_the_middle(
+    "true",
+    "<NextContinuationToken>more</NextContinuationToken>",
+    Some(Some("more"))
+)]
+#[case::an_empty_token("true", "<NextContinuationToken></NextContinuationToken>", None)]
+#[case::no_token("true", "", None)]
+fn a_list_goes_on_only_if_s3_says_so_and_how(
+    #[case] truncated: &str,
+    #[case] token: &str,
+    #[case] next: Option<Option<&str>>,
+) {
+    let xml = format!(
+        "<ListBucketResult><IsTruncated>{truncated}</IsTruncated>{token}</ListBucketResult>"
+    );
+    let page = parse_list_objects_v2_xml(&xml).ok();
+    assert_eq!(
+        page.as_ref()
+            .map(|page| page.next_continuation_token.as_deref()),
+        next
+    );
 }

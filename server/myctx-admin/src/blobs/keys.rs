@@ -234,7 +234,6 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 Some(ref init_name) => {
                     format!("marker verified (initial_store_name={init_name:?})")
                 }
-                None if outcome.marker_present => "marker verified".to_string(),
                 None => "no local marker".to_string(),
             };
             writeln!(
