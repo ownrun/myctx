@@ -713,6 +713,10 @@ pub async fn an_account_has_a_setting_for_assistants(env: &TestServer) -> Result
     let slow = json!([{ "in": "mail", "speed": "slow", "accounts": [seen["name"]] }]);
     let found = env.tool_ok(&jwt, find, json!({})).await?;
     assert_eq!(found["not_searched"], slow, "{found}");
+    // An app that may only read files does not hear of the mailbox.
+    let files_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "vault:read")?;
+    let found = env.tool_ok(&files_only, find, json!({})).await?;
+    assert!(found.get("not_searched").is_none(), "{found}");
     let scans = json!({ "in": ["connected_files"] });
     let scans = env.tool_ok(&jwt, find, scans).await?;
     assert_eq!(scans["groups"], json!([]));

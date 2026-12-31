@@ -743,14 +743,28 @@ async fn manage_connected_account_triage(
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_late_account_says_so_and_has_no_hits() -> anyhow::Result<()> {
-        let account = MyAccount {
+    fn mailbox() -> anyhow::Result<MyAccount> {
+        Ok(MyAccount {
             id: ConnectedAccountUuid::now_v7(),
             name: ConnectedAccountName::try_new("Gmail")?,
             kind: ConnectorKind::Imap,
             access: AccountAccess::Allow,
-        };
+        })
+    }
+
+    #[test]
+    fn only_a_search_in_one_account_does_not_use_the_cache() -> anyhow::Result<()> {
+        let account = mailbox()?;
+        let mut input = SearchInput::default();
+        assert!(!account_request(&account, &input, 10)?.refresh);
+        input.account_id = Some(account.id.to_string());
+        assert!(account_request(&account, &input, 10)?.refresh);
+        Ok(())
+    }
+
+    #[test]
+    fn a_late_account_says_so_and_has_no_hits() -> anyhow::Result<()> {
+        let account = mailbox()?;
         let late = serde_json::to_value(account_group(account.clone(), SearchPlace::Mail, None))?;
         let error = "It did not answer in time. Try it alone with `account_id`.";
         assert_eq!(
