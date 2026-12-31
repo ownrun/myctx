@@ -1485,6 +1485,67 @@ async fn the_older_server_gets_no_request_for_a_secret() -> Result<()> {
     .await
 }
 
+// Connected accounts were called plugins. What a person or an assistant started before the upgrade goes on after it.
+#[tokio::test]
+async fn new_names_for_connected_accounts_keep_every_row() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect_owner(db).await?;
+        sqlx::raw_sql(
+            "INSERT INTO context.users (username) VALUES ('alice');
+             INSERT INTO context.agents (user_id, agent_id, default_name)
+               SELECT id, repeat('a', 64), 'Laptop' FROM context.users;
+             INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
+               SELECT id, 'Vault', 'bitwarden', '{}', decode('02' || repeat('00', 48), 'hex') FROM context.users;
+             INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records)
+               SELECT a.user_id, a.agent_id, 0, asked.action, '{}' FROM context.agents a, ingest.connected_accounts c,
+                 LATERAL (VALUES ('{\"do\": \"leave\"}'::jsonb), (jsonb_build_object(
+                   'do', 'show_password', 'connected_account_id', c.id, 'item_id', '1', 'key', 'totp'))) asked (action);
+             INSERT INTO ingest.password_sign_ins (connected_account_id, request_id, sign_in, ends_at)
+               SELECT c.id, r.id, c.login, now() + interval '15 minutes'
+               FROM ingest.connected_accounts c, context.action_requests r WHERE r.action ? 'item_id';
+             INSERT INTO ingest.password_lists (connected_account_id, list) SELECT id, login FROM ingest.connected_accounts;
+             INSERT INTO mcp.setup_drafts (digest, owner_id, payload, issued_at, expires_at)
+               SELECT sha256(convert_to(draft.payload::text, 'utf8')), c.owner_user_id, draft.payload, now(), now() + interval '10 minutes'
+               FROM ingest.connected_accounts c, LATERAL (VALUES ('{\"name\": \"New\"}'::jsonb),
+                 (jsonb_build_object('name', 'Vault', 'connected_account_id', c.id))) draft (payload)",
+        )
+        .execute(&owner)
+        .await?;
+        let rows = async |owner: &PgPool, name: &str| -> Result<Vec<serde_json::Value>> {
+            let all = format!(
+                "SELECT replace(r::text, '{name}_id', 'ID')::jsonb FROM (
+                   SELECT to_jsonb(t) FROM ingest.{name}s t UNION ALL SELECT to_jsonb(t) FROM ingest.password_lists t
+                   UNION ALL SELECT to_jsonb(t) FROM ingest.password_sign_ins t UNION ALL SELECT to_jsonb(t) FROM mcp.setup_drafts t
+                   UNION ALL SELECT to_jsonb(t) FROM context.action_requests t) AS r (r)"
+            );
+            Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(all)).fetch_all(owner).await?)
+        };
+        let before = rows(&owner, "connected_account").await?;
+        assert_eq!(before.len(), 7);
+        let same = |after: Vec<serde_json::Value>| {
+            assert_eq!(after.len(), before.len());
+            before.iter().for_each(|row| assert!(after.contains(row), "{row}: {after:?}"));
+        };
+        let to_plugins = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20270114000001),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &to_plugins).await?;
+        same(rows(&owner, "plugin").await?);
+        owner.close().await;
+        db.prepare().await?;
+        let owner = connect_owner(db).await?;
+        same(rows(&owner, "connected_account").await?);
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
 // The new server cannot read these requests. What the person denied stays denied.
 #[tokio::test]
 async fn requests_of_the_old_rules_end() -> Result<()> {

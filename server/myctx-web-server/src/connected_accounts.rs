@@ -335,7 +335,7 @@ async fn put_api_update_connected_account(
 ) -> ApiResult {
     let sync = require_sync(&state)?;
     let payload = parse_json(payload)?;
-    let connected_account_id = parse_uuid(&raw_id, "connected_account")?;
+    let connected_account_id = parse_uuid(&raw_id, "connected account")?;
 
     let parsed = parse_connected_account_payload(
         &state.connections,
@@ -363,7 +363,7 @@ async fn post_api_toggle_connected_account(
     Session(session): Session,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let connected_account_id = parse_uuid(&raw_id, "connected_account")?;
+    let connected_account_id = parse_uuid(&raw_id, "connected account")?;
 
     let auth = web_session_auth_user(&session);
     let audit_meta = ui_audit(&auth);
@@ -395,7 +395,7 @@ async fn post_api_test_connected_account(
     Session(session): Session,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let connected_account_id = parse_uuid(&raw_id, "connected_account")?;
+    let connected_account_id = parse_uuid(&raw_id, "connected account")?;
 
     let auth = web_session_auth_user(&session);
     let outcome = sync
@@ -421,7 +421,7 @@ async fn post_api_sync_connected_account(
     Session(session): Session,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let connected_account_id = parse_uuid(&raw_id, "connected_account")?;
+    let connected_account_id = parse_uuid(&raw_id, "connected account")?;
 
     let src =
         get_user_connected_account(&state.connections, &session.caller(), connected_account_id)
@@ -478,7 +478,7 @@ async fn get_api_passwords(
     let sync = require_sync(&state)?;
     let auth = web_session_auth_user(&session);
     let saved = sync
-        .password_list(&auth, parse_uuid(&raw_id, "connected_account")?)
+        .password_list(&auth, parse_uuid(&raw_id, "connected account")?)
         .await?;
     Ok(api_json(
         StatusCode::OK,
@@ -496,7 +496,7 @@ async fn post_api_request_passwords(
     let sync = require_sync(&state)?;
     let auth = web_session_auth_user(&session);
     let request = sync
-        .request_password_list(&auth, parse_uuid(&raw_id, "connected_account")?)
+        .request_password_list(&auth, parse_uuid(&raw_id, "connected account")?)
         .await?;
     Ok(phone_asked(request))
 }
@@ -540,7 +540,7 @@ async fn post_api_check_passwords(
     let answer = sync
         .check_password_request(
             &auth,
-            parse_uuid(&raw_id, "connected_account")?,
+            parse_uuid(&raw_id, "connected account")?,
             ui_audit(&auth),
         )
         .await?;
@@ -636,7 +636,7 @@ async fn delete_api_connected_account(
     Path(raw_id): Path<String>,
     Session(session): Session,
 ) -> ApiResult {
-    let connected_account_id = parse_uuid(&raw_id, "connected_account")?;
+    let connected_account_id = parse_uuid(&raw_id, "connected account")?;
 
     let auth = web_session_auth_user(&session);
     let audit_meta = ui_audit(&auth);

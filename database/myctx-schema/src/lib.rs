@@ -39,7 +39,7 @@ const LAST_BEFORE_RECORDS: i64 = 20261231000006;
 const LONG_TEXTS: i64 = 20270102000001;
 /// Sensitive texts and logins are encrypted.
 const SEALED_TEXTS: i64 = 20270103000001;
-/// Sources are called connected accounts.
+/// Sources are called plugins.
 const PLUGIN_NAMES: i64 = 20270108000001;
 /// What the records and their words need from the rules, which are not there during a migration.
 const FILL_RECORDS: &str = "

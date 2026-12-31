@@ -168,7 +168,7 @@ async fn connected_accounts_settings_consumes_draft_setup_link_connects_paperles
     let tab_param = connected_accounts_url
         .query_pairs()
         .find_map(|(k, v)| (k == "tab").then(|| v.into_owned()));
-    assert_eq!(tab_param.as_deref(), Some("connected_accounts"));
+    assert_eq!(tab_param.as_deref(), Some("connected-accounts"));
 
     assert_eq!(
         page.locator("#pl-name").input_value().await?,

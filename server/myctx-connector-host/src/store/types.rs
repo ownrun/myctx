@@ -37,8 +37,8 @@ pub struct ConnectedAccountChange {
 pub enum LoginChange {
     /// Its connector checks it before it is saved.
     New(Login),
-    /// Refused if the settings name another server. `account` is the name in the login, if it has one, and can be new.
-    Keep { account: Option<String> },
+    /// Refused if the settings name another server. `username` is the name in the login, if it has one, and can be new.
+    Keep { username: Option<String> },
 }
 
 /// Full row from `ingest.connected_accounts` (includes encrypted credential bytes for internal sync/edit use).

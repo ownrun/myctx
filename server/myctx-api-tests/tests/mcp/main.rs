@@ -344,8 +344,8 @@ async fn items_of_deleted_records() -> Result<()> {
 }
 
 #[tokio::test]
-async fn an_upgrade_from_sources() -> Result<()> {
-    with_server(async |env| imports::an_upgrade_from_sources(env).await).await
+async fn an_upgrade_from_old_names() -> Result<()> {
+    with_server(async |env| imports::an_upgrade_from_old_names(env).await).await
 }
 
 #[tokio::test]

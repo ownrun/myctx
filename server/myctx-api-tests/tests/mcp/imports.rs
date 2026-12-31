@@ -210,8 +210,8 @@ pub async fn sync_after_deleting(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
-/// Connected accounts were called sources before. The upgrade changes only names, in both directions.
-pub async fn an_upgrade_from_sources(env: &TestServer) -> Result<()> {
+/// Connected accounts were called sources and then plugins before. The upgrades change only names, in both directions.
+pub async fn an_upgrade_from_old_names(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
     let mailbox = mail_connected_account(&alice, "auto").await?;
     let owner = connect(&env.context_url).await?;
@@ -314,20 +314,22 @@ pub async fn an_upgrade_from_sources(env: &TestServer) -> Result<()> {
         before.contains(&new) && before.matches(&mailbox).count() >= 5,
         "{before}"
     );
-    let to_sources = RevertArgs {
-        database_url: None,
-        steps: None,
-        to: Some(20270107000001),
-        dry_run: false,
-        yes: true,
-    };
-    cmd_revert(&owner, &to_sources).await?;
-    assert_eq!(stored("source").await?, before);
-    opens("source").await?;
+    for (version, old_name) in [(20270114000001, "plugin"), (20270107000001, "source")] {
+        let to_old_name = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(version),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &to_old_name).await?;
+        assert_eq!(stored(old_name).await?, before);
+        opens(old_name).await?;
 
-    cmd_migrate(&owner, &Default::default(), &Connectors::new([])).await?;
-    assert_eq!(stored("connected_account").await?, before);
-    opens("connected_account").await?;
+        cmd_migrate(&owner, &Default::default(), &Connectors::new([])).await?;
+        assert_eq!(stored("connected_account").await?, before);
+        opens("connected_account").await?;
+    }
     let draft = alice
         .get_json(&format!("/api/connected-accounts/draft/{link}"))
         .await?;
@@ -524,7 +526,7 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     };
 
     let auto = mail_connected_account(&alice, "auto").await?;
-    let sync = json!({ "action": "sync", "connected_account_id": auto });
+    let sync = json!({ "action": "sync", "account_id": auto });
 
     limit(0, "read").await?;
     // A sync runs with the rights of the person, so it must not add what the assistant may not add itself.
@@ -615,7 +617,7 @@ pub async fn the_switch_use_connected_accounts(env: &TestServer) -> Result<()> {
     let mailbox = mail_connected_account(&alice, "auto").await?;
     env.sync_engine.sync_due_connected_accounts().await?;
     let item = mail(&mailbox, 202);
-    let search = json!({ "connected_account_id": mailbox });
+    let search = json!({ "account_id": mailbox });
     let calls = [
         ("search_account_items", search.clone()),
         ("get_account_item", json!({ "item": item })),
@@ -629,7 +631,7 @@ pub async fn the_switch_use_connected_accounts(env: &TestServer) -> Result<()> {
         ),
         (
             "manage_connected_account",
-            json!({ "action": "sync", "connected_account_id": mailbox }),
+            json!({ "action": "sync", "account_id": mailbox }),
         ),
         (
             "manage_connected_account",
@@ -772,8 +774,7 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
     env.use_plugins(&[&bob]).await?;
     let nowhere = "01950000-0000-7000-8000-00000000c404";
     let of_alice =
-        search(json!({ "connected_account_id": connected_account, "query": "weekly", "limit": 2 }))
-            .await?;
+        search(json!({ "account_id": connected_account, "query": "weekly", "limit": 2 })).await?;
     let of_alice = json_str(&of_alice, "next_cursor")?;
     let mut wrong: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(of_alice)?)?;
     wrong["places"][0][1] = json!({ "page": "wrong" });
@@ -808,7 +809,7 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
     let (theirs, unknown) = answers.split_at(answers.len() / 2);
     assert_eq!(theirs, unknown);
     for cursor in [of_alice, &wrong] {
-        let args = json!({ "connected_account_id": connected_account, "query": "weekly", "limit": 2, "cursor": cursor });
+        let args = json!({ "account_id": connected_account, "query": "weekly", "limit": 2, "cursor": cursor });
         env.tool_err(&bob, "search_account_items", args, "NOT_FOUND")
             .await?;
     }
@@ -855,7 +856,7 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
         json!(["INBOX"]),
         "{start}"
     );
-    let test = json!({ "action": "test", "connected_account_id": connected_account });
+    let test = json!({ "action": "test", "account_id": connected_account });
     let tested = env
         .tool_ok(&jwt, "manage_connected_account", test.clone())
         .await?;
@@ -875,8 +876,7 @@ pub async fn assistants_look_into_connected_accounts(env: &TestServer) -> Result
     let wrong = alice
         .post_json("/api/connected-accounts", wrong, StatusCode::CREATED)
         .await?;
-    let test =
-        json!({ "action": "test", "connected_account_id": wrong["connected_account"]["id"] });
+    let test = json!({ "action": "test", "account_id": wrong["connected_account"]["id"] });
     let refused = env
         .tool_err(&jwt, "manage_connected_account", test, "QUERY_TIMEOUT")
         .await?

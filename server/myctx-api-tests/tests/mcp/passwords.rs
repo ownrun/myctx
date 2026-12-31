@@ -144,7 +144,7 @@ pub async fn the_list_of_a_password_manager(env: &TestServer) -> Result<()> {
         .await?;
     assert!(!found.to_string().contains("Example shop"), "{found}");
     let manage = "manage_connected_account";
-    let sync = json!({ "action": "sync", "connected_account_id": connected_account["id"] });
+    let sync = json!({ "action": "sync", "account_id": connected_account["id"] });
     env.tool_err(&jwt, manage, sync, "NOT_FOUND").await?;
     let connect = json!({ "action": "setup_link", "kind": "bitwarden" });
     env.tool_err(&jwt, manage, connect, "INVALID_INPUT").await?;
@@ -336,10 +336,7 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
     // Before the first list it only learns where the person can get one.
     let found = env.tool_ok(&jwt, search, query.clone()).await?;
     assert_eq!(found["items"], json!([]));
-    assert_eq!(
-        found["lists"][0]["connected_account_id"],
-        *connected_account
-    );
+    assert_eq!(found["lists"][0]["account_id"], *connected_account);
     assert_eq!(found["lists"][0]["read_at"], Value::Null);
     let page = json_str(&found, "update_page")?;
     assert!(page.ends_with("/?tab=connected-accounts"), "{page}");
@@ -352,7 +349,7 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
     assert_eq!(
         found["items"],
         json!([{
-            "connected_account_id": connected_account, "item_id": "00000000-0000-0000-0000-000000000001", "kind": "login",
+            "account_id": connected_account, "item_id": "00000000-0000-0000-0000-000000000001", "kind": "login",
             "name": "Example shop", "username": "alice@example.com",
             "websites": ["https://shop.example.com"], "secrets": [{ "key": "password" }]
         }])
@@ -381,7 +378,7 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
         .await?;
     env.use_plugins(&[&jwt]).await?;
     for action in ["sync", "test", "setup_link"] {
-        let args = json!({ "action": action, "connected_account_id": connected_account });
+        let args = json!({ "action": action, "account_id": connected_account });
         env.tool_err(&jwt, "manage_connected_account", args, "INVALID_INPUT")
             .await?;
     }
@@ -488,7 +485,7 @@ async fn whole_database(env: &TestServer) -> Result<String> {
 /// The call for the secret of an item in the vault of the test, by its number.
 fn secret_of(connected_account: &Value, item: u128) -> Value {
     json!({
-        "connected_account_id": connected_account,
+        "account_id": connected_account,
         "item_id": uuid::Uuid::from_u128(item),
         "key": if item == 6 { "custom.1" } else { "password" },
         "reason": "To sign in",

@@ -193,7 +193,7 @@ pub async fn switches_in_tx(tx: &mut UserTx) -> Result<(bool, bool), ServiceErro
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Switch {
     /// Mailboxes and Paperless servers.
-    Connectors,
+    ConnectedAccounts,
     /// Password managers.
     Passwords,
 }

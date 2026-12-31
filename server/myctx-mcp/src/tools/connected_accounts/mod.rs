@@ -96,8 +96,8 @@ fn parse_items(items: Vec<String>) -> Result<Vec<ConnectedAccountItem>, ServiceE
 fn map_feed_hit(mut h: EmailFeedHit) -> ConnectedAccountSearchHit {
     let document = h.document.take();
     ConnectedAccountSearchHit {
-        account_id: h.account_id,
-        account_name: h.account_name.clone(),
+        account_id: h.connected_account_id,
+        account_name: h.connected_account_name.clone(),
         kind: h.kind,
         item: h.item.clone(),
         import_status: h.import_status,
@@ -140,7 +140,7 @@ pub async fn search_account_items(
     }
 
     let request = EmailFeedRequest {
-        account_id,
+        connected_account_id: account_id,
         kind: input.kind,
         folder,
         query,
@@ -164,8 +164,8 @@ pub async fn search_account_items(
             .connected_accounts
             .into_iter()
             .map(|s| SearchConnectedAccountStatus {
-                account_id: s.account_id,
-                account_name: s.account_name,
+                account_id: s.connected_account_id,
+                account_name: s.connected_account_name,
                 kind: s.kind,
                 folder: s.folder,
                 ok: s.ok,
@@ -206,8 +206,8 @@ pub async fn get_account_item(
         .await?;
     let mut preview = outcome.preview;
     json_success(&GetAccountItemOutput {
-        account_id: outcome.account_id,
-        account_name: outcome.account_name,
+        account_id: outcome.connected_account_id,
+        account_name: outcome.connected_account_name,
         kind: outcome.kind,
         text: std::mem::take(&mut preview.text),
         text_total_chars: outcome.total_chars,
@@ -416,7 +416,7 @@ async fn manage_connected_account_setup_link(
     let audit_base_url = checked.base_url.clone();
 
     let draft = ConnectedAccountDraft {
-        account_id,
+        connected_account_id: account_id,
         kind,
         name,
         base_url: checked.base_url,
@@ -435,7 +435,7 @@ async fn manage_connected_account_setup_link(
         &AuditEvent {
             owner_user_id: Some(auth.caller.user_id()),
             owner_role: auth.db_role.as_str(),
-            account_id,
+            connected_account_id: account_id,
             action: ConnectedAccountAuditAction::ConnectedAccountDraftCreated,
             actor: ConnectedAccountAuditActor::McpClient(auth.caller.actor()),
             auth_key_id: auth.caller.credential_id(),
@@ -571,8 +571,8 @@ async fn manage_connected_account_sync(
 
     json_success(&ManageConnectedAccountSyncOutput {
         action: input.action.as_str(),
-        account_id: outcome.account_id,
-        account_name: outcome.account_name,
+        account_id: outcome.connected_account_id,
+        account_name: outcome.connected_account_name,
         target_space: outcome.owner_role.into_inner(),
         fetched_messages: outcome.fetched_messages,
         imported_documents: outcome.imported_documents,

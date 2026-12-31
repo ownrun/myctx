@@ -11,8 +11,8 @@ anyhow = { workspace = true }
 axum = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
-myctx-db = { workspace = true }
 myctx-connector-host = { workspace = true }
+myctx-db = { workspace = true }
 myctx-server = { workspace = true }
 myctx-test-server = { workspace = true }
 myctx-types = { workspace = true }
@@ -29,9 +29,9 @@ myctx-access = { workspace = true }
 myctx-admin = { workspace = true }
 myctx-age-keys = { workspace = true }
 myctx-blobs = { workspace = true }
+myctx-connector-api = { workspace = true }
 myctx-console-api = { workspace = true }
 myctx-identity = { workspace = true }
-myctx-connector-api = { workspace = true }
 myctx-records = { workspace = true }
 myctx-schema-tests = { workspace = true }
 myctx-search = { workspace = true }

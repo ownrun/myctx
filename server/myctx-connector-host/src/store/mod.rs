@@ -18,7 +18,7 @@ pub use crud::{
     record_sync_error, record_sync_success, toggle_connected_account_enabled_with_audit,
     update_connected_account_tx,
 };
-pub(crate) use crud::{account_name, insert_connected_account_audit_in_tx};
+pub(crate) use crud::{insert_connected_account_audit_in_tx, username_of};
 pub use places::{get_place, save_place};
 pub use triage::{
     KnownKeys, list_known_keys, refuse_deleted_in_tx, set_triage_with_audit, undismiss_triage_key,

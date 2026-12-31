@@ -129,7 +129,7 @@ Writing:
 - Pass `expected_revision` + `reason` on updates.
 - A PDF or scan without text is found only by its name. Save what it says as its `text`, or offer that.
 
-Access, Files & ConnectedAccounts:
+Access, Files & Connected accounts:
 - Use `manage_circle`/`manage_record_access` only if asked. Attached files are not shared with their document (`files_left_out`). Confirm before `move`.
 - Files: `get_record` with `file_as`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT, or `upload_url` for a phone). Attach with `manage_record_links`.
 - Connected accounts (IMAP + Paperless): `search_account_items`, `get_account_item`, `import_account_items`, `manage_connected_account` (never ask for passwords).";

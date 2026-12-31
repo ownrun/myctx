@@ -131,7 +131,7 @@ async fn parse_connected_account_payload_validates_fields_and_password_requireme
         .into_iter()
         .for_each(|payload| assert!(parse(payload, true).is_err()));
     let kept = |payload| match parse(payload, false)?.login {
-        LoginChange::Keep { account } => Ok(account),
+        LoginChange::Keep { username } => Ok(username),
         LoginChange::New(_) => anyhow::bail!("expected the saved login"),
     };
     assert_eq!(

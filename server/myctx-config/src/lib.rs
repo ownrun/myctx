@@ -110,7 +110,8 @@ struct RawConfig {
     #[serde(default)]
     files: RawFilesConfig,
     connectors: Option<ConnectorsConfig>,
-    /// The name before connected accounts were called connected accounts. It still works.
+    /// Older names of the same table. They still work.
+    plugins: Option<ConnectorsConfig>,
     sources: Option<ConnectorsConfig>,
     #[serde(default)]
     embeddings: EmbeddingsConfig,
@@ -133,6 +134,7 @@ pub struct ConnectorsConfig {
     pub max_initial_messages: InitialMessages,
     #[serde(
         default = "default_connectors_max_connected_accounts_per_user",
+        alias = "max_plugins_per_user",
         alias = "max_sources_per_user"
     )]
     pub max_connected_accounts_per_user: ConnectedAccountsPerUser,
@@ -161,16 +163,27 @@ impl Default for ConnectorsConfig {
     }
 }
 
-/// The settings of connected accounts from the table with the new or the old name.
+/// The settings of connected accounts from the table with the new or an old name.
 fn one_table(
     connectors: Option<ConnectorsConfig>,
+    plugins: Option<ConnectorsConfig>,
     sources: Option<ConnectorsConfig>,
 ) -> Result<ConnectorsConfig> {
-    anyhow::ensure!(
-        connectors.is_none() || sources.is_none(),
-        "the configuration has both [connectors] and [sources]. [sources] is the old name of [connectors], so keep only one of them"
-    );
-    Ok(connectors.or(sources).unwrap_or_default())
+    let tables = [
+        ("[connectors]", connectors),
+        ("[plugins]", plugins),
+        ("[sources]", sources),
+    ];
+    let mut found = tables
+        .into_iter()
+        .filter_map(|(name, table)| Some((name, table?)));
+    let first = found.next();
+    if let (Some((one, _)), Some((other, _))) = (&first, found.next()) {
+        anyhow::bail!(
+            "the configuration has both {one} and {other}. [plugins] and [sources] are old names of [connectors], so keep only one of them"
+        );
+    }
+    Ok(first.map(|(_, table)| table).unwrap_or_default())
 }
 
 struct ConfigToml {
@@ -290,7 +303,7 @@ impl Config {
             server,
             auth,
             files,
-            connectors: one_table(raw.connectors, raw.sources)?,
+            connectors: one_table(raw.connectors, raw.plugins, raw.sources)?,
             embeddings: raw.embeddings,
             quotas: raw.quotas,
             secrets,

@@ -34,7 +34,7 @@ fn console_pages(deps: &ToolDeps) -> ConsolePages {
         connected_accounts: deps
             .connected_accounts
             .is_some()
-            .then(|| page("connected_accounts")),
+            .then(|| page("connected-accounts")),
         // The open requests are above the list of assistants.
         requests: page("agents"),
         assistants: page("agents"),

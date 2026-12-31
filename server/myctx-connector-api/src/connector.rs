@@ -39,8 +39,8 @@ pub trait Connector: Send + Sync {
     /// Short words for a person that never repeat a login, an address or an answer of the other system.
     fn explain(&self, err: &ConnectorError) -> &'static str;
 
-    /// If a login names an account.
-    fn accounts(&self) -> Option<&dyn Accounts> {
+    /// If a login has a username.
+    fn usernames(&self) -> Option<&dyn Usernames> {
         None
     }
 
@@ -97,10 +97,10 @@ pub trait Items: Send + Sync {
     ) -> Result<Option<ExternalKey>, ConnectorError>;
 }
 
-pub trait Accounts {
+pub trait Usernames {
     fn name(&self, login: &Login) -> Result<String, ConnectorError>;
 
-    /// The same secret for another account.
+    /// The same secret for another username.
     fn rename(&self, login: &Login, name: &str) -> Result<Login, ConnectorError>;
 }
 

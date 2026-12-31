@@ -48,7 +48,7 @@ pub fn logged(routes: Router) -> Router {
 
 /// Redact capability, draft, and invite token path segments (`/f/<tok>`, `/f/<tok>/raw`, `/u/<tok>`,
 /// `/u/<tok>/raw`, `/u/<tok>/multipart/...`, `/api/connected-accounts/draft/<tok>`, and its old addresses
-/// `/api/draft/<tok>` and `/sources/api/draft/<tok>`, `/invite/<tok>`) before writing structured logs. Query strings are never passed to this function
+/// `/api/plugins/draft/<tok>`, `/api/draft/<tok>` and `/sources/api/draft/<tok>`, `/invite/<tok>`) before writing structured logs. Query strings are never passed to this function
 /// or logged anywhere.
 fn redact_log_path(path: &str) -> Cow<'_, str> {
     if let Some(rest) = path.strip_prefix("/f/") {
@@ -70,6 +70,9 @@ fn redact_log_path(path: &str) -> Cow<'_, str> {
     }
     if path.starts_with("/api/connected-accounts/draft/") {
         return Cow::Borrowed("/api/connected-accounts/draft/[REDACTED]");
+    }
+    if path.starts_with("/api/plugins/draft/") {
+        return Cow::Borrowed("/api/plugins/draft/[REDACTED]");
     }
     if path.starts_with("/api/draft/") {
         return Cow::Borrowed("/api/draft/[REDACTED]");
@@ -112,6 +115,10 @@ mod tests {
     #[case::api_draft_token(
         "/api/connected-accounts/draft/secret-draft-tok",
         "/api/connected-accounts/draft/[REDACTED]"
+    )]
+    #[case::plugin_draft_token(
+        "/api/plugins/draft/secret-draft-tok",
+        "/api/plugins/draft/[REDACTED]"
     )]
     #[case::old_draft_token("/api/draft/secret-draft-tok", "/api/draft/[REDACTED]")]
     #[case::legacy_draft_token(

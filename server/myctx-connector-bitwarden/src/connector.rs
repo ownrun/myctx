@@ -1,9 +1,8 @@
 use std::time::Duration;
 
 use myctx_connector_api::{
-    self as api, Accounts, Approval, Connection, Connector, ConnectorError, Failure,
-    Login as SavedLogin, PasswordList, Passwords, Reason, Revealed, Settings, Tested, WantedSecret,
-    Wording,
+    self as api, Approval, Connection, Connector, ConnectorError, Failure, Login as SavedLogin,
+    PasswordList, Passwords, Reason, Revealed, Settings, Tested, Usernames, WantedSecret, Wording,
 };
 use myctx_net_guard::{ConnectError, Host};
 use myctx_types::{BitwardenSettings, BoxFuture, ConnectorKind, SyncMode};
@@ -118,7 +117,7 @@ impl Connector for BitwardenConnector {
         }
     }
 
-    fn accounts(&self) -> Option<&dyn Accounts> {
+    fn usernames(&self) -> Option<&dyn Usernames> {
         Some(self)
     }
 
@@ -127,7 +126,7 @@ impl Connector for BitwardenConnector {
     }
 }
 
-impl Accounts for BitwardenConnector {
+impl Usernames for BitwardenConnector {
     fn name(&self, login: &SavedLogin) -> Result<String, ConnectorError> {
         Ok(login.read::<ApiKey>()?.email.clone())
     }

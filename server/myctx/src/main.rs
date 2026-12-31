@@ -90,10 +90,10 @@ enum Command {
     /// Decrypt an LCB2 blob offline from disk or directly from an encrypted store (zero Postgres dependency)
     RecoverBlob(RecoverBlobArgs),
     /// Sync the enabled connected accounts once
-    #[command(alias = "sync-sources")]
+    #[command(aliases = ["sync-plugins", "sync-sources"])]
     SyncConnectedAccounts(SyncConnectedAccountsArgs),
     /// Connect a mailbox for a user, or change it (password read strictly from stdin)
-    #[command(alias = "upsert-source")]
+    #[command(aliases = ["upsert-plugin", "upsert-source"])]
     UpsertConnectedAccount(UpsertConnectedAccountArgs),
 }
 
@@ -151,7 +151,7 @@ struct SyncConnectedAccountsArgs {
     #[arg(long, conflicts_with = "connected_account")]
     user: Option<String>,
     /// Only the connected account with this ID
-    #[arg(long, alias = "source", conflicts_with = "user")]
+    #[arg(long, aliases = ["plugin", "source"], conflicts_with = "user")]
     connected_account: Option<myctx_types::ConnectedAccountUuid>,
 }
 
@@ -177,11 +177,11 @@ async fn main() -> Result<()> {
             myctx_server::worker(startup.wait_for_db(), shutdown_signal()).await
         }
         Command::Db(command) | Command::LegacyDb(command) => {
-            command.run(&myctx_server::connected_accounts()).await
+            command.run(&myctx_server::connectors()).await
         }
         Command::Embeddings(args) => run_embeddings_cmd(args).await,
         Command::SearchLanguages(args) => run_search_languages_cmd(args).await,
-        Command::Users(args) => run_users_cmd(args, &myctx_server::connected_accounts()).await,
+        Command::Users(args) => run_users_cmd(args, &myctx_server::connectors()).await,
         Command::Ownership(args) => run_ownership_cmd(args).await,
         Command::Gc(args) => cmd_gc(&args, shutdown_signal()).await,
         Command::GcBlobs(args) => cmd_gc_blobs(&args).await,

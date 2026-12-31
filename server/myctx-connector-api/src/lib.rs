@@ -15,7 +15,7 @@ mod passwords;
 mod settings;
 
 pub use connector::{
-    Accounts, Asked, Connection, Connector, FIND_NEW_TIMEOUT, FindsNew, Items, Limits, Tested,
+    Asked, Connection, Connector, FIND_NEW_TIMEOUT, FindsNew, Items, Limits, Tested, Usernames,
     Wish, Wording,
 };
 pub use draft::{Content, Draft, DraftFile, DraftMessage, Found, NewItem, News};

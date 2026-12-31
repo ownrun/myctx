@@ -12,9 +12,9 @@ futures-util = { workspace = true }
 hex = { workspace = true }
 jiff = { workspace = true }
 log = { workspace = true }
+myctx-connector-api = { workspace = true }
 myctx-email = { workspace = true }
 myctx-net-guard = { workspace = true }
-myctx-connector-api = { workspace = true }
 myctx-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

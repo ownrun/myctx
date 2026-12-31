@@ -473,7 +473,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
         "combobox",
         Some(NameMatch::contains("Search all spaces or jump to view")),
     );
-    input.fill("connected_account").await?;
+    input.fill("connected account").await?;
     palette
         .get_by_role("option", Some(NameMatch::regex("Global Email Hit")))
         .wait_for()
@@ -499,7 +499,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
     let recorded_doc_calls = doc_calls.lock().await.clone();
     assert_eq!(
         recorded_doc_calls,
-        vec![(Some("connected_account".to_string()), None)]
+        vec![(Some("connected account".to_string()), None)]
     );
 
     page.close().await

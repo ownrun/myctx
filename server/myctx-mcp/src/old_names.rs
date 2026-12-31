@@ -15,10 +15,14 @@ const TOOLS: &[(&str, &str)] = &[
     ("manage_document", "manage_record"),
     ("manage_document_access", "manage_record_access"),
     ("manage_document_links", "manage_record_links"),
-    ("search_sources", "search_plugin_items"),
-    ("get_source_document", "get_plugin_item"),
-    ("import_source_document", "import_plugin_items"),
-    ("manage_source", "manage_plugin"),
+    ("search_sources", "search_account_items"),
+    ("get_source_document", "get_account_item"),
+    ("import_source_document", "import_account_items"),
+    ("manage_source", "manage_connected_account"),
+    ("search_plugin_items", "search_account_items"),
+    ("get_plugin_item", "get_account_item"),
+    ("import_plugin_items", "import_account_items"),
+    ("manage_plugin", "manage_connected_account"),
 ];
 
 const ACTIONS: &[OldName] = &[
@@ -33,9 +37,9 @@ const ACTIONS: &[OldName] = &[
     ("manage_record_access", "remove_member", UNSHARE),
     ("manage_record_access", "unlink_circle", UNSHARE),
     (
-        "manage_plugin",
+        "manage_connected_account",
         "update",
-        "the page `plugins` of `orient.console_pages`, where the person changes it",
+        "the page `connected_accounts` of `orient.console_pages`, where the person changes it",
     ),
 ];
 
@@ -47,8 +51,8 @@ const UNSHARE: &str = "`unshare` with `ids`, and `member` or `circle`";
 const ORIENT: &str = "`orient`, which lists the circles and the names of the archived ones";
 const LISTS: &str = "`search_records`, which has a `limit` and pages";
 const EXPIRING: &str = "`expiring_within_days` of `search_records`, which includes what is overdue";
-const ITEM: &str = "`item` from `search_plugin_items`";
-const ITEMS: &str = "`items` from `search_plugin_items`";
+const ITEM: &str = "`item` from `search_account_items`";
+const ITEMS: &str = "`items` from `search_account_items`";
 
 const INPUTS: &[OldName] = &[
     ("orient", "recent_limit", LISTS),
@@ -79,26 +83,29 @@ const INPUTS: &[OldName] = &[
     ("manage_circle", "auto_co_own", "`joint_ownership`"),
     ("manage_record_access", "id", "`ids`"),
     ("manage_record_access", "access", "`role`"),
-    ("search_plugin_items", "source_id", "`plugin_id`"),
-    ("get_plugin_item", "source_id", ITEM),
-    ("get_plugin_item", "paperless_document_id", ITEM),
-    ("get_plugin_item", "folder", ITEM),
-    ("get_plugin_item", "uid", ITEM),
-    ("get_plugin_item", "uidvalidity", ITEM),
-    ("get_plugin_item", "max_body_chars", "`max_text_chars`"),
-    ("import_plugin_items", "source_id", ITEMS),
-    ("import_plugin_items", "paperless_document_id", ITEMS),
-    ("import_plugin_items", "folder", ITEMS),
-    ("import_plugin_items", "uid", ITEMS),
-    ("import_plugin_items", "uidvalidity", ITEMS),
-    ("import_plugin_items", "thread_messages", ITEMS),
-    ("import_plugin_items", "save_attachments", "`save_files`"),
+    ("search_account_items", "source_id", "`account_id`"),
+    ("search_account_items", "plugin_id", "`account_id`"),
+    ("get_account_item", "source_id", ITEM),
+    ("get_account_item", "paperless_document_id", ITEM),
+    ("get_account_item", "folder", ITEM),
+    ("get_account_item", "uid", ITEM),
+    ("get_account_item", "uidvalidity", ITEM),
+    ("get_account_item", "max_body_chars", "`max_text_chars`"),
+    ("import_account_items", "source_id", ITEMS),
+    ("import_account_items", "paperless_document_id", ITEMS),
+    ("import_account_items", "folder", ITEMS),
+    ("import_account_items", "uid", ITEMS),
+    ("import_account_items", "uidvalidity", ITEMS),
+    ("import_account_items", "thread_messages", ITEMS),
+    ("import_account_items", "save_attachments", "`save_files`"),
     (
-        "manage_plugin",
+        "manage_connected_account",
         "source_id",
-        "`plugin_id`, but for `dismiss` and `undismiss` only `items` from `search_plugin_items`",
+        "`account_id`, but for `dismiss` and `undismiss` only `items` from `search_account_items`",
     ),
-    ("manage_plugin", "external_key", ITEMS),
+    ("manage_connected_account", "plugin_id", "`account_id`"),
+    ("manage_connected_account", "external_key", ITEMS),
+    ("get_password", "plugin_id", "`account_id`"),
 ];
 
 /// What is wrong with a call that uses an old name.
@@ -140,13 +147,16 @@ mod tests {
 
     #[rstest]
     #[case::tool("get_file", json!({ "file_id": "1" }), "`get_record`")]
+    #[case::plugin_tool("manage_plugin", json!({ "action": "sync" }), "`manage_connected_account`")]
+    #[case::source_tool("search_sources", json!({ "query": "x" }), "`search_account_items`")]
+    #[case::plugin("get_password", json!({ "plugin_id": "1" }), "`account_id`")]
     #[case::action("manage_record", json!({ "action": "move_space" }), "`action: move`")]
     #[case::input("manage_record_access", json!({ "action": "share", "access": "read" }), "`role`")]
     #[case::text("save_record", json!({ "body": "x" }), "`text`")]
     #[case::member("manage_circle", json!({ "action": "invite" }), "`add_member`")]
-    #[case::dismiss("manage_plugin", json!({ "action": "dismiss", "source_id": "1", "external_key": "x" }), "`undismiss` only `items`")]
-    #[case::key("manage_plugin", json!({ "action": "undismiss", "external_key": "x" }), "`items`")]
-    #[case::item("import_plugin_items", json!({ "uid": 1 }), "`items`")]
+    #[case::dismiss("manage_connected_account", json!({ "action": "dismiss", "source_id": "1", "external_key": "x" }), "`undismiss` only `items`")]
+    #[case::key("manage_connected_account", json!({ "action": "undismiss", "external_key": "x" }), "`items`")]
+    #[case::item("import_account_items", json!({ "uid": 1 }), "`items`")]
     #[case::without_arguments("search_files", Value::Null, "`search_records`")]
     fn an_old_name_is_refused_with_the_new_one(
         #[case] tool: &str,

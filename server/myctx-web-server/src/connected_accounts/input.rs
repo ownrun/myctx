@@ -111,7 +111,7 @@ pub fn parse_connected_account_payload(
     defaults: &ConnectedAccountDefaults,
     is_new: bool,
 ) -> Result<ConnectedAccountChange, ServiceError> {
-    let (kind, settings, login, has_secret, account) = match payload.system {
+    let (kind, settings, login, has_secret, username) = match payload.system {
         ConnectedAccountForm::Imap {
             mut settings,
             mut login,
@@ -148,7 +148,7 @@ pub fn parse_connected_account_payload(
     let login = if is_new || has_secret {
         LoginChange::New(connections.check_login(kind, &login.map_err(service_error)?)?)
     } else {
-        LoginChange::Keep { account }
+        LoginChange::Keep { username }
     };
     Ok(ConnectedAccountChange {
         name: payload.name,

@@ -264,6 +264,7 @@ fn the_old_commands_for_connected_accounts_still_work() -> anyhow::Result<()> {
     let id = "01950000-0000-7000-8000-000000000001";
     [
         "sync-connected-accounts --connected-account",
+        "sync-plugins --plugin",
         "sync-sources --source",
     ]
     .into_iter()
@@ -280,7 +281,7 @@ fn the_old_commands_for_connected_accounts_still_work() -> anyhow::Result<()> {
         );
         anyhow::Ok(())
     })?;
-    ["upsert-connected-account", "upsert-source"]
+    ["upsert-connected-account", "upsert-plugin", "upsert-source"]
         .into_iter()
         .try_for_each(|command| {
             let words = format!(

@@ -19,8 +19,8 @@ myctx-age-keys = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
-myctx-db = { workspace = true }
 myctx-connector-host = { workspace = true }
+myctx-db = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-search = { workspace = true }

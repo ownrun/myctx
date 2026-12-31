@@ -79,13 +79,13 @@ pub async fn on_demand_email(
         .tool_ok(
             alice_jwt,
             "search_account_items",
-            json!({ "connected_account_id": manual_connected_account_id, "query": "I-485" }),
+            json!({ "account_id": manual_connected_account_id, "query": "I-485" }),
         )
         .await?;
     let hit0 = &searched["items"][0];
     assert_eq!(json_arr(&searched, "items")?.len(), 1);
     assert!(searched.get("next_cursor").is_none(), "{searched}");
-    assert_eq!(hit0["connected_account_id"], manual_connected_account_id);
+    assert_eq!(hit0["account_id"], manual_connected_account_id);
     assert_eq!(hit0["kind"], "imap");
     assert_eq!(hit0["subject"], "I-485 Receipt Notice");
     assert_eq!(hit0["has_attachments"], true);
@@ -97,7 +97,7 @@ pub async fn on_demand_email(
         .for_each(|inside| assert!(hit0.get(inside).is_none(), "{hit0}"));
     let listed = json_str(hit0, "item")?.to_string();
     assert_eq!(
-        searched["connected_accounts"][0]["connected_account_id"],
+        searched["connected_accounts"][0]["account_id"],
         manual_connected_account_id
     );
     assert_eq!(searched["connected_accounts"][0]["folder"], "INBOX");
@@ -262,7 +262,7 @@ pub async fn on_demand_email(
         .tool_ok(
             alice_jwt,
             "search_account_items",
-            json!({ "connected_account_id": manual_connected_account_id, "query": "I-485" }),
+            json!({ "account_id": manual_connected_account_id, "query": "I-485" }),
         )
         .await?;
     assert_eq!(searched2["items"][0]["import_status"], "imported");
@@ -351,7 +351,7 @@ pub async fn on_demand_email(
         .tool_ok(
             alice_jwt,
             "search_account_items",
-            json!({ "connected_account_id": manual_connected_account_id, "query": "I-485" }),
+            json!({ "account_id": manual_connected_account_id, "query": "I-485" }),
         )
         .await?;
     assert_eq!(searched_arch["items"][0]["import_status"], "archived");
@@ -396,7 +396,7 @@ pub async fn on_demand_email(
     env.tool_err(
         bob_jwt,
         "search_account_items",
-        json!({ "connected_account_id": manual_connected_account_id, "query": "I-485" }),
+        json!({ "account_id": manual_connected_account_id, "query": "I-485" }),
         "NOT_FOUND",
     )
     .await?;
@@ -497,7 +497,7 @@ pub async fn on_demand_email(
     assert_eq!(pl_hit["correspondent"], "Oakwood Realty");
     assert_eq!(pl_hit["import_status"], "new");
     let scan = json_str(pl_hit, "item")?.to_string();
-    let sync = json!({ "action": "sync", "connected_account_id": pl_hit["connected_account_id"] });
+    let sync = json!({ "action": "sync", "account_id": pl_hit["account_id"] });
     let refused = env
         .tool_err(alice_jwt, "manage_connected_account", sync, "INVALID_INPUT")
         .await?;
@@ -653,7 +653,7 @@ pub async fn on_demand_email(
     // Some filters are only for mail.
     for wrong in [
         json!({ "kind": "paperless", "from": "lee" }),
-        json!({ "connected_account_id": pl_connected_account_id, "since": "2026-12-01" }),
+        json!({ "account_id": pl_connected_account_id, "since": "2026-12-01" }),
     ] {
         alice_web
             .post_status(search_path, wrong, StatusCode::BAD_REQUEST)
@@ -816,21 +816,21 @@ pub async fn on_demand_email(
     assert_eq!(unified_connected_accounts.len(), 2);
     let unified_manual_src = unified_connected_accounts
         .iter()
-        .find(|s| s["connected_account_id"] == manual_connected_account_id)
+        .find(|s| s["account_id"] == manual_connected_account_id)
         .context("manual_connected_account_id must appear in unified connected accounts")?;
     assert_eq!(unified_manual_src["ok"], true);
     assert_eq!(unified_manual_src["hit_count"], 1);
     assert_eq!(unified_manual_src["new_count"], 0);
     let unified_console_src = unified_connected_accounts
         .iter()
-        .find(|s| s["connected_account_id"] == console_connected_account_id)
+        .find(|s| s["account_id"] == console_connected_account_id)
         .context("console_connected_account_id must appear in unified connected accounts")?;
     assert_eq!(unified_console_src["ok"], true);
     assert_eq!(unified_console_src["hit_count"], 1);
     assert_eq!(unified_console_src["new_count"], 1);
     json_arr(&unified_all, "items")?.iter().for_each(|hit| {
-        assert!(hit["connected_account_id"].is_string());
-        assert!(hit["connected_account_name"].is_string());
+        assert!(hit["account_id"].is_string());
+        assert!(hit["account_name"].is_string());
         assert!(hit["item"].is_string());
     });
 
@@ -843,10 +843,7 @@ pub async fn on_demand_email(
         .await?;
     assert_eq!(json_arr(&unified_new, "items")?.len(), 1);
     let new_hit = &unified_new["items"][0];
-    assert_eq!(
-        new_hit["connected_account_id"],
-        console_connected_account_id
-    );
+    assert_eq!(new_hit["account_id"], console_connected_account_id);
     assert_eq!(new_hit["import_status"], "new");
     assert_eq!(json_arr(&unified_new, "connected_accounts")?.len(), 2);
 

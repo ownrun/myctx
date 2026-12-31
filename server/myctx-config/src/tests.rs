@@ -2431,7 +2431,7 @@ required_scopes = ["openid"]
 fn the_old_names_of_the_connected_account_settings_mean_the_new_ones() -> anyhow::Result<()> {
     let load = |connectors: &str| {
         let toml = format!(
-            "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n{connected_accounts}"
+            "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n{connectors}"
         );
         Config::from_toml_and_secrets(&toml, minimal_secrets())
     };
@@ -2440,26 +2440,38 @@ fn the_old_names_of_the_connected_account_settings_mean_the_new_ones() -> anyhow
     let new = load(&format!(
         "[connectors]\nmax_connected_accounts_per_user = 7\n{rest}"
     ))?;
-    let old = load(&format!("[sources]\nmax_sources_per_user = 7\n{rest}"))?;
     assert_eq!(
         new.connectors.max_connected_accounts_per_user.into_inner(),
         7
     );
-    assert_eq!(
-        format!("{:?}", old.connectors),
-        format!("{:?}", new.connectors)
-    );
+    ["plugins", "sources"].into_iter().try_for_each(|name| {
+        let old = load(&format!("[{name}]\nmax_{name}_per_user = 7\n{rest}"))?;
+        assert_eq!(
+            format!("{:?}", old.connectors),
+            format!("{:?}", new.connectors)
+        );
+        let both =
+            format!("[connectors]\nmax_connected_accounts_per_user = 7\nmax_{name}_per_user = 7\n");
+        assert!(load(&both).is_err(), "{name}");
+        anyhow::Ok(())
+    })?;
 
-    let both = load("[connectors]\nenabled = true\n[sources]\nenabled = true\n");
-    let error = both.err().map(|err| err.to_string()).unwrap_or_default();
-    assert!(
-        error.contains("[connectors]") && error.contains("[sources]"),
-        "{error}"
-    );
-    assert!(
-        load("[connectors]\nmax_connected_accounts_per_user = 7\nmax_sources_per_user = 7\n")
-            .is_err()
-    );
+    [
+        ["connectors", "sources"],
+        ["connectors", "plugins"],
+        ["plugins", "sources"],
+    ]
+    .into_iter()
+    .for_each(|[one, other]| {
+        let both = load(&format!(
+            "[{one}]\nenabled = true\n[{other}]\nenabled = true\n"
+        ));
+        let error = both.err().map(|err| err.to_string()).unwrap_or_default();
+        assert!(
+            error.contains(&format!("both [{one}] and [{other}]")),
+            "{error}"
+        );
+    });
     Ok(())
 }
 
@@ -2562,12 +2574,13 @@ fn refusal(sections: &str) -> Result<String> {
 /// The accepted lines are the ends of each limit, with what else they need. The refused values are
 /// just outside, with the text that says so.
 #[rstest]
-#[case("connected_accounts", "max_message_bytes", &["65536"], &[("65535", "must be at least 65536, not 65535.")])]
-#[case("connected_accounts", "max_initial_messages", &["1", "500"], &[("0", "must be between 1 and 500, not 0."), ("501", "must be between 1 and 500, not 501.")])]
-#[case("connected_accounts", "max_connected_accounts_per_user", &["1", "100"], &[("0", "must be between 1 and 100, not 0."), ("101", "must be between 1 and 100, not 101.")])]
+#[case("connectors", "max_message_bytes", &["65536"], &[("65535", "must be at least 65536, not 65535.")])]
+#[case("connectors", "max_initial_messages", &["1", "500"], &[("0", "must be between 1 and 500, not 0."), ("501", "must be between 1 and 500, not 501.")])]
+#[case("connectors", "max_connected_accounts_per_user", &["1", "100"], &[("0", "must be between 1 and 100, not 0."), ("101", "must be between 1 and 100, not 101.")])]
+#[case("plugins", "max_plugins_per_user", &["1", "100"], &[("0", "must be between 1 and 100, not 0."), ("101", "must be between 1 and 100, not 101.")])]
 #[case("sources", "max_sources_per_user", &["1", "100"], &[("0", "must be between 1 and 100, not 0."), ("101", "must be between 1 and 100, not 101.")])]
-#[case("connected_accounts", "poll_tick", &["'10s'"], &[("'9s 999ms'", "must be at least 10s, not 9s 999ms.")])]
-#[case("connected_accounts", "default_poll_interval", &["'1m'", "'24h'"], &[("'59s'", "must be between 1m and 24h, not 59s."), ("'24h 1s'", "must be between 1m and 24h, not 24h 1s.")])]
+#[case("connectors", "poll_tick", &["'10s'"], &[("'9s 999ms'", "must be at least 10s, not 9s 999ms.")])]
+#[case("connectors", "default_poll_interval", &["'1m'", "'24h'"], &[("'59s'", "must be between 1m and 24h, not 59s."), ("'24h 1s'", "must be between 1m and 24h, not 24h 1s.")])]
 #[case("sources", "default_poll_interval", &["'1m'", "'1d'"], &[("'59s'", "must be between 1m and 24h, not 59s."), ("'1d 1s'", "must be between 1m and 24h, not 24h 1s.")])]
 #[case("files", "max_blob_bytes", &["1\nmax_direct_upload_bytes = 1"], &[("0", "must be at least 1, not 0.")])]
 #[case("files", "max_direct_upload_bytes", &["1"], &[("0", "must be at least 1, not 0.")])]

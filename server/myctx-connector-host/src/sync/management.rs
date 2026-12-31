@@ -112,16 +112,16 @@ impl ConnectedAccountSyncEngine {
             .await
     }
 
-    /// The name of the account in the login. `None` if logins of this kind have none.
+    /// The username in the login. `None` if logins of this kind have none.
     pub fn connected_account_username(
         &self,
         connected_account: &ConnectedAccountRecord,
     ) -> Result<Option<String>, ServiceError> {
         let system = self.system(connected_account.kind)?;
-        if system.accounts().is_none() {
+        if system.usernames().is_none() {
             return Ok(None);
         }
-        store::account_name(system, &connected_account.open_login(self.pools.keys())?)
+        store::username_of(system, &connected_account.open_login(self.pools.keys())?)
     }
 
     /// A disabled connected account may still be tested before it is re-enabled.

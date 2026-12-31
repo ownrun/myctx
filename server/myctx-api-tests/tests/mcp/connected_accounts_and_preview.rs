@@ -615,7 +615,7 @@ pub async fn connected_accounts_ui_and_sync(
     env.tool_err(
         bob_jwt,
         "manage_connected_account",
-        json!({ "action": "sync", "connected_account_id": connected_account_id.to_string() }),
+        json!({ "action": "sync", "account_id": connected_account_id.to_string() }),
         "NOT_FOUND",
     )
     .await?;
@@ -629,7 +629,8 @@ pub async fn connected_accounts_ui_and_sync(
         ("sync_mode", json!("auto")),
         ("enabled", json!(false)),
     ] {
-        let mut edit = json!({ "action": "setup_link", "connected_account_id": connected_account_id.to_string() });
+        let mut edit =
+            json!({ "action": "setup_link", "account_id": connected_account_id.to_string() });
         edit[setting] = value;
         env.tool_err(
             &alice_jwt,
@@ -639,8 +640,7 @@ pub async fn connected_accounts_ui_and_sync(
         )
         .await?;
     }
-    let edit =
-        json!({ "action": "setup_link", "connected_account_id": connected_account_id.to_string() });
+    let edit = json!({ "action": "setup_link", "account_id": connected_account_id.to_string() });
     let edit = env
         .tool_ok(&alice_jwt, "manage_connected_account", edit)
         .await?;
@@ -651,7 +651,7 @@ pub async fn connected_accounts_ui_and_sync(
         .tool_err(
             &alice_jwt,
             "manage_connected_account",
-            json!({ "action": "sync", "connected_account_id": connected_account_id.to_string() }),
+            json!({ "action": "sync", "account_id": connected_account_id.to_string() }),
             "INVALID_INPUT",
         )
         .await?;
@@ -671,12 +671,12 @@ pub async fn connected_accounts_ui_and_sync(
         .tool_ok(
             &alice_jwt,
             "manage_connected_account",
-            json!({ "action": "sync", "connected_account_id": connected_account_id.to_string() }),
+            json!({ "action": "sync", "account_id": connected_account_id.to_string() }),
         )
         .await?;
     assert_eq!(alice_sync_mcp["action"], "sync");
     assert_eq!(
-        alice_sync_mcp["connected_account_id"],
+        alice_sync_mcp["account_id"],
         connected_account_id.to_string()
     );
 
@@ -689,7 +689,7 @@ pub async fn connected_accounts_ui_and_sync(
         ),
         (
             "manage_connected_account",
-            json!({ "action": "sync", "connected_account_id": connected_account_id.to_string() }),
+            json!({ "action": "sync", "account_id": connected_account_id.to_string() }),
         ),
     ] {
         env.tool_err(&alice_ctx_only, tool_name, args, "INSUFFICIENT_SCOPE")
@@ -716,8 +716,7 @@ pub async fn connected_accounts_ui_and_sync(
     assert!(found["items"].is_array());
     let no_files = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read context:write")?;
     // A sync saves attachments, so it needs the scope for files too.
-    let sync =
-        json!({ "action": "sync", "connected_account_id": connected_account_id.to_string() });
+    let sync = json!({ "action": "sync", "account_id": connected_account_id.to_string() });
     let missing = env
         .tool_err(
             &no_files,

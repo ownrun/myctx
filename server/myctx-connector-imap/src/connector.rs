@@ -2,9 +2,8 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use myctx_connector_api::{
-    Accounts, Asked, Connection, Connector, ConnectorError, Draft, Failure, FindsNew, Found,
-    ItemRef, Items, Login, NewItem, News, Page, Preview, Query, Reason, Settings, Tested, Wish,
-    Wording,
+    Asked, Connection, Connector, ConnectorError, Draft, Failure, FindsNew, Found, ItemRef, Items,
+    Login, NewItem, News, Page, Preview, Query, Reason, Settings, Tested, Usernames, Wish, Wording,
 };
 use myctx_email::Email;
 use myctx_types::{
@@ -131,7 +130,7 @@ impl Connector for MailConnector {
         Some(self)
     }
 
-    fn accounts(&self) -> Option<&dyn Accounts> {
+    fn usernames(&self) -> Option<&dyn Usernames> {
         Some(self)
     }
 
@@ -377,7 +376,7 @@ impl Items for MailConnector {
     }
 }
 
-impl Accounts for MailConnector {
+impl Usernames for MailConnector {
     fn name(&self, login: &Login) -> Result<String, ConnectorError> {
         let login: MailLogin = login.read()?;
         Ok(login.username.clone())

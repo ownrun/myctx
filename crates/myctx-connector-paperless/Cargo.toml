@@ -8,9 +8,9 @@ description = "The Paperless-ngx servers of myctx: settings, login, web API, and
 [dependencies]
 anyhow = { workspace = true }
 jiff = { workspace = true }
+myctx-connector-api = { workspace = true }
 myctx-hidden-text = { workspace = true }
 myctx-net-guard = { workspace = true }
-myctx-connector-api = { workspace = true }
 myctx-types = { workspace = true }
 nutype = { workspace = true }
 reqwest = { workspace = true }

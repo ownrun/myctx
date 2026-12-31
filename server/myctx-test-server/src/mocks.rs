@@ -13,9 +13,9 @@ use http::{HeaderMap, StatusCode, header};
 use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use myctx_connector_api::{
-    Accounts, Answer, Approval, Connection, Connector, ConnectorError, Login, PasswordItem,
-    PasswordItemKind, PasswordList, Passwords, Reason, Revealed, RevealedSecret, SecretInfo,
-    Settings, SignIn, Started, Tested, WantedSecret, Wording,
+    Answer, Approval, Connection, Connector, ConnectorError, Login, PasswordItem, PasswordItemKind,
+    PasswordList, Passwords, Reason, Revealed, RevealedSecret, SecretInfo, Settings, SignIn,
+    Started, Tested, Usernames, WantedSecret, Wording,
 };
 use myctx_connector_bitwarden::BitwardenConnector;
 use myctx_connector_host::Connectors;
@@ -152,8 +152,8 @@ impl Connector for MockBitwarden {
         self.0.explain(err)
     }
 
-    fn accounts(&self) -> Option<&dyn Accounts> {
-        self.0.accounts()
+    fn usernames(&self) -> Option<&dyn Usernames> {
+        self.0.usernames()
     }
 
     fn passwords(&self) -> Option<&dyn Passwords> {

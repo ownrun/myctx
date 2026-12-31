@@ -357,7 +357,7 @@ impl Config {
             server,
             auth,
             files,
-            connectors: one_table(raw.connectors, raw.sources)?,
+            connectors: one_table(raw.connectors, raw.plugins, raw.sources)?,
             embeddings: raw.embeddings,
             quotas: raw.quotas,
             secrets,

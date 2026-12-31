@@ -61,8 +61,8 @@ pub async fn search_passwords(
             .lists
             .into_iter()
             .map(|list| PasswordListStatus {
-                account_id: list.account_id,
-                account_name: list.account_name,
+                account_id: list.connected_account_id,
+                account_name: list.connected_account_name,
                 read_at: list.read_at,
             })
             .collect(),
@@ -95,7 +95,7 @@ pub async fn get_password(
         })?;
     reject_if(found.item.reprompt, NEVER_SHOWN)?;
     let action = AssistantAction::ShowPassword(AskedSecret {
-        account_id,
+        connected_account_id: account_id,
         item_id,
         key: input.key,
         revision: found.item.revision,

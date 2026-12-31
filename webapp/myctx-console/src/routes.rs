@@ -595,7 +595,7 @@ impl ConsoleRoute {
                     }
                 }
                 SettingsTab::ConnectedAccounts => {
-                    ser.append_pair("tab", "connected_accounts");
+                    ser.append_pair("tab", "connected-accounts");
                     match settings.connected_account {
                         Some(ConnectedAccountRouteTarget::New) => {
                             ser.append_pair("connected_account", "new");
@@ -700,8 +700,8 @@ impl ConsoleRoute {
             "view" => view = Some(v.into_owned()),
             "approval" => approval = Some(v.into_owned()),
             "audit" => audit = Some(v.into_owned()),
-            // Links from before connected accounts were called connected accounts say source.
-            "connected_account" | "source" => connected_account = Some(v.into_owned()),
+            // Older links say plugin or source.
+            "connected_account" | "plugin" | "source" => connected_account = Some(v.into_owned()),
             "status" => status = Some(v.into_owned()),
             "link" => link = Some(v.into_owned()),
             _ => {}
@@ -779,7 +779,7 @@ impl ConsoleRoute {
                 query: cleaned_query,
                 link: link.and_then(|s| RecordUuid::parse(s.trim()).ok()),
             },
-            Some("connected_accounts" | "sources") => {
+            Some("connected-accounts" | "plugins" | "sources") => {
                 let parsed_connected_account = connected_account.and_then(|raw| {
                     let trimmed = raw.trim();
                     if trimmed.eq_ignore_ascii_case("new") {
@@ -1363,12 +1363,20 @@ mod tests {
         );
 
         let id = QuestionUuid::now_v7();
-        assert_eq!(
-            ConsoleRoute::from_search("?tab=sources&source=new"),
-            ConsoleRoute::Settings(SettingsRoute::connected_accounts(Some(
-                ConnectedAccountRouteTarget::New
-            )))
-        );
+        [
+            "?tab=connected-accounts&connected_account=new",
+            "?tab=plugins&plugin=new",
+            "?tab=sources&source=new",
+        ]
+        .into_iter()
+        .for_each(|search| {
+            assert_eq!(
+                ConsoleRoute::from_search(search),
+                ConsoleRoute::Settings(SettingsRoute::connected_accounts(Some(
+                    ConnectedAccountRouteTarget::New
+                )))
+            );
+        });
         ["", "?tab=secrets", "?tab=auth"]
             .into_iter()
             .for_each(|search| {

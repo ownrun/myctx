@@ -46,8 +46,8 @@ const DATABASE: [&str; 14] = [
 /// They have the database, but routes and tools hold them, so they must not hand it out.
 const SERVICES: [&str; 6] = [
     "myctx-access",
-    "myctx-identity",
     "myctx-connector-host",
+    "myctx-identity",
     "myctx-records",
     "myctx-search",
     "myctx-transfers",
@@ -267,7 +267,7 @@ fn problems(found: &[FoundCrate]) -> Vec<String> {
         .flat_map(|c| {
             feature_problem(c)
                 .into_iter()
-                .chain(connected_account_problem(c))
+                .chain(connector_problem(c))
                 .chain(database_problems(c))
                 .chain(exception_problems(c))
         })
@@ -306,8 +306,8 @@ fn feature_problem(found: &FoundCrate) -> Option<String> {
 }
 
 /// A connector connects to servers that a person entered, so Clippy must refuse connections that nobody checked.
-fn connected_account_problem(found: &FoundCrate) -> Option<String> {
-    let is_connected_account = found
+fn connector_problem(found: &FoundCrate) -> Option<String> {
+    let is_connector = found
         .name
         .strip_prefix("myctx-connector-")
         .is_some_and(|name| !matches!(name, "api" | "host"));
@@ -315,7 +315,7 @@ fn connected_account_problem(found: &FoundCrate) -> Option<String> {
         .clippy
         .as_deref()
         .is_some_and(|file| file.ends_with("guarded-network.clippy.toml"));
-    (is_connected_account && !is_guarded).then(|| {
+    (is_connector && !is_guarded).then(|| {
         format!(
             "{} could connect to our own network. Add a link `clippy.toml` to guarded-network.clippy.toml in its folder.",
             found.name
@@ -457,8 +457,8 @@ fn problems_are_reported(#[case] found: FoundCrate, #[case] expected: Option<&st
 #[case::other_file("myctx-connector-files", Some("/a/clippy.toml"), true)]
 #[case::link("myctx-connector-files", Some("/a/guarded-network.clippy.toml"), false)]
 #[case::shared_code("myctx-connector-api", None, false)]
-#[case::no_connected_account("files", None, false)]
-fn a_connected_account_that_could_connect_anywhere_is_reported(
+#[case::no_connector("files", None, false)]
+fn a_connector_that_could_connect_anywhere_is_reported(
     #[case] name: &str,
     #[case] clippy: Option<&str>,
     #[case] reported: bool,
@@ -467,7 +467,7 @@ fn a_connected_account_that_could_connect_anywhere_is_reported(
         clippy: clippy.map(PathBuf::from),
         ..example(name)
     };
-    assert_eq!(connected_account_problem(&found).is_some(), reported);
+    assert_eq!(connector_problem(&found).is_some(), reported);
 }
 
 #[rstest]

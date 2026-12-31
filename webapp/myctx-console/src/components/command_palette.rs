@@ -187,7 +187,7 @@ fn build_nav_targets(
             key: "nav:feed".to_string(),
             label: "Feed".to_string(),
             keywords:
-                "email feed triage import connected account connector mailbox live imap paperless"
+                "email feed triage import connected account plugin connector mailbox live imap paperless"
                     .to_string(),
             badge: None,
             route: ConsoleRoute::Feed {
@@ -235,7 +235,7 @@ fn build_nav_targets(
             key: "nav:connected_accounts".to_string(),
             label: "ConnectedAccounts".to_string(),
             keywords:
-                "settings connected accounts connectors sources imap email paperless sync mailboxes accounts"
+                "settings connected accounts plugins connectors sources imap email paperless sync mailboxes accounts"
                     .to_string(),
             badge: None,
             route: ConsoleRoute::Settings(SettingsRoute::connected_accounts(None)),

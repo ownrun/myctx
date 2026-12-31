@@ -242,7 +242,7 @@ pub async fn create_connected_account_with_limit(
     let id = ConnectedAccountUuid::now_v7();
     let system = systems.get(kind)?;
     let login = system.check_login(&login).map_err(service_error)?;
-    let account = account_name(system, &login)?;
+    let username = username_of(system, &login)?;
     let login = LoginBinding::new(id, owner.id, &settings.endpoint).seal(pools.keys(), &login)?;
     let mut tx = pools.begin_write_tx(caller).await?;
 
@@ -296,16 +296,16 @@ pub async fn create_connected_account_with_limit(
     .await?;
 
     tx.commit().await.map_err(from_sqlx)?;
-    Ok((created, account))
+    Ok((created, username))
 }
 
-pub(crate) fn account_name(
+pub(crate) fn username_of(
     system: &dyn Connector,
     login: &Login,
 ) -> Result<Option<String>, ServiceError> {
     system
-        .accounts()
-        .map(|accounts| accounts.name(login))
+        .usernames()
+        .map(|usernames| usernames.name(login))
         .transpose()
         .map_err(service_error)
 }
@@ -316,12 +316,12 @@ fn kept_login(
     binding: &LoginBinding,
     keys: &Keys,
     saved: &SealedValue,
-    account: Option<&str>,
+    username: Option<&str>,
 ) -> Result<Login, ServiceError> {
-    let account = system
-        .accounts()
-        .map(|accounts| (accounts, account.unwrap_or_default().trim()));
-    if account.as_ref().is_some_and(|(_, name)| name.is_empty()) {
+    let username = system
+        .usernames()
+        .map(|usernames| (usernames, username.unwrap_or_default().trim()));
+    if username.as_ref().is_some_and(|(_, name)| name.is_empty()) {
         return Err(ServiceError::Invalid(
             "Username must not be empty.".to_string(),
         ));
@@ -333,8 +333,8 @@ fn kept_login(
             tracing::warn!(connected_account_id = %binding.place().connected_account, error = ?err, "failed to open the saved login");
             ServiceError::Invalid(system.wording().login_lost.to_string())
         })?;
-    match account {
-        Some((accounts, name)) => accounts.rename(&login, name).map_err(service_error),
+    match username {
+        Some((usernames, name)) => usernames.rename(&login, name).map_err(service_error),
         None => Ok(login),
     }
 }
@@ -403,15 +403,15 @@ pub async fn update_connected_account_tx(
                 system.wording().login_for_other_server.to_string(),
             ));
         }
-        LoginChange::Keep { account } => kept_login(
+        LoginChange::Keep { username } => kept_login(
             system,
             &binding,
             pools.keys(),
             &existing_login,
-            account.as_deref(),
+            username.as_deref(),
         )?,
     };
-    let account = account_name(system, &new_login)?;
+    let username = username_of(system, &new_login)?;
     // The same login always encrypts to the same value.
     let sealed_login = binding.seal(pools.keys(), &new_login)?;
     let forget_places =
@@ -468,7 +468,7 @@ pub async fn update_connected_account_tx(
     .await?;
 
     tx.commit().await.map_err(from_sqlx)?;
-    Ok(Some((updated, account)))
+    Ok(Some((updated, username)))
 }
 
 pub async fn toggle_connected_account_enabled_with_audit(
