@@ -3,11 +3,14 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_plugin_api::ListedItem;
-use myctx_types::{PluginKind, PluginName, PluginUuid, RecordUuid, SpaceName, SyncPart, UserId};
+use myctx_connector_api::ListedItem;
+use myctx_types::{
+    ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, RecordUuid, SpaceName, SyncPart,
+    UserId,
+};
 use serde_json::Value;
 
-use super::types::EmailFeedPluginStatus;
+use super::types::EmailFeedConnectedAccountStatus;
 
 pub const FEED_CACHE_TTL: Duration = Duration::from_secs(45);
 pub const FEED_CACHE_MAX_GLOBAL: usize = 64;
@@ -15,10 +18,10 @@ pub const FEED_CACHE_MAX_PER_OWNER: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FeedCacheKey {
-    pub revisions: Vec<(PluginUuid, Timestamp)>,
+    pub revisions: Vec<(ConnectedAccountUuid, Timestamp)>,
     pub owner_user_id: UserId,
-    pub plugin_id: Option<PluginUuid>,
-    pub kind: Option<PluginKind>,
+    pub connected_account_id: Option<ConnectedAccountUuid>,
+    pub kind: Option<ConnectorKind>,
     pub folder: Option<SyncPart>,
     pub query: Option<String>,
     pub from: Option<String>,
@@ -35,23 +38,23 @@ pub struct ExistingDocumentInfo {
     pub archived: bool,
 }
 
-/// One row of a list, as its plugin gave it. It never has a text or whether the item is saved.
+/// One row of a list, as its connector gave it. It never has a text or whether the item is saved.
 #[derive(Debug, Clone)]
 pub struct FeedItem {
-    pub plugin_id: PluginUuid,
-    pub plugin_name: PluginName,
-    pub kind: PluginKind,
+    pub connected_account_id: ConnectedAccountUuid,
+    pub connected_account_name: ConnectedAccountName,
+    pub kind: ConnectorKind,
     pub item: ListedItem,
 }
 
-/// Where a page starts in one plugin. `None` is its newest item.
-pub type Place = (PluginUuid, Option<Value>);
+/// Where a page starts in one connected account. `None` is its newest item.
+pub type Place = (ConnectedAccountUuid, Option<Value>);
 
 #[derive(Debug, Clone)]
 pub struct CachedFeedPayload {
-    pub plugins: Vec<EmailFeedPluginStatus>,
+    pub connected_accounts: Vec<EmailFeedConnectedAccountStatus>,
     pub hits: Vec<FeedItem>,
-    /// Where the next page of each plugin starts, except of those at their end.
+    /// Where the next page of each connected account starts, except of those at their end.
     pub next: Vec<Place>,
 }
 

@@ -86,7 +86,8 @@ fn axum_query_extractors_preserve_empty_string_and_truthy_bool_semantics() -> an
     use axum::http::Uri;
     use myctx_console_api::access::CirclesListQuery;
     use myctx_types::{
-        ArchivedFilter, DocumentSortOrder, FileKind, OriginFilter, PluginPrefix, SpaceName,
+        ArchivedFilter, ConnectedAccountPrefix, DocumentSortOrder, FileKind, OriginFilter,
+        SpaceName,
     };
 
     let uri = |s: &str| -> anyhow::Result<Uri> { Ok(s.parse::<Uri>()?) };
@@ -101,18 +102,18 @@ fn axum_query_extractors_preserve_empty_string_and_truthy_bool_semantics() -> an
 
     // RecordsQuery: empty strings, flags, case-insensitive enums, and no names of before.
     let Query(empty) = Query::<RecordsQuery>::try_from_uri(&uri(
-        "/api/content/records?space=&origin=&plugin_prefix=&expiring_within_days=&archived=&file_type=&sort=&limit=&cursor=",
+        "/api/content/records?space=&origin=&connected_account_prefix=&expiring_within_days=&archived=&file_type=&sort=&limit=&cursor=",
     )?)?;
     assert_eq!(empty, RecordsQuery::default());
     let Query(full) = Query::<RecordsQuery>::try_from_uri(&uri(
-        "/api/content/records?space=Family&origin=EMAIL&plugin_prefix=019A2B3C&expiring_within_days=30&archived=only&file_type=PDF&attached=0&sort=TITLE&limit=25&cursor=abc,10",
+        "/api/content/records?space=Family&origin=EMAIL&connected_account_prefix=019A2B3C&expiring_within_days=30&archived=only&file_type=PDF&attached=0&sort=TITLE&limit=25&cursor=abc,10",
     )?)?;
     assert_eq!(
         full,
         RecordsQuery {
             space: Some(SpaceName::try_new("family")?),
             origin: Some(OriginFilter::Email),
-            plugin_prefix: Some(PluginPrefix::try_new("019a2b3c")?),
+            connected_account_prefix: Some(ConnectedAccountPrefix::try_new("019a2b3c")?),
             expiring_within_days: Some(30),
             archived: Some(ArchivedFilter::Only),
             file_type: Some(FileKind::Pdf),
@@ -128,8 +129,8 @@ fn axum_query_extractors_preserve_empty_string_and_truthy_bool_semantics() -> an
         "file_type=exe",
         "archived=true",
         "origin=sms",
-        "plugin_prefix=1234567",
-        "plugin_prefix=1234-5678",
+        "connected_account_prefix=1234567",
+        "connected_account_prefix=1234-5678",
         "sort=updated_desc",
         "limit=abc",
         "document_id=1",

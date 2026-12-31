@@ -13,10 +13,10 @@ use super::access::sharing::{
     ChangeOutput, ManageCircleAction, ManageCircleInput, ManageRecordAccessAction,
     ManageRecordAccessInput,
 };
-use super::plugins::{
-    EmailSearchThreadMember, GetPluginItemInput, HitDetails, ImportPluginItemsInput, MailHit,
-    ManagePluginAction, ManagePluginInput, PluginSearchHit, ScanHit, SearchPluginItemsInput,
-    parse_imap_date_filter, validate_imap_search_term,
+use super::connected_accounts::{
+    ConnectedAccountSearchHit, EmailSearchThreadMember, GetAccountItemInput, HitDetails,
+    ImportAccountItemsInput, MailHit, ManageConnectedAccountAction, ManageConnectedAccountInput,
+    ScanHit, SearchAccountItemsInput, parse_imap_date_filter, validate_imap_search_term,
 };
 use super::records::links::{ManageRecordLinksAction, ManageRecordLinksInput};
 use super::records::manage::{ManageRecordAction, ManageRecordInput};
@@ -393,9 +393,10 @@ fn validate_imap_folder_cases(#[case] raw: &str, #[case] ok: bool) {
 }
 
 #[test]
-fn unified_plugin_tool_inputs_reject_unknown_fields_and_control_chars() -> anyhow::Result<()> {
-    let search: SearchPluginItemsInput = serde_json::from_value(serde_json::json!({
-        "plugin_id": "00000000-0000-0000-0000-000000000001",
+fn unified_connected_account_tool_inputs_reject_unknown_fields_and_control_chars()
+-> anyhow::Result<()> {
+    let search: SearchAccountItemsInput = serde_json::from_value(serde_json::json!({
+        "account_id": "00000000-0000-0000-0000-000000000001",
         "kind": "imap",
         "folder": "INBOX",
         "query": "invoice",
@@ -406,81 +407,94 @@ fn unified_plugin_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
         "limit": 10
     }))?;
     assert_eq!(search.limit, Some(10));
-    assert_eq!(search.status, Some(myctx_types::PluginStatusFilter::New));
-    assert_eq!(search.kind, Some(myctx_types::PluginKind::Imap));
+    assert_eq!(
+        search.status,
+        Some(myctx_types::ConnectedAccountStatusFilter::New)
+    );
+    assert_eq!(search.kind, Some(myctx_types::ConnectorKind::Imap));
 
-    // Unified cross-plugin search omits `plugin_id`
-    let unified_search: SearchPluginItemsInput = serde_json::from_value(serde_json::json!({
+    // Unified cross-connected-account search omits `account_id`
+    let unified_search: SearchAccountItemsInput = serde_json::from_value(serde_json::json!({
         "kind": "paperless",
         "query": "passport",
         "status": "new",
         "limit": 15
     }))?;
-    assert!(unified_search.plugin_id.is_none());
+    assert!(unified_search.account_id.is_none());
     assert_eq!(
         unified_search.kind,
-        Some(myctx_types::PluginKind::Paperless)
+        Some(myctx_types::ConnectorKind::Paperless)
     );
 
     assert_eq!(
-        serde_json::from_value::<myctx_types::PluginStatusFilter>(serde_json::json!("all"))?
-            .into_status(),
+        serde_json::from_value::<myctx_types::ConnectedAccountStatusFilter>(serde_json::json!(
+            "all"
+        ))?
+        .into_status(),
         None
     );
     assert_eq!(
-        serde_json::from_value::<myctx_types::PluginStatusFilter>(serde_json::json!("new"))?
-            .into_status(),
-        Some(myctx_plugin_host::EmailImportStatus::New)
+        serde_json::from_value::<myctx_types::ConnectedAccountStatusFilter>(serde_json::json!(
+            "new"
+        ))?
+        .into_status(),
+        Some(myctx_connector_host::EmailImportStatus::New)
     );
     assert_eq!(
-        serde_json::from_value::<myctx_types::PluginStatusFilter>(serde_json::json!("imported"))?
-            .into_status(),
-        Some(myctx_plugin_host::EmailImportStatus::Imported)
+        serde_json::from_value::<myctx_types::ConnectedAccountStatusFilter>(serde_json::json!(
+            "imported"
+        ))?
+        .into_status(),
+        Some(myctx_connector_host::EmailImportStatus::Imported)
     );
     assert_eq!(
-        serde_json::from_value::<myctx_types::PluginStatusFilter>(serde_json::json!("archived"))?
-            .into_status(),
-        Some(myctx_plugin_host::EmailImportStatus::Archived)
+        serde_json::from_value::<myctx_types::ConnectedAccountStatusFilter>(serde_json::json!(
+            "archived"
+        ))?
+        .into_status(),
+        Some(myctx_connector_host::EmailImportStatus::Archived)
     );
     assert_eq!(
-        serde_json::from_value::<myctx_types::PluginStatusFilter>(serde_json::json!("dismissed"))?
-            .into_status(),
-        Some(myctx_plugin_host::EmailImportStatus::Dismissed)
+        serde_json::from_value::<myctx_types::ConnectedAccountStatusFilter>(serde_json::json!(
+            "dismissed"
+        ))?
+        .into_status(),
+        Some(myctx_connector_host::EmailImportStatus::Dismissed)
     );
     assert!(
-        serde_json::from_value::<SearchPluginItemsInput>(serde_json::json!({
+        serde_json::from_value::<SearchAccountItemsInput>(serde_json::json!({
             "status": "bogus"
         }))
         .is_err()
     );
     assert!(
-        serde_json::from_value::<SearchPluginItemsInput>(serde_json::json!({
+        serde_json::from_value::<SearchAccountItemsInput>(serde_json::json!({
             "kind": "dropbox"
         }))
         .is_err()
     );
     assert!(
-        serde_json::from_value::<SearchPluginItemsInput>(serde_json::json!({
-            "plugin_id": "00000000-0000-0000-0000-000000000001",
+        serde_json::from_value::<SearchAccountItemsInput>(serde_json::json!({
+            "account_id": "00000000-0000-0000-0000-000000000001",
             "extra": true
         }))
         .is_err()
     );
 
-    let get: GetPluginItemInput = serde_json::from_value(serde_json::json!({
+    let get: GetAccountItemInput = serde_json::from_value(serde_json::json!({
         "item": "WyJhIl0",
         "max_text_chars": 8000
     }))?;
     assert_eq!(get.item, "WyJhIl0");
     assert!(
-        serde_json::from_value::<GetPluginItemInput>(serde_json::json!({
+        serde_json::from_value::<GetAccountItemInput>(serde_json::json!({
             "item": "WyJhIl0",
             "uid": 1
         }))
         .is_err()
     );
 
-    let thread: ImportPluginItemsInput = serde_json::from_value(serde_json::json!({
+    let thread: ImportAccountItemsInput = serde_json::from_value(serde_json::json!({
         "items": ["WyJhIl0", "WyJiIl0"],
         "space": "home",
         "tags": ["tax", "2026"],
@@ -493,7 +507,7 @@ fn unified_plugin_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
     assert_eq!(thread.items.len(), 2);
     assert_eq!(thread.link_relation.as_deref(), Some("evidence_for"));
     assert!(
-        serde_json::from_value::<ImportPluginItemsInput>(serde_json::json!({
+        serde_json::from_value::<ImportAccountItemsInput>(serde_json::json!({
             "items": ["WyJhIl0"],
             "reason": "test",
             "bogus": "nope"
@@ -501,31 +515,31 @@ fn unified_plugin_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
         .is_err()
     );
 
-    let ms_setup: ManagePluginInput = serde_json::from_value(serde_json::json!({
+    let ms_setup: ManageConnectedAccountInput = serde_json::from_value(serde_json::json!({
         "action": "setup_link",
         "kind": "paperless",
         "name": "Home Paperless",
         "host_or_url": "https://paperless.example.com"
     }))?;
-    assert_eq!(ms_setup.action, ManagePluginAction::SetupLink);
-    let ms_dismiss: ManagePluginInput = serde_json::from_value(serde_json::json!({
+    assert_eq!(ms_setup.action, ManageConnectedAccountAction::SetupLink);
+    let ms_dismiss: ManageConnectedAccountInput = serde_json::from_value(serde_json::json!({
         "action": "dismiss",
         "items": ["WyJhIl0"]
     }))?;
-    assert_eq!(ms_dismiss.action, ManagePluginAction::Dismiss);
-    // Only the console changes a plugin.
+    assert_eq!(ms_dismiss.action, ManageConnectedAccountAction::Dismiss);
+    // Only the console changes a connected account.
     assert!(
-        serde_json::from_value::<ManagePluginInput>(serde_json::json!({
+        serde_json::from_value::<ManageConnectedAccountInput>(serde_json::json!({
             "action": "update",
-            "plugin_id": "00000000-0000-0000-0000-000000000001",
+            "account_id": "00000000-0000-0000-0000-000000000001",
             "name": "Renamed"
         }))
         .is_err()
     );
     assert!(
-        serde_json::from_value::<ManagePluginInput>(serde_json::json!({
+        serde_json::from_value::<ManageConnectedAccountInput>(serde_json::json!({
             "action": "sync",
-            "plugin_id": "00000000-0000-0000-0000-000000000001",
+            "account_id": "00000000-0000-0000-0000-000000000001",
             "password": "never"
         }))
         .is_err()
@@ -578,16 +592,17 @@ fn manage_record_input_accepts_all_actions_and_rejects_unknown_fields() -> anyho
 }
 
 #[test]
-fn plugin_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow::Result<()> {
-    use myctx_types::{PluginItem, PluginName};
+fn connected_account_search_hit_serializes_imap_threaded_and_paperless_variants()
+-> anyhow::Result<()> {
+    use myctx_types::{ConnectedAccountItem, ConnectedAccountName};
 
-    let src_id = myctx_types::PluginUuid::now_v7();
-    let standalone = PluginSearchHit {
-        plugin_id: src_id,
-        plugin_name: PluginName::try_new("Gmail")?,
-        kind: myctx_types::PluginKind::Imap,
-        item: PluginItem::try_new("WyJhIl0")?,
-        import_status: myctx_plugin_host::EmailImportStatus::New,
+    let src_id = myctx_types::ConnectedAccountUuid::now_v7();
+    let standalone = ConnectedAccountSearchHit {
+        account_id: src_id,
+        account_name: ConnectedAccountName::try_new("Gmail")?,
+        kind: myctx_types::ConnectorKind::Imap,
+        item: ConnectedAccountItem::try_new("WyJhIl0")?,
+        import_status: myctx_connector_host::EmailImportStatus::New,
         existing_document_id: None,
         existing_space: None,
         date: Some("2026-12-12T10:00:00Z".parse()?),
@@ -612,7 +627,7 @@ fn plugin_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
     let HitDetails::Mail(mail) = standalone.details else {
         anyhow::bail!("not a mail");
     };
-    let chain = PluginSearchHit {
+    let chain = ConnectedAccountSearchHit {
         details: HitDetails::Mail(MailHit {
             thread_id: Some(format!(
                 "thread:{}:0123456789abcdef01234567",
@@ -622,23 +637,23 @@ fn plugin_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
             thread_participants: vec!["Dr. Elena Rossi".to_string(), "Lee".to_string()],
             thread_messages: vec![
                 EmailSearchThreadMember {
-                    item: PluginItem::try_new("WyJhIl0")?,
+                    item: ConnectedAccountItem::try_new("WyJhIl0")?,
                     from: "Dr. Elena Rossi <elena@clinic.example>".to_string(),
                     subject: "Well-Visit".to_string(),
                     date: Some("2026-12-10T09:00:00Z".parse()?),
                     has_attachments: true,
-                    import_status: myctx_plugin_host::EmailImportStatus::Imported,
+                    import_status: myctx_connector_host::EmailImportStatus::Imported,
                     existing_document_id: Some(myctx_types::RecordUuid::now_v7()),
                     existing_space: Some("family".to_string()),
                     matched: false,
                 },
                 EmailSearchThreadMember {
-                    item: PluginItem::try_new("WyJiIl0")?,
+                    item: ConnectedAccountItem::try_new("WyJiIl0")?,
                     from: "Lee <lee@example.com>".to_string(),
                     subject: "Re: Well-Visit".to_string(),
                     date: Some("2026-12-12T10:00:00Z".parse()?),
                     has_attachments: false,
-                    import_status: myctx_plugin_host::EmailImportStatus::New,
+                    import_status: myctx_connector_host::EmailImportStatus::New,
                     existing_document_id: None,
                     existing_space: None,
                     matched: true,
@@ -657,8 +672,8 @@ fn plugin_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
     assert_eq!(chain_json["thread_messages"][0]["matched"], false);
     assert_eq!(chain_json["thread_messages"][1]["matched"], true);
 
-    let scan = PluginSearchHit {
-        kind: myctx_types::PluginKind::Paperless,
+    let scan = ConnectedAccountSearchHit {
+        kind: myctx_types::ConnectorKind::Paperless,
         details: HitDetails::Scan(ScanHit {
             title: "Lease".to_string(),
             correspondent: None,
@@ -682,10 +697,11 @@ fn plugin_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
 #[test]
 fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()> {
     use myctx_types::{
-        AuditReason, AuthTxUuid, CircleName, DisplayName, ExternalKey, ImapFolder, InviteTtlHours,
-        LinkRelation, OidcIssuer, OidcSubject, PluginName, PluginUuid, QuestionUuid,
-        RecordOrVersionUuid, RecordPrefix, RecordUuid, SessionUuid, Sha256Hex, ShortDescription,
-        SpaceName, StoredOidcIssuer, Tag, UploadFilename, UploadUuid, Username, VersionUuid,
+        AuditReason, AuthTxUuid, CircleName, ConnectedAccountName, ConnectedAccountUuid,
+        DisplayName, ExternalKey, ImapFolder, InviteTtlHours, LinkRelation, OidcIssuer,
+        OidcSubject, QuestionUuid, RecordOrVersionUuid, RecordPrefix, RecordUuid, SessionUuid,
+        Sha256Hex, ShortDescription, SpaceName, StoredOidcIssuer, Tag, UploadFilename, UploadUuid,
+        Username, VersionUuid,
     };
 
     let string_schemas = [
@@ -702,14 +718,14 @@ fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()>
         serde_json::to_value(schema_for!(AuditReason))?,
         serde_json::to_value(schema_for!(LinkRelation))?,
         serde_json::to_value(schema_for!(ImapFolder))?,
-        serde_json::to_value(schema_for!(PluginName))?,
+        serde_json::to_value(schema_for!(ConnectedAccountName))?,
         serde_json::to_value(schema_for!(UploadFilename))?,
         serde_json::to_value(schema_for!(ShortDescription))?,
         serde_json::to_value(schema_for!(Sha256Hex))?,
         serde_json::to_value(schema_for!(RecordUuid))?,
         serde_json::to_value(schema_for!(VersionUuid))?,
         serde_json::to_value(schema_for!(UploadUuid))?,
-        serde_json::to_value(schema_for!(PluginUuid))?,
+        serde_json::to_value(schema_for!(ConnectedAccountUuid))?,
         serde_json::to_value(schema_for!(SessionUuid))?,
         serde_json::to_value(schema_for!(QuestionUuid))?,
         serde_json::to_value(schema_for!(RecordOrVersionUuid))?,

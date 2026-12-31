@@ -1,8 +1,8 @@
 use anyhow::Context as _;
 use myctx_email::{Email, Headers, MessageId};
 use myctx_types::{
-    DocumentTitle, ImapFolder, ImapTlsMode, ImapUid, MailSettings, PluginUuid, SenderRule, Tag,
-    TagError, ValidationError,
+    ConnectedAccountUuid, DocumentTitle, ImapFolder, ImapTlsMode, ImapUid, MailSettings,
+    SenderRule, Tag, TagError, ValidationError,
 };
 use rstest::rstest;
 
@@ -60,7 +60,7 @@ fn prepares_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
         sync_mode: myctx_types::SyncMode::Auto,
     };
 
-    let src_id = PluginUuid::now_v7();
+    let src_id = ConnectedAccountUuid::now_v7();
     let document = prepare_email_document(
         EmailSource {
             id: src_id,
@@ -106,7 +106,7 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
     assert_eq!(parsed.head.subject, "a".repeat(DocumentTitle::MAX_CHARS));
     let mut previous = parsed.clone();
     previous.head.raw_subject = "a".repeat(200);
-    let id = PluginUuid::now_v7();
+    let id = ConnectedAccountUuid::now_v7();
     assert_eq!(
         compute_external_key(id, &previous),
         compute_external_key(id, &parsed)
@@ -154,7 +154,7 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
 fn email_imports_reject_invalid_and_excess_merged_tags() -> anyhow::Result<()> {
     let mut cfg: MailSettings = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
     let parsed = read("Subject: Trip\r\n\r\nItinerary")?;
-    let id = PluginUuid::now_v7();
+    let id = ConnectedAccountUuid::now_v7();
     let sync = |config: &MailSettings| {
         prepare_email_document(
             EmailSource {
@@ -273,7 +273,7 @@ fn only_matching_rules_filters_out_non_matching_email() -> anyhow::Result<()> {
     assert!(
         prepare_email_document(
             EmailSource {
-                id: PluginUuid::now_v7(),
+                id: ConnectedAccountUuid::now_v7(),
                 name: "Gmail",
                 account_username: "alice@example.com"
             },
@@ -287,7 +287,7 @@ fn only_matching_rules_filters_out_non_matching_email() -> anyhow::Result<()> {
 }
 
 #[test]
-fn external_key_fallback_and_distinct_for_close_uuidv7_plugins() -> anyhow::Result<()> {
+fn external_key_fallback_and_distinct_for_close_uuidv7_connected_accounts() -> anyhow::Result<()> {
     let raw_no_mid = concat!(
         "From: alerts@bank.example\r\n",
         "Subject: Statement Ready\r\n",
@@ -298,9 +298,9 @@ fn external_key_fallback_and_distinct_for_close_uuidv7_plugins() -> anyhow::Resu
     let parsed = read(raw_no_mid)?;
     assert!(parsed.head.message_id.is_none());
 
-    // Two UUIDv7 plugin IDs created back-to-back share the top timestamp prefix.
-    let src_a = PluginUuid::now_v7();
-    let src_b = PluginUuid::now_v7();
+    // Two UUIDv7 connected account IDs created back-to-back share the top timestamp prefix.
+    let src_a = ConnectedAccountUuid::now_v7();
+    let src_b = ConnectedAccountUuid::now_v7();
     assert_ne!(src_a, src_b);
 
     let key_a1 = compute_external_key(src_a, &parsed);
@@ -310,7 +310,7 @@ fn external_key_fallback_and_distinct_for_close_uuidv7_plugins() -> anyhow::Resu
     assert_eq!(key_a1, key_a2, "fallback key must be deterministic");
     assert_ne!(
         key_a1, key_b,
-        "two UUIDv7 plugins created milliseconds apart must not collide"
+        "two UUIDv7 connected accounts created milliseconds apart must not collide"
     );
 
     // Also check with Message-ID present
@@ -325,7 +325,7 @@ fn external_key_fallback_and_distinct_for_close_uuidv7_plugins() -> anyhow::Resu
     assert_ne!(
         compute_external_key(src_a, &parsed_mid),
         compute_external_key(src_b, &parsed_mid),
-        "identical Message-ID across two UUIDv7 plugins must yield distinct external_keys"
+        "identical Message-ID across two UUIDv7 connected accounts must yield distinct external_keys"
     );
     Ok(())
 }
@@ -362,7 +362,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
     }]);
     let document_subj = prepare_email_document(
         EmailSource {
-            id: PluginUuid::now_v7(),
+            id: ConnectedAccountUuid::now_v7(),
             name: "Work",
             account_username: "u@example.com",
         },
@@ -389,7 +389,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
     }]);
     let document_cyr = prepare_email_document(
         EmailSource {
-            id: PluginUuid::now_v7(),
+            id: ConnectedAccountUuid::now_v7(),
             name: "Mail",
             account_username: "u@example.ru",
         },
@@ -416,7 +416,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
     }]);
     let document_list = prepare_email_document(
         EmailSource {
-            id: PluginUuid::now_v7(),
+            id: ConnectedAccountUuid::now_v7(),
             name: "Personal",
             account_username: "u@example.com",
         },
@@ -443,7 +443,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
     assert!(
         prepare_email_document(
             EmailSource {
-                id: PluginUuid::now_v7(),
+                id: ConnectedAccountUuid::now_v7(),
                 name: "Personal",
                 account_username: "u@example.com"
             },
@@ -479,7 +479,7 @@ fn truncates_80k_body() -> anyhow::Result<()> {
     };
     let document = prepare_email_document(
         EmailSource {
-            id: PluginUuid::now_v7(),
+            id: ConnectedAccountUuid::now_v7(),
             name: "Gmail",
             account_username: "a@example.com",
         },
@@ -496,7 +496,7 @@ fn truncates_80k_body() -> anyhow::Result<()> {
 #[test]
 fn external_key_from_message_id_matches_full_parse() -> anyhow::Result<()> {
     let raw = "Subject: Tax Docs\r\nMessage-ID: <Tax-2026@Example.COM>\r\n\r\nAttached.\r\n";
-    let src_id = PluginUuid::now_v7();
+    let src_id = ConnectedAccountUuid::now_v7();
     let parsed = read(raw)?;
     assert_eq!(
         Headers::parse(raw.as_bytes()).message_id,
@@ -510,10 +510,10 @@ fn external_key_from_message_id_matches_full_parse() -> anyhow::Result<()> {
             anyhow::Ok(())
         })?;
 
-    // Two back-to-back UUIDv7 plugins created in the same millisecond/65s window must
-    // produce distinct full 32-hex plugin prefixes (no 8-hex UUIDv7 timestamp collision).
-    let src_a = PluginUuid::now_v7();
-    let src_b = PluginUuid::now_v7();
+    // Two back-to-back UUIDv7 connected accounts created in the same millisecond/65s window must
+    // produce distinct full 32-hex connected account prefixes (no 8-hex UUIDv7 timestamp collision).
+    let src_a = ConnectedAccountUuid::now_v7();
+    let src_b = ConnectedAccountUuid::now_v7();
     assert_ne!(src_a, src_b);
     let id = MessageId::try_new("<same@example.com>")?;
     let key_a = compute_external_key_from_message_id(src_a, &id);
@@ -521,11 +521,11 @@ fn external_key_from_message_id_matches_full_parse() -> anyhow::Result<()> {
     let prefix_a = key_a
         .split(':')
         .nth(1)
-        .context("expected plugin prefix in key_a")?;
+        .context("expected connected account prefix in key_a")?;
     let prefix_b = key_b
         .split(':')
         .nth(1)
-        .context("expected plugin prefix in key_b")?;
+        .context("expected connected account prefix in key_b")?;
     assert_eq!(prefix_a.len(), 32);
     assert_eq!(prefix_b.len(), 32);
     assert_eq!(prefix_a, src_a.as_uuid().simple().to_string());
@@ -538,7 +538,7 @@ fn external_key_from_message_id_matches_full_parse() -> anyhow::Result<()> {
 #[test]
 fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachments()
 -> anyhow::Result<()> {
-    let src_id = PluginUuid::now_v7();
+    let src_id = ConnectedAccountUuid::now_v7();
     let inbox = ImapFolder::try_new("INBOX")?;
     let cfg = MailSettings {
         host: "imap.gmail.com".to_string(),

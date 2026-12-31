@@ -3,17 +3,17 @@ use std::error::Error;
 use std::fmt;
 
 use myctx_console_api::Timestamp;
-use myctx_console_api::plugins::{
-    EmailFeedCountsView, EmailFeedHitView, EmailFeedPluginStatusView, EmailImportStatusWire,
-    EmailThreadMemberView,
+use myctx_console_api::connected_accounts::{
+    EmailFeedConnectedAccountStatusView, EmailFeedCountsView, EmailFeedHitView,
+    EmailImportStatusWire, EmailThreadMemberView,
 };
 use myctx_types::{
-    DocumentTitle, DocumentTitleError, LinkRelation, LinkRelationError, MAX_THREAD_IMPORT_MESSAGES,
-    PluginItem, PluginUuid, RecordPrefix, RecordPrefixError, RecordUuid, ShortDescription,
-    ShortDescriptionError, SpaceName,
+    ConnectedAccountItem, ConnectedAccountUuid, DocumentTitle, DocumentTitleError, LinkRelation,
+    LinkRelationError, MAX_THREAD_IMPORT_MESSAGES, RecordPrefix, RecordPrefixError, RecordUuid,
+    ShortDescription, ShortDescriptionError, SpaceName,
 };
 
-use crate::pages::settings::plugins::parse_csv_list;
+use crate::pages::settings::connected_accounts::parse_csv_list;
 use crate::routes::{FeedStatusFilter, LinkRelationPreset};
 use crate::systems::is_email_chain;
 
@@ -21,7 +21,7 @@ pub const MAX_BATCH_SELECT: usize = 50;
 pub(super) const DEFAULT_PREVIEW_BODY_CHARS: usize = 20_000;
 
 pub(super) fn default_attachment_selection(
-    attachments: &[myctx_console_api::plugins::EmailAttachmentMetaView],
+    attachments: &[myctx_console_api::connected_accounts::EmailAttachmentMetaView],
 ) -> HashSet<usize> {
     attachments
         .iter()
@@ -33,7 +33,7 @@ pub(super) fn default_attachment_selection(
 
 pub(super) fn next_triage_candidate(
     visible: &[EmailFeedHitView],
-    current_key: &PluginItem,
+    current_key: &ConnectedAccountItem,
 ) -> Option<EmailFeedHitView> {
     let pos = visible.iter().position(|h| &h.item == current_key)?;
     visible
@@ -107,9 +107,9 @@ pub(super) fn feed_table_group_label(split_label: &'static str) -> &'static str 
 pub(super) enum FeedListKey {
     Group(&'static str, usize),
     Hit {
-        key: PluginItem,
+        key: ConnectedAccountItem,
         status: EmailImportStatusWire,
-        mails: Vec<(PluginItem, EmailImportStatusWire)>,
+        mails: Vec<(ConnectedAccountItem, EmailImportStatusWire)>,
         thread_count: usize,
     },
 }
@@ -193,7 +193,7 @@ impl Error for FeedImportError {
 pub(super) struct FeedToast {
     pub(super) text: String,
     /// Rows of the list, each with what was hidden there.
-    pub(super) undo_items: Vec<(PluginItem, Vec<PluginItem>)>,
+    pub(super) undo_items: Vec<(ConnectedAccountItem, Vec<ConnectedAccountItem>)>,
     pub(super) open_document_id: Option<RecordUuid>,
 }
 
@@ -256,7 +256,7 @@ pub(super) fn recompute_thread_aggregate(msg: &mut EmailFeedHitView) {
 /// An archived conversation gets no new mails, so nothing changes.
 pub fn apply_thread_import_result(
     msg: &mut EmailFeedHitView,
-    covered_items: &[PluginItem],
+    covered_items: &[ConnectedAccountItem],
     next_status: EmailImportStatusWire,
     doc_id: RecordUuid,
     space: &SpaceName,
@@ -322,7 +322,7 @@ pub fn compute_status_counts(messages: &[EmailFeedHitView]) -> EmailFeedCountsVi
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedRouteParams {
-    pub plugin: Option<PluginUuid>,
+    pub connected_account: Option<ConnectedAccountUuid>,
     pub status: FeedStatusFilter,
     pub query: Option<String>,
     pub link: Option<RecordUuid>,
@@ -433,7 +433,7 @@ pub(super) fn mails(hit: &EmailFeedHitView) -> Option<&[EmailThreadMemberView]> 
 }
 
 /// What an import of this row saves as one document.
-pub(super) fn items_to_import(hit: &EmailFeedHitView) -> Vec<PluginItem> {
+pub(super) fn items_to_import(hit: &EmailFeedHitView) -> Vec<ConnectedAccountItem> {
     mails(hit).map_or_else(
         || vec![hit.item.clone()],
         |mails| {
@@ -447,7 +447,7 @@ pub(super) fn items_to_import(hit: &EmailFeedHitView) -> Vec<PluginItem> {
 pub(super) fn items_with_status(
     hit: &EmailFeedHitView,
     status: EmailImportStatusWire,
-) -> Vec<PluginItem> {
+) -> Vec<ConnectedAccountItem> {
     mails(hit).map_or_else(
         || {
             let item = (hit.import_status == status).then(|| hit.item.clone());
@@ -467,28 +467,31 @@ pub(super) fn has_new(hit: &EmailFeedHitView) -> bool {
 
 /// Whether two rows with the same item show the same mails. A search can leave only one mail of a conversation.
 pub(super) fn same_mails(a: &EmailFeedHitView, b: &EmailFeedHitView) -> bool {
-    let items = |hit: &EmailFeedHitView| -> Vec<PluginItem> {
+    let items = |hit: &EmailFeedHitView| -> Vec<ConnectedAccountItem> {
         hit.thread_messages.iter().map(|m| m.item.clone()).collect()
     };
     items(a) == items(b)
 }
 
-/// A later page asks only the plugins that have more, so what the others said stays, such as an error.
-pub(super) fn merge_plugin_statuses(
-    known: &mut Vec<EmailFeedPluginStatusView>,
-    page: Vec<EmailFeedPluginStatusView>,
+/// A later page asks only the connected accounts that have more, so what the others said stays, such as an error.
+pub(super) fn merge_connected_account_statuses(
+    known: &mut Vec<EmailFeedConnectedAccountStatusView>,
+    page: Vec<EmailFeedConnectedAccountStatusView>,
 ) {
-    known.retain(|old| page.iter().all(|new| new.plugin_id != old.plugin_id));
+    known.retain(|old| {
+        page.iter()
+            .all(|new| new.connected_account_id != old.connected_account_id)
+    });
     known.extend(page);
 }
 
 /// Show what the server answered about `items` of this row, in their order.
 pub(super) fn apply_statuses(
     hit: &mut EmailFeedHitView,
-    items: &[PluginItem],
+    items: &[ConnectedAccountItem],
     statuses: &[EmailImportStatusWire],
 ) {
-    let status_of = |item: &PluginItem| {
+    let status_of = |item: &ConnectedAccountItem| {
         let place = items.iter().position(|asked| asked == item)?;
         statuses.get(place).copied()
     };

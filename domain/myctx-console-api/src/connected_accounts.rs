@@ -4,14 +4,14 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_types::{
-    AuditReason, BitwardenLogin, BitwardenSettings, DocumentTitle, ExternalKey, ImapFolder,
-    LinkRelation, MailLogin, MailSettings, PaperlessLogin, PaperlessSettings, PluginItem,
-    PluginName, PluginSettings, PluginUuid, RecordPrefix, RecordUuid, ShortDescription, SpaceName,
-    SyncPart, Username,
+    AuditReason, BitwardenLogin, BitwardenSettings, ConnectedAccountItem, ConnectedAccountName,
+    ConnectedAccountUuid, ConnectorSettings, DocumentTitle, ExternalKey, ImapFolder, LinkRelation,
+    MailLogin, MailSettings, PaperlessLogin, PaperlessSettings, RecordPrefix, RecordUuid,
+    ShortDescription, SpaceName, SyncPart, Username,
 };
 pub use myctx_types::{
-    EmailImportStatus as EmailImportStatusWire, ImapTlsMode as ImapTlsModeWire,
-    ImportEmailStatus as ImportEmailStatusWire, PluginKind as PluginKindWire,
+    ConnectorKind as ConnectorKindWire, EmailImportStatus as EmailImportStatusWire,
+    ImapTlsMode as ImapTlsModeWire, ImportEmailStatus as ImportEmailStatusWire,
     SyncMode as SyncModeWire,
 };
 use serde::de::{DeserializeOwned, Error as _};
@@ -71,16 +71,16 @@ where
 /// What a person entered to connect a system, or to change a connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PluginPayload {
-    pub name: PluginName,
+pub struct ConnectedAccountPayload {
+    pub name: ConnectedAccountName,
     pub enabled: bool,
-    pub system: PluginForm,
+    pub system: ConnectedAccountForm,
 }
 
 /// The settings and the login of one system. When a connection changes, a login without its secret keeps the saved one.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
-pub enum PluginForm {
+pub enum ConnectedAccountForm {
     Imap {
         #[serde(deserialize_with = "every_setting")]
         settings: MailSettings,
@@ -102,9 +102,9 @@ pub enum PluginForm {
 #[serde(deny_unknown_fields)]
 pub struct ItemSearchPayload {
     #[serde(default)]
-    pub plugin_id: Option<PluginUuid>,
+    pub connected_account_id: Option<ConnectedAccountUuid>,
     #[serde(default)]
-    pub kind: Option<PluginKindWire>,
+    pub kind: Option<ConnectorKindWire>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub folder: Option<ImapFolder>,
     #[serde(default)]
@@ -130,7 +130,7 @@ pub struct ItemSearchPayload {
 impl fmt::Debug for ItemSearchPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ItemSearchPayload")
-            .field("plugin_id", &self.plugin_id)
+            .field("connected_account_id", &self.connected_account_id)
             .field("kind", &self.kind)
             .field("folder", &self.folder)
             .field("query", &self.query.as_ref().map(|_| "[REDACTED]"))
@@ -148,7 +148,7 @@ impl fmt::Debug for ItemSearchPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemPreviewPayload {
-    pub item: PluginItem,
+    pub item: ConnectedAccountItem,
     #[serde(default)]
     pub max_body_chars: Option<usize>,
 }
@@ -157,7 +157,7 @@ pub struct ItemPreviewPayload {
 #[serde(deny_unknown_fields)]
 pub struct ItemImportPayload {
     /// One item, or the mails of one conversation.
-    pub items: Vec<PluginItem>,
+    pub items: Vec<ConnectedAccountItem>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub space: Option<SpaceName>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
@@ -166,7 +166,7 @@ pub struct ItemImportPayload {
     pub title: Option<DocumentTitle>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tags: Vec<String>,
-    /// The attachments of a mail, or the PDF of Paperless. Without it, the settings of the plugin count.
+    /// The attachments of a mail, or the PDF of Paperless. Without it, the settings of the connected account count.
     #[serde(default)]
     pub save_files: Option<bool>,
     #[serde(default)]
@@ -181,11 +181,11 @@ pub struct ItemImportPayload {
     pub reason: Option<AuditReason>,
 }
 
-/// Items of one plugin to hide or to show again.
+/// Items of one connected account to hide or to show again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemsPayload {
-    pub items: Vec<PluginItem>,
+    pub items: Vec<ConnectedAccountItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,19 +195,19 @@ pub struct ItemsStatusResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginDefaultsView {
+pub struct ConnectedAccountDefaultsView {
     pub max_initial_messages: u32,
     #[serde(rename = "poll_interval_secs", with = "serde_duration_secs")]
     pub poll_interval: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginView {
-    pub id: PluginUuid,
+pub struct ConnectedAccountView {
+    pub id: ConnectedAccountUuid,
     pub name: String,
     /// The account at the other system. Empty if its login has none.
     pub username: String,
-    pub settings: PluginSettings,
+    pub settings: ConnectorSettings,
     pub enabled: bool,
     pub last_sync_at: Option<Timestamp>,
     pub last_success_at: Option<Timestamp>,
@@ -217,35 +217,35 @@ pub struct PluginView {
     pub last_error: Option<String>,
 }
 
-impl PluginView {
-    pub fn kind(&self) -> PluginKindWire {
+impl ConnectedAccountView {
+    pub fn kind(&self) -> ConnectorKindWire {
         self.settings.kind()
     }
 
     pub fn sync_mode(&self) -> SyncModeWire {
         match &self.settings {
-            PluginSettings::Imap(mail) => mail.sync_mode,
-            PluginSettings::Paperless(server) => server.sync_mode,
-            PluginSettings::Bitwarden(_) => SyncModeWire::Manual,
+            ConnectorSettings::Imap(mail) => mail.sync_mode,
+            ConnectorSettings::Paperless(server) => server.sync_mode,
+            ConnectorSettings::Bitwarden(_) => SyncModeWire::Manual,
         }
     }
 
     /// The folders that a mailbox shows.
     pub fn folders(&self) -> &[ImapFolder] {
         match &self.settings {
-            PluginSettings::Imap(mail) => &mail.folders,
-            PluginSettings::Paperless(_) | PluginSettings::Bitwarden(_) => &[],
+            ConnectorSettings::Imap(mail) => &mail.folders,
+            ConnectorSettings::Paperless(_) | ConnectorSettings::Bitwarden(_) => &[],
         }
     }
 }
 
 /// What an assistant filled in for the person, who finishes it. It never has a secret.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginDraftView {
+pub struct ConnectedAccountDraftView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugin_id: Option<PluginUuid>,
+    pub connected_account_id: Option<ConnectedAccountUuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<PluginKindWire>,
+    pub kind: Option<ConnectorKindWire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -261,22 +261,22 @@ pub struct PluginDraftView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginsListEnvelope {
-    pub plugins: Vec<PluginView>,
+pub struct ConnectedAccountsListEnvelope {
+    pub connected_accounts: Vec<ConnectedAccountView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftEnvelope {
-    pub draft: PluginDraftView,
+    pub draft: ConnectedAccountDraftView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginEnvelope {
-    pub plugin: PluginView,
+pub struct ConnectedAccountEnvelope {
+    pub connected_account: ConnectedAccountView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginToggleResponse {
+pub struct ConnectedAccountToggleResponse {
     pub enabled: bool,
 }
 
@@ -329,7 +329,7 @@ pub enum PasswordAnswerView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncOutcomeView {
-    pub plugin_name: String,
+    pub connected_account_name: String,
     pub owner_role: Username,
     pub fetched_messages: u32,
     pub imported_documents: u32,
@@ -341,23 +341,23 @@ pub struct SyncOutcomeView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncResponse {
     pub outcome: SyncOutcomeView,
-    pub plugin: PluginView,
+    pub connected_account: ConnectedAccountView,
 }
 
-/// Union response returned by `POST /api/plugins/{id}/test` for a mailbox or a Paperless server.
+/// Union response returned by `POST /api/connected-accounts/{id}/test` for a mailbox or a Paperless server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum PluginTestResponse {
+pub enum ConnectedAccountTestResponse {
     Paperless(PaperlessTestResponse),
     Imap(ImapTestResponse),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EmailFeedPluginStatusView {
-    pub plugin_id: PluginUuid,
-    pub plugin_name: String,
+pub struct EmailFeedConnectedAccountStatusView {
+    pub connected_account_id: ConnectedAccountUuid,
+    pub connected_account_name: String,
     #[serde(default)]
-    pub kind: PluginKindWire,
+    pub kind: ConnectorKindWire,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -389,7 +389,7 @@ pub struct EmailFeedCountsView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailThreadMemberView {
-    pub item: PluginItem,
+    pub item: ConnectedAccountItem,
     pub from: String,
     pub subject: String,
     #[serde(default)]
@@ -409,11 +409,11 @@ pub struct EmailThreadMemberView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailFeedHitView {
-    pub plugin_id: PluginUuid,
-    pub plugin_name: String,
+    pub connected_account_id: ConnectedAccountUuid,
+    pub connected_account_name: String,
     #[serde(default)]
-    pub kind: PluginKindWire,
-    pub item: PluginItem,
+    pub kind: ConnectorKindWire,
+    pub item: ConnectedAccountItem,
     #[serde(default)]
     pub from: String,
     #[serde(default)]
@@ -462,7 +462,7 @@ pub struct EmailFeedHitView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailFeedResponse {
     pub cached: bool,
-    pub plugins: Vec<EmailFeedPluginStatusView>,
+    pub connected_accounts: Vec<EmailFeedConnectedAccountStatusView>,
     pub counts: EmailFeedCountsView,
     pub messages: Vec<EmailFeedHitView>,
     /// Missing at the end.
@@ -482,8 +482,8 @@ pub struct EmailAttachmentMetaView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetEmailOutcomeView {
-    pub plugin_id: PluginUuid,
-    pub plugin_name: String,
+    pub connected_account_id: ConnectedAccountUuid,
+    pub connected_account_name: String,
     #[serde(default)]
     pub folder: Option<SyncPart>,
     pub from: String,
@@ -513,8 +513,8 @@ pub struct GetEmailOutcomeView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaperlessPreviewOutcomeView {
-    pub plugin_id: PluginUuid,
-    pub plugin_name: String,
+    pub connected_account_id: ConnectedAccountUuid,
+    pub connected_account_name: String,
     pub title: String,
     #[serde(default)]
     pub correspondent: Option<String>,

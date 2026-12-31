@@ -206,14 +206,14 @@ dcr_enabled = true
 issuer = "https://auth.example.com/auth/v1"
 client_id = "lc"
 "#,
-        // plugins.session_ttl_secs removed
+        // connectors.session_ttl_secs removed
         r#"
 [server]
 public_base_url = "https://ctx.example.com"
 [auth.provider]
 issuer = "https://auth.example.com/auth/v1"
 client_id = "lc"
-[plugins]
+[connectors]
 session_ttl_secs = 3600
 "#,
         // auto_provision removed
@@ -2199,7 +2199,7 @@ default_scopes = [
             .default_scopes
             .has(AuthScope::VaultWrite)
     );
-    // The old scopes for plugins are only names.
+    // The old scopes for connected accounts are only names.
     assert_eq!(cfg.auth.external_as.default_scopes.to_strings().len(), 5);
     assert!(!cfg.auth.external_as.default_scopes.is_console_full());
 
@@ -2314,7 +2314,7 @@ download_ttl = "20m"
 upload_ttl = "15m"
 multipart_session_ttl = "2d"
 
-[plugins]
+[connectors]
 poll_tick = "45s"
 default_poll_interval = "10m"
 "#;
@@ -2355,9 +2355,12 @@ default_poll_interval = "10m"
         cfg.files.multipart_session_ttl.into_inner(),
         Duration::from_secs(172_800)
     );
-    assert_eq!(cfg.plugins.poll_tick.into_inner(), Duration::from_secs(45));
     assert_eq!(
-        cfg.plugins.default_poll_interval.into_inner(),
+        cfg.connectors.poll_tick.into_inner(),
+        Duration::from_secs(45)
+    );
+    assert_eq!(
+        cfg.connectors.default_poll_interval.into_inner(),
         Duration::from_secs(600)
     );
 
@@ -2366,7 +2369,7 @@ default_poll_interval = "10m"
         "[server]\npublic_base_url = \"https://ctx.example.com\"\ndb_statement_timeout_ms = 10000\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n",
         "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[auth.sessions]\nidle_ttl_secs = 604800\n",
         "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[files]\ndownload_ttl_secs = 900\n",
-        "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[plugins]\npoll_tick_secs = 30\n",
+        "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[connectors]\npoll_tick_secs = 30\n",
     ]
     .into_iter()
     .for_each(|legacy| {
@@ -2425,27 +2428,38 @@ required_scopes = ["openid"]
 }
 
 #[test]
-fn the_old_names_of_the_plugin_settings_mean_the_new_ones() -> anyhow::Result<()> {
-    let load = |plugins: &str| {
+fn the_old_names_of_the_connected_account_settings_mean_the_new_ones() -> anyhow::Result<()> {
+    let load = |connectors: &str| {
         let toml = format!(
-            "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n{plugins}"
+            "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n{connected_accounts}"
         );
         Config::from_toml_and_secrets(&toml, minimal_secrets())
     };
     let rest =
         "enabled = false\npoll_tick = \"45s\"\nallowed_private_hosts = [\"mail.example.com\"]\n";
-    let new = load(&format!("[plugins]\nmax_plugins_per_user = 7\n{rest}"))?;
+    let new = load(&format!(
+        "[connectors]\nmax_connected_accounts_per_user = 7\n{rest}"
+    ))?;
     let old = load(&format!("[sources]\nmax_sources_per_user = 7\n{rest}"))?;
-    assert_eq!(new.plugins.max_plugins_per_user.into_inner(), 7);
-    assert_eq!(format!("{:?}", old.plugins), format!("{:?}", new.plugins));
+    assert_eq!(
+        new.connectors.max_connected_accounts_per_user.into_inner(),
+        7
+    );
+    assert_eq!(
+        format!("{:?}", old.connectors),
+        format!("{:?}", new.connectors)
+    );
 
-    let both = load("[plugins]\nenabled = true\n[sources]\nenabled = true\n");
+    let both = load("[connectors]\nenabled = true\n[sources]\nenabled = true\n");
     let error = both.err().map(|err| err.to_string()).unwrap_or_default();
     assert!(
-        error.contains("[plugins]") && error.contains("[sources]"),
+        error.contains("[connectors]") && error.contains("[sources]"),
         "{error}"
     );
-    assert!(load("[plugins]\nmax_plugins_per_user = 7\nmax_sources_per_user = 7\n").is_err());
+    assert!(
+        load("[connectors]\nmax_connected_accounts_per_user = 7\nmax_sources_per_user = 7\n")
+            .is_err()
+    );
     Ok(())
 }
 
@@ -2465,12 +2479,12 @@ fn an_error_of_toml_says_where_it_is() {
 fn an_allowed_private_host_that_is_none_is_refused_without_showing_it() -> anyhow::Result<()> {
     let load = |hosts: &str| {
         let toml = format!(
-            "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[plugins]\nallowed_private_hosts = {hosts}"
+            "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[connectors]\nallowed_private_hosts = {hosts}"
         );
         Config::from_toml_and_secrets(&toml, minimal_secrets())
     };
     let good = load(r#"[" Mail.Example ", "10.0.0.7", "[fd00::1]", "fd00::2"]"#)?;
-    assert_eq!(good.plugins.allowed_private_hosts.len(), 4);
+    assert_eq!(good.connectors.allowed_private_hosts.len(), 4);
     [
         "",
         "[mail.example]",
@@ -2495,7 +2509,7 @@ fn an_allowed_private_host_that_is_none_is_refused_without_showing_it() -> anyho
 }
 
 #[test]
-fn plugins_are_on_with_a_key_unless_the_settings_say_otherwise() {
+fn connected_accounts_are_on_with_a_key_unless_the_settings_say_otherwise() {
     [
         (None, true, true),
         (None, false, false),
@@ -2504,11 +2518,11 @@ fn plugins_are_on_with_a_key_unless_the_settings_say_otherwise() {
     ]
     .into_iter()
     .for_each(|(enabled, database_has_key, on)| {
-        let plugins = PluginsConfig {
+        let connectors = ConnectorsConfig {
             enabled,
             ..Default::default()
         };
-        assert_eq!(plugins.are_on(database_has_key), on, "{enabled:?}");
+        assert_eq!(connectors.are_on(database_has_key), on, "{enabled:?}");
     });
 }
 
@@ -2548,12 +2562,12 @@ fn refusal(sections: &str) -> Result<String> {
 /// The accepted lines are the ends of each limit, with what else they need. The refused values are
 /// just outside, with the text that says so.
 #[rstest]
-#[case("plugins", "max_message_bytes", &["65536"], &[("65535", "must be at least 65536, not 65535.")])]
-#[case("plugins", "max_initial_messages", &["1", "500"], &[("0", "must be between 1 and 500, not 0."), ("501", "must be between 1 and 500, not 501.")])]
-#[case("plugins", "max_plugins_per_user", &["1", "100"], &[("0", "must be between 1 and 100, not 0."), ("101", "must be between 1 and 100, not 101.")])]
+#[case("connected_accounts", "max_message_bytes", &["65536"], &[("65535", "must be at least 65536, not 65535.")])]
+#[case("connected_accounts", "max_initial_messages", &["1", "500"], &[("0", "must be between 1 and 500, not 0."), ("501", "must be between 1 and 500, not 501.")])]
+#[case("connected_accounts", "max_connected_accounts_per_user", &["1", "100"], &[("0", "must be between 1 and 100, not 0."), ("101", "must be between 1 and 100, not 101.")])]
 #[case("sources", "max_sources_per_user", &["1", "100"], &[("0", "must be between 1 and 100, not 0."), ("101", "must be between 1 and 100, not 101.")])]
-#[case("plugins", "poll_tick", &["'10s'"], &[("'9s 999ms'", "must be at least 10s, not 9s 999ms.")])]
-#[case("plugins", "default_poll_interval", &["'1m'", "'24h'"], &[("'59s'", "must be between 1m and 24h, not 59s."), ("'24h 1s'", "must be between 1m and 24h, not 24h 1s.")])]
+#[case("connected_accounts", "poll_tick", &["'10s'"], &[("'9s 999ms'", "must be at least 10s, not 9s 999ms.")])]
+#[case("connected_accounts", "default_poll_interval", &["'1m'", "'24h'"], &[("'59s'", "must be between 1m and 24h, not 59s."), ("'24h 1s'", "must be between 1m and 24h, not 24h 1s.")])]
 #[case("sources", "default_poll_interval", &["'1m'", "'1d'"], &[("'59s'", "must be between 1m and 24h, not 59s."), ("'1d 1s'", "must be between 1m and 24h, not 24h 1s.")])]
 #[case("files", "max_blob_bytes", &["1\nmax_direct_upload_bytes = 1"], &[("0", "must be at least 1, not 0.")])]
 #[case("files", "max_direct_upload_bytes", &["1"], &[("0", "must be at least 1, not 0.")])]

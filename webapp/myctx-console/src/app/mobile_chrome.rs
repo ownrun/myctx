@@ -3,7 +3,7 @@ use leptos::prelude::*;
 use super::auth_views::FlashBanner;
 use super::state::{AppState, SignedInSession};
 use crate::routes::{
-    CircleRouteTarget, ConsoleRoute, PluginRouteTarget, SettingsRoute, SettingsTab,
+    CircleRouteTarget, ConnectedAccountRouteTarget, ConsoleRoute, SettingsRoute, SettingsTab,
 };
 use crate::ui::{Icon, IconName, IconSize, has_blocking_dialog};
 
@@ -87,19 +87,19 @@ pub(super) fn MobileSettingsTopbar(
                             } else {
                                 match state.route.get() {
                                     ConsoleRoute::Settings(SettingsRoute {
-                                        tab: SettingsTab::Plugins,
-                                        plugin: Some(src_target),
+                                        tab: SettingsTab::ConnectedAccounts,
+                                        connected_account: Some(src_target),
                                         ..
                                     }) => {
                                         let sub_title = match src_target {
-                                            PluginRouteTarget::New => "Add plugin".to_string(),
-                                            PluginRouteTarget::Edit(id) => state
-                                                .plugins
+                                            ConnectedAccountRouteTarget::New => "Add connected account".to_string(),
+                                            ConnectedAccountRouteTarget::Edit(id) => state
+                                                .connected_accounts
                                                 .get()
                                                 .into_iter()
                                                 .find(|s| s.id == id)
                                                 .map_or_else(
-                                                    || "Edit plugin".to_string(),
+                                                    || "Edit connected account".to_string(),
                                                     |s| s.name,
                                                 ),
                                         };
@@ -110,12 +110,12 @@ pub(super) fn MobileSettingsTopbar(
                                                     class="btn btn-ghost btn-sm settings-back-btn"
                                                     on:click=move |_| {
                                                         state.navigate(ConsoleRoute::Settings(
-                                                            SettingsRoute::plugins(None),
+                                                            SettingsRoute::connected_accounts(None),
                                                         ));
                                                     }
                                                 >
                                                     <Icon name=IconName::ArrowLeft size=IconSize::Sm />
-                                                    <span>"Plugins"</span>
+                                                    <span>"ConnectedAccounts"</span>
                                                 </button>
                                                 <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
                                                 <span class="topbar-crumb-title">{sub_title}</span>
@@ -181,13 +181,13 @@ pub(super) fn MobileSettingsTopbar(
 pub(super) fn MobileSettingsDirectory(
     state: AppState,
     session: SignedInSession,
-    has_plugin_errors: Signal<bool>,
+    has_connected_account_errors: Signal<bool>,
     on_logout: Callback<()>,
 ) -> impl IntoView {
     let m_initial = session.account_initial;
     let m_label = session.account_label;
     let m_space = session.target_space;
-    let plugins_enabled = session.plugins_enabled;
+    let connectors_enabled = session.connectors_enabled;
 
     view! {
         <div class="settings-d2-frame">
@@ -227,13 +227,13 @@ pub(super) fn MobileSettingsDirectory(
 
                     <section class="section-block" aria-label="Settings sections">
                         <div class="surface-box">
-                            {plugins_enabled.then(|| view! {
+                            {connectors_enabled.then(|| view! {
                                 <button
                                     type="button"
                                     class="settings-dir-row"
                                     on:click=move |_| {
                                         state.set_mobile_settings_root.set(false);
-                                        state.navigate(ConsoleRoute::Settings(SettingsRoute::plugins(None)));
+                                        state.navigate(ConsoleRoute::Settings(SettingsRoute::connected_accounts(None)));
                                     }
                                 >
                                     <span class="settings-dir-left">
@@ -241,10 +241,10 @@ pub(super) fn MobileSettingsDirectory(
                                             <Icon name=IconName::Mail size=IconSize::Sm />
                                         </span>
                                         <span class="settings-dir-text">
-                                            <span class="settings-dir-title">"Plugins"</span>
+                                            <span class="settings-dir-title">"ConnectedAccounts"</span>
                                             <span class="settings-dir-sub">
                                                 {move || {
-                                                    let list = state.plugins.get();
+                                                    let list = state.connected_accounts.get();
                                                     if list.is_empty() {
                                                         "Connect email, Paperless-ngx or Bitwarden".to_string()
                                                     } else {
@@ -255,8 +255,8 @@ pub(super) fn MobileSettingsDirectory(
                                         </span>
                                     </span>
                                     <span class="settings-dir-right">
-                                        <Show when=move || has_plugin_errors.get()>
-                                            <span class="status-dot status-dot-err" aria-label="Plugin has sync error"></span>
+                                        <Show when=move || has_connected_account_errors.get()>
+                                            <span class="status-dot status-dot-err" aria-label="Connected account has sync error"></span>
                                         </Show>
                                         <Icon name=IconName::Chevron size=IconSize::Sm />
                                     </span>

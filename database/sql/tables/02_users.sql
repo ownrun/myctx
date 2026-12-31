@@ -125,4 +125,4 @@ CREATE TABLE mcp.auth_audit_log (
 );
 CREATE INDEX idx_mcp_auth_audit_log_user_time ON mcp.auth_audit_log (user_id, occurred_at DESC, id DESC);
 COMMENT ON TABLE mcp.auth_audit_log IS
-'Append-only always-on security lifecycle audit log (independent of [plugins].enabled). myctx_mcp holds SELECT and INSERT only.';
+'Append-only always-on security lifecycle audit log (independent of [connectors].enabled). myctx_mcp holds SELECT and INSERT only.';

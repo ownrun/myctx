@@ -1,12 +1,14 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_console_api::plugins::{PluginForm, PluginKindWire, PluginPayload, PluginView};
+use myctx_console_api::connected_accounts::{
+    ConnectedAccountForm, ConnectedAccountPayload, ConnectedAccountView, ConnectorKindWire,
+};
 use myctx_types::{
-    BitwardenClientId, BitwardenClientSecret, BitwardenLogin, BitwardenSettings, PluginName,
-    PluginUuid,
+    BitwardenClientId, BitwardenClientSecret, BitwardenLogin, BitwardenSettings,
+    ConnectedAccountName, ConnectedAccountUuid,
 };
 
-use super::actions::PluginActions;
+use super::actions::ConnectedAccountActions;
 use super::model::BusyAction;
 use super::password_list::PasswordListSection;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -15,20 +17,20 @@ use crate::systems::system;
 use crate::ui::{FlashError, Icon, IconName, IconSize};
 
 #[component]
-pub(super) fn BitwardenPluginEditor(
+pub(super) fn BitwardenConnectedAccountEditor(
     api: ConsoleApi,
-    initial: Option<(PluginView, BitwardenSettings)>,
-    live_plugin: Signal<Option<PluginView>>,
+    initial: Option<(ConnectedAccountView, BitwardenSettings)>,
+    live_connected_account: Signal<Option<ConnectedAccountView>>,
     clear_secret_nonce: ReadSignal<u64>,
     focus_secret: bool,
     saving: ReadSignal<bool>,
     server_error: ReadSignal<Option<String>>,
     busy: Signal<Option<BusyAction>>,
     on_back: Callback<()>,
-    on_submit: Callback<(Option<PluginUuid>, PluginPayload)>,
-    on_test: Callback<PluginView>,
-    on_toggle: Callback<PluginView>,
-    on_delete: Callback<PluginView>,
+    on_submit: Callback<(Option<ConnectedAccountUuid>, ConnectedAccountPayload)>,
+    on_test: Callback<ConnectedAccountView>,
+    on_toggle: Callback<ConnectedAccountView>,
+    on_delete: Callback<ConnectedAccountView>,
     on_unsaved: Callback<bool>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
@@ -82,12 +84,12 @@ pub(super) fn BitwardenPluginEditor(
     let handle_submit = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
         name_error.set(None);
-        match PluginName::try_new(name.get().trim()) {
-            Ok(plugin_name) => {
-                let payload = PluginPayload {
-                    name: plugin_name,
-                    enabled: live_plugin.get().is_none_or(|src| src.enabled),
-                    system: PluginForm::Bitwarden {
+        match ConnectedAccountName::try_new(name.get().trim()) {
+            Ok(connected_account_name) => {
+                let payload = ConnectedAccountPayload {
+                    name: connected_account_name,
+                    enabled: live_connected_account.get().is_none_or(|src| src.enabled),
+                    system: ConnectedAccountForm::Bitwarden {
                         settings: BitwardenSettings {
                             base_url: base_url.get().trim().to_string(),
                         },
@@ -105,7 +107,7 @@ pub(super) fn BitwardenPluginEditor(
     };
 
     let title = move || {
-        live_plugin
+        live_connected_account
             .get()
             .map_or_else(|| "Add Bitwarden".to_string(), |src| src.name)
     };
@@ -130,7 +132,7 @@ pub(super) fn BitwardenPluginEditor(
                         }
                     >
                         <Icon name=IconName::ArrowLeft size=IconSize::Sm />
-                        <span>"Plugins"</span>
+                        <span>"ConnectedAccounts"</span>
                     </button>
                     <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
                     <span class="topbar-crumb-title">{title}</span>
@@ -150,11 +152,11 @@ pub(super) fn BitwardenPluginEditor(
                     <FlashError message=err extra_class="paperless-editor-flash" />
                 })}
 
-                {edit_id.map(|plugin_id| view! {
+                {edit_id.map(|connected_account_id| view! {
                     <PasswordListSection
                         api=api
-                        plugin_id=plugin_id
-                        enabled=Signal::derive(move || live_plugin.get().is_some_and(|src| src.enabled))
+                        connected_account_id=connected_account_id
+                        enabled=Signal::derive(move || live_connected_account.get().is_some_and(|src| src.enabled))
                         busy=Signal::derive(is_busy)
                         on_auth_err=on_auth_err
                     />
@@ -269,12 +271,12 @@ pub(super) fn BitwardenPluginEditor(
                     </div>
                 </form>
 
-                <PluginActions
-                    live_plugin=live_plugin
+                <ConnectedAccountActions
+                    live_connected_account=live_connected_account
                     busy=busy
                     saving=saving
                     pause_hint="Your phone is not asked, and an open request ends."
-                    delete_hint=system(PluginKindWire::Bitwarden).delete_hint
+                    delete_hint=system(ConnectorKindWire::Bitwarden).delete_hint
                     on_test=on_test
                     on_toggle=on_toggle
                     on_delete=on_delete

@@ -4,14 +4,14 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};
+use myctx_connector_api::{Draft, FIND_NEW_TIMEOUT, FindsNew, Found};
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
-use myctx_plugin_api::{Draft, FIND_NEW_TIMEOUT, FindsNew, Found};
 use myctx_records::imports::{add_import, may_add_files};
 use myctx_records::quotas::UploadTarget;
 use myctx_types::{
-    AuthScope, EffectiveScopes, PluginUuid, RecordPrefix, SpaceName, SyncMode, SyncPart, UserId,
-    Username,
+    AuthScope, ConnectedAccountUuid, EffectiveScopes, RecordPrefix, SpaceName, SyncMode, SyncPart,
+    UserId, Username,
 };
 use serde_json::Value;
 use tokio::sync::watch;
@@ -19,10 +19,11 @@ use tokio::sync::watch;
 use super::import::add_file_contents;
 use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
 use super::types::{SyncAuditContext, SyncOutcome};
-use super::{PluginSyncEngine, SYNC_ACTOR};
+use super::{ConnectedAccountSyncEngine, SYNC_ACTOR};
 use crate::store::{
-    PluginAuditAction, PluginAuditActor, PluginRecord, SyncTarget, get_place, get_user_plugin,
-    list_plugins_to_sync, record_sync_error, record_sync_success, save_place,
+    ConnectedAccountAuditAction, ConnectedAccountAuditActor, ConnectedAccountRecord, SyncTarget,
+    get_place, get_user_connected_account, list_connected_accounts_to_sync, record_sync_error,
+    record_sync_success, save_place,
 };
 
 /// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
@@ -38,41 +39,49 @@ fn background_sync_scopes() -> Result<EffectiveScopes> {
     .for_background())
 }
 
-/// A sync acts for the owner of the plugin, whoever started it.
+/// A sync acts for the owner of the connected account, whoever started it.
 #[expect(clippy::disallowed_methods, reason = "a sync acts for the owner")]
 fn sync_caller(owner: UserId) -> Result<Caller> {
     Ok(Caller::new(owner, background_sync_scopes()?, SYNC_ACTOR))
 }
 
-impl PluginSyncEngine {
-    /// The server's login cannot read plugins, so each one is loaded as its owner. One that cannot
+impl ConnectedAccountSyncEngine {
+    /// The server's login cannot read connected accounts, so each one is loaded as its owner. One that cannot
     /// be loaded does not hold up the others. Also returns how many those were.
-    async fn load_plugins(
+    async fn load_connected_accounts(
         &self,
         targets: impl IntoIterator<Item = SyncTarget>,
-        keep: impl Fn(&SyncTarget, &PluginRecord) -> bool,
-    ) -> Result<(Vec<PluginRecord>, usize)> {
-        let mut plugins = Vec::new();
+        keep: impl Fn(&SyncTarget, &ConnectedAccountRecord) -> bool,
+    ) -> Result<(Vec<ConnectedAccountRecord>, usize)> {
+        let mut connected_accounts = Vec::new();
         let mut failed = 0;
         for target in targets {
             let caller = sync_caller(target.owner_user_id)?;
-            match get_user_plugin(&self.connections, &caller, target.plugin_id).await {
-                Ok(plugin) => plugins.extend(plugin.filter(|s| keep(&target, s))),
+            match get_user_connected_account(
+                &self.connections,
+                &caller,
+                target.connected_account_id,
+            )
+            .await
+            {
+                Ok(connected_account) => {
+                    connected_accounts.extend(connected_account.filter(|s| keep(&target, s)))
+                }
                 Err(error) => {
                     failed += 1;
-                    tracing::error!(plugin_id = %target.plugin_id, %error, "skipping a plugin that could not be loaded");
+                    tracing::error!(connected_account_id = %target.connected_account_id, %error, "skipping a connected account that could not be loaded");
                 }
             }
         }
-        Ok((plugins, failed))
+        Ok((connected_accounts, failed))
     }
 
-    /// Background polling loop spawned by `myctx worker` when plugins are on.
+    /// Background polling loop spawned by `myctx worker` when connected accounts are on.
     pub async fn run_background_loop(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         let tick = self.options.poll_tick;
         tracing::info!(
             poll_tick_secs = tick.as_secs(),
-            "email plugins background sync loop started"
+            "connected mailboxes background sync loop started"
         );
 
         loop {
@@ -80,8 +89,11 @@ impl PluginSyncEngine {
                 break;
             }
 
-            if let Err(err) = self.sync_due_plugins_with_shutdown(Some(&shutdown)).await {
-                tracing::warn!(error = %format!("{err:#}"), "background email plugins sweep encountered an error");
+            if let Err(err) = self
+                .sync_due_connected_accounts_with_shutdown(Some(&shutdown))
+                .await
+            {
+                tracing::warn!(error = %format!("{err:#}"), "background connected mailboxes sweep encountered an error");
             }
 
             if *shutdown.borrow() {
@@ -99,48 +111,49 @@ impl PluginSyncEngine {
             }
         }
 
-        tracing::info!("email plugins background sync loop stopped");
+        tracing::info!("connected mailboxes background sync loop stopped");
     }
 
-    /// Sync all enabled plugins whose `poll_interval_secs` has elapsed.
-    pub async fn sync_due_plugins(&self) -> Result<Vec<SyncOutcome>> {
-        self.sync_due_plugins_with_shutdown(None).await
+    /// Sync all enabled connected accounts whose `poll_interval_secs` has elapsed.
+    pub async fn sync_due_connected_accounts(&self) -> Result<Vec<SyncOutcome>> {
+        self.sync_due_connected_accounts_with_shutdown(None).await
     }
 
-    async fn sync_due_plugins_with_shutdown(
+    async fn sync_due_connected_accounts_with_shutdown(
         &self,
         shutdown: Option<&watch::Receiver<bool>>,
     ) -> Result<Vec<SyncOutcome>> {
-        let targets = list_plugins_to_sync(&self.pools)
+        let targets = list_connected_accounts_to_sync(&self.pools)
             .await
-            .context("failed listing due email plugins")?;
-        // A plugin that changed since it was listed may no longer be due.
+            .context("failed listing due connected mailboxes")?;
+        // A connected account that changed since it was listed may no longer be due.
         let (due, _failed) = self
-            .load_plugins(
+            .load_connected_accounts(
                 targets.into_iter().filter(|t| t.due),
                 SyncTarget::is_current,
             )
             .await?;
 
-        // Run due plugin syncs with bounded concurrency and a per-plugin wall-clock deadline
+        // Run due connected account syncs with bounded concurrency and a per-connected-account wall-clock deadline
         // so one slow/tarpit IMAP server cannot starve other users.
         use futures_util::StreamExt as _;
-        // Longer than a plugin has for one part, so what it found until its own deadline still gets saved.
-        const PER_PLUGIN_DEADLINE: Duration = Duration::from_secs(FIND_NEW_TIMEOUT.as_secs() + 120);
+        // Longer than a connector has for one part, so what it found until its own deadline still gets saved.
+        const PER_CONNECTED_ACCOUNT_DEADLINE: Duration =
+            Duration::from_secs(FIND_NEW_TIMEOUT.as_secs() + 120);
         const MAX_CONCURRENT_SCHEDULED_SYNCS: usize = 4;
 
         let results: Vec<Option<SyncOutcome>> = futures_util::stream::iter(due)
-            .map(|plugin| async move {
+            .map(|connected_account| async move {
                 if shutdown.is_some_and(|s| *s.borrow()) {
                     return None;
                 }
                 let res = tokio::time::timeout(
-                    PER_PLUGIN_DEADLINE,
-                    self.sync_plugin_record_with_shutdown(
-                        &plugin,
+                    PER_CONNECTED_ACCOUNT_DEADLINE,
+                    self.sync_connected_account_record_with_shutdown(
+                        &connected_account,
                         shutdown,
                         SyncAuditContext {
-                            actor: PluginAuditActor::Scheduler,
+                            actor: ConnectedAccountAuditActor::Scheduler,
                             auth_key_id: None,
                             session_jti: None,
                         },
@@ -151,25 +164,26 @@ impl PluginSyncEngine {
                     Ok(Ok(outcome)) => outcome,
                     Ok(Err(err)) => {
                         tracing::warn!(
-                            plugin_id = %plugin.id,
-                            owner_user_id = %plugin.owner_user_id,
+                            connected_account_id = %connected_account.id,
+                            owner_user_id = %connected_account.owner_user_id,
                             error = %format!("{err:#}"),
-                            "scheduled email plugin sync failed"
+                            "scheduled connected mailbox sync failed"
                         );
                         None
                     }
                     Err(_) => {
                         tracing::warn!(
-                            plugin_id = %plugin.id,
-                            owner_user_id = %plugin.owner_user_id,
-                            deadline_secs = PER_PLUGIN_DEADLINE.as_secs(),
-                            "scheduled email plugin sync timed out"
+                            connected_account_id = %connected_account.id,
+                            owner_user_id = %connected_account.owner_user_id,
+                            deadline_secs = PER_CONNECTED_ACCOUNT_DEADLINE.as_secs(),
+                            "scheduled connected mailbox sync timed out"
                         );
                         // The dropped future never reached its own error arm.
                         let recorded = async {
-                            let caller = sync_caller(plugin.owner_user_id)?;
-                            let message = "sync exceeded the per-plugin deadline";
-                            record_sync_error(&self.pools, &caller, &plugin, message).await?;
+                            let caller = sync_caller(connected_account.owner_user_id)?;
+                            let message = "sync exceeded the per-connected-account deadline";
+                            record_sync_error(&self.pools, &caller, &connected_account, message)
+                                .await?;
                             anyhow::Ok(())
                         };
                         if let Err(error) = recorded.await {
@@ -187,57 +201,73 @@ impl PluginSyncEngine {
         Ok(outcomes)
     }
 
-    /// Sync all enabled plugins that find new items (used by `myctx sync-plugins`). Also returns how many could not be
+    /// Sync all enabled connected accounts that find new items (used by `myctx sync-connected-accounts`). Also returns how many could not be
     /// loaded.
     pub async fn sync_all_enabled(
         &self,
         owner_filter: Option<UserId>,
-    ) -> Result<(Vec<(PluginRecord, Result<SyncOutcome>)>, usize)> {
-        let targets = list_plugins_to_sync(&self.pools)
+    ) -> Result<(Vec<(ConnectedAccountRecord, Result<SyncOutcome>)>, usize)> {
+        let targets = list_connected_accounts_to_sync(&self.pools)
             .await
-            .context("failed listing enabled email plugins")?;
-        let (plugins, failed) = self
-            .load_plugins(
+            .context("failed listing enabled connected mailboxes")?;
+        let (connected_accounts, failed) = self
+            .load_connected_accounts(
                 targets
                     .into_iter()
                     .filter(|t| owner_filter.is_none_or(|owner| t.owner_user_id == owner)),
-                |_, plugin| plugin.enabled && self.can_sync(plugin.kind),
+                |_, connected_account| {
+                    connected_account.enabled && self.can_sync(connected_account.kind)
+                },
             )
             .await?;
 
-        let mut results = Vec::with_capacity(plugins.len());
-        for plugin in plugins {
-            let outcome = self.sync_plugin_record(&plugin).await;
-            results.push((plugin, outcome));
+        let mut results = Vec::with_capacity(connected_accounts.len());
+        for connected_account in connected_accounts {
+            let outcome = self.sync_connected_account_record(&connected_account).await;
+            results.push((connected_account, outcome));
         }
         Ok((results, failed))
     }
 
-    /// Sync a specific plugin by ID (must belong to an enabled `mcp.users` entry).
-    pub async fn sync_plugin_by_id(&self, plugin_id: PluginUuid) -> Result<SyncOutcome> {
-        let targets = list_plugins_to_sync(&self.pools)
+    /// Sync a specific connected account by ID (must belong to an enabled `mcp.users` entry).
+    pub async fn sync_connected_account_by_id(
+        &self,
+        connected_account_id: ConnectedAccountUuid,
+    ) -> Result<SyncOutcome> {
+        let targets = list_connected_accounts_to_sync(&self.pools)
             .await
-            .with_context(|| format!("failed finding plugin {plugin_id}"))?;
+            .with_context(|| format!("failed finding connected account {connected_account_id}"))?;
         let target = targets
             .into_iter()
-            .find(|t| t.plugin_id == plugin_id)
-            .with_context(|| format!("plugin {plugin_id} not found or owner is disabled"))?;
-        let caller = sync_caller(target.owner_user_id)?;
-        let plugin = get_user_plugin(&self.connections, &caller, plugin_id)
-            .await
-            .with_context(|| format!("failed loading plugin {plugin_id}"))?
+            .find(|t| t.connected_account_id == connected_account_id)
             .with_context(|| {
-                format!("plugin {plugin_id} is gone, or only the console can use it")
+                format!("connected account {connected_account_id} not found or owner is disabled")
             })?;
-        self.sync_plugin_record(&plugin).await
+        let caller = sync_caller(target.owner_user_id)?;
+        let connected_account = get_user_connected_account(
+            &self.connections,
+            &caller,
+            connected_account_id,
+        )
+        .await
+        .with_context(|| format!("failed loading connected account {connected_account_id}"))?
+        .with_context(|| {
+            format!(
+                "connected account {connected_account_id} is gone, or only the console can use it"
+            )
+        })?;
+        self.sync_connected_account_record(&connected_account).await
     }
 
-    /// Execute an incremental sync for one `PluginRecord` with in-process & cross-process single-flight protection.
-    pub async fn sync_plugin_record(&self, plugin: &PluginRecord) -> Result<SyncOutcome> {
-        self.sync_plugin_record_with_audit(
-            plugin,
+    /// Execute an incremental sync for one `ConnectedAccountRecord` with in-process & cross-process single-flight protection.
+    pub async fn sync_connected_account_record(
+        &self,
+        connected_account: &ConnectedAccountRecord,
+    ) -> Result<SyncOutcome> {
+        self.sync_connected_account_record_with_audit(
+            connected_account,
             SyncAuditContext {
-                actor: PluginAuditActor::Cli,
+                actor: ConnectedAccountAuditActor::Cli,
                 auth_key_id: None,
                 session_jti: None,
             },
@@ -246,118 +276,137 @@ impl PluginSyncEngine {
     }
 
     /// Execute an incremental sync with explicit caller attribution for `ingest.audit_log`.
-    pub async fn sync_plugin_record_with_audit(
+    pub async fn sync_connected_account_record_with_audit(
         &self,
-        plugin: &PluginRecord,
+        connected_account: &ConnectedAccountRecord,
         audit: SyncAuditContext<'_>,
     ) -> Result<SyncOutcome> {
-        self.sync_plugin_record_with_shutdown(plugin, None, audit)
+        self.sync_connected_account_record_with_shutdown(connected_account, None, audit)
             .await?
-            .ok_or_else(|| anyhow::anyhow!("Plugin is disabled or no longer available"))
+            .ok_or_else(|| anyhow::anyhow!("Connected account is disabled or no longer available"))
     }
 
-    async fn sync_plugin_record_with_shutdown(
+    async fn sync_connected_account_record_with_shutdown(
         &self,
-        plugin: &PluginRecord,
+        connected_account: &ConnectedAccountRecord,
         shutdown: Option<&watch::Receiver<bool>>,
         audit: SyncAuditContext<'_>,
     ) -> Result<Option<SyncOutcome>> {
-        let scheduled = audit.actor == PluginAuditActor::Scheduler;
-        let Some(_in_flight_guard) = InFlightGuard::try_acquire(&self.in_flight, plugin.id) else {
+        let scheduled = audit.actor == ConnectedAccountAuditActor::Scheduler;
+        let Some(_in_flight_guard) =
+            InFlightGuard::try_acquire(&self.in_flight, connected_account.id)
+        else {
             if scheduled {
                 return Ok(None);
             }
             return Err(anyhow::anyhow!(
-                "sync is already in progress for plugin {:?}",
-                plugin.name
+                "sync is already in progress for connected account {:?}",
+                connected_account.name
             ));
         };
-        let Some(pg_lock) = PgAdvisoryLockGuard::try_acquire(&self.pools, plugin.id).await? else {
+        let Some(pg_lock) =
+            PgAdvisoryLockGuard::try_acquire(&self.pools, connected_account.id).await?
+        else {
             if scheduled {
                 return Ok(None);
             }
             return Err(anyhow::anyhow!(
-                "sync is already in progress for plugin {:?} in another process",
-                plugin.name
+                "sync is already in progress for connected account {:?} in another process",
+                connected_account.name
             ));
         };
-        let result = self.sync_locked(plugin, shutdown, audit).await;
+        let result = self.sync_locked(connected_account, shutdown, audit).await;
         pg_lock.release().await;
         result
     }
 
     async fn sync_locked(
         &self,
-        listed: &PluginRecord,
+        listed: &ConnectedAccountRecord,
         shutdown: Option<&watch::Receiver<bool>>,
         audit: SyncAuditContext<'_>,
     ) -> Result<Option<SyncOutcome>> {
         // A queued request can wait behind a sync or a configuration edit.
         // Scheduled work must still be the due revision. An explicit request
-        // can use the latest settings. After an ownership change the row rules hide the plugin.
+        // can use the latest settings. After an ownership change the row rules hide the connected account.
         let caller = sync_caller(listed.owner_user_id)?;
-        let Some(current) = get_user_plugin(&self.connections, &caller, listed.id)
+        let Some(current) = get_user_connected_account(&self.connections, &caller, listed.id)
             .await?
             .filter(|s| s.enabled)
         else {
             return Ok(None);
         };
-        if audit.actor == PluginAuditActor::Scheduler && current.updated_at != listed.updated_at {
+        if audit.actor == ConnectedAccountAuditActor::Scheduler
+            && current.updated_at != listed.updated_at
+        {
             return Ok(None);
         }
         if matches!(
             audit.actor,
-            PluginAuditActor::McpClient(_) | PluginAuditActor::Ui
+            ConnectedAccountAuditActor::McpClient(_) | ConnectedAccountAuditActor::Ui
         ) && current.settings.sync_mode == SyncMode::Manual
         {
-            return Err(anyhow::anyhow!("Plugin is configured for on-demand access"));
-        }
-        let plugin = &current;
-        let Some(finder) = self.system(plugin.kind)?.finds_new() else {
             return Err(anyhow::anyhow!(
-                "plugin {:?} ({}) finds nothing on its own, so it has no sync",
-                plugin.name,
-                plugin.kind.as_str()
+                "Connected account is configured for on-demand access"
+            ));
+        }
+        let connected_account = &current;
+        let Some(finder) = self.system(connected_account.kind)?.finds_new() else {
+            return Err(anyhow::anyhow!(
+                "connected account {:?} ({}) finds nothing on its own, so it has no sync",
+                connected_account.name,
+                connected_account.kind.as_str()
             ));
         };
         let owner_user = self
             .pools
-            .lookup_user_by_id(plugin.owner_user_id)
+            .lookup_user_by_id(connected_account.owner_user_id)
             .await
             .map_err(|e| {
                 anyhow::anyhow!(
-                    "failed looking up plugin owner {}: {e}",
-                    plugin.owner_user_id
+                    "failed looking up connected account owner {}: {e}",
+                    connected_account.owner_user_id
                 )
             })?;
         let owner_username = owner_user
             .as_ref()
             .map(|u| u.username.as_str().to_string())
-            .unwrap_or_else(|| plugin.owner_user_id.to_string());
+            .unwrap_or_else(|| connected_account.owner_user_id.to_string());
 
         let res = match owner_user {
             Some(ref u) => {
-                self.sync_plugin_inner(&caller, plugin, finder, &u.username, shutdown)
-                    .await
+                self.sync_connected_account_inner(
+                    &caller,
+                    connected_account,
+                    finder,
+                    &u.username,
+                    shutdown,
+                )
+                .await
             }
             None => Err(anyhow::anyhow!(
-                "plugin {:?} owner {} is disabled or not registered",
-                plugin.name,
-                plugin.owner_user_id
+                "connected account {:?} owner {} is disabled or not registered",
+                connected_account.name,
+                connected_account.owner_user_id
             )),
         };
 
         match res {
             Ok((outcome, completed)) => {
                 if completed {
-                    record_sync_success(&self.pools, &caller, plugin, outcome.imported_documents)
-                        .await?;
+                    record_sync_success(
+                        &self.pools,
+                        &caller,
+                        connected_account,
+                        outcome.imported_documents,
+                    )
+                    .await?;
                 }
                 self.record_audit(
                     &caller,
                     owner_username.as_str(),
-                    plugin.id,
-                    PluginAuditAction::PluginSynced,
+                    connected_account.id,
+                    ConnectedAccountAuditAction::ConnectedAccountSynced,
                     audit,
                     serde_json::json!({
                         "fetched_messages": outcome.fetched_messages,
@@ -369,7 +418,7 @@ impl PluginSyncEngine {
                     }),
                 )
                 .await;
-                self.invalidate_feed_cache(plugin.owner_user_id);
+                self.invalidate_feed_cache(connected_account.owner_user_id);
                 Ok(Some(outcome))
             }
             // Another sync advanced the mailbox. Do not overwrite its status.
@@ -383,7 +432,8 @@ impl PluginSyncEngine {
             }
             Err(err) => {
                 let full_err = format!("{err:#}");
-                if let Err(error) = record_sync_error(&self.pools, &caller, plugin, &full_err).await
+                if let Err(error) =
+                    record_sync_error(&self.pools, &caller, connected_account, &full_err).await
                 {
                     tracing::warn!(%error, "could not record sync failure");
                 }
@@ -391,8 +441,8 @@ impl PluginSyncEngine {
                 self.record_audit(
                     &caller,
                     owner_username.as_str(),
-                    plugin.id,
-                    PluginAuditAction::PluginSyncFailed,
+                    connected_account.id,
+                    ConnectedAccountAuditAction::ConnectedAccountSyncFailed,
                     audit,
                     serde_json::json!({ "error": bounded_err }),
                 )
@@ -402,21 +452,21 @@ impl PluginSyncEngine {
         }
     }
 
-    async fn sync_plugin_inner(
+    async fn sync_connected_account_inner(
         &self,
         caller: &Caller,
-        plugin: &PluginRecord,
+        connected_account: &ConnectedAccountRecord,
         finder: &dyn FindsNew,
         owner_username: &Username,
         shutdown: Option<&watch::Receiver<bool>>,
     ) -> Result<(SyncOutcome, bool)> {
-        let login = plugin.open_login(self.pools.keys())?;
-        let connection = self.connection(plugin, &login);
+        let login = connected_account.open_login(self.pools.keys())?;
+        let connection = self.connection(connected_account, &login);
 
         let mut outcome = SyncOutcome {
-            plugin_id: plugin.id,
-            plugin_name: plugin.name.clone(),
-            owner_user_id: plugin.owner_user_id,
+            connected_account_id: connected_account.id,
+            connected_account_name: connected_account.name.clone(),
+            owner_user_id: connected_account.owner_user_id,
             owner_role: owner_username.clone(),
             fetched_messages: 0,
             imported_documents: 0,
@@ -426,18 +476,18 @@ impl PluginSyncEngine {
         };
 
         let mut interrupted = false;
-        for part in &plugin.settings.parts {
+        for part in &connected_account.settings.parts {
             if shutdown.is_some_and(|s| *s.borrow()) {
                 tracing::info!(
-                    plugin_id = %plugin.id,
+                    connected_account_id = %connected_account.id,
                     folder = %part,
-                    "stopping email plugin sync early between folders due to shutdown"
+                    "stopping connected mailbox sync early between folders due to shutdown"
                 );
                 interrupted = true;
                 break;
             }
 
-            let mut place = get_place(&self.pools, caller, plugin.id, part)
+            let mut place = get_place(&self.pools, caller, connected_account.id, part)
                 .await
                 .map_err(|e| anyhow::anyhow!("failed reading cursor for folder {part:?}: {e}"))?;
             let news = finder.find_new(&connection, part, place.as_ref()).await?;
@@ -449,9 +499,9 @@ impl PluginSyncEngine {
             for item in news.items {
                 if shutdown.is_some_and(|s| *s.borrow()) {
                     tracing::info!(
-                        plugin_id = %plugin.id,
+                        connected_account_id = %connected_account.id,
                         item = %item.name,
-                        "stopping email plugin sync early mid-folder due to shutdown"
+                        "stopping connected mailbox sync early mid-folder due to shutdown"
                     );
                     interrupted = true;
                     break;
@@ -467,7 +517,7 @@ impl PluginSyncEngine {
                         let saved = self
                             .save_new_item(
                                 caller,
-                                plugin,
+                                connected_account,
                                 owner_username,
                                 part,
                                 place.as_ref(),
@@ -487,7 +537,7 @@ impl PluginSyncEngine {
                     Found::Unreadable => {}
                 }
 
-                self.move_to(caller, plugin, part, &mut place, item.place)
+                self.move_to(caller, connected_account, part, &mut place, item.place)
                     .await?;
             }
 
@@ -495,12 +545,12 @@ impl PluginSyncEngine {
                 break;
             }
 
-            self.move_to(caller, plugin, part, &mut place, news.place)
+            self.move_to(caller, connected_account, part, &mut place, news.place)
                 .await?;
         }
 
         tracing::info!(
-            plugin_id = %outcome.plugin_id,
+            connected_account_id = %outcome.connected_account_id,
             owner_role = %outcome.owner_role,
             fetched = outcome.fetched_messages,
             imported = outcome.imported_documents,
@@ -508,7 +558,7 @@ impl PluginSyncEngine {
             skipped_filtered = outcome.skipped_filtered,
             skipped_oversized = outcome.skipped_oversized,
             interrupted,
-            "completed email plugin sync"
+            "completed connected mailbox sync"
         );
 
         Ok((outcome, !interrupted))
@@ -517,15 +567,22 @@ impl PluginSyncEngine {
     async fn move_to(
         &self,
         caller: &Caller,
-        plugin: &PluginRecord,
+        connected_account: &ConnectedAccountRecord,
         part: &SyncPart,
         place: &mut Option<Value>,
         next: Value,
     ) -> Result<()> {
         if place.as_ref() != Some(&next) {
-            save_place(&self.pools, caller, plugin, part, place.as_ref(), &next)
-                .await
-                .context("failed to save the place of a sync")?;
+            save_place(
+                &self.pools,
+                caller,
+                connected_account,
+                part,
+                place.as_ref(),
+                &next,
+            )
+            .await
+            .context("failed to save the place of a sync")?;
             *place = Some(next);
         }
         Ok(())
@@ -539,7 +596,7 @@ impl PluginSyncEngine {
     async fn save_new_item(
         &self,
         caller: &Caller,
-        plugin: &PluginRecord,
+        connected_account: &ConnectedAccountRecord,
         owner_username: &Username,
         part: &SyncPart,
         place: Option<&Value>,
@@ -547,7 +604,7 @@ impl PluginSyncEngine {
     ) -> Result<Option<u32>> {
         let space =
             SpaceName::try_new(owner_username.as_str()).map_err(|err| anyhow::anyhow!(err))?;
-        let reason = format!("Synced email from {} ({part})", plugin.name);
+        let reason = format!("Synced email from {} ({part})", connected_account.name);
 
         let saved_keys = std::mem::take(&mut draft.saved_keys);
         let (preflight_space, preflight_keys) = (space.clone(), saved_keys.clone());
@@ -571,7 +628,7 @@ impl PluginSyncEngine {
         let staged = self
             .stage(
                 caller,
-                plugin.kind,
+                connected_account.kind,
                 draft,
                 UploadTarget::NewDocument,
                 can_add_files,
@@ -580,8 +637,8 @@ impl PluginSyncEngine {
             .map_err(|e| anyhow::anyhow!("failed writing attachment blob: {e}"))?;
         let external_key = staged.external_key.clone();
 
-        let plugin_id = plugin.id;
-        let revision = plugin.updated_at;
+        let connected_account_id = connected_account.id;
+        let revision = connected_account.updated_at;
         let part = part.as_str().to_owned();
         let place = place.cloned();
         let keys = self.pools.keys().clone();
@@ -589,18 +646,19 @@ impl PluginSyncEngine {
             .pools
             .with_write_tx(&caller.with_reason(reason), move |tx| {
                 Box::pin(async move {
-                    let current: bool =
-                        sqlx::query_scalar("SELECT context.lock_sync_plugin($1,$2,$3,$4)")
-                            .bind(plugin_id.as_uuid())
-                            .bind(revision.to_sqlx())
-                            .bind(part)
-                            .bind(place)
-                            .fetch_one(&mut **tx)
-                            .await
-                            .map_err(from_sqlx)?;
+                    let current: bool = sqlx::query_scalar(
+                        "SELECT context.lock_sync_connected_account($1,$2,$3,$4)",
+                    )
+                    .bind(connected_account_id.as_uuid())
+                    .bind(revision.to_sqlx())
+                    .bind(part)
+                    .bind(place)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(from_sqlx)?;
                     if !current {
                         return Err(ServiceError::Conflict(
-                            "The plugin changed during sync.".into(),
+                            "The connected account changed during sync.".into(),
                         ));
                     }
                     // Ask again, because an import on demand may have been faster.
@@ -621,7 +679,7 @@ impl PluginSyncEngine {
 
         if let Some(files) = files {
             self.wake_after_import(files > 0);
-            self.clear_dismissed_triage_keys(caller, plugin.id, &[external_key], label)
+            self.clear_dismissed_triage_keys(caller, connected_account.id, &[external_key], label)
                 .await;
         }
         Ok(files)

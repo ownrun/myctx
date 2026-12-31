@@ -849,7 +849,7 @@ pub async fn filtered_search(env: &TestServer) -> Result<()> {
     tx.commit().await?;
 
     // All hits have revision 1. The newest one has the lowest ID, so sorting by revision
-    // must use updated_at before cutting the candidate window. The test has no such plugin,
+    // must use updated_at before cutting the candidate window. The test has no such connected account,
     // so set the key past the guard too.
     env.ephemeral_admin_pool
         .execute(
@@ -862,7 +862,7 @@ pub async fn filtered_search(env: &TestServer) -> Result<()> {
     let web = env.alice_web().await?;
     for filter in [
         "origin=email",
-        "plugin_prefix=abcdef12abcdef12abcdef12abcdef12",
+        "connected_account_prefix=abcdef12abcdef12abcdef12abcdef12",
         "expiring_within_days=3",
         "sort=title",
         "sort=version",

@@ -1,26 +1,26 @@
 //! The logins of connected services, encrypted with the data key.
 
 use myctx_caller::ServiceError;
+use myctx_connector_api::Login;
 use myctx_db::Keys;
-use myctx_plugin_api::Login;
 use myctx_sealing::{LoginPlace, SealedValue};
 use myctx_secret::SecretBytes;
-use myctx_types::{PluginUuid, UserId};
+use myctx_types::{ConnectedAccountUuid, UserId};
 
-/// Whose login it is and where it is sent. A login opens only for the same plugin, owner and server, so a changed row
+/// Whose login it is and where it is sent. A login opens only for the same connected account, owner and server, so a changed row
 /// cannot send a password elsewhere.
 #[derive(Debug, Clone)]
 pub struct LoginBinding {
-    plugin: PluginUuid,
+    connected_account: ConnectedAccountUuid,
     owner: UserId,
     endpoint: String,
 }
 
 impl LoginBinding {
-    /// `endpoint` is the one of the [`Settings`](myctx_plugin_api::Settings).
-    pub fn new(plugin: PluginUuid, owner: UserId, endpoint: &str) -> Self {
+    /// `endpoint` is the one of the [`Settings`](myctx_connector_api::Settings).
+    pub fn new(connected_account: ConnectedAccountUuid, owner: UserId, endpoint: &str) -> Self {
         Self {
-            plugin,
+            connected_account,
             owner,
             endpoint: endpoint.to_owned(),
         }
@@ -28,7 +28,7 @@ impl LoginBinding {
 
     pub fn place(&self) -> LoginPlace<'_> {
         LoginPlace {
-            plugin: self.plugin,
+            connected_account: self.connected_account,
             owner: self.owner,
             endpoint: &self.endpoint,
             part: None,
@@ -43,7 +43,7 @@ impl LoginBinding {
         keys.open_login(&self.place(), sealed).map(Login::from_json)
     }
 
-    /// Something else that belongs to the plugin. It never opens as the login or as a part with another name.
+    /// Something else that belongs to the connected account. It never opens as the login or as a part with another name.
     fn part<'a>(&'a self, name: &'a str) -> LoginPlace<'a> {
         LoginPlace {
             part: Some(name),

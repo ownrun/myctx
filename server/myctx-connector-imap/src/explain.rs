@@ -1,24 +1,24 @@
-use myctx_plugin_api::{PluginError, Reason};
+use myctx_connector_api::{ConnectorError, Reason};
 
 /// Words for a person that never repeat a login, an address or an answer of the server.
-pub fn explain(err: &PluginError) -> &'static str {
+pub fn explain(err: &ConnectorError) -> &'static str {
     match err {
-        PluginError::Unavailable(failure) => match failure.reason {
+        ConnectorError::Unavailable(failure) => match failure.reason {
             Reason::TimedOut => "Connection timed out.",
             Reason::LoginRefused => "Authentication failed. Check mailbox credentials in Settings.",
             Reason::Tls => "TLS connection failed.",
             Reason::Redirected | Reason::Other => "Unable to connect to IMAP server.",
         },
-        PluginError::Refused(_) => "Mailbox folder could not be opened.",
-        PluginError::Invalid(_) => {
+        ConnectorError::Refused(_) => "Mailbox folder could not be opened.",
+        ConnectorError::Invalid(_) => {
             "This mailbox cannot search for that. Use ASCII words, or only the sender and the dates."
         }
-        PluginError::NotFound => "Mailbox folder not found.",
-        PluginError::Changed(_) => "Mailbox state changed; retry refresh.",
-        PluginError::Validation(_)
-        | PluginError::TooLarge(_)
-        | PluginError::WrongFile(_)
-        | PluginError::Other(_) => "Temporarily unable to read this mailbox.",
+        ConnectorError::NotFound => "Mailbox folder not found.",
+        ConnectorError::Changed(_) => "Mailbox state changed; retry refresh.",
+        ConnectorError::Validation(_)
+        | ConnectorError::TooLarge(_)
+        | ConnectorError::WrongFile(_)
+        | ConnectorError::Other(_) => "Temporarily unable to read this mailbox.",
     }
 }
 
@@ -31,23 +31,23 @@ mod tests {
         let answer = "alice@example.com password=secret-pw at 10.0.0.42 timed out";
         [
             (
-                PluginError::unavailable(Reason::LoginRefused, answer),
+                ConnectorError::unavailable(Reason::LoginRefused, answer),
                 "Authentication failed. Check mailbox credentials in Settings.",
             ),
             (
-                PluginError::unavailable(Reason::Tls, answer),
+                ConnectorError::unavailable(Reason::Tls, answer),
                 "TLS connection failed.",
             ),
             (
-                PluginError::unavailable(Reason::Other, answer),
+                ConnectorError::unavailable(Reason::Other, answer),
                 "Unable to connect to IMAP server.",
             ),
             (
-                PluginError::Refused(answer.into()),
+                ConnectorError::Refused(answer.into()),
                 "Mailbox folder could not be opened.",
             ),
             (
-                PluginError::Other(anyhow::anyhow!(answer)),
+                ConnectorError::Other(anyhow::anyhow!(answer)),
                 "Temporarily unable to read this mailbox.",
             ),
         ]

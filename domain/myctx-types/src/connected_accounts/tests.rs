@@ -5,10 +5,10 @@ use crate::error::ValidationError;
 use crate::macros::assert_enum_roundtrip;
 
 #[test]
-fn plugin_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> {
-    assert_enum_roundtrip(PluginKind::VARIANTS)?;
-    assert_eq!(PluginKind::default(), PluginKind::Imap);
-    assert!("dropbox".parse::<PluginKind>().is_err());
+fn connected_account_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> {
+    assert_enum_roundtrip(ConnectorKind::VARIANTS)?;
+    assert_eq!(ConnectorKind::default(), ConnectorKind::Imap);
+    assert!("dropbox".parse::<ConnectorKind>().is_err());
 
     assert_enum_roundtrip(ImapTlsMode::VARIANTS)?;
     assert_eq!(ImapTlsMode::default(), ImapTlsMode::Implicit);
@@ -21,14 +21,14 @@ fn plugin_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> {
     assert_enum_roundtrip(EmailImportStatus::VARIANTS)?;
     assert!("pending".parse::<EmailImportStatus>().is_err());
 
-    assert_enum_roundtrip(PluginStatusFilter::VARIANTS)?;
-    assert_eq!(PluginStatusFilter::All.into_status(), None);
+    assert_enum_roundtrip(ConnectedAccountStatusFilter::VARIANTS)?;
+    assert_eq!(ConnectedAccountStatusFilter::All.into_status(), None);
     assert_eq!(
-        PluginStatusFilter::New.into_status(),
+        ConnectedAccountStatusFilter::New.into_status(),
         Some(EmailImportStatus::New)
     );
     assert_eq!(
-        PluginStatusFilter::Dismissed.into_status(),
+        ConnectedAccountStatusFilter::Dismissed.into_status(),
         Some(EmailImportStatus::Dismissed)
     );
 
@@ -38,7 +38,8 @@ fn plugin_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> {
 }
 
 #[test]
-fn imap_folder_plugin_name_and_plugin_prefix_cover_all_variants() -> Result<(), ValidationError> {
+fn imap_folder_connected_account_name_and_connected_account_prefix_cover_all_variants()
+-> Result<(), ValidationError> {
     assert_eq!(ImapFolder::try_new("  inbox  ")?.as_str(), "INBOX");
     assert_eq!(ImapFolder::parse_or_inbox("  ")?.as_str(), "INBOX");
     assert_eq!(
@@ -73,29 +74,32 @@ fn imap_folder_plugin_name_and_plugin_prefix_cover_all_variants() -> Result<(), 
     );
     assert_eq!(SyncPart::try_new(" "), Err(SyncPartError::Empty));
 
-    let src = PluginName::try_new("  Personal Gmail  ")?;
+    let src = ConnectedAccountName::try_new("  Personal Gmail  ")?;
     assert_eq!(src.as_str(), "Personal Gmail");
-    assert_eq!(PluginName::try_new("  "), Err(PluginNameError::Empty));
     assert_eq!(
-        PluginName::try_new("s".repeat(PluginName::MAX_CHARS + 1)),
-        Err(PluginNameError::TooLong {
-            max: PluginName::MAX_CHARS,
-            actual: PluginName::MAX_CHARS + 1
+        ConnectedAccountName::try_new("  "),
+        Err(ConnectedAccountNameError::Empty)
+    );
+    assert_eq!(
+        ConnectedAccountName::try_new("s".repeat(ConnectedAccountName::MAX_CHARS + 1)),
+        Err(ConnectedAccountNameError::TooLong {
+            max: ConnectedAccountName::MAX_CHARS,
+            actual: ConnectedAccountName::MAX_CHARS + 1
         })
     );
     assert_eq!(
-        PluginName::try_new("bad\tname"),
-        Err(PluginNameError::ControlCharacters)
+        ConnectedAccountName::try_new("bad\tname"),
+        Err(ConnectedAccountNameError::ControlCharacters)
     );
-    assert!(PluginName::try_optional(None)?.is_none());
+    assert!(ConnectedAccountName::try_optional(None)?.is_none());
 
-    let prefix = PluginPrefix::from_email_external_key("email:0194F0A01111:42")
-        .ok_or(PluginPrefixError::InvalidFormat)?;
+    let prefix = ConnectedAccountPrefix::from_email_external_key("email:0194F0A01111:42")
+        .ok_or(ConnectedAccountPrefixError::InvalidFormat)?;
     assert_eq!(prefix, "0194f0a01111");
     assert_eq!(prefix.email_external_key_prefix(), "email:0194f0a01111:");
     assert_eq!(
-        PluginPrefix::try_new("xyz"),
-        Err(PluginPrefixError::InvalidFormat)
+        ConnectedAccountPrefix::try_new("xyz"),
+        Err(ConnectedAccountPrefixError::InvalidFormat)
     );
     Ok(())
 }

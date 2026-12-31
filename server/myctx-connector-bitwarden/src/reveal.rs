@@ -1,8 +1,8 @@
 //! Reads one secret after the person approved it.
 
 use jiff::Timestamp;
+use myctx_connector_api::{Approval, Revealed, RevealedSecret};
 use myctx_net_guard::Host;
-use myctx_plugin_api::{Approval, Revealed, RevealedSecret};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 

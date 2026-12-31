@@ -703,7 +703,7 @@ blob_dir = "{}"
             "https://ctx.example.com",
             "http://127.0.0.1:8085",
             dir.path(),
-            "[plugins]\nallowed_private_hosts = [\"mail.example:993\"]",
+            "[connectors]\nallowed_private_hosts = [\"mail.example:993\"]",
         ) else {
             anyhow::bail!("the entry is no host");
         };
@@ -820,7 +820,7 @@ default_scopes = ["context:read", "context:write"]
     }
 
     #[test]
-    fn check_1_needs_a_main_key_for_plugins() -> anyhow::Result<()> {
+    fn check_1_needs_a_main_key_for_connected_accounts() -> anyhow::Result<()> {
         let dir = myctx_test_basics::TestTempDir::new("doc-main-key")?;
         let (private, _public) = new_identity()?;
         let main_key = AgeIdentities::parse(private.as_ref(), ClassicalKeys::Refused)?;
@@ -845,7 +845,7 @@ required_scopes = ["context:read"]
 [files]
 blob_dir = "{}"
 
-[plugins]
+[connectors]
 enabled = {enabled}
 "#,
                 dir.path().display()
@@ -861,12 +861,12 @@ enabled = {enabled}
             Config::from_toml_and_secrets(&toml, secrets)
         };
 
-        // 1. plugins.enabled = true without key -> FAIL
+        // 1. connectors.enabled = true without key -> FAIL
         let c_missing = check_config_and_secrets(&make_cfg(true, None)?);
         assert!(!c_missing.passed);
         assert!(c_missing.detail.contains("MYCTX_MAIN_KEY"));
 
-        // 2. plugins.enabled = true with a key -> PASS
+        // 2. connectors.enabled = true with a key -> PASS
         let c_ok = check_config_and_secrets(&make_cfg(true, Some(main_key))?);
         assert!(c_ok.passed, "expected pass, got: {}", c_ok.detail);
         assert!(c_ok.detail.contains("main key ok"));

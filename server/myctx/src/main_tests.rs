@@ -235,13 +235,13 @@ fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Re
 }
 
 #[test]
-fn sync_plugins_user_and_plugin_flags_conflict() {
-    assert!(Cli::try_parse_from(["myctx", "sync-plugins", "--user", "alice"]).is_ok());
+fn sync_connected_accounts_user_and_connected_account_flags_conflict() {
+    assert!(Cli::try_parse_from(["myctx", "sync-connected-accounts", "--user", "alice"]).is_ok());
     assert!(
         Cli::try_parse_from([
             "myctx",
-            "sync-plugins",
-            "--plugin",
+            "sync-connected-accounts",
+            "--connected-account",
             "01950000-0000-7000-8000-000000000001"
         ])
         .is_ok()
@@ -249,10 +249,10 @@ fn sync_plugins_user_and_plugin_flags_conflict() {
     assert!(
         Cli::try_parse_from([
             "myctx",
-            "sync-plugins",
+            "sync-connected-accounts",
             "--user",
             "alice",
-            "--plugin",
+            "--connected-account",
             "01950000-0000-7000-8000-000000000001"
         ])
         .is_err()
@@ -260,29 +260,34 @@ fn sync_plugins_user_and_plugin_flags_conflict() {
 }
 
 #[test]
-fn the_old_commands_for_plugins_still_work() -> anyhow::Result<()> {
+fn the_old_commands_for_connected_accounts_still_work() -> anyhow::Result<()> {
     let id = "01950000-0000-7000-8000-000000000001";
-    ["sync-plugins --plugin", "sync-sources --source"]
-        .into_iter()
-        .try_for_each(|command| {
-            let words = ["myctx"].into_iter().chain(command.split(' ')).chain([id]);
-            let Command::SyncPlugins(args) = Cli::try_parse_from(words)?.command else {
-                anyhow::bail!("expected SyncPlugins command");
-            };
-            assert_eq!(
-                args.plugin.map(|plugin| plugin.to_string()).as_deref(),
-                Some(id)
-            );
-            anyhow::Ok(())
-        })?;
-    ["upsert-plugin", "upsert-source"]
+    [
+        "sync-connected-accounts --connected-account",
+        "sync-sources --source",
+    ]
+    .into_iter()
+    .try_for_each(|command| {
+        let words = ["myctx"].into_iter().chain(command.split(' ')).chain([id]);
+        let Command::SyncConnectedAccounts(args) = Cli::try_parse_from(words)?.command else {
+            anyhow::bail!("expected SyncConnectedAccounts command");
+        };
+        assert_eq!(
+            args.connected_account
+                .map(|connected_account| connected_account.to_string())
+                .as_deref(),
+            Some(id)
+        );
+        anyhow::Ok(())
+    })?;
+    ["upsert-connected-account", "upsert-source"]
         .into_iter()
         .try_for_each(|command| {
             let words = format!(
                 "myctx {command} --user alice --name Mail --host imap.example.com --username alice --password-stdin"
             );
-            let Command::UpsertPlugin(args) = Cli::try_parse_from(words.split(' '))?.command else {
-                anyhow::bail!("expected UpsertPlugin command");
+            let Command::UpsertConnectedAccount(args) = Cli::try_parse_from(words.split(' '))?.command else {
+                anyhow::bail!("expected UpsertConnectedAccount command");
             };
             assert_eq!(args.host, "imap.example.com");
             Ok(())
@@ -290,10 +295,11 @@ fn the_old_commands_for_plugins_still_work() -> anyhow::Result<()> {
 }
 
 #[test]
-fn upsert_plugin_cli_requires_password_stdin_and_defaults_to_manual() -> anyhow::Result<()> {
+fn upsert_connected_account_cli_requires_password_stdin_and_defaults_to_manual()
+-> anyhow::Result<()> {
     let parsed = Cli::try_parse_from([
         "myctx",
-        "upsert-plugin",
+        "upsert-connected-account",
         "--user",
         "alice",
         "--name",
@@ -314,7 +320,7 @@ fn upsert_plugin_cli_requires_password_stdin_and_defaults_to_manual() -> anyhow:
     ])?;
 
     match parsed.command {
-        Command::UpsertPlugin(args) => {
+        Command::UpsertConnectedAccount(args) => {
             assert_eq!(args.user, "alice");
             assert_eq!(args.port, 993);
             assert_eq!(args.tls_mode, "implicit");
@@ -325,13 +331,13 @@ fn upsert_plugin_cli_requires_password_stdin_and_defaults_to_manual() -> anyhow:
             assert_eq!(args.folders, vec!["INBOX", "Receipts"]);
             assert_eq!(args.tags, vec!["email", "gmail"]);
         }
-        _ => anyhow::bail!("expected UpsertPlugin command"),
+        _ => anyhow::bail!("expected UpsertConnectedAccount command"),
     }
 
     assert!(
         Cli::try_parse_from([
             "myctx",
-            "upsert-plugin",
+            "upsert-connected-account",
             "--user",
             "alice",
             "--name",
@@ -347,7 +353,7 @@ fn upsert_plugin_cli_requires_password_stdin_and_defaults_to_manual() -> anyhow:
     assert!(
         Cli::try_parse_from([
             "myctx",
-            "upsert-plugin",
+            "upsert-connected-account",
             "--user",
             "alice",
             "--name",

@@ -1,96 +1,103 @@
 mod mail;
 mod paperless;
 
-use myctx_access::{NoPlugins, Switch, no_plugins};
+use myctx_access::{NoConnectedAccounts, Switch, no_connected_accounts};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_plugin_host::store::{
-    AuditEvent, PluginAuditAction, PluginAuditActor, PluginAuditMeta, get_user_plugin,
-    insert_audit_event,
+use myctx_connector_host::store::{
+    AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditActor, ConnectedAccountAuditMeta,
+    get_user_connected_account, insert_audit_event,
 };
-use myctx_plugin_host::sync::{ImportOptions, ImportOutcome, ImportRequest, TestFailure};
-use myctx_plugin_host::{
-    EmailFeedHit, EmailFeedRequest, PluginDraft, PluginRecord, PluginsHandle, SyncAuditContext,
+use myctx_connector_host::sync::{ImportOptions, ImportOutcome, ImportRequest, TestFailure};
+use myctx_connector_host::{
+    ConnectedAccountDraft, ConnectedAccountRecord, ConnectedAccountsHandle, EmailFeedHit,
+    EmailFeedRequest, SyncAuditContext,
 };
 use myctx_records::imports::ImportLink;
 use myctx_types::{
-    AuditReason, AuthScope, DocumentTitle, ImapFolder, MAX_QUERY_CHARS, PluginItem, PluginKind,
-    PluginName, PluginUuid, RecordPrefix, SpaceName, SyncMode, Tag,
+    AuditReason, AuthScope, ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid,
+    ConnectorKind, DocumentTitle, ImapFolder, MAX_QUERY_CHARS, RecordPrefix, SpaceName, SyncMode,
+    Tag,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
 use super::{ToolDeps, json_success, reject_if, require_field, require_scopes};
-use crate::schema::plugins::{
-    GetPluginItemInput, GetPluginItemOutput, HitDetails, ImportPluginItemsInput,
-    ImportPluginItemsOutput, ItemDetails, ManagePluginAction, ManagePluginInput,
-    ManagePluginSetupLinkOutput, ManagePluginSyncOutput, ManagePluginTestOutput,
-    ManagePluginTriageOutput, PluginSearchHit, SearchPluginItemsInput, SearchPluginItemsOutput,
-    SearchPluginStatus, SetupUrl, parse_opt_imap_date_filter, validate_imap_search_term,
+use crate::schema::connected_accounts::{
+    ConnectedAccountSearchHit, GetAccountItemInput, GetAccountItemOutput, HitDetails,
+    ImportAccountItemsInput, ImportAccountItemsOutput, ItemDetails, ManageConnectedAccountAction,
+    ManageConnectedAccountInput, ManageConnectedAccountSetupLinkOutput,
+    ManageConnectedAccountSyncOutput, ManageConnectedAccountTestOutput,
+    ManageConnectedAccountTriageOutput, SearchAccountItemsInput, SearchAccountItemsOutput,
+    SearchConnectedAccountStatus, SetupUrl, parse_opt_imap_date_filter, validate_imap_search_term,
 };
 use crate::schema::records::read::MAX_GET_TEXT_CHARS;
 use crate::schema::{parse_opt_uuid, parse_uuid};
 
 const WRITE: [AuthScope; 2] = [AuthScope::ContextRead, AuthScope::ContextWrite];
 
-pub(super) fn require_plugins(deps: &ToolDeps) -> Result<&PluginsHandle, ServiceError> {
-    deps.plugins.as_ref().ok_or_else(|| {
+pub(super) fn require_connected_accounts(
+    deps: &ToolDeps,
+) -> Result<&ConnectedAccountsHandle, ServiceError> {
+    deps.connected_accounts.as_ref().ok_or_else(|| {
         ServiceError::tool(
             ErrorCode::InvalidInput,
-            "Plugins are not enabled on this server.",
+            "Connected accounts are not enabled on this server.",
         )
     })
 }
 
-/// The scopes and the switch. PostgreSQL checks them too, but there a plugin is only not found.
+/// The scopes and the switch. PostgreSQL checks them too, but there a connected account is only not found.
 pub(super) async fn may_use<'a>(
     switch: Switch,
     deps: &'a ToolDeps,
     auth: &AuthUser,
     scopes: &[AuthScope],
-) -> Result<&'a PluginsHandle, ServiceError> {
-    let enabled = require_plugins(deps)?;
-    let why = no_plugins(&deps.access, &auth.caller, switch).await?;
+) -> Result<&'a ConnectedAccountsHandle, ServiceError> {
+    let enabled = require_connected_accounts(deps)?;
+    let why = no_connected_accounts(&deps.access, &auth.caller, switch).await?;
     // Another sign-in helps only against the switch, not against the other reasons.
-    if matches!(why, None | Some(NoPlugins::Off)) {
+    if matches!(why, None | Some(NoConnectedAccounts::Off)) {
         require_scopes(auth, scopes)?;
     }
-    why.map_or(Ok(enabled), |why| Err(plugins_refused(why, switch)))
+    why.map_or(Ok(enabled), |why| {
+        Err(connected_accounts_refused(why, switch))
+    })
 }
 
-pub(super) fn plugins_refused(why: NoPlugins, switch: Switch) -> ServiceError {
+pub(super) fn connected_accounts_refused(why: NoConnectedAccounts, switch: Switch) -> ServiceError {
     let (code, message) = match why {
-        NoPlugins::Off if switch == Switch::Passwords => (
+        NoConnectedAccounts::Off if switch == Switch::Passwords => (
             ErrorCode::PasswordsOff,
             "The person has not turned on \"Use passwords\" for you. If you need to find a login, ask with `manage_assistant` and `use_passwords: true`.",
         ),
-        NoPlugins::Off => (
+        NoConnectedAccounts::Off => (
             ErrorCode::PluginsOff,
-            "The person has not turned on \"Use plugins\" for you. If you need mail or Paperless, ask with `manage_assistant` and `use_plugins: true`.",
+            "The person has not turned on \"Use connected accounts\" for you. If you need mail or Paperless, ask with `manage_assistant` and `use_plugins: true`.",
         ),
-        NoPlugins::Selected => (
+        NoConnectedAccounts::Selected => (
             ErrorCode::WriteAccessDenied,
-            "The person lets you use only some records and circles, so you cannot use plugins or passwords. Signing in again does not help.",
+            "The person lets you use only some records and circles, so you cannot use connected accounts or passwords. Signing in again does not help.",
         ),
-        NoPlugins::Unidentified => (
+        NoConnectedAccounts::Unidentified => (
             ErrorCode::WriteAccessDenied,
-            "This server cannot identify your app, so it cannot use plugins or passwords.",
+            "This server cannot identify your app, so it cannot use connected accounts or passwords.",
         ),
     };
     ServiceError::tool(code, message)
 }
 
-fn parse_items(items: Vec<String>) -> Result<Vec<PluginItem>, ServiceError> {
+fn parse_items(items: Vec<String>) -> Result<Vec<ConnectedAccountItem>, ServiceError> {
     Ok(items
         .into_iter()
-        .map(PluginItem::try_new)
+        .map(ConnectedAccountItem::try_new)
         .collect::<Result<_, _>>()?)
 }
 
-fn map_feed_hit(mut h: EmailFeedHit) -> PluginSearchHit {
+fn map_feed_hit(mut h: EmailFeedHit) -> ConnectedAccountSearchHit {
     let document = h.document.take();
-    PluginSearchHit {
-        plugin_id: h.plugin_id,
-        plugin_name: h.plugin_name.clone(),
+    ConnectedAccountSearchHit {
+        account_id: h.account_id,
+        account_name: h.account_name.clone(),
         kind: h.kind,
         item: h.item.clone(),
         import_status: h.import_status,
@@ -104,13 +111,19 @@ fn map_feed_hit(mut h: EmailFeedHit) -> PluginSearchHit {
     }
 }
 
-pub async fn search_plugin_items(
+pub async fn search_account_items(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: SearchPluginItemsInput,
+    input: SearchAccountItemsInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = may_use(Switch::Plugins, deps, auth, &[AuthScope::ContextRead]).await?;
-    let plugin_id = parse_opt_uuid(input.plugin_id.as_deref(), "plugin_id")?;
+    let enabled = may_use(
+        Switch::ConnectedAccounts,
+        deps,
+        auth,
+        &[AuthScope::ContextRead],
+    )
+    .await?;
+    let account_id = parse_opt_uuid(input.account_id.as_deref(), "account_id")?;
     let folder = ImapFolder::try_optional(input.folder.as_deref())?
         .map(|folder| folder.as_part())
         .transpose()?;
@@ -127,7 +140,7 @@ pub async fn search_plugin_items(
     }
 
     let request = EmailFeedRequest {
-        plugin_id,
+        account_id,
         kind: input.kind,
         folder,
         query,
@@ -136,20 +149,23 @@ pub async fn search_plugin_items(
         before,
         status: input
             .status
-            .and_then(myctx_types::PluginStatusFilter::into_status),
+            .and_then(myctx_types::ConnectedAccountStatusFilter::into_status),
         cursor: input.cursor,
         limit: limit as usize,
         // Who asks for one mailbox wants to see what is new in it.
-        refresh: plugin_id.is_some(),
+        refresh: account_id.is_some(),
     };
-    let outcome = enabled.sync.fetch_plugins_feed(auth, &request).await?;
-    json_success(&SearchPluginItemsOutput {
-        plugins: outcome
-            .plugins
+    let outcome = enabled
+        .sync
+        .fetch_connected_accounts_feed(auth, &request)
+        .await?;
+    json_success(&SearchAccountItemsOutput {
+        connected_accounts: outcome
+            .connected_accounts
             .into_iter()
-            .map(|s| SearchPluginStatus {
-                plugin_id: s.plugin_id,
-                plugin_name: s.plugin_name,
+            .map(|s| SearchConnectedAccountStatus {
+                account_id: s.account_id,
+                account_name: s.account_name,
                 kind: s.kind,
                 folder: s.folder,
                 ok: s.ok,
@@ -163,13 +179,19 @@ pub async fn search_plugin_items(
     })
 }
 
-pub async fn get_plugin_item(
+pub async fn get_account_item(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: GetPluginItemInput,
+    input: GetAccountItemInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = may_use(Switch::Plugins, deps, auth, &[AuthScope::ContextRead]).await?;
-    let item = PluginItem::try_new(input.item)?;
+    let enabled = may_use(
+        Switch::ConnectedAccounts,
+        deps,
+        auth,
+        &[AuthScope::ContextRead],
+    )
+    .await?;
+    let item = ConnectedAccountItem::try_new(input.item)?;
     let max_text_chars = input.max_text_chars.unwrap_or(8_000);
     if !(100..=MAX_GET_TEXT_CHARS).contains(&max_text_chars) {
         return Err(ServiceError::tool(
@@ -183,9 +205,9 @@ pub async fn get_plugin_item(
         .preview_item(auth, &item, max_text_chars as usize)
         .await?;
     let mut preview = outcome.preview;
-    json_success(&GetPluginItemOutput {
-        plugin_id: outcome.plugin_id,
-        plugin_name: outcome.plugin_name,
+    json_success(&GetAccountItemOutput {
+        account_id: outcome.account_id,
+        account_name: outcome.account_name,
         kind: outcome.kind,
         text: std::mem::take(&mut preview.text),
         text_total_chars: outcome.total_chars,
@@ -194,20 +216,22 @@ pub async fn get_plugin_item(
         existing_document_id: outcome.existing_document_id,
         existing_space: outcome.existing_space.map(SpaceName::into_inner),
         details: match outcome.kind {
-            PluginKind::Imap | PluginKind::Bitwarden => ItemDetails::Mail(mail::item(preview)),
-            PluginKind::Paperless => {
+            ConnectorKind::Imap | ConnectorKind::Bitwarden => {
+                ItemDetails::Mail(mail::item(preview))
+            }
+            ConnectorKind::Paperless => {
                 ItemDetails::Scan(paperless::item(preview, outcome.saves_files)?)
             }
         },
     })
 }
 
-pub async fn import_plugin_items(
+pub async fn import_account_items(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: ImportPluginItemsInput,
+    input: ImportAccountItemsInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = may_use(Switch::Plugins, deps, auth, &WRITE).await?;
+    let enabled = may_use(Switch::ConnectedAccounts, deps, auth, &WRITE).await?;
     let space = SpaceName::try_optional(input.space.as_deref())?;
     let title = input.title.map(DocumentTitle::try_new).transpose()?;
     let tags = match input.tags.as_deref() {
@@ -235,7 +259,7 @@ pub async fn import_plugin_items(
     };
 
     let audit_ctx = SyncAuditContext {
-        actor: PluginAuditActor::McpClient(auth.caller.actor()),
+        actor: ConnectedAccountAuditActor::McpClient(auth.caller.actor()),
         auth_key_id: auth.caller.credential_id(),
         session_jti: None,
     };
@@ -259,12 +283,12 @@ pub async fn import_plugin_items(
     json_success(&map_import(outcome))
 }
 
-fn map_import(outcome: ImportOutcome) -> ImportPluginItemsOutput {
+fn map_import(outcome: ImportOutcome) -> ImportAccountItemsOutput {
     let (external_uri, pdf_saved) = outcome
         .original
         .map(|original| (original.external_uri, original.file_saved))
         .unzip();
-    ImportPluginItemsOutput {
+    ImportAccountItemsOutput {
         kind: outcome.kind,
         outcome: outcome.outcome,
         id: outcome.document_id,
@@ -280,19 +304,25 @@ fn map_import(outcome: ImportOutcome) -> ImportPluginItemsOutput {
     }
 }
 
-pub async fn manage_plugin(
+pub async fn manage_connected_account(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: ManagePluginInput,
+    input: ManageConnectedAccountInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = may_use(Switch::Plugins, deps, auth, &WRITE).await?;
+    let enabled = may_use(Switch::ConnectedAccounts, deps, auth, &WRITE).await?;
 
     match input.action {
-        ManagePluginAction::SetupLink => manage_plugin_setup_link(deps, enabled, auth, input).await,
-        ManagePluginAction::Sync => manage_plugin_sync(deps, enabled, auth, input).await,
-        ManagePluginAction::Test => manage_plugin_test(deps, enabled, auth, input).await,
-        ManagePluginAction::Dismiss | ManagePluginAction::Undismiss => {
-            manage_plugin_triage(enabled, auth, input).await
+        ManageConnectedAccountAction::SetupLink => {
+            manage_connected_account_setup_link(deps, enabled, auth, input).await
+        }
+        ManageConnectedAccountAction::Sync => {
+            manage_connected_account_sync(deps, enabled, auth, input).await
+        }
+        ManageConnectedAccountAction::Test => {
+            manage_connected_account_test(deps, enabled, auth, input).await
+        }
+        ManageConnectedAccountAction::Dismiss | ManageConnectedAccountAction::Undismiss => {
+            manage_connected_account_triage(enabled, auth, input).await
         }
     }
 }
@@ -311,11 +341,11 @@ struct CheckedAddress {
     base_url: Option<String>,
 }
 
-async fn manage_plugin_setup_link(
+async fn manage_connected_account_setup_link(
     deps: &ToolDeps,
-    _enabled: &PluginsHandle,
+    _enabled: &ConnectedAccountsHandle,
     auth: &AuthUser,
-    input: ManagePluginInput,
+    input: ManageConnectedAccountInput,
 ) -> Result<CallToolResult, ServiceError> {
     if input.items.is_some() {
         return Err(ServiceError::tool(
@@ -323,8 +353,8 @@ async fn manage_plugin_setup_link(
             "`items` is only valid for `dismiss` or `undismiss`.",
         ));
     }
-    let plugin_id = parse_opt_uuid(input.plugin_id.as_deref(), "plugin_id")?;
-    let existing = match plugin_id {
+    let account_id = parse_opt_uuid(input.account_id.as_deref(), "account_id")?;
+    let existing = match account_id {
         Some(id) => Some(with_items(deps, auth, id).await?),
         None => None,
     };
@@ -332,7 +362,7 @@ async fn manage_plugin_setup_link(
     let explicit_kind = input.kind;
     reject_if(
         explicit_kind.is_some_and(|kind| !deps.connections.has_items(kind)),
-        "The person connects a password manager on the page `plugins` of `orient.console_pages`.",
+        "The person connects a password manager on the page `connected_accounts` of `orient.console_pages`.",
     )?;
     let raw_host_or_url = input
         .host_or_url
@@ -341,20 +371,20 @@ async fn manage_plugin_setup_link(
         .filter(|s| !s.is_empty());
 
     // Guard against indirect prompt injection phishing: edit setup links must NEVER
-    // swap an existing plugin's endpoint, and the person must see only their own settings.
+    // swap an existing connected account's endpoint, and the person must see only their own settings.
     reject_if(
-        plugin_id.is_some()
+        account_id.is_some()
             && (explicit_kind.is_some()
                 || input.name.is_some()
                 || input.host_or_url.is_some()
                 || input.username.is_some()
                 || input.sync_mode.is_some()
                 || input.enabled.is_some()),
-        "With `plugin_id`, `setup_link` takes nothing else. The person changes the settings on the page that it opens.",
+        "With `account_id`, `setup_link` takes nothing else. The person changes the settings on the page that it opens.",
     )?;
 
     let looks_like_paperless = raw_host_or_url.is_some_and(paperless::is_address);
-    let kind = explicit_kind.or(looks_like_paperless.then_some(PluginKind::Paperless));
+    let kind = explicit_kind.or(looks_like_paperless.then_some(ConnectorKind::Paperless));
     let username = input.username.as_deref().map(str::trim);
     let entered = Entered {
         address: raw_host_or_url,
@@ -362,21 +392,22 @@ async fn manage_plugin_setup_link(
         sync_mode: input.sync_mode,
     };
     let checked = match kind {
-        Some(PluginKind::Paperless) => paperless::check(&deps.connections, &entered)?,
-        None | Some(PluginKind::Imap | PluginKind::Bitwarden) => mail::check(&entered)?,
+        Some(ConnectorKind::Paperless) => paperless::check(&deps.connections, &entered)?,
+        None | Some(ConnectorKind::Imap | ConnectorKind::Bitwarden) => mail::check(&entered)?,
     };
-    let secret = match kind.or(existing.map(|plugin| plugin.kind)) {
-        Some(PluginKind::Paperless) => paperless::SECRET,
-        None | Some(PluginKind::Imap | PluginKind::Bitwarden) => mail::SECRET,
+    let secret = match kind.or(existing.map(|connected_account| connected_account.kind)) {
+        Some(ConnectorKind::Paperless) => paperless::SECRET,
+        None | Some(ConnectorKind::Imap | ConnectorKind::Bitwarden) => mail::SECRET,
     };
 
-    let name = PluginName::try_optional(input.name.as_deref())?.map(PluginName::into_inner);
+    let name = ConnectedAccountName::try_optional(input.name.as_deref())?
+        .map(ConnectedAccountName::into_inner);
 
     let sync_mode = input
         .sync_mode
-        .or(plugin_id.is_none().then_some(SyncMode::Manual));
+        .or(account_id.is_none().then_some(SyncMode::Manual));
 
-    let mode = if plugin_id.is_some() {
+    let mode = if account_id.is_some() {
         "edit"
     } else {
         "create"
@@ -384,8 +415,8 @@ async fn manage_plugin_setup_link(
     let audit_host = checked.host.clone();
     let audit_base_url = checked.base_url.clone();
 
-    let draft = PluginDraft {
-        plugin_id,
+    let draft = ConnectedAccountDraft {
+        account_id,
         kind,
         name,
         base_url: checked.base_url,
@@ -398,19 +429,21 @@ async fn manage_plugin_setup_link(
     let (token, expires_at) = draft.mint(&deps.connections, auth.caller.user_id()).await?;
     insert_audit_event(
         &deps.connections,
-        &auth.caller.with_reason("Create plugin setup link"),
+        &auth
+            .caller
+            .with_reason("Create connected account setup link"),
         &AuditEvent {
             owner_user_id: Some(auth.caller.user_id()),
             owner_role: auth.db_role.as_str(),
-            plugin_id,
-            action: PluginAuditAction::PluginDraftCreated,
-            actor: PluginAuditActor::McpClient(auth.caller.actor()),
+            account_id,
+            action: ConnectedAccountAuditAction::ConnectedAccountDraftCreated,
+            actor: ConnectedAccountAuditActor::McpClient(auth.caller.actor()),
             auth_key_id: auth.caller.credential_id(),
             session_jti: None,
             enc_key_id: None,
             details: json!({
                 "mode": mode,
-                "kind": kind.map(PluginKind::as_str),
+                "kind": kind.map(ConnectorKind::as_str),
                 "host": audit_host,
                 "base_url": audit_base_url,
             }),
@@ -419,7 +452,7 @@ async fn manage_plugin_setup_link(
     .await;
 
     let base = &deps.options.public_base_url;
-    json_success(&ManagePluginSetupLinkOutput {
+    json_success(&ManageConnectedAccountSetupLinkOutput {
         action: input.action.as_str(),
         url: SetupUrl::new(format!("{base}/?draft={}", token.as_ref().expose()).into()),
         expires_at,
@@ -435,25 +468,28 @@ async fn manage_plugin_setup_link(
 async fn with_items(
     deps: &ToolDeps,
     auth: &AuthUser,
-    plugin_id: PluginUuid,
-) -> Result<PluginRecord, ServiceError> {
-    let plugin = get_user_plugin(&deps.connections, &auth.caller, plugin_id)
+    account_id: ConnectedAccountUuid,
+) -> Result<ConnectedAccountRecord, ServiceError> {
+    let connected_account = get_user_connected_account(&deps.connections, &auth.caller, account_id)
         .await?
         .ok_or_else(|| {
-            ServiceError::tool(ErrorCode::NotFound, "Plugin not found in your account.")
+            ServiceError::tool(
+                ErrorCode::NotFound,
+                "Connected account not found in your account.",
+            )
         })?;
     reject_if(
-        !deps.connections.has_items(plugin.kind),
+        !deps.connections.has_items(connected_account.kind),
         "This is a password manager. Use `search_passwords`.",
     )?;
-    Ok(plugin)
+    Ok(connected_account)
 }
 
-async fn manage_plugin_sync(
+async fn manage_connected_account_sync(
     deps: &ToolDeps,
-    enabled: &PluginsHandle,
+    enabled: &ConnectedAccountsHandle,
     auth: &AuthUser,
-    input: ManagePluginInput,
+    input: ManageConnectedAccountInput,
 ) -> Result<CallToolResult, ServiceError> {
     if input.kind.is_some()
         || input.name.is_some()
@@ -465,23 +501,23 @@ async fn manage_plugin_sync(
     {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            "`action: \"sync\"` only accepts `plugin_id`.",
+            "`action: \"sync\"` only accepts `account_id`.",
         ));
     }
-    let raw_id = input.plugin_id.as_deref().ok_or_else(|| {
+    let raw_id = input.account_id.as_deref().ok_or_else(|| {
         ServiceError::tool(
             ErrorCode::InvalidInput,
-            "`plugin_id` is required for `action: \"sync\"`.",
+            "`account_id` is required for `action: \"sync\"`.",
         )
     })?;
-    let plugin_id = parse_uuid(raw_id, "plugin_id")?;
+    let account_id = parse_uuid(raw_id, "account_id")?;
 
-    let src = with_items(deps, auth, plugin_id).await?;
+    let src = with_items(deps, auth, account_id).await?;
 
     reject_if(
         !enabled.sync.can_sync(src.kind),
         format!(
-            "Plugin '{}' never syncs. Use `search_plugin_items`, `get_plugin_item`, and `import_plugin_items` instead.",
+            "Connected account '{}' never syncs. Use `search_account_items`, `get_account_item`, and `import_account_items` instead.",
             src.name
         ),
     )?;
@@ -490,7 +526,7 @@ async fn manage_plugin_sync(
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             format!(
-                "Plugin '{}' is configured for on-demand (manual) mode and does not bulk-sync. Use `search_plugin_items`, `get_plugin_item`, and `import_plugin_items` instead. The person can turn on automatic sync on the page `plugins` of `orient.console_pages`.",
+                "Connected account '{}' is configured for on-demand (manual) mode and does not bulk-sync. Use `search_account_items`, `get_account_item`, and `import_account_items` instead. The person can turn on automatic sync on the page `connected_accounts` of `orient.console_pages`.",
                 src.name
             ),
         ));
@@ -508,10 +544,10 @@ async fn manage_plugin_sync(
     enabled.sync.check_may_sync(auth, files).await?;
     let outcome = enabled
         .sync
-        .sync_plugin_record_with_audit(
+        .sync_connected_account_record_with_audit(
             &src,
             SyncAuditContext {
-                actor: PluginAuditActor::McpClient(auth.caller.actor()),
+                actor: ConnectedAccountAuditActor::McpClient(auth.caller.actor()),
                 auth_key_id: auth.caller.credential_id(),
                 session_jti: None,
             },
@@ -519,24 +555,24 @@ async fn manage_plugin_sync(
         .await
         .map_err(|err| {
             tracing::warn!(
-                plugin_id = %src.id,
+                account_id = %src.id,
                 owner_role = %auth.db_role,
                 error = %format!("{err:#}"),
-                "MCP manage_plugin(sync) failed"
+                "MCP manage_connected_account(sync) failed"
             );
             ServiceError::tool(
                 ErrorCode::InternalError,
                 format!(
-                    "Sync failed for {:?}. Check /?tab=plugins for error details.",
+                    "Sync failed for {:?}. Check /?tab=connected-accounts for error details.",
                     src.name
                 ),
             )
         })?;
 
-    json_success(&ManagePluginSyncOutput {
+    json_success(&ManageConnectedAccountSyncOutput {
         action: input.action.as_str(),
-        plugin_id: outcome.plugin_id,
-        plugin_name: outcome.plugin_name,
+        account_id: outcome.account_id,
+        account_name: outcome.account_name,
         target_space: outcome.owner_role.into_inner(),
         fetched_messages: outcome.fetched_messages,
         imported_documents: outcome.imported_documents,
@@ -546,11 +582,11 @@ async fn manage_plugin_sync(
     })
 }
 
-async fn manage_plugin_test(
+async fn manage_connected_account_test(
     deps: &ToolDeps,
-    enabled: &PluginsHandle,
+    enabled: &ConnectedAccountsHandle,
     auth: &AuthUser,
-    input: ManagePluginInput,
+    input: ManageConnectedAccountInput,
 ) -> Result<CallToolResult, ServiceError> {
     reject_if(
         input.kind.is_some()
@@ -560,45 +596,45 @@ async fn manage_plugin_test(
             || input.sync_mode.is_some()
             || input.enabled.is_some()
             || input.items.is_some(),
-        "`action: \"test\"` only accepts `plugin_id`.",
+        "`action: \"test\"` only accepts `account_id`.",
     )?;
     let raw_id = require_field(
-        input.plugin_id,
-        "`plugin_id` is required for `action: \"test\"`.",
+        input.account_id,
+        "`account_id` is required for `action: \"test\"`.",
     )?;
-    let plugin_id = parse_uuid(&raw_id, "plugin_id")?;
-    with_items(deps, auth, plugin_id).await?;
-    let audit = PluginAuditMeta {
-        actor: PluginAuditActor::McpClient(auth.caller.actor()),
+    let account_id = parse_uuid(&raw_id, "account_id")?;
+    with_items(deps, auth, account_id).await?;
+    let audit = ConnectedAccountAuditMeta {
+        actor: ConnectedAccountAuditActor::McpClient(auth.caller.actor()),
         auth_key_id: auth.caller.credential_id(),
         session_jti: None,
         enc_key_id: None,
     };
     let tested = enabled
         .sync
-        .test_plugin(auth, plugin_id, audit)
+        .test_connected_account(auth, account_id, audit)
         .await
         // The answer of the other server does not belong in a chat.
         .map_err(|TestFailure { error, short }| {
-            tracing::warn!(%plugin_id, error = %format!("{error:#}"), "testing a plugin failed");
-            ServiceError::PluginFailed(short.to_owned())
+            tracing::warn!(%account_id, error = %format!("{error:#}"), "testing a connected account failed");
+            ServiceError::ConnectedAccountFailed(short.to_owned())
         })?;
-    json_success(&ManagePluginTestOutput {
+    json_success(&ManageConnectedAccountTestOutput {
         action: input.action.as_str(),
-        plugin_id,
+        account_id,
         folders: tested.folders,
         document_count: tested.document_count,
     })
 }
 
-async fn manage_plugin_triage(
-    enabled: &PluginsHandle,
+async fn manage_connected_account_triage(
+    enabled: &ConnectedAccountsHandle,
     auth: &AuthUser,
-    input: ManagePluginInput,
+    input: ManageConnectedAccountInput,
 ) -> Result<CallToolResult, ServiceError> {
     let action = input.action.as_str();
     reject_if(
-        input.plugin_id.is_some()
+        input.account_id.is_some()
             || input.kind.is_some()
             || input.name.is_some()
             || input.host_or_url.is_some()
@@ -611,8 +647,8 @@ async fn manage_plugin_triage(
         input.items,
         format!("`items` is required for `action: \"{action}\"`."),
     )?;
-    let audit_meta = PluginAuditMeta {
-        actor: PluginAuditActor::McpClient(auth.caller.actor()),
+    let audit_meta = ConnectedAccountAuditMeta {
+        actor: ConnectedAccountAuditActor::McpClient(auth.caller.actor()),
         auth_key_id: auth.caller.credential_id(),
         session_jti: None,
         enc_key_id: None,
@@ -622,11 +658,11 @@ async fn manage_plugin_triage(
         .set_dismissed(
             auth,
             &parse_items(items)?,
-            input.action == ManagePluginAction::Dismiss,
+            input.action == ManageConnectedAccountAction::Dismiss,
             audit_meta,
         )
         .await?;
-    json_success(&ManagePluginTriageOutput {
+    json_success(&ManageConnectedAccountTriageOutput {
         action,
         import_statuses,
     })

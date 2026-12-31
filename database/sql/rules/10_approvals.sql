@@ -27,7 +27,7 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
     'request_id', q.id, 'do', q.action ->> 'do', 'record_id', q.records[1], 'records', cardinality(q.records),
     'version', q.action -> 'version', 'circle', q.circle,
     -- Of a secret in a password manager which one it was, but not what the person calls it.
-    'plugin_id', q.action -> 'plugin_id', 'item_id', q.action -> 'item_id', 'key', q.action -> 'key',
+    'connected_account_id', q.action -> 'connected_account_id', 'item_id', q.action -> 'item_id', 'key', q.action -> 'key',
     'agent_id', a.agent_id, 'issuer', a.issuer, 'client_id', a.client_id))
   FROM context.agents a WHERE a.user_id = q.user_id AND a.agent_id = q.agent_id
 $$;
@@ -67,14 +67,14 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 -- Whether the person allowed the assistant to get this secret of a password manager, and it did not get it yet. Any
--- change of what the assistant may do ends that, and so does deleting the plugin. It has only the rights of the caller,
+-- change of what the assistant may do ends that, and so does deleting the connected account. It has only the rights of the caller,
 -- like request_open.
 CREATE FUNCTION context.password_allowed(q context.action_requests) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT q.action ->> 'do' = 'show_password' AND q.done_at IS NOT NULL AND q.answer_until > clock_timestamp() AND EXISTS (
     SELECT FROM context.agents a
     WHERE a.user_id = q.user_id AND a.agent_id = q.agent_id AND a.access_revision = q.access_revision)
-    AND EXISTS (SELECT FROM ingest.plugins p WHERE p.id::text = q.action ->> 'plugin_id')
+    AND EXISTS (SELECT FROM ingest.connected_accounts p WHERE p.id::text = q.action ->> 'connected_account_id')
 $$;
 
 -- Whether 5 links of an assistant wait for the person, no matter if for an approval or a click.
@@ -107,7 +107,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
       WHERE q.user_id = context.acting_user_id() AND q.agent_id = p_agent AND q.denied_at IS NOT NULL
         AND (q.records && p_records OR q.circle = p_circle
           OR cardinality(p_records) = 0 AND p_circle IS NULL AND q.action ->> 'do' = p_action ->> 'do'
-            AND q.action ->> 'plugin_id' IS NOT DISTINCT FROM p_action ->> 'plugin_id'
+            AND q.action ->> 'connected_account_id' IS NOT DISTINCT FROM p_action ->> 'connected_account_id'
             AND q.action ->> 'item_id' IS NOT DISTINCT FROM p_action ->> 'item_id')
     UNION ALL
     SELECT context.agent_paused_until(a) FROM context.agents a

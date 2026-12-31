@@ -16,7 +16,9 @@ use myctx_console_api::access::{
 use myctx_console_api::auth::{
     AuthInfoResponse, AuthProviderView, AuthProvidersResponse, MeResponse, UploadCapabilitiesView,
 };
-use myctx_console_api::plugins::{ImapTlsModeWire, PluginDefaultsView, PluginView, SyncModeWire};
+use myctx_console_api::connected_accounts::{
+    ConnectedAccountDefaultsView, ConnectedAccountView, ImapTlsModeWire, SyncModeWire,
+};
 use myctx_console_api::records::{
     AttachedToView, ChangedRecordsResponse, ContentDocumentDetailResponse, ContentFileView,
     OverdueTrashView, PreviewKind, RecordChangeView, TrashEntryView, TrashResponse,
@@ -29,10 +31,10 @@ use myctx_console_api::search::{
 use myctx_console_api::transfers::{FileStorageKind, UploadedFileView};
 use myctx_console_api::{ApiErrorBody, ApiErrorEnvelope};
 use myctx_types::{
-    AclRole, AgentId, BitwardenSettings, CircleAccess, CircleName, ImapFolder, MailSettings,
-    OidcProviderId, PaperlessSettings, PluginSettings, PluginUuid, ProviderRegistrationMode,
-    QuestionUuid, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SessionUuid, Sha256Hex,
-    SpaceName, StoredOidcIssuer, UserId, Username, VersionUuid,
+    AclRole, AgentId, BitwardenSettings, CircleAccess, CircleName, ConnectedAccountUuid,
+    ConnectorSettings, ImapFolder, MailSettings, OidcProviderId, PaperlessSettings,
+    ProviderRegistrationMode, QuestionUuid, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
+    SessionUuid, Sha256Hex, SpaceName, StoredOidcIssuer, UserId, Username, VersionUuid,
 };
 use uuid::{Uuid, uuid};
 
@@ -66,7 +68,7 @@ pub fn future_expiry_iso(secs_ahead: u64) -> String {
 /// Builder for a signed-in [`MeResponse::SignedIn`] payload.
 #[derive(Debug, Clone)]
 pub struct SignedInMeBuilder {
-    pub plugins_enabled: bool,
+    pub connectors_enabled: bool,
     pub user_id: Uuid,
     pub user: String,
     pub display_name: String,
@@ -75,26 +77,29 @@ pub struct SignedInMeBuilder {
     pub oidc_display_name: String,
     pub uploads: UploadCapabilitiesView,
     pub trash_days: u16,
-    pub defaults: Option<PluginDefaultsView>,
-    pub plugins: Vec<PluginView>,
+    pub defaults: Option<ConnectedAccountDefaultsView>,
+    pub connected_accounts: Vec<ConnectedAccountView>,
 }
 
 impl SignedInMeBuilder {
     #[must_use]
-    pub fn with_plugins_enabled(mut self, enabled: bool) -> Self {
-        self.plugins_enabled = enabled;
+    pub fn with_connectors_enabled(mut self, enabled: bool) -> Self {
+        self.connectors_enabled = enabled;
         self
     }
 
     #[must_use]
-    pub fn with_plugins(mut self, plugins: Vec<PluginView>) -> Self {
-        self.plugins_enabled = true;
-        self.plugins = plugins;
+    pub fn with_connected_accounts(
+        mut self,
+        connected_accounts: Vec<ConnectedAccountView>,
+    ) -> Self {
+        self.connectors_enabled = true;
+        self.connected_accounts = connected_accounts;
         self
     }
 
     #[must_use]
-    pub fn with_defaults(mut self, defaults: PluginDefaultsView) -> Self {
+    pub fn with_defaults(mut self, defaults: ConnectedAccountDefaultsView) -> Self {
         self.defaults = Some(defaults);
         self
     }
@@ -133,7 +138,7 @@ impl SignedInMeBuilder {
             SpaceName::try_new(self.target_space).context("build fixture SpaceName")?;
         Ok(MeResponse::SignedIn {
             authenticated: true,
-            plugins_enabled: self.plugins_enabled,
+            connectors_enabled: self.connectors_enabled,
             user_id,
             user,
             display_name,
@@ -143,14 +148,14 @@ impl SignedInMeBuilder {
             uploads: self.uploads,
             trash_days: self.trash_days,
             defaults: self.defaults,
-            plugins: self.plugins,
+            connected_accounts: self.connected_accounts,
         })
     }
 }
 
 pub fn signed_in_me_builder() -> SignedInMeBuilder {
     SignedInMeBuilder {
-        plugins_enabled: false,
+        connectors_enabled: false,
         user_id: ALICE_USER_UUID,
         user: "alice".to_string(),
         display_name: "Alice".to_string(),
@@ -165,7 +170,7 @@ pub fn signed_in_me_builder() -> SignedInMeBuilder {
         },
         trash_days: 30,
         defaults: None,
-        plugins: Vec::new(),
+        connected_accounts: Vec::new(),
     }
 }
 
@@ -176,7 +181,7 @@ pub fn signed_in_me() -> Result<MeResponse> {
 pub fn signed_out_me() -> MeResponse {
     MeResponse::SignedOut {
         authenticated: false,
-        plugins_enabled: false,
+        connectors_enabled: false,
         oidc_display_name: "Demo".to_string(),
     }
 }
@@ -814,13 +819,13 @@ pub fn shared_household_doc(
     Ok(doc)
 }
 
-fn plugin_view(
-    id: PluginUuid,
+fn connected_account_view(
+    id: ConnectedAccountUuid,
     name: impl Into<String>,
     username: &str,
-    settings: PluginSettings,
-) -> PluginView {
-    PluginView {
+    settings: ConnectorSettings,
+) -> ConnectedAccountView {
+    ConnectedAccountView {
         id,
         name: name.into(),
         username: username.to_string(),
@@ -835,17 +840,21 @@ fn plugin_view(
     }
 }
 
-pub fn imap_plugin_view(id: PluginUuid, name: impl Into<String>, folders: Vec<&str>) -> PluginView {
-    mail_plugin_view(id, name, folders, |_| ())
+pub fn imap_connected_account_view(
+    id: ConnectedAccountUuid,
+    name: impl Into<String>,
+    folders: Vec<&str>,
+) -> ConnectedAccountView {
+    mail_connected_account_view(id, name, folders, |_| ())
 }
 
-/// A mailbox with other settings than those of [`imap_plugin_view`].
-pub fn mail_plugin_view(
-    id: PluginUuid,
+/// A mailbox with other settings than those of [`imap_connected_account_view`].
+pub fn mail_connected_account_view(
+    id: ConnectedAccountUuid,
     name: impl Into<String>,
     folders: Vec<&str>,
     change: impl FnOnce(&mut MailSettings),
-) -> PluginView {
+) -> ConnectedAccountView {
     let mut mail = MailSettings {
         host: "imap.example.com".to_string(),
         port: 993,
@@ -860,28 +869,31 @@ pub fn mail_plugin_view(
         sync_mode: SyncModeWire::Manual,
     };
     change(&mut mail);
-    plugin_view(id, name, "alice@example.com", PluginSettings::Imap(mail))
+    connected_account_view(id, name, "alice@example.com", ConnectorSettings::Imap(mail))
 }
 
-pub fn bitwarden_plugin_view(id: PluginUuid, name: impl Into<String>) -> PluginView {
+pub fn bitwarden_connected_account_view(
+    id: ConnectedAccountUuid,
+    name: impl Into<String>,
+) -> ConnectedAccountView {
     let base_url = "https://vault.example.com".to_string();
-    let settings = PluginSettings::Bitwarden(BitwardenSettings { base_url });
-    plugin_view(id, name, "alice@example.com", settings)
+    let settings = ConnectorSettings::Bitwarden(BitwardenSettings { base_url });
+    connected_account_view(id, name, "alice@example.com", settings)
 }
 
-pub fn paperless_plugin_view(
-    id: PluginUuid,
+pub fn paperless_connected_account_view(
+    id: ConnectedAccountUuid,
     name: impl Into<String>,
     save_pdf: bool,
-) -> PluginView {
-    let settings = PluginSettings::Paperless(PaperlessSettings {
+) -> ConnectedAccountView {
+    let settings = ConnectorSettings::Paperless(PaperlessSettings {
         base_url: "https://paperless.example.com".to_string(),
         default_tags: vec!["paperless".to_string()],
         include_tags: Vec::new(),
         save_pdf,
         sync_mode: SyncModeWire::Manual,
     });
-    plugin_view(id, name, "", settings)
+    connected_account_view(id, name, "", settings)
 }
 
 #[cfg(test)]
@@ -986,18 +998,18 @@ mod tests {
         assert_eq!(household.files.len(), 2);
         assert_eq!(household.members.len(), 2);
 
-        let imap_json = serde_json::to_string(&imap_plugin_view(
-            PluginUuid::from_non_nil(Uuid::from_u128(20))?,
+        let imap_json = serde_json::to_string(&imap_connected_account_view(
+            ConnectedAccountUuid::from_non_nil(Uuid::from_u128(20))?,
             "Personal Mail",
             vec!["INBOX"],
         ))?;
-        let _: PluginView = serde_json::from_str(&imap_json)?;
-        let pl_json = serde_json::to_string(&paperless_plugin_view(
-            PluginUuid::from_non_nil(Uuid::from_u128(21))?,
+        let _: ConnectedAccountView = serde_json::from_str(&imap_json)?;
+        let pl_json = serde_json::to_string(&paperless_connected_account_view(
+            ConnectedAccountUuid::from_non_nil(Uuid::from_u128(21))?,
             "Home Paperless",
             true,
         ))?;
-        let _: PluginView = serde_json::from_str(&pl_json)?;
+        let _: ConnectedAccountView = serde_json::from_str(&pl_json)?;
         let fresh_json = serde_json::to_string(&fresh_auth_required_error(
             "Reauth required",
             "/login?fresh=1",

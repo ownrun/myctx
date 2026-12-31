@@ -1,9 +1,9 @@
+use myctx_connector_api::{ConnectorError, Content, Draft, DraftFile, DraftMessage};
 use myctx_hidden_text::mark_hidden;
-use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage, PluginError};
 use myctx_types::mime::enforce_mime_extension;
 use myctx_types::{
-    DocumentTitle, ExternalKey, PaperlessDocId, PaperlessSettings, PluginName, PluginUuid, Tag,
-    UploadFilename, ValidationError,
+    ConnectedAccountName, ConnectedAccountUuid, DocumentTitle, ExternalKey, PaperlessDocId,
+    PaperlessSettings, Tag, UploadFilename, ValidationError,
 };
 use serde_json::Map;
 
@@ -13,21 +13,21 @@ const MAX_TEXT_CHARS: usize = 200_000;
 
 /// Our document for one of theirs. `pdf` gets its file, or leaves it there.
 pub fn draft<'a>(
-    plugin: PluginUuid,
-    plugin_name: &PluginName,
+    connected_account: ConnectedAccountUuid,
+    connected_account_name: &ConnectedAccountName,
     settings: &PaperlessSettings,
     document: Document,
     title: Option<DocumentTitle>,
     more_tags: &[String],
     pdf: Content<'a>,
-) -> Result<Draft<'a>, PluginError> {
+) -> Result<Draft<'a>, ConnectorError> {
     let Document {
         doc_id,
         created,
         details,
         ..
     } = document;
-    let external_key = key(plugin, doc_id)?;
+    let external_key = key(connected_account, doc_id)?;
     let title = match title {
         Some(title) => title,
         None => DocumentTitle::try_truncated(&document.title).map_err(ValidationError::from)?,
@@ -61,7 +61,7 @@ pub fn draft<'a>(
     ];
     let summary: Vec<_> = summary.into_iter().flatten().collect();
     let facts = [
-        ("Source", Some(plugin_name.to_string())),
+        ("Source", Some(connected_account_name.to_string())),
         ("Reference", Some(format!("`{uri}`"))),
         ("Correspondent", details.correspondent.clone()),
         ("Document Type", details.document_type),
@@ -122,10 +122,16 @@ pub fn draft<'a>(
     })
 }
 
-/// It finds a document that is already imported, so its form must stay: `paperless:<plugin>:<doc_id>`.
-pub fn key(plugin: PluginUuid, doc_id: PaperlessDocId) -> Result<ExternalKey, PluginError> {
-    ExternalKey::try_new(format!("paperless:{}:{doc_id}", plugin.as_uuid().simple()))
-        .map_err(|error| PluginError::Other(error.into()))
+/// It finds a document that is already imported, so its form must stay: `paperless:<connected_account>:<doc_id>`.
+pub fn key(
+    connected_account: ConnectedAccountUuid,
+    doc_id: PaperlessDocId,
+) -> Result<ExternalKey, ConnectorError> {
+    ExternalKey::try_new(format!(
+        "paperless:{}:{doc_id}",
+        connected_account.as_uuid().simple()
+    ))
+    .map_err(|error| ConnectorError::Other(error.into()))
 }
 
 pub fn pdf_name(original: Option<&str>, doc_id: PaperlessDocId) -> String {
@@ -137,7 +143,7 @@ pub fn pdf_name(original: Option<&str>, doc_id: PaperlessDocId) -> String {
 
 #[cfg(test)]
 mod tests {
-    use myctx_plugin_api::DocumentDetails;
+    use myctx_connector_api::DocumentDetails;
     use myctx_types::TagError;
 
     use super::*;
@@ -158,7 +164,7 @@ mod tests {
         wanted_title: Option<DocumentTitle>,
         tags: &[String],
         more_tags: &[&str],
-    ) -> anyhow::Result<Result<Draft<'static>, PluginError>> {
+    ) -> anyhow::Result<Result<Draft<'static>, ConnectorError>> {
         let document = Document {
             doc_id: PaperlessDocId::try_new(1)?,
             title: title.to_owned(),
@@ -175,8 +181,8 @@ mod tests {
         };
         let more_tags: Vec<_> = more_tags.iter().map(ToString::to_string).collect();
         Ok(draft(
-            PluginUuid::now_v7(),
-            &PluginName::try_new("Scans")?,
+            ConnectedAccountUuid::now_v7(),
+            &ConnectedAccountName::try_new("Scans")?,
             &serde_json::from_str(r#"{"base_url":"https://paperless.example.com"}"#)?,
             document,
             wanted_title,
@@ -189,7 +195,7 @@ mod tests {
     fn a_wrong_tag_or_too_many_are_refused_and_not_dropped() -> anyhow::Result<()> {
         assert!(matches!(
             draft_of("Trip", None, &["bad\ntag".to_owned()], &[])?,
-            Err(PluginError::Validation(ValidationError::Tag(
+            Err(ConnectorError::Validation(ValidationError::Tag(
                 TagError::ControlCharacters
             )))
         ));
@@ -205,7 +211,9 @@ mod tests {
         );
         assert!(matches!(
             draft_of("Trip", None, &tags, &["extra"])?,
-            Err(PluginError::Validation(ValidationError::TooManyTags { .. }))
+            Err(ConnectorError::Validation(
+                ValidationError::TooManyTags { .. }
+            ))
         ));
         Ok(())
     }

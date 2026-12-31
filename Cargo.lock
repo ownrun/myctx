@@ -2909,8 +2909,8 @@ dependencies = [
  "myctx-blobs",
  "myctx-caller",
  "myctx-config",
+ "myctx-connector-host",
  "myctx-db",
- "myctx-plugin-host",
  "myctx-schema",
  "myctx-schema-tests",
  "myctx-sealing",
@@ -2969,11 +2969,11 @@ dependencies = [
  "myctx-blobs",
  "myctx-caller",
  "myctx-config",
+ "myctx-connector-api",
+ "myctx-connector-host",
  "myctx-console-api",
  "myctx-db",
  "myctx-identity",
- "myctx-plugin-api",
- "myctx-plugin-host",
  "myctx-records",
  "myctx-schema-tests",
  "myctx-search",
@@ -3096,6 +3096,134 @@ dependencies = [
  "tracing",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "myctx-connector-api"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "jiff",
+ "myctx-net-guard",
+ "myctx-secret",
+ "myctx-types",
+ "nutype",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "uuid",
+]
+
+[[package]]
+name = "myctx-connector-bitwarden"
+version = "0.2.0"
+dependencies = [
+ "aes",
+ "anyhow",
+ "base64 0.23.1",
+ "cbc",
+ "data-encoding",
+ "hkdf",
+ "hmac",
+ "jiff",
+ "myctx-connector-api",
+ "myctx-net-guard",
+ "myctx-secret",
+ "myctx-types",
+ "nutype",
+ "rand 0.10.5",
+ "reqwest",
+ "rsa",
+ "rstest",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.11.3",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "myctx-connector-host"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "futures-util",
+ "jiff",
+ "jiff-sqlx",
+ "myctx-access",
+ "myctx-blobs",
+ "myctx-caller",
+ "myctx-connector-api",
+ "myctx-db",
+ "myctx-hidden-text",
+ "myctx-net-guard",
+ "myctx-records",
+ "myctx-schema-tests",
+ "myctx-sealing",
+ "myctx-secret",
+ "myctx-test-basics",
+ "myctx-transfers",
+ "myctx-types",
+ "nutype",
+ "rstest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "myctx-connector-imap"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "async-imap",
+ "futures-util",
+ "hex",
+ "jiff",
+ "log",
+ "myctx-connector-api",
+ "myctx-email",
+ "myctx-net-guard",
+ "myctx-types",
+ "rstest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "webpki-roots",
+]
+
+[[package]]
+name = "myctx-connector-paperless"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "jiff",
+ "myctx-connector-api",
+ "myctx-hidden-text",
+ "myctx-net-guard",
+ "myctx-types",
+ "nutype",
+ "reqwest",
+ "rstest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]
@@ -3276,8 +3404,8 @@ dependencies = [
  "myctx-access",
  "myctx-blobs",
  "myctx-caller",
+ "myctx-connector-host",
  "myctx-db",
- "myctx-plugin-host",
  "myctx-records",
  "myctx-search",
  "myctx-secret",
@@ -3311,134 +3439,6 @@ dependencies = [
  "serde",
  "thiserror 2.0.24",
  "tokio",
-]
-
-[[package]]
-name = "myctx-plugin-api"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "jiff",
- "myctx-net-guard",
- "myctx-secret",
- "myctx-types",
- "nutype",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
- "uuid",
-]
-
-[[package]]
-name = "myctx-plugin-bitwarden"
-version = "0.2.0"
-dependencies = [
- "aes",
- "anyhow",
- "base64 0.23.1",
- "cbc",
- "data-encoding",
- "hkdf",
- "hmac",
- "jiff",
- "myctx-net-guard",
- "myctx-plugin-api",
- "myctx-secret",
- "myctx-types",
- "nutype",
- "rand 0.10.5",
- "reqwest",
- "rsa",
- "rstest",
- "serde",
- "serde_json",
- "sha1",
- "sha2 0.11.3",
- "thiserror 2.0.24",
- "tokio",
- "tracing",
- "url",
- "uuid",
- "zeroize",
-]
-
-[[package]]
-name = "myctx-plugin-host"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "futures-util",
- "jiff",
- "jiff-sqlx",
- "myctx-access",
- "myctx-blobs",
- "myctx-caller",
- "myctx-db",
- "myctx-hidden-text",
- "myctx-net-guard",
- "myctx-plugin-api",
- "myctx-records",
- "myctx-schema-tests",
- "myctx-sealing",
- "myctx-secret",
- "myctx-test-basics",
- "myctx-transfers",
- "myctx-types",
- "nutype",
- "rstest",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "sqlx",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "myctx-plugin-imap"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "async-imap",
- "futures-util",
- "hex",
- "jiff",
- "log",
- "myctx-email",
- "myctx-net-guard",
- "myctx-plugin-api",
- "myctx-types",
- "rstest",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tokio",
- "tokio-rustls",
- "tracing",
- "webpki-roots",
-]
-
-[[package]]
-name = "myctx-plugin-paperless"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "jiff",
- "myctx-hidden-text",
- "myctx-net-guard",
- "myctx-plugin-api",
- "myctx-types",
- "nutype",
- "reqwest",
- "rstest",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
- "tokio",
- "tracing",
- "url",
 ]
 
 [[package]]
@@ -3490,8 +3490,8 @@ dependencies = [
  "futures-util",
  "myctx-admin",
  "myctx-age-keys",
+ "myctx-connector-host",
  "myctx-hidden-text",
- "myctx-plugin-host",
  "myctx-schema",
  "myctx-sealing",
  "myctx-types",
@@ -3590,13 +3590,13 @@ dependencies = [
  "myctx-blobs",
  "myctx-caller",
  "myctx-config",
+ "myctx-connector-bitwarden",
+ "myctx-connector-host",
+ "myctx-connector-imap",
+ "myctx-connector-paperless",
  "myctx-db",
  "myctx-identity",
  "myctx-mcp",
- "myctx-plugin-bitwarden",
- "myctx-plugin-host",
- "myctx-plugin-imap",
- "myctx-plugin-paperless",
  "myctx-records",
  "myctx-schema",
  "myctx-search",
@@ -3644,14 +3644,14 @@ dependencies = [
  "myctx-blobs",
  "myctx-caller",
  "myctx-config",
+ "myctx-connector-api",
+ "myctx-connector-bitwarden",
+ "myctx-connector-host",
+ "myctx-connector-imap",
+ "myctx-connector-paperless",
  "myctx-db",
  "myctx-identity",
  "myctx-net-guard",
- "myctx-plugin-api",
- "myctx-plugin-bitwarden",
- "myctx-plugin-host",
- "myctx-plugin-imap",
- "myctx-plugin-paperless",
  "myctx-schema-tests",
  "myctx-server",
  "myctx-test-basics",
@@ -3768,12 +3768,12 @@ dependencies = [
  "myctx-access",
  "myctx-blobs",
  "myctx-caller",
+ "myctx-connector-host",
+ "myctx-connector-imap",
+ "myctx-connector-paperless",
  "myctx-console-api",
  "myctx-db",
  "myctx-identity",
- "myctx-plugin-host",
- "myctx-plugin-imap",
- "myctx-plugin-paperless",
  "myctx-records",
  "myctx-schema-tests",
  "myctx-sealing",

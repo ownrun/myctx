@@ -3,13 +3,13 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_caller::Caller;
-use myctx_plugin_host::Connections;
-use myctx_plugin_host::store::{get_user_plugin, list_plugins_to_sync};
+use myctx_connector_host::Connections;
+use myctx_connector_host::store::{get_user_connected_account, list_connected_accounts_to_sync};
 use myctx_test_server::fixtures::{
     TestServer, assert_no_store_headers, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
 };
-use myctx_test_server::mocks::mock_plugins;
+use myctx_test_server::mocks::mock_connectors;
 use myctx_types::EffectiveScopes;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::imports::{mail, mail_payload, sync_by_itself};
 
-fn imap_plugin_payload(name: &str, host: &str, password: &str) -> Value {
+fn imap_connected_account_payload(name: &str, host: &str, password: &str) -> Value {
     let mut payload = mail_payload(name, password, "manual");
     let settings = &mut payload["system"]["imap"]["settings"];
     settings["host"] = json!(host);
@@ -28,8 +28,8 @@ fn imap_plugin_payload(name: &str, host: &str, password: &str) -> Value {
     payload
 }
 
-/// Per-User Self-Service IMAP Email Plugins (Embedded WebAssembly UI + JSON API + Sync)
-pub async fn plugins_ui_and_sync(
+/// Per-User Self-Service IMAP Email connected accounts (Embedded WebAssembly UI + JSON API + Sync)
+pub async fn connected_accounts_ui_and_sync(
     env: &TestServer,
     mut alice_jwt: String,
     bob_jwt: &str,
@@ -88,9 +88,9 @@ pub async fn plugins_ui_and_sync(
     );
     assert!(index_html.contains("integrity=\"sha384-"));
 
-    // The old `/sources` redirects cleanly to `/?tab=plugins` (and preserves `?draft=...`)
+    // The old `/sources` redirects cleanly to `/?tab=connected-accounts` (and preserves `?draft=...`)
     for (path, expected_loc) in [
-        ("/sources", "/?tab=plugins"),
+        ("/sources", "/?tab=connected-accounts"),
         ("/sources?draft=legacy-tok", "/?draft=legacy-tok"),
     ] {
         let redir = env.get(path).await?;
@@ -145,11 +145,17 @@ pub async fn plugins_ui_and_sync(
     );
     let anon_me: Value = anon_me_resp.json().await?;
     assert_eq!(anon_me["authenticated"], false);
-    assert_eq!(anon_me["plugins_enabled"], true);
+    assert_eq!(anon_me["connectors_enabled"], true);
 
-    // Unauthenticated POST /api/plugins -> 401
+    // Unauthenticated POST /api/connected-accounts -> 401
     let unauth_create = env
-        .plugins_api(Method::POST, "/api/plugins", None, None, Some(json!({})))
+        .connected_accounts_api(
+            Method::POST,
+            "/api/connected-accounts",
+            None,
+            None,
+            Some(json!({})),
+        )
         .await?;
     assert_eq!(unauth_create.status(), StatusCode::UNAUTHORIZED);
 
@@ -185,7 +191,7 @@ pub async fn plugins_ui_and_sync(
     let draft_out = env
         .tool_ok(
             &alice_jwt,
-            "manage_plugin",
+            "manage_connected_account",
             json!({
                 "action": "setup_link",
                 "kind": "imap",
@@ -278,19 +284,19 @@ pub async fn plugins_ui_and_sync(
     assert_eq!(alice_me["authenticated"], true);
     assert_eq!(alice_me["user"], env.alice_role);
     assert_eq!(alice_me["target_space"], env.alice_role);
-    assert_eq!(json_arr(&alice_me, "plugins")?.len(), 0);
+    assert_eq!(json_arr(&alice_me, "connected_accounts")?.len(), 0);
     let alice_csrf = json_str(&alice_me, "csrf_token")?.to_string();
     assert!(!alice_csrf.is_empty());
     let mut alice_web = env.web_client(alice_session_cookie, alice_csrf);
 
-    // Invalid X-CSRF-Token on POST /api/plugins MUST be rejected with 403
+    // Invalid X-CSRF-Token on POST /api/connected-accounts MUST be rejected with 403
     let bad_csrf_resp = env
-        .plugins_api(
+        .connected_accounts_api(
             Method::POST,
-            "/api/plugins",
+            "/api/connected-accounts",
             Some(&alice_web.cookie),
             Some("forged-csrf-token"),
-            Some(imap_plugin_payload(
+            Some(imap_connected_account_payload(
                 "Should Never Exist",
                 "imap.gmail.com",
                 "super-secret-app-pw",
@@ -304,11 +310,11 @@ pub async fn plugins_ui_and_sync(
         "expected CSRF rejection error, got {bad_csrf_body}"
     );
 
-    // Alice connects a new IMAP email plugin via POST /api/plugins
+    // Alice connects a new IMAP connected mailbox via POST /api/connected-accounts
     let create_resp = alice_web
         .post_status(
-            "/api/plugins",
-            imap_plugin_payload(
+            "/api/connected-accounts",
+            imap_connected_account_payload(
                 "Alice Private Inbox",
                 "imap.gmail.com",
                 "super-secret-app-pw",
@@ -321,35 +327,44 @@ pub async fn plugins_ui_and_sync(
         "no-store"
     );
     let created_body: Value = create_resp.json().await?;
-    assert_eq!(created_body["plugin"]["name"], "Alice Private Inbox");
-    assert_eq!(created_body["plugin"]["username"], "alice@gmail.com");
-    assert!(created_body["plugin"].get("password").is_none());
-    let plugin_id = json_uuid(&created_body["plugin"], "id")?;
+    assert_eq!(
+        created_body["connected_account"]["name"],
+        "Alice Private Inbox"
+    );
+    assert_eq!(
+        created_body["connected_account"]["username"],
+        "alice@gmail.com"
+    );
+    assert!(created_body["connected_account"].get("password").is_none());
+    let connected_account_id = json_uuid(&created_body["connected_account"], "id")?;
 
-    check_cursor_conflicts(env, plugin_id).await?;
+    check_cursor_conflicts(env, connected_account_id).await?;
 
-    // GET /api/me shows username & plugin name but NEVER echoes the password
+    // GET /api/me shows username & connected account name but NEVER echoes the password
     let me2_text = alice_web.get("/api/me").await?.text().await?;
     assert!(me2_text.contains("Alice Private Inbox"));
     assert!(me2_text.contains("alice@gmail.com"));
     assert!(!me2_text.contains("super-secret-app-pw"));
 
-    // Bob logs in and CANNOT see or delete Alice's plugin
+    // Bob logs in and CANNOT see or delete Alice's connected account
     let (bob_web, bob_me) = env.web_session(env.bob_id, "rauthy-sub-bob").await?;
-    assert_eq!(json_arr(&bob_me, "plugins")?.len(), 0);
+    assert_eq!(json_arr(&bob_me, "connected_accounts")?.len(), 0);
     let bob_del_body = bob_web
         .delete_json(
-            &format!("/api/plugins/{plugin_id}"),
+            &format!("/api/connected-accounts/{connected_account_id}"),
             None,
             StatusCode::NOT_FOUND,
         )
         .await?;
-    assert_eq!(bob_del_body["error"]["message"], "Plugin not found.");
+    assert_eq!(
+        bob_del_body["error"]["message"],
+        "Connected account not found."
+    );
 
     // Alice tests connection & lists folders via MockImapTransport
     let test_body = alice_web
         .post_json(
-            &format!("/api/plugins/{plugin_id}/test"),
+            &format!("/api/connected-accounts/{connected_account_id}/test"),
             json!({}),
             StatusCode::OK,
         )
@@ -359,24 +374,24 @@ pub async fn plugins_ui_and_sync(
     // A mailbox set to manual does not sync here either.
     let refused = alice_web
         .post_json(
-            &format!("/api/plugins/{plugin_id}/sync"),
+            &format!("/api/connected-accounts/{connected_account_id}/sync"),
             json!({}),
             StatusCode::BAD_REQUEST,
         )
         .await?;
     assert!(refused.to_string().contains("automatic sync"), "{refused}");
-    sync_by_itself(&alice_web, &plugin_id.to_string()).await?;
-    let queued = get_user_plugin(
-        &Connections::new(env.pools.clone(), mock_plugins()),
+    sync_by_itself(&alice_web, &connected_account_id.to_string()).await?;
+    let queued = get_user_connected_account(
+        &Connections::new(env.pools.clone(), mock_connectors()),
         &alice(env),
-        myctx_types::PluginUuid::from_non_nil(plugin_id)?,
+        myctx_types::ConnectedAccountUuid::from_non_nil(connected_account_id)?,
     )
     .await?
     .context("mailbox before sync")?;
     // Alice triggers Sync Now -> imports school email + PDF attachment into alice's userspace
     let sync_body = alice_web
         .post_json(
-            &format!("/api/plugins/{plugin_id}/sync"),
+            &format!("/api/connected-accounts/{connected_account_id}/sync"),
             json!({}),
             StatusCode::OK,
         )
@@ -384,11 +399,11 @@ pub async fn plugins_ui_and_sync(
     assert_eq!(sync_body["outcome"]["fetched_messages"], 1);
     assert_eq!(sync_body["outcome"]["imported_documents"], 1);
     assert_eq!(sync_body["outcome"]["attached_files"], 1);
-    assert_eq!(sync_body["plugin"]["last_sync_count"], 1);
-    assert!(sync_body["plugin"]["last_sync_at"].is_string());
-    assert!(sync_body["plugin"]["last_success_at"].is_string());
-    assert!(sync_body["plugin"]["next_sync_at"].is_string());
-    assert_eq!(sync_body["plugin"]["consecutive_errors"], 0);
+    assert_eq!(sync_body["connected_account"]["last_sync_count"], 1);
+    assert!(sync_body["connected_account"]["last_sync_at"].is_string());
+    assert!(sync_body["connected_account"]["last_success_at"].is_string());
+    assert!(sync_body["connected_account"]["next_sync_at"].is_string());
+    assert_eq!(sync_body["connected_account"]["consecutive_errors"], 0);
 
     // Verify synced email landed in Alice's private userspace with school tag + PDF file
     let search_school = env
@@ -431,30 +446,39 @@ pub async fn plugins_ui_and_sync(
 
     // A request queued before the other server completed must re-read
     // the current mailbox and cursor before it contacts IMAP.
-    let stale_retry = env.sync_engine.sync_plugin_record(&queued).await?;
+    let stale_retry = env
+        .sync_engine
+        .sync_connected_account_record(&queued)
+        .await?;
     assert_eq!(stale_retry.imported_documents, 0);
     assert_eq!(stale_retry.fetched_messages, 0);
-    assert!(env.sync_engine.sync_due_plugins().await?.is_empty());
+    assert!(
+        env.sync_engine
+            .sync_due_connected_accounts()
+            .await?
+            .is_empty()
+    );
 
     // The scheduler finds a due mailbox and syncs it as its owner, but not one that changed
     // after it was listed.
-    let set_mode = "UPDATE ingest.plugins SET next_sync_at = NULL,
+    let set_mode = "UPDATE ingest.connected_accounts SET next_sync_at = NULL,
          config = jsonb_set(config, '{sync_mode}', to_jsonb($2::text)) WHERE id = $1";
     sqlx::query(set_mode)
-        .bind(plugin_id)
+        .bind(connected_account_id)
         .bind("auto")
         .execute(&env.ephemeral_admin_pool)
         .await?;
-    let plugin_uuid = myctx_types::PluginUuid::from_non_nil(plugin_id)?;
+    let connected_account_uuid =
+        myctx_types::ConnectedAccountUuid::from_non_nil(connected_account_id)?;
     let find_due = async || {
-        let targets = list_plugins_to_sync(&env.pools).await?;
+        let targets = list_connected_accounts_to_sync(&env.pools).await?;
         targets.into_iter().find(|t| t.due).context("due mailbox")
     };
     let load = async || {
-        get_user_plugin(
-            &Connections::new(env.pools.clone(), mock_plugins()),
+        get_user_connected_account(
+            &Connections::new(env.pools.clone(), mock_connectors()),
             &alice(env),
-            plugin_uuid,
+            connected_account_uuid,
         )
         .await?
         .context("mailbox")
@@ -462,24 +486,27 @@ pub async fn plugins_ui_and_sync(
     let listed = find_due().await?;
     assert!(listed.is_current(&load().await?));
     sqlx::query(set_mode)
-        .bind(plugin_id)
+        .bind(connected_account_id)
         .bind("auto")
         .execute(&env.ephemeral_admin_pool)
         .await?;
     assert!(!listed.is_current(&load().await?));
-    let synced = env.sync_engine.sync_due_plugins().await?;
+    let synced = env.sync_engine.sync_due_connected_accounts().await?;
     assert_eq!(synced.len(), 1);
-    assert_eq!(synced[0].plugin_id, plugin_uuid);
+    assert_eq!(synced[0].connected_account_id, connected_account_uuid);
     assert_eq!(synced[0].owner_user_id, env.alice_id);
     assert!(
-        env.sync_engine.sync_due_plugins().await?.is_empty(),
+        env.sync_engine
+            .sync_due_connected_accounts()
+            .await?
+            .is_empty(),
         "a finished sync must set the next time"
     );
 
     // Re-sync is incremental & idempotent
     let sync_again_body = alice_web
         .post_json(
-            &format!("/api/plugins/{plugin_id}/sync"),
+            &format!("/api/connected-accounts/{connected_account_id}/sync"),
             json!({}),
             StatusCode::OK,
         )
@@ -487,7 +514,7 @@ pub async fn plugins_ui_and_sync(
     assert_eq!(sync_again_body["outcome"]["imported_documents"], 0);
     assert_eq!(sync_again_body["outcome"]["fetched_messages"], 0);
     sqlx::query(set_mode)
-        .bind(plugin_id)
+        .bind(connected_account_id)
         .bind("manual")
         .execute(&env.ephemeral_admin_pool)
         .await?;
@@ -495,8 +522,8 @@ pub async fn plugins_ui_and_sync(
     // PUT leaving password blank MUST FAIL if host changes
     let host_swap_body = alice_web
         .put_json(
-            &format!("/api/plugins/{plugin_id}"),
-            imap_plugin_payload("Alice Private Inbox", "attacker.example.com", ""),
+            &format!("/api/connected-accounts/{connected_account_id}"),
+            imap_connected_account_payload("Alice Private Inbox", "attacker.example.com", ""),
             StatusCode::BAD_REQUEST,
         )
         .await?;
@@ -508,30 +535,33 @@ pub async fn plugins_ui_and_sync(
     // PUT leaving password blank SUCCEEDS when host/port/tls_mode stay unchanged
     let edit_body = alice_web
         .put_json(
-            &format!("/api/plugins/{plugin_id}"),
-            imap_plugin_payload("Alice Private Inbox Updated", "imap.gmail.com", ""),
+            &format!("/api/connected-accounts/{connected_account_id}"),
+            imap_connected_account_payload("Alice Private Inbox Updated", "imap.gmail.com", ""),
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(edit_body["plugin"]["name"], "Alice Private Inbox Updated");
-    assert_eq!(edit_body["plugin"]["consecutive_errors"], 0);
-    assert!(edit_body["plugin"]["next_sync_at"].is_null());
+    assert_eq!(
+        edit_body["connected_account"]["name"],
+        "Alice Private Inbox Updated"
+    );
+    assert_eq!(edit_body["connected_account"]["consecutive_errors"], 0);
+    assert!(edit_body["connected_account"]["next_sync_at"].is_null());
 
     // Run /test immediately after blank-password edit to prove encrypted password was preserved
     let test_after_body = alice_web
         .post_json(
-            &format!("/api/plugins/{plugin_id}/test"),
+            &format!("/api/connected-accounts/{connected_account_id}/test"),
             json!({}),
             StatusCode::OK,
         )
         .await?;
     assert_eq!(test_after_body["folders"], json!(["INBOX", "School"]));
 
-    // Toggle plugin enabled -> paused -> enabled
+    // Toggle connected account enabled -> paused -> enabled
     assert_eq!(
         alice_web
             .post_json(
-                &format!("/api/plugins/{plugin_id}/toggle"),
+                &format!("/api/connected-accounts/{connected_account_id}/toggle"),
                 json!({}),
                 StatusCode::OK
             )
@@ -541,7 +571,7 @@ pub async fn plugins_ui_and_sync(
     assert_eq!(
         alice_web
             .post_json(
-                &format!("/api/plugins/{plugin_id}/toggle"),
+                &format!("/api/connected-accounts/{connected_account_id}/toggle"),
                 json!({}),
                 StatusCode::OK
             )
@@ -552,41 +582,45 @@ pub async fn plugins_ui_and_sync(
     // Verify draft token is owner-bound (Bob 404 without burning Alice's token) & single-use
     bob_web
         .get_status(
-            &format!("/api/plugins/draft/{draft_tok}"),
+            &format!("/api/connected-accounts/draft/{draft_tok}"),
             StatusCode::NOT_FOUND,
         )
         .await?;
     let alice_draft_body = alice_web
-        .get_json(&format!("/api/plugins/draft/{draft_tok}"))
+        .get_json(&format!("/api/connected-accounts/draft/{draft_tok}"))
         .await?;
     assert_eq!(alice_draft_body["draft"]["name"], "Alice Private Inbox");
     assert_eq!(alice_draft_body["draft"]["host"], "imap.gmail.com");
     assert_eq!(alice_draft_body["draft"]["username"], "alice@gmail.com");
     alice_web
         .get_status(
-            &format!("/api/plugins/draft/{draft_tok}"),
+            &format!("/api/connected-accounts/draft/{draft_tok}"),
             StatusCode::NOT_FOUND,
         )
         .await?;
 
-    // Verify `orient` folded plugins + `manage_plugin(sync)` (per-user isolated)
+    // Verify `orient` folded connected accounts + `manage_connected_account(sync)` (per-user isolated)
     let alice_orient_src = env.tool_ok(&alice_jwt, "orient", json!({})).await?;
-    assert_eq!(json_arr(&alice_orient_src, "plugins")?.len(), 1);
-    assert_eq!(alice_orient_src["plugins"][0]["kind"], "imap");
-    assert!(alice_orient_src["plugins"][0].get("password").is_none());
+    assert_eq!(json_arr(&alice_orient_src, "connected_accounts")?.len(), 1);
+    assert_eq!(alice_orient_src["connected_accounts"][0]["kind"], "imap");
+    assert!(
+        alice_orient_src["connected_accounts"][0]
+            .get("password")
+            .is_none()
+    );
 
     let bob_orient_src = env.tool_ok(bob_jwt, "orient", json!({})).await?;
-    assert_eq!(json_arr(&bob_orient_src, "plugins")?.len(), 0);
+    assert_eq!(json_arr(&bob_orient_src, "connected_accounts")?.len(), 0);
 
     env.tool_err(
         bob_jwt,
-        "manage_plugin",
-        json!({ "action": "sync", "plugin_id": plugin_id.to_string() }),
+        "manage_connected_account",
+        json!({ "action": "sync", "connected_account_id": connected_account_id.to_string() }),
         "NOT_FOUND",
     )
     .await?;
 
-    // A link to edit a plugin changes nothing on the page that the person sees.
+    // A link to edit a connected account changes nothing on the page that the person sees.
     for (setting, value) in [
         ("kind", json!("imap")),
         ("name", json!("Other")),
@@ -595,21 +629,29 @@ pub async fn plugins_ui_and_sync(
         ("sync_mode", json!("auto")),
         ("enabled", json!(false)),
     ] {
-        let mut edit = json!({ "action": "setup_link", "plugin_id": plugin_id.to_string() });
+        let mut edit = json!({ "action": "setup_link", "connected_account_id": connected_account_id.to_string() });
         edit[setting] = value;
-        env.tool_err(&alice_jwt, "manage_plugin", edit, "INVALID_INPUT")
-            .await?;
+        env.tool_err(
+            &alice_jwt,
+            "manage_connected_account",
+            edit,
+            "INVALID_INPUT",
+        )
+        .await?;
     }
-    let edit = json!({ "action": "setup_link", "plugin_id": plugin_id.to_string() });
-    let edit = env.tool_ok(&alice_jwt, "manage_plugin", edit).await?;
+    let edit =
+        json!({ "action": "setup_link", "connected_account_id": connected_account_id.to_string() });
+    let edit = env
+        .tool_ok(&alice_jwt, "manage_connected_account", edit)
+        .await?;
     assert_eq!(edit["mode"], "edit");
 
-    // MCP `manage_plugin(sync)` refuses `manual` (on-demand) plugins with clear guidance
+    // MCP `manage_connected_account(sync)` refuses `manual` (on-demand) connected accounts with clear guidance
     let manual_sync_refused = env
         .tool_err(
             &alice_jwt,
-            "manage_plugin",
-            json!({ "action": "sync", "plugin_id": plugin_id.to_string() }),
+            "manage_connected_account",
+            json!({ "action": "sync", "connected_account_id": connected_account_id.to_string() }),
             "INVALID_INPUT",
         )
         .await?;
@@ -618,33 +660,36 @@ pub async fn plugins_ui_and_sync(
         .unwrap_or_default();
     assert!(
         refused_msg.contains("configured for on-demand (manual) mode")
-            && refused_msg.contains("search_plugin_items"),
+            && refused_msg.contains("search_account_items"),
         "expected clear manual-mode refusal message, got: {refused_msg}"
     );
 
     // Only the person turns on automatic sync.
-    sync_by_itself(&alice_web, &plugin_id.to_string()).await?;
+    sync_by_itself(&alice_web, &connected_account_id.to_string()).await?;
 
     let alice_sync_mcp = env
         .tool_ok(
             &alice_jwt,
-            "manage_plugin",
-            json!({ "action": "sync", "plugin_id": plugin_id.to_string() }),
+            "manage_connected_account",
+            json!({ "action": "sync", "connected_account_id": connected_account_id.to_string() }),
         )
         .await?;
     assert_eq!(alice_sync_mcp["action"], "sync");
-    assert_eq!(alice_sync_mcp["plugin_id"], plugin_id.to_string());
+    assert_eq!(
+        alice_sync_mcp["connected_account_id"],
+        connected_account_id.to_string()
+    );
 
-    // The sign-in still counts for an assistant with "Use plugins".
+    // The sign-in still counts for an assistant with "Use connected accounts".
     let alice_ctx_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read")?;
     for (tool_name, args) in [
         (
-            "import_plugin_items",
-            json!({ "items": [mail(&plugin_id.to_string(), 1)], "reason": "scope check" }),
+            "import_account_items",
+            json!({ "items": [mail(&connected_account_id.to_string(), 1)], "reason": "scope check" }),
         ),
         (
-            "manage_plugin",
-            json!({ "action": "sync", "plugin_id": plugin_id.to_string() }),
+            "manage_connected_account",
+            json!({ "action": "sync", "connected_account_id": connected_account_id.to_string() }),
         ),
     ] {
         env.tool_err(&alice_ctx_only, tool_name, args, "INSUFFICIENT_SCOPE")
@@ -656,7 +701,7 @@ pub async fn plugins_ui_and_sync(
         .mcp_raw(
             &alice_no_baseline,
             "tools/call",
-            json!({ "name": "search_plugin_items", "arguments": { "query": "school" } }),
+            json!({ "name": "search_account_items", "arguments": { "query": "school" } }),
         )
         .await?;
     assert_eq!(no_baseline_resp.status(), StatusCode::FORBIDDEN);
@@ -664,18 +709,19 @@ pub async fn plugins_ui_and_sync(
     let found = env
         .tool_ok(
             &alice_ctx_only,
-            "search_plugin_items",
+            "search_account_items",
             json!({ "query": "school" }),
         )
         .await?;
     assert!(found["items"].is_array());
     let no_files = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read context:write")?;
     // A sync saves attachments, so it needs the scope for files too.
-    let sync = json!({ "action": "sync", "plugin_id": plugin_id.to_string() });
+    let sync =
+        json!({ "action": "sync", "connected_account_id": connected_account_id.to_string() });
     let missing = env
         .tool_err(
             &no_files,
-            "manage_plugin",
+            "manage_connected_account",
             sync.clone(),
             "INSUFFICIENT_SCOPE",
         )
@@ -685,7 +731,9 @@ pub async fn plugins_ui_and_sync(
         "rauthy-sub-alice",
         "context:read context:write vault:read vault:write",
     )?;
-    let synced = env.tool_ok(&can_sync, "manage_plugin", sync).await?;
+    let synced = env
+        .tool_ok(&can_sync, "manage_connected_account", sync)
+        .await?;
     assert_eq!(synced["action"], "sync");
 
     // Console Auth tab: GET /api/auth + per-session & logout-all revocation
@@ -784,9 +832,13 @@ pub async fn plugins_ui_and_sync(
     alice_jwt = env.alice_jwt()?;
     alice_web = env.alice_web().await?;
 
-    // Deleting plugin removes it cleanly without deleting already-imported documents
+    // Deleting connected account removes it cleanly without deleting already-imported documents
     let del_json = alice_web
-        .delete_json(&format!("/api/plugins/{plugin_id}"), None, StatusCode::OK)
+        .delete_json(
+            &format!("/api/connected-accounts/{connected_account_id}"),
+            None,
+            StatusCode::OK,
+        )
         .await?;
     assert_eq!(del_json["deleted"], true);
     let still_there = env
@@ -829,9 +881,9 @@ pub async fn plugins_ui_and_sync(
         "replaying a logged-out lc_session cookie must be rejected immediately"
     );
 
-    // Verify append-only ingest.audit_log recorded every plugin action with zero leaked secrets
+    // Verify append-only ingest.audit_log recorded every connected account action with zero leaked secrets
     let audit_rows = sqlx::query(
-        "SELECT action, actor, plugin_id, auth_key_id, session_jti, enc_key_id, details::text AS details_text
+        "SELECT action, actor, connected_account_id, auth_key_id, session_jti, enc_key_id, details::text AS details_text
          FROM ingest.audit_log
          WHERE owner_role = $1
          ORDER BY id ASC",
@@ -845,13 +897,13 @@ pub async fn plugins_ui_and_sync(
         .map(|r| sqlx::Row::get::<String, _>(r, "action"))
         .collect();
     [
-        "plugin.draft_created",
-        "plugin.created",
-        "plugin.tested",
-        "plugin.synced",
-        "plugin.updated",
-        "plugin.toggled",
-        "plugin.deleted",
+        "connected_account.draft_created",
+        "connected_account.created",
+        "connected_account.tested",
+        "connected_account.synced",
+        "connected_account.updated",
+        "connected_account.toggled",
+        "connected_account.deleted",
     ]
     .into_iter()
     .for_each(|expected_action| {
@@ -870,12 +922,12 @@ pub async fn plugins_ui_and_sync(
         let details_text: String = sqlx::Row::get(row, "details_text");
 
         if [
-            myctx_plugin_host::store::AUDIT_ACTOR_CLI,
-            myctx_plugin_host::store::AUDIT_ACTOR_SCHEDULER,
+            myctx_connector_host::store::AUDIT_ACTOR_CLI,
+            myctx_connector_host::store::AUDIT_ACTOR_SCHEDULER,
         ]
         .contains(&actor.as_str())
         {
-            assert_eq!(action, "plugin.synced");
+            assert_eq!(action, "connected_account.synced");
             assert!(auth_key_id.is_none() && session_jti.is_none());
         } else if actor == "sources-ui" {
             assert!(
@@ -891,7 +943,10 @@ pub async fn plugins_ui_and_sync(
         }
         if matches!(
             action.as_str(),
-            "plugin.created" | "plugin.tested" | "plugin.synced" | "plugin.updated"
+            "connected_account.created"
+                | "connected_account.tested"
+                | "connected_account.synced"
+                | "connected_account.updated"
         ) {
             assert!(
                 enc_key_id == env.pools.keys().id(),
@@ -936,44 +991,59 @@ fn alice(env: &TestServer) -> Caller {
     crate::alice_with(env, EffectiveScopes::console_full())
 }
 
-async fn check_cursor_conflicts(env: &TestServer, plugin_id: Uuid) -> Result<()> {
-    use myctx_plugin_host::store::{get_place, save_place};
+async fn check_cursor_conflicts(env: &TestServer, connected_account_id: Uuid) -> Result<()> {
+    use myctx_connector_host::store::{get_place, save_place};
     use myctx_types::SyncPart;
-    let plugin_uuid = myctx_types::PluginUuid::from_non_nil(plugin_id)?;
+    let connected_account_uuid =
+        myctx_types::ConnectedAccountUuid::from_non_nil(connected_account_id)?;
     let (pools, ctx) = (&env.pools, &alice(env));
-    let plugin = get_user_plugin(
-        &Connections::new(pools.clone(), mock_plugins()),
+    let connected_account = get_user_connected_account(
+        &Connections::new(pools.clone(), mock_connectors()),
         ctx,
-        plugin_uuid,
+        connected_account_uuid,
     )
     .await?
     .context("new mailbox")?;
     let part = SyncPart::try_new("test-folder")?;
     let place = |validity: u32, uid: u32| json!({"uidvalidity": validity, "last_uid": uid});
     let (first, next) = (place(5, 17), place(6, 1));
-    save_place(pools, ctx, &plugin, &part, None, &first).await?;
-    save_place(pools, ctx, &plugin, &part, Some(&first), &next).await?;
+    save_place(pools, ctx, &connected_account, &part, None, &first).await?;
+    save_place(pools, ctx, &connected_account, &part, Some(&first), &next).await?;
     assert!(
-        save_place(pools, ctx, &plugin, &part, Some(&first), &place(5, 18))
-            .await
-            .is_err()
+        save_place(
+            pools,
+            ctx,
+            &connected_account,
+            &part,
+            Some(&first),
+            &place(5, 18)
+        )
+        .await
+        .is_err()
     );
-    assert_eq!(get_place(pools, ctx, plugin_uuid, &part).await?, Some(next));
-    // Simulate a plugin reset on another replica, including losing the cursor.
-    sqlx::query("UPDATE ingest.plugins SET config=config WHERE id=$1")
-        .bind(plugin_id)
+    assert_eq!(
+        get_place(pools, ctx, connected_account_uuid, &part).await?,
+        Some(next)
+    );
+    // Simulate a connected account reset on another replica, including losing the cursor.
+    sqlx::query("UPDATE ingest.connected_accounts SET config=config WHERE id=$1")
+        .bind(connected_account_id)
         .execute(&env.ephemeral_admin_pool)
         .await?;
-    sqlx::query("DELETE FROM ingest.sync_places WHERE plugin_id=$1 AND part=$2")
-        .bind(plugin_id)
+    sqlx::query("DELETE FROM ingest.sync_places WHERE connected_account_id=$1 AND part=$2")
+        .bind(connected_account_id)
         .bind(part.as_str())
         .execute(&env.ephemeral_admin_pool)
         .await?;
     assert!(
-        save_place(pools, ctx, &plugin, &part, None, &place(5, 19))
+        save_place(pools, ctx, &connected_account, &part, None, &place(5, 19))
             .await
             .is_err()
     );
-    assert!(get_place(pools, ctx, plugin_uuid, &part).await?.is_none());
+    assert!(
+        get_place(pools, ctx, connected_account_uuid, &part)
+            .await?
+            .is_none()
+    );
     Ok(())
 }

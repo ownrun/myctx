@@ -1,6 +1,6 @@
-/* Unified inbox feed, split preview, email chains, triage dock, undo toast, and plugin forms. */
+/* Unified inbox feed, split preview, email chains, triage dock, undo toast, and connected_account forms. */
 
-/* Inline Plugin Editor (Constrained Form Measure Inside 1040px Canvas) */
+/* Inline ConnectedAccount Editor (Constrained Form Measure Inside 1040px Canvas) */
 .editor-view { display: flex; flex-direction: column; max-width: 680px; }
 .editor-header { margin-bottom: 18px; }
 
@@ -18,7 +18,7 @@
 }
 
 /* =====================================================================
-   M2 Table-First Flush Email Feed, Focused Reader & Flush Plugins
+   M2 Table-First Flush Email Feed, Focused Reader & Flush ConnectedAccounts
    ===================================================================== */
 
 .feed-m2-shell .canvas-topbar-inner { max-width: none; padding: 0 20px 0 24px; }
@@ -299,7 +299,7 @@
 .feed-kv-val { color: var(--fg); overflow-wrap: anywhere; }
 .feed-kv-muted { color: var(--muted); }
 
-.feed-envelope-details, .plugins-flush-list { margin-top: 4px; }
+.feed-envelope-details, .connected-accounts-flush-list { margin-top: 4px; }
 
 .feed-envelope-details summary {
   font-size: 12px;
@@ -648,7 +648,7 @@
   padding: 32px;
 }
 
-.plugin-row-icon {
+.connected-account-row-icon {
   width: 28px;
   height: 28px;
   border-radius: var(--radius-sm);
@@ -661,7 +661,7 @@
   flex-shrink: 0;
 }
 
-.plugin-catalog-row {
+.connected-account-catalog-row {
   width: 100%;
   border: none;
   border-bottom: 1px solid var(--border);
@@ -674,7 +674,7 @@
   transition: background-color 0.08s ease;
 }
 
-.plugin-catalog-row:hover { background: var(--list-bg); }
+.connected-account-catalog-row:hover { background: var(--list-bg); }
 
 /* Paperless OCR Content Excerpt in Unified Feed Preview */
 .feed-paperless-ocr {

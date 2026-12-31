@@ -1,20 +1,24 @@
 use anyhow::Context as _;
 use myctx_caller::ServiceError;
-use myctx_console_api::plugins::{
-    EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedPluginStatusView,
-    EmailFeedResponse, EmailThreadMemberView, GetEmailOutcomeView, ImportEmailOutcomeView,
-    ItemPreviewView, PaperlessPreviewOutcomeView,
+use myctx_connector_host::sync::{
+    EmailFeedConnectedAccountStatus, EmailFeedHit, EmailFeedOutcome, EmailThreadMember,
+    ImportOutcome, PreviewOutcome,
 };
-use myctx_plugin_host::sync::{
-    EmailFeedHit, EmailFeedOutcome, EmailFeedPluginStatus, EmailThreadMember, ImportOutcome,
-    PreviewOutcome,
+use myctx_console_api::connected_accounts::{
+    EmailAttachmentMetaView, EmailFeedConnectedAccountStatusView, EmailFeedCountsView,
+    EmailFeedHitView, EmailFeedResponse, EmailThreadMemberView, GetEmailOutcomeView,
+    ImportEmailOutcomeView, ItemPreviewView, PaperlessPreviewOutcomeView,
 };
-use myctx_types::PluginKind;
+use myctx_types::ConnectorKind;
 
 pub fn feed_view(row: EmailFeedOutcome) -> EmailFeedResponse {
     EmailFeedResponse {
         cached: row.cached,
-        plugins: row.plugins.into_iter().map(plugin_status_view).collect(),
+        connected_accounts: row
+            .connected_accounts
+            .into_iter()
+            .map(connected_account_status_view)
+            .collect(),
         counts: EmailFeedCountsView {
             new: row.counts.new,
             imported: row.counts.imported,
@@ -27,10 +31,12 @@ pub fn feed_view(row: EmailFeedOutcome) -> EmailFeedResponse {
     }
 }
 
-fn plugin_status_view(row: EmailFeedPluginStatus) -> EmailFeedPluginStatusView {
-    EmailFeedPluginStatusView {
-        plugin_id: row.plugin_id,
-        plugin_name: row.plugin_name.into_inner(),
+fn connected_account_status_view(
+    row: EmailFeedConnectedAccountStatus,
+) -> EmailFeedConnectedAccountStatusView {
+    EmailFeedConnectedAccountStatusView {
+        connected_account_id: row.connected_account_id,
+        connected_account_name: row.connected_account_name.into_inner(),
         kind: row.kind,
         folder: row.folder,
         ok: row.ok,
@@ -42,8 +48,8 @@ fn plugin_status_view(row: EmailFeedPluginStatus) -> EmailFeedPluginStatusView {
 
 fn feed_hit_view(row: EmailFeedHit) -> EmailFeedHitView {
     let mut view = EmailFeedHitView {
-        plugin_id: row.plugin_id,
-        plugin_name: row.plugin_name.into_inner(),
+        connected_account_id: row.connected_account_id,
+        connected_account_name: row.connected_account_name.into_inner(),
         kind: row.kind,
         item: row.item,
         from: row.from,
@@ -101,9 +107,9 @@ fn thread_member_view(row: EmailThreadMember) -> EmailThreadMemberView {
 
 pub fn preview_view(row: PreviewOutcome) -> Result<ItemPreviewView, ServiceError> {
     Ok(match row.kind {
-        PluginKind::Imap => ItemPreviewView::Imap(email_view(row)),
-        PluginKind::Paperless => ItemPreviewView::Paperless(paperless_view(row)?),
-        PluginKind::Bitwarden => {
+        ConnectorKind::Imap => ItemPreviewView::Imap(email_view(row)),
+        ConnectorKind::Paperless => ItemPreviewView::Paperless(paperless_view(row)?),
+        ConnectorKind::Bitwarden => {
             return Err(ServiceError::Internal(anyhow::anyhow!(
                 "a password manager has no mails or documents"
             )));
@@ -114,8 +120,8 @@ pub fn preview_view(row: PreviewOutcome) -> Result<ItemPreviewView, ServiceError
 fn email_view(row: PreviewOutcome) -> GetEmailOutcomeView {
     let mail = row.preview;
     GetEmailOutcomeView {
-        plugin_id: row.plugin_id,
-        plugin_name: row.plugin_name.into_inner(),
+        connected_account_id: row.connected_account_id,
+        connected_account_name: row.connected_account_name.into_inner(),
         folder: mail.folder,
         from: mail.from,
         to: mail.to,
@@ -152,8 +158,8 @@ fn paperless_view(row: PreviewOutcome) -> Result<PaperlessPreviewOutcomeView, Se
         .context("a scan has no details of its document")
         .map_err(ServiceError::Internal)?;
     Ok(PaperlessPreviewOutcomeView {
-        plugin_id: row.plugin_id,
-        plugin_name: row.plugin_name.into_inner(),
+        connected_account_id: row.connected_account_id,
+        connected_account_name: row.connected_account_name.into_inner(),
         title: scan.title,
         correspondent: document.correspondent,
         document_type: document.document_type,

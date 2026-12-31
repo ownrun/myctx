@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AclRole, CircleName, DocumentLinkDirection, LinkRelation, PageNumber, PluginPrefix, RecordKind,
-    RecordPrefix, RecordUuid, SpaceName,
+    AclRole, CircleName, ConnectedAccountPrefix, DocumentLinkDirection, LinkRelation, PageNumber,
+    RecordKind, RecordPrefix, RecordUuid, SpaceName,
 };
 pub use myctx_types::{
     ArchivedFilter, DocumentSortOrder, FileKind, OriginFilter, RelatedDocumentKind, SnippetSegment,
@@ -61,7 +61,7 @@ pub struct RecordsQuery {
     #[serde(default, deserialize_with = "deserialize_opt_trimmed_blank_as_none")]
     pub origin: Option<OriginFilter>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub plugin_prefix: Option<PluginPrefix>,
+    pub connected_account_prefix: Option<ConnectedAccountPrefix>,
     #[serde(default, deserialize_with = "deserialize_opt_trimmed_blank_as_none")]
     pub sort: Option<DocumentSortOrder>,
     /// What this person or circle can open of the records that the caller can see. With their own name, what others

@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use myctx_plugin_api::{Answer, Approval, PasswordItem, PasswordItemKind, PasswordList, Revealed};
+use myctx_connector_api::{
+    Answer, Approval, PasswordItem, PasswordItemKind, PasswordList, Revealed,
+};
 use myctx_types::{BitwardenClientId, BitwardenClientSecret};
 use rsa::PublicKey;
 use rsa::pkcs8::DecodePublicKey as _;

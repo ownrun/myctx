@@ -52,7 +52,7 @@ services:
       # Both turn on sensitive records.
       MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
       MYCTX_RESTORE_RECIPIENT: ${MYCTX_RESTORE_RECIPIENT:-}
-      # Only for the upgrade of a version that still has secret fields or its own key for plugins.
+      # Only for the upgrade of a version that still has secret fields or its own key for connected accounts.
       MYCTX_SECRETS_KEY: ${MYCTX_SECRETS_KEY:-}
       MYCTX_SOURCES_KEY: ${MYCTX_SOURCES_KEY:-}
 

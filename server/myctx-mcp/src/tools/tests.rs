@@ -47,13 +47,13 @@ pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
         records: Records::new(pools.clone()),
         changes: Changes::new(pools.clone(), 3),
         search: Search::new(Arc::default(), pools.clone()),
-        connections: Connections::new(pools.clone(), myctx_plugin_host::Plugins::new([])),
+        connections: Connections::new(pools.clone(), myctx_connector_host::Connectors::new([])),
         transfers: Arc::new(FileTransfers::new(
             Arc::new(test_file_options()),
             pools.clone(),
             FileStore::new(blobs),
         )),
-        plugins: None,
+        connected_accounts: None,
     }
 }
 
@@ -490,7 +490,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     let err = create_approval_link(&deps, &nothing, ask(1))
         .await
         .err()
-        .context("a plugin-only client cannot ask for a record")?;
+        .context("a client only for connected accounts cannot ask for a record")?;
     assert_insufficient_scope(err, &["context:read"])?;
     let err = create_approval_link(&deps, &ctx_read, ask(0))
         .await

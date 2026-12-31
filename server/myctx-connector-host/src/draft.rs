@@ -2,7 +2,7 @@ use jiff::Timestamp;
 use myctx_caller::ServiceError;
 use myctx_db::from_sqlx;
 use myctx_secret::SecretText;
-use myctx_types::{PluginKind, PluginUuid, SyncMode, TokenHash, UserId};
+use myctx_types::{ConnectedAccountUuid, ConnectorKind, SyncMode, TokenHash, UserId};
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
@@ -10,26 +10,26 @@ use sqlx::types::Json;
 use crate::Connections;
 
 /// The part of a setup link that opens the draft, once and only for its owner. Any text can be one, only
-/// [`PluginDraft::consume`] knows if it is real.
+/// [`ConnectedAccountDraft::consume`] knows if it is real.
 #[nutype(constructor(visibility = private), derive(Debug, AsRef, Deserialize))]
 pub struct DraftToken(SecretText);
 
 impl DraftToken {
     fn hash(&self) -> TokenHash {
-        // The label from before plugins had this name, so that a link from before an upgrade still opens.
+        // The label from before connected accounts had this name, so that a link from before an upgrade still opens.
         let labeled = format!("myctx:source-draft:v1:{}", self.as_ref().expose().trim());
         TokenHash::of(SecretText::from(labeled).expose())
     }
 }
 
-/// Non-secret pre-filled plugin configuration that an assistant filled in.
+/// Non-secret pre-filled connected account configuration that an assistant filled in.
 /// Passwords and API tokens are NEVER accepted or stored here - the user enters secrets in the console.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginDraft {
+pub struct ConnectedAccountDraft {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub plugin_id: Option<PluginUuid>,
+    pub connected_account_id: Option<ConnectedAccountUuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<PluginKind>,
+    pub kind: Option<ConnectorKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -44,7 +44,7 @@ pub struct PluginDraft {
     pub enabled: Option<bool>,
 }
 
-impl PluginDraft {
+impl ConnectedAccountDraft {
     pub async fn mint(
         self,
         Connections { pools, .. }: &Connections,

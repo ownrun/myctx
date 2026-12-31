@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff::civil::date;
-use myctx_plugin_api::{Conversation, DocumentDetails, ListedItem, Member};
+use myctx_connector_api::{Conversation, DocumentDetails, ListedItem, Member};
 use myctx_types::{
-    ExternalKey, ImapMessageFetchRef, PaperlessDocId, PaperlessDocumentRef, PluginKind, PluginName,
-    PluginUuid, RecordUuid, SpaceName, SyncPart, UserId,
+    ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, ExternalKey, ImapMessageFetchRef,
+    PaperlessDocId, PaperlessDocumentRef, RecordUuid, SpaceName, SyncPart, UserId,
 };
 use uuid::Uuid;
 
@@ -25,7 +25,7 @@ use super::*;
 #[test]
 fn in_flight_guard_enforces_single_flight_and_releases_on_error() -> anyhow::Result<()> {
     let set = Mutex::new(HashSet::new());
-    let id = PluginUuid::now_v7();
+    let id = ConnectedAccountUuid::now_v7();
 
     // 1. Acquire blocks concurrent re-entry, drop releases cleanly
     {
@@ -58,7 +58,7 @@ fn in_flight_guard_enforces_single_flight_and_releases_on_error() -> anyhow::Res
 #[tokio::test]
 async fn in_flight_guard_releases_on_async_cancellation_and_timeout() -> anyhow::Result<()> {
     let set = Arc::new(Mutex::new(HashSet::new()));
-    let id = PluginUuid::now_v7();
+    let id = ConnectedAccountUuid::now_v7();
 
     let set_clone = set.clone();
     let timed_out = tokio::time::timeout(Duration::from_millis(20), async move {
@@ -77,15 +77,15 @@ async fn in_flight_guard_releases_on_async_cancellation_and_timeout() -> anyhow:
     // Guard must have been dropped synchronously on cancellation.
     assert!(
         InFlightGuard::try_acquire(&set, id).is_some(),
-        "plugin must not remain wedged after timeout/cancellation"
+        "connected account must not remain wedged after timeout/cancellation"
     );
     Ok(())
 }
 
 #[test]
 fn advisory_lock_key_is_deterministic_and_distinct_for_close_uuidv7s() {
-    let a = PluginUuid::now_v7();
-    let b = PluginUuid::now_v7();
+    let a = ConnectedAccountUuid::now_v7();
+    let b = ConnectedAccountUuid::now_v7();
     assert_eq!(advisory_lock_key(a), advisory_lock_key(a));
     assert_ne!(advisory_lock_key(a), advisory_lock_key(b));
 }
@@ -102,7 +102,7 @@ fn preview_body_truncation_and_search_folder_selection_work() -> anyhow::Result<
     assert_eq!(total_ru, 10);
     assert!(trunc_ru);
 
-    // The requested folder, else the first one of the plugin. A plugin without folders has none.
+    // The requested folder, else the first one of the connected account. A connected account without folders has none.
     let all_mail = SyncPart::try_new("[Gmail]/All Mail")?;
     let receipts = SyncPart::try_new("Receipts")?;
     let configured = [all_mail.clone(), SyncPart::try_new("INBOX")?];
@@ -125,10 +125,10 @@ fn preview_body_truncation_and_search_folder_selection_work() -> anyhow::Result<
 
 fn dummy_cached_payload(tag: &str) -> Result<CachedFeedPayload> {
     Ok(CachedFeedPayload {
-        plugins: vec![EmailFeedPluginStatus::ok(
-            PluginUuid::now_v7(),
-            PluginName::try_new(tag)?,
-            PluginKind::Imap,
+        connected_accounts: vec![EmailFeedConnectedAccountStatus::ok(
+            ConnectedAccountUuid::now_v7(),
+            ConnectedAccountName::try_new(tag)?,
+            ConnectorKind::Imap,
             Some(SyncPart::try_new("INBOX")?),
             0,
         )],
@@ -147,7 +147,7 @@ fn feed_key(owner: UserId, query: Option<&str>, limit: usize) -> FeedCacheKey {
     FeedCacheKey {
         revisions: vec![],
         owner_user_id: owner,
-        plugin_id: None,
+        connected_account_id: None,
         kind: None,
         folder: None,
         query: query.map(str::to_string),
@@ -181,7 +181,7 @@ fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Re
     let mut edited = alice_k.clone();
     edited
         .revisions
-        .push((PluginUuid::now_v7(), Timestamp::now()));
+        .push((ConnectedAccountUuid::now_v7(), Timestamp::now()));
     assert!(cache.get(&edited, t0).is_none());
     cache.insert(edited.clone(), dummy_cached_payload("new mailbox")?, t0);
     let later = edited.revisions[0].1 + jiff::SignedDuration::from_secs(1);
@@ -191,11 +191,17 @@ fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Re
     let alice_cached = cache
         .get(&alice_k, t0 + Duration::from_secs(10))
         .ok_or_else(|| anyhow::anyhow!("missing alice cache entry"))?;
-    assert_eq!(alice_cached.plugins[0].plugin_name, "alice-src");
+    assert_eq!(
+        alice_cached.connected_accounts[0].connected_account_name,
+        "alice-src"
+    );
     let bob_cached = cache
         .get(&bob_k, t0 + Duration::from_secs(10))
         .ok_or_else(|| anyhow::anyhow!("missing bob cache entry"))?;
-    assert_eq!(bob_cached.plugins[0].plugin_name, "bob-src");
+    assert_eq!(
+        bob_cached.connected_accounts[0].connected_account_name,
+        "bob-src"
+    );
 
     // 2. TTL expiry: returns None at/after 45s and removes stale entry
     assert!(cache.get(&alice_k, t0 + Duration::from_secs(45)).is_none());
@@ -322,7 +328,7 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() -
 #[test]
 fn a_search_is_not_logged() -> Result<()> {
     let req = EmailFeedRequest {
-        plugin_id: None,
+        connected_account_id: None,
         kind: None,
         folder: Some(SyncPart::try_new("INBOX")?),
         query: Some("secret-passport-number".to_string()),
@@ -343,21 +349,21 @@ fn a_search_is_not_logged() -> Result<()> {
 }
 
 fn make_raw_hit(
-    plugin_id: PluginUuid,
-    plugin_name: &str,
+    connected_account_id: ConnectedAccountUuid,
+    connected_account_name: &str,
     uid: u32,
     day: u32,
     ext_key: &str,
 ) -> Result<FeedItem> {
     let dt = format!("2026-12-{day:02}T12:00:00Z").parse::<Timestamp>()?;
     Ok(FeedItem {
-        plugin_id,
-        plugin_name: PluginName::try_new(plugin_name)?,
-        kind: PluginKind::Imap,
+        connected_account_id,
+        connected_account_name: ConnectedAccountName::try_new(connected_account_name)?,
+        kind: ConnectorKind::Imap,
         item: ListedItem {
             item: ItemRef::of(&ImapMessageFetchRef::try_new("INBOX", uid, 100)?)?,
             key: Some(ExternalKey::try_new(ext_key)?),
-            title: format!("{plugin_name} msg {uid}"),
+            title: format!("{connected_account_name} msg {uid}"),
             from: "sender@example.com".to_string(),
             to: "alice@example.com".to_string(),
             date: Some(dt),
@@ -373,8 +379,11 @@ fn make_raw_hit(
 }
 
 #[test]
-fn a_status_counts_only_its_own_plugin() -> Result<()> {
-    let [work, family] = [PluginUuid::now_v7(), PluginUuid::now_v7()];
+fn a_status_counts_only_its_own_connected_account() -> Result<()> {
+    let [work, family] = [
+        ConnectedAccountUuid::now_v7(),
+        ConnectedAccountUuid::now_v7(),
+    ];
     let hits = vec![
         make_raw_hit(work, "Work", 30, 30, "work-30")?,
         make_raw_hit(work, "Work", 29, 29, "work-29")?,
@@ -392,36 +401,40 @@ fn a_status_counts_only_its_own_plugin() -> Result<()> {
     let dismissed = HashSet::from(["work-29".to_owned()]);
     let status = |id, name| {
         let folder = Some(SyncPart::try_new("INBOX")?);
-        anyhow::Ok(EmailFeedPluginStatus::ok(
+        anyhow::Ok(EmailFeedConnectedAccountStatus::ok(
             id,
-            PluginName::try_new(name)?,
-            PluginKind::Imap,
+            ConnectedAccountName::try_new(name)?,
+            ConnectorKind::Imap,
             folder,
             0,
         ))
     };
-    let plugins = vec![status(work, "Work")?, status(family, "Family")?];
-    let (plugins, counts, messages) = annotate_feed_payload(plugins, hits, &existing, &dismissed)?;
+    let connected_accounts = vec![status(work, "Work")?, status(family, "Family")?];
+    let (connected_accounts, counts, messages) =
+        annotate_feed_payload(connected_accounts, hits, &existing, &dismissed)?;
     assert_eq!((messages.len(), counts.total, counts.new), (4, 4, 2));
     assert_eq!((counts.imported, counts.dismissed), (1, 1));
-    let shown: Vec<_> = plugins.iter().map(|s| (s.hit_count, s.new_count)).collect();
+    let shown: Vec<_> = connected_accounts
+        .iter()
+        .map(|s| (s.hit_count, s.new_count))
+        .collect();
     assert_eq!(shown, [(3, 1), (1, 1)]);
     Ok(())
 }
 
 #[test]
 fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
-    let imap_id = PluginUuid::now_v7();
-    let pl_id = PluginUuid::now_v7();
+    let imap_id = ConnectedAccountUuid::now_v7();
+    let pl_id = ConnectedAccountUuid::now_v7();
     let dt_pl = "2026-12-20T09:00:00Z".parse::<Timestamp>()?;
     let pl_doc_id = PaperlessDocId::try_new(418)?;
     let pl_key = format!("paperless:{}:418", pl_id.as_uuid().simple());
 
     let imap_hit = make_raw_hit(imap_id, "Personal Gmail", 5, 18, "imap-key-5")?;
     let pl_hit = FeedItem {
-        plugin_id: pl_id,
-        plugin_name: PluginName::try_new("Home Paperless")?,
-        kind: PluginKind::Paperless,
+        connected_account_id: pl_id,
+        connected_account_name: ConnectedAccountName::try_new("Home Paperless")?,
+        kind: ConnectorKind::Paperless,
         item: ListedItem {
             item: ItemRef::of(&PaperlessDocumentRef { doc_id: pl_doc_id })?,
             key: Some(ExternalKey::try_new(&pl_key)?),
@@ -448,18 +461,18 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
 
     let scan = pl_hit.item.item.clone();
     let merged = vec![pl_hit, imap_hit];
-    let plugins = vec![
-        EmailFeedPluginStatus::ok(
+    let connected_accounts = vec![
+        EmailFeedConnectedAccountStatus::ok(
             imap_id,
-            PluginName::try_new("Personal Gmail")?,
-            PluginKind::Imap,
+            ConnectedAccountName::try_new("Personal Gmail")?,
+            ConnectorKind::Imap,
             Some(SyncPart::try_new("INBOX")?),
             1,
         ),
-        EmailFeedPluginStatus::ok(
+        EmailFeedConnectedAccountStatus::ok(
             pl_id,
-            PluginName::try_new("Home Paperless")?,
-            PluginKind::Paperless,
+            ConnectedAccountName::try_new("Home Paperless")?,
+            ConnectorKind::Paperless,
             None,
             1,
         ),
@@ -467,14 +480,14 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
 
     let mut dismissed = HashSet::new();
     dismissed.insert(pl_key);
-    let (out_plugins, counts, messages) =
-        annotate_feed_payload(plugins, merged, &HashMap::new(), &dismissed)?;
+    let (out_connected_accounts, counts, messages) =
+        annotate_feed_payload(connected_accounts, merged, &HashMap::new(), &dismissed)?;
 
-    assert_eq!(out_plugins.len(), 2);
+    assert_eq!(out_connected_accounts.len(), 2);
     assert_eq!(counts.total, 2);
     assert_eq!(counts.new, 1);
     assert_eq!(counts.dismissed, 1);
-    assert_eq!(messages[0].kind, PluginKind::Paperless);
+    assert_eq!(messages[0].kind, ConnectorKind::Paperless);
     assert_eq!(open_item(&messages[0].item)?, (pl_id, scan));
     let document = messages[0].document.as_ref().context("no document")?;
     assert_eq!(document.correspondent.as_deref(), Some("IRS"));
@@ -483,7 +496,7 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
     assert_eq!(messages[0].subject, "2025 Federal Tax Return");
     assert!(messages[0].has_attachments);
     assert_eq!(messages[0].import_status, EmailImportStatus::Dismissed);
-    assert_eq!(messages[1].kind, PluginKind::Imap);
+    assert_eq!(messages[1].kind, ConnectorKind::Imap);
     assert_eq!(messages[1].import_status, EmailImportStatus::New);
     assert_eq!(messages[0].thread_count, 1);
     assert!(messages[0].thread_id.is_none());
@@ -494,11 +507,14 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
     Ok(())
 }
 
-/// A conversation of these messages, as a plugin lists it.
-fn conversation(plugin_id: PluginUuid, keys: &[&str]) -> Result<Vec<FeedItem>> {
+/// A conversation of these messages, as a connector lists it.
+fn conversation(
+    connected_account_id: ConnectedAccountUuid,
+    keys: &[&str],
+) -> Result<Vec<FeedItem>> {
     let mut items = (1u32..)
         .zip(keys)
-        .map(|(uid, key)| make_raw_hit(plugin_id, "Gmail", uid, uid, key))
+        .map(|(uid, key)| make_raw_hit(connected_account_id, "Gmail", uid, uid, key))
         .collect::<Result<Vec<_>>>()?;
     let members = items
         .iter()
@@ -524,8 +540,8 @@ fn conversation(plugin_id: PluginUuid, keys: &[&str]) -> Result<Vec<FeedItem>> {
 const THREAD: &str = "thread-of-the-tax-documents";
 
 #[test]
-fn a_row_of_a_conversation_shows_what_the_plugin_listed() -> Result<()> {
-    let mut listed = conversation(PluginUuid::now_v7(), &["tax-1", "tax-2", "tax-3"])?;
+fn a_row_of_a_conversation_shows_what_the_connected_account_listed() -> Result<()> {
+    let mut listed = conversation(ConnectedAccountUuid::now_v7(), &["tax-1", "tax-2", "tax-3"])?;
     let conversation = listed[0]
         .item
         .conversation
@@ -546,7 +562,7 @@ fn a_row_of_a_conversation_shows_what_the_plugin_listed() -> Result<()> {
 
 #[test]
 fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() -> Result<()> {
-    let src_id = PluginUuid::now_v7();
+    let src_id = ConnectedAccountUuid::now_v7();
     let [k1, k2, k3] = ["tax-1", "tax-2", "tax-3"].map(str::to_owned);
     let grouped_two = conversation(src_id, &[&k1, &k2])?;
     let document_id = RecordUuid::now_v7();

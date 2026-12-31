@@ -128,7 +128,7 @@ pub async fn questions_and_approvals(env: &TestServer) -> Result<()> {
         .status();
     assert!(refused.is_client_error(), "{refused}");
     let no_token = env
-        .plugins_api(
+        .connected_accounts_api(
             Method::POST,
             &path,
             Some(&alice.cookie),
@@ -795,7 +795,7 @@ pub async fn pages_for_the_person(env: &TestServer) -> Result<()> {
     let Records {
         document, alone, ..
     } = sensitive_records(env).await?;
-    // By default a sign-in needs `context:read`. This server also takes one for files, and has no plugins.
+    // By default a sign-in needs `context:read`. This server also takes one for files, and has no connected accounts.
     let mut config = (*env.config).clone();
     config.auth.external_as.required_scopes = vec!["vault:read".into()];
     let config = Arc::new(config);
@@ -821,7 +821,7 @@ pub async fn pages_for_the_person(env: &TestServer) -> Result<()> {
     );
     let unidentified = alice_with(env, "", "context:read")?;
     let found = env.tool_ok(&unidentified, "orient", json!({})).await?;
-    pages["plugins"] = json!(env.url("/?tab=plugins"));
+    pages["connected_accounts"] = json!(env.url("/?tab=connected-accounts"));
     assert_eq!(found["console_pages"], pages);
 
     // It reads a file, but does not learn who has access to it. It gets the address of the log like others.
@@ -1160,7 +1160,7 @@ pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
             "manage_circle",
             json!({ "action": "leave", "circle": "family", "reason": "test" }),
         ),
-        ("search_plugin_items", json!({ "query": "train" })),
+        ("search_account_items", json!({ "query": "train" })),
     ] {
         env.tool_err(&jwt, tool, args, "WRITE_ACCESS_DENIED")
             .await?;

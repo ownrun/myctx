@@ -9,6 +9,7 @@ mod access;
 mod app;
 mod assets;
 mod auth;
+mod connected_accounts;
 mod console;
 mod cookies;
 mod error;
@@ -20,7 +21,6 @@ mod icons;
 mod log;
 mod mcp;
 pub mod options;
-mod plugins;
 mod records;
 mod search;
 mod session;
@@ -31,8 +31,8 @@ mod transfers;
 use std::sync::Arc;
 
 use myctx_access::Access;
+use myctx_connector_host::{ConnectedAccountsHandle, Connections};
 use myctx_identity::{OAuthState, SignIns};
-use myctx_plugin_host::{Connections, PluginsHandle};
 use myctx_records::Records;
 use myctx_records::changes::Changes;
 use myctx_search::Search;
@@ -53,8 +53,8 @@ pub struct WebServer<M> {
     pub connections: Connections,
     pub oauth: Arc<OAuthState>,
     pub files: Arc<FilesState>,
-    /// Without it, plugins are off.
-    pub plugins: Option<PluginsHandle>,
+    /// Without it, connected accounts are off.
+    pub connected_accounts: Option<ConnectedAccountsHandle>,
     /// Answers assistants at `/mcp`. Requests without a token only get this far if the list of tools is public.
     pub mcp: M,
     pub ready: ReadyCheck,
@@ -71,6 +71,6 @@ struct ConsoleState {
     sign_ins: SignIns,
     connections: Connections,
     oauth: Arc<OAuthState>,
-    plugins: Option<PluginsHandle>,
+    connected_accounts: Option<ConnectedAccountsHandle>,
     transfers: Arc<FileTransfers>,
 }

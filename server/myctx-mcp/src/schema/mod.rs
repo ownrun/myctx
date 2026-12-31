@@ -1,6 +1,6 @@
 pub mod access;
+pub mod connected_accounts;
 pub mod passwords;
-pub mod plugins;
 pub mod records;
 pub mod search;
 #[cfg(test)]

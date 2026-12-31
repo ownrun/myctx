@@ -5,7 +5,7 @@
 use data_encoding::Specification;
 use hmac::{Hmac, KeyInit, Mac};
 use jiff::Timestamp;
-use myctx_plugin_api::{Revealed, RevealedSecret};
+use myctx_connector_api::{Revealed, RevealedSecret};
 use myctx_secret::{SecretBytes, SecretText};
 use nutype::nutype;
 use sha1::Sha1;

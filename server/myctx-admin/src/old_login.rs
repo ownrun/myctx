@@ -4,13 +4,13 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context, Result};
 use myctx_config::OldSourcesKey;
 use myctx_secret::SecretBytes;
-use myctx_types::PluginUuid;
+use myctx_types::ConnectedAccountUuid;
 
 pub struct OldLogin<'a> {
-    pub source: PluginUuid,
+    pub source: ConnectedAccountUuid,
     /// The username or ID of the owner when the source was added.
     pub owner: &'a str,
-    /// The server that gets the login, as in the settings that its plugin reads.
+    /// The server that gets the login, as in the settings that its connector reads.
     pub endpoint: &'a str,
     /// The first version did not bind the login to its server.
     pub version: i16,
@@ -99,7 +99,7 @@ mod tests {
             )
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let login = OldLogin {
-            source: PluginUuid::parse(SOURCE)?,
+            source: ConnectedAccountUuid::parse(SOURCE)?,
             owner: "alice",
             endpoint,
             version,

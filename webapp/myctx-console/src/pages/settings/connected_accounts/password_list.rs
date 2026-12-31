@@ -3,10 +3,10 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::plugins::{
+use myctx_console_api::connected_accounts::{
     PasswordAnswerView, PasswordListResponse, PasswordListView, PasswordRequestView,
 };
-use myctx_types::PluginUuid;
+use myctx_types::ConnectedAccountUuid;
 
 use crate::api::{ApiCall, ApiClientError, ConsoleApi};
 use crate::routes::is_auth_redirect_error;
@@ -38,7 +38,7 @@ enum Step {
 #[derive(Clone, Copy)]
 struct ListRequest {
     api: StoredValue<ConsoleApi, LocalStorage>,
-    plugin_id: PluginUuid,
+    connected_account_id: ConnectedAccountUuid,
     /// `None` until it loaded.
     known: RwSignal<Option<PasswordListResponse>>,
     step: RwSignal<Step>,
@@ -82,7 +82,7 @@ impl ListRequest {
     fn load(self) {
         self.step.set(Step::Loading);
         self.send(
-            |api| api.password_list(self.plugin_id),
+            |api| api.password_list(self.connected_account_id),
             move |res| match res {
                 Ok(known) => {
                     self.known.set(Some(known));
@@ -100,7 +100,7 @@ impl ListRequest {
         }
         self.step.set(Step::Starting);
         self.send(
-            |api| api.request_password_list(self.plugin_id),
+            |api| api.request_password_list(self.connected_account_id),
             move |res| match res {
                 Ok(asked) => {
                     self.step.set(Step::Asked(asked));
@@ -118,7 +118,7 @@ impl ListRequest {
 
     fn check(self, lost: u32) {
         self.send(
-            |api| api.check_password_request(self.plugin_id),
+            |api| api.check_password_request(self.connected_account_id),
             move |res| match res {
                 Ok(PasswordAnswerView::Updated { list }) => {
                     self.known
@@ -140,7 +140,7 @@ impl ListRequest {
     fn end(self) {
         self.step.set(Step::Ending);
         self.send(
-            |api| api.password_list(self.plugin_id),
+            |api| api.password_list(self.connected_account_id),
             move |res| match res {
                 Ok(now) => {
                     let read_at =
@@ -174,15 +174,15 @@ fn describe(list: &PasswordListView) -> String {
 #[component]
 pub(super) fn PasswordListSection(
     api: ConsoleApi,
-    plugin_id: PluginUuid,
+    connected_account_id: ConnectedAccountUuid,
     enabled: Signal<bool>,
-    /// While the plugin is saved, paused, tested or deleted.
+    /// While the connected account is saved, paused, tested or deleted.
     busy: Signal<bool>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let state = ListRequest {
         api: StoredValue::new_local(api),
-        plugin_id,
+        connected_account_id,
         known: RwSignal::new(None),
         step: RwSignal::new(Step::Loading),
         alive: AliveGuard::new(),

@@ -11,13 +11,13 @@ the reasons.
 
 | | What |
 | --- | --- |
-| **Only in the console** | Enter a password, change or delete a plugin, see the trash, restore from it and empty it, answer what assistants ask, manage other assistants, see logs, and manage sign-ins. An assistant can only give the person a link to the page. Updating the list of a password manager has no link either |
+| **Only in the console** | Enter a password, change or delete a connected account, see the trash, restore from it and empty it, answer what assistants ask, manage other assistants, see logs, and manage sign-ins. An assistant can only give the person a link to the page. Updating the list of a password manager has no link either |
 | **Only an assistant** | Create a document and change its `external_key`. The console cannot do that yet. Find an item of a password manager, and get one secret of it after a click and the phone |
 | **At once in the console, but an assistant asks** | Open something sensitive or its history, edit it, link it, or add a file to it. Import mail that is saved as something sensitive. Change what this assistant may do |
 | **The console asks, but an assistant does it at once** | Make something sensitive, archive, restore a record from the archive, and stop sharing with a person, or with a circle if the record is yours. For an ordinary record also remove a link, detach or replace a file, go back to an earlier version, or move it with its files |
 | **Both ask** | Share or move something sensitive, make it ordinary, and for something sensitive also remove a link, detach or replace a file, or go back to an earlier version. Add an owner, step down, leave, remove a member, and delete. Turn on joint ownership of a circle, and invite to a circle with something sensitive or restore it |
 | **Attached files** | If an assistant uploads or imports a new file to a sensitive document, the file becomes sensitive too. In the console the person chooses |
-| **Search** | Both search the same records in the same way. Only the console filters by sensitive, by where a document came from and by plugin, and sorts in other ways. Only an assistant chooses the number of days until something ends, or lists only attached files |
+| **Search** | Both search the same records in the same way. Only the console filters by sensitive, by where a document came from and by connected account, and sorts in other ways. Only an assistant chooses the number of days until something ends, or lists only attached files |
 
 For a link or an attached file, the document decides if it counts as sensitive, not the file.
 
@@ -125,7 +125,7 @@ hides it from everybody. Only its owners still see it, in the trash.
 | Linked records | Shown | Hidden |
 | Files on a document, and documents of a file | Shown | Hidden |
 | Its own page | Opens. Its owners can restore it | "Not found". Its owners see until when they can restore it, with a link to the trash |
-| Feed of a plugin | Marked as archived | Shown as skipped. You can import it again |
+| Feed of a connected account | Marked as archived | Shown as skipped. You can import it again |
 | **Trash** | Hidden | Shown to its owners |
 
 | MCP tool | Archived record | Deleted record |
@@ -133,8 +133,8 @@ hides it from everybody. Only its owners still see it, in the trash.
 | `orient` | Hidden. Archived circles are shown by name | Hidden |
 | `search_records` | Hidden. `archived` adds it to the others or shows nothing else. With `shared_with` it is shown for another person or a circle, and hidden for the person's own name | Hidden |
 | `get_record` | Opens by ID, a document also by `external_key`, and is shown on other records | `NOT_FOUND` |
-| `search_plugin_items` | Marked as `archived` | Left out. After the clean-up it is `dismissed` |
-| `import_plugin_items` | Changes nothing: `archived_skip`. A single mail of a sensitive conversation without an approval: `APPROVAL_REQUIRED` | `NOT_FOUND`. After the clean-up it imports it again |
+| `search_account_items` | Marked as `archived` | Left out. After the clean-up it is `dismissed` |
+| `import_account_items` | Changes nothing: `archived_skip`. A single mail of a sensitive conversation without an approval: `APPROVAL_REQUIRED` | `NOT_FOUND`. After the clean-up it imports it again |
 
 <details>
 <summary><b>Details and exceptions</b></summary>
@@ -170,29 +170,29 @@ Here "sensitive" means that something sensitive is shared with the circle, in us
 
 ### 2.6 Mail and Paperless
 
-An assistant can do these only if the person turned on [**Use plugins**](permissions.md#use-plugins) for it.
+An assistant can do these only if the person turned on [**Use connected accounts**](permissions.md#use-plugins) for it.
 
 | Action | Console | Assistant | MCP | Server |
 | --- | --- | --- | --- | --- |
-| See the plugins | At once | At once | `orient` | `GET /api/plugins` |
-| Browse and search | At once | At once | `search_plugin_items` | `POST /api/plugins/items/search` |
-| Look at one message or document | At once | At once. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `get_plugin_item` | `POST /api/plugins/items/preview` |
-| Import | At once | At once. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `import_plugin_items` | `POST /api/plugins/items/import` |
-| Connect a plugin | The person enters the password | It prepares a link, and the person enters the password there | `manage_plugin: setup_link` | `POST /api/plugins`, `GET /api/plugins/draft/{tok}` |
-| Change the name, or turn it or its sync on or off | At once | It gives a link to the page | `orient` | `PUT /api/plugins/{id}`, `POST /api/plugins/{id}/toggle` |
-| Change the server, login, folders or rules | At once | It gives a link to the page | `orient` | `PUT /api/plugins/{id}` |
-| Test | At once | At once | `manage_plugin: test` | `POST /api/plugins/{id}/test` |
-| Sync now, only if it syncs by itself | At once | At once | `manage_plugin: sync` | `POST /api/plugins/{id}/sync` |
-| Hide an item | At once | At once | `manage_plugin: dismiss` | `POST /api/plugins/items/dismiss` |
-| Show it again | At once | At once | `manage_plugin: undismiss` | `POST /api/plugins/items/undismiss` |
-| Delete a plugin | Dialog | It gives a link to the page | `orient` | `DELETE /api/plugins/{id}` |
+| See the connected accounts | At once | At once | `orient` | `GET /api/connected-accounts` |
+| Browse and search | At once | At once | `search_account_items` | `POST /api/connected-accounts/items/search` |
+| Look at one message or document | At once | At once. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `get_account_item` | `POST /api/connected-accounts/items/preview` |
+| Import | At once | At once. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `import_account_items` | `POST /api/connected-accounts/items/import` |
+| Add a connected account | The person enters the password | It prepares a link, and the person enters the password there | `manage_connected_account: setup_link` | `POST /api/connected-accounts`, `GET /api/connected-accounts/draft/{tok}` |
+| Change the name, or turn it or its sync on or off | At once | It gives a link to the page | `orient` | `PUT /api/connected-accounts/{id}`, `POST /api/connected-accounts/{id}/toggle` |
+| Change the server, login, folders or rules | At once | It gives a link to the page | `orient` | `PUT /api/connected-accounts/{id}` |
+| Test | At once | At once | `manage_connected_account: test` | `POST /api/connected-accounts/{id}/test` |
+| Sync now, only if it syncs by itself | At once | At once | `manage_connected_account: sync` | `POST /api/connected-accounts/{id}/sync` |
+| Hide an item | At once | At once | `manage_connected_account: dismiss` | `POST /api/connected-accounts/items/dismiss` |
+| Show it again | At once | At once | `manage_connected_account: undismiss` | `POST /api/connected-accounts/items/undismiss` |
+| Delete a connected account | Dialog | It gives a link to the page | `orient` | `DELETE /api/connected-accounts/{id}` |
 
 An assistant can search a [password manager](permissions.md#password-managers) only if the person turned on [**Use passwords**](permissions.md#use-passwords) for it.
 
 | Action | Console | Assistant | MCP | Server |
 | --- | --- | --- | --- | --- |
-| See when the list was read, and how many items it has | At once | Only when it was read | `search_passwords` | `GET /api/plugins/{id}/passwords` |
-| Update the list | The person approves on their phone | Never | - | `POST /api/plugins/{id}/passwords/request`, `POST /api/plugins/{id}/passwords/check` |
+| See when the list was read, and how many items it has | At once | Only when it was read | `search_passwords` | `GET /api/connected-accounts/{id}/passwords` |
+| Update the list | The person approves on their phone | Never | - | `POST /api/connected-accounts/{id}/passwords/request`, `POST /api/connected-accounts/{id}/passwords/check` |
 | Find an item, without its secrets | - | At once | `search_passwords` | - |
 | Get one secret of an item, once | - | Only with a click and the phone, for each secret | `get_password` | `POST /api/questions/{id}/phone` |
 
@@ -203,7 +203,7 @@ An assistant can search a [password manager](permissions.md#password-managers) o
 | Ask to read or edit something sensitive | - | It gets a link for the person | `create_approval_link` | - |
 | See and answer what assistants ask | The answer is the confirmation | It gives a link to the page | `orient` | `GET /api/questions`, `GET /api/questions/{id}`, `POST /api/questions/{id}` |
 | See assistants, their limits and approvals | At once | It gives a link to the page | `orient` | `GET /api/agents`, `GET /api/agents/{agent}`, `GET /api/agents/{agent}/approvals`, `GET /api/content/records/{id}/agents` |
-| Change what an assistant may do, also **Use plugins** and **Use passwords** | At once | One click for itself. For another one it gives a link to the page | `manage_assistant`, `orient` | `PUT /api/agents/{agent}` |
+| Change what an assistant may do, also **Use connected accounts** and **Use passwords** | At once | One click for itself. For another one it gives a link to the page | `manage_assistant`, `orient` | `PUT /api/agents/{agent}` |
 | End approvals | At once | It gives a link to the page | `orient` | `DELETE /api/agents/{agent}/approvals`, `DELETE /api/agents/{agent}/approvals/{record}` |
 | Let it ask again, for all denials at once | At once | It gives a link to the page | `orient` | `DELETE /api/agents/{agent}/denials` |
 | Rename an assistant | At once | It gives a link to the page | `orient` | `PUT /api/agents/{agent}/name` |

@@ -1,8 +1,10 @@
 use std::collections::HashSet;
 
 use leptos::prelude::*;
-use myctx_console_api::plugins::{EmailFeedPluginStatusView, PluginKindWire, PluginView};
-use myctx_types::{PluginUuid, SpaceName};
+use myctx_console_api::connected_accounts::{
+    ConnectedAccountView, ConnectorKindWire, EmailFeedConnectedAccountStatusView,
+};
+use myctx_types::{ConnectedAccountUuid, SpaceName};
 use strum::VariantArray;
 
 use super::model::{FeedRouteParams, MAX_BATCH_SELECT, has_new, is_batch_selectable};
@@ -25,23 +27,23 @@ pub(super) struct FeedToolbarMenus {
     pub show_keyword_input: Signal<bool>,
     pub has_removable_chips: Signal<bool>,
     pub has_non_default_folder: Signal<bool>,
-    pub has_failed_plugins: Signal<bool>,
+    pub has_failed_connected_accounts: Signal<bool>,
     pub on_scope_select: Callback<String>,
     pub on_filter_select: Callback<String>,
 }
 
-fn all_label(plugins: &[PluginView]) -> &'static str {
-    if only_mail(plugins) {
+fn all_label(connected_accounts: &[ConnectedAccountView]) -> &'static str {
+    if only_mail(connected_accounts) {
         "All mailboxes"
     } else {
-        "All plugins"
+        "All connected accounts"
     }
 }
 
 pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
     let scope_label = Signal::derive(move || {
-        let srcs = state.plugins.get();
-        if let Some(id) = state.selected_plugin_id.get()
+        let srcs = state.connected_accounts.get();
+        if let Some(id) = state.selected_connected_account_id.get()
             && let Some(found) = srcs.iter().find(|s| s.id == id)
         {
             return found.name.clone();
@@ -53,16 +55,16 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
     });
 
     let scope_menu_options = Signal::derive(move || {
-        let cur = state.selected_plugin_id.get();
+        let cur = state.selected_connected_account_id.get();
         let cur_kind = state.selected_kind.get();
-        let srcs = state.plugins.get();
+        let srcs = state.connected_accounts.get();
         let icon = feed_icon(&srcs);
         let mut opts = vec![
             DropdownOption::new("", all_label(&srcs))
                 .icon(icon)
                 .checked(cur.is_none() && cur_kind.is_none()),
         ];
-        let kinds: Vec<_> = PluginKindWire::VARIANTS
+        let kinds: Vec<_> = ConnectorKindWire::VARIANTS
             .iter()
             .copied()
             .filter(|kind| srcs.iter().any(|s| s.kind() == *kind))
@@ -77,7 +79,7 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
         }
         srcs.into_iter().for_each(|s| {
             let mut opt = DropdownOption::new(s.id.to_string(), s.name.clone())
-                .group("Plugins")
+                .group("ConnectedAccounts")
                 .icon(system(s.kind()).icon)
                 .checked(cur == Some(s.id));
             if !s.enabled {
@@ -90,12 +92,12 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
         opts
     });
 
-    let selected_plugin_folders = Signal::derive(move || {
-        let Some(cur_id) = state.selected_plugin_id.get() else {
+    let selected_connected_account_folders = Signal::derive(move || {
+        let Some(cur_id) = state.selected_connected_account_id.get() else {
             return Vec::new();
         };
         state
-            .plugins
+            .connected_accounts
             .get()
             .into_iter()
             .find(|s| s.id == cur_id)
@@ -107,9 +109,10 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
             })
             .unwrap_or_default()
     });
-    let show_folder_options = Signal::derive(move || selected_plugin_folders.get().len() > 1);
+    let show_folder_options =
+        Signal::derive(move || selected_connected_account_folders.get().len() > 1);
     let default_folder = Signal::derive(move || {
-        selected_plugin_folders
+        selected_connected_account_folders
             .get()
             .into_iter()
             .next()
@@ -147,8 +150,8 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
                 .get()
                 .is_some_and(|q| !q.trim().is_empty())
     });
-    let has_failed_plugins =
-        Signal::derive(move || state.plugin_statuses.get().iter().any(|s| !s.ok));
+    let has_failed_connected_accounts =
+        Signal::derive(move || state.connected_account_statuses.get().iter().any(|s| !s.ok));
 
     let filter_menu_options = Signal::derive(move || {
         let cur_status = state.status_filter.get();
@@ -169,14 +172,17 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
             let cur_f = state.selected_folder.get();
             let def_f = default_folder.get();
             let effective_f = if cur_f.is_empty() { &def_f } else { &cur_f };
-            selected_plugin_folders.get().into_iter().for_each(|f| {
-                let checked = effective_f == &f;
-                opts.push(
-                    DropdownOption::new(format!("folder:{f}"), f)
-                        .group("Folder")
-                        .checked(checked),
-                );
-            });
+            selected_connected_account_folders
+                .get()
+                .into_iter()
+                .for_each(|f| {
+                    let checked = effective_f == &f;
+                    opts.push(
+                        DropdownOption::new(format!("folder:{f}"), f)
+                            .group("Folder")
+                            .checked(checked),
+                    );
+                });
         }
         opts.push(
             DropdownOption::new("att:toggle", "Has attachments")
@@ -188,21 +194,21 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
 
     let on_scope_select = Callback::new(move |val: String| {
         if let Some(kind_raw) = val.strip_prefix("kind:")
-            && let Ok(kind) = kind_raw.parse::<PluginKindWire>()
+            && let Ok(kind) = kind_raw.parse::<ConnectorKindWire>()
         {
             state.set_selected_kind.set(Some(kind));
             let _ = state.on_update_route.try_run(FeedRouteParams {
-                plugin: None,
+                connected_account: None,
                 status: state.status_filter.get_untracked(),
                 query: state.route_query.get_untracked(),
                 link: state.route_link_id.get_untracked(),
             });
             return;
         }
-        let next_src = PluginUuid::parse(val.trim()).ok();
+        let next_src = ConnectedAccountUuid::parse(val.trim()).ok();
         state.set_selected_kind.set(None);
         let _ = state.on_update_route.try_run(FeedRouteParams {
-            plugin: next_src,
+            connected_account: next_src,
             status: state.status_filter.get_untracked(),
             query: state.route_query.get_untracked(),
             link: state.route_link_id.get_untracked(),
@@ -218,7 +224,7 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
         } else if let Some(st) = val.strip_prefix("status:") {
             let next_st = FeedStatusFilter::from_query(Some(st));
             let _ = state.on_update_route.try_run(FeedRouteParams {
-                plugin: state.selected_plugin_id.get_untracked(),
+                connected_account: state.selected_connected_account_id.get_untracked(),
                 status: next_st,
                 query: state.route_query.get_untracked(),
                 link: state.route_link_id.get_untracked(),
@@ -242,7 +248,7 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
         show_keyword_input,
         has_removable_chips,
         has_non_default_folder,
-        has_failed_plugins,
+        has_failed_connected_accounts,
         on_scope_select,
         on_filter_select,
     }
@@ -270,7 +276,7 @@ pub(super) fn FeedActiveChips(
                             label=lbl
                             on_remove=Callback::new(move |_| {
                                 let _ = state.on_update_route.try_run(FeedRouteParams {
-                                    plugin: state.selected_plugin_id.get_untracked(),
+                                    connected_account: state.selected_connected_account_id.get_untracked(),
                                     status: FeedStatusFilter::New,
                                     query: state.route_query.get_untracked(),
                                     link: state.route_link_id.get_untracked(),
@@ -310,16 +316,16 @@ pub(super) fn FeedActiveChips(
 pub(super) fn FeedWarningsAndError(state: FeedState) -> impl IntoView {
     view! {
         {move || {
-            let failed_plugins: Vec<EmailFeedPluginStatusView> = state
-                .plugin_statuses
+            let failed_connected_accounts: Vec<EmailFeedConnectedAccountStatusView> = state
+                .connected_account_statuses
                 .get()
                 .into_iter()
                 .filter(|s| !s.ok)
                 .collect();
-            (!failed_plugins.is_empty()).then(|| {
-                let names = failed_plugins
+            (!failed_connected_accounts.is_empty()).then(|| {
+                let names = failed_connected_accounts
                     .iter()
-                    .map(|s| s.plugin_name.as_str())
+                    .map(|s| s.connected_account_name.as_str())
                     .collect::<Vec<_>>()
                     .join(", ");
                 view! {
@@ -332,10 +338,10 @@ pub(super) fn FeedWarningsAndError(state: FeedState) -> impl IntoView {
                             type="button"
                             class="inline-link"
                             on:click=move |_| {
-                                let _ = state.on_open_plugins_settings.try_run(());
+                                let _ = state.on_open_connected_accounts_settings.try_run(());
                             }
                         >
-                            "Fix in Plugins"
+                            "Fix in Connected accounts"
                         </button>
                     </div>
                 }
@@ -409,7 +415,7 @@ pub(super) fn FeedTopbar(
                                             state.set_link_target_id.set(None);
                                             state.set_link_target_label.set(None);
                                             let _ = state.on_update_route.try_run(FeedRouteParams {
-                                                plugin: state.selected_plugin_id.get_untracked(),
+                                                connected_account: state.selected_connected_account_id.get_untracked(),
                                                 status: state.status_filter.get_untracked(),
                                                 query: state.route_query.get_untracked(),
                                                 link: None,
@@ -427,17 +433,17 @@ pub(super) fn FeedTopbar(
                                 <DropdownMenu
                                     label=menus.scope_label
                                     aria_label=Signal::derive(move || {
-                                        if state.plugins.with(|plugins| only_mail(plugins)) {
+                                        if state.connected_accounts.with(|connected_accounts| only_mail(connected_accounts)) {
                                             "Select mailbox".to_string()
                                         } else {
-                                            "Select plugin".to_string()
+                                            "Select connected account".to_string()
                                         }
                                     })
                                     sheet_title=Signal::derive(move || {
-                                        if state.plugins.with(|plugins| only_mail(plugins)) {
+                                        if state.connected_accounts.with(|connected_accounts| only_mail(connected_accounts)) {
                                             "Mailbox".to_string()
                                         } else {
-                                            "Plugins".to_string()
+                                            "ConnectedAccounts".to_string()
                                         }
                                     })
                                     options=menus.scope_menu_options
@@ -471,7 +477,7 @@ pub(super) fn FeedTopbar(
                                         let q = state.search_input.get_untracked().trim().to_string();
                                         let next_q = (!q.is_empty()).then_some(q);
                                         let _ = state.on_update_route.try_run(FeedRouteParams {
-                                            plugin: state.selected_plugin_id.get_untracked(),
+                                            connected_account: state.selected_connected_account_id.get_untracked(),
                                             status: state.status_filter.get_untracked(),
                                             query: next_q,
                                             link: state.route_link_id.get_untracked(),
@@ -483,7 +489,7 @@ pub(super) fn FeedTopbar(
                                     on_clear=Callback::new(move |()| {
                                         state.set_search_input.set(String::new());
                                         let _ = state.on_update_route.try_run(FeedRouteParams {
-                                            plugin: state.selected_plugin_id.get_untracked(),
+                                            connected_account: state.selected_connected_account_id.get_untracked(),
                                             status: state.status_filter.get_untracked(),
                                             query: None,
                                             link: state.route_link_id.get_untracked(),
@@ -493,7 +499,7 @@ pub(super) fn FeedTopbar(
                                         state.set_search_input.set(String::new());
                                         state.set_keyword_filter_open.set(false);
                                         let _ = state.on_update_route.try_run(FeedRouteParams {
-                                            plugin: state.selected_plugin_id.get_untracked(),
+                                            connected_account: state.selected_connected_account_id.get_untracked(),
                                             status: state.status_filter.get_untracked(),
                                             query: None,
                                             link: state.route_link_id.get_untracked(),
@@ -502,7 +508,7 @@ pub(super) fn FeedTopbar(
                                     on_escape_empty=Callback::new(move |()| {
                                         if state.route_query.get_untracked().is_some() {
                                             let _ = state.on_update_route.try_run(FeedRouteParams {
-                                                plugin: state.selected_plugin_id.get_untracked(),
+                                                connected_account: state.selected_connected_account_id.get_untracked(),
                                                 status: state.status_filter.get_untracked(),
                                                 query: None,
                                                 link: state.route_link_id.get_untracked(),
@@ -596,7 +602,7 @@ pub(super) fn FeedTopbar(
         <Show when=move || {
             state.is_split_active.get()
                 && (menus.has_removable_chips.get()
-                    || menus.has_failed_plugins.get()
+                    || menus.has_failed_connected_accounts.get()
                     || state.feed_error.get().is_some())
         }>
             <div class="feed-split-strip">
@@ -620,17 +626,17 @@ pub(super) fn FeedMobileFilterbar(
                     <DropdownMenu
                         label=menus.scope_label
                         aria_label=Signal::derive(move || {
-                            if state.plugins.with(|plugins| only_mail(plugins)) {
+                            if state.connected_accounts.with(|connected_accounts| only_mail(connected_accounts)) {
                                 "Select mailbox".to_string()
                             } else {
-                                "Select plugin".to_string()
+                                "Select connected account".to_string()
                             }
                         })
                         sheet_title=Signal::derive(move || {
-                            if state.plugins.with(|plugins| only_mail(plugins)) {
+                            if state.connected_accounts.with(|connected_accounts| only_mail(connected_accounts)) {
                                 "Mailbox".to_string()
                             } else {
-                                "Plugins".to_string()
+                                "ConnectedAccounts".to_string()
                             }
                         })
                         options=menus.scope_menu_options
@@ -691,7 +697,7 @@ pub(super) fn FeedMobileFilterbar(
                             let q = state.search_input.get_untracked().trim().to_string();
                             let next_q = (!q.is_empty()).then_some(q);
                             let _ = state.on_update_route.try_run(FeedRouteParams {
-                                plugin: state.selected_plugin_id.get_untracked(),
+                                connected_account: state.selected_connected_account_id.get_untracked(),
                                 status: state.status_filter.get_untracked(),
                                 query: next_q,
                                 link: state.route_link_id.get_untracked(),
@@ -703,7 +709,7 @@ pub(super) fn FeedMobileFilterbar(
                         on_clear=Callback::new(move |()| {
                             state.set_search_input.set(String::new());
                             let _ = state.on_update_route.try_run(FeedRouteParams {
-                                plugin: state.selected_plugin_id.get_untracked(),
+                                connected_account: state.selected_connected_account_id.get_untracked(),
                                 status: state.status_filter.get_untracked(),
                                 query: None,
                                 link: state.route_link_id.get_untracked(),
@@ -713,7 +719,7 @@ pub(super) fn FeedMobileFilterbar(
                             state.set_search_input.set(String::new());
                             state.set_keyword_filter_open.set(false);
                             let _ = state.on_update_route.try_run(FeedRouteParams {
-                                plugin: state.selected_plugin_id.get_untracked(),
+                                connected_account: state.selected_connected_account_id.get_untracked(),
                                 status: state.status_filter.get_untracked(),
                                 query: None,
                                 link: state.route_link_id.get_untracked(),
@@ -722,7 +728,7 @@ pub(super) fn FeedMobileFilterbar(
                         on_escape_empty=Callback::new(move |()| {
                             if state.route_query.get_untracked().is_some() {
                                 let _ = state.on_update_route.try_run(FeedRouteParams {
-                                    plugin: state.selected_plugin_id.get_untracked(),
+                                    connected_account: state.selected_connected_account_id.get_untracked(),
                                     status: state.status_filter.get_untracked(),
                                     query: None,
                                     link: state.route_link_id.get_untracked(),

@@ -1,11 +1,11 @@
 use anyhow::Context as _;
 use myctx_caller::ServiceError;
-use myctx_plugin_host::{Connections, DocumentDetails, Preview};
-use myctx_types::{PluginKind, SyncMode};
+use myctx_connector_host::{Connections, DocumentDetails, Preview};
+use myctx_types::{ConnectorKind, SyncMode};
 use serde_json::json;
 
 use super::{CheckedAddress, Entered};
-use crate::schema::plugins::{ScanHit, ScanItem};
+use crate::schema::connected_accounts::{ScanHit, ScanItem};
 use crate::tools::reject_if;
 
 pub(super) const SECRET: &str = "API token";
@@ -55,13 +55,13 @@ pub(super) fn check(
     let base_url = entered
         .address
         .map(|address| {
-            connections.check_settings(PluginKind::Paperless, json!({ "base_url": address }))
+            connections.check_settings(ConnectorKind::Paperless, json!({ "base_url": address }))
         })
         .transpose()?
         .and_then(|settings| settings.saved["base_url"].as_str().map(str::to_owned));
     reject_if(
         entered.username.is_some(),
-        "`username` is only valid for IMAP plugins.",
+        "`username` is only valid for connected mailboxes.",
     )?;
     reject_if(
         entered.sync_mode == Some(SyncMode::Auto),

@@ -1,11 +1,12 @@
 use std::time::Duration;
 
-use myctx_net_guard::{ConnectError, Host};
-use myctx_plugin_api::{
-    self as api, Accounts, Approval, Connection, Failure, Login as SavedLogin, PasswordList,
-    Passwords, Plugin, PluginError, Reason, Revealed, Settings, Tested, WantedSecret, Wording,
+use myctx_connector_api::{
+    self as api, Accounts, Approval, Connection, Connector, ConnectorError, Failure,
+    Login as SavedLogin, PasswordList, Passwords, Reason, Revealed, Settings, Tested, WantedSecret,
+    Wording,
 };
-use myctx_types::{BitwardenSettings, BoxFuture, PluginKind, SyncMode};
+use myctx_net_guard::{ConnectError, Host};
+use myctx_types::{BitwardenSettings, BoxFuture, ConnectorKind, SyncMode};
 use serde_json::{Map, Value};
 
 use crate::client::normalize;
@@ -20,9 +21,9 @@ static WORDING: Wording = Wording {
 };
 
 /// Bitwarden and Vaultwarden.
-pub struct BitwardenPlugin;
+pub struct BitwardenConnector;
 
-fn settings_of(settings: &BitwardenSettings) -> Result<Settings, PluginError> {
+fn settings_of(settings: &BitwardenSettings) -> Result<Settings, ConnectorError> {
     let mut found = Settings {
         saved: Settings::json(settings)?,
         endpoint: format!("bitwarden:{}", settings.base_url),
@@ -37,7 +38,7 @@ fn settings_of(settings: &BitwardenSettings) -> Result<Settings, PluginError> {
     Ok(found)
 }
 
-fn login(connection: &Connection<'_>) -> Result<Login, PluginError> {
+fn login(connection: &Connection<'_>) -> Result<Login, ConnectorError> {
     let settings: BitwardenSettings = connection.settings()?;
     Ok(Login::new(&settings.base_url, connection.login.read()?)?)
 }
@@ -46,33 +47,34 @@ fn hosts<'a>(connection: &Connection<'a>) -> &'a [Host] {
     &connection.limits.allowed_private_hosts
 }
 
-impl Plugin for BitwardenPlugin {
-    fn kind(&self) -> PluginKind {
-        PluginKind::Bitwarden
+impl Connector for BitwardenConnector {
+    fn kind(&self) -> ConnectorKind {
+        ConnectorKind::Bitwarden
     }
 
     fn wording(&self) -> &'static Wording {
         &WORDING
     }
 
-    fn check_settings(&self, entered: Value) -> Result<Settings, PluginError> {
-        let entered: BitwardenSettings = serde_json::from_value(entered)
-            .map_err(|err| PluginError::Invalid(format!("Invalid Bitwarden settings: {err}.")))?;
+    fn check_settings(&self, entered: Value) -> Result<Settings, ConnectorError> {
+        let entered: BitwardenSettings = serde_json::from_value(entered).map_err(|err| {
+            ConnectorError::Invalid(format!("Invalid Bitwarden settings: {err}."))
+        })?;
         settings_of(&BitwardenSettings {
             base_url: normalize(&entered.base_url)?,
         })
     }
 
-    fn read_settings(&self, saved: Value) -> Result<Settings, PluginError> {
+    fn read_settings(&self, saved: Value) -> Result<Settings, ConnectorError> {
         let saved = serde_json::from_value(saved).map_err(|err| {
-            anyhow::anyhow!("invalid ingest.plugins.config Bitwarden JSON: {err}")
+            anyhow::anyhow!("invalid ingest.connected_accounts.config Bitwarden JSON: {err}")
         })?;
         settings_of(&saved)
     }
 
-    fn check_login(&self, entered: &SavedLogin) -> Result<SavedLogin, PluginError> {
+    fn check_login(&self, entered: &SavedLogin) -> Result<SavedLogin, ConnectorError> {
         let key: ApiKey = entered.read().map_err(|_other_fields| {
-            PluginError::Invalid(
+            ConnectorError::Invalid(
                 "Bitwarden needs an email address and the personal API key.".to_owned(),
             )
         })?;
@@ -82,16 +84,16 @@ impl Plugin for BitwardenPlugin {
     fn test<'a>(
         &'a self,
         connection: &'a Connection<'a>,
-    ) -> BoxFuture<'a, Result<Tested, PluginError>> {
+    ) -> BoxFuture<'a, Result<Tested, ConnectorError>> {
         Box::pin(async move {
             check_login(&login(connection)?, hosts(connection)).await?;
             Ok(Tested::default())
         })
     }
 
-    fn explain(&self, err: &PluginError) -> &'static str {
+    fn explain(&self, err: &ConnectorError) -> &'static str {
         match err {
-            PluginError::Unavailable(failure) => match failure.reason {
+            ConnectorError::Unavailable(failure) => match failure.reason {
                 Reason::TimedOut => "The connection to Bitwarden timed out.",
                 Reason::LoginRefused => {
                     "Bitwarden refused the API key, or the email address belongs to another account."
@@ -101,18 +103,18 @@ impl Plugin for BitwardenPlugin {
                 }
                 Reason::Tls | Reason::Other => "Unable to connect to Bitwarden.",
             },
-            PluginError::TooLarge(_) => "The answer of Bitwarden is too large.",
-            PluginError::Invalid(_) => {
+            ConnectorError::TooLarge(_) => "The answer of Bitwarden is too large.",
+            ConnectorError::Invalid(_) => {
                 "Check the address and the API key of Bitwarden in Settings. The address must start with https, unless the server allows its private host."
             }
-            PluginError::Refused(_) => {
+            ConnectorError::Refused(_) => {
                 "This vault cannot be read. Sign in to the account once with an app of Bitwarden. An account with the new encryption of Bitwarden is not supported yet."
             }
-            PluginError::Validation(_)
-            | PluginError::NotFound
-            | PluginError::Changed(_)
-            | PluginError::WrongFile(_)
-            | PluginError::Other(_) => "Temporarily unable to read this vault of Bitwarden.",
+            ConnectorError::Validation(_)
+            | ConnectorError::NotFound
+            | ConnectorError::Changed(_)
+            | ConnectorError::WrongFile(_)
+            | ConnectorError::Other(_) => "Temporarily unable to read this vault of Bitwarden.",
         }
     }
 
@@ -125,15 +127,15 @@ impl Plugin for BitwardenPlugin {
     }
 }
 
-impl Accounts for BitwardenPlugin {
-    fn name(&self, login: &SavedLogin) -> Result<String, PluginError> {
+impl Accounts for BitwardenConnector {
+    fn name(&self, login: &SavedLogin) -> Result<String, ConnectorError> {
         Ok(login.read::<ApiKey>()?.email.clone())
     }
 
     /// An API key belongs to one account.
-    fn rename(&self, login: &SavedLogin, name: &str) -> Result<SavedLogin, PluginError> {
+    fn rename(&self, login: &SavedLogin, name: &str) -> Result<SavedLogin, ConnectorError> {
         if name.trim().to_lowercase() != self.name(login)? {
-            return Err(PluginError::Invalid(
+            return Err(ConnectorError::Invalid(
                 "Enter the API key again for another email address.".to_owned(),
             ));
         }
@@ -141,12 +143,12 @@ impl Accounts for BitwardenPlugin {
     }
 }
 
-impl Passwords for BitwardenPlugin {
+impl Passwords for BitwardenConnector {
     fn start<'a>(
         &'a self,
         connection: &'a Connection<'a>,
         secret: Option<WantedSecret>,
-    ) -> BoxFuture<'a, Result<api::Started, PluginError>> {
+    ) -> BoxFuture<'a, Result<api::Started, ConnectorError>> {
         Box::pin(async move {
             let target = secret.map(|wanted| Target {
                 item: wanted.item,
@@ -166,7 +168,7 @@ impl Passwords for BitwardenPlugin {
         &'a self,
         connection: &'a Connection<'a>,
         sign_in: &'a api::SignIn,
-    ) -> BoxFuture<'a, Result<api::Answer, PluginError>> {
+    ) -> BoxFuture<'a, Result<api::Answer, ConnectorError>> {
         Box::pin(async move {
             let sign_in = SignIn::from_bytes(sign_in.as_ref())?;
             Ok(sign_in.poll(hosts(connection)).await?)
@@ -178,7 +180,7 @@ impl Passwords for BitwardenPlugin {
         connection: &'a Connection<'a>,
         sign_in: api::SignIn,
         approval: Approval,
-    ) -> BoxFuture<'a, Result<PasswordList, PluginError>> {
+    ) -> BoxFuture<'a, Result<PasswordList, ConnectorError>> {
         Box::pin(async move {
             let sign_in = SignIn::from_bytes(sign_in.as_ref())?;
             Ok(list_items(&login(connection)?, sign_in, approval, hosts(connection)).await?)
@@ -190,7 +192,7 @@ impl Passwords for BitwardenPlugin {
         connection: &'a Connection<'a>,
         sign_in: api::SignIn,
         approval: Approval,
-    ) -> BoxFuture<'a, Result<Revealed, PluginError>> {
+    ) -> BoxFuture<'a, Result<Revealed, ConnectorError>> {
         Box::pin(async move {
             let sign_in = SignIn::from_bytes(sign_in.as_ref())?;
             Ok(reveal(&login(connection)?, sign_in, approval, hosts(connection)).await?)
@@ -198,7 +200,7 @@ impl Passwords for BitwardenPlugin {
     }
 }
 
-impl From<Error> for PluginError {
+impl From<Error> for ConnectorError {
     fn from(error: Error) -> Self {
         let text = format!("Bitwarden: {error}.");
         let reason = match &error {
@@ -241,7 +243,7 @@ mod tests {
 
     #[test]
     fn the_settings_keep_a_plain_address() -> anyhow::Result<()> {
-        let checked = BitwardenPlugin
+        let checked = BitwardenConnector
             .check_settings(json!({"base_url": " https://vault.example.com/ ", "other": 1}))?;
         assert_eq!(
             checked.saved,
@@ -249,17 +251,17 @@ mod tests {
         );
         assert_eq!(checked.endpoint, "bitwarden:https://vault.example.com");
         assert_eq!(
-            BitwardenPlugin.read_settings(checked.saved.clone())?,
+            BitwardenConnector.read_settings(checked.saved.clone())?,
             checked
         );
-        let refused = BitwardenPlugin.check_settings(json!({"base_url": "vault"}));
-        assert!(matches!(refused, Err(PluginError::Invalid(_))));
+        let refused = BitwardenConnector.check_settings(json!({"base_url": "vault"}));
+        assert!(matches!(refused, Err(ConnectorError::Invalid(_))));
         Ok(())
     }
 
     #[test]
     fn what_a_person_can_change_is_not_called_temporary() {
-        let explain = |error: Error| BitwardenPlugin.explain(&error.into());
+        let explain = |error: Error| BitwardenConnector.explain(&error.into());
         assert!(explain(ConnectError::NotHttps.into()).contains("must start with https"));
         assert!(explain(Error::NoKeyPair).contains("Sign in to the account once"));
         assert!(explain(Error::NewEncryption).contains("not supported yet"));
@@ -272,7 +274,7 @@ mod tests {
         let saved = r#"{"email":"alice@example.com","client_id":"user.00000000-0000-4000-8000-000000000001","client_secret":"SECRET","device":"00000000-0000-7000-8000-000000000002"}"#;
         let login = SavedLogin::from_json(saved.as_bytes().into());
         assert_eq!(
-            BitwardenPlugin.check_login(&login)?.as_json(),
+            BitwardenConnector.check_login(&login)?.as_json(),
             saved.as_bytes()
         );
         Ok(())
@@ -288,27 +290,27 @@ mod tests {
             );
             SavedLogin::from_json(json.into_bytes().into())
         };
-        let saved = BitwardenPlugin.check_login(&entered(" Alice@Example.com "))?;
+        let saved = BitwardenConnector.check_login(&entered(" Alice@Example.com "))?;
         let key: ApiKey = saved.read()?;
         let expected = format!(
             r#"{{"email":"alice@example.com","client_id":"{ID}","client_secret":"SECRET","device":"{}"}}"#,
             key.device
         );
         assert_eq!(str::from_utf8(saved.as_json())?, expected);
-        let again = BitwardenPlugin.check_login(&saved)?;
+        let again = BitwardenConnector.check_login(&saved)?;
         assert_eq!(again.as_json(), saved.as_json());
-        assert_eq!(BitwardenPlugin.name(&saved)?, "alice@example.com");
-        let other: ApiKey = BitwardenPlugin
+        assert_eq!(BitwardenConnector.name(&saved)?, "alice@example.com");
+        let other: ApiKey = BitwardenConnector
             .check_login(&entered("alice@example.com"))?
             .read()?;
         assert_ne!(key.device, other.device);
 
-        let kept = BitwardenPlugin.rename(&saved, "Alice@example.com")?;
+        let kept = BitwardenConnector.rename(&saved, "Alice@example.com")?;
         assert_eq!(kept.as_json(), saved.as_json());
-        let refused = BitwardenPlugin.rename(&saved, "bob@example.com");
-        assert!(matches!(refused, Err(PluginError::Invalid(_))));
-        let refused = BitwardenPlugin.check_login(&SavedLogin::of(&json!({"email": "a@b"}))?);
-        assert!(matches!(refused, Err(PluginError::Invalid(_))));
+        let refused = BitwardenConnector.rename(&saved, "bob@example.com");
+        assert!(matches!(refused, Err(ConnectorError::Invalid(_))));
+        let refused = BitwardenConnector.check_login(&SavedLogin::of(&json!({"email": "a@b"}))?);
+        assert!(matches!(refused, Err(ConnectorError::Invalid(_))));
         Ok(())
     }
 }

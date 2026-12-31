@@ -1,13 +1,13 @@
 use std::num::NonZeroU32;
 
 use anyhow::Context as _;
-use myctx_plugin_api::{
-    Asked, Connection, Content, Draft, ItemRef, Items, ListedItem, Login, Page, Plugin,
-    PluginError, Preview, Query, Reason, Settings, Tested, Wish, Wording,
+use myctx_connector_api::{
+    Asked, Connection, Connector, ConnectorError, Content, Draft, ItemRef, Items, ListedItem,
+    Login, Page, Preview, Query, Reason, Settings, Tested, Wish, Wording,
 };
 use myctx_types::{
-    BoxFuture, ExternalKey, PaperlessDocumentRef, PaperlessLogin, PaperlessSettings, PluginKind,
-    PluginUuid,
+    BoxFuture, ConnectedAccountUuid, ConnectorKind, ExternalKey, PaperlessDocumentRef,
+    PaperlessLogin, PaperlessSettings,
 };
 use serde::Deserialize as _;
 use serde_json::{Map, Value};
@@ -19,17 +19,17 @@ use crate::server::Server;
 use crate::settings::{settings_of, validate_and_normalize};
 
 static WORDING: Wording = Wording {
-    paused: "Paperless-ngx plugin is paused; enable it in Settings before accessing documents.",
+    paused: "The connected Paperless-ngx server is paused; enable it in Settings before accessing documents.",
     login_locked: "Unable to unlock saved Paperless-ngx credentials.",
     login_lost: "Unable to decrypt existing Paperless-ngx credentials; please enter a new API token.",
     login_for_other_server: "API token must be re-entered when changing Paperless-ngx server URL.",
     login_changed_field: "token_rotated",
 };
 
-pub struct PaperlessPlugin;
+pub struct PaperlessConnector;
 
 /// What every call needs.
-async fn open(connection: &Connection<'_>) -> Result<(PaperlessSettings, Server), PluginError> {
+async fn open(connection: &Connection<'_>) -> Result<(PaperlessSettings, Server), ConnectorError> {
     let settings: PaperlessSettings = connection.settings()?;
     let server = Server::connect(
         &settings.base_url,
@@ -40,33 +40,33 @@ async fn open(connection: &Connection<'_>) -> Result<(PaperlessSettings, Server)
     Ok((settings, server))
 }
 
-impl Plugin for PaperlessPlugin {
-    fn kind(&self) -> PluginKind {
-        PluginKind::Paperless
+impl Connector for PaperlessConnector {
+    fn kind(&self) -> ConnectorKind {
+        ConnectorKind::Paperless
     }
 
     fn wording(&self) -> &'static Wording {
         &WORDING
     }
 
-    fn check_settings(&self, entered: Value) -> Result<Settings, PluginError> {
+    fn check_settings(&self, entered: Value) -> Result<Settings, ConnectorError> {
         let mut settings: PaperlessSettings = serde_json::from_value(entered).map_err(|err| {
-            PluginError::Invalid(format!("Invalid Paperless-ngx settings: {err}."))
+            ConnectorError::Invalid(format!("Invalid Paperless-ngx settings: {err}."))
         })?;
         validate_and_normalize(&mut settings)?;
         settings_of(&settings)
     }
 
-    fn read_settings(&self, saved: Value) -> Result<Settings, PluginError> {
+    fn read_settings(&self, saved: Value) -> Result<Settings, ConnectorError> {
         let settings = serde_json::from_value(saved).map_err(|err| {
-            anyhow::anyhow!("invalid ingest.plugins.config Paperless JSON: {err}")
+            anyhow::anyhow!("invalid ingest.connected_accounts.config Paperless JSON: {err}")
         })?;
         settings_of(&settings)
     }
 
-    fn check_login(&self, entered: &Login) -> Result<Login, PluginError> {
+    fn check_login(&self, entered: &Login) -> Result<Login, ConnectorError> {
         let login: PaperlessLogin = entered.read().map_err(|_other_fields| {
-            PluginError::Invalid("A Paperless-ngx server needs an API token.".to_owned())
+            ConnectorError::Invalid("A Paperless-ngx server needs an API token.".to_owned())
         })?;
         authorization(&login)?;
         Login::of(&login)
@@ -75,7 +75,7 @@ impl Plugin for PaperlessPlugin {
     fn test<'a>(
         &'a self,
         connection: &'a Connection<'a>,
-    ) -> BoxFuture<'a, Result<Tested, PluginError>> {
+    ) -> BoxFuture<'a, Result<Tested, ConnectorError>> {
         Box::pin(async move {
             let (_, server) = open(connection).await?;
             let (document_count, tags) = server.count_and_tags().await?;
@@ -91,9 +91,9 @@ impl Plugin for PaperlessPlugin {
         })
     }
 
-    fn explain(&self, err: &PluginError) -> &'static str {
+    fn explain(&self, err: &ConnectorError) -> &'static str {
         match err {
-            PluginError::Unavailable(failure) => match failure.reason {
+            ConnectorError::Unavailable(failure) => match failure.reason {
                 Reason::TimedOut => "Paperless-ngx connection timed out.",
                 Reason::LoginRefused => {
                     "Paperless-ngx rejected the API token. Check credentials in Settings."
@@ -103,18 +103,18 @@ impl Plugin for PaperlessPlugin {
                 }
                 Reason::Tls | Reason::Other => "Unable to connect to Paperless-ngx server.",
             },
-            PluginError::TooLarge(_) => "Paperless-ngx response exceeded size limit.",
-            PluginError::Invalid(_) => {
+            ConnectorError::TooLarge(_) => "Paperless-ngx response exceeded size limit.",
+            ConnectorError::Invalid(_) => {
                 "Check the URL and the API token of Paperless-ngx in Settings. The URL must start with https, unless the server allows its private host. If you change the URL, enter the API token again."
             }
-            PluginError::Refused(_) => {
+            ConnectorError::Refused(_) => {
                 "Paperless-ngx or a proxy in front of it does not allow this. Check the rights of the user of the API token, and the proxy if there is one."
             }
-            PluginError::Validation(_)
-            | PluginError::NotFound
-            | PluginError::Changed(_)
-            | PluginError::WrongFile(_)
-            | PluginError::Other(_) => "Temporarily unable to read this Paperless-ngx server.",
+            ConnectorError::Validation(_)
+            | ConnectorError::NotFound
+            | ConnectorError::Changed(_)
+            | ConnectorError::WrongFile(_)
+            | ConnectorError::Other(_) => "Temporarily unable to read this Paperless-ngx server.",
         }
     }
 
@@ -123,7 +123,7 @@ impl Plugin for PaperlessPlugin {
     }
 }
 
-impl Items for PaperlessPlugin {
+impl Items for PaperlessConnector {
     fn key_prefixes(&self) -> &'static [&'static str] {
         &["paperless"]
     }
@@ -132,11 +132,13 @@ impl Items for PaperlessPlugin {
         &'a self,
         connection: &'a Connection<'a>,
         query: &'a Query,
-    ) -> BoxFuture<'a, Result<Page, PluginError>> {
+    ) -> BoxFuture<'a, Result<Page, ConnectorError>> {
         Box::pin(async move {
             let place = match &query.after {
                 Some(after) => Place::deserialize(after).map_err(|err| {
-                    PluginError::Invalid(format!("This is no place in a list of documents: {err}."))
+                    ConnectorError::Invalid(format!(
+                        "This is no place in a list of documents: {err}."
+                    ))
                 })?,
                 None => Place {
                     page: NonZeroU32::MIN,
@@ -172,7 +174,7 @@ impl Items for PaperlessPlugin {
         &'a self,
         connection: &'a Connection<'a>,
         item: &'a ItemRef,
-    ) -> BoxFuture<'a, Result<Preview, PluginError>> {
+    ) -> BoxFuture<'a, Result<Preview, ConnectorError>> {
         Box::pin(async move {
             let PaperlessDocumentRef { doc_id } = item.read()?;
             let (_, server) = open(connection).await?;
@@ -202,15 +204,15 @@ impl Items for PaperlessPlugin {
         connection: &'a Connection<'a>,
         asked: &'a Asked,
         wish: &'a Wish,
-    ) -> BoxFuture<'a, Result<Draft<'a>, PluginError>> {
+    ) -> BoxFuture<'a, Result<Draft<'a>, ConnectorError>> {
         Box::pin(async move {
             let Asked::One(item) = asked else {
-                return Err(PluginError::Invalid(
+                return Err(ConnectorError::Invalid(
                     "A Paperless-ngx server has no conversations.".to_owned(),
                 ));
             };
             if wish.only_files.is_some() {
-                return Err(PluginError::Invalid(
+                return Err(ConnectorError::Invalid(
                     "`attachment_indices` is only for a mail.".to_owned(),
                 ));
             }
@@ -238,17 +240,24 @@ impl Items for PaperlessPlugin {
         })
     }
 
-    fn key(&self, plugin: PluginUuid, item: &ItemRef) -> Result<Option<ExternalKey>, PluginError> {
+    fn key(
+        &self,
+        connected_account: ConnectedAccountUuid,
+        item: &ItemRef,
+    ) -> Result<Option<ExternalKey>, ConnectorError> {
         let PaperlessDocumentRef { doc_id } = item.read()?;
-        key(plugin, doc_id).map(Some)
+        key(connected_account, doc_id).map(Some)
     }
 }
 
-fn listed(plugin: PluginUuid, document: Document) -> Result<ListedItem, PluginError> {
+fn listed(
+    connected_account: ConnectedAccountUuid,
+    document: Document,
+) -> Result<ListedItem, ConnectorError> {
     let doc_id = document.doc_id;
     Ok(ListedItem {
         item: ItemRef::of(&PaperlessDocumentRef { doc_id })?,
-        key: Some(key(plugin, doc_id)?),
+        key: Some(key(connected_account, doc_id)?),
         title: document.title,
         from: document.details.correspondent.clone().unwrap_or_default(),
         to: String::new(),
@@ -265,16 +274,16 @@ fn listed(plugin: PluginUuid, document: Document) -> Result<ListedItem, PluginEr
 
 #[cfg(test)]
 mod tests {
-    use myctx_plugin_api::Limits;
-    use myctx_types::{PluginName, SyncMode};
+    use myctx_connector_api::Limits;
+    use myctx_types::{ConnectedAccountName, SyncMode};
 
     use super::*;
     use crate::fake_server::{TOKEN, address_of};
 
     #[test]
     fn a_key_names_the_connection_and_the_document() -> anyhow::Result<()> {
-        let server = PluginUuid::now_v7();
-        let key = |item: Value| PaperlessPlugin.key(server, &ItemRef::of(&item)?);
+        let server = ConnectedAccountUuid::now_v7();
+        let key = |item: Value| PaperlessConnector.key(server, &ItemRef::of(&item)?);
         let expected = format!("paperless:{}:418", server.as_uuid().simple());
         let found = key(serde_json::json!({ "doc_id": 418 }))?.context("no key")?;
         assert_eq!(found.as_str(), expected);
@@ -290,7 +299,7 @@ mod tests {
 
     #[test]
     fn checked_settings_are_read_again_as_they_were() -> anyhow::Result<()> {
-        let checked = PaperlessPlugin.check_settings(serde_json::json!({
+        let checked = PaperlessConnector.check_settings(serde_json::json!({
             "base_url": "https://paperless.example.com///",
             "default_tags": ["Taxes"],
             "include_tags": ["Important", "important"],
@@ -309,7 +318,7 @@ mod tests {
         assert_eq!(checked.endpoint, "paperless:https://paperless.example.com");
         assert_eq!(checked.sync_mode, SyncMode::Manual);
         assert_eq!(
-            PaperlessPlugin.read_settings(checked.saved.clone())?,
+            PaperlessConnector.read_settings(checked.saved.clone())?,
             checked
         );
         Ok(())
@@ -320,9 +329,9 @@ mod tests {
         let mailbox = Login::of(&serde_json::json!({
             "username": "alice@example.com", "password": "horse-battery"
         }))?;
-        let refused = PaperlessPlugin.check_login(&mailbox);
+        let refused = PaperlessConnector.check_login(&mailbox);
         assert!(
-            matches!(&refused, Err(PluginError::Invalid(text)) if !text.contains("horse-battery")),
+            matches!(&refused, Err(ConnectorError::Invalid(text)) if !text.contains("horse-battery")),
             "{refused:?}"
         );
         Ok(())
@@ -351,12 +360,12 @@ mod tests {
         })
         .await?;
         let settings =
-            PaperlessPlugin.check_settings(serde_json::json!({ "base_url": base_url }))?;
+            PaperlessConnector.check_settings(serde_json::json!({ "base_url": base_url }))?;
         // An older login can have spaces around the token.
         let login = Login::of(&serde_json::json!({ "api_token": format!(" {TOKEN} ") }))?;
         let connection = Connection {
             id: "01a2d000-0000-7000-8000-000000000051".parse()?,
-            name: &PluginName::try_new("Scans")?,
+            name: &ConnectedAccountName::try_new("Scans")?,
             settings: &settings.saved,
             login: &login,
             limits: &Limits {
@@ -370,7 +379,7 @@ mod tests {
             limit: 2,
             ..Query::default()
         };
-        let first = PaperlessPlugin.list(&connection, &query(None)).await?;
+        let first = PaperlessConnector.list(&connection, &query(None)).await?;
         let row = first.items.into_iter().next().context("no row")?;
         assert_eq!(row.key.as_ref().map(ExternalKey::as_str), Some(KEY));
         assert_eq!(row.from, "Oakwood Realty");
@@ -379,7 +388,7 @@ mod tests {
         assert_eq!(address.as_deref(), Some("paperless:doc/418"));
         let second = first.next;
         assert_eq!(second, Some(serde_json::json!({ "page": 2, "size": 2 })));
-        let third = PaperlessPlugin
+        let third = PaperlessConnector
             .list(&connection, &query(second))
             .await?
             .next;
@@ -392,7 +401,7 @@ mod tests {
             ..Wish::default()
         };
         let (with_pdf, without) = (wish(true), wish(false));
-        let mut draft = PaperlessPlugin
+        let mut draft = PaperlessConnector
             .fetch(&connection, &asked, &with_pdf)
             .await?;
         assert_eq!(draft.external_key.as_str(), KEY);
@@ -437,14 +446,16 @@ mod tests {
             },
             ..connection
         };
-        let mut draft = PaperlessPlugin.fetch(&small, &asked, &with_pdf).await?;
+        let mut draft = PaperlessConnector.fetch(&small, &asked, &with_pdf).await?;
         let file = draft.files.pop().context("no file")?;
         let Content::Download(download) = file.content else {
             anyhow::bail!("expected a download");
         };
-        assert!(matches!(download.await, Err(PluginError::TooLarge(_))));
+        assert!(matches!(download.await, Err(ConnectorError::TooLarge(_))));
 
-        let mut link = PaperlessPlugin.fetch(&connection, &asked, &without).await?;
+        let mut link = PaperlessConnector
+            .fetch(&connection, &asked, &without)
+            .await?;
         let file = link.files.pop().context("no file")?;
         assert_eq!(file.description, "Paperless-ngx document reference");
         assert!(matches!(file.content, Content::Elsewhere));
@@ -453,8 +464,8 @@ mod tests {
 
     #[test]
     fn the_saved_login_keeps_its_form() -> anyhow::Result<()> {
-        let login =
-            PaperlessPlugin.check_login(&Login::of(&serde_json::json!({ "api_token": "t" }))?)?;
+        let login = PaperlessConnector
+            .check_login(&Login::of(&serde_json::json!({ "api_token": "t" }))?)?;
         assert_eq!(login.as_json(), br#"{"api_token":"t"}"#);
         Ok(())
     }

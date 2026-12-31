@@ -4,7 +4,7 @@ crates/myctx-blobs/tests
 server/myctx-api-tests/tests
 server/myctx-transfers/tests
 server/myctx-search/tests
-server/myctx-plugin-host/tests
+server/myctx-connector-host/tests
 server/myctx/tests
 server/myctx-admin/tests
 webapp/myctx-browser-tests/tests

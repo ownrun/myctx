@@ -3,8 +3,9 @@ use jiff::civil::Date;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_secret::SecretText;
 use myctx_types::{
-    EmailImportStatus, ExternalKey, ImportEmailStatus, PluginItem, PluginKind, PluginName,
-    PluginStatusFilter, PluginUuid, RecordUuid, SyncMode, SyncPart,
+    ConnectedAccountItem, ConnectedAccountName, ConnectedAccountStatusFilter, ConnectedAccountUuid,
+    ConnectorKind, EmailImportStatus, ExternalKey, ImportEmailStatus, RecordUuid, SyncMode,
+    SyncPart,
 };
 use nutype::nutype;
 use schemars::JsonSchema;
@@ -13,10 +14,10 @@ use strum::IntoStaticStr;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SearchPluginItemsInput {
+pub struct SearchAccountItemsInput {
     /// Default all.
-    pub plugin_id: Option<String>,
-    pub kind: Option<PluginKind>,
+    pub account_id: Option<String>,
+    pub kind: Option<ConnectorKind>,
     pub query: Option<String>,
     /// IMAP only.
     pub folder: Option<String>,
@@ -25,7 +26,7 @@ pub struct SearchPluginItemsInput {
     pub since: Option<String>,
     /// Exclusive.
     pub before: Option<String>,
-    pub status: Option<PluginStatusFilter>,
+    pub status: Option<ConnectedAccountStatusFilter>,
     /// `next_cursor`, with the same inputs.
     pub cursor: Option<String>,
     /// 1..=30 (default 15).
@@ -34,7 +35,7 @@ pub struct SearchPluginItemsInput {
 
 #[derive(Debug, Serialize)]
 pub struct EmailSearchThreadMember {
-    pub item: PluginItem,
+    pub item: ConnectedAccountItem,
     pub from: String,
     pub subject: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -49,11 +50,11 @@ pub struct EmailSearchThreadMember {
 }
 
 #[derive(Debug, Serialize)]
-pub struct PluginSearchHit {
-    pub plugin_id: PluginUuid,
-    pub plugin_name: PluginName,
-    pub kind: PluginKind,
-    pub item: PluginItem,
+pub struct ConnectedAccountSearchHit {
+    pub account_id: ConnectedAccountUuid,
+    pub account_name: ConnectedAccountName,
+    pub kind: ConnectorKind,
+    pub item: ConnectedAccountItem,
     pub import_status: EmailImportStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_document_id: Option<RecordUuid>,
@@ -107,10 +108,10 @@ pub struct ScanHit {
 }
 
 #[derive(Debug, Serialize)]
-pub struct SearchPluginStatus {
-    pub plugin_id: PluginUuid,
-    pub plugin_name: PluginName,
-    pub kind: PluginKind,
+pub struct SearchConnectedAccountStatus {
+    pub account_id: ConnectedAccountUuid,
+    pub account_name: ConnectedAccountName,
+    pub kind: ConnectorKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<SyncPart>,
     pub ok: bool,
@@ -121,17 +122,17 @@ pub struct SearchPluginStatus {
 }
 
 #[derive(Debug, Serialize)]
-pub struct SearchPluginItemsOutput {
-    pub plugins: Vec<SearchPluginStatus>,
+pub struct SearchAccountItemsOutput {
+    pub connected_accounts: Vec<SearchConnectedAccountStatus>,
     /// Can be empty although there is a next page, because of `status`.
-    pub items: Vec<PluginSearchHit>,
+    pub items: Vec<ConnectedAccountSearchHit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetPluginItemInput {
+pub struct GetAccountItemInput {
     /// From a search.
     pub item: String,
     /// 100..=40000 (default 8000).
@@ -149,10 +150,10 @@ pub struct EmailAttachmentSummary {
 }
 
 #[derive(Debug, Serialize)]
-pub struct GetPluginItemOutput {
-    pub plugin_id: PluginUuid,
-    pub plugin_name: PluginName,
-    pub kind: PluginKind,
+pub struct GetAccountItemOutput {
+    pub account_id: ConnectedAccountUuid,
+    pub account_name: ConnectedAccountName,
+    pub kind: ConnectorKind,
     pub text: String,
     pub text_total_chars: usize,
     pub text_truncated: bool,
@@ -208,7 +209,7 @@ pub struct ScanItem {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ImportPluginItemsInput {
+pub struct ImportAccountItemsInput {
     /// One, or the mails of one thread as one document (max 25).
     pub items: Vec<String>,
     pub space: Option<String>,
@@ -227,8 +228,8 @@ pub struct ImportPluginItemsInput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ImportPluginItemsOutput {
-    pub kind: PluginKind,
+pub struct ImportAccountItemsOutput {
+    pub kind: ConnectorKind,
     pub outcome: ImportEmailStatus,
     pub id: RecordUuid,
     pub space: String,
@@ -250,7 +251,7 @@ pub struct ImportPluginItemsOutput {
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 #[schemars(inline)]
-pub enum ManagePluginAction {
+pub enum ManageConnectedAccountAction {
     SetupLink,
     Sync,
     Test,
@@ -258,7 +259,7 @@ pub enum ManagePluginAction {
     Undismiss,
 }
 
-impl ManagePluginAction {
+impl ManageConnectedAccountAction {
     pub fn as_str(self) -> &'static str {
         self.into()
     }
@@ -266,11 +267,11 @@ impl ManagePluginAction {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ManagePluginInput {
-    pub action: ManagePluginAction,
+pub struct ManageConnectedAccountInput {
+    pub action: ManageConnectedAccountAction,
     /// Not for `dismiss` and `undismiss`. `setup_link` takes nothing else with it.
-    pub plugin_id: Option<String>,
-    pub kind: Option<PluginKind>,
+    pub account_id: Option<String>,
+    pub kind: Option<ConnectorKind>,
     pub name: Option<String>,
     /// No secrets.
     pub host_or_url: Option<String>,
@@ -279,7 +280,7 @@ pub struct ManagePluginInput {
     /// Default `manual` (Feed triage); set `auto` only if user asks.
     pub sync_mode: Option<SyncMode>,
     pub enabled: Option<bool>,
-    /// To dismiss or undismiss, of one plugin.
+    /// To dismiss or undismiss, of one connected account.
     pub items: Option<Vec<String>>,
 }
 
@@ -288,7 +289,7 @@ pub struct ManagePluginInput {
 pub struct SetupUrl(SecretText);
 
 #[derive(Debug, Serialize)]
-pub struct ManagePluginSetupLinkOutput {
+pub struct ManageConnectedAccountSetupLinkOutput {
     pub action: &'static str,
     #[serde(serialize_with = "myctx_secret::expose_in_json")]
     pub url: SetupUrl,
@@ -299,9 +300,9 @@ pub struct ManagePluginSetupLinkOutput {
 
 /// The connection works.
 #[derive(Debug, Serialize)]
-pub struct ManagePluginTestOutput {
+pub struct ManageConnectedAccountTestOutput {
     pub action: &'static str,
-    pub plugin_id: PluginUuid,
+    pub account_id: ConnectedAccountUuid,
     /// All folders of the mailbox.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folders: Option<Vec<String>>,
@@ -310,10 +311,10 @@ pub struct ManagePluginTestOutput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ManagePluginSyncOutput {
+pub struct ManageConnectedAccountSyncOutput {
     pub action: &'static str,
-    pub plugin_id: PluginUuid,
-    pub plugin_name: PluginName,
+    pub account_id: ConnectedAccountUuid,
+    pub account_name: ConnectedAccountName,
     pub target_space: String,
     pub fetched_messages: u32,
     pub imported_documents: u32,
@@ -323,7 +324,7 @@ pub struct ManagePluginSyncOutput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ManagePluginTriageOutput {
+pub struct ManageConnectedAccountTriageOutput {
     pub action: &'static str,
     /// In the order of `items`.
     pub import_statuses: Vec<EmailImportStatus>,
@@ -387,7 +388,7 @@ mod tests {
 
     #[test]
     fn only_the_answer_shows_a_setup_link() -> anyhow::Result<()> {
-        let output = ManagePluginSetupLinkOutput {
+        let output = ManageConnectedAccountSetupLinkOutput {
             action: "create_setup_link",
             url: SetupUrl::new("https://example.com/?draft=secret".into()),
             expires_at: Timestamp::UNIX_EPOCH,

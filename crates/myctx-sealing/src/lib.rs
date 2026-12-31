@@ -5,7 +5,7 @@
 //! Three keys, each with one role:
 //!
 //! - **The data key** ([`DataKey`]) encrypts the texts of sensitive records, the descriptions of their uploads, and the
-//!   logins and other secrets of plugins. It is random, and the database holds it only as a [`SealedKey`], an `age` file
+//!   logins and other secrets of connected accounts. It is random, and the database holds it only as a [`SealedKey`], an `age` file
 //!   that the other two keys open. Only a [`SealedKey`] makes and opens it.
 //! - **The main key** opens the data key at each start of the server. It also proves that a server with
 //!   this key sealed it.

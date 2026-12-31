@@ -1,13 +1,15 @@
 use myctx_caller::ServiceError;
-pub use myctx_console_api::plugins::PluginPayload;
-use myctx_console_api::plugins::{ItemImportPayload, ItemSearchPayload, PluginForm};
-use myctx_plugin_host::store::{LoginChange, PluginChange};
-use myctx_plugin_host::sync::{EmailFeedRequest, ImportOptions, ImportRequest};
-use myctx_plugin_host::{Connections, Login, service_error};
+use myctx_connector_host::store::{ConnectedAccountChange, LoginChange};
+use myctx_connector_host::sync::{EmailFeedRequest, ImportOptions, ImportRequest};
+use myctx_connector_host::{Connections, Login, service_error};
+pub use myctx_console_api::connected_accounts::ConnectedAccountPayload;
+use myctx_console_api::connected_accounts::{
+    ConnectedAccountForm, ItemImportPayload, ItemSearchPayload,
+};
 use myctx_records::imports::ImportLink;
-use myctx_types::{AuditReason, ImapFolder, PluginKind, Tag};
+use myctx_types::{AuditReason, ConnectorKind, ImapFolder, Tag};
 
-use crate::options::PluginDefaults;
+use crate::options::ConnectedAccountDefaults;
 
 const MAX_EMAIL_SEARCH_TERM_CHARS: usize = 200;
 const DEFAULT_EMAIL_FEED_LIMIT: usize = 30;
@@ -16,7 +18,7 @@ const DEFAULT_EMAIL_PREVIEW_BODY_CHARS: usize = 20_000;
 const MIN_EMAIL_PREVIEW_BODY_CHARS: usize = 100;
 const MAX_EMAIL_PREVIEW_BODY_CHARS: usize = 50_000;
 const MAX_EMAIL_IMPORT_ATTACHMENT_INDICES: usize = 64;
-const DEFAULT_IMPORT_REASON: &str = "Import from a plugin in the console";
+const DEFAULT_IMPORT_REASON: &str = "Import from a connected account in the console";
 
 fn validate_email_search_term(
     raw: Option<&str>,
@@ -44,7 +46,7 @@ fn validate_email_search_term(
 
 pub fn parse_item_search(payload: ItemSearchPayload) -> Result<EmailFeedRequest, ServiceError> {
     Ok(EmailFeedRequest {
-        plugin_id: payload.plugin_id,
+        connected_account_id: payload.connected_account_id,
         kind: payload.kind,
         folder: payload
             .folder
@@ -103,14 +105,14 @@ pub fn parse_item_import(payload: ItemImportPayload) -> Result<ImportRequest, Se
 }
 
 /// A new connection needs its whole login. When one changes, an empty secret keeps the saved login.
-pub fn parse_plugin_payload(
+pub fn parse_connected_account_payload(
     connections: &Connections,
-    payload: PluginPayload,
-    defaults: &PluginDefaults,
+    payload: ConnectedAccountPayload,
+    defaults: &ConnectedAccountDefaults,
     is_new: bool,
-) -> Result<PluginChange, ServiceError> {
+) -> Result<ConnectedAccountChange, ServiceError> {
     let (kind, settings, login, has_secret, account) = match payload.system {
-        PluginForm::Imap {
+        ConnectedAccountForm::Imap {
             mut settings,
             mut login,
         } => {
@@ -119,22 +121,22 @@ pub fn parse_plugin_payload(
                 .min(defaults.max_initial_messages);
             login.username = login.username.trim().to_owned();
             (
-                PluginKind::Imap,
+                ConnectorKind::Imap,
                 serde_json::to_value(settings),
                 Login::of(&login),
                 !login.password.as_ref().expose().is_empty(),
                 Some(login.username.clone()),
             )
         }
-        PluginForm::Paperless { settings, login } => (
-            PluginKind::Paperless,
+        ConnectedAccountForm::Paperless { settings, login } => (
+            ConnectorKind::Paperless,
             serde_json::to_value(settings),
             Login::of(&login),
             !login.api_token.as_ref().expose().is_empty(),
             None,
         ),
-        PluginForm::Bitwarden { settings, login } => (
-            PluginKind::Bitwarden,
+        ConnectedAccountForm::Bitwarden { settings, login } => (
+            ConnectorKind::Bitwarden,
             serde_json::to_value(settings),
             Login::of(&login),
             !login.client_id.as_ref().expose().is_empty()
@@ -148,7 +150,7 @@ pub fn parse_plugin_payload(
     } else {
         LoginChange::Keep { account }
     };
-    Ok(PluginChange {
+    Ok(ConnectedAccountChange {
         name: payload.name,
         kind,
         settings: connections.check_settings(kind, settings)?,

@@ -7,7 +7,7 @@ mod state;
 
 use leptos::prelude::*;
 use myctx_console_api::auth::MeResponse;
-use myctx_console_api::plugins::PluginDefaultsView;
+use myctx_console_api::connected_accounts::ConnectedAccountDefaultsView;
 use myctx_types::{ArchivedFilter, RecordKind, SpaceName};
 
 use self::auth_views::{AuthErrorShell, AuthLoadingShell, FlashBanner, SignedOutShell};
@@ -85,12 +85,12 @@ pub fn App() -> impl IntoView {
         apply_theme(state.theme.get());
     });
 
-    // Auto-expand connected plugins in the rail when navigating to a specific feed plugin.
+    // Auto-expand connected accounts in the rail when navigating to a specific feed connected account.
     Effect::new(move || {
         if matches!(
             state.route.get(),
             ConsoleRoute::Feed {
-                plugin: Some(_),
+                connected_account: Some(_),
                 ..
             }
         ) {
@@ -106,8 +106,8 @@ pub fn App() -> impl IntoView {
             let still_matches = matches!(
                 cur,
                 ConsoleRoute::Settings(SettingsRoute {
-                    tab: SettingsTab::Plugins,
-                    plugin: Some(target),
+                    tab: SettingsTab::ConnectedAccounts,
+                    connected_account: Some(target),
                     ..
                 }) if target == bound.target
             );
@@ -137,7 +137,7 @@ pub fn App() -> impl IntoView {
                 display_name,
                 target_space,
                 csrf_token,
-                plugins_enabled,
+                connectors_enabled,
                 oidc_display_name,
                 uploads,
                 trash_days,
@@ -164,11 +164,11 @@ pub fn App() -> impl IntoView {
                     target_space,
                     api: ConsoleApi::new(csrf_token.clone()),
                     csrf_token,
-                    plugins_enabled,
+                    connectors_enabled,
                     oidc_display_name,
                     uploads,
                     trash_days: TrashDays(trash_days),
-                    plugin_defaults: defaults.unwrap_or(PluginDefaultsView {
+                    connected_account_defaults: defaults.unwrap_or(ConnectedAccountDefaultsView {
                         max_initial_messages: 50,
                         poll_interval: std::time::Duration::from_secs(300),
                     }),
@@ -182,10 +182,10 @@ pub fn App() -> impl IntoView {
 #[component]
 fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView {
     let on_signed_out = Callback::new({
-        let plugins_enabled = session.plugins_enabled;
+        let connectors_enabled = session.connectors_enabled;
         let oidc_name = session.oidc_display_name.clone();
         move |logout_url: Option<String>| {
-            state.complete_sign_out(plugins_enabled, oidc_name.clone(), logout_url);
+            state.complete_sign_out(connectors_enabled, oidc_name.clone(), logout_url);
         }
     });
     let handle_rail_logout = make_rail_logout_callback(state, session.api.clone(), on_signed_out);
@@ -209,12 +209,18 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
             .filter(|space| !read_only(space))
             .collect()
     });
-    let plugins_enabled = session.plugins_enabled;
-    let can_import = Signal::derive(move || plugins_enabled && !state.feed_plugins().is_empty());
-    let has_plugin_errors =
-        Signal::derive(move || state.plugins.get().iter().any(|s| s.last_error.is_some()));
+    let connectors_enabled = session.connectors_enabled;
+    let can_import =
+        Signal::derive(move || connectors_enabled && !state.feed_connected_accounts().is_empty());
+    let has_connected_account_errors = Signal::derive(move || {
+        state
+            .connected_accounts
+            .get()
+            .iter()
+            .any(|s| s.last_error.is_some())
+    });
     let is_settings_rail = Memo::new(move |_| state.route.get().is_settings_rail_route());
-    let feed_icon = Signal::derive(move || feed_icon(&state.feed_plugins()));
+    let feed_icon = Signal::derive(move || feed_icon(&state.feed_connected_accounts()));
 
     let is_desktop_rail = Signal::derive(move || !state.is_mobile.get());
     let show_rail_expand =
@@ -253,10 +259,10 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
                 ..
             } => "Archived".to_string(),
             ListFilter {
-                plugin_prefix: Some(pref),
+                connected_account_prefix: Some(pref),
                 ..
             } => state
-                .plugins
+                .connected_accounts
                 .get()
                 .into_iter()
                 .find(|s| {
@@ -265,7 +271,7 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
                         .to_string()
                         .starts_with(pref.as_str())
                 })
-                .map_or_else(|| "Email plugin".to_string(), |s| s.name),
+                .map_or_else(|| "Connected mailbox".to_string(), |s| s.name),
             ListFilter { kind, .. } => match kind {
                 None => "All spaces".to_string(),
                 Some(RecordKind::Document) => "Documents".to_string(),
@@ -287,7 +293,7 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
         ConsoleRoute::Circles { .. } => "Circles".to_string(),
         ConsoleRoute::Settings(s) => match s.tab {
             SettingsTab::Account => "Account".to_string(),
-            SettingsTab::Plugins => "Plugins".to_string(),
+            SettingsTab::ConnectedAccounts => "ConnectedAccounts".to_string(),
             SettingsTab::Agents => "Assistants".to_string(),
         },
     });
@@ -315,8 +321,8 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
                     view! {
                         <SettingsRail
                             state=state
-                            plugins_enabled=plugins_enabled
-                            has_plugin_errors=has_plugin_errors
+                            connectors_enabled=connectors_enabled
+                            has_connected_account_errors=has_connected_account_errors
                             on_logout=handle_rail_logout
                         />
                     }
@@ -332,7 +338,7 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
                             drawer_mode=false
                             is_settings_rail=is_settings_rail
                             can_import=can_import
-                            has_plugin_errors=has_plugin_errors
+                            has_connected_account_errors=has_connected_account_errors
                             feed_icon=feed_icon
                         />
                     }
@@ -384,7 +390,7 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
                             <MobileSettingsDirectory
                                 state=state
                                 session=session_mobile_dir.clone()
-                                has_plugin_errors=has_plugin_errors
+                                has_connected_account_errors=has_connected_account_errors
                                 on_logout=handle_rail_logout
                             />
                         </Show>
@@ -413,7 +419,7 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
                             drawer_mode=true
                             is_settings_rail=is_settings_rail
                             can_import=can_import
-                            has_plugin_errors=has_plugin_errors
+                            has_connected_account_errors=has_connected_account_errors
                             feed_icon=feed_icon
                         />
                     </div>

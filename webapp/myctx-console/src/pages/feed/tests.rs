@@ -1,22 +1,22 @@
 use std::collections::HashSet;
 
 use myctx_console_api::Timestamp;
-use myctx_console_api::plugins::{
-    EmailFeedHitView, EmailFeedPluginStatusView, EmailImportStatusWire, EmailThreadMemberView,
-    PluginKindWire,
+use myctx_console_api::connected_accounts::{
+    ConnectorKindWire, EmailFeedConnectedAccountStatusView, EmailFeedHitView,
+    EmailImportStatusWire, EmailThreadMemberView,
 };
-use myctx_types::{ExternalKey, PluginItem, PluginUuid, RecordUuid, SpaceName};
+use myctx_types::{ConnectedAccountItem, ConnectedAccountUuid, ExternalKey, RecordUuid, SpaceName};
 use uuid::Uuid;
 
 use super::*;
 use crate::systems::{feed_sender, is_email_chain};
 
-fn sample_plugin_id() -> anyhow::Result<PluginUuid> {
-    Ok(PluginUuid::from_non_nil(Uuid::from_u128(1))?)
+fn sample_connected_account_id() -> anyhow::Result<ConnectedAccountUuid> {
+    Ok(ConnectedAccountUuid::from_non_nil(Uuid::from_u128(1))?)
 }
 
-fn item(id: u32) -> anyhow::Result<PluginItem> {
-    Ok(PluginItem::try_new(format!("item-{id}"))?)
+fn item(id: u32) -> anyhow::Result<ConnectedAccountItem> {
+    Ok(ConnectedAccountItem::try_new(format!("item-{id}"))?)
 }
 
 fn mail(id: u32, status: EmailImportStatusWire) -> anyhow::Result<EmailThreadMemberView> {
@@ -35,13 +35,13 @@ fn mail(id: u32, status: EmailImportStatusWire) -> anyhow::Result<EmailThreadMem
 }
 
 fn sample_hit(
-    kind: PluginKindWire,
+    kind: ConnectorKindWire,
     id: u32,
     status: EmailImportStatusWire,
 ) -> anyhow::Result<EmailFeedHitView> {
     Ok(EmailFeedHitView {
-        plugin_id: sample_plugin_id()?,
-        plugin_name: "Personal Gmail".to_string(),
+        connected_account_id: sample_connected_account_id()?,
+        connected_account_name: "Personal Gmail".to_string(),
         kind,
         item: item(id)?,
         from: "\"Lee\" <lee@example.com>".to_string(),
@@ -56,7 +56,7 @@ fn sample_hit(
         import_status: status,
         existing_document_id: None,
         existing_space: None,
-        correspondent: (kind == PluginKindWire::Paperless).then(|| "City Clinic".to_string()),
+        correspondent: (kind == ConnectorKindWire::Paperless).then(|| "City Clinic".to_string()),
         document_type: None,
         paperless_tags: None,
         original_file_name: None,
@@ -88,7 +88,7 @@ fn bounded_thread_import_updates_only_submitted_members_and_preserves_existing_d
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let mut hit = sample_hit(PluginKindWire::Imap, 26, EmailImportStatusWire::New)?;
+    let mut hit = sample_hit(ConnectorKindWire::Imap, 26, EmailImportStatusWire::New)?;
     hit.thread_count = 26;
     hit.thread_messages = members;
 
@@ -137,13 +137,13 @@ fn bounded_thread_import_updates_only_submitted_members_and_preserves_existing_d
 
 #[test]
 fn feed_helpers_handle_senders_thread_status_and_filters() -> anyhow::Result<()> {
-    let imap = sample_hit(PluginKindWire::Imap, 1, EmailImportStatusWire::New)?;
+    let imap = sample_hit(ConnectorKindWire::Imap, 1, EmailImportStatusWire::New)?;
     let pl = sample_hit(
-        PluginKindWire::Paperless,
+        ConnectorKindWire::Paperless,
         2,
         EmailImportStatusWire::Imported,
     )?;
-    let dismissed = sample_hit(PluginKindWire::Imap, 3, EmailImportStatusWire::Dismissed)?;
+    let dismissed = sample_hit(ConnectorKindWire::Imap, 3, EmailImportStatusWire::Dismissed)?;
 
     assert_eq!(feed_sender(&imap), "Lee");
     assert_eq!(feed_sender(&pl), "City Clinic");
@@ -232,21 +232,21 @@ fn custom_import_fields_validate_space_title_relation_and_note() -> anyhow::Resu
 #[test]
 fn default_attachment_selection_skips_inline_and_non_importable_attachments() {
     let atts = vec![
-        myctx_console_api::plugins::EmailAttachmentMetaView {
+        myctx_console_api::connected_accounts::EmailAttachmentMetaView {
             filename: "invoice.pdf".to_string(),
             mime_type: "application/pdf".to_string(),
             size_bytes: 1024,
             importable: true,
             is_inline: false,
         },
-        myctx_console_api::plugins::EmailAttachmentMetaView {
+        myctx_console_api::connected_accounts::EmailAttachmentMetaView {
             filename: "logo.png".to_string(),
             mime_type: "image/png".to_string(),
             size_bytes: 512,
             importable: true,
             is_inline: true,
         },
-        myctx_console_api::plugins::EmailAttachmentMetaView {
+        myctx_console_api::connected_accounts::EmailAttachmentMetaView {
             filename: "archive.zip".to_string(),
             mime_type: "application/zip".to_string(),
             size_bytes: 2048,
@@ -277,11 +277,11 @@ fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() -
 {
     let today_ts: Timestamp = "2026-12-20T12:00:00Z".parse()?;
     let earlier_ts: Timestamp = "2026-01-01T00:00:00Z".parse()?;
-    let mut first = sample_hit(PluginKindWire::Imap, 10, EmailImportStatusWire::New)?;
+    let mut first = sample_hit(ConnectorKindWire::Imap, 10, EmailImportStatusWire::New)?;
     first.date = Some(today_ts);
-    let mut second = sample_hit(PluginKindWire::Imap, 11, EmailImportStatusWire::Imported)?;
+    let mut second = sample_hit(ConnectorKindWire::Imap, 11, EmailImportStatusWire::Imported)?;
     second.date = Some(today_ts);
-    let mut third = sample_hit(PluginKindWire::Imap, 12, EmailImportStatusWire::New)?;
+    let mut third = sample_hit(ConnectorKindWire::Imap, 12, EmailImportStatusWire::New)?;
     third.date = Some(earlier_ts);
 
     let entries = build_feed_list_entries_with(vec![first, second, third], |date| {
@@ -325,11 +325,11 @@ fn build_feed_list_entries_disambiguates_non_monotonic_repeated_group_headers() 
 {
     let today_ts: Timestamp = "2026-12-20T12:00:00Z".parse()?;
     let earlier_ts: Timestamp = "2026-01-01T00:00:00Z".parse()?;
-    let mut first = sample_hit(PluginKindWire::Imap, 10, EmailImportStatusWire::New)?;
+    let mut first = sample_hit(ConnectorKindWire::Imap, 10, EmailImportStatusWire::New)?;
     first.date = Some(today_ts);
-    let mut second = sample_hit(PluginKindWire::Imap, 11, EmailImportStatusWire::New)?;
+    let mut second = sample_hit(ConnectorKindWire::Imap, 11, EmailImportStatusWire::New)?;
     second.date = Some(earlier_ts);
-    let mut third = sample_hit(PluginKindWire::Imap, 12, EmailImportStatusWire::New)?;
+    let mut third = sample_hit(ConnectorKindWire::Imap, 12, EmailImportStatusWire::New)?;
     third.date = Some(today_ts);
 
     let entries = build_feed_list_entries_with(vec![first, second, third], |date| {
@@ -357,7 +357,7 @@ fn build_feed_list_entries_disambiguates_non_monotonic_repeated_group_headers() 
 
 #[test]
 fn feed_list_key_changes_when_partial_thread_member_is_imported() -> anyhow::Result<()> {
-    let mut before = sample_hit(PluginKindWire::Imap, 2, EmailImportStatusWire::New)?;
+    let mut before = sample_hit(ConnectorKindWire::Imap, 2, EmailImportStatusWire::New)?;
     before.thread_count = 2;
     before.thread_messages = vec![
         mail(1, EmailImportStatusWire::New)?,
@@ -393,9 +393,9 @@ fn feed_list_key_changes_when_partial_thread_member_is_imported() -> anyhow::Res
 
 #[test]
 fn triage_candidate_group_labels_paperless_keys_chains_and_thread_status() -> anyhow::Result<()> {
-    let h1 = sample_hit(PluginKindWire::Imap, 1, EmailImportStatusWire::New)?;
-    let h2 = sample_hit(PluginKindWire::Imap, 2, EmailImportStatusWire::New)?;
-    let h3 = sample_hit(PluginKindWire::Imap, 3, EmailImportStatusWire::New)?;
+    let h1 = sample_hit(ConnectorKindWire::Imap, 1, EmailImportStatusWire::New)?;
+    let h2 = sample_hit(ConnectorKindWire::Imap, 2, EmailImportStatusWire::New)?;
+    let h3 = sample_hit(ConnectorKindWire::Imap, 3, EmailImportStatusWire::New)?;
     let visible = vec![h1.clone(), h2.clone(), h3.clone()];
 
     // Advances to next item, falls back to previous when at end, and returns None if missing/solo.
@@ -406,7 +406,7 @@ fn triage_candidate_group_labels_paperless_keys_chains_and_thread_status() -> an
         None
     );
     assert_eq!(next_triage_candidate(&[], &h1.item), None);
-    let missing = sample_hit(PluginKindWire::Imap, 99, EmailImportStatusWire::New)?;
+    let missing = sample_hit(ConnectorKindWire::Imap, 99, EmailImportStatusWire::New)?;
     assert_eq!(next_triage_candidate(&visible, &missing.item), None);
 
     // Table group labels and non-finite date fallbacks.
@@ -445,7 +445,7 @@ fn triage_candidate_group_labels_paperless_keys_chains_and_thread_status() -> an
     // The feed names no messages of this one, so there is nothing to import without a preview.
     assert!(mails(&by_count).is_none());
     let mut scan = by_count;
-    scan.kind = PluginKindWire::Paperless;
+    scan.kind = ConnectorKindWire::Paperless;
     assert!(!is_email_chain(&scan));
     assert_eq!(chain_count(&scan), 1);
 
@@ -488,7 +488,7 @@ fn a_conversation_with_other_mails_is_another_row() -> anyhow::Result<()> {
     use EmailImportStatusWire::{Dismissed, New};
 
     let row = |mails: [(u32, EmailImportStatusWire); 2]| -> anyhow::Result<_> {
-        let mut hit = sample_hit(PluginKindWire::Imap, 2, EmailImportStatusWire::New)?;
+        let mut hit = sample_hit(ConnectorKindWire::Imap, 2, EmailImportStatusWire::New)?;
         hit.thread_count = 2;
         hit.thread_messages = mails
             .into_iter()
@@ -513,7 +513,7 @@ fn a_conversation_with_other_mails_is_another_row() -> anyhow::Result<()> {
 fn an_archived_conversation_leaves_its_new_mails_new() -> anyhow::Result<()> {
     use EmailImportStatusWire::{Archived, New};
 
-    let mut chain = sample_hit(PluginKindWire::Imap, 2, New)?;
+    let mut chain = sample_hit(ConnectorKindWire::Imap, 2, New)?;
     chain.thread_count = 2;
     chain.thread_messages = vec![mail(1, Archived)?, mail(2, New)?];
     let before = chain.clone();
@@ -526,12 +526,12 @@ fn an_archived_conversation_leaves_its_new_mails_new() -> anyhow::Result<()> {
 }
 
 #[test]
-fn a_later_page_keeps_the_warning_of_a_plugin_that_failed() -> anyhow::Result<()> {
+fn a_later_page_keeps_the_warning_of_a_connected_account_that_failed() -> anyhow::Result<()> {
     let status = |id: u128, error: Option<&str>| {
-        anyhow::Ok(EmailFeedPluginStatusView {
-            plugin_id: PluginUuid::from_non_nil(Uuid::from_u128(id))?,
-            plugin_name: format!("Mail {id}"),
-            kind: PluginKindWire::Imap,
+        anyhow::Ok(EmailFeedConnectedAccountStatusView {
+            connected_account_id: ConnectedAccountUuid::from_non_nil(Uuid::from_u128(id))?,
+            connected_account_name: format!("Mail {id}"),
+            kind: ConnectorKindWire::Imap,
             folder: None,
             ok: error.is_none(),
             error: error.map(str::to_owned),
@@ -540,7 +540,7 @@ fn a_later_page_keeps_the_warning_of_a_plugin_that_failed() -> anyhow::Result<()
         })
     };
     let mut known = vec![status(1, Some("offline"))?, status(2, None)?];
-    merge_plugin_statuses(&mut known, vec![status(2, Some("slow"))?]);
+    merge_connected_account_statuses(&mut known, vec![status(2, Some("slow"))?]);
     assert_eq!(
         known,
         [status(1, Some("offline"))?, status(2, Some("slow"))?]
@@ -552,14 +552,14 @@ fn a_later_page_keeps_the_warning_of_a_plugin_that_failed() -> anyhow::Result<()
 fn a_row_sends_the_items_of_its_mails_and_shows_their_new_statuses() -> anyhow::Result<()> {
     use EmailImportStatusWire::{Dismissed, Imported, New};
 
-    let mut single = sample_hit(PluginKindWire::Imap, 1, New)?;
+    let mut single = sample_hit(ConnectorKindWire::Imap, 1, New)?;
     assert_eq!(items_to_import(&single), [item(1)?]);
     assert_eq!(items_with_status(&single, New), [item(1)?]);
     apply_statuses(&mut single, &[item(1)?], &[Dismissed]);
     assert_eq!(single.import_status, Dismissed);
     assert!(items_with_status(&single, New).is_empty());
 
-    let mut chain = sample_hit(PluginKindWire::Imap, 3, New)?;
+    let mut chain = sample_hit(ConnectorKindWire::Imap, 3, New)?;
     chain.thread_count = 3;
     chain.thread_messages = vec![mail(1, New)?, mail(2, Imported)?, mail(3, New)?];
     assert_eq!(items_to_import(&chain), [item(1)?, item(2)?, item(3)?]);

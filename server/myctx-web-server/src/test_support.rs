@@ -5,15 +5,15 @@ use anyhow::Context as _;
 use myctx_access::Access;
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_caller::Caller;
+use myctx_connector_host::options::SyncOptions;
+use myctx_connector_host::{Connections, Connectors};
+use myctx_connector_imap::{LiveImapTransport, MailConnector};
+use myctx_connector_paperless::PaperlessConnector;
 use myctx_db::db::DbPools;
 use myctx_identity::options::{
     ClientAuthMethod, ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions,
 };
 use myctx_identity::{OAuthState, SignIns};
-use myctx_plugin_host::options::SyncOptions;
-use myctx_plugin_host::{Connections, Plugins};
-use myctx_plugin_imap::{LiveImapTransport, MailPlugin};
-use myctx_plugin_paperless::PaperlessPlugin;
 use myctx_records::Records;
 use myctx_records::changes::Changes;
 use myctx_schema_tests::{begin_role_tx, isolated};
@@ -29,7 +29,7 @@ use myctx_types::{
 use sqlx::postgres::PgPoolOptions;
 
 use crate::ConsoleState;
-use crate::options::{self, HttpOptions, PluginDefaults, SignInProvider};
+use crate::options::{self, ConnectedAccountDefaults, HttpOptions, SignInProvider};
 
 pub fn test_provider(id: &str, issuer: &str) -> anyhow::Result<ProviderOptions> {
     Ok(ProviderOptions {
@@ -106,7 +106,7 @@ pub fn test_options(oauth: &OAuthOptions) -> HttpOptions {
         file_request_timeout: Duration::from_secs(20),
         trash_days: 3,
         accepts_files: true,
-        plugin_defaults: PluginDefaults {
+        connected_account_defaults: ConnectedAccountDefaults {
             max_initial_messages: 40,
             poll_interval: Duration::from_mins(7),
         },
@@ -138,16 +138,19 @@ pub fn lazy_pools(db_url: &str) -> anyhow::Result<DbPools> {
     ))
 }
 
-pub fn test_plugins() -> Plugins {
-    Plugins::new([
-        Arc::new(MailPlugin::new(Arc::new(LiveImapTransport))) as _,
-        Arc::new(PaperlessPlugin) as _,
+pub fn test_connected_accounts() -> Connectors {
+    Connectors::new([
+        Arc::new(MailConnector::new(Arc::new(LiveImapTransport))) as _,
+        Arc::new(PaperlessConnector) as _,
     ])
 }
 
 /// Connections that only check settings. They need no database.
 pub fn test_connections() -> anyhow::Result<Connections> {
-    Ok(Connections::new(lazy_pools(TEST_DB_URL)?, test_plugins()))
+    Ok(Connections::new(
+        lazy_pools(TEST_DB_URL)?,
+        test_connected_accounts(),
+    ))
 }
 
 pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<ConsoleState> {
@@ -160,8 +163,8 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
         changes: Changes::new(pools.clone(), 3),
         search: Search::new(Arc::default(), pools.clone()),
         sign_ins: SignIns::new(pools.clone()),
-        connections: Connections::new(pools.clone(), test_plugins()),
-        plugins: None,
+        connections: Connections::new(pools.clone(), test_connected_accounts()),
+        connected_accounts: None,
         transfers: Arc::new(FileTransfers::new(
             Arc::new(test_file_options()),
             pools,
@@ -175,7 +178,7 @@ pub fn test_sync_options() -> SyncOptions {
         poll_tick: Duration::from_secs(11),
         max_message_bytes: 100_000,
         max_blob_bytes: 1_000_000,
-        max_plugins_per_user: 2,
+        max_connected_accounts_per_user: 2,
         allowed_private_hosts: Vec::new(),
     }
 }

@@ -65,7 +65,7 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
     assert_eq!(
         tools.len(),
         18,
-        "expected all unified MCP tools with plugins enabled"
+        "expected all unified MCP tools with connected accounts enabled"
     );
     let tools_json_bytes = serde_json::to_string(&list_rpc["result"]["tools"])?.len();
     assert!(
@@ -82,10 +82,10 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
         "manage_circle",
         "manage_record_access",
         "manage_record_links",
-        "search_plugin_items",
-        "get_plugin_item",
-        "import_plugin_items",
-        "manage_plugin",
+        "search_account_items",
+        "get_account_item",
+        "import_account_items",
+        "manage_connected_account",
         "search_passwords",
         "get_password",
     ]
@@ -104,20 +104,20 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
     assert_eq!(orient_out["selected_only"], false);
     let mut pages = json!({
         "trash": env.url("/?tab=trash"),
-        "plugins": env.url("/?tab=plugins"),
+        "connected_accounts": env.url("/?tab=connected-accounts"),
         "requests": env.url("/?tab=agents"),
         "assistants": env.url("/?tab=agents"),
         "actions": env.url("/?tab=actions"),
         "account": env.url("/?tab=auth"),
     });
     assert_eq!(orient_out["console_pages"], pages);
-    // This server has no plugins.
+    // This server has no connected accounts.
     let without = env
         .tool_on_replica(env.config.clone(), alice_jwt, "orient", json!({}))
         .await?;
     pages
         .as_object_mut()
-        .and_then(|pages| pages.remove("plugins"));
+        .and_then(|pages| pages.remove("connected_accounts"));
     assert_eq!(without["console_pages"], pages);
     assert_eq!(orient_out["use_plugins"], false);
     assert_eq!(orient_out["use_passwords"], false);

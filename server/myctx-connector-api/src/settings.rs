@@ -5,9 +5,9 @@ use myctx_types::{SyncMode, SyncPart};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::PluginError;
+use crate::ConnectorError;
 
-/// The checked settings of one connection. The plugin reads `saved`, and the rest is what everybody else needs of it.
+/// The checked settings of one connection. The connector reads `saved`, and the rest is what everybody else needs of it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     /// The JSON in the database. It is an object with a field `sync_mode`.
@@ -25,8 +25,8 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// The JSON of settings that the plugin has checked.
-    pub fn json(settings: &impl Serialize) -> Result<Value, PluginError> {
+    /// The JSON of settings that the connector has checked.
+    pub fn json(settings: &impl Serialize) -> Result<Value, ConnectorError> {
         Ok(serde_json::to_value(settings).context("the settings have no JSON")?)
     }
 

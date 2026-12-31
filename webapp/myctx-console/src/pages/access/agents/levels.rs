@@ -9,14 +9,14 @@ use super::model::{active_agent_scopes, allowed_level, is_agent_connected};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::ui::{AliveGuard, RadioLine, ToggleSwitch, record_level_label};
 
-/// What an agent may do with ordinary records without asking, and whether it can use plugins and passwords. Each choice is saved at once.
+/// What an agent may do with ordinary records without asking, and whether it can use connected accounts and passwords. Each choice is saved at once.
 #[component]
 pub(super) fn AgentLevels(
     api: ConsoleApi,
     agent_id: AgentId,
     agents: ReadSignal<Vec<AgentView>>,
     set_agents: WriteSignal<Vec<AgentView>>,
-    plugins_enabled: bool,
+    connectors_enabled: bool,
     now_ms: ReadSignal<f64>,
     saving: ReadSignal<bool>,
     set_saving: WriteSignal<bool>,
@@ -35,14 +35,14 @@ pub(super) fn AgentLevels(
     };
     let agent = Memo::new(move |_| agents.with(find));
     let wanted = RwSignal::new(RecordLevel::Find);
-    let plugins = RwSignal::new(false);
+    let connected_accounts = RwSignal::new(false);
     let passwords = RwSignal::new(false);
     // `saving` is also on while the page saves something else, such as a name.
     let saving_level = RwSignal::new(false);
     let show_saved = move || {
         if let Some(agent) = agents.with_untracked(find) {
             wanted.set(agent.level);
-            plugins.set(agent.use_plugins);
+            connected_accounts.set(agent.use_plugins);
             passwords.set(agent.use_passwords);
         }
     };
@@ -67,7 +67,7 @@ pub(super) fn AgentLevels(
         }
         wanted.set(level);
         if let Some(on) = use_plugins {
-            plugins.set(on);
+            connected_accounts.set(on);
         }
         if let Some(on) = use_passwords {
             passwords.set(on);
@@ -174,7 +174,7 @@ pub(super) fn AgentLevels(
                 .then_some("Always off for an assistant that is limited to a selection.")
         }
     });
-    let not_signed_in_for_plugins = move || {
+    let not_signed_in_for_connected_accounts = move || {
         let (agent, now) = (agent.get()?, now_ms.get());
         (is_agent_connected(&agent, now)
             && !active_agent_scopes(&agent, now).contains(&AuthScope::ContextRead))
@@ -189,7 +189,7 @@ pub(super) fn AgentLevels(
                 <div class="row-main">
                     <div class="row-title">{title}</div>
                     <div class="row-sub row-sub-full">{move || off.get().unwrap_or(allows)}</div>
-                    {not_signed_in_for_plugins}
+                    {not_signed_in_for_connected_accounts}
                 </div>
                 <ToggleSwitch
                     checked=value
@@ -228,12 +228,12 @@ pub(super) fn AgentLevels(
                 </div>
             </div>
             <p>"Each level includes the one before it. Below Edit, it asks you before it reads or edits more, and it cannot add, archive or share anything."</p>
-            {plugins_enabled.then(|| view! {
+            {connectors_enabled.then(|| view! {
                 {toggle(
-                    "Use plugins",
+                    "Use connected accounts",
                     USE_PLUGINS_ALLOWS,
-                    plugins,
-                    Callback::new(move |()| save(wanted.get_untracked(), Some(!plugins.get_untracked()), None)),
+                    connected_accounts,
+                    Callback::new(move |()| save(wanted.get_untracked(), Some(!connected_accounts.get_untracked()), None)),
                 )}
                 {toggle(
                     "Use passwords",

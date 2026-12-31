@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
+use myctx_connector_api::ConnectorError;
 use myctx_net_guard::Host;
-use myctx_plugin_api::PluginError;
 use nutype::nutype;
 use url::Url;
 
@@ -30,7 +30,7 @@ pub enum AddressError {
     PortZero,
 }
 
-impl From<AddressError> for PluginError {
+impl From<AddressError> for ConnectorError {
     fn from(error: AddressError) -> Self {
         Self::Invalid(error.to_string())
     }

@@ -3,24 +3,24 @@ use std::error::Error;
 use std::fmt;
 use std::time::Duration;
 
-use myctx_console_api::plugins::{
-    ImapTlsModeWire, PluginDraftView, PluginForm, PluginKindWire, PluginPayload, PluginView,
-    SyncModeWire,
+use myctx_console_api::connected_accounts::{
+    ConnectedAccountDraftView, ConnectedAccountForm, ConnectedAccountPayload, ConnectedAccountView,
+    ConnectorKindWire, ImapTlsModeWire, SyncModeWire,
 };
 use myctx_types::{
-    ImapFolder, ImapFolderError, MailLogin, MailPassword, MailSettings, PaperlessLogin,
-    PaperlessSettings, PaperlessToken, PluginName, PluginNameError, PluginUuid, SenderRule, Tag,
-    TagError,
+    ConnectedAccountName, ConnectedAccountNameError, ConnectedAccountUuid, ImapFolder,
+    ImapFolderError, MailLogin, MailPassword, MailSettings, PaperlessLogin, PaperlessSettings,
+    PaperlessToken, SenderRule, Tag, TagError,
 };
 use strum::VariantArray;
 use url::Url;
 
-use crate::routes::PluginRouteTarget;
+use crate::routes::ConnectedAccountRouteTarget;
 
-/// Typed validation errors for plugin forms and setup drafts.
+/// Typed validation errors for connected account forms and setup drafts.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PluginFormError {
-    InvalidName(PluginNameError),
+pub enum ConnectedAccountFormError {
+    InvalidName(ConnectedAccountNameError),
     InvalidFolder(ImapFolderError),
     InvalidTag(TagError),
     MissingUsername,
@@ -37,14 +37,14 @@ pub enum PluginFormError {
     InvalidBaseUrlHostOrCredentials,
     MissingApiTokenForCreate,
     MissingApiTokenForUrlChange,
-    DraftPluginNotFound(PluginUuid),
+    DraftConnectedAccountNotFound(ConnectedAccountUuid),
     DraftKindMismatch {
-        expected: PluginKindWire,
-        actual: PluginKindWire,
+        expected: ConnectorKindWire,
+        actual: ConnectorKindWire,
     },
 }
 
-impl fmt::Display for PluginFormError {
+impl fmt::Display for ConnectedAccountFormError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidName(err) => write!(f, "{err}"),
@@ -85,20 +85,23 @@ impl fmt::Display for PluginFormError {
             Self::MissingApiTokenForUrlChange => {
                 write!(f, "Re-enter your API token when changing the server URL.")
             }
-            Self::DraftPluginNotFound(_) => {
-                write!(f, "Setup link refers to a plugin that no longer exists.")
+            Self::DraftConnectedAccountNotFound(_) => {
+                write!(
+                    f,
+                    "Setup link refers to a connected account that no longer exists."
+                )
             }
             Self::DraftKindMismatch { .. } => {
                 write!(
                     f,
-                    "Setup link plugin type does not match the target plugin."
+                    "Setup link connected account type does not match the target connected account."
                 )
             }
         }
     }
 }
 
-impl Error for PluginFormError {
+impl Error for ConnectedAccountFormError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::InvalidName(err) => Some(err),
@@ -109,41 +112,46 @@ impl Error for PluginFormError {
     }
 }
 
-/// Setup draft bound strictly to its intended editor route target and plugin kind so it
-/// can never populate an unrelated plugin.
+/// Setup draft bound strictly to its intended editor route target and connected account kind so it
+/// can never populate an unrelated connected account.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoundPluginDraft {
-    pub target: PluginRouteTarget,
-    pub kind: PluginKindWire,
-    pub draft: PluginDraftView,
+pub struct BoundConnectedAccountDraft {
+    pub target: ConnectedAccountRouteTarget,
+    pub kind: ConnectorKindWire,
+    pub draft: ConnectedAccountDraftView,
 }
 
-pub fn bind_plugin_draft(
-    draft: PluginDraftView,
-    plugins: &[PluginView],
-) -> Result<BoundPluginDraft, PluginFormError> {
-    if let Some(plugin_id) = draft.plugin_id {
-        let Some(existing) = plugins.iter().find(|s| s.id == plugin_id) else {
-            return Err(PluginFormError::DraftPluginNotFound(plugin_id));
+pub fn bind_connected_account_draft(
+    draft: ConnectedAccountDraftView,
+    connected_accounts: &[ConnectedAccountView],
+) -> Result<BoundConnectedAccountDraft, ConnectedAccountFormError> {
+    if let Some(connected_account_id) = draft.connected_account_id {
+        let Some(existing) = connected_accounts
+            .iter()
+            .find(|s| s.id == connected_account_id)
+        else {
+            return Err(ConnectedAccountFormError::DraftConnectedAccountNotFound(
+                connected_account_id,
+            ));
         };
         let actual_kind = existing.kind();
         if let Some(requested_kind) = draft.kind
             && requested_kind != actual_kind
         {
-            return Err(PluginFormError::DraftKindMismatch {
+            return Err(ConnectedAccountFormError::DraftKindMismatch {
                 expected: requested_kind,
                 actual: actual_kind,
             });
         }
-        return Ok(BoundPluginDraft {
-            target: PluginRouteTarget::Edit(plugin_id),
+        return Ok(BoundConnectedAccountDraft {
+            target: ConnectedAccountRouteTarget::Edit(connected_account_id),
             kind: actual_kind,
             draft,
         });
     }
-    let kind = draft.kind.unwrap_or(PluginKindWire::Imap);
-    Ok(BoundPluginDraft {
-        target: PluginRouteTarget::New,
+    let kind = draft.kind.unwrap_or(ConnectorKindWire::Imap);
+    Ok(BoundConnectedAccountDraft {
+        target: ConnectedAccountRouteTarget::New,
         kind,
         draft,
     })
@@ -308,25 +316,26 @@ pub fn rules_of(rows: &[RuleRow]) -> Vec<SenderRule> {
 }
 
 /// The tags of a field, checked before they are sent.
-fn tags_of(csv: &str) -> Result<Vec<String>, PluginFormError> {
+fn tags_of(csv: &str) -> Result<Vec<String>, ConnectedAccountFormError> {
     parse_csv_list(csv, true)
         .into_iter()
         .map(|tag| Tag::try_new(tag).map(Tag::into_inner))
         .collect::<Result<_, _>>()
-        .map_err(PluginFormError::InvalidTag)
+        .map_err(ConnectedAccountFormError::InvalidTag)
 }
 
-pub fn validate_paperless_url(raw: &str) -> Result<String, PluginFormError> {
+pub fn validate_paperless_url(raw: &str) -> Result<String, ConnectedAccountFormError> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
-        return Err(PluginFormError::MissingBaseUrl);
+        return Err(ConnectedAccountFormError::MissingBaseUrl);
     }
-    let parsed = Url::parse(trimmed).map_err(|_not_a_url| PluginFormError::InvalidBaseUrlSyntax)?;
+    let parsed = Url::parse(trimmed)
+        .map_err(|_not_a_url| ConnectedAccountFormError::InvalidBaseUrlSyntax)?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(PluginFormError::InvalidBaseUrlScheme);
+        return Err(ConnectedAccountFormError::InvalidBaseUrlScheme);
     }
     if parsed.host_str().is_none() || !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(PluginFormError::InvalidBaseUrlHostOrCredentials);
+        return Err(ConnectedAccountFormError::InvalidBaseUrlHostOrCredentials);
     }
     Ok(trimmed.to_string())
 }
@@ -389,14 +398,16 @@ impl fmt::Debug for ImapFormInput {
     }
 }
 
-pub fn build_imap_payload(input: &ImapFormInput) -> Result<PluginPayload, PluginFormError> {
+pub fn build_imap_payload(
+    input: &ImapFormInput,
+) -> Result<ConnectedAccountPayload, ConnectedAccountFormError> {
     let username = input.username.trim();
     if username.is_empty() {
-        return Err(PluginFormError::MissingUsername);
+        return Err(ConnectedAccountFormError::MissingUsername);
     }
     let host = input.host.trim();
     if host.is_empty() {
-        return Err(PluginFormError::MissingHost);
+        return Err(ConnectedAccountFormError::MissingHost);
     }
     let port: u16 = input
         .port_raw
@@ -404,7 +415,7 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<PluginPayload, Plugin
         .parse()
         .ok()
         .filter(|&p| p >= 1)
-        .ok_or(PluginFormError::InvalidPort)?;
+        .ok_or(ConnectedAccountFormError::InvalidPort)?;
 
     let raw_name = if !input.name.trim().is_empty() {
         input.name.trim().to_string()
@@ -416,14 +427,15 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<PluginPayload, Plugin
             username.to_string()
         }
     };
-    let name = PluginName::try_new(raw_name).map_err(PluginFormError::InvalidName)?;
+    let name =
+        ConnectedAccountName::try_new(raw_name).map_err(ConnectedAccountFormError::InvalidName)?;
 
     let password_required = !input.is_edit || input.connection_changed;
     if password_required && input.password.is_empty() {
         return Err(if input.is_edit {
-            PluginFormError::MissingPasswordForConnectionChange
+            ConnectedAccountFormError::MissingPasswordForConnectionChange
         } else {
-            PluginFormError::MissingPasswordForCreate
+            ConnectedAccountFormError::MissingPasswordForCreate
         });
     }
 
@@ -433,7 +445,7 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<PluginPayload, Plugin
         .parse()
         .ok()
         .filter(|&v| v >= 1)
-        .ok_or(PluginFormError::InvalidMaxInitialMessages)?;
+        .ok_or(ConnectedAccountFormError::InvalidMaxInitialMessages)?;
 
     let poll_interval: u64 = input
         .poll_interval_raw
@@ -441,7 +453,7 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<PluginPayload, Plugin
         .parse()
         .ok()
         .filter(|&v| (60..=86400).contains(&v))
-        .ok_or(PluginFormError::InvalidPollInterval)?;
+        .ok_or(ConnectedAccountFormError::InvalidPollInterval)?;
 
     input.rules.iter().try_for_each(|row| {
         let has_matcher = !row.from.trim().is_empty() || !row.subject.trim().is_empty();
@@ -449,7 +461,7 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<PluginPayload, Plugin
         // Matcher-only rules (without tags) are valid filtering rules on the server; only
         // tag-only rows without a matcher are invalid.
         if !has_matcher && has_tags {
-            return Err(PluginFormError::RuleMissingMatcher);
+            return Err(ConnectedAccountFormError::RuleMissingMatcher);
         }
         Ok(())
     })?;
@@ -458,14 +470,15 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<PluginPayload, Plugin
         .into_iter()
         .map(ImapFolder::try_new)
         .collect::<Result<_, _>>()
-        .map_err(PluginFormError::InvalidFolder)?;
+        .map_err(ConnectedAccountFormError::InvalidFolder)?;
     if folders.is_empty() {
-        folders.push(ImapFolder::try_new("INBOX").map_err(PluginFormError::InvalidFolder)?);
+        folders
+            .push(ImapFolder::try_new("INBOX").map_err(ConnectedAccountFormError::InvalidFolder)?);
     }
-    Ok(PluginPayload {
+    Ok(ConnectedAccountPayload {
         name,
         enabled: input.enabled,
-        system: PluginForm::Imap {
+        system: ConnectedAccountForm::Imap {
             settings: MailSettings {
                 host: host.to_string(),
                 port,
@@ -518,8 +531,9 @@ impl fmt::Debug for PaperlessFormInput {
 
 pub fn build_paperless_payload(
     input: &PaperlessFormInput,
-) -> Result<PluginPayload, PluginFormError> {
-    let name = PluginName::try_new(input.name.trim()).map_err(PluginFormError::InvalidName)?;
+) -> Result<ConnectedAccountPayload, ConnectedAccountFormError> {
+    let name = ConnectedAccountName::try_new(input.name.trim())
+        .map_err(ConnectedAccountFormError::InvalidName)?;
     let base_url = validate_paperless_url(&input.base_url)?;
     let api_token = input.api_token.trim();
 
@@ -534,16 +548,16 @@ pub fn build_paperless_payload(
 
     if (!input.is_edit || url_changed) && api_token.is_empty() {
         return Err(if url_changed {
-            PluginFormError::MissingApiTokenForUrlChange
+            ConnectedAccountFormError::MissingApiTokenForUrlChange
         } else {
-            PluginFormError::MissingApiTokenForCreate
+            ConnectedAccountFormError::MissingApiTokenForCreate
         });
     }
 
-    Ok(PluginPayload {
+    Ok(ConnectedAccountPayload {
         name,
         enabled: input.enabled,
-        system: PluginForm::Paperless {
+        system: ConnectedAccountForm::Paperless {
             settings: PaperlessSettings {
                 base_url,
                 default_tags: tags_of(&input.default_tags_csv)?,
@@ -571,7 +585,7 @@ pub(super) enum BusyAction {
 pub(super) enum ActiveEditorView {
     List,
     Picker,
-    Add(PluginKindWire),
-    Edit(PluginUuid, PluginKindWire),
-    MissingEdit(PluginUuid),
+    Add(ConnectorKindWire),
+    Edit(ConnectedAccountUuid, ConnectorKindWire),
+    MissingEdit(ConnectedAccountUuid),
 }

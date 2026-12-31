@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
+use myctx_connector_api::{ConnectorError, FileInfo, Wish};
 use myctx_email::{Attachment, Email, visible};
-use myctx_plugin_api::{FileInfo, PluginError, Wish};
 use myctx_types::mime::{SniffedMime, enforce_mime_extension, sanitize_filename, sniff_mime};
 
 const MAX_ATTACHMENT_INDICES: usize = 64;
@@ -27,11 +27,13 @@ pub enum Files {
 }
 
 impl Files {
-    pub fn wished(wish: &Wish) -> Result<Self, PluginError> {
+    pub fn wished(wish: &Wish) -> Result<Self, ConnectorError> {
         match &wish.only_files {
-            Some(indices) if indices.len() > MAX_ATTACHMENT_INDICES => Err(PluginError::Invalid(
-                format!("Too many attachment_indices: maximum is {MAX_ATTACHMENT_INDICES}."),
-            )),
+            Some(indices) if indices.len() > MAX_ATTACHMENT_INDICES => {
+                Err(ConnectorError::Invalid(format!(
+                    "Too many attachment_indices: maximum is {MAX_ATTACHMENT_INDICES}."
+                )))
+            }
             Some(indices) => {
                 let mut indices = indices.clone();
                 indices.sort_unstable();
@@ -44,7 +46,7 @@ impl Files {
     }
 
     /// Leaves out what myctx does not save, also if somebody chose it.
-    pub fn read(&self, email: &Email<'_>, max_bytes: u64) -> Result<Vec<MailFile>, PluginError> {
+    pub fn read(&self, email: &Email<'_>, max_bytes: u64) -> Result<Vec<MailFile>, ConnectorError> {
         let chosen = |number: &usize| match self {
             Self::All => true,
             Self::No => false,
@@ -53,7 +55,7 @@ impl Files {
         if let Self::Only(numbers) = self {
             let count = numbered(email).count();
             if let Some(index) = numbers.iter().find(|number| **number >= count) {
-                return Err(PluginError::Invalid(format!(
+                return Err(ConnectorError::Invalid(format!(
                     "Invalid attachment index {index}: email has {count} attachment(s)."
                 )));
             }

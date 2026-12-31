@@ -25,7 +25,7 @@ BEGIN
   ('short_description', ARRAY['', repeat('é', 500)], same_text || repeat('é', 501)),
   ('audit_reason', ARRAY['a', repeat('é', 500)], same_text || ARRAY['', repeat('é', 501)]),
   ('agent_name', ARRAY['a', repeat('é', 80)], same_text || ARRAY['', repeat('é', 81)]),
-  ('plugin_name', ARRAY['a', repeat('é', 120)], same_text || ARRAY['', repeat('é', 121)]),
+  ('connected_account_name', ARRAY['a', repeat('é', 120)], same_text || ARRAY['', repeat('é', 121)]),
   ('upload_filename', ARRAY['a', repeat('é', 1024)], same_text || ARRAY['', repeat('é', 1025)]),
   ('external_key', ARRAY['a', repeat('é', 200)], same_text || ARRAY['', repeat('é', 201)]),
   ('stored_oidc_issuer', ARRAY['a', repeat('é', 1024)], same_text || ARRAY['', repeat('é', 1025)]),
@@ -80,7 +80,7 @@ BEGIN
   ),
   ('acl_role', ARRAY['read', 'write', 'owner'], ARRAY['', 'Read', 'admin']),
   ('circle_access', ARRAY['read', 'write'], ARRAY['', 'Read', 'owner']),
-  ('plugin_kind', ARRAY['imap', 'paperless', 'bitwarden'], ARRAY['', 'IMAP', 'webdav']),
+  ('connector_kind', ARRAY['imap', 'paperless', 'bitwarden'], ARRAY['', 'IMAP', 'webdav']),
   (
     'multipart_upload_status',
     ARRAY['initializing', 'open', 'completing', 'object_committed', 'published', 'abort_requested', 'aborted'],

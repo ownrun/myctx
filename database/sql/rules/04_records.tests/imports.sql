@@ -16,10 +16,10 @@ BEGIN
   INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (mom, aid, 'Helper');
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', dad::text, true);
   SET LOCAL ROLE myctx_user;
-  INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login)
+  INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
     VALUES (dad, 'Mail', 'imap', '{}', decode('02' || repeat('00', 48), 'hex')) RETURNING replace(id::text, '-', '') INTO foreign_box;
   PERFORM set_config('myctx.user_id', mom::text, true);
-  INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login)
+  INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
     VALUES (mom, 'Mail', 'imap', '{}', decode('02' || repeat('00', 48), 'hex')) RETURNING replace(id::text, '-', '') INTO box;
   mails := ARRAY(SELECT 'email:' || box || ':' || repeat('0', 23) || m FROM generate_series(1, 9) m);
   talk := 'thread:' || box || ':' || repeat('0', 24);
@@ -57,7 +57,7 @@ BEGIN
   ASSERT NOT EXISTS (SELECT FROM context.imported(mails[3:4])), 'told Dad of a record of Mom';
   PERFORM set_config('myctx.user_id', mom::text, true);
   ASSERT NOT EXISTS (SELECT FROM context.imported(mails[4:4])), 'a key in the text counts';
-  -- An assistant that may edit the document but not use plugins cannot either.
+  -- An assistant that may edit the document but not use connected accounts cannot either.
   PERFORM set_config('myctx.agent_id', aid, true), set_config('myctx.scopes', every, true);
   ASSERT context.may_edit(doc), 'it may edit the document';
   BEGIN

@@ -60,11 +60,12 @@ pub use server::{DEFAULT_ALLOWED_ORIGINS, OriginsBase, ServerConfig, ServerOrigi
 
 use crate::auth::{RawAuthConfig, resolve_raw_auth};
 use crate::defaults::{
-    default_plugins_max_initial_messages, default_plugins_max_message_bytes,
-    default_plugins_max_plugins_per_user, default_plugins_poll_interval, default_plugins_poll_tick,
+    default_connectors_max_connected_accounts_per_user, default_connectors_max_initial_messages,
+    default_connectors_max_message_bytes, default_connectors_poll_interval,
+    default_connectors_poll_tick,
 };
 use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
-use crate::limits::{MessageBytes, PluginsPerUser, PollTick};
+use crate::limits::{ConnectedAccountsPerUser, MessageBytes, PollTick};
 use crate::secrets::missing_s3_creds_message;
 use crate::server::{RawServerConfig, resolve_raw_server};
 
@@ -95,7 +96,7 @@ pub struct Config {
     pub server: ServerConfig,
     pub auth: AuthConfig,
     pub files: FilesConfig,
-    pub plugins: PluginsConfig,
+    pub connectors: ConnectorsConfig,
     pub embeddings: EmbeddingsConfig,
     pub quotas: QuotasConfig,
     pub secrets: RuntimeSecrets,
@@ -108,9 +109,9 @@ struct RawConfig {
     auth: RawAuthConfig,
     #[serde(default)]
     files: RawFilesConfig,
-    plugins: Option<PluginsConfig>,
-    /// The name before plugins were called plugins. It still works.
-    sources: Option<PluginsConfig>,
+    connectors: Option<ConnectorsConfig>,
+    /// The name before connected accounts were called connected accounts. It still works.
+    sources: Option<ConnectorsConfig>,
     #[serde(default)]
     embeddings: EmbeddingsConfig,
     #[serde(default)]
@@ -119,57 +120,57 @@ struct RawConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PluginsConfig {
-    /// Without a value, plugins are on as soon as the database has a key.
+pub struct ConnectorsConfig {
+    /// Without a value, connected accounts are on as soon as the database has a key.
     pub enabled: Option<bool>,
-    #[serde(default = "default_plugins_poll_tick")]
+    #[serde(default = "default_connectors_poll_tick")]
     pub poll_tick: PollTick,
-    #[serde(default = "default_plugins_poll_interval")]
+    #[serde(default = "default_connectors_poll_interval")]
     pub default_poll_interval: PollInterval,
-    #[serde(default = "default_plugins_max_message_bytes")]
+    #[serde(default = "default_connectors_max_message_bytes")]
     pub max_message_bytes: MessageBytes,
-    #[serde(default = "default_plugins_max_initial_messages")]
+    #[serde(default = "default_connectors_max_initial_messages")]
     pub max_initial_messages: InitialMessages,
     #[serde(
-        default = "default_plugins_max_plugins_per_user",
+        default = "default_connectors_max_connected_accounts_per_user",
         alias = "max_sources_per_user"
     )]
-    pub max_plugins_per_user: PluginsPerUser,
+    pub max_connected_accounts_per_user: ConnectedAccountsPerUser,
     #[serde(default)]
     pub allowed_private_hosts: Vec<Host>,
 }
 
-impl PluginsConfig {
+impl ConnectorsConfig {
     /// The database needs a key to keep their logins.
     pub fn are_on(&self, database_has_key: bool) -> bool {
         self.enabled.unwrap_or(database_has_key)
     }
 }
 
-impl Default for PluginsConfig {
+impl Default for ConnectorsConfig {
     fn default() -> Self {
         Self {
             enabled: None,
-            poll_tick: default_plugins_poll_tick(),
-            default_poll_interval: default_plugins_poll_interval(),
-            max_message_bytes: default_plugins_max_message_bytes(),
-            max_initial_messages: default_plugins_max_initial_messages(),
-            max_plugins_per_user: default_plugins_max_plugins_per_user(),
+            poll_tick: default_connectors_poll_tick(),
+            default_poll_interval: default_connectors_poll_interval(),
+            max_message_bytes: default_connectors_max_message_bytes(),
+            max_initial_messages: default_connectors_max_initial_messages(),
+            max_connected_accounts_per_user: default_connectors_max_connected_accounts_per_user(),
             allowed_private_hosts: Vec::new(),
         }
     }
 }
 
-/// The settings of plugins from the table with the new or the old name.
+/// The settings of connected accounts from the table with the new or the old name.
 fn one_table(
-    plugins: Option<PluginsConfig>,
-    sources: Option<PluginsConfig>,
-) -> Result<PluginsConfig> {
+    connectors: Option<ConnectorsConfig>,
+    sources: Option<ConnectorsConfig>,
+) -> Result<ConnectorsConfig> {
     anyhow::ensure!(
-        plugins.is_none() || sources.is_none(),
-        "the configuration has both [plugins] and [sources]. [sources] is the old name of [plugins], so keep only one of them"
+        connectors.is_none() || sources.is_none(),
+        "the configuration has both [connectors] and [sources]. [sources] is the old name of [connectors], so keep only one of them"
     );
-    Ok(plugins.or(sources).unwrap_or_default())
+    Ok(connectors.or(sources).unwrap_or_default())
 }
 
 struct ConfigToml {
@@ -289,7 +290,7 @@ impl Config {
             server,
             auth,
             files,
-            plugins: one_table(raw.plugins, raw.sources)?,
+            connectors: one_table(raw.connectors, raw.sources)?,
             embeddings: raw.embeddings,
             quotas: raw.quotas,
             secrets,

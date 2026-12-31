@@ -16,13 +16,13 @@ use myctx_blobs::BlobStore;
 use myctx_caller::Caller;
 use myctx_config::stores::open_registry;
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
+use myctx_connector_host::ConnectedAccountSyncEngine;
 use myctx_db::Keys;
 use myctx_db::db::DbPools;
 use myctx_db::options::DatabaseUrl;
 use myctx_db::tx::UserTx;
 use myctx_identity::db::{NewWebSession, create_web_session};
 use myctx_identity::{CsrfSecret, OAuthState, SessionToken};
-use myctx_plugin_host::PluginSyncEngine;
 use myctx_schema_tests::{
     TestDatabase, begin_role_tx, enroll_embeddings, isolated, new_data_key, store_blob,
 };
@@ -47,7 +47,7 @@ use url::Url;
 use uuid::Uuid;
 
 pub use crate::client::{RECORD_ACCESS, WebClient, named, shown};
-use crate::mocks::{MockRauthy, mock_plugins, start_paperless};
+use crate::mocks::{MockRauthy, mock_connectors, start_paperless};
 
 pub const FULL_MCP_SCOPES: &str = "context:read context:write sharing:write vault:read vault:write";
 pub const NO_VAULT_MCP_SCOPES: &str = "context:read context:write sharing:write";
@@ -246,7 +246,7 @@ pub struct TestServer {
     pub base_url: String,
     pub config: Arc<Config>,
     pub pools: DbPools,
-    pub sync_engine: Arc<PluginSyncEngine>,
+    pub sync_engine: Arc<ConnectedAccountSyncEngine>,
     embedding_work: Mutex<tokio::sync::watch::Receiver<()>>,
     pub oauth: Arc<OAuthState>,
     pub rauthy: MockRauthy,
@@ -358,7 +358,7 @@ max_inline_image_bytes = 1572864
 max_concurrent_transfers = 2
 allow_inline_images = true
 
-[plugins]
+[connectors]
 enabled = true
 poll_tick = "1m"
 default_poll_interval = "5m"
@@ -385,11 +385,11 @@ allowed_private_hosts = ["127.0.0.1"]
             pools.clone(),
             registry,
         ));
-        let sync_engine = Arc::new(PluginSyncEngine::new(
+        let sync_engine = Arc::new(ConnectedAccountSyncEngine::new(
             sync_options(&config),
             pools.clone(),
             files.transfers.store().clone(),
-            mock_plugins(),
+            mock_connectors(),
         ));
         let http = Client::builder()
             .redirect(Policy::none())
@@ -435,7 +435,7 @@ allowed_private_hosts = ["127.0.0.1"]
         self.rauthy.sign_access_token(&aud, sub, scope)
     }
 
-    /// Turn on "Use plugins" for the assistants of these tokens.
+    /// Turn on "Use connected accounts" for the assistants of these tokens.
     pub async fn use_plugins(&self, tokens: &[&str]) -> Result<()> {
         for jwt in tokens {
             // The first call makes the assistant known.
@@ -612,7 +612,7 @@ allowed_private_hosts = ["127.0.0.1"]
             .await?)
     }
 
-    pub async fn plugins_api(
+    pub async fn connected_accounts_api(
         &self,
         method: Method,
         path: &str,
@@ -713,7 +713,7 @@ allowed_private_hosts = ["127.0.0.1"]
             config,
             pools: self.pools.clone(),
             oauth,
-            plugins: None,
+            connected_accounts: None,
         })
     }
 

@@ -1,19 +1,25 @@
 use myctx_markdown::{BlockNode, HeadingLevel, InlineNode};
-use myctx_types::{PluginPrefix, RecordKind, RecordUuid, UserId};
+use myctx_types::{ConnectedAccountPrefix, RecordKind, RecordUuid, UserId};
 use uuid::Uuid;
 
 use super::*;
 
 #[test]
-fn extracts_hex_plugin_prefix_from_email_external_key() {
+fn extracts_hex_connected_account_prefix_from_email_external_key() {
     assert_eq!(
-        plugin_prefix_from_external_key("email:0194F0A01111:42")
+        connected_account_prefix_from_external_key("email:0194F0A01111:42")
             .as_ref()
-            .map(PluginPrefix::as_str),
+            .map(ConnectedAccountPrefix::as_str),
         Some("0194f0a01111")
     );
-    assert_eq!(plugin_prefix_from_external_key("email:short:42"), None);
-    assert_eq!(plugin_prefix_from_external_key("paperless:123"), None);
+    assert_eq!(
+        connected_account_prefix_from_external_key("email:short:42"),
+        None
+    );
+    assert_eq!(
+        connected_account_prefix_from_external_key("paperless:123"),
+        None
+    );
 }
 
 #[test]

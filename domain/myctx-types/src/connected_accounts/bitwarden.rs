@@ -24,7 +24,7 @@ pub struct BitwardenClientId(SecretText);
 )]
 pub struct BitwardenClientSecret(SecretText);
 
-/// The personal API key, as a person enters it. The plugin saves more with it. It is wiped.
+/// The personal API key, as a person enters it. The connector saves more with it. It is wiped.
 #[derive(Debug, Clone, Serialize, Deserialize, ZeroizeOnDrop)]
 pub struct BitwardenLogin {
     pub email: String,

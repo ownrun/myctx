@@ -3,8 +3,8 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use jiff::{SignedDuration, Timestamp};
+use myctx_connector_api::{Answer, Approval};
 use myctx_net_guard::Host;
-use myctx_plugin_api::{Answer, Approval};
 use myctx_secret::{SecretBytes, SecretText};
 use nutype::nutype;
 use rand::distr::{Alphanumeric, SampleString as _};

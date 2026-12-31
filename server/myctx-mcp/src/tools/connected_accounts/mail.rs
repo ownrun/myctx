@@ -1,9 +1,11 @@
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_plugin_host::{EmailFeedHit, EmailThreadMember, Preview};
+use myctx_connector_host::{EmailFeedHit, EmailThreadMember, Preview};
 use myctx_types::SpaceName;
 
 use super::{CheckedAddress, Entered};
-use crate::schema::plugins::{EmailAttachmentSummary, EmailSearchThreadMember, MailHit, MailItem};
+use crate::schema::connected_accounts::{
+    EmailAttachmentSummary, EmailSearchThreadMember, MailHit, MailItem,
+};
 use crate::tools::reject_if;
 
 pub(super) const SECRET: &str = "password";

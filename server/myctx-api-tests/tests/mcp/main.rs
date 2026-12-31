@@ -2,6 +2,8 @@ mod access_changes;
 mod another_system;
 mod approvals;
 mod circles_and_links;
+mod connected_account_costs;
+mod connected_accounts_and_preview;
 mod console_circles_api;
 mod console_reads;
 mod core_flows;
@@ -9,8 +11,6 @@ mod email_and_archive;
 mod file_text;
 mod imports;
 mod passwords;
-mod plugin_costs;
-mod plugins_and_preview;
 mod protocol;
 mod reading;
 mod saving;
@@ -95,7 +95,7 @@ async fn earlier_versions_come_back() -> Result<()> {
 }
 
 #[tokio::test]
-async fn notebooks_are_a_plugin_too() -> Result<()> {
+async fn notebooks_are_a_connected_account_too() -> Result<()> {
     with_server(async |env| another_system::notebooks(env).await).await
 }
 
@@ -108,13 +108,13 @@ async fn a_password_manager() -> Result<()> {
 }
 
 #[tokio::test]
-async fn work_for_plugins() -> Result<()> {
-    with_server(async |env| plugin_costs::work_for_plugins(env).await).await
+async fn work_for_connected_accounts() -> Result<()> {
+    with_server(async |env| connected_account_costs::work_for_connected_accounts(env).await).await
 }
 
 #[test]
 fn another_thread_logs_first() -> Result<()> {
-    plugin_costs::another_thread_logs_first()
+    connected_account_costs::another_thread_logs_first()
 }
 
 #[tokio::test]
@@ -252,11 +252,11 @@ async fn uploads_downloads_and_inline_files() -> Result<()> {
 }
 
 #[tokio::test]
-async fn plugin_sync_and_preview() -> Result<()> {
+async fn connected_account_sync_and_preview() -> Result<()> {
     with_server(async |env| {
         let (alice, bob) = (env.alice_jwt()?, env.bob_jwt()?);
         env.use_plugins(&[&alice, &bob]).await?;
-        plugins_and_preview::plugins_ui_and_sync(env, alice, &bob).await
+        connected_accounts_and_preview::connected_accounts_ui_and_sync(env, alice, &bob).await
     })
     .await
 }
@@ -597,13 +597,13 @@ async fn assistants_change_several_records() -> Result<()> {
 }
 
 #[tokio::test]
-async fn the_switch_use_plugins() -> Result<()> {
-    with_server(async |env| imports::the_switch_use_plugins(env).await).await
+async fn the_switch_use_connected_accounts() -> Result<()> {
+    with_server(async |env| imports::the_switch_use_connected_accounts(env).await).await
 }
 
 #[tokio::test]
-async fn assistants_look_into_plugins() -> Result<()> {
-    with_server(async |env| imports::assistants_look_into_plugins(env).await).await
+async fn assistants_look_into_connected_accounts() -> Result<()> {
+    with_server(async |env| imports::assistants_look_into_connected_accounts(env).await).await
 }
 
 #[tokio::test]

@@ -383,7 +383,7 @@ pub async fn verify_access_token_detailed(
     if token_effective_scopes.is_empty()
         && token_scope
             .split_ascii_whitespace()
-            .any(AuthScope::is_old_plugin_scope)
+            .any(AuthScope::is_old_connected_account_scope)
     {
         return Err(AccessTokenVerifyError::InsufficientScope {
             required_scopes: ext.required_scopes.join(" "),

@@ -1,9 +1,9 @@
 [package]
-name = "myctx-plugin-api"
+name = "myctx-connector-api"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "What the plugins of myctx for other systems have in common"
+description = "What the connectors of myctx for other systems have in common"
 
 [dependencies]
 anyhow = { workspace = true }

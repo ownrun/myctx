@@ -3,8 +3,8 @@ use myctx_admin::database::{
     DatabaseUrl, RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages,
     connect,
 };
+use myctx_connector_host::Connectors;
 use myctx_hidden_text::mark_hidden;
-use myctx_plugin_host::Plugins;
 use myctx_schema::{MIGRATOR, Secrets, check_version};
 use myctx_schema_tests::{
     TestDatabase, begin_role_tx, describe, exclusive, isolated, new_data_key,
@@ -20,7 +20,7 @@ async fn connect_owner(db: &TestDatabase) -> Result<PgPool> {
 
 /// No login of these tests has to be encrypted again, so they need no system that it opens.
 async fn migrate(owner: &PgPool) -> Result<()> {
-    cmd_migrate(owner, &Default::default(), &Plugins::new([])).await
+    cmd_migrate(owner, &Default::default(), &Connectors::new([])).await
 }
 
 #[tokio::test]
@@ -1400,7 +1400,7 @@ async fn an_assistant_never_gets_more_with_one_level() -> Result<()> {
 }
 
 #[tokio::test]
-async fn the_older_server_gets_no_request_for_plugins_or_passwords() -> Result<()> {
+async fn the_older_server_gets_no_request_for_connected_accounts_or_passwords() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
@@ -1438,7 +1438,7 @@ async fn the_older_server_gets_no_request_for_plugins_or_passwords() -> Result<(
     .await
 }
 
-// The older server knows one request to the phone for each plugin, and it is for the list.
+// The older server knows one request to the phone for each connected account, and it is for the list.
 #[tokio::test]
 async fn the_older_server_gets_no_request_for_a_secret() -> Result<()> {
     isolated(async |db| {
@@ -1450,13 +1450,13 @@ async fn the_older_server_gets_no_request_for_a_secret() -> Result<()> {
             "INSERT INTO context.users (username) VALUES ('alice');
              INSERT INTO context.agents (user_id, agent_id, default_name)
                SELECT id, repeat('a', 64), 'Laptop' FROM context.users;
-             INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login)
+             INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
                SELECT id, 'Vault', 'bitwarden', '{}', decode('02' || repeat('00', 48), 'hex') FROM context.users;
              INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records)
                SELECT user_id, agent_id, 0, jsonb_build_object('do', d), '{}'
                FROM context.agents, unnest(ARRAY['leave', 'show_password', 'show_password']) d;
-             INSERT INTO ingest.password_sign_ins (plugin_id, request_id, sign_in, ends_at)
-               SELECT p.id, r.id, p.login, now() + interval '15 minutes' FROM ingest.plugins p,
+             INSERT INTO ingest.password_sign_ins (connected_account_id, request_id, sign_in, ends_at)
+               SELECT p.id, r.id, p.login, now() + interval '15 minutes' FROM ingest.connected_accounts p,
                  (SELECT id FROM context.action_requests WHERE action ->> 'do' = 'show_password' UNION ALL SELECT NULL) r",
         )
         .execute(&owner)

@@ -2,37 +2,37 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_plugin_api::{DocumentDetails, Preview};
+use myctx_connector_api::{DocumentDetails, Preview};
 use myctx_records::imports::ImportLink;
 use myctx_types::{
-    AuditReason, DocumentTitle, ExternalKey, PluginItem, PluginKind, PluginName, PluginUuid,
-    RecordPrefix, RecordUuid, SpaceName, SyncPart, UserId, Username,
+    AuditReason, ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind,
+    DocumentTitle, ExternalKey, RecordPrefix, RecordUuid, SpaceName, SyncPart, UserId, Username,
 };
 pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
 use serde::Serialize;
 
-use super::PluginSyncEngine;
-use crate::store::PluginAuditActor;
+use super::ConnectedAccountSyncEngine;
+use crate::store::ConnectedAccountAuditActor;
 
-/// Runtime handle to enabled external plugin services (sync engine).
+/// Runtime handle to enabled connected account services (sync engine).
 #[derive(Clone)]
-pub struct PluginsHandle {
-    pub sync: Arc<PluginSyncEngine>,
+pub struct ConnectedAccountsHandle {
+    pub sync: Arc<ConnectedAccountSyncEngine>,
 }
 
-/// Caller attribution passed to `PluginSyncEngine` for `ingest.audit_log`.
+/// Caller attribution passed to `ConnectedAccountSyncEngine` for `ingest.audit_log`.
 #[derive(Debug, Clone, Copy)]
 pub struct SyncAuditContext<'a> {
-    pub actor: PluginAuditActor<'a>,
+    pub actor: ConnectedAccountAuditActor<'a>,
     pub auth_key_id: Option<&'a str>,
     pub session_jti: Option<&'a str>,
 }
 
-/// Summary returned after syncing one email plugin.
+/// Summary returned after syncing one connected mailbox.
 #[derive(Debug, Clone)]
 pub struct SyncOutcome {
-    pub plugin_id: PluginUuid,
-    pub plugin_name: PluginName,
+    pub connected_account_id: ConnectedAccountUuid,
+    pub connected_account_name: ConnectedAccountName,
     pub owner_user_id: UserId,
     pub owner_role: Username,
     pub fetched_messages: u32,
@@ -45,7 +45,7 @@ pub struct SyncOutcome {
 /// One chronological member inside a grouped email conversation (`thread_count >= 2`).
 #[derive(Debug, Clone, Serialize)]
 pub struct EmailThreadMember {
-    pub item: PluginItem,
+    pub item: ConnectedAccountItem,
     pub from: String,
     pub subject: String,
     pub date: Option<Timestamp>,
@@ -57,11 +57,11 @@ pub struct EmailThreadMember {
     pub matched: bool,
 }
 
-/// What to look for in the plugins of a person.
+/// What to look for in the connected accounts of a person.
 #[derive(Clone, Default)]
 pub struct EmailFeedRequest {
-    pub plugin_id: Option<PluginUuid>,
-    pub kind: Option<PluginKind>,
+    pub connected_account_id: Option<ConnectedAccountUuid>,
+    pub kind: Option<ConnectorKind>,
     pub folder: Option<SyncPart>,
     pub query: Option<String>,
     pub from: Option<String>,
@@ -77,7 +77,7 @@ pub struct EmailFeedRequest {
 impl std::fmt::Debug for EmailFeedRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EmailFeedRequest")
-            .field("plugin_id", &self.plugin_id)
+            .field("connected_account_id", &self.connected_account_id)
             .field("kind", &self.kind)
             .field("folder", &self.folder)
             .field("query", &self.query.as_ref().map(|_| "[REDACTED]"))
@@ -92,12 +92,12 @@ impl std::fmt::Debug for EmailFeedRequest {
     }
 }
 
-/// Per-plugin outcome reported in `EmailFeedOutcome.plugins`.
+/// Per-connected-account outcome reported in `EmailFeedOutcome.connected_accounts`.
 #[derive(Debug, Clone)]
-pub struct EmailFeedPluginStatus {
-    pub plugin_id: PluginUuid,
-    pub plugin_name: PluginName,
-    pub kind: PluginKind,
+pub struct EmailFeedConnectedAccountStatus {
+    pub connected_account_id: ConnectedAccountUuid,
+    pub connected_account_name: ConnectedAccountName,
+    pub kind: ConnectorKind,
     pub folder: Option<SyncPart>,
     pub ok: bool,
     pub error: Option<String>,
@@ -105,17 +105,17 @@ pub struct EmailFeedPluginStatus {
     pub new_count: usize,
 }
 
-impl EmailFeedPluginStatus {
+impl EmailFeedConnectedAccountStatus {
     pub fn ok(
-        plugin_id: PluginUuid,
-        plugin_name: PluginName,
-        kind: PluginKind,
+        connected_account_id: ConnectedAccountUuid,
+        connected_account_name: ConnectedAccountName,
+        kind: ConnectorKind,
         folder: Option<SyncPart>,
         hit_count: usize,
     ) -> Self {
         Self {
-            plugin_id,
-            plugin_name,
+            connected_account_id,
+            connected_account_name,
             kind,
             folder,
             ok: true,
@@ -126,15 +126,15 @@ impl EmailFeedPluginStatus {
     }
 
     pub fn err(
-        plugin_id: PluginUuid,
-        plugin_name: PluginName,
-        kind: PluginKind,
+        connected_account_id: ConnectedAccountUuid,
+        connected_account_name: ConnectedAccountName,
+        kind: ConnectorKind,
         folder: Option<SyncPart>,
         error: impl Into<String>,
     ) -> Self {
         Self {
-            plugin_id,
-            plugin_name,
+            connected_account_id,
+            connected_account_name,
             kind,
             folder,
             ok: false,
@@ -155,14 +155,14 @@ pub struct EmailFeedCounts {
     pub total: usize,
 }
 
-/// One row of the feed, from any plugin.
+/// One row of the feed, from any connected account.
 #[derive(Debug, Clone)]
 pub struct EmailFeedHit {
-    pub plugin_id: PluginUuid,
-    pub plugin_name: PluginName,
-    pub kind: PluginKind,
+    pub connected_account_id: ConnectedAccountUuid,
+    pub connected_account_name: ConnectedAccountName,
+    pub kind: ConnectorKind,
     /// Of a conversation, the newest mail.
-    pub item: PluginItem,
+    pub item: ConnectedAccountItem,
     pub from: String,
     pub to: String,
     pub subject: String,
@@ -183,11 +183,11 @@ pub struct EmailFeedHit {
     pub thread_messages: Vec<EmailThreadMember>,
 }
 
-/// One page of what a person looked for. It has a part of each plugin.
+/// One page of what a person looked for. It has a part of each connected account.
 #[derive(Debug, Clone)]
 pub struct EmailFeedOutcome {
     pub cached: bool,
-    pub plugins: Vec<EmailFeedPluginStatus>,
+    pub connected_accounts: Vec<EmailFeedConnectedAccountStatus>,
     pub counts: EmailFeedCounts,
     pub messages: Vec<EmailFeedHit>,
     /// Missing at the end. There can be more, although this page is empty.
@@ -195,10 +195,10 @@ pub struct EmailFeedOutcome {
 }
 
 impl EmailFeedOutcome {
-    pub fn empty(plugins: Vec<EmailFeedPluginStatus>) -> Self {
+    pub fn empty(connected_accounts: Vec<EmailFeedConnectedAccountStatus>) -> Self {
         Self {
             cached: false,
-            plugins,
+            connected_accounts,
             counts: EmailFeedCounts::default(),
             messages: Vec::new(),
             next_cursor: None,
@@ -209,9 +209,9 @@ impl EmailFeedOutcome {
 /// One item with its text, before anybody imports it.
 #[derive(Debug, Clone)]
 pub struct PreviewOutcome {
-    pub plugin_id: PluginUuid,
-    pub plugin_name: PluginName,
-    pub kind: PluginKind,
+    pub connected_account_id: ConnectedAccountUuid,
+    pub connected_account_name: ConnectedAccountName,
+    pub kind: ConnectorKind,
     /// `text` is cut to the length that was asked for.
     pub preview: Preview,
     pub total_chars: usize,
@@ -230,7 +230,7 @@ pub struct ImportOptions {
     pub space: Option<SpaceName>,
     /// Of the document and its files.
     pub prefix: RecordPrefix,
-    /// Optional override for the plugin title.
+    /// Optional override for the connected account title.
     pub title: Option<DocumentTitle>,
     pub tags: Vec<String>,
     pub link: Option<ImportLink>,
@@ -241,9 +241,9 @@ pub struct ImportOptions {
 #[derive(Debug, Clone)]
 pub struct ImportRequest {
     /// One item, or the mails of one conversation.
-    pub items: Vec<PluginItem>,
+    pub items: Vec<ConnectedAccountItem>,
     pub options: ImportOptions,
-    /// Whether to save files, instead of what the plugin does.
+    /// Whether to save files, instead of what the connected account does.
     pub files: Option<bool>,
     /// Save only these files, by their place in the preview.
     pub only_files: Option<Vec<usize>>,
@@ -251,7 +251,7 @@ pub struct ImportRequest {
 
 #[derive(Debug, Clone)]
 pub struct ImportOutcome {
-    pub kind: PluginKind,
+    pub kind: ConnectorKind,
     pub outcome: ImportEmailStatus,
     pub document_id: RecordUuid,
     pub space: SpaceName,
@@ -275,9 +275,9 @@ pub struct Original {
     pub file_saved: bool,
 }
 
-/// Summary of one recently imported email returned by `query_plugin_import_stats`.
+/// Summary of one recently imported email returned by `query_connected_account_import_stats`.
 #[derive(Debug, Clone, Serialize)]
-pub struct PluginImportedEmailSummary {
+pub struct ConnectedAccountImportedEmailSummary {
     pub id: RecordUuid,
     pub title: String,
     pub space: SpaceName,
@@ -285,9 +285,9 @@ pub struct PluginImportedEmailSummary {
     pub link_count: i64,
 }
 
-/// Per-plugin import counts and recent documents returned by `query_plugin_import_stats`.
+/// Per-connected-account import counts and recent documents returned by `query_connected_account_import_stats`.
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct PluginImportStats {
+pub struct ConnectedAccountImportStats {
     pub imported_count: i64,
-    pub recent_imported: Vec<PluginImportedEmailSummary>,
+    pub recent_imported: Vec<ConnectedAccountImportedEmailSummary>,
 }

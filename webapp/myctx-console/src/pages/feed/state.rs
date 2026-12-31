@@ -2,11 +2,11 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use leptos::prelude::*;
-use myctx_console_api::plugins::{
-    EmailFeedCountsView, EmailFeedHitView, EmailFeedPluginStatusView, GetEmailOutcomeView,
-    ItemPreviewView, PluginKindWire, PluginView,
+use myctx_console_api::connected_accounts::{
+    ConnectedAccountView, ConnectorKindWire, EmailFeedConnectedAccountStatusView,
+    EmailFeedCountsView, EmailFeedHitView, GetEmailOutcomeView, ItemPreviewView,
 };
-use myctx_types::{PluginItem, PluginUuid, RecordUuid, SpaceName};
+use myctx_types::{ConnectedAccountItem, ConnectedAccountUuid, RecordUuid, SpaceName};
 
 use super::model::{
     FeedRouteParams, FeedToast, compute_status_counts, filter_visible_hits, is_batch_selectable,
@@ -29,20 +29,20 @@ pub(super) struct FeedState {
     pub feed_gen: GenCounter,
     pub feed_mutation_rev: GenCounter,
     pub preview_gen: GenCounter,
-    pub plugins: Signal<Vec<PluginView>>,
-    pub selected_plugin_id: Signal<Option<PluginUuid>>,
+    pub connected_accounts: Signal<Vec<ConnectedAccountView>>,
+    pub selected_connected_account_id: Signal<Option<ConnectedAccountUuid>>,
     pub status_filter: Signal<FeedStatusFilter>,
     pub route_query: Signal<Option<String>>,
     pub route_link_id: Signal<Option<RecordUuid>>,
     pub allowed_spaces: Signal<Vec<SpaceName>>,
     pub on_update_route: Callback<FeedRouteParams>,
     pub on_open_doc: Callback<RecordUuid>,
-    pub on_open_plugins_settings: Callback<()>,
+    pub on_open_connected_accounts_settings: Callback<()>,
     pub on_imported_doc: Callback<()>,
     pub on_flash: Callback<FlashMessage>,
     pub on_auth_err: Callback<ApiClientError>,
-    pub selected_kind: ReadSignal<Option<PluginKindWire>>,
-    pub set_selected_kind: WriteSignal<Option<PluginKindWire>>,
+    pub selected_kind: ReadSignal<Option<ConnectorKindWire>>,
+    pub set_selected_kind: WriteSignal<Option<ConnectorKindWire>>,
     pub selected_folder: ReadSignal<String>,
     pub set_selected_folder: WriteSignal<String>,
     pub has_attachments_only: ReadSignal<bool>,
@@ -50,8 +50,8 @@ pub(super) struct FeedState {
     pub search_input: ReadSignal<String>,
     pub set_search_input: WriteSignal<String>,
     pub set_all_messages: WriteSignal<Vec<EmailFeedHitView>>,
-    pub plugin_statuses: ReadSignal<Vec<EmailFeedPluginStatusView>>,
-    pub set_plugin_statuses: WriteSignal<Vec<EmailFeedPluginStatusView>>,
+    pub connected_account_statuses: ReadSignal<Vec<EmailFeedConnectedAccountStatusView>>,
+    pub set_connected_account_statuses: WriteSignal<Vec<EmailFeedConnectedAccountStatusView>>,
     pub next_cursor: ReadSignal<Option<String>>,
     pub set_next_cursor: WriteSignal<Option<String>>,
     pub loading: ReadSignal<bool>,
@@ -62,24 +62,24 @@ pub(super) struct FeedState {
     pub set_loading_more: WriteSignal<bool>,
     pub feed_error: ReadSignal<Option<String>>,
     pub set_feed_error: WriteSignal<Option<String>>,
-    pub selected_key: ReadSignal<Option<PluginItem>>,
-    pub set_selected_key: WriteSignal<Option<PluginItem>>,
+    pub selected_key: ReadSignal<Option<ConnectedAccountItem>>,
+    pub set_selected_key: WriteSignal<Option<ConnectedAccountItem>>,
     pub preview: ReadSignal<Option<ItemPreviewView>>,
     pub set_preview: WriteSignal<Option<ItemPreviewView>>,
     pub preview_loading: ReadSignal<bool>,
     pub set_preview_loading: WriteSignal<bool>,
     pub preview_error: ReadSignal<Option<String>>,
     pub set_preview_error: WriteSignal<Option<String>>,
-    pub preview_cache: ReadSignal<HashMap<PluginItem, ItemPreviewView>>,
-    pub set_preview_cache: WriteSignal<HashMap<PluginItem, ItemPreviewView>>,
-    pub expanded_members: ReadSignal<HashSet<PluginItem>>,
-    pub set_expanded_members: WriteSignal<HashSet<PluginItem>>,
-    pub thread_previews: ReadSignal<HashMap<PluginItem, GetEmailOutcomeView>>,
-    pub set_thread_previews: WriteSignal<HashMap<PluginItem, GetEmailOutcomeView>>,
-    pub thread_loading: ReadSignal<HashSet<PluginItem>>,
-    pub set_thread_loading: WriteSignal<HashSet<PluginItem>>,
-    pub thread_errors: ReadSignal<HashMap<PluginItem, String>>,
-    pub set_thread_errors: WriteSignal<HashMap<PluginItem, String>>,
+    pub preview_cache: ReadSignal<HashMap<ConnectedAccountItem, ItemPreviewView>>,
+    pub set_preview_cache: WriteSignal<HashMap<ConnectedAccountItem, ItemPreviewView>>,
+    pub expanded_members: ReadSignal<HashSet<ConnectedAccountItem>>,
+    pub set_expanded_members: WriteSignal<HashSet<ConnectedAccountItem>>,
+    pub thread_previews: ReadSignal<HashMap<ConnectedAccountItem, GetEmailOutcomeView>>,
+    pub set_thread_previews: WriteSignal<HashMap<ConnectedAccountItem, GetEmailOutcomeView>>,
+    pub thread_loading: ReadSignal<HashSet<ConnectedAccountItem>>,
+    pub set_thread_loading: WriteSignal<HashSet<ConnectedAccountItem>>,
+    pub thread_errors: ReadSignal<HashMap<ConnectedAccountItem, String>>,
+    pub set_thread_errors: WriteSignal<HashMap<ConnectedAccountItem, String>>,
     pub selected_attachments: ReadSignal<HashSet<usize>>,
     pub set_selected_attachments: WriteSignal<HashSet<usize>>,
     pub paperless_save_pdf: ReadSignal<bool>,
@@ -104,16 +104,16 @@ pub(super) struct FeedState {
     pub set_link_note: WriteSignal<String>,
     pub select_mode: ReadSignal<bool>,
     pub set_select_mode: WriteSignal<bool>,
-    pub batch_keys: ReadSignal<HashSet<PluginItem>>,
-    pub set_batch_keys: WriteSignal<HashSet<PluginItem>>,
+    pub batch_keys: ReadSignal<HashSet<ConnectedAccountItem>>,
+    pub set_batch_keys: WriteSignal<HashSet<ConnectedAccountItem>>,
     pub batch_busy: ReadSignal<bool>,
     pub set_batch_busy: WriteSignal<bool>,
     pub batch_progress: ReadSignal<String>,
     pub set_batch_progress: WriteSignal<String>,
     pub mutating: ReadSignal<bool>,
     pub set_mutating: WriteSignal<bool>,
-    pub row_busy_key: ReadSignal<Option<PluginItem>>,
-    pub set_row_busy_key: WriteSignal<Option<PluginItem>>,
+    pub row_busy_key: ReadSignal<Option<ConnectedAccountItem>>,
+    pub set_row_busy_key: WriteSignal<Option<ConnectedAccountItem>>,
     pub action_error: ReadSignal<Option<String>>,
     pub set_action_error: WriteSignal<Option<String>>,
     pub toast: ReadSignal<Option<FeedToast>>,
@@ -140,8 +140,8 @@ pub(super) struct FeedState {
 
 pub(super) struct FeedInputs {
     pub api: ConsoleApi,
-    pub plugins: Signal<Vec<PluginView>>,
-    pub selected_plugin_id: Signal<Option<PluginUuid>>,
+    pub connected_accounts: Signal<Vec<ConnectedAccountView>>,
+    pub selected_connected_account_id: Signal<Option<ConnectedAccountUuid>>,
     pub status_filter: Signal<FeedStatusFilter>,
     pub route_query: Signal<Option<String>>,
     pub route_link_id: Signal<Option<RecordUuid>>,
@@ -149,7 +149,7 @@ pub(super) struct FeedInputs {
     pub target_space: SpaceName,
     pub on_update_route: Callback<FeedRouteParams>,
     pub on_open_doc: Callback<RecordUuid>,
-    pub on_open_plugins_settings: Callback<()>,
+    pub on_open_connected_accounts_settings: Callback<()>,
     pub on_imported_doc: Callback<()>,
     pub on_flash: Callback<FlashMessage>,
     pub on_auth_err: Callback<ApiClientError>,
@@ -159,8 +159,8 @@ impl FeedState {
     pub(super) fn new(inputs: FeedInputs) -> Self {
         let FeedInputs {
             api,
-            plugins,
-            selected_plugin_id,
+            connected_accounts,
+            selected_connected_account_id,
             status_filter,
             route_query,
             route_link_id,
@@ -168,7 +168,7 @@ impl FeedState {
             target_space,
             on_update_route,
             on_open_doc,
-            on_open_plugins_settings,
+            on_open_connected_accounts_settings,
             on_imported_doc,
             on_flash,
             on_auth_err,
@@ -180,33 +180,35 @@ impl FeedState {
         let feed_mutation_rev = GenCounter::new();
         let preview_gen = GenCounter::new();
 
-        let (selected_kind, set_selected_kind) = signal(Option::<PluginKindWire>::None);
+        let (selected_kind, set_selected_kind) = signal(Option::<ConnectorKindWire>::None);
         let (selected_folder, set_selected_folder) = signal(String::new());
         let (has_attachments_only, set_has_attachments_only) = signal(false);
         let (search_input, set_search_input) =
             signal(route_query.get_untracked().unwrap_or_default());
 
         let (all_messages, set_all_messages) = signal(Vec::<EmailFeedHitView>::new());
-        let (plugin_statuses, set_plugin_statuses) =
-            signal(Vec::<EmailFeedPluginStatusView>::new());
+        let (connected_account_statuses, set_connected_account_statuses) =
+            signal(Vec::<EmailFeedConnectedAccountStatusView>::new());
         let (next_cursor, set_next_cursor) = signal(Option::<String>::None);
         let (loading, set_loading) = signal(false);
         let (refreshing, set_refreshing) = signal(false);
         let (loading_more, set_loading_more) = signal(false);
         let (feed_error, set_feed_error) = signal(Option::<String>::None);
 
-        let (selected_key, set_selected_key) = signal(Option::<PluginItem>::None);
+        let (selected_key, set_selected_key) = signal(Option::<ConnectedAccountItem>::None);
         let (preview, set_preview) = signal(Option::<ItemPreviewView>::None);
         let (preview_loading, set_preview_loading) = signal(false);
         let (preview_error, set_preview_error) = signal(Option::<String>::None);
         let (preview_cache, set_preview_cache) =
-            signal(HashMap::<PluginItem, ItemPreviewView>::new());
+            signal(HashMap::<ConnectedAccountItem, ItemPreviewView>::new());
 
-        let (expanded_members, set_expanded_members) = signal(HashSet::<PluginItem>::new());
+        let (expanded_members, set_expanded_members) =
+            signal(HashSet::<ConnectedAccountItem>::new());
         let (thread_previews, set_thread_previews) =
-            signal(HashMap::<PluginItem, GetEmailOutcomeView>::new());
-        let (thread_loading, set_thread_loading) = signal(HashSet::<PluginItem>::new());
-        let (thread_errors, set_thread_errors) = signal(HashMap::<PluginItem, String>::new());
+            signal(HashMap::<ConnectedAccountItem, GetEmailOutcomeView>::new());
+        let (thread_loading, set_thread_loading) = signal(HashSet::<ConnectedAccountItem>::new());
+        let (thread_errors, set_thread_errors) =
+            signal(HashMap::<ConnectedAccountItem, String>::new());
 
         let (selected_attachments, set_selected_attachments) = signal(HashSet::<usize>::new());
         let (paperless_save_pdf, set_paperless_save_pdf) = signal(false);
@@ -221,11 +223,11 @@ impl FeedState {
         let (link_note, set_link_note) = signal(String::new());
 
         let (select_mode, set_select_mode) = signal(false);
-        let (batch_keys, set_batch_keys) = signal(HashSet::<PluginItem>::new());
+        let (batch_keys, set_batch_keys) = signal(HashSet::<ConnectedAccountItem>::new());
         let (batch_busy, set_batch_busy) = signal(false);
         let (batch_progress, set_batch_progress) = signal(String::new());
         let (mutating, set_mutating) = signal(false);
-        let (row_busy_key, set_row_busy_key) = signal(Option::<PluginItem>::None);
+        let (row_busy_key, set_row_busy_key) = signal(Option::<ConnectedAccountItem>::None);
         let (action_error, set_action_error) = signal(Option::<String>::None);
         let (toast, set_toast_raw) = signal(Option::<FeedToast>::None);
         let (toast_undoing, set_toast_undoing) = signal(false);
@@ -243,9 +245,9 @@ impl FeedState {
         Effect::new(move || {
             set_link_target_id.set(route_link_id.get());
         });
-        // Clear folder filter only when the selected plugin actually changes.
+        // Clear folder filter only when the selected connected account actually changes.
         Effect::new(move || {
-            let _ = selected_plugin_id.get();
+            let _ = selected_connected_account_id.get();
             set_selected_folder.set(String::new());
         });
 
@@ -270,7 +272,7 @@ impl FeedState {
 
         // Prune stale keys from `batch_keys` whenever visible/eligible rows change.
         Effect::new(move || {
-            let eligible: HashSet<PluginItem> = visible_messages
+            let eligible: HashSet<ConnectedAccountItem> = visible_messages
                 .get()
                 .iter()
                 .filter(|m| is_batch_selectable(m))
@@ -304,15 +306,15 @@ impl FeedState {
             feed_gen,
             feed_mutation_rev,
             preview_gen,
-            plugins,
-            selected_plugin_id,
+            connected_accounts,
+            selected_connected_account_id,
             status_filter,
             route_query,
             route_link_id,
             allowed_spaces,
             on_update_route,
             on_open_doc,
-            on_open_plugins_settings,
+            on_open_connected_accounts_settings,
             on_imported_doc,
             on_flash,
             on_auth_err,
@@ -325,8 +327,8 @@ impl FeedState {
             search_input,
             set_search_input,
             set_all_messages,
-            plugin_statuses,
-            set_plugin_statuses,
+            connected_account_statuses,
+            set_connected_account_statuses,
             next_cursor,
             set_next_cursor,
             loading,
@@ -448,7 +450,7 @@ impl FeedState {
         self.set_search_input.set(String::new());
         self.set_keyword_filter_open.set(false);
         let _ = self.on_update_route.try_run(FeedRouteParams {
-            plugin: self.selected_plugin_id.get_untracked(),
+            connected_account: self.selected_connected_account_id.get_untracked(),
             status: FeedStatusFilter::New,
             query: None,
             link: self.route_link_id.get_untracked(),

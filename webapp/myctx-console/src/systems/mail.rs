@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 
-use myctx_console_api::plugins::{EmailFeedHitView, PluginKindWire, PluginView, SyncModeWire};
-use myctx_types::PluginSettings;
+use myctx_console_api::connected_accounts::{
+    ConnectedAccountView, ConnectorKindWire, EmailFeedHitView, SyncModeWire,
+};
+use myctx_types::ConnectorSettings;
 
 use super::{Feed, System};
 use crate::ui::{IconName, format_relative_past_ts};
@@ -24,7 +26,7 @@ pub(super) const SYSTEM: System = System {
 
 /// Only mails form a conversation.
 pub fn is_email_chain(hit: &EmailFeedHitView) -> bool {
-    hit.kind == PluginKindWire::Imap && (hit.thread_count >= 2 || hit.thread_messages.len() >= 2)
+    hit.kind == ConnectorKindWire::Imap && (hit.thread_count >= 2 || hit.thread_messages.len() >= 2)
 }
 
 pub fn sender_name(from: &str) -> String {
@@ -73,8 +75,8 @@ fn sender(hit: &EmailFeedHitView) -> String {
     sender_name(&hit.from)
 }
 
-fn subtitle(src: &PluginView) -> String {
-    let PluginSettings::Imap(mail) = &src.settings else {
+fn subtitle(src: &ConnectedAccountView) -> String {
+    let ConnectorSettings::Imap(mail) = &src.settings else {
         return String::new();
     };
     let mut parts: Vec<String> = Vec::new();

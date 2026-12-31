@@ -3,10 +3,11 @@ use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use jiff::Timestamp;
+use myctx_connector_api::{Draft, DraftFile};
 use myctx_email::{MessageId, clean_single_line};
-use myctx_plugin_api::{Draft, DraftFile};
 use myctx_types::{
-    DocumentTitle, ExternalKey, ImapFolder, ImapUid, MailSettings, PluginUuid, ValidationError,
+    ConnectedAccountUuid, DocumentTitle, ExternalKey, ImapFolder, ImapUid, MailSettings,
+    ValidationError,
 };
 use serde_json::Map;
 use sha2::{Digest as _, Sha256};
@@ -131,7 +132,7 @@ fn whole_seconds(at: Timestamp) -> String {
     format!("{at:.0}")
 }
 
-/// Minimal threading metadata needed to derive a deterministic plugin-bound `thread_id`
+/// Minimal threading metadata needed to derive a deterministic connected-account-bound `thread_id`
 /// identically from either IMAP header previews or full parsed RFC 5322 messages.
 #[derive(Debug, Clone, Copy)]
 pub struct ThreadIdMember<'a> {
@@ -143,24 +144,27 @@ pub struct ThreadIdMember<'a> {
     pub uid: ImapUid,
 }
 
-/// Compute a deterministic, plugin-bound thread identifier (`thread:<src32>:<hash24>`).
-pub fn compute_thread_external_key(plugin_id: PluginUuid, root_seed: &str) -> String {
+/// Compute a deterministic, connected-account-bound thread identifier (`thread:<src32>:<hash24>`).
+pub fn compute_thread_external_key(
+    connected_account_id: ConnectedAccountUuid,
+    root_seed: &str,
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"src:");
-    hasher.update(plugin_id.as_uuid().as_bytes());
+    hasher.update(connected_account_id.as_uuid().as_bytes());
     hasher.update(b"\0");
     hasher.update(b"thread:");
     hasher.update(root_seed.trim().to_lowercase().as_bytes());
     let digest = hasher.finalize();
     let hash_hex = hex::encode(&digest[..12]);
-    let src_hex = plugin_id.as_uuid().simple();
+    let src_hex = connected_account_id.as_uuid().simple();
     format!("thread:{src_hex}:{hash_hex}")
 }
 
-/// Derive a deterministic plugin-bound `thread_id` (`thread:<src32>:<hash24>`) for a
+/// Derive a deterministic connected-account-bound `thread_id` (`thread:<src32>:<hash24>`) for a
 /// chronologically sorted (`oldest -> newest`) slice of thread members.
 pub fn compute_thread_id_for_sorted_members(
-    plugin_id: PluginUuid,
+    connected_account_id: ConnectedAccountUuid,
     members_oldest_first: &[ThreadIdMember<'_>],
 ) -> String {
     let seed = members_oldest_first
@@ -198,13 +202,13 @@ pub fn compute_thread_id_for_sorted_members(
             let uid = first.map_or(0, |m| m.uid.get());
             format!("fallback:{subj}:{uid}")
         });
-    compute_thread_external_key(plugin_id, &seed)
+    compute_thread_external_key(connected_account_id, &seed)
 }
 
 /// The import keys under which this message can be saved: its own, and the one of each conversation that its headers
 /// name.
-pub fn keys_of_message(plugin_id: PluginUuid, parsed: &Mail) -> Vec<String> {
-    let own = compute_external_key(plugin_id, parsed);
+pub fn keys_of_message(connected_account_id: ConnectedAccountUuid, parsed: &Mail) -> Vec<String> {
+    let own = compute_external_key(connected_account_id, parsed);
     let head = &parsed.head;
     let ids = (head.references.iter().take(MAX_REFERENCES))
         .chain(head.in_reply_to.iter().take(MAX_IN_REPLY_TO))
@@ -212,7 +216,7 @@ pub fn keys_of_message(plugin_id: PluginUuid, parsed: &Mail) -> Vec<String> {
         .chain(head.message_id.as_ref().map(MessageId::as_ref))
         .filter_map(normalize_message_id_token);
     ids.chain([own.clone()])
-        .map(|seed| compute_thread_external_key(plugin_id, &seed))
+        .map(|seed| compute_thread_external_key(connected_account_id, &seed))
         .chain([own])
         .collect()
 }

@@ -11,7 +11,7 @@ pub use document::{
 };
 pub use files::{Files, list_files};
 pub use mail::{Mail, MailHead, shown_id};
-use myctx_types::PluginUuid;
+use myctx_types::ConnectedAccountUuid;
 pub use thread::{
     ThreadIdMember, compute_thread_id_for_sorted_members, keys_of_message,
     normalize_message_id_token, normalize_thread_subject, prepare_email_thread_document_for_import,
@@ -21,7 +21,7 @@ pub use thread::{
 /// Mailbox attribution shared by single-message and thread imports.
 #[derive(Clone, Copy)]
 pub struct EmailSource<'a> {
-    pub id: PluginUuid,
+    pub id: ConnectedAccountUuid,
     pub name: &'a str,
     pub account_username: &'a str,
 }

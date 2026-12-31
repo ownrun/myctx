@@ -1,15 +1,15 @@
 use std::sync::Arc;
 
-use myctx_plugin_bitwarden::BitwardenPlugin;
-use myctx_plugin_host::Plugins;
-use myctx_plugin_imap::{LiveImapTransport, MailPlugin};
-use myctx_plugin_paperless::PaperlessPlugin;
+use myctx_connector_bitwarden::BitwardenConnector;
+use myctx_connector_host::Connectors;
+use myctx_connector_imap::{LiveImapTransport, MailConnector};
+use myctx_connector_paperless::PaperlessConnector;
 
 /// All systems that a person can connect to. No other crate has this list.
-pub fn plugins() -> Plugins {
-    Plugins::new([
-        Arc::new(MailPlugin::new(Arc::new(LiveImapTransport))) as _,
-        Arc::new(PaperlessPlugin) as _,
-        Arc::new(BitwardenPlugin) as _,
+pub fn connectors() -> Connectors {
+    Connectors::new([
+        Arc::new(MailConnector::new(Arc::new(LiveImapTransport))) as _,
+        Arc::new(PaperlessConnector) as _,
+        Arc::new(BitwardenConnector) as _,
     ])
 }

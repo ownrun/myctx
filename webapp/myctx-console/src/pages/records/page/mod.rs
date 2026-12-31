@@ -899,7 +899,7 @@ pub fn RecordPageView(
                                                         })
                                                         on_import_email=Callback::new(move |()| {
                                                             let _ = on_navigate.try_run(ConsoleRoute::Feed {
-                                                                plugin: None,
+                                                                connected_account: None,
                                                                 status: FeedStatusFilter::New,
                                                                 query: None,
                                                                 link: Some(id),

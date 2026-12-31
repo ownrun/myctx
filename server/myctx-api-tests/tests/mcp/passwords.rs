@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result};
 use http::StatusCode;
 use myctx_test_server::fixtures::{FULL_MCP_SCOPES, TestServer, WebClient, json_arr, json_str};
 use myctx_test_server::mocks::{LIBRARY_CHANGED, PHONE_POLLS, PHONE_REQUESTS, SECRETS_READ, SLOW};
-use myctx_types::PluginUuid;
+use myctx_types::ConnectedAccountUuid;
 use reqwest::Method;
 use serde_json::{Value, json};
 use tracing::field::{Field, Visit};
@@ -16,8 +16,8 @@ use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 
+use crate::connected_account_costs::listen;
 use crate::imports::{mail_payload, paperless_payload};
-use crate::plugin_costs::listen;
 
 /// Without a secret, the saved key stays.
 fn vault(email: &str, client_secret: &str) -> Value {
@@ -46,11 +46,11 @@ async fn check(web: &WebClient<'_>, path: &str) -> Result<Value> {
         .await
 }
 
-/// Everything in the database about the plugin, as text.
+/// Everything in the database about the connected account, as text.
 async fn saved(env: &TestServer) -> Result<String> {
     Ok(sqlx::query_scalar(
         "SELECT concat(
-           (SELECT jsonb_agg(p) FROM ingest.plugins p),
+           (SELECT jsonb_agg(p) FROM ingest.connected_accounts p),
            (SELECT string_agg(encode(list, 'escape'), ' ') FROM ingest.password_lists),
            (SELECT jsonb_agg(s) || string_agg(encode(sign_in, 'escape'), ' ') FROM ingest.password_sign_ins s),
            (SELECT jsonb_agg(a) FROM ingest.audit_log a))",
@@ -63,19 +63,22 @@ pub async fn the_list_of_a_password_manager(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
     let created = alice
         .post_json(
-            "/api/plugins",
+            "/api/connected-accounts",
             vault("Alice@Example.com", "API-SECRET"),
             StatusCode::CREATED,
         )
         .await?;
-    let plugin = &created["plugin"];
-    assert_eq!(plugin["username"], "alice@example.com");
+    let connected_account = &created["connected_account"];
+    assert_eq!(connected_account["username"], "alice@example.com");
     assert_eq!(
-        plugin["settings"],
+        connected_account["settings"],
         json!({ "bitwarden": { "base_url": "https://vault.example.com" } })
     );
     assert!(!created.to_string().contains("API-SECRET"), "{created}");
-    let one = format!("/api/plugins/{}", json_str(plugin, "id")?);
+    let one = format!(
+        "/api/connected-accounts/{}",
+        json_str(connected_account, "id")?
+    );
     let passwords = &format!("{one}/passwords");
     alice
         .post_json(&format!("{one}/test"), json!({}), StatusCode::OK)
@@ -137,53 +140,58 @@ pub async fn the_list_of_a_password_manager(env: &TestServer) -> Result<()> {
     assert!(!start.to_string().contains("vault.example.com"), "{start}");
     assert!(!start.to_string().contains("bitwarden"), "{start}");
     let found = env
-        .tool_ok(&jwt, "search_plugin_items", json!({ "query": "shop" }))
+        .tool_ok(&jwt, "search_account_items", json!({ "query": "shop" }))
         .await?;
     assert!(!found.to_string().contains("Example shop"), "{found}");
-    let manage = "manage_plugin";
-    let sync = json!({ "action": "sync", "plugin_id": plugin["id"] });
+    let manage = "manage_connected_account";
+    let sync = json!({ "action": "sync", "connected_account_id": connected_account["id"] });
     env.tool_err(&jwt, manage, sync, "NOT_FOUND").await?;
     let connect = json!({ "action": "setup_link", "kind": "bitwarden" });
     env.tool_err(&jwt, manage, connect, "INVALID_INPUT").await?;
 
-    // The command that syncs all plugins leaves it out, and Paperless, which finds nothing on its own.
+    // The command that syncs all connected accounts leaves it out, and Paperless, which finds nothing on its own.
     let mut added = Vec::new();
     for other in [
         mail_payload("Mail to sync", "super-secret-app-pw", "auto"),
         paperless_payload(env, "Scans to sync"),
     ] {
         let created = alice
-            .post_json("/api/plugins", other, StatusCode::CREATED)
+            .post_json("/api/connected-accounts", other, StatusCode::CREATED)
             .await?;
-        added.push(PluginUuid::parse(json_str(&created["plugin"], "id")?)?);
+        added.push(ConnectedAccountUuid::parse(json_str(
+            &created["connected_account"],
+            "id",
+        )?)?);
     }
     // Asked for by its ID, it only says so and saves no error.
-    let refused = env.sync_engine.sync_plugin_by_id(added[1]).await;
+    let refused = env.sync_engine.sync_connected_account_by_id(added[1]).await;
     let refused = refused.err().context("Paperless has a sync")?.to_string();
     assert!(refused.contains("finds nothing on its own"), "{refused}");
     let (synced, not_loaded) = env.sync_engine.sync_all_enabled(Some(env.alice_id)).await?;
     assert_eq!(not_loaded, 0);
-    let names = synced.iter().map(|(plugin, _)| plugin.name.as_str());
+    let names = synced
+        .iter()
+        .map(|(connected_account, _)| connected_account.name.as_str());
     assert_eq!(names.collect::<Vec<_>>(), ["Mail to sync"]);
     assert!(synced.iter().all(|(_, outcome)| outcome.is_ok()));
-    let plugins = alice.get_json("/api/plugins").await?;
-    let failed = json_arr(&plugins, "plugins")?
+    let connected_accounts = alice.get_json("/api/connected-accounts").await?;
+    let failed = json_arr(&connected_accounts, "connected_accounts")?
         .iter()
-        .find(|plugin| !plugin["last_error"].is_null());
+        .find(|connected_account| !connected_account["last_error"].is_null());
     assert_eq!(failed, None);
 
     // The feed says so when somebody opens it with the ID of a password manager.
     let feed = alice
         .post_json(
-            "/api/plugins/items/search",
-            json!({ "plugin_id": plugin["id"] }),
+            "/api/connected-accounts/items/search",
+            json!({ "connected_account_id": connected_account["id"] }),
             StatusCode::OK,
         )
         .await?;
     assert_eq!(feed["messages"], json!([]));
     assert_eq!(
-        feed["plugins"][0]["error"],
-        "This plugin has no mails or documents."
+        feed["connected_accounts"][0]["error"],
+        "This connected account has no mails or documents."
     );
 
     // A new name keeps the list, the key and an open request. Another account needs its own key.
@@ -286,13 +294,16 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
     let created = alice
         .post_json(
-            "/api/plugins",
+            "/api/connected-accounts",
             vault("alice@example.com", "API-SECRET"),
             StatusCode::CREATED,
         )
         .await?;
-    let plugin = &created["plugin"]["id"];
-    let one = format!("/api/plugins/{}", json_str(&created["plugin"], "id")?);
+    let connected_account = &created["connected_account"]["id"];
+    let one = format!(
+        "/api/connected-accounts/{}",
+        json_str(&created["connected_account"], "id")?
+    );
     let passwords = &format!("{one}/passwords");
     let mcp = env.url("/mcp");
     let sign_in = |sub: &str, client: &str| {
@@ -308,7 +319,7 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
         .await?;
     let start = env.tool_ok(&jwt, "orient", json!({})).await?;
     assert_eq!(start["use_passwords"], false);
-    assert!(start.get("plugins").is_none(), "{start}");
+    assert!(start.get("connected_accounts").is_none(), "{start}");
     let on = json!({ "use_passwords": true, "reason": "find the shop" });
     let asked = env
         .tool_err(&jwt, manage, on.clone(), "PERSON_REQUIRED")
@@ -325,10 +336,13 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
     // Before the first list it only learns where the person can get one.
     let found = env.tool_ok(&jwt, search, query.clone()).await?;
     assert_eq!(found["items"], json!([]));
-    assert_eq!(found["lists"][0]["plugin_id"], *plugin);
+    assert_eq!(
+        found["lists"][0]["connected_account_id"],
+        *connected_account
+    );
     assert_eq!(found["lists"][0]["read_at"], Value::Null);
     let page = json_str(&found, "update_page")?;
-    assert!(page.ends_with("/?tab=plugins"), "{page}");
+    assert!(page.ends_with("/?tab=connected-accounts"), "{page}");
 
     ask(&alice, passwords).await?;
     let list = check(&alice, passwords).await?["list"].clone();
@@ -338,7 +352,7 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
     assert_eq!(
         found["items"],
         json!([{
-            "plugin_id": plugin, "item_id": "00000000-0000-0000-0000-000000000001", "kind": "login",
+            "connected_account_id": connected_account, "item_id": "00000000-0000-0000-0000-000000000001", "kind": "login",
             "name": "Example shop", "username": "alice@example.com",
             "websites": ["https://shop.example.com"], "secrets": [{ "key": "password" }]
         }])
@@ -358,22 +372,22 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
         .into_iter()
         .for_each(|name| assert!(!logged.contains(name), "{name} in {logged}"));
 
-    // It sees the plugin, but mail and Paperless stay closed, and it cannot make the server use the vault.
+    // It sees the connected account, but mail and Paperless stay closed, and it cannot make the server use the vault.
     let start = env.tool_ok(&jwt, "orient", json!({})).await?;
     assert_eq!(start["use_plugins"], false);
-    assert_eq!(start["plugins"][0]["id"], *plugin);
+    assert_eq!(start["connected_accounts"][0]["id"], *connected_account);
     let mail = json!({ "query": "shop" });
-    env.tool_err(&jwt, "search_plugin_items", mail, "PLUGINS_OFF")
+    env.tool_err(&jwt, "search_account_items", mail, "PLUGINS_OFF")
         .await?;
     env.use_plugins(&[&jwt]).await?;
     for action in ["sync", "test", "setup_link"] {
-        let args = json!({ "action": action, "plugin_id": plugin });
-        env.tool_err(&jwt, "manage_plugin", args, "INVALID_INPUT")
+        let args = json!({ "action": action, "connected_account_id": connected_account });
+        env.tool_err(&jwt, "manage_connected_account", args, "INVALID_INPUT")
             .await?;
     }
     assert_eq!(PHONE_POLLS.load(Ordering::Relaxed), polls);
 
-    // The list of a paused plugin is left out.
+    // The list of a paused connected account is left out.
     let toggle = format!("{one}/toggle");
     alice.post_json(&toggle, json!({}), StatusCode::OK).await?;
     let found = env.tool_ok(&jwt, search, query.clone()).await?;
@@ -472,9 +486,9 @@ async fn whole_database(env: &TestServer) -> Result<String> {
 }
 
 /// The call for the secret of an item in the vault of the test, by its number.
-fn secret_of(plugin: &Value, item: u128) -> Value {
+fn secret_of(connected_account: &Value, item: u128) -> Value {
     json!({
-        "plugin_id": plugin,
+        "connected_account_id": connected_account,
         "item_id": uuid::Uuid::from_u128(item),
         "key": if item == 6 { "custom.1" } else { "password" },
         "reason": "To sign in",
@@ -488,13 +502,16 @@ pub async fn an_assistant_gets_one_secret(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
     let created = alice
         .post_json(
-            "/api/plugins",
+            "/api/connected-accounts",
             vault("alice@example.com", "API-SECRET"),
             StatusCode::CREATED,
         )
         .await?;
-    let plugin = &created["plugin"]["id"];
-    let one = format!("/api/plugins/{}", json_str(&created["plugin"], "id")?);
+    let connected_account = &created["connected_account"]["id"];
+    let one = format!(
+        "/api/connected-accounts/{}",
+        json_str(&created["connected_account"], "id")?
+    );
     let passwords = &format!("{one}/passwords");
     let read_list = async || -> Result<()> {
         ask(&alice, passwords).await?;
@@ -509,7 +526,7 @@ pub async fn an_assistant_gets_one_secret(env: &TestServer) -> Result<()> {
     };
     let (jwt, other) = (sign_in("app")?, sign_in("other")?);
     let get = "get_password";
-    env.tool_err(&jwt, get, secret_of(plugin, 1), "PASSWORDS_OFF")
+    env.tool_err(&jwt, get, secret_of(connected_account, 1), "PASSWORDS_OFF")
         .await?;
     let on = json!({ "use_passwords": true, "reason": "sign in" });
     for jwt in [&jwt, &other] {
@@ -526,21 +543,21 @@ pub async fn an_assistant_gets_one_secret(env: &TestServer) -> Result<()> {
     };
 
     // What cannot work asks nobody.
-    env.tool_err(&jwt, get, secret_of(plugin, 2), "INVALID_INPUT")
+    env.tool_err(&jwt, get, secret_of(connected_account, 2), "INVALID_INPUT")
         .await?;
     let found = env
         .tool_ok(&jwt, "search_passwords", json!({ "query": "bank" }))
         .await?;
     assert!(found["items"][0]["never_shown"].is_string(), "{found}");
-    env.tool_err(&jwt, get, secret_of(plugin, 99), "NOT_FOUND")
+    env.tool_err(&jwt, get, secret_of(connected_account, 99), "NOT_FOUND")
         .await?;
-    let mut no_key = secret_of(plugin, 1);
+    let mut no_key = secret_of(connected_account, 1);
     no_key["key"] = json!("totp");
     env.tool_err(&jwt, get, no_key, "NOT_FOUND").await?;
 
     // Asks for a secret. Gives the refusal, the address of the page and the call for the answer.
     let ask_for = async |item: u128| -> Result<(Value, String, Value)> {
-        let mut call = secret_of(plugin, item);
+        let mut call = secret_of(connected_account, item);
         let asked = env
             .tool_err(&jwt, get, call.clone(), "PERSON_REQUIRED")
             .await?;
@@ -574,7 +591,7 @@ pub async fn an_assistant_gets_one_secret(env: &TestServer) -> Result<()> {
     assert_eq!(
         alice.get_json(&page).await?["password"],
         json!({
-            "plugin": "Passwords", "item": "Example shop", "username": "alice@example.com",
+            "connected_account": "Passwords", "item": "Example shop", "username": "alice@example.com",
             "key": "password", "label": null
         })
     );
@@ -693,7 +710,7 @@ pub async fn an_assistant_gets_one_secret(env: &TestServer) -> Result<()> {
     // The person can still say no, and that counts for all fields of the item.
     alice.post_json(&page, json!({}), StatusCode::OK).await?;
     env.tool_err(&jwt, get, again, "REQUEST_DENIED").await?;
-    let mut other_field = secret_of(plugin, 6);
+    let mut other_field = secret_of(connected_account, 6);
     other_field["key"] = json!("custom.2");
     env.tool_err(&jwt, get, other_field, "REQUEST_DENIED")
         .await?;
@@ -723,7 +740,11 @@ pub async fn an_assistant_gets_one_secret(env: &TestServer) -> Result<()> {
     )
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
-    assert_eq!(used["item_id"], secret_of(plugin, 1)["item_id"], "{used}");
+    assert_eq!(
+        used["item_id"],
+        secret_of(connected_account, 1)["item_id"],
+        "{used}"
+    );
     assert_eq!(used["do"], "show_password", "{used}");
     assert_eq!(used["key"], "password", "{used}");
 
@@ -733,7 +754,7 @@ pub async fn an_assistant_gets_one_secret(env: &TestServer) -> Result<()> {
         .await?;
     let denied = counts();
     env.tool_err(&jwt, get, again, "REQUEST_DENIED").await?;
-    env.tool_err(&jwt, get, secret_of(plugin, 3), "REQUEST_DENIED")
+    env.tool_err(&jwt, get, secret_of(connected_account, 3), "REQUEST_DENIED")
         .await?;
     no_phone(&ask_phone).await?;
     let (asked, page, again) = ask_for(5).await?;

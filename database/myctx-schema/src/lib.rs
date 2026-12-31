@@ -39,7 +39,7 @@ const LAST_BEFORE_RECORDS: i64 = 20261231000006;
 const LONG_TEXTS: i64 = 20270102000001;
 /// Sensitive texts and logins are encrypted.
 const SEALED_TEXTS: i64 = 20270103000001;
-/// Sources are called plugins.
+/// Sources are called connected accounts.
 const PLUGIN_NAMES: i64 = 20270108000001;
 /// What the records and their words need from the rules, which are not there during a migration.
 const FILL_RECORDS: &str = "
@@ -283,7 +283,7 @@ pub async fn migrate(mut conn: PgConnection, secrets: &Secrets<'_>) -> Result<()
             && sqlx::query_scalar(
                 "SELECT NOT EXISTS (SELECT FROM mcp.database_key) AND (
                    EXISTS (SELECT FROM context.record_versions WHERE sealed IS NOT NULL)
-                   OR EXISTS (SELECT FROM ingest.plugins)
+                   OR EXISTS (SELECT FROM ingest.connected_accounts)
                    OR EXISTS (SELECT FROM mcp.blob_uploads WHERE sealed_description IS NOT NULL))",
             )
             .fetch_one(&mut *tx)

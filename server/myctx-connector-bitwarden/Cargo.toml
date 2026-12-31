@@ -1,5 +1,5 @@
 [package]
-name = "myctx-plugin-bitwarden"
+name = "myctx-connector-bitwarden"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
@@ -15,7 +15,7 @@ hkdf = { workspace = true }
 hmac = { workspace = true }
 jiff = { workspace = true }
 myctx-net-guard = { workspace = true }
-myctx-plugin-api = { workspace = true }
+myctx-connector-api = { workspace = true }
 myctx-secret = { workspace = true }
 myctx-types = { workspace = true }
 nutype = { workspace = true }

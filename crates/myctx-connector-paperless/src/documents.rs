@@ -5,7 +5,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use myctx_plugin_api::{DocumentDetails, PluginError, Reason};
+use myctx_connector_api::{ConnectorError, DocumentDetails, Reason};
 use myctx_types::PaperlessDocId;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
@@ -57,7 +57,7 @@ struct DocumentNames {
 
 impl Server {
     /// How many documents there are, and the names of all tags.
-    pub async fn count_and_tags(&self) -> Result<(u64, Vec<String>), PluginError> {
+    pub async fn count_and_tags(&self) -> Result<(u64, Vec<String>), ConnectorError> {
         let answer = self
             .first_page(
                 "documents/",
@@ -75,7 +75,7 @@ impl Server {
         include_tags: &[String],
         text: Option<&str>,
         place: Place,
-    ) -> Result<Found, PluginError> {
+    ) -> Result<Found, ConnectorError> {
         let mut query = vec![
             // Many documents have the same day, and pages need one order.
             ("ordering", "-created,-id".to_owned()),
@@ -108,7 +108,7 @@ impl Server {
         } else {
             match self.json("documents/", &query).await {
                 // Documents were deleted since the page before.
-                Err(PluginError::NotFound) => return Ok(Found::default()),
+                Err(ConnectorError::NotFound) => return Ok(Found::default()),
                 answer => answer?,
             }
         };
@@ -130,11 +130,11 @@ impl Server {
         })
     }
 
-    pub async fn document(&self, doc_id: PaperlessDocId) -> Result<Document, PluginError> {
+    pub async fn document(&self, doc_id: PaperlessDocId) -> Result<Document, ConnectorError> {
         let path = format!("documents/{doc_id}/");
         let raw: RawDocument = read(&self.json(&path, &[]).await?, "document detail")?;
         if raw.id != doc_id.get() {
-            return Err(PluginError::unavailable(
+            return Err(ConnectorError::unavailable(
                 Reason::Other,
                 format!(
                     "Paperless-ngx answered with document {} instead of {doc_id}.",
@@ -151,7 +151,7 @@ impl Server {
         &self,
         documents: &[RawDocument],
         all_tags: Option<Names>,
-    ) -> Result<DocumentNames, PluginError> {
+    ) -> Result<DocumentNames, ConnectorError> {
         let correspondents = documents.iter().filter_map(|raw| raw.correspondent);
         let document_types = documents.iter().filter_map(|raw| raw.document_type);
         let tags = async {
@@ -198,7 +198,7 @@ impl Server {
         &self,
         resource: &str,
         wanted: Option<BTreeSet<u64>>,
-    ) -> Result<Names, PluginError> {
+    ) -> Result<Names, ConnectorError> {
         let mut found = Names::new();
         self.read_names(resource, wanted, TIMEOUT, &mut found)
             .await?;
@@ -212,7 +212,7 @@ impl Server {
         mut wanted: Option<BTreeSet<u64>>,
         time_limit: Duration,
         found: &mut Names,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), ConnectorError> {
         // More of them could make the address too long. Paperless-ngx before 2.0 ignores this for some lists, so the
         // answer can still have others and more pages.
         let only = wanted
@@ -240,7 +240,7 @@ impl Server {
                     self.json(&path, &query).await?
                 };
                 remaining = remaining.checked_sub(answer.len()).ok_or_else(|| {
-                    PluginError::TooLarge(format!(
+                    ConnectorError::TooLarge(format!(
                         "The list of {resource} of Paperless-ngx is larger than {}.",
                         size(MAX_JSON_BYTES)
                     ))
@@ -258,7 +258,7 @@ impl Server {
                 if wanted.is_none() {
                     // A complete list has one name for each number.
                     if found.len() as u64 != seen {
-                        return Err(PluginError::unavailable(
+                        return Err(ConnectorError::unavailable(
                             Reason::Other,
                             format!(
                                 "Paperless-ngx returned duplicate {resource} IDs or missing names."
@@ -277,7 +277,7 @@ impl Server {
         })
         .await
         .map_err(|_elapsed| {
-            PluginError::unavailable(
+            ConnectorError::unavailable(
                 Reason::TimedOut,
                 format!("Paperless-ngx {resource} lookup timed out."),
             )
@@ -285,8 +285,8 @@ impl Server {
     }
 }
 
-fn incomplete(resource: &str) -> PluginError {
-    PluginError::unavailable(
+fn incomplete(resource: &str) -> ConnectorError {
+    ConnectorError::unavailable(
         Reason::Other,
         format!("Paperless-ngx returned an incomplete list of {resource}."),
     )
@@ -297,9 +297,9 @@ fn join(ids: &BTreeSet<u64>) -> String {
     ids.join(",")
 }
 
-fn read<T: DeserializeOwned>(answer: &[u8], what: &str) -> Result<T, PluginError> {
+fn read<T: DeserializeOwned>(answer: &[u8], what: &str) -> Result<T, ConnectorError> {
     serde_json::from_slice(answer).map_err(|_may_repeat_a_document| {
-        PluginError::unavailable(
+        ConnectorError::unavailable(
             Reason::Other,
             format!("Paperless-ngx returned an unexpected {what} response."),
         )
@@ -355,9 +355,9 @@ struct RawDocument {
 }
 
 impl RawDocument {
-    fn named(self, names: &DocumentNames) -> Result<Document, PluginError> {
+    fn named(self, names: &DocumentNames) -> Result<Document, ConnectorError> {
         let doc_id = PaperlessDocId::try_new(self.id).map_err(|error| {
-            PluginError::unavailable(
+            ConnectorError::unavailable(
                 Reason::Other,
                 format!("Paperless-ngx returned an invalid document: {error}."),
             )
@@ -429,8 +429,8 @@ mod tests {
         (200, body.as_bytes().to_vec())
     }
 
-    fn is_503<T>(answer: Result<T, PluginError>) -> bool {
-        matches!(answer, Err(PluginError::Unavailable(why)) if why.to_string().contains("503"))
+    fn is_503<T>(answer: Result<T, ConnectorError>) -> bool {
+        matches!(answer, Err(ConnectorError::Unavailable(why)) if why.to_string().contains("503"))
     }
 
     #[test]
@@ -504,7 +504,7 @@ mod tests {
         let shown = server.document(PaperlessDocId::try_new(7)?).await?;
         assert_eq!(shown.title, "Lease");
         let other = server.document(PaperlessDocId::try_new(418)?).await;
-        assert!(matches!(other, Err(PluginError::Unavailable(_))));
+        assert!(matches!(other, Err(ConnectorError::Unavailable(_))));
         Ok(())
     }
 
@@ -576,7 +576,7 @@ mod tests {
             let server = connect(move |_| ok(tags)).await?;
             let refused = server.list(&["missing".to_owned()], None, FIRST).await;
             assert!(
-                matches!(refused, Err(PluginError::Unavailable(_))),
+                matches!(refused, Err(ConnectorError::Unavailable(_))),
                 "{tags}"
             );
         }
@@ -611,7 +611,7 @@ mod tests {
         assert!(unknown.documents.is_empty() && !unknown.has_more);
         // Nobody knows tag 3.
         let incomplete = server.document(PaperlessDocId::try_new(2)?).await;
-        assert!(matches!(incomplete, Err(PluginError::Unavailable(_))));
+        assert!(matches!(incomplete, Err(ConnectorError::Unavailable(_))));
         Ok(())
     }
 
@@ -688,7 +688,7 @@ mod tests {
             .read_names("correspondents", wanted, Duration::from_secs(1), &mut found)
             .await;
         assert!(
-            matches!(ended, Err(PluginError::Unavailable(why)) if why.reason == Reason::TimedOut)
+            matches!(ended, Err(ConnectorError::Unavailable(why)) if why.reason == Reason::TimedOut)
         );
         assert_eq!(found, Names::from([(7, "Oakwood".to_owned())]));
         Ok(())
@@ -745,7 +745,7 @@ mod tests {
         })
         .await?;
         let refused = server.count_and_tags().await;
-        assert!(matches!(refused, Err(PluginError::Unavailable(_))));
+        assert!(matches!(refused, Err(ConnectorError::Unavailable(_))));
         Ok(())
     }
 
@@ -787,12 +787,12 @@ mod tests {
     #[tokio::test]
     async fn a_wrong_url_is_not_a_missing_document() -> anyhow::Result<()> {
         let server = connect(|_| (404, Vec::new())).await?;
-        let is_wrong_url = |error: Option<PluginError>| matches!(error, Some(PluginError::Invalid(text)) if text.contains("`api/") && text.contains("Check the URL"));
+        let is_wrong_url = |error: Option<ConnectorError>| matches!(error, Some(ConnectorError::Invalid(text)) if text.contains("`api/") && text.contains("Check the URL"));
         assert!(is_wrong_url(server.count_and_tags().await.err()));
         assert!(is_wrong_url(server.list(&[], None, FIRST).await.err()));
         assert!(is_wrong_url(server.names("tags", None).await.err()));
         let missing = server.document(PaperlessDocId::try_new(1)?).await;
-        assert!(matches!(missing, Err(PluginError::NotFound)));
+        assert!(matches!(missing, Err(ConnectorError::NotFound)));
         Ok(())
     }
 

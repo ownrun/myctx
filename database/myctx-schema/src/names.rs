@@ -19,7 +19,7 @@ const NAMES: &[&str] = &[
     "audit_reason",
     "display_name",
     "external_key",
-    "plugin_name",
+    "connected_account_name",
     "record_prefix",
     "record_title",
     "short_description",

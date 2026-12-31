@@ -1,14 +1,15 @@
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use myctx_email::Email;
-use myctx_plugin_api::{
-    Accounts, Asked, Connection, Draft, Failure, FindsNew, Found, ItemRef, Items, Login, NewItem,
-    News, Page, Plugin, PluginError, Preview, Query, Reason, Settings, Tested, Wish, Wording,
+use myctx_connector_api::{
+    Accounts, Asked, Connection, Connector, ConnectorError, Draft, Failure, FindsNew, Found,
+    ItemRef, Items, Login, NewItem, News, Page, Preview, Query, Reason, Settings, Tested, Wish,
+    Wording,
 };
+use myctx_email::Email;
 use myctx_types::{
-    BoxFuture, ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MailLogin,
-    MailSettings, PluginKind, PluginUuid, SyncPart, ValidationError,
+    BoxFuture, ConnectedAccountUuid, ConnectorKind, ExternalKey, ImapFolder, ImapMessageFetchRef,
+    ImapUid, ImapUidValidity, MailLogin, MailSettings, SyncPart, ValidationError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -31,11 +32,11 @@ static WORDING: Wording = Wording {
     login_changed_field: "password_rotated",
 };
 
-pub struct MailPlugin {
+pub struct MailConnector {
     transport: Arc<dyn ImapTransport>,
 }
 
-impl MailPlugin {
+impl MailConnector {
     pub fn new(transport: Arc<dyn ImapTransport>) -> Self {
         Self { transport }
     }
@@ -49,7 +50,7 @@ struct MailPlace {
 }
 
 /// What nearly every call needs.
-fn open(connection: &Connection<'_>) -> Result<(MailSettings, MailLogin), PluginError> {
+fn open(connection: &Connection<'_>) -> Result<(MailSettings, MailLogin), ConnectorError> {
     Ok((connection.settings()?, connection.login.read()?))
 }
 
@@ -61,31 +62,32 @@ fn source<'a>(connection: &Connection<'a>, login: &'a MailLogin) -> EmailSource<
     }
 }
 
-impl Plugin for MailPlugin {
-    fn kind(&self) -> PluginKind {
-        PluginKind::Imap
+impl Connector for MailConnector {
+    fn kind(&self) -> ConnectorKind {
+        ConnectorKind::Imap
     }
 
     fn wording(&self) -> &'static Wording {
         &WORDING
     }
 
-    fn check_settings(&self, entered: Value) -> Result<Settings, PluginError> {
+    fn check_settings(&self, entered: Value) -> Result<Settings, ConnectorError> {
         let mut settings: MailSettings = serde_json::from_value(entered)
-            .map_err(|err| PluginError::Invalid(format!("Invalid mailbox settings: {err}.")))?;
+            .map_err(|err| ConnectorError::Invalid(format!("Invalid mailbox settings: {err}.")))?;
         validate_and_normalize(&mut settings)?;
         settings_of(&settings)
     }
 
-    fn read_settings(&self, saved: Value) -> Result<Settings, PluginError> {
-        let settings = serde_json::from_value(saved)
-            .map_err(|err| anyhow::anyhow!("invalid ingest.plugins.config IMAP JSON: {err}"))?;
+    fn read_settings(&self, saved: Value) -> Result<Settings, ConnectorError> {
+        let settings = serde_json::from_value(saved).map_err(|err| {
+            anyhow::anyhow!("invalid ingest.connected_accounts.config IMAP JSON: {err}")
+        })?;
         settings_of(&settings)
     }
 
-    fn check_login(&self, entered: &Login) -> Result<Login, PluginError> {
+    fn check_login(&self, entered: &Login) -> Result<Login, ConnectorError> {
         let login: MailLogin = entered.read().map_err(|_other_fields| {
-            PluginError::Invalid("A mailbox needs a username and a password.".to_owned())
+            ConnectorError::Invalid("A mailbox needs a username and a password.".to_owned())
         })?;
         validate(&login)?;
         Login::of(&login)
@@ -94,7 +96,7 @@ impl Plugin for MailPlugin {
     fn test<'a>(
         &'a self,
         connection: &'a Connection<'a>,
-    ) -> BoxFuture<'a, Result<Tested, PluginError>> {
+    ) -> BoxFuture<'a, Result<Tested, ConnectorError>> {
         Box::pin(async move {
             let (settings, login) = open(connection)?;
             let hosts = &connection.limits.allowed_private_hosts;
@@ -105,10 +107,10 @@ impl Plugin for MailPlugin {
                 .map_err(|err| {
                     let text = format!("IMAP test failed for {:?}: {err}", connection.name);
                     let reason = match err {
-                        PluginError::Unavailable(failure) => failure.reason,
+                        ConnectorError::Unavailable(failure) => failure.reason,
                         _ => Reason::Other,
                     };
-                    PluginError::Unavailable(Failure {
+                    ConnectorError::Unavailable(Failure {
                         reason,
                         error: anyhow::Error::msg(text),
                     })
@@ -121,7 +123,7 @@ impl Plugin for MailPlugin {
         })
     }
 
-    fn explain(&self, err: &PluginError) -> &'static str {
+    fn explain(&self, err: &ConnectorError) -> &'static str {
         crate::explain::explain(err)
     }
 
@@ -138,7 +140,7 @@ impl Plugin for MailPlugin {
     }
 }
 
-impl Items for MailPlugin {
+impl Items for MailConnector {
     fn key_prefixes(&self) -> &'static [&'static str] {
         &["email", "thread"]
     }
@@ -151,7 +153,7 @@ impl Items for MailPlugin {
         &'a self,
         connection: &'a Connection<'a>,
         query: &'a Query,
-    ) -> BoxFuture<'a, Result<Page, PluginError>> {
+    ) -> BoxFuture<'a, Result<Page, ConnectorError>> {
         Box::pin(async move {
             let (settings, login) = open(connection)?;
             let after: Option<MailPlace> = query
@@ -160,7 +162,7 @@ impl Items for MailPlugin {
                 .map(MailPlace::deserialize)
                 .transpose()
                 .map_err(|err| {
-                    PluginError::Invalid(format!("This is no place in a mailbox: {err}."))
+                    ConnectorError::Invalid(format!("This is no place in a mailbox: {err}."))
                 })?;
             let asked = query.folder.as_ref();
             let folder = asked
@@ -184,7 +186,7 @@ impl Items for MailPlugin {
 
             // The numbers of the old mailbox say nothing about the new one.
             if after.is_some_and(|place| Some(place.uidvalidity) != found.uidvalidity) {
-                return Err(PluginError::Changed(
+                return Err(ConnectorError::Changed(
                     "The mailbox changed since the last page.".to_owned(),
                 ));
             }
@@ -227,7 +229,7 @@ impl Items for MailPlugin {
         &'a self,
         connection: &'a Connection<'a>,
         item: &'a ItemRef,
-    ) -> BoxFuture<'a, Result<Preview, PluginError>> {
+    ) -> BoxFuture<'a, Result<Preview, ConnectorError>> {
         Box::pin(async move {
             let (settings, login) = open(connection)?;
             let limits = connection.limits;
@@ -273,7 +275,7 @@ impl Items for MailPlugin {
         connection: &'a Connection<'a>,
         asked: &'a Asked,
         wish: &'a Wish,
-    ) -> BoxFuture<'a, Result<Draft<'a>, PluginError>> {
+    ) -> BoxFuture<'a, Result<Draft<'a>, ConnectorError>> {
         Box::pin(async move {
             let (settings, login) = open(connection)?;
             let limits = connection.limits;
@@ -350,7 +352,11 @@ impl Items for MailPlugin {
         })
     }
 
-    fn key(&self, plugin: PluginUuid, item: &ItemRef) -> Result<Option<ExternalKey>, PluginError> {
+    fn key(
+        &self,
+        connected_account: ConnectedAccountUuid,
+        item: &ItemRef,
+    ) -> Result<Option<ExternalKey>, ConnectorError> {
         let Some(hash) = item.read::<MailItem>()?.hash else {
             return Ok(None);
         };
@@ -360,24 +366,24 @@ impl Items for MailPlugin {
                 .bytes()
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
         if !is_hash {
-            return Err(PluginError::Invalid(
+            return Err(ConnectorError::Invalid(
                 "This is not an item of this mailbox.".to_owned(),
             ));
         }
-        let key = format!("email:{}:{hash}", plugin.as_uuid().simple());
+        let key = format!("email:{}:{hash}", connected_account.as_uuid().simple());
         Ok(Some(
             ExternalKey::try_new(key).context("the import key of a mail is wrong")?,
         ))
     }
 }
 
-impl Accounts for MailPlugin {
-    fn name(&self, login: &Login) -> Result<String, PluginError> {
+impl Accounts for MailConnector {
+    fn name(&self, login: &Login) -> Result<String, ConnectorError> {
         let login: MailLogin = login.read()?;
         Ok(login.username.clone())
     }
 
-    fn rename(&self, login: &Login, name: &str) -> Result<Login, PluginError> {
+    fn rename(&self, login: &Login, name: &str) -> Result<Login, ConnectorError> {
         let mut login: MailLogin = login.read()?;
         login.username = name.to_owned();
         validate(&login)?;
@@ -385,13 +391,13 @@ impl Accounts for MailPlugin {
     }
 }
 
-impl FindsNew for MailPlugin {
+impl FindsNew for MailConnector {
     fn find_new<'a>(
         &'a self,
         connection: &'a Connection<'a>,
         part: &'a SyncPart,
         place: Option<&'a Value>,
-    ) -> BoxFuture<'a, Result<News, PluginError>> {
+    ) -> BoxFuture<'a, Result<News, ConnectorError>> {
         Box::pin(async move {
             let (settings, login) = open(connection)?;
             let folder = ImapFolder::try_new(part.as_str()).map_err(ValidationError::from)?;
@@ -433,7 +439,7 @@ impl FindsNew for MailPlugin {
                 .map(|message| {
                     let uid = message.uid;
                     last_uid = last_uid.max(Some(uid));
-                    let (plugin_id, name) = (connection.id, connection.name.clone());
+                    let (connected_account_id, name) = (connection.id, connection.name.clone());
                     let (settings, username) = (settings.clone(), username.clone());
                     let (folder, max_file_bytes) = (folder.clone(), limits.max_file_bytes);
                     Ok(NewItem {
@@ -443,7 +449,7 @@ impl FindsNew for MailPlugin {
                             let raw = message.raw_rfc822;
                             let Some(email) = Email::parse(&raw) else {
                                 tracing::warn!(
-                                    %plugin_id,
+                                    %connected_account_id,
                                     %folder,
                                     %uid,
                                     bytes = raw.len(),
@@ -457,7 +463,7 @@ impl FindsNew for MailPlugin {
                             };
                             let parsed = Mail::of(&email, &files, max_file_bytes)?;
                             let source = EmailSource {
-                                id: plugin_id,
+                                id: connected_account_id,
                                 name: &name,
                                 account_username: &username,
                             };
@@ -469,7 +475,7 @@ impl FindsNew for MailPlugin {
                         }),
                     })
                 })
-                .collect::<Result<_, PluginError>>()?;
+                .collect::<Result<_, ConnectorError>>()?;
             Ok(News {
                 items,
                 place: place_after(fetched.highest_seen_uid.max(last_uid))?,
@@ -481,16 +487,17 @@ impl FindsNew for MailPlugin {
 
 /// Parsing a big message takes long, so it must not hold up other requests.
 async fn parse_apart<T: Send + 'static>(
-    parse: impl FnOnce() -> Result<T, PluginError> + Send + 'static,
-) -> Result<T, PluginError> {
+    parse: impl FnOnce() -> Result<T, ConnectorError> + Send + 'static,
+) -> Result<T, ConnectorError> {
     tokio::task::spawn_blocking(parse)
         .await
         .map_err(|err| anyhow::anyhow!("email parser task failed: {err}"))?
 }
 
-fn read(raw: &[u8]) -> Result<Email<'_>, PluginError> {
-    Email::parse(raw)
-        .ok_or_else(|| PluginError::WrongFile("Unable to parse RFC 5322 email message.".to_owned()))
+fn read(raw: &[u8]) -> Result<Email<'_>, ConnectorError> {
+    Email::parse(raw).ok_or_else(|| {
+        ConnectorError::WrongFile("Unable to parse RFC 5322 email message.".to_owned())
+    })
 }
 
 #[cfg(test)]

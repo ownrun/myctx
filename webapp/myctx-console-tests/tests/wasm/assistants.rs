@@ -9,7 +9,7 @@ use myctx_console_api::access::{
     ChangedRecordView, DeniedRequestView, DocumentMemberView, EndedApprovalsResponse,
     InactiveAgentView, NewAgentDefaults, OpenQuestionView, QuestionView,
 };
-use myctx_console_api::plugins::PasswordRequestView;
+use myctx_console_api::connected_accounts::PasswordRequestView;
 use myctx_console_tests::fixtures::{
     AGENT_1, agent_view, api_error, approval_view, approvals_response, empty_overview,
     empty_records_response, future_expiry, open_question, question_view, signed_in_me,
@@ -400,7 +400,7 @@ async fn a_secret_of_a_password_manager_needs_the_phone_too() -> Result<()> {
         seen: Some(Sha256Hex::try_new("a".repeat(64))?),
     });
     question.password = Some(AskedPasswordView {
-        plugin: "Passwords".to_string(),
+        connected_account: "Passwords".to_string(),
         item: "Example shop".to_string(),
         username: Some("alice@example.com".to_string()),
         key: "totp".to_string(),
@@ -590,7 +590,9 @@ async fn serve_agent(
     page: &Page,
     decided: AgentApprovalsResponse,
 ) -> Result<(Arc<Mutex<AgentView>>, Arc<Mutex<Vec<String>>>)> {
-    let me = signed_in_me_builder().with_plugins_enabled(true).build()?;
+    let me = signed_in_me_builder()
+        .with_connectors_enabled(true)
+        .build()?;
     page.route_json("**/api/me", me).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
@@ -742,7 +744,7 @@ async fn each_switch_is_for_itself_and_off_with_a_selection_or_an_unknown_app() 
 
     page.goto(&url).await?;
     page.get_by_text(USE_PLUGINS_ALLOWS).wait_for().await?;
-    page.locator("[aria-label='Use plugins'][aria-checked='false']:enabled")
+    page.locator("[aria-label='Use connected accounts'][aria-checked='false']:enabled")
         .click()
         .await?;
     page.get_by_text("Access updated.").wait_for().await?;
@@ -752,7 +754,7 @@ async fn each_switch_is_for_itself_and_off_with_a_selection_or_an_unknown_app() 
     }
     // A new level leaves it on, also after the page was loaded again.
     page.goto(&url).await?;
-    page.locator("[aria-label='Use plugins'][aria-checked='true']:enabled")
+    page.locator("[aria-label='Use connected accounts'][aria-checked='true']:enabled")
         .wait_for()
         .await?;
     page.locator(".agent-levels fieldset")
@@ -760,7 +762,7 @@ async fn each_switch_is_for_itself_and_off_with_a_selection_or_an_unknown_app() 
         .click()
         .await?;
     page.get_by_text("Access updated.").wait_for().await?;
-    page.locator("[aria-label='Use plugins'][aria-checked='true']:enabled")
+    page.locator("[aria-label='Use connected accounts'][aria-checked='true']:enabled")
         .wait_for()
         .await?;
     {
@@ -799,7 +801,7 @@ async fn each_switch_is_for_itself_and_off_with_a_selection_or_an_unknown_app() 
         }
         page.goto(&url).await?;
         page.get_by_text(reason).first().wait_for().await?;
-        for switch in ["Use plugins", "Use passwords"] {
+        for switch in ["Use connected accounts", "Use passwords"] {
             page.locator(format!(
                 "[aria-label='{switch}'][aria-checked='false']:disabled"
             ))
@@ -819,7 +821,7 @@ async fn a_new_level_does_not_bring_back_a_switch_that_somebody_turned_off() -> 
     agent.lock().await.use_plugins = true;
     page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
         .await?;
-    page.locator("[aria-label='Use plugins'][aria-checked='true']:enabled")
+    page.locator("[aria-label='Use connected accounts'][aria-checked='true']:enabled")
         .wait_for()
         .await?;
 
@@ -841,7 +843,7 @@ async fn a_new_level_does_not_bring_back_a_switch_that_somebody_turned_off() -> 
     let level = page.locator(".agent-levels fieldset");
     level.get_by_label("Read").click().await?;
     saved.notified().await;
-    page.locator("[aria-label='Use plugins']:disabled")
+    page.locator("[aria-label='Use connected accounts']:disabled")
         .wait_for()
         .await?;
     level.get_by_label("Find").click().await?;
@@ -856,7 +858,7 @@ async fn a_new_level_does_not_bring_back_a_switch_that_somebody_turned_off() -> 
     page.get_by_text("Access changed. Refresh and review the selection.")
         .wait_for()
         .await?;
-    page.locator("[aria-label='Use plugins'][aria-checked='false']:enabled")
+    page.locator("[aria-label='Use connected accounts'][aria-checked='false']:enabled")
         .wait_for()
         .await?;
     assert!(level.get_by_label("Read").is_checked().await?);

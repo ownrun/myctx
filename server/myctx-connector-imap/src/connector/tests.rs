@@ -1,22 +1,22 @@
 use anyhow::Result;
+use myctx_connector_api::Limits;
 use myctx_net_guard::Host;
-use myctx_plugin_api::Limits;
-use myctx_types::{ImapUid, ImapUidValidity, PluginName};
+use myctx_types::{ConnectedAccountName, ImapUid, ImapUidValidity};
 
 use super::*;
 use crate::{
     FetchedMessage, FolderFetchResult, ImapSearchHit, ImapSearchResult, LiveImapTransport,
 };
 
-fn plugin() -> MailPlugin {
-    MailPlugin::new(Arc::new(LiveImapTransport))
+fn connected_account() -> MailConnector {
+    MailConnector::new(Arc::new(LiveImapTransport))
 }
 
 fn parse(
     raw: &[u8],
     files: Option<bool>,
     only_files: Option<&[usize]>,
-) -> Result<Mail, PluginError> {
+) -> Result<Mail, ConnectorError> {
     let files = Files::wished(&Wish {
         files,
         only_files: only_files.map(<[usize]>::to_vec),
@@ -37,7 +37,7 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
     assert_eq!(only(&[2, 0, 2, 1])?, Files::Only(vec![0, 1, 2]));
     assert_eq!(only(&[])?, Files::Only(vec![]));
     assert_eq!(only(&[0; 64])?, Files::Only(vec![0]));
-    assert!(matches!(only(&[0; 65]), Err(PluginError::Invalid(_))));
+    assert!(matches!(only(&[0; 65]), Err(ConnectorError::Invalid(_))));
 
     // 2. Email with: [0] tool.exe (non-importable), [1] logo.png (inline), [2] receipt.pdf (regular)
     let raw_multi = concat!(
@@ -96,7 +96,7 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
     let Err(oor_err) = parse(raw_multi.as_bytes(), None, Some(&[3])) else {
         anyhow::bail!("expected invalid input for out-of-range attachment index");
     };
-    assert!(matches!(oor_err, PluginError::Invalid(_)));
+    assert!(matches!(oor_err, ConnectorError::Invalid(_)));
     assert!(
         oor_err.to_string().contains("Invalid attachment index"),
         "unexpected error message: {oor_err}"
@@ -112,7 +112,7 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
     let Err(plain_oor) = parse(raw_plain.as_bytes(), None, Some(&[0])) else {
         anyhow::bail!("expected invalid input for index 0 on email without attachments");
     };
-    assert!(matches!(plain_oor, PluginError::Invalid(_)));
+    assert!(matches!(plain_oor, ConnectorError::Invalid(_)));
     assert!(plain_oor.to_string().contains("Invalid attachment index"));
 
     // Backward-compatible None preserves save_attachments (None/true -> all importable, false -> none)
@@ -161,7 +161,7 @@ fn a_file_has_the_same_number_in_the_preview_and_the_import() -> Result<()> {
     assert_eq!(names(Some(&[0, 1, 19]))?, ["1.pdf", "19.pdf"]);
     let refused = parse(raw, None, Some(&[20])).map(|_| ());
     assert!(
-        matches!(&refused, Err(PluginError::Invalid(text)) if text.contains("20 attachment(s)")),
+        matches!(&refused, Err(ConnectorError::Invalid(text)) if text.contains("20 attachment(s)")),
         "{refused:?}"
     );
     let ten =
@@ -174,13 +174,13 @@ fn a_file_has_the_same_number_in_the_preview_and_the_import() -> Result<()> {
 
 #[test]
 fn an_item_of_a_list_knows_its_import_key() -> Result<()> {
-    let mailbox = PluginUuid::now_v7();
+    let mailbox = ConnectedAccountUuid::now_v7();
     let key = |hash: Option<&str>| {
         let mut item = serde_json::json!({ "folder": "INBOX", "uid": 7, "uidvalidity": 9001 });
         if let Some(hash) = hash {
             item["hash"] = hash.into();
         }
-        plugin().key(mailbox, &ItemRef::of(&item)?)
+        connected_account().key(mailbox, &ItemRef::of(&item)?)
     };
     let hash = "0123456789abcdef01234567";
     let expected = format!("email:{}:{hash}", mailbox.as_uuid().simple());
@@ -208,19 +208,22 @@ fn an_item_of_a_list_knows_its_import_key() -> Result<()> {
 fn settings_of_an_old_version_can_be_read() -> Result<()> {
     let old =
         serde_json::json!({ "host": " IMAP.example.com", "port": 993, "tls_mode": "implicit" });
-    let settings = plugin().read_settings(old)?;
+    let settings = connected_account().read_settings(old)?;
     assert_eq!(settings.endpoint, "imap:imap.example.com:993:implicit");
     assert_eq!(settings.parts, [SyncPart::try_new("INBOX")?]);
-    assert_eq!(plugin().read_settings(settings.saved.clone())?, settings);
+    assert_eq!(
+        connected_account().read_settings(settings.saved.clone())?,
+        settings
+    );
     Ok(())
 }
 
 #[test]
 fn a_login_of_another_kind_is_refused() -> Result<()> {
     let token = Login::of(&serde_json::json!({ "api_token": "horse-battery" }))?;
-    let refused = plugin().check_login(&token);
+    let refused = connected_account().check_login(&token);
     assert!(
-        matches!(&refused, Err(PluginError::Invalid(text)) if !text.contains("horse-battery")),
+        matches!(&refused, Err(ConnectorError::Invalid(text)) if !text.contains("horse-battery")),
         "{refused:?}"
     );
     Ok(())
@@ -235,7 +238,7 @@ impl ImapTransport for Folder {
         _cfg: &'a MailSettings,
         _creds: &'a MailLogin,
         _allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<Vec<String>, PluginError>> {
+    ) -> BoxFuture<'a, Result<Vec<String>, ConnectorError>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 
@@ -247,7 +250,7 @@ impl ImapTransport for Folder {
         _cursor: Option<&'a ImapCursor>,
         _max_message_bytes: usize,
         _allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<FolderFetchResult, PluginError>> {
+    ) -> BoxFuture<'a, Result<FolderFetchResult, ConnectorError>> {
         Box::pin(async {
             let messages = [10, 11].into_iter().filter_map(ImapUid::new);
             Ok(FolderFetchResult {
@@ -270,7 +273,7 @@ impl ImapTransport for Folder {
         _creds: &'a MailLogin,
         req: &'a ImapSearchRequest,
         _allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
+    ) -> BoxFuture<'a, Result<ImapSearchResult, ConnectorError>> {
         Box::pin(async {
             let older: Vec<_> = [12, 11, 10]
                 .into_iter()
@@ -297,35 +300,36 @@ impl ImapTransport for Folder {
 }
 
 async fn with_folder(
-    test: impl AsyncFnOnce(&MailPlugin, &Connection<'_>) -> Result<()>,
+    test: impl AsyncFnOnce(&MailConnector, &Connection<'_>) -> Result<()>,
 ) -> Result<()> {
-    let plugin = MailPlugin::new(Arc::new(Folder));
-    let settings = plugin.check_settings(serde_json::json!({ "host": "imap.example.com" }))?;
+    let connected_account = MailConnector::new(Arc::new(Folder));
+    let settings =
+        connected_account.check_settings(serde_json::json!({ "host": "imap.example.com" }))?;
     let login = serde_json::json!({ "username": "alice@example.com", "password": "horse-battery" });
     let connection = Connection {
-        id: PluginUuid::now_v7(),
-        name: &PluginName::try_new("Mail")?,
+        id: ConnectedAccountUuid::now_v7(),
+        name: &ConnectedAccountName::try_new("Mail")?,
         settings: &settings.saved,
-        login: &plugin.check_login(&Login::of(&login)?)?,
+        login: &connected_account.check_login(&Login::of(&login)?)?,
         limits: &Limits {
             allowed_private_hosts: Vec::new(),
             max_item_bytes: 1024,
             max_file_bytes: 1024,
         },
     };
-    test(&plugin, &connection).await
+    test(&connected_account, &connection).await
 }
 
 #[tokio::test]
 async fn a_list_goes_on_below_the_oldest_mail_of_the_page() -> Result<()> {
-    with_folder(async |plugin, connection| {
+    with_folder(async |connected_account, connection| {
         let page = async |after| {
             let query = Query {
                 after,
                 limit: 2,
                 ..Query::default()
             };
-            plugin.list(connection, &query).await
+            connected_account.list(connection, &query).await
         };
         let place =
             |uidvalidity: u32| serde_json::json!({ "uidvalidity": uidvalidity, "before_uid": 11 });
@@ -334,9 +338,9 @@ async fn a_list_goes_on_below_the_oldest_mail_of_the_page() -> Result<()> {
         let last = page(first.next).await?;
         assert_eq!((last.items.len(), last.next), (1, None));
         let other_mailbox = page(Some(place(9002))).await;
-        assert!(matches!(other_mailbox, Err(PluginError::Changed(_))));
+        assert!(matches!(other_mailbox, Err(ConnectorError::Changed(_))));
         let wrong = page(Some(serde_json::json!({ "page": 2 }))).await;
-        assert!(matches!(wrong, Err(PluginError::Invalid(_))));
+        assert!(matches!(wrong, Err(ConnectorError::Invalid(_))));
         Ok(())
     })
     .await
@@ -344,10 +348,12 @@ async fn a_list_goes_on_below_the_oldest_mail_of_the_page() -> Result<()> {
 
 #[tokio::test]
 async fn the_place_after_each_mail_is_its_own_number() -> Result<()> {
-    with_folder(async |plugin, connection| {
+    with_folder(async |connected_account, connection| {
         let place = |uid: u32| serde_json::json!({ "uidvalidity": 9001, "last_uid": uid });
         let inbox = SyncPart::try_new("INBOX")?;
-        let news = plugin.find_new(connection, &inbox, Some(&place(9))).await?;
+        let news = connected_account
+            .find_new(connection, &inbox, Some(&place(9)))
+            .await?;
         let places: Vec<_> = news.items.into_iter().map(|item| item.place).collect();
         assert_eq!(places, [place(10), place(11)]);
         assert_eq!(news.place, place(12));

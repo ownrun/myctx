@@ -3,35 +3,39 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};
+use myctx_connector_api::{Connector, Login};
 use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
-use myctx_plugin_api::{Login, Plugin};
 use myctx_sealing::SealedValue;
-use myctx_types::{PluginKind, PluginName, PluginUuid, UserId};
+use myctx_types::{ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, UserId};
 use serde_json::{Map, Value};
 use sqlx::Row;
 
-use super::audit::{AuditEvent, PluginAuditAction, PluginAuditMeta, insert_audit_event_in_tx};
-use super::types::{LoginChange, PluginChange, PluginOwner, PluginRecord};
+use super::audit::{
+    AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditMeta, insert_audit_event_in_tx,
+};
+use super::types::{
+    ConnectedAccountChange, ConnectedAccountOwner, ConnectedAccountRecord, LoginChange,
+};
 use crate::crypto::LoginBinding;
 use crate::error::service_error;
-use crate::{Connections, Plugins};
+use crate::{Connections, Connectors};
 
 pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
-/// Advisory xact lock namespace salt for per-user plugin quota serialization (`"lcsq"`).
-const PLUGIN_QUOTA_LOCK_SALT: i64 = 0x6c63_7371;
+/// Advisory xact lock namespace salt for per-user connected account quota serialization (`"lcsq"`).
+const CONNECTED_ACCOUNT_QUOTA_LOCK_SALT: i64 = 0x6c63_7371;
 
-/// Parse a row with every column of `ingest.plugins`.
-pub fn parse_plugin_row(
-    systems: &Plugins,
+/// Parse a row with every column of `ingest.connected_accounts`.
+pub fn parse_connected_account_row(
+    systems: &Connectors,
     row: &sqlx::postgres::PgRow,
-) -> Result<PluginRecord, ServiceError> {
+) -> Result<ConnectedAccountRecord, ServiceError> {
     let owner_user_id: UserId = row.entity_uuid("owner_user_id")?;
-    let kind: PluginKind = row.validated("kind")?;
+    let kind: ConnectorKind = row.validated("kind")?;
     let settings = systems.read_settings(kind, row.get("config"))?;
 
-    Ok(PluginRecord {
+    Ok(ConnectedAccountRecord {
         id: row.entity_uuid("id")?,
         owner_user_id,
         name: row.validated("name")?,
@@ -50,7 +54,7 @@ pub fn parse_plugin_row(
     })
 }
 
-macro_rules! plugin_select_sql {
+macro_rules! connected_account_select_sql {
     ($rest:expr) => {
         concat!(
             "SELECT s.id, s.owner_user_id, s.name, s.kind, s.config, \
@@ -62,68 +66,72 @@ macro_rules! plugin_select_sql {
     };
 }
 
-/// Row rules limit every query here to the plugins of the caller.
-pub async fn list_user_plugins(
+/// Row rules limit every query here to the connected accounts of the caller.
+pub async fn list_user_connected_accounts(
     Connections { pools, systems }: &Connections,
     caller: &Caller,
-) -> Result<Vec<PluginRecord>, ServiceError> {
+) -> Result<Vec<ConnectedAccountRecord>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
-    let rows = sqlx::query(plugin_select_sql!(
-        "FROM ingest.plugins s ORDER BY s.created_at ASC"
+    let rows = sqlx::query(connected_account_select_sql!(
+        "FROM ingest.connected_accounts s ORDER BY s.created_at ASC"
     ))
     .fetch_all(&mut *tx)
     .await
     .map_err(from_sqlx)?;
     tx.commit().await.map_err(from_sqlx)?;
     rows.iter()
-        .map(|row| parse_plugin_row(systems, row))
+        .map(|row| parse_connected_account_row(systems, row))
         .collect()
 }
 
-pub async fn get_user_plugin(
+pub async fn get_user_connected_account(
     Connections { pools, systems }: &Connections,
     caller: &Caller,
-    plugin_id: PluginUuid,
-) -> Result<Option<PluginRecord>, ServiceError> {
+    connected_account_id: ConnectedAccountUuid,
+) -> Result<Option<ConnectedAccountRecord>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
-    let row = sqlx::query(plugin_select_sql!("FROM ingest.plugins s WHERE s.id = $1"))
-        .bind(plugin_id.as_uuid())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(from_sqlx)?;
+    let row = sqlx::query(connected_account_select_sql!(
+        "FROM ingest.connected_accounts s WHERE s.id = $1"
+    ))
+    .bind(connected_account_id.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(from_sqlx)?;
     tx.commit().await.map_err(from_sqlx)?;
     row.as_ref()
-        .map(|row| parse_plugin_row(systems, row))
+        .map(|row| parse_connected_account_row(systems, row))
         .transpose()
 }
 
-/// An enabled plugin of an enabled person. `due` is false for plugins that only sync on request.
+/// An enabled connected account of an enabled person. `due` is false for connected accounts that only sync on request.
 #[derive(Debug, Clone, Copy)]
 pub struct SyncTarget {
-    pub plugin_id: PluginUuid,
+    pub connected_account_id: ConnectedAccountUuid,
     pub owner_user_id: UserId,
     pub revision: Timestamp,
     pub due: bool,
 }
 
 impl SyncTarget {
-    /// Whether `plugin`, loaded later, is still the revision that was listed.
-    pub fn is_current(&self, plugin: &PluginRecord) -> bool {
-        plugin.enabled && plugin.updated_at == self.revision
+    /// Whether `connected_account`, loaded later, is still the revision that was listed.
+    pub fn is_current(&self, connected_account: &ConnectedAccountRecord) -> bool {
+        connected_account.enabled && connected_account.updated_at == self.revision
     }
 }
 
-/// Plugins of all people, the longest overdue first.
-pub async fn list_plugins_to_sync(pools: &DbPools) -> Result<Vec<SyncTarget>, ServiceError> {
+/// Connected accounts of all people, the longest overdue first.
+pub async fn list_connected_accounts_to_sync(
+    pools: &DbPools,
+) -> Result<Vec<SyncTarget>, ServiceError> {
     let rows =
-        sqlx::query("SELECT plugin_id, owner_user_id, revision, due FROM ingest.plugins_to_sync()")
+        sqlx::query("SELECT connected_account_id, owner_user_id, revision, due FROM ingest.connected_accounts_to_sync()")
             .fetch_all(pools.system())
             .await
             .map_err(from_sqlx)?;
     rows.into_iter()
         .map(|row| {
             Ok(SyncTarget {
-                plugin_id: row.entity_uuid("plugin_id")?,
+                connected_account_id: row.entity_uuid("connected_account_id")?,
                 owner_user_id: row.entity_uuid("owner_user_id")?,
                 revision: row.timestamp("revision"),
                 due: row.get("due"),
@@ -132,7 +140,7 @@ pub async fn list_plugins_to_sync(pools: &DbPools) -> Result<Vec<SyncTarget>, Se
         .collect()
 }
 
-macro_rules! plugin_returning_cols {
+macro_rules! connected_account_returning_cols {
     () => {
         "id, owner_user_id, name, kind, config, \
          login, \
@@ -141,38 +149,43 @@ macro_rules! plugin_returning_cols {
     };
 }
 
-fn map_plugin_name_conflict(name: &PluginName, err: sqlx::Error) -> ServiceError {
+fn map_connected_account_name_conflict(
+    name: &ConnectedAccountName,
+    err: sqlx::Error,
+) -> ServiceError {
     if let sqlx::Error::Database(ref db_err) = err
-        && db_err.constraint() == Some("uq_ingest_plugins_owner_name")
+        && db_err.constraint() == Some("uq_ingest_connected_accounts_owner_name")
     {
         return ServiceError::Conflict(format!(
-            "A plugin named {:?} already exists for your account.",
+            "A connected account named {:?} already exists for your account.",
             name.as_str()
         ));
     }
     from_sqlx(err)
 }
 
-fn plugin_audit_details(plugin: &PluginRecord) -> Map<String, Value> {
-    let mut details = plugin.settings.noted.clone();
+fn connected_account_audit_details(
+    connected_account: &ConnectedAccountRecord,
+) -> Map<String, Value> {
+    let mut details = connected_account.settings.noted.clone();
     details.extend([
-        ("name".to_owned(), plugin.name.as_str().into()),
-        ("kind".to_owned(), plugin.kind.as_str().into()),
+        ("name".to_owned(), connected_account.name.as_str().into()),
+        ("kind".to_owned(), connected_account.kind.as_str().into()),
         (
             "sync_mode".to_owned(),
-            plugin.settings.sync_mode.as_str().into(),
+            connected_account.settings.sync_mode.as_str().into(),
         ),
-        ("enabled".to_owned(), plugin.enabled.into()),
+        ("enabled".to_owned(), connected_account.enabled.into()),
     ]);
     details
 }
 
-pub async fn insert_plugin_audit_in_tx(
+pub async fn insert_connected_account_audit_in_tx(
     tx: &mut UserTx,
-    owner: PluginOwner<'_>,
-    plugin_id: PluginUuid,
-    action: PluginAuditAction,
-    audit_meta: PluginAuditMeta<'_>,
+    owner: ConnectedAccountOwner<'_>,
+    connected_account_id: ConnectedAccountUuid,
+    action: ConnectedAccountAuditAction,
+    audit_meta: ConnectedAccountAuditMeta<'_>,
     details: serde_json::Value,
 ) -> Result<(), ServiceError> {
     insert_audit_event_in_tx(
@@ -180,14 +193,15 @@ pub async fn insert_plugin_audit_in_tx(
         &AuditEvent {
             owner_user_id: Some(owner.id),
             owner_role: owner.username.as_str(),
-            plugin_id: Some(plugin_id),
+            connected_account_id: Some(connected_account_id),
             action,
             actor: audit_meta.actor,
             auth_key_id: audit_meta.auth_key_id,
             session_jti: audit_meta.session_jti,
             enc_key_id: if matches!(
                 action,
-                PluginAuditAction::PluginCreated | PluginAuditAction::PluginUpdated
+                ConnectedAccountAuditAction::ConnectedAccountCreated
+                    | ConnectedAccountAuditAction::ConnectedAccountUpdated
             ) {
                 audit_meta.enc_key_id
             } else {
@@ -199,20 +213,20 @@ pub async fn insert_plugin_audit_in_tx(
     .await
 }
 
-/// Encrypt the login for its server and save a new plugin, unless its owner already has
-/// `max_plugins_per_user`. One transaction checks the limit, inserts the plugin
-/// and records `plugin.created` in `ingest.audit_log`. An advisory
-/// lock per owner keeps two new plugins from passing the limit together.
-/// Returns the plugin and the name of its account, if its login has one.
-pub async fn create_plugin_with_limit(
+/// Encrypt the login for its server and save a new connected account, unless its owner already has
+/// `max_connected_accounts_per_user`. One transaction checks the limit, inserts the connected account
+/// and records `connected_account.created` in `ingest.audit_log`. An advisory
+/// lock per owner keeps two new connected accounts from passing the limit together.
+/// Returns the connected account and its username, if its login has one.
+pub async fn create_connected_account_with_limit(
     Connections { pools, systems }: &Connections,
     caller: &Caller,
-    owner: PluginOwner<'_>,
-    max_plugins_per_user: usize,
-    change: PluginChange,
-    audit_meta: PluginAuditMeta<'_>,
-) -> Result<(PluginRecord, Option<String>), ServiceError> {
-    let PluginChange {
+    owner: ConnectedAccountOwner<'_>,
+    max_connected_accounts_per_user: usize,
+    change: ConnectedAccountChange,
+    audit_meta: ConnectedAccountAuditMeta<'_>,
+) -> Result<(ConnectedAccountRecord, Option<String>), ServiceError> {
+    let ConnectedAccountChange {
         name,
         kind,
         settings,
@@ -221,10 +235,11 @@ pub async fn create_plugin_with_limit(
     } = change;
     let LoginChange::New(login) = login else {
         return Err(ServiceError::Invalid(
-            "New plugins require credentials matching the kind of plugin.".into(),
+            "New connected accounts require credentials matching the kind of connected account."
+                .into(),
         ));
     };
-    let id = PluginUuid::now_v7();
+    let id = ConnectedAccountUuid::now_v7();
     let system = systems.get(kind)?;
     let login = system.check_login(&login).map_err(service_error)?;
     let account = account_name(system, &login)?;
@@ -233,29 +248,29 @@ pub async fn create_plugin_with_limit(
 
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, $2::bigint))")
         .bind(owner.id.as_uuid())
-        .bind(PLUGIN_QUOTA_LOCK_SALT)
+        .bind(CONNECTED_ACCOUNT_QUOTA_LOCK_SALT)
         .execute(&mut *tx)
         .await
         .map_err(from_sqlx)?;
 
-    let current_count: i64 = sqlx::query_scalar("SELECT count(*) FROM ingest.plugins")
+    let current_count: i64 = sqlx::query_scalar("SELECT count(*) FROM ingest.connected_accounts")
         .fetch_one(&mut *tx)
         .await
         .map_err(from_sqlx)?;
 
-    if current_count as usize >= max_plugins_per_user {
+    if current_count as usize >= max_connected_accounts_per_user {
         return Err(ServiceError::Invalid(format!(
-            "Plugin limit reached (max {max_plugins_per_user} plugins per user)."
+            "Connected account limit reached (max {max_connected_accounts_per_user} connected accounts per user)."
         )));
     }
 
     let sql = concat!(
-        "INSERT INTO ingest.plugins (
+        "INSERT INTO ingest.connected_accounts (
            id, owner_user_id, name, kind, config, login, enabled
          )
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING ",
-        plugin_returning_cols!()
+        connected_account_returning_cols!()
     );
     let row = sqlx::query(sql)
         .bind(id.as_uuid())
@@ -267,16 +282,16 @@ pub async fn create_plugin_with_limit(
         .bind(enabled)
         .fetch_one(&mut *tx)
         .await
-        .map_err(|e| map_plugin_name_conflict(&name, e))?;
-    let created = parse_plugin_row(systems, &row)?;
+        .map_err(|e| map_connected_account_name_conflict(&name, e))?;
+    let created = parse_connected_account_row(systems, &row)?;
 
-    insert_plugin_audit_in_tx(
+    insert_connected_account_audit_in_tx(
         &mut tx,
         owner,
         created.id,
-        PluginAuditAction::PluginCreated,
+        ConnectedAccountAuditAction::ConnectedAccountCreated,
         audit_meta,
-        plugin_audit_details(&created).into(),
+        connected_account_audit_details(&created).into(),
     )
     .await?;
 
@@ -285,7 +300,7 @@ pub async fn create_plugin_with_limit(
 }
 
 pub(crate) fn account_name(
-    system: &dyn Plugin,
+    system: &dyn Connector,
     login: &Login,
 ) -> Result<Option<String>, ServiceError> {
     system
@@ -295,9 +310,9 @@ pub(crate) fn account_name(
         .map_err(service_error)
 }
 
-/// The saved login for the account that somebody entered. A plugin without accounts keeps it as it is.
+/// The saved login with the username that somebody entered. A login without a username stays as it is.
 fn kept_login(
-    system: &dyn Plugin,
+    system: &dyn Connector,
     binding: &LoginBinding,
     keys: &Keys,
     saved: &SealedValue,
@@ -315,7 +330,7 @@ fn kept_login(
         .open(keys, saved)
         .and_then(|login| system.check_login(&login).map_err(service_error))
         .map_err(|err| {
-            tracing::warn!(plugin_id = %binding.place().plugin, error = ?err, "failed to open the saved login");
+            tracing::warn!(connected_account_id = %binding.place().connected_account, error = ?err, "failed to open the saved login");
             ServiceError::Invalid(system.wording().login_lost.to_string())
         })?;
     match account {
@@ -324,19 +339,19 @@ fn kept_login(
     }
 }
 
-/// Atomically lock the plugin row (`FOR UPDATE`), verify endpoint-swap credential rules against the
+/// Atomically lock the connected account row (`FOR UPDATE`), verify endpoint-swap credential rules against the
 /// locked state, encrypt a new login, update the
-/// row, forget the places of the sync if the server or the login changed, and record `plugin.updated` in
+/// row, forget the places of the sync if the server or the login changed, and record `connected_account.updated` in
 /// `ingest.audit_log`.
-pub async fn update_plugin_tx(
+pub async fn update_connected_account_tx(
     Connections { pools, systems }: &Connections,
     caller: &Caller,
-    owner: PluginOwner<'_>,
-    plugin_id: PluginUuid,
-    change: PluginChange,
-    audit_meta: PluginAuditMeta<'_>,
-) -> Result<Option<(PluginRecord, Option<String>)>, ServiceError> {
-    let PluginChange {
+    owner: ConnectedAccountOwner<'_>,
+    connected_account_id: ConnectedAccountUuid,
+    change: ConnectedAccountChange,
+    audit_meta: ConnectedAccountAuditMeta<'_>,
+) -> Result<Option<(ConnectedAccountRecord, Option<String>)>, ServiceError> {
+    let ConnectedAccountChange {
         name,
         kind,
         settings,
@@ -346,11 +361,11 @@ pub async fn update_plugin_tx(
     let mut tx = pools.begin_write_tx(caller).await?;
     let existing = sqlx::query(
         "SELECT owner_user_id, kind, config, login
-         FROM ingest.plugins
+         FROM ingest.connected_accounts
          WHERE id = $1
          FOR UPDATE",
     )
-    .bind(plugin_id.as_uuid())
+    .bind(connected_account_id.as_uuid())
     .fetch_optional(&mut *tx)
     .await
     .map_err(from_sqlx)?;
@@ -360,10 +375,10 @@ pub async fn update_plugin_tx(
     };
 
     let owner_user_id: UserId = existing_row.entity_uuid("owner_user_id")?;
-    let existing_kind: PluginKind = existing_row.validated("kind")?;
+    let existing_kind: ConnectorKind = existing_row.validated("kind")?;
     if existing_kind != kind {
         return Err(ServiceError::Invalid(
-            "Cannot change the kind of a plugin.".to_string(),
+            "Cannot change the kind of a connected account.".to_string(),
         ));
     }
 
@@ -372,13 +387,13 @@ pub async fn update_plugin_tx(
     let previous = match system.read_settings(existing_row.get("config")) {
         Ok(previous) => Some(previous),
         Err(error) => {
-            tracing::warn!(%plugin_id, %error, "replacing settings that cannot be read");
+            tracing::warn!(%connected_account_id, %error, "replacing settings that cannot be read");
             None
         }
     };
     let endpoint_changed = previous.is_none_or(|previous| previous.endpoint != settings.endpoint);
 
-    let binding = LoginBinding::new(plugin_id, owner_user_id, &settings.endpoint);
+    let binding = LoginBinding::new(connected_account_id, owner_user_id, &settings.endpoint);
     let login_changed = matches!(login_change, LoginChange::New(_));
     let new_login = match login_change {
         LoginChange::New(login) => system.check_login(&login).map_err(service_error)?,
@@ -403,38 +418,38 @@ pub async fn update_plugin_tx(
         system.finds_new().is_some() && (endpoint_changed || sealed_login != existing_login);
 
     let row = sqlx::query(concat!(
-        "UPDATE ingest.plugins
+        "UPDATE ingest.connected_accounts
          SET name = $2, config = $3,
              login = $4,
              enabled = $5, last_error = NULL, consecutive_errors = 0,
              next_sync_at = NULL, updated_at = now()
          WHERE id = $1
          RETURNING ",
-        plugin_returning_cols!()
+        connected_account_returning_cols!()
     ))
-    .bind(plugin_id.as_uuid())
+    .bind(connected_account_id.as_uuid())
     .bind(name.as_str())
     .bind(&settings.saved)
     .bind(sealed_login.as_bytes())
     .bind(enabled)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|e| map_plugin_name_conflict(&name, e))?;
+    .map_err(|e| map_connected_account_name_conflict(&name, e))?;
 
     let Some(updated_row) = row else {
         return Ok(None);
     };
-    let updated = parse_plugin_row(systems, &updated_row)?;
+    let updated = parse_connected_account_row(systems, &updated_row)?;
 
     if forget_places {
-        sqlx::query("DELETE FROM ingest.sync_places WHERE plugin_id = $1")
-            .bind(plugin_id.as_uuid())
+        sqlx::query("DELETE FROM ingest.sync_places WHERE connected_account_id = $1")
+            .bind(connected_account_id.as_uuid())
             .execute(&mut *tx)
             .await
             .map_err(from_sqlx)?;
     }
 
-    let mut details = plugin_audit_details(&updated);
+    let mut details = connected_account_audit_details(&updated);
     details.extend([
         (
             system.wording().login_changed_field.to_owned(),
@@ -442,11 +457,11 @@ pub async fn update_plugin_tx(
         ),
         ("endpoint_changed".to_owned(), endpoint_changed.into()),
     ]);
-    insert_plugin_audit_in_tx(
+    insert_connected_account_audit_in_tx(
         &mut tx,
         owner,
         updated.id,
-        PluginAuditAction::PluginUpdated,
+        ConnectedAccountAuditAction::ConnectedAccountUpdated,
         audit_meta,
         details.into(),
     )
@@ -456,23 +471,23 @@ pub async fn update_plugin_tx(
     Ok(Some((updated, account)))
 }
 
-pub async fn toggle_plugin_enabled_with_audit(
+pub async fn toggle_connected_account_enabled_with_audit(
     Connections { pools, .. }: &Connections,
     caller: &Caller,
-    owner: PluginOwner<'_>,
-    plugin_id: PluginUuid,
-    audit_meta: PluginAuditMeta<'_>,
+    owner: ConnectedAccountOwner<'_>,
+    connected_account_id: ConnectedAccountUuid,
+    audit_meta: ConnectedAccountAuditMeta<'_>,
 ) -> Result<Option<bool>, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
     let enabled: Option<bool> = sqlx::query_scalar(
-        "UPDATE ingest.plugins
+        "UPDATE ingest.connected_accounts
          SET enabled = NOT enabled,
              next_sync_at = CASE WHEN NOT enabled THEN NULL ELSE next_sync_at END,
              updated_at = now()
          WHERE id = $1
          RETURNING enabled",
     )
-    .bind(plugin_id.as_uuid())
+    .bind(connected_account_id.as_uuid())
     .fetch_optional(&mut *tx)
     .await
     .map_err(from_sqlx)?;
@@ -481,11 +496,11 @@ pub async fn toggle_plugin_enabled_with_audit(
         return Ok(None);
     };
 
-    insert_plugin_audit_in_tx(
+    insert_connected_account_audit_in_tx(
         &mut tx,
         owner,
-        plugin_id,
-        PluginAuditAction::PluginToggled,
+        connected_account_id,
+        ConnectedAccountAuditAction::ConnectedAccountToggled,
         audit_meta,
         serde_json::json!({ "enabled": new_enabled }),
     )
@@ -495,16 +510,16 @@ pub async fn toggle_plugin_enabled_with_audit(
     Ok(Some(new_enabled))
 }
 
-pub async fn delete_plugin_with_audit(
+pub async fn delete_connected_account_with_audit(
     Connections { pools, .. }: &Connections,
     caller: &Caller,
-    owner: PluginOwner<'_>,
-    plugin_id: PluginUuid,
-    audit_meta: PluginAuditMeta<'_>,
+    owner: ConnectedAccountOwner<'_>,
+    connected_account_id: ConnectedAccountUuid,
+    audit_meta: ConnectedAccountAuditMeta<'_>,
 ) -> Result<bool, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
-    let res = sqlx::query("DELETE FROM ingest.plugins WHERE id = $1")
-        .bind(plugin_id.as_uuid())
+    let res = sqlx::query("DELETE FROM ingest.connected_accounts WHERE id = $1")
+        .bind(connected_account_id.as_uuid())
         .execute(&mut *tx)
         .await
         .map_err(from_sqlx)?;
@@ -513,11 +528,11 @@ pub async fn delete_plugin_with_audit(
         return Ok(false);
     }
 
-    insert_plugin_audit_in_tx(
+    insert_connected_account_audit_in_tx(
         &mut tx,
         owner,
-        plugin_id,
-        PluginAuditAction::PluginDeleted,
+        connected_account_id,
+        ConnectedAccountAuditAction::ConnectedAccountDeleted,
         audit_meta,
         serde_json::json!({}),
     )
@@ -538,17 +553,17 @@ pub fn compute_error_backoff(base_poll: Duration, consecutive_errors: i16) -> Du
 pub async fn record_sync_success(
     pools: &DbPools,
     caller: &Caller,
-    plugin: &PluginRecord,
+    connected_account: &ConnectedAccountRecord,
     imported_count: u32,
 ) -> Result<(), ServiceError> {
-    let interval_secs = plugin
+    let interval_secs = connected_account
         .settings
         .sync_every
         .clamp(Duration::from_secs(60), Duration::from_secs(86_400))
         .as_secs() as f64;
     let mut tx = pools.begin_write_tx(caller).await?;
     let updated = sqlx::query(
-        "UPDATE ingest.plugins
+        "UPDATE ingest.connected_accounts
          SET last_sync_at = now(),
              last_success_at = now(),
              next_sync_at = now() + make_interval(secs => $3),
@@ -558,29 +573,32 @@ pub async fn record_sync_success(
              updated_at = now()
          WHERE id = $1 AND enabled AND updated_at=$4",
     )
-    .bind(plugin.id.as_uuid())
+    .bind(connected_account.id.as_uuid())
     .bind(i32::try_from(imported_count).unwrap_or(i32::MAX))
     .bind(interval_secs)
-    .bind(plugin.updated_at.to_sqlx())
+    .bind(connected_account.updated_at.to_sqlx())
     .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?;
     tx.commit().await.map_err(from_sqlx)?;
-    require_current_plugin(updated.rows_affected() == 1)
+    require_current_connected_account(updated.rows_affected() == 1)
 }
 
 pub async fn record_sync_error(
     pools: &DbPools,
     caller: &Caller,
-    plugin: &PluginRecord,
+    connected_account: &ConnectedAccountRecord,
     error_message: &str,
 ) -> Result<(), ServiceError> {
     let bounded: String = error_message.chars().take(500).collect();
-    let backoff_secs = compute_error_backoff(plugin.settings.sync_every, plugin.consecutive_errors)
-        .as_secs() as f64;
+    let backoff_secs = compute_error_backoff(
+        connected_account.settings.sync_every,
+        connected_account.consecutive_errors,
+    )
+    .as_secs() as f64;
     let mut tx = pools.begin_write_tx(caller).await?;
     let updated = sqlx::query(
-        "UPDATE ingest.plugins
+        "UPDATE ingest.connected_accounts
          SET last_sync_at = now(),
              next_sync_at = now() + make_interval(secs => $3),
              consecutive_errors = LEAST(32767, consecutive_errors + 1)::smallint,
@@ -588,23 +606,23 @@ pub async fn record_sync_error(
              updated_at = now()
          WHERE id = $1 AND enabled AND updated_at=$4",
     )
-    .bind(plugin.id.as_uuid())
+    .bind(connected_account.id.as_uuid())
     .bind(bounded)
     .bind(backoff_secs)
-    .bind(plugin.updated_at.to_sqlx())
+    .bind(connected_account.updated_at.to_sqlx())
     .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?;
     tx.commit().await.map_err(from_sqlx)?;
-    require_current_plugin(updated.rows_affected() == 1)
+    require_current_connected_account(updated.rows_affected() == 1)
 }
 
-pub(super) fn require_current_plugin(current: bool) -> Result<(), ServiceError> {
+pub(super) fn require_current_connected_account(current: bool) -> Result<(), ServiceError> {
     if current {
         Ok(())
     } else {
         Err(ServiceError::Conflict(
-            "The plugin changed during sync. Reload it.".into(),
+            "The connected account changed during sync. Reload it.".into(),
         ))
     }
 }

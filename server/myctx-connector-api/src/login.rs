@@ -4,7 +4,7 @@ use nutype::nutype;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::PluginError;
+use crate::ConnectorError;
 
 /// The login of one connection, as the JSON that is sealed in the database. Only its system reads the fields.
 #[nutype(constructor(visibility = private), derive(Debug, Clone, AsRef))]
@@ -12,7 +12,7 @@ pub struct Login(SecretBytes);
 
 impl Login {
     /// The fields keep their order, because a login that did not change must seal to the same value.
-    pub fn of(login: &impl Serialize) -> Result<Self, PluginError> {
+    pub fn of(login: &impl Serialize) -> Result<Self, ConnectorError> {
         let json = serde_json::to_vec(login).context("the login has no JSON")?;
         Ok(Self::new(json.into()))
     }
@@ -25,7 +25,7 @@ impl Login {
         self.as_ref().expose()
     }
 
-    pub fn read<T: DeserializeOwned>(&self) -> Result<T, PluginError> {
+    pub fn read<T: DeserializeOwned>(&self) -> Result<T, ConnectorError> {
         // The error of the parser can repeat a part of the login.
         serde_json::from_slice(self.as_json())
             .map_err(|_repeats_the_login| anyhow::anyhow!("the login is damaged").into())

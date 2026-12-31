@@ -5,32 +5,35 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_console_api::DeletedResponse;
-use myctx_console_api::plugins::{
-    DraftEnvelope, PaperlessTestResponse, PasswordAnswerView, PasswordListResponse,
-    PasswordListView, PasswordRequestView, PluginDefaultsView, PluginDraftView, PluginEnvelope,
-    PluginForm, PluginKindWire, PluginPayload, PluginToggleResponse, PluginView, SyncModeWire,
+use myctx_console_api::connected_accounts::{
+    ConnectedAccountDefaultsView, ConnectedAccountDraftView, ConnectedAccountEnvelope,
+    ConnectedAccountForm, ConnectedAccountPayload, ConnectedAccountToggleResponse,
+    ConnectedAccountView, ConnectorKindWire, DraftEnvelope, PaperlessTestResponse,
+    PasswordAnswerView, PasswordListResponse, PasswordListView, PasswordRequestView, SyncModeWire,
 };
 use myctx_console_tests::fixtures::{
-    api_error, bitwarden_plugin_view, empty_overview, mail_plugin_view, paperless_plugin_view,
-    signed_in_me_builder, space_summary,
+    api_error, bitwarden_connected_account_view, empty_overview, mail_connected_account_view,
+    paperless_connected_account_view, signed_in_me_builder, space_summary,
 };
 use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_types::{PluginSettings, PluginUuid};
+use myctx_types::{ConnectedAccountUuid, ConnectorSettings};
 use serde_json::json;
 use tokio::sync::{Mutex, Notify, watch};
 use url::Url;
 
-const PLUGINS_CSRF: &str = "csrf-plugins";
+const CONNECTED_ACCOUNTS_CSRF: &str = "csrf-connected-accounts";
 
-async fn setup_plugins_base_routes(page: &Page, plugins: Vec<PluginView>) -> Result<()> {
-    let mut me_builder =
-        signed_in_me_builder()
-            .with_plugins(plugins)
-            .with_defaults(PluginDefaultsView {
-                max_initial_messages: 50,
-                poll_interval: std::time::Duration::from_secs(300),
-            });
-    me_builder.csrf_token = PLUGINS_CSRF.to_string();
+async fn setup_connected_accounts_base_routes(
+    page: &Page,
+    connected_accounts: Vec<ConnectedAccountView>,
+) -> Result<()> {
+    let mut me_builder = signed_in_me_builder()
+        .with_connected_accounts(connected_accounts)
+        .with_defaults(ConnectedAccountDefaultsView {
+            max_initial_messages: 50,
+            poll_interval: std::time::Duration::from_secs(300),
+        });
+    me_builder.csrf_token = CONNECTED_ACCOUNTS_CSRF.to_string();
     me_builder.oidc_display_name = "Dex".to_string();
     page.route_json("**/api/me", me_builder.build()?).await?;
 
@@ -43,95 +46,101 @@ async fn setup_plugins_base_routes(page: &Page, plugins: Vec<PluginView>) -> Res
 }
 
 #[tokio::test]
-async fn plugins_settings_consumes_draft_setup_link_connects_paperless_ngx_and_discovers_tags()
+async fn connected_accounts_settings_consumes_draft_setup_link_connects_paperless_ngx_and_discovers_tags()
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
 
-    let created_id = PluginUuid::parse("01950000-0000-7000-8000-00000000c001")?;
+    let created_id = ConnectedAccountUuid::parse("01950000-0000-7000-8000-00000000c001")?;
     let draft_consumed = Arc::new(AtomicBool::new(false));
     let draft_requested = Arc::new(Notify::new());
     let (release_draft_tx, release_draft_rx) = watch::channel(false);
-    let created_payload: Arc<Mutex<Option<PluginPayload>>> = Arc::new(Mutex::new(None));
+    let created_payload: Arc<Mutex<Option<ConnectedAccountPayload>>> = Arc::new(Mutex::new(None));
     let test_calls = Arc::new(AtomicUsize::new(0));
 
-    setup_plugins_base_routes(&page, Vec::new()).await?;
+    setup_connected_accounts_base_routes(&page, Vec::new()).await?;
 
     let draft_consumed_route = Arc::clone(&draft_consumed);
     let draft_requested_route = Arc::clone(&draft_requested);
-    page.route("**/api/plugins/draft/tok-setup-123", move |req| {
-        let draft_consumed_route = Arc::clone(&draft_consumed_route);
-        let draft_requested_route = Arc::clone(&draft_requested_route);
-        let mut release_draft_rx = release_draft_rx.clone();
-        async move {
-            if req.method != "GET" {
-                return RouteAction::method_not_allowed(&req.method);
+    page.route(
+        "**/api/connected-accounts/draft/tok-setup-123",
+        move |req| {
+            let draft_consumed_route = Arc::clone(&draft_consumed_route);
+            let draft_requested_route = Arc::clone(&draft_requested_route);
+            let mut release_draft_rx = release_draft_rx.clone();
+            async move {
+                if req.method != "GET" {
+                    return RouteAction::method_not_allowed(&req.method);
+                }
+                draft_consumed_route.store(true, Ordering::Release);
+                draft_requested_route.notify_one();
+                if release_draft_rx
+                    .wait_for(|released| *released)
+                    .await
+                    .is_err()
+                {
+                    return RouteAction::Abort;
+                }
+                RouteAction::json(DraftEnvelope {
+                    draft: ConnectedAccountDraftView {
+                        kind: Some(ConnectorKindWire::Paperless),
+                        name: Some("Home Paperless".to_string()),
+                        base_url: Some("https://paperless.example.com".to_string()),
+                        ..ConnectedAccountDraftView::default()
+                    },
+                })
             }
-            draft_consumed_route.store(true, Ordering::Release);
-            draft_requested_route.notify_one();
-            if release_draft_rx
-                .wait_for(|released| *released)
-                .await
-                .is_err()
-            {
-                return RouteAction::Abort;
-            }
-            RouteAction::json(DraftEnvelope {
-                draft: PluginDraftView {
-                    kind: Some(PluginKindWire::Paperless),
-                    name: Some("Home Paperless".to_string()),
-                    base_url: Some("https://paperless.example.com".to_string()),
-                    ..PluginDraftView::default()
-                },
-            })
-        }
-    })
+        },
+    )
     .await?;
 
     let created_payload_route = Arc::clone(&created_payload);
-    page.route("**/api/plugins", move |req| {
+    page.route("**/api/connected-accounts", move |req| {
         let created_payload_route = Arc::clone(&created_payload_route);
         async move {
             if req.method != "POST" {
                 return RouteAction::method_not_allowed(&req.method);
             }
-            if !req.has_csrf(PLUGINS_CSRF) {
+            if !req.has_csrf(CONNECTED_ACCOUNTS_CSRF) {
                 return RouteAction::json_status(403, api_error("Missing CSRF token"));
             }
-            let Ok(payload) = req.post_data_as::<PluginPayload>() else {
-                return RouteAction::json_status(400, api_error("Invalid PluginPayload"));
+            let Ok(payload) = req.post_data_as::<ConnectedAccountPayload>() else {
+                return RouteAction::json_status(400, api_error("Invalid ConnectedAccountPayload"));
             };
-            let PluginForm::Paperless { settings, .. } = &payload.system else {
+            let ConnectedAccountForm::Paperless { settings, .. } = &payload.system else {
                 return RouteAction::json_status(400, api_error("Not a Paperless server"));
             };
-            let plugin = PluginView {
-                settings: PluginSettings::Paperless(settings.clone()),
-                ..paperless_plugin_view(created_id, payload.name.as_str(), false)
+            let connected_account = ConnectedAccountView {
+                settings: ConnectorSettings::Paperless(settings.clone()),
+                ..paperless_connected_account_view(created_id, payload.name.as_str(), false)
             };
             *created_payload_route.lock().await = Some(payload);
-            RouteAction::json_status(201, PluginEnvelope { plugin })
+            RouteAction::json_status(201, ConnectedAccountEnvelope { connected_account })
         }
     })
     .await?;
 
     let test_calls_route = Arc::clone(&test_calls);
-    page.route(format!("**/api/plugins/{created_id}/test"), move |req| {
-        let test_calls_route = Arc::clone(&test_calls_route);
-        async move {
-            if req.method != "POST" {
-                return RouteAction::method_not_allowed(&req.method);
+    page.route(
+        format!("**/api/connected-accounts/{created_id}/test"),
+        move |req| {
+            let test_calls_route = Arc::clone(&test_calls_route);
+            async move {
+                if req.method != "POST" {
+                    return RouteAction::method_not_allowed(&req.method);
+                }
+                if !req.has_csrf(CONNECTED_ACCOUNTS_CSRF) {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                test_calls_route.fetch_add(1, Ordering::AcqRel);
+                RouteAction::json(PaperlessTestResponse {
+                    ok: true,
+                    document_count: 14,
+                    tags: vec!["medical".to_string(), "tax".to_string()],
+                })
             }
-            if !req.has_csrf(PLUGINS_CSRF) {
-                return RouteAction::json_status(403, api_error("Missing CSRF token"));
-            }
-            test_calls_route.fetch_add(1, Ordering::AcqRel);
-            RouteAction::json(PaperlessTestResponse {
-                ok: true,
-                document_count: 14,
-                tags: vec!["medical".to_string(), "tax".to_string()],
-            })
-        }
-    })
+        },
+    )
     .await?;
 
     page.goto(&env.url("/?draft=tok-setup-123")).await?;
@@ -139,7 +148,7 @@ async fn plugins_settings_consumes_draft_setup_link_connects_paperless_ngx_and_d
     // then verify `?draft=` is stripped from the URL as the form hydrates.
     tokio::time::timeout(Duration::from_secs(10), draft_requested.notified())
         .await
-        .context("timed out waiting for /api/plugins/draft/tok-setup-123 request")?;
+        .context("timed out waiting for /api/connected-accounts/draft/tok-setup-123 request")?;
     assert!(draft_consumed.load(Ordering::Acquire));
 
     release_draft_tx.send_modify(|released| *released = true);
@@ -155,11 +164,11 @@ async fn plugins_settings_consumes_draft_setup_link_connects_paperless_ngx_and_d
     page.get_by_text("Pre-filled by your assistant")
         .wait_for()
         .await?;
-    let plugins_url = Url::parse(&page.url().await?)?;
-    let tab_param = plugins_url
+    let connected_accounts_url = Url::parse(&page.url().await?)?;
+    let tab_param = connected_accounts_url
         .query_pairs()
         .find_map(|(k, v)| (k == "tab").then(|| v.into_owned()));
-    assert_eq!(tab_param.as_deref(), Some("plugins"));
+    assert_eq!(tab_param.as_deref(), Some("connected_accounts"));
 
     assert_eq!(
         page.locator("#pl-name").input_value().await?,
@@ -179,7 +188,7 @@ async fn plugins_settings_consumes_draft_setup_link_connects_paperless_ngx_and_d
         .wait_for()
         .await?;
     let payload = created_payload.lock().await.clone().context("payload")?;
-    let PluginForm::Paperless { settings, login } = payload.system else {
+    let ConnectedAccountForm::Paperless { settings, login } = payload.system else {
         anyhow::bail!("expected a Paperless server");
     };
     assert_eq!(login.api_token.as_ref().expose(), "pl-secret-token");
@@ -196,41 +205,45 @@ async fn plugins_settings_consumes_draft_setup_link_connects_paperless_ngx_and_d
 }
 
 #[tokio::test]
-async fn plugins_settings_toggles_pause_and_deletes_plugin_behind_confirm_modal() -> Result<()> {
+async fn connected_accounts_settings_toggles_pause_and_deletes_connected_account_behind_confirm_modal()
+-> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
 
-    let src_id = PluginUuid::parse("01950000-0000-7000-8000-00000000c001")?;
+    let src_id = ConnectedAccountUuid::parse("01950000-0000-7000-8000-00000000c001")?;
     let toggled = Arc::new(AtomicBool::new(false));
     let deleted = Arc::new(AtomicBool::new(false));
 
-    let plugin = paperless_plugin_view(src_id, "Home Paperless", false);
-    setup_plugins_base_routes(&page, vec![plugin]).await?;
+    let connected_account = paperless_connected_account_view(src_id, "Home Paperless", false);
+    setup_connected_accounts_base_routes(&page, vec![connected_account]).await?;
 
     let toggled_route = Arc::clone(&toggled);
-    page.route(format!("**/api/plugins/{src_id}/toggle"), move |req| {
-        let toggled_route = Arc::clone(&toggled_route);
-        async move {
-            if req.method != "POST" {
-                return RouteAction::method_not_allowed(&req.method);
+    page.route(
+        format!("**/api/connected-accounts/{src_id}/toggle"),
+        move |req| {
+            let toggled_route = Arc::clone(&toggled_route);
+            async move {
+                if req.method != "POST" {
+                    return RouteAction::method_not_allowed(&req.method);
+                }
+                if !req.has_csrf(CONNECTED_ACCOUNTS_CSRF) {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                toggled_route.store(true, Ordering::Release);
+                RouteAction::json(ConnectedAccountToggleResponse { enabled: false })
             }
-            if !req.has_csrf(PLUGINS_CSRF) {
-                return RouteAction::json_status(403, api_error("Missing CSRF token"));
-            }
-            toggled_route.store(true, Ordering::Release);
-            RouteAction::json(PluginToggleResponse { enabled: false })
-        }
-    })
+        },
+    )
     .await?;
 
     let deleted_route = Arc::clone(&deleted);
-    page.route(format!("**/api/plugins/{src_id}"), move |req| {
+    page.route(format!("**/api/connected-accounts/{src_id}"), move |req| {
         let deleted_route = Arc::clone(&deleted_route);
         async move {
             if req.method != "DELETE" {
                 return RouteAction::method_not_allowed(&req.method);
             }
-            if !req.has_csrf(PLUGINS_CSRF) {
+            if !req.has_csrf(CONNECTED_ACCOUNTS_CSRF) {
                 return RouteAction::json_status(403, api_error("Missing CSRF token"));
             }
             deleted_route.store(true, Ordering::Release);
@@ -239,8 +252,8 @@ async fn plugins_settings_toggles_pause_and_deletes_plugin_behind_confirm_modal(
     })
     .await?;
 
-    page.goto(&env.url("/?tab=plugins")).await?;
-    page.locator(".plugin-row-trigger")
+    page.goto(&env.url("/?tab=connected-accounts")).await?;
+    page.locator(".connected-account-row-trigger")
         .filter_has_text("Home Paperless")
         .click()
         .await?;
@@ -256,9 +269,12 @@ async fn plugins_settings_toggles_pause_and_deletes_plugin_behind_confirm_modal(
     page.get_by_role("button", Some(NameMatch::contains("Delete")))
         .click()
         .await?;
-    page.get_by_role("button", Some(NameMatch::contains("Delete plugin")))
-        .click()
-        .await?;
+    page.get_by_role(
+        "button",
+        Some(NameMatch::contains("Delete connected account")),
+    )
+    .click()
+    .await?;
     page.get_by_text("Deleted \"Home Paperless\".")
         .wait_for()
         .await?;
@@ -268,26 +284,30 @@ async fn plugins_settings_toggles_pause_and_deletes_plugin_behind_confirm_modal(
 }
 
 #[tokio::test]
-async fn settings_plugins_fix_button_opens_edit_focuses_password_and_warns_on_server_change()
+async fn settings_connected_accounts_fix_button_opens_edit_focuses_password_and_warns_on_server_change()
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_id = PluginUuid::parse("01950000-0000-7000-8000-00000000e101")?;
+    let src_id = ConnectedAccountUuid::parse("01950000-0000-7000-8000-00000000e101")?;
 
-    let mut plugin = mail_plugin_view(src_id, "Personal Mail", vec!["INBOX"], |mail| {
-        mail.host = "imap.gmail.com".to_string();
-    });
-    plugin.last_sync_at = Some(myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0));
-    plugin.consecutive_errors = 1;
-    plugin.last_error = Some("Authentication failed".to_string());
+    let mut connected_account =
+        mail_connected_account_view(src_id, "Personal Mail", vec!["INBOX"], |mail| {
+            mail.host = "imap.gmail.com".to_string();
+        });
+    connected_account.last_sync_at =
+        Some(myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0));
+    connected_account.consecutive_errors = 1;
+    connected_account.last_error = Some("Authentication failed".to_string());
 
-    let me = signed_in_me_builder().with_plugins(vec![plugin]).build()?;
+    let me = signed_in_me_builder()
+        .with_connected_accounts(vec![connected_account])
+        .build()?;
     page.route_json("**/api/me", me).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
     // Red Fix button opens edit, focuses password, shows edit-mode presets & connectionChanged warning.
-    page.goto(&env.url("/?tab=plugins")).await?;
+    page.goto(&env.url("/?tab=connected-accounts")).await?;
     page.get_by_role("button", Some(NameMatch::exact("Fix")))
         .click()
         .await?;
@@ -315,16 +335,17 @@ async fn settings_plugins_fix_button_opens_edit_focuses_password_and_warns_on_se
 async fn a_paused_mailbox_offers_no_sync() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let id = PluginUuid::parse("01950000-0000-7000-8000-00000000e102")?;
-    let mut plugin = mail_plugin_view(id, "Personal Mail", vec!["INBOX"], |mail| {
-        mail.sync_mode = SyncModeWire::Auto;
-    });
+    let id = ConnectedAccountUuid::parse("01950000-0000-7000-8000-00000000e102")?;
+    let mut connected_account =
+        mail_connected_account_view(id, "Personal Mail", vec!["INBOX"], |mail| {
+            mail.sync_mode = SyncModeWire::Auto;
+        });
     let sync = page.get_by_role("button", Some(NameMatch::exact("Sync now")));
     for (enabled, toggle, offers) in [(true, "Pause", 1), (false, "Resume", 0)] {
-        plugin.enabled = enabled;
-        setup_plugins_base_routes(&page, vec![plugin.clone()]).await?;
-        page.goto(&env.url("/?tab=plugins")).await?;
-        page.locator(".plugin-row-trigger")
+        connected_account.enabled = enabled;
+        setup_connected_accounts_base_routes(&page, vec![connected_account.clone()]).await?;
+        page.goto(&env.url("/?tab=connected-accounts")).await?;
+        page.locator(".connected-account-row-trigger")
             .filter_has_text("Personal Mail")
             .click()
             .await?;
@@ -342,31 +363,31 @@ async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
     const CLIENT_ID: &str = "user.00000000-0000-4000-8000-000000000001";
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let id = PluginUuid::parse("01950000-0000-7000-8000-00000000c002")?;
+    let id = ConnectedAccountUuid::parse("01950000-0000-7000-8000-00000000c002")?;
     let now = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0);
     let read = |items, minutes| PasswordListView {
         items,
         unreadable: 1,
         read_at: now + jiff::SignedDuration::from_mins(minutes),
     };
-    setup_plugins_base_routes(&page, Vec::new()).await?;
+    setup_connected_accounts_base_routes(&page, Vec::new()).await?;
 
-    let entered: Arc<Mutex<Option<PluginPayload>>> = Arc::new(Mutex::new(None));
+    let entered: Arc<Mutex<Option<ConnectedAccountPayload>>> = Arc::new(Mutex::new(None));
     let entered_route = Arc::clone(&entered);
-    page.route("**/api/plugins", move |req| {
+    page.route("**/api/connected-accounts", move |req| {
         let entered_route = Arc::clone(&entered_route);
         async move {
-            let Ok(payload) = req.post_data_as::<PluginPayload>() else {
-                return RouteAction::json_status(400, api_error("Invalid PluginPayload"));
+            let Ok(payload) = req.post_data_as::<ConnectedAccountPayload>() else {
+                return RouteAction::json_status(400, api_error("Invalid ConnectedAccountPayload"));
             };
-            let plugin = bitwarden_plugin_view(id, payload.name.as_str());
+            let connected_account = bitwarden_connected_account_view(id, payload.name.as_str());
             *entered_route.lock().await = Some(payload);
-            RouteAction::json_status(201, PluginEnvelope { plugin })
+            RouteAction::json_status(201, ConnectedAccountEnvelope { connected_account })
         }
     })
     .await?;
     page.route_json(
-        format!("**/api/plugins/{id}/test"),
+        format!("**/api/connected-accounts/{id}/test"),
         PaperlessTestResponse {
             ok: true,
             document_count: 0,
@@ -377,13 +398,16 @@ async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
     // The list on the server. While somebody holds it, the page waits for the answer.
     let saved = Arc::new(Mutex::new(None));
     let on_server = Arc::clone(&saved);
-    page.route(format!("**/api/plugins/{id}/passwords"), move |_| {
-        let on_server = Arc::clone(&on_server);
-        async move {
-            let list = on_server.lock().await.clone();
-            RouteAction::json(PasswordListResponse { list })
-        }
-    })
+    page.route(
+        format!("**/api/connected-accounts/{id}/passwords"),
+        move |_| {
+            let on_server = Arc::clone(&on_server);
+            async move {
+                let list = on_server.lock().await.clone();
+                RouteAction::json(PasswordListResponse { list })
+            }
+        },
+    )
     .await?;
     // Each request has other words. In the second one the clock of the device is 20 minutes ahead of the server.
     let words = [
@@ -394,7 +418,7 @@ async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
     ];
     let requests = Arc::new(Mutex::new(words.into_iter().zip([15, -5, 15, 15])));
     page.route(
-        format!("**/api/plugins/{id}/passwords/request"),
+        format!("**/api/connected-accounts/{id}/passwords/request"),
         move |_| {
             let requests = Arc::clone(&requests);
             async move {
@@ -422,24 +446,28 @@ async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
         Some(PasswordAnswerView::Gone),
     ])));
     let left = Arc::clone(&answers);
-    page.route(format!("**/api/plugins/{id}/passwords/check"), move |_| {
-        let answers = Arc::clone(&answers);
-        async move {
-            let next = answers.lock().await.pop_front();
-            match next {
-                Some(Some(answer)) => RouteAction::json(answer),
-                Some(None) => RouteAction::Abort,
-                None => RouteAction::json_status(500, api_error("Nobody asked")),
+    page.route(
+        format!("**/api/connected-accounts/{id}/passwords/check"),
+        move |_| {
+            let answers = Arc::clone(&answers);
+            async move {
+                let next = answers.lock().await.pop_front();
+                match next {
+                    Some(Some(answer)) => RouteAction::json(answer),
+                    Some(None) => RouteAction::Abort,
+                    None => RouteAction::json_status(500, api_error("Nobody asked")),
+                }
             }
-        }
-    })
+        },
+    )
     .await?;
 
     page.clock()
         .install(Some(now.as_millisecond() as f64))
         .await?;
-    page.goto(&env.url("/?tab=plugins&plugin=new")).await?;
-    page.locator(".plugin-catalog-row")
+    page.goto(&env.url("/?tab=connected-accounts&connected_account=new"))
+        .await?;
+    page.locator(".connected-account-catalog-row")
         .filter_has_text("Bitwarden")
         .click()
         .await?;
@@ -456,7 +484,7 @@ async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
         .wait_for()
         .await?;
     let payload = entered.lock().await.clone().context("payload")?;
-    let PluginForm::Bitwarden { settings, login } = payload.system else {
+    let ConnectedAccountForm::Bitwarden { settings, login } = payload.system else {
         anyhow::bail!("expected Bitwarden");
     };
     assert_eq!(settings.base_url, "https://vault.example.com");
@@ -533,14 +561,14 @@ async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
     // A new key does not stay in the page either, and it ends the old list.
     let changed = Arc::clone(&entered);
     let on_server = Arc::clone(&saved);
-    page.route(format!("**/api/plugins/{id}"), move |req| {
+    page.route(format!("**/api/connected-accounts/{id}"), move |req| {
         let changed = Arc::clone(&changed);
         let on_server = Arc::clone(&on_server);
         async move {
-            *changed.lock().await = req.post_data_as::<PluginPayload>().ok();
+            *changed.lock().await = req.post_data_as::<ConnectedAccountPayload>().ok();
             *on_server.lock().await = None;
-            RouteAction::json(PluginEnvelope {
-                plugin: bitwarden_plugin_view(id, "Bitwarden"),
+            RouteAction::json(ConnectedAccountEnvelope {
+                connected_account: bitwarden_connected_account_view(id, "Bitwarden"),
             })
         }
     })
@@ -555,13 +583,15 @@ async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
         .wait_for()
         .await?;
     let payload = entered.lock().await.clone().context("payload")?;
-    let PluginForm::Bitwarden { login, .. } = payload.system else {
+    let ConnectedAccountForm::Bitwarden { login, .. } = payload.system else {
         anyhow::bail!("expected Bitwarden");
     };
     assert_eq!(login.email, "alice@example.com");
     assert_eq!(login.client_id.as_ref().expose(), CLIENT_ID);
     assert_eq!(login.client_secret.as_ref().expose(), "NEW-SECRET");
-    page.locator(".plugin-row-trigger").click().await?;
+    page.locator(".connected-account-row-trigger")
+        .click()
+        .await?;
     page.get_by_text("Nothing read yet").wait_for().await?;
     for field in key {
         assert_eq!(field.input_value().await?, "");

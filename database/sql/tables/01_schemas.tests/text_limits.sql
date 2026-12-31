@@ -10,7 +10,7 @@ DECLARE
   v_alice_uid  uuid := context.resolve_user_id('t_dom_alice');
   v_max_space  text := repeat('s', 63);
   v_max_uid    uuid := context.resolve_user_id(v_max_space);
-  v_plugin_id  uuid;
+  v_connected_account_id  uuid;
   v_src_hex    text;
   v_doc_id     uuid;
   v_file_id    uuid;
@@ -70,10 +70,10 @@ BEGIN
 
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
 
-  INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login)
+  INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
   VALUES (v_alice_uid, 'Constraint Mail', 'imap', '{}'::jsonb, decode('02' || repeat('00', 48), 'hex'))
-  RETURNING id INTO v_plugin_id;
-  v_src_hex := replace(v_plugin_id::text, '-', '');
+  RETURNING id INTO v_connected_account_id;
+  v_src_hex := replace(v_connected_account_id::text, '-', '');
 
   -- Max-length import external_key (6 + 32 + 1 + 161 = 200 chars), Unicode title and tags.
   v_doc_id := context.add_record('document', 't_dom_alice', 'Café Übung 東京', p_tags => ARRAY['café', 'übung', 'привет', '東京', repeat('z', 64)], p_key => 'email:' || v_src_hex || ':' || repeat('k', 161));
@@ -90,9 +90,9 @@ BEGIN
   PERFORM pg_temp.file(v_doc_id, 'résumé-東京.pdf', 'application/pdf', NULL, p_uri => 'paperless:doc/1');
 
   -- Valid ingest.sync_places boundary (200 chars and Unicode).
-  INSERT INTO ingest.sync_places (plugin_id, part, place)
-  VALUES (v_plugin_id, repeat('m', 200), '{}'),
-         (v_plugin_id, 'Rechnungen/Büro/東京', '{}');
+  INSERT INTO ingest.sync_places (connected_account_id, part, place)
+  VALUES (v_connected_account_id, repeat('m', 200), '{}'),
+         (v_connected_account_id, 'Rechnungen/Büro/東京', '{}');
 
   -- 4. Runtime CHECK rejections on context.records.
   -- Title > 300 chars and control characters rejected.
@@ -207,8 +207,8 @@ BEGIN
   ] LOOP
     v_state := NULL;
     BEGIN
-      INSERT INTO ingest.sync_places (plugin_id, part, place)
-      VALUES (v_plugin_id, v_bad, '{}');
+      INSERT INTO ingest.sync_places (connected_account_id, part, place)
+      VALUES (v_connected_account_id, v_bad, '{}');
     EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
     ASSERT v_state = '23514', format('bad sync_places.part %L must fail check_violation', v_bad);
   END LOOP;

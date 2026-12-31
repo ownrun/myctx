@@ -5,12 +5,12 @@ use jiff::Timestamp;
 use myctx_access::approvals::use_approval;
 use myctx_access::sharing::has_readers_outside;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
+use myctx_connector_api::{
+    Asked, ConnectorError, Content, Draft, DraftFile, DraftMessage, ItemRef, Wish,
+};
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_hidden_text::mark_hidden;
-use myctx_plugin_api::{
-    Asked, Content, Draft, DraftFile, DraftMessage, ItemRef, PluginError, Wish,
-};
 use myctx_records::imports::{
     ImportLink, ImportUpdate, ImportedFile, ImportedMessage, NewImport, SavedImport, UpdatedImport,
     add_import, attach_import, check_may_import, find_import, has_new_messages, may_add_files,
@@ -20,22 +20,22 @@ use myctx_records::quotas::{UploadTarget, upload_budget};
 use myctx_transfers::Staged;
 use myctx_transfers::upload::add_blob;
 use myctx_types::{
-    AuthScope, ExternalKey, MAX_THREAD_IMPORT_MESSAGES, PluginItem, PluginKind, PluginUuid,
-    RecordLevel, RecordPrefix, RecordText, RecordUuid, SpaceName,
+    AuthScope, ConnectedAccountItem, ConnectedAccountUuid, ConnectorKind, ExternalKey,
+    MAX_THREAD_IMPORT_MESSAGES, RecordLevel, RecordPrefix, RecordText, RecordUuid, SpaceName,
 };
 use sqlx::Row;
 
 use super::item::open_item;
 use super::types::{
-    ImportEmailStatus, ImportOptions, ImportOutcome, ImportRequest, Original, PluginImportStats,
-    PluginImportedEmailSummary, SyncAuditContext,
+    ConnectedAccountImportStats, ConnectedAccountImportedEmailSummary, ImportEmailStatus,
+    ImportOptions, ImportOutcome, ImportRequest, Original, SyncAuditContext,
 };
-use super::{PluginSyncEngine, items_of};
+use super::{ConnectedAccountSyncEngine, items_of};
 use crate::Connections;
 use crate::error::service_error;
-use crate::store::{PluginAuditAction, refuse_deleted_in_tx};
+use crate::store::{ConnectedAccountAuditAction, refuse_deleted_in_tx};
 
-impl PluginSyncEngine {
+impl ConnectedAccountSyncEngine {
     /// Import one item, or one conversation, as one document with its files.
     ///
     /// - It never overwrites a saved document. Only a conversation gets its new messages.
@@ -60,17 +60,19 @@ impl PluginSyncEngine {
             None => SpaceName::try_new(auth.db_role.as_str())
                 .map_err(|err| ServiceError::Internal(err.into()))?,
         };
-        let (plugin_id, asked) = open_request(&request.items)?;
+        let (connected_account_id, asked) = open_request(&request.items)?;
         if matches!(asked, Asked::Conversation(_)) && request.only_files.is_some() {
             return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
                 "`attachment_indices` is only for a single mail.",
             ));
         }
-        let (plugin, system, login) = self.open_plugin(auth, plugin_id).await?;
+        let (connected_account, system, login) = self
+            .open_connected_account(auth, connected_account_id)
+            .await?;
         let items = items_of(system)?;
-        let kind = plugin.kind;
-        let connection = self.connection(&plugin, &login);
+        let kind = connected_account.kind;
+        let connection = self.connection(&connected_account, &login);
         let wish = Wish {
             title,
             tags,
@@ -116,7 +118,7 @@ impl PluginSyncEngine {
                 let link_added = self
                     .upsert_document_link_if_requested(auth, saved.id, link, reason.into_inner())
                     .await?;
-                self.clear_dismissed_triage_keys(&auth.caller, plugin.id, &keys, label)
+                self.clear_dismissed_triage_keys(&auth.caller, connected_account.id, &keys, label)
                     .await;
                 return Ok(ImportOutcome {
                     link_added,
@@ -173,7 +175,7 @@ impl PluginSyncEngine {
         if outcome.outcome == ImportEmailStatus::ArchivedSkip {
             return Ok(outcome);
         }
-        self.clear_dismissed_triage_keys(&auth.caller, plugin.id, &keys, label)
+        self.clear_dismissed_triage_keys(&auth.caller, connected_account.id, &keys, label)
             .await;
         if outcome.outcome != ImportEmailStatus::Created && !updates {
             // Another import was faster.
@@ -205,8 +207,8 @@ impl PluginSyncEngine {
         self.record_audit(
             &auth.caller,
             auth.db_role.as_str(),
-            plugin.id,
-            PluginAuditAction::EmailImported,
+            connected_account.id,
+            ConnectedAccountAuditAction::EmailImported,
             audit,
             noted.into(),
         )
@@ -218,7 +220,7 @@ impl PluginSyncEngine {
     pub(super) async fn stage(
         &self,
         caller: &Caller,
-        kind: PluginKind,
+        kind: ConnectorKind,
         draft: Draft<'_>,
         target: UploadTarget,
         can_add_files: bool,
@@ -295,8 +297,10 @@ impl PluginSyncEngine {
     }
 }
 
-/// The plugin and the items that one import asks for.
-fn open_request(items: &[PluginItem]) -> Result<(PluginUuid, Asked), ServiceError> {
+/// The connected account and the items that one import asks for.
+fn open_request(
+    items: &[ConnectedAccountItem],
+) -> Result<(ConnectedAccountUuid, Asked), ServiceError> {
     let invalid = |text: String| ServiceError::tool(ErrorCode::InvalidInput, text);
     let mut seen = HashSet::new();
     let items: Vec<_> = items
@@ -312,10 +316,10 @@ fn open_request(items: &[PluginItem]) -> Result<(PluginUuid, Asked), ServiceErro
         .into_iter()
         .map(open_item)
         .collect::<Result<Vec<_>, _>>()?;
-    let Some(&(plugin, _)) = opened.first() else {
+    let Some(&(connected_account, _)) = opened.first() else {
         return Err(invalid("`items` is empty.".to_owned()));
     };
-    if opened.iter().any(|(id, _)| *id != plugin) {
+    if opened.iter().any(|(id, _)| *id != connected_account) {
         return Err(invalid(
             "All `items` of one import must be mails of one conversation.".to_owned(),
         ));
@@ -328,12 +332,12 @@ fn open_request(items: &[PluginItem]) -> Result<(PluginUuid, Asked), ServiceErro
             Asked::Conversation(items)
         }
     };
-    Ok((plugin, asked))
+    Ok((connected_account, asked))
 }
 
 /// The answer about a document that was saved before.
 fn import_outcome(
-    kind: PluginKind,
+    kind: ConnectorKind,
     outcome: ImportEmailStatus,
     saved: SavedImport,
     draft: &Draft<'_>,
@@ -391,12 +395,12 @@ pub(super) async fn require_original_in_tx(
         .await
         .map_err(from_sqlx)?;
     if usize::try_from(found).is_ok_and(|found| found < refused.len()) {
-        return Err(service_error(PluginError::NotFound));
+        return Err(service_error(ConnectorError::NotFound));
     }
     Err(ServiceError::approval_required(&refused, RecordLevel::Read))
 }
 
-impl PluginSyncEngine {
+impl ConnectedAccountSyncEngine {
     /// The future does not borrow the draft, because the downloads in it cannot be shared between threads.
     fn preflight_import<'a>(
         &'a self,
@@ -493,7 +497,7 @@ impl PluginSyncEngine {
 
 /// A draft whose files are stored, for the transaction that saves it.
 pub(super) struct StagedDraft {
-    pub kind: PluginKind,
+    pub kind: ConnectorKind,
     pub title: String,
     pub body: RecordText,
     pub tags: Vec<String>,
@@ -518,20 +522,21 @@ pub(super) struct StagedFile {
     blob: Option<Staged>,
 }
 
-/// Query imported-document counts and up to 5 most recent active imported documents per plugin
+/// Query imported-document counts and up to 5 most recent active imported documents per connected account
 /// across all caller-visible spaces, respecting full RLS.
-pub async fn query_plugin_import_stats(
+pub async fn query_connected_account_import_stats(
     Connections { pools, systems }: &Connections,
     auth: &AuthUser,
-    plugin_ids: &[PluginUuid],
-) -> Result<HashMap<PluginUuid, PluginImportStats>, ServiceError> {
-    if plugin_ids.is_empty() || !auth.caller.scopes().has(AuthScope::ContextRead) {
+    connected_account_ids: &[ConnectedAccountUuid],
+) -> Result<HashMap<ConnectedAccountUuid, ConnectedAccountImportStats>, ServiceError> {
+    if connected_account_ids.is_empty() || !auth.caller.scopes().has(AuthScope::ContextRead) {
         return Ok(HashMap::new());
     }
 
-    let mut prefix_to_id: HashMap<String, PluginUuid> = HashMap::with_capacity(plugin_ids.len());
+    let mut prefix_to_id: HashMap<String, ConnectedAccountUuid> =
+        HashMap::with_capacity(connected_account_ids.len());
     let mut patterns: Vec<String> = Vec::new();
-    plugin_ids.iter().for_each(|&id| {
+    connected_account_ids.iter().for_each(|&id| {
         let src32 = id.as_uuid().simple().to_string();
         if prefix_to_id.insert(src32.clone(), id).is_none() {
             patterns.extend(
@@ -593,21 +598,21 @@ pub async fn query_plugin_import_stats(
                 .await
                 .map_err(from_sqlx)?;
 
-                let mut recents: HashMap<String, Vec<PluginImportedEmailSummary>> = HashMap::new();
+                let mut recents: HashMap<String, Vec<ConnectedAccountImportedEmailSummary>> =
+                    HashMap::new();
                 recent_rows
                     .into_iter()
                     .try_for_each(|row| -> Result<(), ServiceError> {
                         let src32: String = row.get("src32");
-                        recents
-                            .entry(src32)
-                            .or_default()
-                            .push(PluginImportedEmailSummary {
+                        recents.entry(src32).or_default().push(
+                            ConnectedAccountImportedEmailSummary {
                                 id: row.entity_uuid("id")?,
                                 title: row.get("title"),
                                 space: row.validated("space")?,
                                 updated_at: row.timestamp("updated_at"),
                                 link_count: row.get("link_count"),
-                            });
+                            },
+                        );
                         Ok(())
                     })?;
 
@@ -616,14 +621,14 @@ pub async fn query_plugin_import_stats(
         })
         .await?;
 
-    let mut out: HashMap<PluginUuid, PluginImportStats> =
+    let mut out: HashMap<ConnectedAccountUuid, ConnectedAccountImportStats> =
         HashMap::with_capacity(prefix_to_id.len());
     prefix_to_id.into_iter().for_each(|(src32, id)| {
         let imported_count = counts.get(&src32).copied().unwrap_or(0);
         let recent_imported = recents.get(&src32).cloned().unwrap_or_default();
         out.insert(
             id,
-            PluginImportStats {
+            ConnectedAccountImportStats {
                 imported_count,
                 recent_imported,
             },
@@ -915,13 +920,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_import_takes_the_items_of_one_plugin() -> anyhow::Result<()> {
-        let item = |plugin: u128, number: usize| -> anyhow::Result<PluginItem> {
-            let plugin = PluginUuid::from_non_nil(Uuid::from_u128(plugin))?;
-            Ok(name_item(plugin, &ItemRef::of(&number)?)?)
-        };
+    fn an_import_takes_the_items_of_one_connected_account() -> anyhow::Result<()> {
+        let item =
+            |connected_account: u128, number: usize| -> anyhow::Result<ConnectedAccountItem> {
+                let connected_account =
+                    ConnectedAccountUuid::from_non_nil(Uuid::from_u128(connected_account))?;
+                Ok(name_item(connected_account, &ItemRef::of(&number)?)?)
+            };
         // How many items the import asks for, and whether they are a conversation.
-        let asks = |items: &[PluginItem]| {
+        let asks = |items: &[ConnectedAccountItem]| {
             open_request(items).ok().map(|(_, asked)| match asked {
                 Asked::One(_) => (1, false),
                 Asked::Conversation(items) => (items.len(), true),
@@ -942,7 +949,11 @@ mod tests {
             ("several", many(3)?, Some((3, true))),
             ("the most", many(most)?, Some((most, true))),
             ("too many", many(most + 1)?, None),
-            ("two plugins", vec![item(1, 1)?, item(2, 1)?], None),
+            (
+                "two connected accounts",
+                vec![item(1, 1)?, item(2, 1)?],
+                None,
+            ),
         ]
         .into_iter()
         .for_each(|(name, items, expected)| assert_eq!(asks(&items), expected, "{name}"));
@@ -958,8 +969,8 @@ mod tests {
             db.prepare().await?;
             let mom = db.create_user("mom").await?;
             let dad = db.create_user("dad").await?;
-            let plugin: Uuid = sqlx::query_scalar(
-                "INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login)
+            let connected_account: Uuid = sqlx::query_scalar(
+                "INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
                  VALUES ($1, 'Mail', 'imap', '{}', '\\x02' || decode(repeat('00', 48), 'hex')) RETURNING id",
             )
             .bind(dad)
@@ -971,12 +982,12 @@ mod tests {
             let stage = async || store.stage(Box::pin(&b"scan"[..]), 4).await;
             let uploaded_scan = stage().await?;
             let (scan, again_scan, reply_scan) = (stage().await?, stage().await?, stage().await?);
-            let key = ExternalKey::try_new(format!("email:{}:{}", plugin.simple(), "0".repeat(24)))?;
+            let key = ExternalKey::try_new(format!("email:{}:{}", connected_account.simple(), "0".repeat(24)))?;
             let mail = |is_conversation, scan| anyhow::Ok(NewDocument {
                 space: SpaceName::try_new("dad")?,
                 prefix: RecordPrefix::default(),
                 staged: StagedDraft {
-                    kind: PluginKind::Imap,
+                    kind: ConnectorKind::Imap,
                     title: "Invoice".into(),
                     body: "Paid".parse()?,
                     tags: Vec::new(),

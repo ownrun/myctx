@@ -2,10 +2,11 @@ use std::collections::HashSet;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_console_api::plugins::{
-    ImapTlsModeWire, PluginDefaultsView, PluginDraftView, PluginPayload, PluginView, SyncModeWire,
+use myctx_console_api::connected_accounts::{
+    ConnectedAccountDefaultsView, ConnectedAccountDraftView, ConnectedAccountPayload,
+    ConnectedAccountView, ImapTlsModeWire, SyncModeWire,
 };
-use myctx_types::{ImapFolder, MailSettings, PluginUuid, SpaceName};
+use myctx_types::{ConnectedAccountUuid, ImapFolder, MailSettings, SpaceName};
 use strum::VariantArray;
 use wasm_bindgen::JsCast;
 
@@ -17,25 +18,25 @@ use crate::ui::{
 };
 
 #[component]
-pub(super) fn ImapPluginEditor(
-    initial: Option<(PluginView, MailSettings)>,
-    live_plugin: Signal<Option<PluginView>>,
-    draft: Option<PluginDraftView>,
+pub(super) fn ImapConnectedAccountEditor(
+    initial: Option<(ConnectedAccountView, MailSettings)>,
+    live_connected_account: Signal<Option<ConnectedAccountView>>,
+    draft: Option<ConnectedAccountDraftView>,
     show_draft_banner: Signal<bool>,
     clear_secret_nonce: ReadSignal<u64>,
     focus_secret: bool,
-    defaults: PluginDefaultsView,
+    defaults: ConnectedAccountDefaultsView,
     target_space: SpaceName,
     saving: ReadSignal<bool>,
     server_error: ReadSignal<Option<String>>,
     busy: Signal<Option<BusyAction>>,
     discovered_folders: Signal<Option<Vec<String>>>,
     on_back: Callback<()>,
-    on_submit: Callback<(Option<PluginUuid>, PluginPayload)>,
-    on_test: Callback<PluginView>,
-    on_sync: Callback<PluginView>,
-    on_toggle: Callback<PluginView>,
-    on_delete: Callback<PluginView>,
+    on_submit: Callback<(Option<ConnectedAccountUuid>, ConnectedAccountPayload)>,
+    on_test: Callback<ConnectedAccountView>,
+    on_sync: Callback<ConnectedAccountView>,
+    on_toggle: Callback<ConnectedAccountView>,
+    on_delete: Callback<ConnectedAccountView>,
     on_dismiss_draft: Callback<()>,
     on_unsaved: Callback<bool>,
 ) -> impl IntoView {
@@ -144,7 +145,9 @@ pub(super) fn ImapPluginEditor(
     });
 
     Effect::new(move || {
-        let baseline_enabled = live_plugin.get().map_or(base_enabled, |s| s.enabled);
+        let baseline_enabled = live_connected_account
+            .get()
+            .map_or(base_enabled, |s| s.enabled);
         let dirty = name.get() != base_name
             || host.get() != base_host
             || port_raw.get() != base_port_raw
@@ -185,7 +188,7 @@ pub(super) fn ImapPluginEditor(
     });
 
     Effect::new(move || {
-        if let Some(src) = live_plugin.get() {
+        if let Some(src) = live_connected_account.get() {
             set_enabled.set(src.enabled);
         }
     });
@@ -271,9 +274,9 @@ pub(super) fn ImapPluginEditor(
             Err(err) => {
                 if matches!(
                     err,
-                    PluginFormError::MissingHost
-                        | PluginFormError::InvalidPort
-                        | PluginFormError::MissingPasswordForConnectionChange
+                    ConnectedAccountFormError::MissingHost
+                        | ConnectedAccountFormError::InvalidPort
+                        | ConnectedAccountFormError::MissingPasswordForConnectionChange
                 ) {
                     set_server_settings_open.set(true);
                 }
@@ -345,11 +348,11 @@ pub(super) fn ImapPluginEditor(
                         }
                     >
                         <Icon name=IconName::ArrowLeft size=IconSize::Sm />
-                        <span>"Plugins"</span>
+                        <span>"ConnectedAccounts"</span>
                     </button>
                     <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
                     <span class="topbar-crumb-title">
-                        {move || live_plugin.get().map(|s| s.name).unwrap_or_else(|| "Add email".to_string())}
+                        {move || live_connected_account.get().map(|s| s.name).unwrap_or_else(|| "Add email".to_string())}
                     </span>
                 </div>
             </Show>
@@ -360,11 +363,11 @@ pub(super) fn ImapPluginEditor(
                         <div>
                             <div class="editor-title-row">
                                 <h1>
-                                    {move || live_plugin.get().map(|s| s.name).unwrap_or_else(|| "Connect email".to_string())}
+                                    {move || live_connected_account.get().map(|s| s.name).unwrap_or_else(|| "Connect email".to_string())}
                                 </h1>
                                 <span class="micro-label">"IMAP"</span>
                             </div>
-                            {move || live_plugin.get().map(|src| view! {
+                            {move || live_connected_account.get().map(|src| view! {
                                 <p class="page-subtitle">
                                     <code>{src.username}</code>
                                     {format!(" \u{00B7} {}", if src.enabled { "Active" } else { "Paused" })}
@@ -372,7 +375,7 @@ pub(super) fn ImapPluginEditor(
                             })}
                         </div>
 
-                        {move || live_plugin.get().map(|src| {
+                        {move || live_connected_account.get().map(|src| {
                             let src_sync = src.clone();
                             let src_test = src.clone();
                             let src_toggle = src.clone();
@@ -452,7 +455,7 @@ pub(super) fn ImapPluginEditor(
                     <FlashError message=err />
                 })}
 
-                {move || live_plugin.get().and_then(|s| s.last_error).map(|e| view! {
+                {move || live_connected_account.get().and_then(|s| s.last_error).map(|e| view! {
                     <FlashError message=format!("Last sync error: {e}") />
                 })}
 
@@ -1028,12 +1031,12 @@ pub(super) fn ImapPluginEditor(
                     </div>
                 </form>
 
-                {move || live_plugin.get().map(|src| {
+                {move || live_connected_account.get().map(|src| {
                     let src_delete = src;
                     view! {
                         <section class="surface-box danger-card">
                             <div class="danger-zone-copy">
-                                <span class="danger-zone-title">"Delete plugin"</span>
+                                <span class="danger-zone-title">"Delete connected account"</span>
                                 <span class="hint">
                                     "Removes credentials; imported documents stay."
                                 </span>
@@ -1047,7 +1050,7 @@ pub(super) fn ImapPluginEditor(
                                 }
                             >
                                 <Icon name=IconName::Trash size=IconSize::Sm />
-                                <span>"Delete plugin"</span>
+                                <span>"Delete connected account"</span>
                             </button>
                         </section>
                     }

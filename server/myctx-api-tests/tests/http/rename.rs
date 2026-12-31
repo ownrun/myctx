@@ -28,10 +28,10 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
         .await?;
     let document_id = json_str(&created, "id")?.to_string();
 
-    // 2. Create a plugin with a login
+    // 2. Create a connected account with a login
     let new_src_json = alice
         .post_json(
-            "/api/plugins",
+            "/api/connected-accounts",
             json!({
                 "name": "UUID AAD Mail",
                 "enabled": true,
@@ -48,7 +48,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
             StatusCode::CREATED,
         )
         .await?;
-    let uuid_plugin_id = json_uuid(&new_src_json["plugin"], "id")?;
+    let uuid_connected_account_id = json_uuid(&new_src_json["connected_account"], "id")?;
 
     // 3. Mint pre-rename download & upload capability links
     let pre_rename_file_bytes = b"%PDF-1.4\n%Pre-rename capability bytes\n%%EOF\n";
@@ -104,19 +104,19 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
     )
     .await?;
 
-    // 5. Pre-rename BFF Web Session remains valid and opens the login of the plugin!
+    // 5. Pre-rename BFF Web Session remains valid and opens the login of the connected account!
     let alice_me_after = alice.get_json("/api/me").await?;
     assert_eq!(alice_me_after["authenticated"], true);
     assert_eq!(alice_me_after["user_id"], env.alice_id.to_string());
     assert_eq!(alice_me_after["user"], alice_renamed);
     assert_eq!(alice_me_after["target_space"], alice_renamed);
-    let plugins = json_arr(&alice_me_after, "plugins")?;
-    assert_eq!(plugins.len(), 1);
+    let connected_accounts = json_arr(&alice_me_after, "connected_accounts")?;
+    assert_eq!(connected_accounts.len(), 1);
     assert_eq!(
-        plugins
+        connected_accounts
             .iter()
-            .find(|s| s["id"] == uuid_plugin_id.to_string())
-            .context("missing UUID AAD plugin after rename")?["username"],
+            .find(|s| s["id"] == uuid_connected_account_id.to_string())
+            .context("missing UUID AAD connected account after rename")?["username"],
         "alice@gmail.com"
     );
     // 5b. Pre-rename file capability URLs work after rename!

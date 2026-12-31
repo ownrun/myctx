@@ -345,7 +345,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 -- Whether the caller may use the mailboxes and Paperless servers of the person: the person and the sync of the server
--- always, an assistant only if the person turned on "Use plugins" for it. The level does not matter.
+-- always, an assistant only if the person turned on "Use connected accounts" for it. The level does not matter.
 CREATE FUNCTION context.may_use_plugins() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('context:read') AND (NOT context.is_assistant() OR EXISTS (

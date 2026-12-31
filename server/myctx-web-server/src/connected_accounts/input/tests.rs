@@ -2,20 +2,20 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use myctx_types::{
-    AuditReason, EmailImportStatus, ImapFolder, ImapTlsMode, MailLogin, MailPassword, MailSettings,
-    PaperlessLogin, PaperlessSettings, PaperlessToken, PluginName, RecordUuid, SenderRule,
-    SyncMode,
+    AuditReason, ConnectedAccountName, EmailImportStatus, ImapFolder, ImapTlsMode, MailLogin,
+    MailPassword, MailSettings, PaperlessLogin, PaperlessSettings, PaperlessToken, RecordUuid,
+    SenderRule, SyncMode,
 };
 
 use super::*;
 use crate::test_support::test_connections;
 
 /// The settings as the checked JSON has them.
-fn saved<T: serde::de::DeserializeOwned>(change: &PluginChange) -> anyhow::Result<T> {
+fn saved<T: serde::de::DeserializeOwned>(change: &ConnectedAccountChange) -> anyhow::Result<T> {
     Ok(serde_json::from_value(change.settings.saved.clone())?)
 }
 
-fn new_login(change: PluginChange) -> anyhow::Result<serde_json::Value> {
+fn new_login(change: ConnectedAccountChange) -> anyhow::Result<serde_json::Value> {
     let LoginChange::New(login) = change.login else {
         anyhow::bail!("expected a new login");
     };
@@ -25,7 +25,7 @@ fn new_login(change: PluginChange) -> anyhow::Result<serde_json::Value> {
 fn mailbox(
     password: &str,
     change: impl FnOnce(&mut MailSettings),
-) -> anyhow::Result<PluginPayload> {
+) -> anyhow::Result<ConnectedAccountPayload> {
     let mut settings = MailSettings {
         host: "IMAP.GMAIL.COM".to_string(),
         port: 993,
@@ -47,10 +47,10 @@ fn mailbox(
         sync_mode: SyncMode::Manual,
     };
     change(&mut settings);
-    Ok(PluginPayload {
-        name: PluginName::try_new("Alice Private Inbox")?,
+    Ok(ConnectedAccountPayload {
+        name: ConnectedAccountName::try_new("Alice Private Inbox")?,
         enabled: true,
-        system: PluginForm::Imap {
+        system: ConnectedAccountForm::Imap {
             settings,
             login: MailLogin {
                 username: " alice@gmail.com ".to_string(),
@@ -60,11 +60,11 @@ fn mailbox(
     })
 }
 
-fn paperless(api_token: &str) -> anyhow::Result<PluginPayload> {
-    Ok(PluginPayload {
-        name: PluginName::try_new("Home Paperless")?,
+fn paperless(api_token: &str) -> anyhow::Result<ConnectedAccountPayload> {
+    Ok(ConnectedAccountPayload {
+        name: ConnectedAccountName::try_new("Home Paperless")?,
         enabled: false,
-        system: PluginForm::Paperless {
+        system: ConnectedAccountForm::Paperless {
             settings: PaperlessSettings {
                 base_url: "https://paperless.example.com/".to_string(),
                 default_tags: vec!["Taxes".to_string()],
@@ -80,14 +80,15 @@ fn paperless(api_token: &str) -> anyhow::Result<PluginPayload> {
 }
 
 #[tokio::test]
-async fn parse_plugin_payload_validates_fields_and_password_requirement() -> anyhow::Result<()> {
+async fn parse_connected_account_payload_validates_fields_and_password_requirement()
+-> anyhow::Result<()> {
     let connections = test_connections()?;
-    let defaults = PluginDefaults {
+    let defaults = ConnectedAccountDefaults {
         max_initial_messages: 40,
         poll_interval: Duration::from_secs(420),
     };
-    let parse = |payload: anyhow::Result<PluginPayload>, is_new: bool| {
-        anyhow::Ok(parse_plugin_payload(
+    let parse = |payload: anyhow::Result<ConnectedAccountPayload>, is_new: bool| {
+        anyhow::Ok(parse_connected_account_payload(
             &connections,
             payload?,
             &defaults,
@@ -159,7 +160,9 @@ fn a_search_is_checked_and_kept_out_of_logs() -> anyhow::Result<()> {
         anyhow::Ok(parse_item_search(serde_json::from_value(payload)?)?)
     };
     let empty = search(serde_json::json!({}))?;
-    assert!(empty.plugin_id.is_none() && empty.folder.is_none() && empty.query.is_none());
+    assert!(
+        empty.connected_account_id.is_none() && empty.folder.is_none() && empty.query.is_none()
+    );
     assert_eq!((empty.limit, empty.refresh), (30, false));
     let full = search(serde_json::json!({
         "kind": "paperless", "query": "  lease ", "cursor": "WyJhIl0", "limit": 500,
@@ -170,7 +173,7 @@ fn a_search_is_checked_and_kept_out_of_logs() -> anyhow::Result<()> {
     assert_eq!(full.since, Some(jiff::civil::date(2026, 12, 1)));
     assert_eq!(full.before, Some(jiff::civil::date(2026, 12, 20)));
     assert_eq!(full.status, Some(EmailImportStatus::Dismissed));
-    assert_eq!(full.kind, Some(PluginKind::Paperless));
+    assert_eq!(full.kind, Some(ConnectorKind::Paperless));
     assert_eq!(full.query.as_deref(), Some("lease"));
     assert_eq!(full.cursor.as_deref(), Some("WyJhIl0"));
     assert_eq!((full.limit, full.refresh), (100, true));
@@ -217,7 +220,7 @@ fn an_import_is_checked() -> anyhow::Result<()> {
     assert!(minimal.files.is_none() && minimal.only_files.is_none());
     assert_eq!(
         minimal.options.reason.as_str(),
-        "Import from a plugin in the console"
+        "Import from a connected account in the console"
     );
 
     let target = RecordUuid::now_v7();

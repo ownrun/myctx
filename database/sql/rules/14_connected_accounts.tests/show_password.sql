@@ -4,10 +4,10 @@ BEGIN;
 \ir ../../helpers/assistants.sql
 INSERT INTO context.users (username) VALUES ('s_mom'), ('s_dad');
 
-CREATE FUNCTION pg_temp.want(p_plugin uuid, p_item text, p_key text DEFAULT 'totp') RETURNS text
+CREATE FUNCTION pg_temp.want(p_connected_account uuid, p_item text, p_key text DEFAULT 'totp') RETURNS text
 LANGUAGE sql AS $$
   SELECT status FROM context.ask_action(
-    jsonb_build_object('do', 'show_password', 'plugin_id', p_plugin, 'item_id', p_item, 'key', p_key), '{}', NULL, 'To sign in')
+    jsonb_build_object('do', 'show_password', 'connected_account_id', p_connected_account, 'item_id', p_item, 'key', p_key), '{}', NULL, 'To sign in')
 $$;
 CREATE FUNCTION pg_temp.request(p_item text) RETURNS uuid
 LANGUAGE sql SECURITY DEFINER AS $$
@@ -19,11 +19,11 @@ LANGUAGE sql AS $$
   SELECT coalesce((SELECT CASE WHEN sign_in IS NOT NULL THEN 'look' WHEN again_in BETWEEN 1 AND 4 THEN 'wait' WHEN again_in IS NULL THEN 'ask' END
     FROM context.poll_password_request(p_request)), 'over')
 $$;
-CREATE FUNCTION pg_temp.ask_phone(p_plugin uuid, p_request uuid, p_sign_in bytea) RETURNS text
+CREATE FUNCTION pg_temp.ask_phone(p_connected_account uuid, p_request uuid, p_sign_in bytea) RETURNS text
 LANGUAGE sql AS $$
   SELECT pg_temp.refusal(format(
-    'INSERT INTO ingest.password_sign_ins (plugin_id, request_id, sign_in, ends_at) VALUES (%L, %L, %L, now() + interval ''15 minutes'')',
-    p_plugin, p_request, p_sign_in))
+    'INSERT INTO ingest.password_sign_ins (connected_account_id, request_id, sign_in, ends_at) VALUES (%L, %L, %L, now() + interval ''15 minutes'')',
+    p_connected_account, p_request, p_sign_in))
 $$;
 -- Whether the answer counts for a day from now, and not from when the assistant asked.
 CREATE FUNCTION pg_temp.for_a_day(p_request uuid) RETURNS text
@@ -36,11 +36,11 @@ LANGUAGE sql SECURITY DEFINER AS $$
   UPDATE context.action_requests SET answer_until = clock_timestamp() + interval '1 minute' WHERE id = pg_temp.request(p_item)
 $$;
 -- The assistant asks and the person allows it.
-CREATE FUNCTION pg_temp.allowed(p_mom uuid, p_plugin uuid, p_item text) RETURNS uuid
+CREATE FUNCTION pg_temp.allowed(p_mom uuid, p_connected_account uuid, p_item text) RETURNS uuid
 LANGUAGE plpgsql AS $$
 BEGIN
   PERFORM pg_temp.assistant(p_mom, 'home', 'context:read');
-  PERFORM pg_temp.same('ask for ' || p_item, pg_temp.want(p_plugin, p_item), 'pending');
+  PERFORM pg_temp.same('ask for ' || p_item, pg_temp.want(p_connected_account, p_item), 'pending');
   PERFORM pg_temp.asked_long_ago(p_item);
   PERFORM pg_temp.console(p_mom);
   PERFORM pg_temp.same('allow ' || p_item, context.answer_request(pg_temp.request(p_item), true) ->> 'do', 'show_password');
@@ -56,9 +56,9 @@ DECLARE
   sealed bytea := decode('02' || repeat('00', 48), 'hex');
   vault uuid; other uuid; asked uuid; app text;
 BEGIN
-  INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login) VALUES (mom, 'Vault', 'bitwarden', '{}', sealed)
+  INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login) VALUES (mom, 'Vault', 'bitwarden', '{}', sealed)
     RETURNING id INTO vault;
-  INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login) VALUES (mom, 'Work', 'bitwarden', '{}', sealed)
+  INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login) VALUES (mom, 'Work', 'bitwarden', '{}', sealed)
     RETURNING id INTO other;
 
   -- Only with "Use passwords", and at any level.
@@ -82,7 +82,7 @@ BEGIN
   PERFORM pg_temp.same('the phone before the click', pg_temp.ask_phone(vault, asked, sealed), '42501');
   PERFORM context.answer_request(asked, true);
   PERFORM pg_temp.same('the person sees it after the click', (SELECT count(*)::text FROM context.action_requests), '1');
-  PERFORM pg_temp.same('another plugin', pg_temp.ask_phone(other, asked, sealed), '42501');
+  PERFORM pg_temp.same('another connected account', pg_temp.ask_phone(other, asked, sealed), '42501');
   PERFORM pg_temp.console(dad);
   PERFORM pg_temp.same('another person', pg_temp.ask_phone(vault, asked, sealed), '42501');
   PERFORM pg_temp.assistant(mom, 'home', 'context:read');
@@ -92,7 +92,7 @@ BEGIN
   -- Only the assistant that asked hears the answer, and it does not ask the other server all the time.
   PERFORM pg_temp.console(mom);
   PERFORM pg_temp.same('ask the phone', pg_temp.ask_phone(vault, asked, sealed), 'allowed');
-  INSERT INTO ingest.password_sign_ins (plugin_id, sign_in, ends_at) VALUES (vault, sealed, now() + interval '15 minutes');
+  INSERT INTO ingest.password_sign_ins (connected_account_id, sign_in, ends_at) VALUES (vault, sealed, now() + interval '15 minutes');
   PERFORM pg_temp.same('the person in the console', pg_temp.poll(asked), 'over');
   PERFORM pg_temp.assistant(mom, 'work', 'context:read');
   PERFORM pg_temp.same('another assistant', pg_temp.poll(asked), 'over');
@@ -117,7 +117,7 @@ BEGIN
   RESET ROLE;
   PERFORM pg_temp.same('the log', (SELECT string_agg(action || ' ' || actor, ', ' ORDER BY id) FROM mcp.auth_audit_log
     WHERE details ->> 'request_id' = asked::text AND details ->> 'item_id' = '1' AND details ->> 'key' = 'totp'
-      AND details ->> 'plugin_id' = vault::text),
+      AND details ->> 'connected_account_id' = vault::text),
     'request.ask mcp, request.allow console, request.use mcp');
   PERFORM pg_temp.same('the request for the list stays', (SELECT count(*)::text FROM ingest.password_sign_ins), '1');
 
@@ -133,7 +133,7 @@ BEGIN
   PERFORM pg_temp.same('a day after the no', pg_temp.for_a_day(asked), 'true');
   PERFORM pg_temp.same('the same item', pg_temp.want(vault, '2'), 'denied');
   PERFORM pg_temp.same('another field', pg_temp.want(vault, '2', 'password'), 'denied');
-  PERFORM pg_temp.same('the same ID in another plugin', pg_temp.want(other, '2'), 'pending');
+  PERFORM pg_temp.same('the same ID in another connected account', pg_temp.want(other, '2'), 'pending');
   PERFORM pg_temp.same('another item', pg_temp.want(vault, '3'), 'pending');
 
   -- The person can still say no after the click, and that ends the request to the phone.
@@ -174,8 +174,8 @@ BEGIN
   -- A pause ends the request to the phone, and the person can ask it again. A day after the click all is over.
   asked := pg_temp.allowed(mom, vault, '5');
   PERFORM pg_temp.ask_phone(vault, asked, sealed);
-  UPDATE ingest.plugins SET enabled = false WHERE id = vault;
-  UPDATE ingest.plugins SET enabled = true WHERE id = vault;
+  UPDATE ingest.connected_accounts SET enabled = false WHERE id = vault;
+  UPDATE ingest.connected_accounts SET enabled = true WHERE id = vault;
   PERFORM pg_temp.assistant(mom, 'home', 'context:read');
   PERFORM pg_temp.same('after a pause', pg_temp.poll(asked), 'ask');
   PERFORM pg_temp.console(mom);
@@ -190,13 +190,13 @@ BEGIN
   RESET ROLE;
   PERFORM pg_temp.same('nothing is left', (SELECT count(*)::text FROM ingest.password_sign_ins WHERE request_id = asked), '0');
 
-  -- Without the plugin there is nothing to allow any more.
+  -- Without the connected account there is nothing to allow any more.
   SET LOCAL ROLE myctx_user;
   asked := pg_temp.allowed(mom, vault, '9');
-  DELETE FROM ingest.plugins WHERE id = vault;
+  DELETE FROM ingest.connected_accounts WHERE id = vault;
   PERFORM pg_temp.assistant(mom, 'home', 'context:read');
-  PERFORM pg_temp.same('without the plugin', pg_temp.poll(asked), 'over');
-  PERFORM pg_temp.same('the result without the plugin', (SELECT count(*)::text FROM context.request_result(asked)), '0');
+  PERFORM pg_temp.same('without the connected account', pg_temp.poll(asked), 'over');
+  PERFORM pg_temp.same('the result without the connected account', (SELECT count(*)::text FROM context.request_result(asked)), '0');
 END;
 $$;
 ROLLBACK;

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use axum::Router;
 use myctx_config::{Config, EmbeddingBackend};
-use myctx_plugin_host::PluginsHandle;
+use myctx_connector_host::ConnectedAccountsHandle;
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_server::fixtures::{TestServer, with_fixture};
 use myctx_types::EmbeddingProfile;
@@ -24,7 +24,7 @@ pub fn app_with(env: &TestServer, config: Arc<Config>) -> Result<Router> {
         pools: env.pools.clone(),
         oauth: env.oauth.clone(),
         files: env.files.clone(),
-        plugins: Some(PluginsHandle {
+        connected_accounts: Some(ConnectedAccountsHandle {
             sync: env.sync_engine.clone(),
         }),
     })

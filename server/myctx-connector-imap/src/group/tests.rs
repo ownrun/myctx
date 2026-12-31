@@ -10,7 +10,7 @@ struct ThreadHeaders<'a> {
 }
 
 fn listed(
-    plugin_id: PluginUuid,
+    connected_account_id: ConnectedAccountUuid,
     uid: u32,
     date: &str,
     from: &str,
@@ -41,7 +41,7 @@ fn listed(
     };
     let folder = ImapFolder::try_new("INBOX")?;
     Ok(Listed::new(
-        plugin_id,
+        connected_account_id,
         &folder,
         ImapUidValidity::try_new(9001)?,
         hit,
@@ -59,7 +59,7 @@ fn uids(item: &ListedItem) -> Result<Vec<u32>> {
 
 #[test]
 fn union_find_groups_multi_reply_chains_and_subject_fallbacks() -> Result<()> {
-    let src_a = PluginUuid::now_v7();
+    let src_a = ConnectedAccountUuid::now_v7();
 
     // 1. Primary RFC 5322 3-message chain in src_a (supplied out-of-order!)
     let m3 = listed(
@@ -245,7 +245,7 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks() -> Result<()> {
 
 /// How many mails each row of the list has. Each mail is only its headers, and none has a subject.
 fn row_sizes(mails: &[String]) -> Result<Vec<usize>> {
-    let mailbox = PluginUuid::now_v7();
+    let mailbox = ConnectedAccountUuid::now_v7();
     let messages = (1..).zip(mails).map(|(uid, headers)| {
         let hit = ImapSearchHit {
             uid: ImapUid::try_new(uid)?,
@@ -336,7 +336,7 @@ fn only_the_first_ids_of_a_message_count() {
 /// Otherwise an import of the reply would make a second document.
 #[test]
 fn a_reply_does_not_change_the_key_of_its_conversation() -> Result<()> {
-    let mailbox = PluginUuid::now_v7();
+    let mailbox = ConnectedAccountUuid::now_v7();
     let message = |number: u32| {
         let ids: Vec<String> = (1..=number)
             .map(|n| format!("visit-{n}@clinic.example"))

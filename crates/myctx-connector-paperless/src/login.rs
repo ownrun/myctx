@@ -1,17 +1,19 @@
-use myctx_plugin_api::PluginError;
+use myctx_connector_api::ConnectorError;
 use myctx_types::PaperlessLogin;
 use reqwest::header::HeaderValue;
 
 const MAX_TOKEN_BYTES: usize = 1024;
 
 /// What each request sends. It also checks a token that a person entered, so nobody saves one that cannot be sent.
-pub fn authorization(login: &PaperlessLogin) -> Result<HeaderValue, PluginError> {
+pub fn authorization(login: &PaperlessLogin) -> Result<HeaderValue, ConnectorError> {
     let token = login.api_token.as_ref().expose();
     if token.is_empty() {
-        return Err(PluginError::Invalid("API token must not be empty".into()));
+        return Err(ConnectorError::Invalid(
+            "API token must not be empty".into(),
+        ));
     }
     if token.len() > MAX_TOKEN_BYTES {
-        return Err(PluginError::Invalid(format!(
+        return Err(ConnectorError::Invalid(format!(
             "API token must have at most {MAX_TOKEN_BYTES} bytes, not {}",
             token.len()
         )));
@@ -20,7 +22,7 @@ pub fn authorization(login: &PaperlessLogin) -> Result<HeaderValue, PluginError>
         .then(|| HeaderValue::from_str(&format!("Token {token}")).ok())
         .flatten()
         .ok_or_else(|| {
-            PluginError::Invalid("API token has characters that are not allowed".into())
+            ConnectorError::Invalid("API token has characters that are not allowed".into())
         })?;
     header.set_sensitive(true);
     Ok(header)
@@ -32,7 +34,7 @@ mod tests {
 
     use super::*;
 
-    fn header(token: &str) -> Result<HeaderValue, PluginError> {
+    fn header(token: &str) -> Result<HeaderValue, ConnectorError> {
         authorization(&PaperlessLogin {
             api_token: PaperlessToken::new(token.into()),
         })

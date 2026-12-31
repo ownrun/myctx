@@ -1,7 +1,7 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
 use myctx_sealing::SealedValue;
-use myctx_types::{PluginName, PluginUuid};
+use myctx_types::{ConnectedAccountName, ConnectedAccountUuid};
 use uuid::Uuid;
 
 use super::*;
@@ -12,15 +12,16 @@ fn sealed_login() -> anyhow::Result<SealedValue> {
 }
 
 #[tokio::test]
-async fn plugin_view_serializes_expected_fields_without_credentials() -> anyhow::Result<()> {
+async fn connected_account_view_serializes_expected_fields_without_credentials()
+-> anyhow::Result<()> {
     let owner_user_id = UserId::from_non_nil(Uuid::now_v7())?;
-    let src = PluginRecord {
-        id: PluginUuid::now_v7(),
+    let src = ConnectedAccountRecord {
+        id: ConnectedAccountUuid::now_v7(),
         owner_user_id,
-        kind: PluginKind::Imap,
-        name: PluginName::try_new("Personal Gmail")?,
+        kind: ConnectorKind::Imap,
+        name: ConnectedAccountName::try_new("Personal Gmail")?,
         settings: test_connections()?.check_settings(
-            PluginKind::Imap,
+            ConnectorKind::Imap,
             serde_json::json!({
                 "host": "imap.gmail.com",
                 "folders": ["INBOX"],
@@ -40,7 +41,7 @@ async fn plugin_view_serializes_expected_fields_without_credentials() -> anyhow:
         created_at: Timestamp::now(),
         updated_at: Timestamp::now(),
     };
-    let view = plugin_view(&src, Some("alice@gmail.com".to_string()))?;
+    let view = connected_account_view(&src, Some("alice@gmail.com".to_string()))?;
     let json = serde_json::to_value(&view)?;
     assert_eq!(json["name"], "Personal Gmail");
     assert_eq!(json["username"], "alice@gmail.com");
@@ -92,16 +93,16 @@ async fn plugin_view_serializes_expected_fields_without_credentials() -> anyhow:
 }
 
 #[tokio::test]
-async fn paperless_plugin_view_hides_credentials() -> anyhow::Result<()> {
-    let src_id = PluginUuid::now_v7();
+async fn paperless_connected_account_view_hides_credentials() -> anyhow::Result<()> {
+    let src_id = ConnectedAccountUuid::now_v7();
     let owner_user_id = UserId::from_non_nil(Uuid::now_v7())?;
-    let pl_src = PluginRecord {
+    let pl_src = ConnectedAccountRecord {
         id: src_id,
         owner_user_id,
-        kind: PluginKind::Paperless,
-        name: PluginName::try_new("Home Paperless")?,
+        kind: ConnectorKind::Paperless,
+        name: ConnectedAccountName::try_new("Home Paperless")?,
         settings: test_connections()?.check_settings(
-            PluginKind::Paperless,
+            ConnectorKind::Paperless,
             serde_json::json!({
                 "base_url": "https://paperless.example.com",
                 "default_tags": ["docs"],
@@ -120,7 +121,7 @@ async fn paperless_plugin_view_hides_credentials() -> anyhow::Result<()> {
         created_at: Timestamp::now(),
         updated_at: Timestamp::now(),
     };
-    let view = plugin_view(&pl_src, None)?;
+    let view = connected_account_view(&pl_src, None)?;
     let view_json = serde_json::to_value(&view)?;
     let server = &view_json["settings"]["paperless"];
     assert_eq!(server["base_url"], "https://paperless.example.com");

@@ -1,17 +1,19 @@
 use std::time::Duration;
 
-use myctx_console_api::plugins::{ImapTlsModeWire, PluginDraftView, PluginForm, SyncModeWire};
+use myctx_console_api::connected_accounts::{
+    ConnectedAccountDraftView, ConnectedAccountForm, ImapTlsModeWire, SyncModeWire,
+};
 use myctx_types::{ImapFolder, MailSettings, PaperlessSettings, SenderRule};
 use uuid::Uuid;
 
 use super::*;
 
-fn subtitle(src: &PluginView) -> String {
+fn subtitle(src: &ConnectedAccountView) -> String {
     (system(src.kind()).subtitle)(src)
 }
 
-fn connected(id: PluginUuid, settings: PluginSettings) -> PluginView {
-    PluginView {
+fn connected(id: ConnectedAccountUuid, settings: ConnectorSettings) -> ConnectedAccountView {
+    ConnectedAccountView {
         id,
         name: "Existing".to_string(),
         username: "alice@example.com".to_string(),
@@ -26,8 +28,8 @@ fn connected(id: PluginUuid, settings: PluginSettings) -> PluginView {
     }
 }
 
-fn mailbox(folders: &[&str], sync_mode: SyncModeWire) -> anyhow::Result<PluginSettings> {
-    Ok(PluginSettings::Imap(MailSettings {
+fn mailbox(folders: &[&str], sync_mode: SyncModeWire) -> anyhow::Result<ConnectorSettings> {
+    Ok(ConnectorSettings::Imap(MailSettings {
         host: "imap.example.com".to_string(),
         port: 993,
         tls_mode: ImapTlsModeWire::Implicit,
@@ -45,8 +47,8 @@ fn mailbox(folders: &[&str], sync_mode: SyncModeWire) -> anyhow::Result<PluginSe
     }))
 }
 
-fn paperless(base_url: &str, save_pdf: bool) -> PluginSettings {
-    PluginSettings::Paperless(PaperlessSettings {
+fn paperless(base_url: &str, save_pdf: bool) -> ConnectorSettings {
+    ConnectorSettings::Paperless(PaperlessSettings {
         base_url: base_url.to_string(),
         default_tags: Vec::new(),
         include_tags: Vec::new(),
@@ -95,15 +97,15 @@ fn csv_presets_rules_and_url_helpers_work_cleanly() {
     );
     assert_eq!(
         validate_paperless_url("ftp://paperless.example.com"),
-        Err(PluginFormError::InvalidBaseUrlScheme)
+        Err(ConnectedAccountFormError::InvalidBaseUrlScheme)
     );
     assert_eq!(
         validate_paperless_url("https://user:pass@paperless.example.com"),
-        Err(PluginFormError::InvalidBaseUrlHostOrCredentials)
+        Err(ConnectedAccountFormError::InvalidBaseUrlHostOrCredentials)
     );
     assert_eq!(
         validate_paperless_url("not a url"),
-        Err(PluginFormError::InvalidBaseUrlSyntax)
+        Err(ConnectedAccountFormError::InvalidBaseUrlSyntax)
     );
 
     assert_eq!(
@@ -151,44 +153,47 @@ fn rules_become_rows_and_back() {
 }
 
 #[test]
-fn draft_binding_enforces_target_isolation_and_missing_plugin_errors() -> anyhow::Result<()> {
-    let existing_id = PluginUuid::from_non_nil(Uuid::from_u128(10))?;
-    let missing_id = PluginUuid::from_non_nil(Uuid::from_u128(99))?;
-    let plugins = vec![connected(
+fn draft_binding_enforces_target_isolation_and_missing_connected_account_errors()
+-> anyhow::Result<()> {
+    let existing_id = ConnectedAccountUuid::from_non_nil(Uuid::from_u128(10))?;
+    let missing_id = ConnectedAccountUuid::from_non_nil(Uuid::from_u128(99))?;
+    let connected_accounts = vec![connected(
         existing_id,
         mailbox(&["INBOX"], SyncModeWire::Manual)?,
     )];
 
     // Creation draft binds to New.
-    let create_draft = PluginDraftView {
-        kind: Some(PluginKindWire::Paperless),
-        ..PluginDraftView::default()
+    let create_draft = ConnectedAccountDraftView {
+        kind: Some(ConnectorKindWire::Paperless),
+        ..ConnectedAccountDraftView::default()
     };
-    let b = bind_plugin_draft(create_draft, &plugins)?;
-    assert_eq!(b.target, PluginRouteTarget::New);
-    assert_eq!(b.kind, PluginKindWire::Paperless);
+    let b = bind_connected_account_draft(create_draft, &connected_accounts)?;
+    assert_eq!(b.target, ConnectedAccountRouteTarget::New);
+    assert_eq!(b.kind, ConnectorKindWire::Paperless);
 
-    // Edit draft for missing plugin must fail instead of falling back to creation.
-    let missing_draft = PluginDraftView {
-        plugin_id: Some(missing_id),
-        ..PluginDraftView::default()
+    // Edit draft for missing connected account must fail instead of falling back to creation.
+    let missing_draft = ConnectedAccountDraftView {
+        connected_account_id: Some(missing_id),
+        ..ConnectedAccountDraftView::default()
     };
     assert_eq!(
-        bind_plugin_draft(missing_draft, &plugins),
-        Err(PluginFormError::DraftPluginNotFound(missing_id))
+        bind_connected_account_draft(missing_draft, &connected_accounts),
+        Err(ConnectedAccountFormError::DraftConnectedAccountNotFound(
+            missing_id
+        ))
     );
 
-    // Edit draft with mismatched plugin kind fails closed.
-    let mismatch_draft = PluginDraftView {
-        plugin_id: Some(existing_id),
-        kind: Some(PluginKindWire::Paperless),
-        ..PluginDraftView::default()
+    // Edit draft with mismatched connected account kind fails closed.
+    let mismatch_draft = ConnectedAccountDraftView {
+        connected_account_id: Some(existing_id),
+        kind: Some(ConnectorKindWire::Paperless),
+        ..ConnectedAccountDraftView::default()
     };
     assert_eq!(
-        bind_plugin_draft(mismatch_draft, &plugins),
-        Err(PluginFormError::DraftKindMismatch {
-            expected: PluginKindWire::Paperless,
-            actual: PluginKindWire::Imap,
+        bind_connected_account_draft(mismatch_draft, &connected_accounts),
+        Err(ConnectedAccountFormError::DraftKindMismatch {
+            expected: ConnectorKindWire::Paperless,
+            actual: ConnectorKindWire::Imap,
         })
     );
     Ok(())
@@ -235,7 +240,7 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
 
     let p = build_imap_payload(&valid_imap)?;
     assert_eq!(p.name, "Personal Gmail");
-    let PluginForm::Imap { settings, login } = p.system else {
+    let ConnectedAccountForm::Imap { settings, login } = p.system else {
         anyhow::bail!("expected a mailbox");
     };
     assert_eq!(settings.folders, vec!["INBOX"]);
@@ -262,14 +267,14 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     });
     assert_eq!(
         build_imap_payload(&tag_only).err(),
-        Some(PluginFormError::RuleMissingMatcher)
+        Some(ConnectedAccountFormError::RuleMissingMatcher)
     );
 
     let mut missing_pw = valid_imap;
     missing_pw.password = String::new();
     assert_eq!(
         build_imap_payload(&missing_pw).err(),
-        Some(PluginFormError::MissingPasswordForCreate)
+        Some(ConnectedAccountFormError::MissingPasswordForCreate)
     );
 
     // Edit without connection change permits blank password.
@@ -282,7 +287,7 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     edit_host_changed.connection_changed = true;
     assert_eq!(
         build_imap_payload(&edit_host_changed).err(),
-        Some(PluginFormError::MissingPasswordForConnectionChange)
+        Some(ConnectedAccountFormError::MissingPasswordForConnectionChange)
     );
 
     let valid_pl = PaperlessFormInput {
@@ -301,7 +306,7 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     assert!(pl_dbg.contains("[REDACTED]"));
 
     let p = build_paperless_payload(&valid_pl)?;
-    let PluginForm::Paperless { settings, login } = p.system else {
+    let ConnectedAccountForm::Paperless { settings, login } = p.system else {
         anyhow::bail!("expected a Paperless server");
     };
     assert_eq!(settings.base_url, "https://paperless.example.com");
@@ -319,14 +324,14 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     };
     assert_eq!(
         build_paperless_payload(&pl_url_changed).err(),
-        Some(PluginFormError::MissingApiTokenForUrlChange)
+        Some(ConnectedAccountFormError::MissingApiTokenForUrlChange)
     );
     Ok(())
 }
 
 #[test]
-fn formats_paperless_and_imap_plugin_subtitles() -> anyhow::Result<()> {
-    let id = PluginUuid::from_non_nil(Uuid::from_u128(1))?;
+fn formats_paperless_and_imap_connected_account_subtitles() -> anyhow::Result<()> {
+    let id = ConnectedAccountUuid::from_non_nil(Uuid::from_u128(1))?;
 
     // Paperless variants: PDF copy, reference only with port, empty/invalid base URL, paused, synced.
     let mut pl = connected(id, paperless("https://paperless.example.com", true));
@@ -393,7 +398,7 @@ fn formats_paperless_and_imap_plugin_subtitles() -> anyhow::Result<()> {
     imap.enabled = false;
     assert_eq!(subtitle(&imap), "Paused");
 
-    let vault = PluginSettings::Bitwarden(myctx_types::BitwardenSettings {
+    let vault = ConnectorSettings::Bitwarden(myctx_types::BitwardenSettings {
         base_url: "https://vault.example.com".to_string(),
     });
     let mut vault = connected(id, vault);

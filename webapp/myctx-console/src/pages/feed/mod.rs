@@ -10,8 +10,8 @@ mod tests;
 mod toolbar;
 
 use leptos::prelude::*;
-use myctx_console_api::plugins::PluginView;
-use myctx_types::{PluginUuid, RecordUuid, SpaceName};
+use myctx_console_api::connected_accounts::ConnectedAccountView;
+use myctx_types::{ConnectedAccountUuid, RecordUuid, SpaceName};
 
 use self::list::FeedListPane;
 pub use self::model::*;
@@ -27,8 +27,8 @@ use crate::ui::{EmptyState, Icon, IconName, IconSize};
 #[component]
 pub fn FeedView(
     api: ConsoleApi,
-    plugins: Signal<Vec<PluginView>>,
-    selected_plugin_id: Signal<Option<PluginUuid>>,
+    connected_accounts: Signal<Vec<ConnectedAccountView>>,
+    selected_connected_account_id: Signal<Option<ConnectedAccountUuid>>,
     status_filter: Signal<FeedStatusFilter>,
     route_query: Signal<Option<String>>,
     route_link_id: Signal<Option<RecordUuid>>,
@@ -36,15 +36,15 @@ pub fn FeedView(
     target_space: SpaceName,
     on_update_route: Callback<FeedRouteParams>,
     on_open_doc: Callback<RecordUuid>,
-    on_open_plugins_settings: Callback<()>,
+    on_open_connected_accounts_settings: Callback<()>,
     on_imported_doc: Callback<()>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let state = FeedState::new(FeedInputs {
         api,
-        plugins,
-        selected_plugin_id,
+        connected_accounts,
+        selected_connected_account_id,
         status_filter,
         route_query,
         route_link_id,
@@ -52,7 +52,7 @@ pub fn FeedView(
         target_space,
         on_update_route,
         on_open_doc,
-        on_open_plugins_settings,
+        on_open_connected_accounts_settings,
         on_imported_doc,
         on_flash,
         on_auth_err: Callback::new(on_auth_err),
@@ -65,7 +65,7 @@ pub fn FeedView(
     view! {
         <div class="feed-m2-shell" class:feed-m2-split=move || state.is_split_active.get()>
             <Show
-                when=move || !state.plugins.get().is_empty()
+                when=move || !state.connected_accounts.get().is_empty()
                 fallback=move || view! {
                     <Show when=move || shell.is_desktop_rail.get()>
                         <div class="canvas-topbar">
@@ -85,16 +85,16 @@ pub fn FeedView(
                         </div>
                     </Show>
                     <div class="collection-canvas">
-                        <EmptyState title="No plugins">
+                        <EmptyState title="No connected accounts">
                             <button
                                 type="button"
                                 class="btn btn-primary btn-sm"
                                 on:click=move |_| {
-                                    let _ = state.on_open_plugins_settings.try_run(());
+                                    let _ = state.on_open_connected_accounts_settings.try_run(());
                                 }
                             >
                                 <Icon name=IconName::Plus size=IconSize::Sm />
-                                <span>"Open Plugins"</span>
+                                <span>"Open Connected accounts"</span>
                             </button>
                         </EmptyState>
                     </div>

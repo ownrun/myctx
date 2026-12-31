@@ -12,35 +12,38 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::plugins::{
-    PluginDefaultsView, PluginKindWire, PluginPayload, PluginTestResponse, PluginView,
+use myctx_console_api::connected_accounts::{
+    ConnectedAccountDefaultsView, ConnectedAccountPayload, ConnectedAccountTestResponse,
+    ConnectedAccountView, ConnectorKindWire,
 };
-use myctx_types::{PluginSettings, PluginUuid, SpaceName};
+use myctx_types::{ConnectedAccountUuid, ConnectorSettings, SpaceName};
 
-use self::bitwarden_form::BitwardenPluginEditor;
-use self::imap_form::ImapPluginEditor;
+use self::bitwarden_form::BitwardenConnectedAccountEditor;
+use self::imap_form::ImapConnectedAccountEditor;
 pub use self::model::*;
-use self::paperless_form::PaperlessPluginEditor;
+use self::paperless_form::PaperlessConnectedAccountEditor;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::ShellContext;
-use crate::routes::{FlashMessage, PluginRouteTarget, SettingsRoute, is_auth_redirect_error};
+use crate::routes::{
+    ConnectedAccountRouteTarget, FlashMessage, SettingsRoute, is_auth_redirect_error,
+};
 use crate::systems::{feed_of, imports_by_itself, system};
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, EmptyState, GenCounter, Icon, IconName, IconSize,
 };
 
 /// What a test found, in words and as a list to choose from.
-fn test_result(found: PluginTestResponse) -> (String, Vec<String>) {
+fn test_result(found: ConnectedAccountTestResponse) -> (String, Vec<String>) {
     let count = |count: u64, one: &str| {
         let more = if count == 1 { "" } else { "s" };
         format!("{count} {one}{more}")
     };
     match found {
-        PluginTestResponse::Imap(mail) => {
+        ConnectedAccountTestResponse::Imap(mail) => {
             let folders = count(mail.folders.len() as u64, "folder");
             (format!(" - found {folders}"), mail.folders)
         }
-        PluginTestResponse::Paperless(server) => {
+        ConnectedAccountTestResponse::Paperless(server) => {
             let documents = count(server.document_count, "document");
             let tags = count(server.tags.len() as u64, "tag");
             (format!(" - {documents} accessible ({tags})"), server.tags)
@@ -49,19 +52,19 @@ fn test_result(found: PluginTestResponse) -> (String, Vec<String>) {
 }
 
 #[component]
-pub fn PluginsSettingsView(
+pub fn ConnectedAccountsSettingsView(
     api: ConsoleApi,
-    plugins: ReadSignal<Vec<PluginView>>,
-    set_plugins: WriteSignal<Vec<PluginView>>,
-    defaults: PluginDefaultsView,
+    connected_accounts: ReadSignal<Vec<ConnectedAccountView>>,
+    set_connected_accounts: WriteSignal<Vec<ConnectedAccountView>>,
+    defaults: ConnectedAccountDefaultsView,
     target_space: SpaceName,
-    pending_draft: ReadSignal<Option<BoundPluginDraft>>,
-    set_pending_draft: WriteSignal<Option<BoundPluginDraft>>,
+    pending_draft: ReadSignal<Option<BoundConnectedAccountDraft>>,
+    set_pending_draft: WriteSignal<Option<BoundConnectedAccountDraft>>,
     route: Signal<SettingsRoute>,
     on_select_route: Callback<SettingsRoute>,
     on_replace_route: Callback<SettingsRoute>,
-    on_open_feed_plugin: Callback<Option<PluginUuid>>,
-    on_plugins_synced: Callback<()>,
+    on_open_feed_connected_account: Callback<Option<ConnectedAccountUuid>>,
+    on_connected_accounts_synced: Callback<()>,
     on_unsaved: Callback<bool>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
@@ -70,34 +73,36 @@ pub fn PluginsSettingsView(
     let editor_gen = GenCounter::new();
     let api_store = StoredValue::new_local(api);
 
-    let (add_kind, set_add_kind) = signal(Option::<PluginKindWire>::None);
-    let (focus_secret_target, set_focus_secret_target) = signal(Option::<PluginUuid>::None);
-    let (busy_by_plugin, set_busy_by_plugin) = signal(HashMap::<PluginUuid, BusyAction>::new());
+    let (add_kind, set_add_kind) = signal(Option::<ConnectorKindWire>::None);
+    let (focus_secret_target, set_focus_secret_target) =
+        signal(Option::<ConnectedAccountUuid>::None);
+    let (busy_by_connected_account, set_busy_by_connected_account) =
+        signal(HashMap::<ConnectedAccountUuid, BusyAction>::new());
     // The folders or tags that a test found.
-    let (discovered, set_discovered) = signal(HashMap::<PluginUuid, Vec<String>>::new());
-    let (confirm_delete, set_confirm_delete) = signal(Option::<PluginView>::None);
+    let (discovered, set_discovered) = signal(HashMap::<ConnectedAccountUuid, Vec<String>>::new());
+    let (confirm_delete, set_confirm_delete) = signal(Option::<ConnectedAccountView>::None);
     let (saving, set_saving) = signal(false);
     let (editor_error, set_editor_error) = signal(Option::<String>::None);
     let (clear_secret_nonce, set_clear_secret_nonce) = signal(0u64);
 
-    let route_target = Memo::new(move |_| route.get().plugin);
+    let route_target = Memo::new(move |_| route.get().connected_account);
 
-    // Memoize the active editor view identity so unrelated mutations to other plugins (or
-    // toggle/sync updates on the active plugin) do NOT unmount/recreate dirty form inputs.
+    // Memoize the active editor view identity so unrelated mutations to other connected accounts (or
+    // toggle/sync updates on the active connected account) do NOT unmount/recreate dirty form inputs.
     let active_editor = Memo::new(move |_| match route_target.get() {
         None => ActiveEditorView::List,
-        Some(PluginRouteTarget::New) => {
+        Some(ConnectedAccountRouteTarget::New) => {
             let draft_kind = pending_draft
                 .get()
-                .filter(|b| b.target == PluginRouteTarget::New)
+                .filter(|b| b.target == ConnectedAccountRouteTarget::New)
                 .map(|b| b.kind);
             match add_kind.get().or(draft_kind) {
                 Some(kind) => ActiveEditorView::Add(kind),
                 None => ActiveEditorView::Picker,
             }
         }
-        Some(PluginRouteTarget::Edit(edit_id)) => {
-            match plugins.get().iter().find(|s| s.id == edit_id) {
+        Some(ConnectedAccountRouteTarget::Edit(edit_id)) => {
+            match connected_accounts.get().iter().find(|s| s.id == edit_id) {
                 Some(src) => ActiveEditorView::Edit(edit_id, src.kind()),
                 None => ActiveEditorView::MissingEdit(edit_id),
             }
@@ -125,8 +130,8 @@ pub fn PluginsSettingsView(
         let _ = on_unsaved.try_run(false);
     });
 
-    let set_busy = move |id: PluginUuid, action: Option<BusyAction>| {
-        let _ = set_busy_by_plugin.try_update(|map| match action {
+    let set_busy = move |id: ConnectedAccountUuid, action: Option<BusyAction>| {
+        let _ = set_busy_by_connected_account.try_update(|map| match action {
             Some(act) => {
                 map.insert(id, act);
             }
@@ -136,9 +141,9 @@ pub fn PluginsSettingsView(
         });
     };
 
-    let run_test = Callback::new(move |src: PluginView| {
+    let run_test = Callback::new(move |src: ConnectedAccountView| {
         let id = src.id;
-        if busy_by_plugin.get_untracked().contains_key(&id) {
+        if busy_by_connected_account.get_untracked().contains_key(&id) {
             return;
         }
         let Some(client) = api_store.try_get_value() else {
@@ -151,7 +156,7 @@ pub fn PluginsSettingsView(
         let has_items = feed_of(src.kind()).is_some();
         set_busy(id, Some(BusyAction::Test));
         spawn_local(async move {
-            let res = client.test_plugin(id).await;
+            let res = client.test_connected_account(id).await;
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
@@ -182,9 +187,9 @@ pub fn PluginsSettingsView(
         });
     });
 
-    let run_sync = Callback::new(move |src: PluginView| {
+    let run_sync = Callback::new(move |src: ConnectedAccountView| {
         let id = src.id;
-        if busy_by_plugin.get_untracked().contains_key(&id) {
+        if busy_by_connected_account.get_untracked().contains_key(&id) {
             return;
         }
         let Some(client) = api_store.try_get_value() else {
@@ -196,22 +201,22 @@ pub fn PluginsSettingsView(
         let name = src.name;
         set_busy(id, Some(BusyAction::Sync));
         spawn_local(async move {
-            let res = client.sync_plugin(id).await;
+            let res = client.sync_connected_account(id).await;
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
             set_busy(id, None);
             match res {
                 Ok(sync_res) => {
-                    let updated = sync_res.plugin;
-                    let _ = set_plugins.try_update(|list| {
+                    let updated = sync_res.connected_account;
+                    let _ = set_connected_accounts.try_update(|list| {
                         if let Some(slot) = list.iter_mut().find(|s| s.id == updated.id) {
                             *slot = updated;
                         }
                     });
                     let o = sync_res.outcome;
                     if o.imported_documents > 0 {
-                        let _ = on_plugins_synced.try_run(());
+                        let _ = on_connected_accounts_synced.try_run(());
                     }
                     let mut parts = vec![
                         format!("{} fetched", o.fetched_messages),
@@ -233,7 +238,7 @@ pub fn PluginsSettingsView(
                     }
                     let _ = on_flash.try_run(FlashMessage::ok(format!(
                         "Synced \"{}\": {}.",
-                        o.plugin_name,
+                        o.connected_account_name,
                         parts.join(", ")
                     )));
                 }
@@ -251,9 +256,9 @@ pub fn PluginsSettingsView(
         });
     });
 
-    let run_toggle = Callback::new(move |src: PluginView| {
+    let run_toggle = Callback::new(move |src: ConnectedAccountView| {
         let id = src.id;
-        if busy_by_plugin.get_untracked().contains_key(&id) {
+        if busy_by_connected_account.get_untracked().contains_key(&id) {
             return;
         }
         let Some(client) = api_store.try_get_value() else {
@@ -265,7 +270,7 @@ pub fn PluginsSettingsView(
         let name = src.name;
         set_busy(id, Some(BusyAction::Toggle));
         spawn_local(async move {
-            let res = client.toggle_plugin(id).await;
+            let res = client.toggle_connected_account(id).await;
             if !alive_tok.load(Ordering::Acquire) {
                 if let Err(err) = res {
                     let _ = on_flash.try_run(FlashMessage::err(format!(
@@ -278,7 +283,7 @@ pub fn PluginsSettingsView(
             set_busy(id, None);
             match res {
                 Ok(toggle_res) => {
-                    let _ = set_plugins.try_update(|list| {
+                    let _ = set_connected_accounts.try_update(|list| {
                         if let Some(slot) = list.iter_mut().find(|s| s.id == id) {
                             slot.enabled = toggle_res.enabled;
                         }
@@ -306,9 +311,9 @@ pub fn PluginsSettingsView(
         });
     });
 
-    let execute_delete = move |src: PluginView| {
+    let execute_delete = move |src: ConnectedAccountView| {
         let id = src.id;
-        if busy_by_plugin.get_untracked().contains_key(&id) {
+        if busy_by_connected_account.get_untracked().contains_key(&id) {
             return;
         }
         let Some(client) = api_store.try_get_value() else {
@@ -320,7 +325,7 @@ pub fn PluginsSettingsView(
         let name = src.name;
         set_busy(id, Some(BusyAction::Delete));
         spawn_local(async move {
-            let res = client.delete_plugin(id).await;
+            let res = client.delete_connected_account(id).await;
             if !alive_tok.load(Ordering::Acquire) {
                 if let Err(err) = res {
                     let _ = on_flash.try_run(FlashMessage::err(format!(
@@ -334,17 +339,17 @@ pub fn PluginsSettingsView(
             let _ = set_confirm_delete.try_set(None);
             match res {
                 Ok(_) => {
-                    let _ = set_plugins.try_update(|list| list.retain(|s| s.id != id));
+                    let _ = set_connected_accounts.try_update(|list| list.retain(|s| s.id != id));
                     let _ = set_discovered.try_update(|m| m.remove(&id));
                     if pending_draft
                         .get_untracked()
-                        .is_some_and(|b| b.target == PluginRouteTarget::Edit(id))
+                        .is_some_and(|b| b.target == ConnectedAccountRouteTarget::Edit(id))
                     {
                         let _ = set_pending_draft.try_set(None);
                     }
-                    if route_target.get_untracked() == Some(PluginRouteTarget::Edit(id)) {
+                    if route_target.get_untracked() == Some(ConnectedAccountRouteTarget::Edit(id)) {
                         let _ = on_unsaved.try_run(false);
-                        let _ = on_select_route.try_run(SettingsRoute::plugins(None));
+                        let _ = on_select_route.try_run(SettingsRoute::connected_accounts(None));
                     }
                     let _ = on_flash.try_run(FlashMessage::ok(format!("Deleted \"{name}\".")));
                 }
@@ -363,12 +368,12 @@ pub fn PluginsSettingsView(
     };
 
     let submit_payload = Callback::new(
-        move |(edit_id, payload): (Option<PluginUuid>, PluginPayload)| {
+        move |(edit_id, payload): (Option<ConnectedAccountUuid>, ConnectedAccountPayload)| {
             if saving.get_untracked() {
                 return;
             }
             if let Some(id) = edit_id
-                && busy_by_plugin.get_untracked().contains_key(&id)
+                && busy_by_connected_account.get_untracked().contains_key(&id)
             {
                 return;
             }
@@ -388,13 +393,13 @@ pub fn PluginsSettingsView(
             }
             spawn_local(async move {
                 let res = match edit_id {
-                    Some(id) => client.update_plugin(id, &payload).await,
-                    None => client.create_plugin(&payload).await,
+                    Some(id) => client.update_connected_account(id, &payload).await,
+                    None => client.create_connected_account(&payload).await,
                 };
                 if !alive_tok.load(Ordering::Acquire) {
                     if let Err(err) = res {
                         let _ = on_flash.try_run(FlashMessage::err(format!(
-                            "Failed to save plugin: {}",
+                            "Failed to save connected_account: {}",
                             err.message
                         )));
                     }
@@ -409,9 +414,9 @@ pub fn PluginsSettingsView(
                 }
                 match res {
                     Ok(env) => {
-                        let saved = env.plugin;
+                        let saved = env.connected_account;
                         if let Some(id) = edit_id {
-                            let _ = set_plugins.try_update(|list| {
+                            let _ = set_connected_accounts.try_update(|list| {
                                 if let Some(slot) = list.iter_mut().find(|s| s.id == id) {
                                     *slot = saved.clone();
                                 }
@@ -421,7 +426,8 @@ pub fn PluginsSettingsView(
                                     set_clear_secret_nonce.try_update(|n| *n = n.saturating_add(1));
                                 let _ = set_pending_draft.try_set(None);
                                 let _ = on_unsaved.try_run(false);
-                                let _ = on_select_route.try_run(SettingsRoute::plugins(None));
+                                let _ = on_select_route
+                                    .try_run(SettingsRoute::connected_accounts(None));
                             }
                             let text = match imports_by_itself(&saved) {
                                 None => format!("Saved changes to \"{}\".", saved.name),
@@ -436,15 +442,16 @@ pub fn PluginsSettingsView(
                         } else {
                             let created_id = saved.id;
                             let created_for_test = saved.clone();
-                            let _ = set_plugins.try_update(|list| list.push(saved));
+                            let _ = set_connected_accounts.try_update(|list| list.push(saved));
                             if same_editor {
                                 let _ =
                                     set_clear_secret_nonce.try_update(|n| *n = n.saturating_add(1));
                                 let _ = set_pending_draft.try_set(None);
                                 let _ = on_unsaved.try_run(false);
-                                let _ = on_replace_route.try_run(SettingsRoute::plugins(Some(
-                                    PluginRouteTarget::Edit(created_id),
-                                )));
+                                let _ =
+                                    on_replace_route.try_run(SettingsRoute::connected_accounts(
+                                        Some(ConnectedAccountRouteTarget::Edit(created_id)),
+                                    ));
                             }
                             let _ = run_test.try_run(created_for_test);
                         }
@@ -456,7 +463,7 @@ pub fn PluginsSettingsView(
                             let _ = set_editor_error.try_set(Some(err.message));
                         } else {
                             let _ = on_flash.try_run(FlashMessage::err(format!(
-                                "Failed to save plugin: {}",
+                                "Failed to save connected_account: {}",
                                 err.message
                             )));
                         }
@@ -470,13 +477,13 @@ pub fn PluginsSettingsView(
         set_pending_draft.set(None);
         set_add_kind.set(None);
         set_editor_error.set(None);
-        let _ = on_select_route.try_run(SettingsRoute::plugins(None));
+        let _ = on_select_route.try_run(SettingsRoute::connected_accounts(None));
     });
 
-    let request_delete = Callback::new(move |src: PluginView| {
+    let request_delete = Callback::new(move |src: ConnectedAccountView| {
         set_confirm_delete.set(Some(src));
     });
-    let _ = on_open_feed_plugin;
+    let _ = on_open_feed_connected_account;
     let shell = use_context::<ShellContext>();
     let is_desktop_rail = move || shell.is_none_or(|s| s.is_desktop_rail.get());
 
@@ -484,10 +491,10 @@ pub fn PluginsSettingsView(
         <>
             {move || match active_editor.get() {
                 ActiveEditorView::List => view! {
-                    <section class="section-block" aria-label="Recurring plugins">
-                        <div class="settings-d2-pane-head plugins-pane-head">
+                    <section class="section-block" aria-label="Recurring connected accounts">
+                        <div class="settings-d2-pane-head connected-accounts-pane-head">
                             <div class="settings-d2-pane-copy">
-                                <h1>"Plugins"</h1>
+                                <h1>"ConnectedAccounts"</h1>
                             </div>
                             <div class="section-head-actions">
                                 <button
@@ -496,25 +503,25 @@ pub fn PluginsSettingsView(
                                     on:click=move |_| {
                                         set_pending_draft.set(None);
                                         set_add_kind.set(None);
-                                        let _ = on_select_route.try_run(SettingsRoute::plugins(Some(PluginRouteTarget::New)));
+                                        let _ = on_select_route.try_run(SettingsRoute::connected_accounts(Some(ConnectedAccountRouteTarget::New)));
                                     }
                                 >
                                     <Icon name=IconName::Plus size=IconSize::Sm />
-                                    <span>"Add plugin"</span>
+                                    <span>"Add connected account"</span>
                                 </button>
                             </div>
                         </div>
 
                         {move || {
-                            let all_plugins = plugins.get();
-                            if all_plugins.is_empty() {
+                            let all_connected_accounts = connected_accounts.get();
+                            if all_connected_accounts.is_empty() {
                                 return view! {
-                                    <EmptyState title="No plugins yet" />
+                                    <EmptyState title="No connected accounts yet" />
                                 }.into_any();
                             }
                             view! {
-                                <div class="flush-list plugins-flush-list" aria-label="Connected plugins">
-                                    {all_plugins.into_iter().map(|src| {
+                                <div class="flush-list connected-accounts-flush-list" aria-label="Connected accounts">
+                                    {all_connected_accounts.into_iter().map(|src| {
                                         let src_id = src.id;
                                         let shown = system(src.kind());
                                         let subtitle = (shown.subtitle)(&src);
@@ -531,17 +538,17 @@ pub fn PluginsSettingsView(
                                         let enabled = src.enabled;
                                         let src_name_aria = format!("Configure {}", src.name);
                                         view! {
-                                            <div class="flush-row plugin-row plugins-flush-row">
+                                            <div class="flush-row connected-account-row connected-accounts-flush-row">
                                                 <button
                                                     type="button"
-                                                    class="plugin-row-trigger"
+                                                    class="connected-account-row-trigger"
                                                     on:click=move |_| {
                                                         set_pending_draft.set(None);
                                                         set_focus_secret_target.set(None);
-                                                        let _ = on_select_route.try_run(SettingsRoute::plugins(Some(PluginRouteTarget::Edit(src_id))));
+                                                        let _ = on_select_route.try_run(SettingsRoute::connected_accounts(Some(ConnectedAccountRouteTarget::Edit(src_id))));
                                                     }
                                                 >
-                                                    <span class="plugin-row-icon" aria-hidden="true">
+                                                    <span class="connected-account-row-icon" aria-hidden="true">
                                                         <Icon
                                                             name=shown.icon
                                                             size=IconSize::Sm
@@ -570,17 +577,17 @@ pub fn PluginsSettingsView(
                                                     </span>
                                                 </button>
 
-                                                <div class="plugin-row-end">
+                                                <div class="connected-account-row-end">
                                                     {if last_err.is_some() {
                                                         view! {
                                                             <button
                                                                 type="button"
                                                                 class="btn btn-sm btn-danger"
-                                                                disabled=move || busy_by_plugin.get().contains_key(&src_id)
+                                                                disabled=move || busy_by_connected_account.get().contains_key(&src_id)
                                                                 on:click=move |_| {
                                                                     set_pending_draft.set(None);
                                                                     set_focus_secret_target.set(Some(src_id));
-                                                                    let _ = on_select_route.try_run(SettingsRoute::plugins(Some(PluginRouteTarget::Edit(src_id))));
+                                                                    let _ = on_select_route.try_run(SettingsRoute::connected_accounts(Some(ConnectedAccountRouteTarget::Edit(src_id))));
                                                                 }
                                                             >
                                                                 "Fix"
@@ -591,12 +598,12 @@ pub fn PluginsSettingsView(
                                                             <button
                                                                 type="button"
                                                                 class="btn btn-sm"
-                                                                disabled=move || busy_by_plugin.get().contains_key(&src_id)
+                                                                disabled=move || busy_by_connected_account.get().contains_key(&src_id)
                                                                 on:click=move |_| {
                                                                     let _ = run_toggle.try_run(src_for_toggle.clone());
                                                                 }
                                                             >
-                                                                {move || if busy_by_plugin.get().get(&src_id) == Some(&BusyAction::Toggle) {
+                                                                {move || if busy_by_connected_account.get().get(&src_id) == Some(&BusyAction::Toggle) {
                                                                     "Resuming..."
                                                                 } else {
                                                                     "Resume"
@@ -608,13 +615,13 @@ pub fn PluginsSettingsView(
                                                             <button
                                                                 type="button"
                                                                 class="btn btn-sm"
-                                                                disabled=move || busy_by_plugin.get().contains_key(&src_id)
+                                                                disabled=move || busy_by_connected_account.get().contains_key(&src_id)
                                                                 on:click=move |_| {
                                                                     let _ = run_sync.try_run(src_for_sync.clone());
                                                                 }
                                                             >
                                                                 <Icon name=IconName::Sync size=IconSize::Sm />
-                                                                <span>{move || if busy_by_plugin.get().get(&src_id) == Some(&BusyAction::Sync) { "Syncing..." } else { "Sync" }}</span>
+                                                                <span>{move || if busy_by_connected_account.get().get(&src_id) == Some(&BusyAction::Sync) { "Syncing..." } else { "Sync" }}</span>
                                                             </button>
                                                         }.into_any()
                                                     } else {
@@ -622,12 +629,12 @@ pub fn PluginsSettingsView(
                                                             <button
                                                                 type="button"
                                                                 class="btn btn-sm"
-                                                                disabled=move || busy_by_plugin.get().contains_key(&src_id)
+                                                                disabled=move || busy_by_connected_account.get().contains_key(&src_id)
                                                                 on:click=move |_| {
                                                                     let _ = run_test.try_run(src_for_test.clone());
                                                                 }
                                                             >
-                                                                <span>{move || if busy_by_plugin.get().get(&src_id) == Some(&BusyAction::Test) { "Testing..." } else { "Test" }}</span>
+                                                                <span>{move || if busy_by_connected_account.get().get(&src_id) == Some(&BusyAction::Test) { "Testing..." } else { "Test" }}</span>
                                                             </button>
                                                         }.into_any()
                                                     }}
@@ -639,7 +646,7 @@ pub fn PluginsSettingsView(
                                                         on:click=move |_| {
                                                             set_pending_draft.set(None);
                                                             set_focus_secret_target.set(None);
-                                                            let _ = on_select_route.try_run(SettingsRoute::plugins(Some(PluginRouteTarget::Edit(src_id))));
+                                                            let _ = on_select_route.try_run(SettingsRoute::connected_accounts(Some(ConnectedAccountRouteTarget::Edit(src_id))));
                                                         }
                                                     >
                                                         <Icon name=IconName::Chevron size=IconSize::Sm />
@@ -665,31 +672,31 @@ pub fn PluginsSettingsView(
                                     }
                                 >
                                     <Icon name=IconName::ArrowLeft size=IconSize::Sm />
-                                    <span>"Plugins"</span>
+                                    <span>"ConnectedAccounts"</span>
                                 </button>
                                 <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
-                                <span class="topbar-crumb-title">"Add plugin"</span>
+                                <span class="topbar-crumb-title">"Add connected account"</span>
                             </div>
                         </Show>
-                        <section class="section-block" aria-label="Choose plugin type">
+                        <section class="section-block" aria-label="Choose connected account type">
                             <Show when=move || !is_desktop_rail()>
                                 <div class="settings-d2-pane-head">
                                     <div class="settings-d2-pane-copy">
-                                        <h1>"Add plugin"</h1>
+                                        <h1>"Add connected account"</h1>
                                     </div>
                                 </div>
                             </Show>
                             <div class="flush-list">
-                                {PluginKindWire::VARIANTS.iter().map(|&kind| {
+                                {ConnectorKindWire::VARIANTS.iter().map(|&kind| {
                                     let shown = system(kind);
                                     view! {
                                         <button
                                             type="button"
-                                            class="flush-row plugin-catalog-row"
+                                            class="flush-row connected-account-catalog-row"
                                             on:click=move |_| set_add_kind.set(Some(kind))
                                         >
-                                            <span class="plugin-catalog-left">
-                                                <span class="plugin-row-icon" aria-hidden="true">
+                                            <span class="connected-account-catalog-left">
+                                                <span class="connected-account-row-icon" aria-hidden="true">
                                                     <Icon name=shown.icon size=IconSize::Sm />
                                                 </span>
                                                 <span class="row-main">
@@ -710,18 +717,18 @@ pub fn PluginsSettingsView(
                 ActiveEditorView::Add(kind) => {
                     let matching_draft = pending_draft
                         .get_untracked()
-                        .filter(|b| b.target == PluginRouteTarget::New && b.kind == kind)
+                        .filter(|b| b.target == ConnectedAccountRouteTarget::New && b.kind == kind)
                         .map(|b| b.draft);
                     let show_draft_banner = Signal::derive(move || {
                         pending_draft
                             .get()
-                            .is_some_and(|b| b.target == PluginRouteTarget::New && b.kind == kind)
+                            .is_some_and(|b| b.target == ConnectedAccountRouteTarget::New && b.kind == kind)
                     });
                     match kind {
-                        PluginKindWire::Paperless => view! {
-                            <PaperlessPluginEditor
+                        ConnectorKindWire::Paperless => view! {
+                            <PaperlessConnectedAccountEditor
                                 initial=None
-                                live_plugin=Signal::derive(|| None)
+                                live_connected_account=Signal::derive(|| None)
                                 draft=matching_draft
                                 show_draft_banner=show_draft_banner
                                 clear_secret_nonce=clear_secret_nonce
@@ -739,11 +746,11 @@ pub fn PluginsSettingsView(
                                 on_unsaved=on_unsaved
                             />
                         }.into_any(),
-                        PluginKindWire::Bitwarden => api_store.try_get_value().map(|client| view! {
-                            <BitwardenPluginEditor
+                        ConnectorKindWire::Bitwarden => api_store.try_get_value().map(|client| view! {
+                            <BitwardenConnectedAccountEditor
                                 api=client
                                 initial=None
-                                live_plugin=Signal::derive(|| None)
+                                live_connected_account=Signal::derive(|| None)
                                 clear_secret_nonce=clear_secret_nonce
                                 focus_secret=false
                                 saving=saving
@@ -758,10 +765,10 @@ pub fn PluginsSettingsView(
                                 on_auth_err=Callback::new(on_auth_err)
                             />
                         }).into_any(),
-                        PluginKindWire::Imap => view! {
-                            <ImapPluginEditor
+                        ConnectorKindWire::Imap => view! {
+                            <ImapConnectedAccountEditor
                                 initial=None
-                                live_plugin=Signal::derive(|| None)
+                                live_connected_account=Signal::derive(|| None)
                                 draft=matching_draft
                                 show_draft_banner=show_draft_banner
                                 clear_secret_nonce=clear_secret_nonce
@@ -785,32 +792,32 @@ pub fn PluginsSettingsView(
                     }
                 }
                 ActiveEditorView::Edit(edit_id, kind) => {
-                    let Some(src) = plugins
+                    let Some(src) = connected_accounts
                         .get_untracked()
                         .into_iter()
                         .find(|s| s.id == edit_id)
                     else {
                         return ().into_any();
                     };
-                    let live_plugin = Signal::derive(move || {
-                        plugins.get().into_iter().find(|s| s.id == edit_id)
+                    let live_connected_account = Signal::derive(move || {
+                        connected_accounts.get().into_iter().find(|s| s.id == edit_id)
                     });
                     let show_draft_banner = Signal::derive(move || {
                         pending_draft
                             .get()
-                            .is_some_and(|b| b.target == PluginRouteTarget::Edit(edit_id) && b.kind == kind)
+                            .is_some_and(|b| b.target == ConnectedAccountRouteTarget::Edit(edit_id) && b.kind == kind)
                     });
-                    let busy_sig = Signal::derive(move || busy_by_plugin.get().get(&edit_id).copied());
+                    let busy_sig = Signal::derive(move || busy_by_connected_account.get().get(&edit_id).copied());
                     let should_focus_secret = focus_secret_target.get_untracked() == Some(edit_id);
                     match src.settings.clone() {
-                        PluginSettings::Paperless(settings) => {
+                        ConnectorSettings::Paperless(settings) => {
                             let tags_sig = Signal::derive(move || {
                                 discovered.with(|found| found.get(&edit_id).cloned())
                             });
                             view! {
-                                <PaperlessPluginEditor
+                                <PaperlessConnectedAccountEditor
                                     initial=Some((src, settings))
-                                    live_plugin=live_plugin
+                                    live_connected_account=live_connected_account
                                     draft=None
                                     show_draft_banner=show_draft_banner
                                     clear_secret_nonce=clear_secret_nonce
@@ -829,11 +836,11 @@ pub fn PluginsSettingsView(
                                 />
                             }.into_any()
                         }
-                        PluginSettings::Bitwarden(settings) => api_store.try_get_value().map(|client| view! {
-                            <BitwardenPluginEditor
+                        ConnectorSettings::Bitwarden(settings) => api_store.try_get_value().map(|client| view! {
+                            <BitwardenConnectedAccountEditor
                                 api=client
                                 initial=Some((src, settings))
-                                live_plugin=live_plugin
+                                live_connected_account=live_connected_account
                                 clear_secret_nonce=clear_secret_nonce
                                 focus_secret=should_focus_secret
                                 saving=saving
@@ -848,14 +855,14 @@ pub fn PluginsSettingsView(
                                 on_auth_err=Callback::new(on_auth_err)
                             />
                         }).into_any(),
-                        PluginSettings::Imap(settings) => {
+                        ConnectorSettings::Imap(settings) => {
                             let folders_sig = Signal::derive(move || {
                                 discovered.with(|found| found.get(&edit_id).cloned())
                             });
                             view! {
-                                <ImapPluginEditor
+                                <ImapConnectedAccountEditor
                                     initial=Some((src, settings))
-                                    live_plugin=live_plugin
+                                    live_connected_account=live_connected_account
                                     draft=None
                                     show_draft_banner=show_draft_banner
                                     clear_secret_nonce=clear_secret_nonce
@@ -881,7 +888,7 @@ pub fn PluginsSettingsView(
                 }
                 ActiveEditorView::MissingEdit(_) => view! {
                     <div class="surface-box surface-pad">
-                        <h2 class="u-mt-0">"Plugin not found"</h2>
+                        <h2 class="u-mt-0">"Connected account not found"</h2>
                         <p class="muted">"Deleted or belongs to another account."</p>
                         <button
                             type="button"
@@ -890,7 +897,7 @@ pub fn PluginsSettingsView(
                                 let _ = back_to_list.try_run(());
                             }
                         >
-                            "Back to Plugins"
+                            "Back to Connected accounts"
                         </button>
                     </div>
                 }.into_any(),
@@ -901,10 +908,10 @@ pub fn PluginsSettingsView(
                 let spec = ConfirmDialogSpec {
                     title: format!("Delete \"{}\"?", src.name),
                     body: system(src.kind()).delete_hint.to_string(),
-                    confirm_label: "Delete plugin".to_string(),
+                    confirm_label: "Delete connected account".to_string(),
                     danger: true,
                 };
-                let busy_sig = Signal::derive(move || busy_by_plugin.get().contains_key(&del_id));
+                let busy_sig = Signal::derive(move || busy_by_connected_account.get().contains_key(&del_id));
                 view! {
                     <ConfirmModal
                         spec=spec

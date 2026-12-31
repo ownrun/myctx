@@ -1,7 +1,8 @@
+use myctx_connector_api::{Content, Draft, DraftFile, DraftMessage};
 use myctx_email::{MessageId, clean_single_line};
-use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage};
 use myctx_types::{
-    DocumentTitle, ExternalKey, MailSettings, PluginUuid, SenderRule, Tag, ValidationError,
+    ConnectedAccountUuid, DocumentTitle, ExternalKey, MailSettings, SenderRule, Tag,
+    ValidationError,
 };
 use serde_json::Map;
 use sha2::{Digest as _, Sha256};
@@ -129,30 +130,30 @@ pub fn draft_file(messages: Vec<usize>, attachment: MailFile) -> DraftFile<'stat
 
 /// The key of a mail that has an ID. A list knows only the headers, and gets the same key as the import.
 pub fn compute_external_key_from_message_id(
-    plugin_id: PluginUuid,
+    connected_account_id: ConnectedAccountUuid,
     message_id: &MessageId,
 ) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"src:");
-    hasher.update(plugin_id.as_uuid().as_bytes());
+    hasher.update(connected_account_id.as_uuid().as_bytes());
     hasher.update(b"\0");
     hasher.update(b"mid:");
     hasher.update(message_id.as_ref().to_lowercase().as_bytes());
     let digest = hasher.finalize();
     let hash_hex = hex::encode(&digest[..12]);
-    let src_hex = plugin_id.as_uuid().simple();
+    let src_hex = connected_account_id.as_uuid().simple();
     format!("email:{src_hex}:{hash_hex}")
 }
 
 /// Compute a stable, lowercase `external_key` slug for idempotent upserts.
-/// Scoped per plugin so each user's space stays deduplicated cleanly on re-sync.
-pub fn compute_external_key(plugin_id: PluginUuid, parsed: &Mail) -> String {
+/// Scoped per connected account so each user's space stays deduplicated cleanly on re-sync.
+pub fn compute_external_key(connected_account_id: ConnectedAccountUuid, parsed: &Mail) -> String {
     if let Some(id) = &parsed.head.message_id {
-        return compute_external_key_from_message_id(plugin_id, id);
+        return compute_external_key_from_message_id(connected_account_id, id);
     }
     let mut hasher = Sha256::new();
     hasher.update(b"src:");
-    hasher.update(plugin_id.as_uuid().as_bytes());
+    hasher.update(connected_account_id.as_uuid().as_bytes());
     hasher.update(b"\0");
     hasher.update(b"fallback:");
     hasher.update(parsed.head.from_address_haystack.as_bytes());
@@ -172,17 +173,19 @@ pub fn compute_external_key(plugin_id: PluginUuid, parsed: &Mail) -> String {
     hasher.update(parsed.key_text.as_bytes());
     let digest = hasher.finalize();
     let hash_hex = hex::encode(&digest[..12]);
-    let src_hex = plugin_id.as_uuid().simple();
+    let src_hex = connected_account_id.as_uuid().simple();
     format!("email:{src_hex}:{hash_hex}")
 }
 
 pub fn append_source_meta_lines(out: &mut String, source: EmailSource<'_>, folder_label: &str) {
     let EmailSource {
-        name: plugin_name,
+        name: connected_account_name,
         account_username,
         ..
     } = source;
-    out.push_str(&format!("- **Source:** {plugin_name} (`{folder_label}`)\n"));
+    out.push_str(&format!(
+        "- **Source:** {connected_account_name} (`{folder_label}`)\n"
+    ));
     out.push_str(&format!(
         "- **Account:** `{}`\n",
         clean_single_line(account_username, 180)

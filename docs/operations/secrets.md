@@ -4,7 +4,7 @@
 
 [Operations hub](../operations.md) | [Sensitive notes and files](../sharing.md#vault-access-and-attachments) | [Upgrade](../operations.md#upgrade)
 
-The text of a [sensitive](../sharing.md#sensitive) record and the logins of connected plugins are encrypted in the database. For that the server needs two keys, which you make once.
+The text of a [sensitive](../sharing.md#sensitive) record and the logins of connected accounts are encrypted in the database. For that the server needs two keys, which you make once.
 
 <a name="what-is-encrypted"></a>
 <a name="1-what-is-encrypted"></a>
@@ -15,8 +15,8 @@ The text of a [sensitive](../sharing.md#sensitive) record and the logins of conn
 | --- | --- |
 | Texts of sensitive notes and descriptions of sensitive files, all versions | Encrypted |
 | Text inside sensitive files | Not saved in the database |
-| Passwords and tokens of [connected plugins](../operations.md#enable-imap-or-paperless-ngx) | Encrypted |
-| The list of a [password manager](../using.md#password-manager), and a request that waits for the phone | Encrypted. Pending phone requests are stored in an `UNLOGGED` table and omitted from logical `pg_dump` backups (disk or volume snapshots still include them). The number of items is readable in the log of the plugins, and the IDs of the items that an assistant asked for in the log of the account. A secret that an assistant gets is not saved |
+| Passwords and tokens of [connected accounts](../operations.md#enable-imap-or-paperless-ngx) | Encrypted |
+| The list of a [password manager](../using.md#password-manager), and a request that waits for the phone | Encrypted. Pending phone requests are stored in an `UNLOGGED` table and omitted from logical `pg_dump` backups (disk or volume snapshots still include them). The number of items is readable in the log of the connected accounts, and the IDs of the items that an assistant asked for in the log of the account. A secret that an assistant gets is not saved |
 | Titles, tags, prefixes, dates, reasons for changes and notes on links, also of sensitive records | **Readable** in the database and its backups |
 | Texts of ordinary notes and files | **Readable** in the database and its backups |
 | Uploaded files, also sensitive ones | Readable in the default local store. Encrypted only in an [encrypted store](storage.md) |
@@ -37,7 +37,7 @@ The same text always looks the same when it is encrypted for the same record. So
 
 If you lose the main key, the restore key replaces it. **If you lose both, nobody can open the sensitive texts and logins again.**
 
-Without these keys everything else works. Nobody can mark a record as sensitive or connect a plugin then.
+Without these keys everything else works. Nobody can mark a record as sensitive or add a connected account then.
 
 <a name="turn-on-encryption"></a>
 
@@ -90,7 +90,7 @@ Without these keys everything else works. Nobody can mark a record as sensitive 
 
 ## 3. Look after the keys
 
-These commands need the [connection of the database owner](../operations.md#run-administration-commands). `show` and `reseal` also need the main key, and so does `myctx users merge` when people have connected plugins.
+These commands need the [connection of the database owner](../operations.md#run-administration-commands). `show` and `reseal` also need the main key, and so does `myctx users merge` when people have connected accounts.
 
 | Command | What it does |
 | --- | --- |
@@ -141,19 +141,19 @@ docker compose run --rm -T admin db key reseal --restore-key-file /dev/stdin < r
 
 **The restore key is lost.** Make a new one and set its public part as `MYCTX_RESTORE_RECIPIENT`. Then [replace the main key](#replace-the-server-key) too, with the new public part, and make a new backup. With the old main key, somebody who can write to the database could put back the row for the old restore key, and the server would not notice. Older backups open only with the main key of their time.
 
-**Somebody else has one of the keys.** **Making a new one does not lock them out.** Whoever opened the data key once can open every copy of the database, also a later one with the changed passwords in it. This version cannot replace that key. So keep every copy and backup away from them. If it was the restore key, make a new one. [Replace the main key](#replace-the-server-key) in any case. Change the passwords that are in sensitive notes and connected plugins. Then make a new backup, test it, and delete the old ones.
+**Somebody else has one of the keys.** **Making a new one does not lock them out.** Whoever opened the data key once can open every copy of the database, also a later one with the changed passwords in it. This version cannot replace that key. So keep every copy and backup away from them. If it was the restore key, make a new one. [Replace the main key](#replace-the-server-key) in any case. Change the passwords that are in sensitive notes and connected accounts. Then make a new backup, test it, and delete the old ones.
 
 <a name="secret-fields"></a>
 
 ## 4. Upgrade from v0.1.10 or earlier
 
-Until v0.1.10 a document could have secret fields, encrypted with a key of their own. The upgrade adds them to the text of their document, makes it sensitive and encrypts the text with the data key. It also encrypts the logins of connected plugins again. So it needs up to two old keys, once:
+Until v0.1.10 a document could have secret fields, encrypted with a key of their own. The upgrade adds them to the text of their document, makes it sensitive and encrypts the text with the data key. It also encrypts the logins of connected accounts again. So it needs up to two old keys, once:
 
 | Your server has | The upgrade needs |
 | --- | --- |
 | Secret fields | The [new keys](#turn-on-encryption) and `MYCTX_SECRETS_KEY` |
 | Secret files | The new keys |
-| Connected plugins, also paused ones | The new keys and `MYCTX_SOURCES_KEY` |
+| Connected accounts, also paused ones | The new keys and `MYCTX_SOURCES_KEY` |
 | None of these | Nothing |
 
 <a name="enable-secrets"></a>
@@ -182,7 +182,7 @@ Leave out a key that your server never had.
 
 **Standalone stack:** the new `compose.yaml` passes the keys from `.env` to the setup job. Leave the old ones in `.env` until the upgrade is done.
 
-If a key is missing or wrong, the command says for which document or plugin and changes nothing. PostgreSQL never gets a readable field or login.
+If a key is missing or wrong, the command says for which document or connected account and changes nothing. PostgreSQL never gets a readable field or login.
 
 The [changelog](../../CHANGELOG.md#secret-fields) says what becomes of the fields.
 
@@ -195,7 +195,7 @@ The [changelog](../../CHANGELOG.md#secret-fields) says what becomes of the field
 
 The new version does not use the old keys. You still need them to go back: a backup from before the upgrade holds the fields and logins encrypted with them. Delete them when all of this is true:
 
-1. The upgrade is done, and you have opened a document that had fields in the console, and your plugins sync.
+1. The upgrade is done, and you have opened a document that had fields in the console, and your connected accounts sync.
 2. You will not go back to the old version.
 3. You keep no backup from before the upgrade. Until then, keep the keys apart from the backups.
 
@@ -255,4 +255,4 @@ Search your password manager, backups and old servers first. Without the key nob
 
 4. Continue the upgrade without that key.
 
-If only the key for connected plugins is lost, note their settings, delete the plugins in the old version and connect them again after the upgrade.
+If only the key for connected accounts is lost, note their settings, delete the connected accounts in the old version and connect them again after the upgrade.

@@ -1,5 +1,5 @@
-use myctx_console_api::plugins::{EmailFeedHitView, PluginView};
-use myctx_types::PluginSettings;
+use myctx_console_api::connected_accounts::{ConnectedAccountView, EmailFeedHitView};
+use myctx_types::ConnectorSettings;
 use url::Url;
 
 use super::{Feed, System};
@@ -30,8 +30,8 @@ fn sender(hit: &EmailFeedHitView) -> String {
         .to_string()
 }
 
-fn subtitle(src: &PluginView) -> String {
-    let PluginSettings::Paperless(server) = &src.settings else {
+fn subtitle(src: &ConnectedAccountView) -> String {
+    let ConnectorSettings::Paperless(server) = &src.settings else {
         return String::new();
     };
     let raw_base = server.base_url.trim();

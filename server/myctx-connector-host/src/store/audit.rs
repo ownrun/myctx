@@ -1,7 +1,7 @@
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
-use myctx_types::{AUDIT_ACTOR_UI, PluginUuid, UserId};
+use myctx_types::{AUDIT_ACTOR_UI, ConnectedAccountUuid, UserId};
 
 use crate::Connections;
 
@@ -10,40 +10,40 @@ pub const AUDIT_ACTOR_CLI: &str = "sync-cli";
 
 /// Typed audit event actions persisted in `ingest.audit_log.action`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PluginAuditAction {
+pub enum ConnectedAccountAuditAction {
     SessionLogin,
     SessionLogout,
     McpSessionRevoked,
     McpSessionRevokedAll,
-    PluginDraftCreated,
-    PluginCreated,
-    PluginUpdated,
-    PluginToggled,
-    PluginTested,
-    PluginDeleted,
-    PluginSynced,
-    PluginSyncFailed,
+    ConnectedAccountDraftCreated,
+    ConnectedAccountCreated,
+    ConnectedAccountUpdated,
+    ConnectedAccountToggled,
+    ConnectedAccountTested,
+    ConnectedAccountDeleted,
+    ConnectedAccountSynced,
+    ConnectedAccountSyncFailed,
     PasswordListUpdated,
     EmailImported,
     EmailDismissed,
     EmailUndismissed,
 }
 
-impl PluginAuditAction {
+impl ConnectedAccountAuditAction {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::SessionLogin => "session.login",
             Self::SessionLogout => "session.logout",
             Self::McpSessionRevoked => "mcp_session.revoked",
             Self::McpSessionRevokedAll => "mcp_session.revoked_all",
-            Self::PluginDraftCreated => "plugin.draft_created",
-            Self::PluginCreated => "plugin.created",
-            Self::PluginUpdated => "plugin.updated",
-            Self::PluginToggled => "plugin.toggled",
-            Self::PluginTested => "plugin.tested",
-            Self::PluginDeleted => "plugin.deleted",
-            Self::PluginSynced => "plugin.synced",
-            Self::PluginSyncFailed => "plugin.sync_failed",
+            Self::ConnectedAccountDraftCreated => "connected_account.draft_created",
+            Self::ConnectedAccountCreated => "connected_account.created",
+            Self::ConnectedAccountUpdated => "connected_account.updated",
+            Self::ConnectedAccountToggled => "connected_account.toggled",
+            Self::ConnectedAccountTested => "connected_account.tested",
+            Self::ConnectedAccountDeleted => "connected_account.deleted",
+            Self::ConnectedAccountSynced => "connected_account.synced",
+            Self::ConnectedAccountSyncFailed => "connected_account.sync_failed",
             Self::PasswordListUpdated => "password_list.updated",
             Self::EmailImported => "import_email",
             Self::EmailDismissed => "email.dismissed",
@@ -54,14 +54,14 @@ impl PluginAuditAction {
 
 /// Typed audit actors persisted in `ingest.audit_log.actor`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PluginAuditActor<'a> {
+pub enum ConnectedAccountAuditActor<'a> {
     Ui,
     Scheduler,
     Cli,
     McpClient(&'a str),
 }
 
-impl<'a> PluginAuditActor<'a> {
+impl<'a> ConnectedAccountAuditActor<'a> {
     pub fn as_str(self) -> &'a str {
         match self {
             Self::Ui => AUDIT_ACTOR_UI,
@@ -72,10 +72,10 @@ impl<'a> PluginAuditActor<'a> {
     }
 }
 
-/// Attribution metadata attached to transactional plugin mutations (`ingest.audit_log`).
+/// Attribution metadata attached to transactional connected account mutations (`ingest.audit_log`).
 #[derive(Debug, Clone, Copy)]
-pub struct PluginAuditMeta<'a> {
-    pub actor: PluginAuditActor<'a>,
+pub struct ConnectedAccountAuditMeta<'a> {
+    pub actor: ConnectedAccountAuditActor<'a>,
     pub auth_key_id: Option<&'a str>,
     pub session_jti: Option<&'a str>,
     pub enc_key_id: Option<&'a str>,
@@ -86,9 +86,9 @@ pub struct PluginAuditMeta<'a> {
 pub struct AuditEvent<'a> {
     pub owner_user_id: Option<UserId>,
     pub owner_role: &'a str,
-    pub plugin_id: Option<PluginUuid>,
-    pub action: PluginAuditAction,
-    pub actor: PluginAuditActor<'a>,
+    pub connected_account_id: Option<ConnectedAccountUuid>,
+    pub action: ConnectedAccountAuditAction,
+    pub actor: ConnectedAccountAuditActor<'a>,
     pub auth_key_id: Option<&'a str>,
     pub session_jti: Option<&'a str>,
     pub enc_key_id: Option<&'a str>,
@@ -111,7 +111,7 @@ fn log_audit_event(event: &AuditEvent<'_>, details: &serde_json::Value) {
         actor = event.actor.as_str(),
         owner_user_id = ?event.owner_user_id,
         owner_role = event.owner_role,
-        plugin_id = ?event.plugin_id,
+        connected_account_id = ?event.connected_account_id,
         auth_key_id = ?event.auth_key_id,
         session_jti = ?event.session_jti,
         enc_key_id = ?event.enc_key_id,
@@ -127,14 +127,18 @@ async fn insert_audit_row(
 ) -> Result<(), ServiceError> {
     sqlx::query(
         "INSERT INTO ingest.audit_log (
-           owner_user_id, owner_role, plugin_id, action, actor, auth_key_id, session_jti,
+           owner_user_id, owner_role, connected_account_id, action, actor, auth_key_id, session_jti,
            enc_key_id, details
          )
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(event.owner_user_id.map(UserId::into_uuid))
     .bind(event.owner_role)
-    .bind(event.plugin_id.map(PluginUuid::into_uuid))
+    .bind(
+        event
+            .connected_account_id
+            .map(ConnectedAccountUuid::into_uuid),
+    )
     .bind(event.action.as_str())
     .bind(event.actor.as_str())
     .bind(event.auth_key_id)

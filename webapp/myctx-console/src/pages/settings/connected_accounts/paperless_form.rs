@@ -1,18 +1,20 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_console_api::plugins::{PluginDraftView, PluginPayload, PluginView, SyncModeWire};
-use myctx_types::{PaperlessSettings, PluginUuid};
+use myctx_console_api::connected_accounts::{
+    ConnectedAccountDraftView, ConnectedAccountPayload, ConnectedAccountView, SyncModeWire,
+};
+use myctx_types::{ConnectedAccountUuid, PaperlessSettings};
 
-use super::actions::PluginActions;
+use super::actions::ConnectedAccountActions;
 use super::model::*;
 use crate::app::ShellContext;
 use crate::ui::{FlashError, FlushRadioRow, Icon, IconName, IconSize, SectionHead};
 
 #[component]
-pub(super) fn PaperlessPluginEditor(
-    initial: Option<(PluginView, PaperlessSettings)>,
-    live_plugin: Signal<Option<PluginView>>,
-    draft: Option<PluginDraftView>,
+pub(super) fn PaperlessConnectedAccountEditor(
+    initial: Option<(ConnectedAccountView, PaperlessSettings)>,
+    live_connected_account: Signal<Option<ConnectedAccountView>>,
+    draft: Option<ConnectedAccountDraftView>,
     show_draft_banner: Signal<bool>,
     clear_secret_nonce: ReadSignal<u64>,
     focus_secret: bool,
@@ -21,10 +23,10 @@ pub(super) fn PaperlessPluginEditor(
     busy: Signal<Option<BusyAction>>,
     discovered_tags: Signal<Option<Vec<String>>>,
     on_back: Callback<()>,
-    on_submit: Callback<(Option<PluginUuid>, PluginPayload)>,
-    on_test: Callback<PluginView>,
-    on_toggle: Callback<PluginView>,
-    on_delete: Callback<PluginView>,
+    on_submit: Callback<(Option<ConnectedAccountUuid>, ConnectedAccountPayload)>,
+    on_test: Callback<ConnectedAccountView>,
+    on_toggle: Callback<ConnectedAccountView>,
+    on_delete: Callback<ConnectedAccountView>,
     on_dismiss_draft: Callback<()>,
     on_unsaved: Callback<bool>,
 ) -> impl IntoView {
@@ -94,7 +96,7 @@ pub(super) fn PaperlessPluginEditor(
 
     // Sync enabled flag when toggled from action bar without discarding dirty inputs.
     Effect::new(move || {
-        if let Some(src) = live_plugin.get() {
+        if let Some(src) = live_connected_account.get() {
             set_enabled.set(src.enabled);
         }
     });
@@ -164,11 +166,11 @@ pub(super) fn PaperlessPluginEditor(
                         }
                     >
                         <Icon name=IconName::ArrowLeft size=IconSize::Sm />
-                        <span>"Plugins"</span>
+                        <span>"ConnectedAccounts"</span>
                     </button>
                     <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
                     <span class="topbar-crumb-title">
-                        {move || live_plugin.get().map(|s| s.name).unwrap_or_else(|| "Add Paperless-ngx".to_string())}
+                        {move || live_connected_account.get().map(|s| s.name).unwrap_or_else(|| "Add Paperless-ngx".to_string())}
                     </span>
                 </div>
             </Show>
@@ -178,7 +180,7 @@ pub(super) fn PaperlessPluginEditor(
                     <div class="settings-d2-pane-head">
                         <div class="settings-d2-pane-copy">
                             <h1>
-                                {move || live_plugin.get().map(|s| s.name).unwrap_or_else(|| "Add Paperless-ngx".to_string())}
+                                {move || live_connected_account.get().map(|s| s.name).unwrap_or_else(|| "Add Paperless-ngx".to_string())}
                             </h1>
                         </div>
                     </div>
@@ -207,7 +209,7 @@ pub(super) fn PaperlessPluginEditor(
                     </div>
                 })}
 
-                {move || live_plugin.get().and_then(|s| s.last_error).map(|e| view! {
+                {move || live_connected_account.get().and_then(|s| s.last_error).map(|e| view! {
                     <FlashError message=format!("Last connection error: {e}") extra_class="paperless-editor-flash" />
                 })}
 
@@ -367,8 +369,8 @@ pub(super) fn PaperlessPluginEditor(
                     </div>
                 </form>
 
-                <PluginActions
-                    live_plugin=live_plugin
+                <ConnectedAccountActions
+                    live_connected_account=live_connected_account
                     busy=busy
                     saving=saving
                     pause_hint="Hide from Feed."

@@ -4,24 +4,27 @@
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx as _;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_db::tx::UserTx;
-use myctx_db::{RowTimestamp as _, RowValidated as _, from_sqlx};
-use myctx_plugin_api::{
+use myctx_connector_api::{
     Answer, Login, PasswordItem, PasswordList, Passwords, Revealed, SignIn, WantedSecret,
 };
+use myctx_db::tx::UserTx;
+use myctx_db::{RowTimestamp as _, RowValidated as _, from_sqlx};
 use myctx_sealing::SealedValue;
-use myctx_types::{AskedSecret, AssistantAction, PluginName, PluginUuid, QuestionUuid};
+use myctx_types::{
+    AskedSecret, AssistantAction, ConnectedAccountName, ConnectedAccountUuid, QuestionUuid,
+};
 use serde_json::json;
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 use uuid::Uuid;
 
-use super::PluginSyncEngine;
+use super::ConnectedAccountSyncEngine;
 use crate::error::service_error;
 use crate::store::{
-    PluginAuditAction, PluginAuditMeta, PluginOwner, PluginRecord, get_user_plugin,
-    insert_plugin_audit_in_tx, parse_plugin_row,
+    ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
+    ConnectedAccountRecord, get_user_connected_account, insert_connected_account_audit_in_tx,
+    parse_connected_account_row,
 };
 
 /// What the console shows while the phone asks.
@@ -38,8 +41,8 @@ pub struct SavedPasswordList {
 
 /// A password manager that was searched.
 pub struct SearchedList {
-    pub plugin_id: PluginUuid,
-    pub plugin_name: PluginName,
+    pub connected_account_id: ConnectedAccountUuid,
+    pub connected_account_name: ConnectedAccountName,
     /// `None` if nothing was read yet.
     pub read_at: Option<Timestamp>,
 }
@@ -47,7 +50,7 @@ pub struct SearchedList {
 pub struct FoundPasswords {
     pub lists: Vec<SearchedList>,
     /// The best ones first.
-    pub items: Vec<(PluginUuid, PasswordItem)>,
+    pub items: Vec<(ConnectedAccountUuid, PasswordItem)>,
 }
 
 pub enum PasswordAnswer {
@@ -60,7 +63,7 @@ pub enum PasswordAnswer {
 
 /// A secret that the saved list names.
 pub struct ListedSecret {
-    pub plugin_name: PluginName,
+    pub connected_account_name: ConnectedAccountName,
     pub item: PasswordItem,
     /// The name that the person gave a field of their own.
     pub label: Option<String>,
@@ -86,7 +89,7 @@ pub enum PasswordForAssistant {
     Over,
 }
 
-/// The parts of a plugin that are encrypted. The names must stay.
+/// The parts of a connected account that are encrypted. The names must stay.
 const LIST: &str = "password list";
 const SIGN_IN: &str = "password sign-in";
 
@@ -132,91 +135,101 @@ fn rank(item: &PasswordItem, words: &[String]) -> Option<(bool, String)> {
     })
 }
 
-/// Lock the plugin, unless it changed since it was loaded or is paused.
-async fn lock_unchanged(tx: &mut UserTx, plugin: &PluginRecord) -> Result<(), ServiceError> {
+/// Lock the connected account, unless it changed since it was loaded or is paused.
+async fn lock_unchanged(
+    tx: &mut UserTx,
+    connected_account: &ConnectedAccountRecord,
+) -> Result<(), ServiceError> {
     let found = sqlx::query(
-        "SELECT FROM ingest.plugins WHERE id = $1 AND enabled AND updated_at = $2 FOR UPDATE",
+        "SELECT FROM ingest.connected_accounts WHERE id = $1 AND enabled AND updated_at = $2 FOR UPDATE",
     )
-    .bind(plugin.id.as_uuid())
-    .bind(plugin.updated_at.to_sqlx())
+    .bind(connected_account.id.as_uuid())
+    .bind(connected_account.updated_at.to_sqlx())
     .fetch_optional(&mut **tx)
     .await
     .map_err(from_sqlx)?;
     match found {
         Some(_) => Ok(()),
         None => Err(ServiceError::Conflict(
-            "The plugin changed in the meantime. Try again.".into(),
+            "The connected account changed in the meantime. Try again.".into(),
         )),
     }
 }
 
-impl PluginSyncEngine {
+impl ConnectedAccountSyncEngine {
     async fn open_password_manager(
         &self,
         auth: &AuthUser,
-        plugin_id: PluginUuid,
-    ) -> Result<(PluginRecord, &dyn Passwords, Login), ServiceError> {
-        let (plugin, system, login) = self.open_plugin(auth, plugin_id).await?;
+        connected_account_id: ConnectedAccountUuid,
+    ) -> Result<(ConnectedAccountRecord, &dyn Passwords, Login), ServiceError> {
+        let (connected_account, system, login) = self
+            .open_connected_account(auth, connected_account_id)
+            .await?;
         let passwords = system.passwords().ok_or_else(|| {
             ServiceError::tool(
                 ErrorCode::InvalidInput,
-                "This plugin is not a password manager.",
+                "This connected account is not a password manager.",
             )
         })?;
-        Ok((plugin, passwords, login))
+        Ok((connected_account, passwords, login))
     }
 
     /// The list as it was read the last time.
     pub async fn password_list(
         &self,
         auth: &AuthUser,
-        plugin_id: PluginUuid,
+        connected_account_id: ConnectedAccountUuid,
     ) -> Result<Option<SavedPasswordList>, ServiceError> {
-        let plugin = self.plugin_of_item(auth, plugin_id).await?;
-        self.saved_list(auth, &plugin).await
+        let connected_account = self
+            .connected_account_of_item(auth, connected_account_id)
+            .await?;
+        self.saved_list(auth, &connected_account).await
     }
 
     async fn saved_list(
         &self,
         auth: &AuthUser,
-        plugin: &PluginRecord,
+        connected_account: &ConnectedAccountRecord,
     ) -> Result<Option<SavedPasswordList>, ServiceError> {
-        let plugin_id = plugin.id;
+        let connected_account_id = connected_account.id;
         let row = self
             .pools
             .with_read_tx(&auth.caller, move |tx| {
                 Box::pin(async move {
                     sqlx::query(
-                        "SELECT list, read_at FROM ingest.password_lists WHERE plugin_id = $1",
+                        "SELECT list, read_at FROM ingest.password_lists WHERE connected_account_id = $1",
                     )
-                    .bind(plugin_id.as_uuid())
+                    .bind(connected_account_id.as_uuid())
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(from_sqlx)
                 })
             })
             .await?;
-        row.map(|row| self.open_list(plugin, &row)).transpose()
+        row.map(|row| self.open_list(connected_account, &row))
+            .transpose()
     }
 
     /// Which secret of which item this is, or `None` if the caller finds no such secret in the saved list.
     pub async fn listed_secret(
         &self,
         auth: &AuthUser,
-        plugin_id: PluginUuid,
+        connected_account_id: ConnectedAccountUuid,
         item_id: Uuid,
         key: &str,
     ) -> Result<Option<ListedSecret>, ServiceError> {
-        let Some(plugin) = get_user_plugin(&self.connections, &auth.caller, plugin_id).await?
+        let Some(connected_account) =
+            get_user_connected_account(&self.connections, &auth.caller, connected_account_id)
+                .await?
         else {
             return Ok(None);
         };
-        let saved = self.saved_list(auth, &plugin).await?;
+        let saved = self.saved_list(auth, &connected_account).await?;
         let mut items = saved.into_iter().flat_map(|saved| saved.list.items);
         Ok(items.find(|item| item.id == item_id).and_then(|item| {
             let secret = item.secrets.iter().find(|secret| secret.key == key)?;
             Some(ListedSecret {
-                plugin_name: plugin.name,
+                connected_account_name: connected_account.name,
                 label: secret.label.clone(),
                 item,
             })
@@ -230,18 +243,18 @@ impl PluginSyncEngine {
         asked: &AskedSecret,
     ) -> Result<Option<ListedSecret>, ServiceError> {
         let listed = self
-            .listed_secret(auth, asked.plugin_id, asked.item_id, &asked.key)
+            .listed_secret(auth, asked.connected_account_id, asked.item_id, &asked.key)
             .await?;
         Ok(listed.filter(|found| !found.item.reprompt && found.item.revision == asked.revision))
     }
 
     fn open_list(
         &self,
-        plugin: &PluginRecord,
+        connected_account: &ConnectedAccountRecord,
         row: &PgRow,
     ) -> Result<SavedPasswordList, ServiceError> {
         let list = row.sealed("list")?;
-        let list = plugin
+        let list = connected_account
             .login_binding()
             .open_part(self.pools.keys(), LIST, &list)?;
         Ok(SavedPasswordList {
@@ -257,14 +270,14 @@ impl PluginSyncEngine {
         auth: &AuthUser,
         query: &str,
     ) -> Result<FoundPasswords, ServiceError> {
-        // One statement, so that a plugin and its list belong together.
+        // One statement, so that a connected account and its list belong together.
         let rows = self
             .pools
             .with_read_tx(&auth.caller, |tx| {
                 Box::pin(async move {
                     sqlx::query(
                         "SELECT s.*, l.list, l.read_at
-                         FROM ingest.plugins s LEFT JOIN ingest.password_lists l ON l.plugin_id = s.id
+                         FROM ingest.connected_accounts s LEFT JOIN ingest.password_lists l ON l.connected_account_id = s.id
                          WHERE s.enabled ORDER BY s.created_at",
                     )
                     .fetch_all(&mut **tx)
@@ -276,22 +289,24 @@ impl PluginSyncEngine {
         let words: Vec<String> = query.split_whitespace().map(fold).collect();
         let (mut lists, mut found) = (Vec::new(), Vec::new());
         rows.iter().try_for_each(|row| {
-            let plugin = parse_plugin_row(&self.connections.systems, row)?;
-            if self.system(plugin.kind)?.passwords().is_none() {
+            let connected_account = parse_connected_account_row(&self.connections.systems, row)?;
+            if self.system(connected_account.kind)?.passwords().is_none() {
                 return Ok(());
             }
             let saved = row
                 .opt_timestamp("read_at")
-                .map(|_| self.open_list(&plugin, row))
+                .map(|_| self.open_list(&connected_account, row))
                 .transpose()?;
             lists.push(SearchedList {
-                plugin_id: plugin.id,
-                plugin_name: plugin.name,
+                connected_account_id: connected_account.id,
+                connected_account_name: connected_account.name,
                 read_at: saved.as_ref().map(|saved| saved.read_at),
             });
             // Only what fits stays in memory.
             let items = saved.into_iter().flat_map(|saved| saved.list.items);
-            found.extend(items.filter_map(|item| Some((rank(&item, &words)?, plugin.id, item))));
+            found.extend(
+                items.filter_map(|item| Some((rank(&item, &words)?, connected_account.id, item))),
+            );
             Ok::<_, ServiceError>(())
         })?;
         found.sort_by(|(one, ..), (other, ..)| one.cmp(other));
@@ -305,9 +320,9 @@ impl PluginSyncEngine {
     pub async fn request_password_list(
         &self,
         auth: &AuthUser,
-        plugin_id: PluginUuid,
+        connected_account_id: ConnectedAccountUuid,
     ) -> Result<PasswordRequest, ServiceError> {
-        self.ask_phone(auth, plugin_id, None, None).await
+        self.ask_phone(auth, connected_account_id, None, None).await
     }
 
     /// Ask the phone for the secret of a request that the person allowed.
@@ -325,23 +340,30 @@ impl PluginSyncEngine {
             key: asked.key,
             revision: asked.revision,
         };
-        self.ask_phone(auth, asked.plugin_id, Some(request), Some(wanted))
-            .await
+        self.ask_phone(
+            auth,
+            asked.connected_account_id,
+            Some(request),
+            Some(wanted),
+        )
+        .await
     }
 
     async fn ask_phone(
         &self,
         auth: &AuthUser,
-        plugin_id: PluginUuid,
+        connected_account_id: ConnectedAccountUuid,
         request: Option<QuestionUuid>,
         wanted: Option<WantedSecret>,
     ) -> Result<PasswordRequest, ServiceError> {
-        let (plugin, passwords, login) = self.open_password_manager(auth, plugin_id).await?;
+        let (connected_account, passwords, login) = self
+            .open_password_manager(auth, connected_account_id)
+            .await?;
         let started = passwords
-            .start(&self.connection(&plugin, &login), wanted)
+            .start(&self.connection(&connected_account, &login), wanted)
             .await
             .map_err(service_error)?;
-        let sign_in = plugin.login_binding().seal_part(
+        let sign_in = connected_account.login_binding().seal_part(
             self.pools.keys(),
             &sign_in_part(request),
             started.sign_in.as_ref(),
@@ -350,14 +372,14 @@ impl PluginSyncEngine {
         self.pools
             .with_write_tx(&auth.caller, move |tx| {
                 Box::pin(async move {
-                    lock_unchanged(tx, &plugin).await?;
+                    lock_unchanged(tx, &connected_account).await?;
                     sqlx::query(
-                        "INSERT INTO ingest.password_sign_ins (plugin_id, sign_in, ends_at, request_id)
+                        "INSERT INTO ingest.password_sign_ins (connected_account_id, sign_in, ends_at, request_id)
                          VALUES ($1, $2, $3, $4)
-                         ON CONFLICT (plugin_id, request_id) DO UPDATE
+                         ON CONFLICT (connected_account_id, request_id) DO UPDATE
                          SET sign_in = excluded.sign_in, ends_at = excluded.ends_at, polled_at = NULL",
                     )
-                    .bind(plugin.id.as_uuid())
+                    .bind(connected_account.id.as_uuid())
                     .bind(sign_in.as_bytes())
                     .bind(ends_at.to_sqlx())
                     .bind(request.map(|request| request.as_uuid()))
@@ -378,21 +400,24 @@ impl PluginSyncEngine {
     pub async fn check_password_request(
         &self,
         auth: &AuthUser,
-        plugin_id: PluginUuid,
-        audit: PluginAuditMeta<'_>,
+        connected_account_id: ConnectedAccountUuid,
+        audit: ConnectedAccountAuditMeta<'_>,
     ) -> Result<PasswordAnswer, ServiceError> {
-        let (plugin, passwords, login) = self.open_password_manager(auth, plugin_id).await?;
-        let connection = self.connection(&plugin, &login);
-        let saved = match self.next_poll(auth, &plugin).await? {
+        let (connected_account, passwords, login) = self
+            .open_password_manager(auth, connected_account_id)
+            .await?;
+        let connection = self.connection(&connected_account, &login);
+        let saved = match self.next_poll(auth, &connected_account).await? {
             Poll::Now(saved) => saved,
             Poll::TooEarly => return Ok(PasswordAnswer::Waiting),
             // It ended, or PostgreSQL crashed, which empties the table.
             Poll::Nothing => return Ok(PasswordAnswer::Gone),
         };
-        let sign_in =
-            plugin
-                .login_binding()
-                .open_part(self.pools.keys(), &sign_in_part(None), &saved)?;
+        let sign_in = connected_account.login_binding().open_part(
+            self.pools.keys(),
+            &sign_in_part(None),
+            &saved,
+        )?;
         let sign_in = SignIn::new(sign_in);
         let approval = match passwords
             .poll(&connection, &sign_in)
@@ -402,16 +427,16 @@ impl PluginSyncEngine {
             Answer::Waiting => return Ok(PasswordAnswer::Waiting),
             Answer::Approved(approval) => approval,
             Answer::Denied => {
-                self.end_request(auth, &plugin, &saved).await?;
+                self.end_request(auth, &connected_account, &saved).await?;
                 return Ok(PasswordAnswer::Denied);
             }
             Answer::Gone => {
-                self.end_request(auth, &plugin, &saved).await?;
+                self.end_request(auth, &connected_account, &saved).await?;
                 return Ok(PasswordAnswer::Gone);
             }
         };
         // Whoever deletes the request uses the approval, so it works once.
-        let Some(read_at) = self.end_request(auth, &plugin, &saved).await? else {
+        let Some(read_at) = self.end_request(auth, &connected_account, &saved).await? else {
             return Ok(PasswordAnswer::Gone);
         };
         let list = passwords
@@ -419,13 +444,13 @@ impl PluginSyncEngine {
             .await
             .map_err(service_error)?;
         if self
-            .save_password_list(auth, plugin, &list, read_at, audit)
+            .save_password_list(auth, connected_account, &list, read_at, audit)
             .await?
         {
             return Ok(PasswordAnswer::Updated(SavedPasswordList { list, read_at }));
         }
         // A request that was approved later was faster, so its list is newer.
-        let newer = self.password_list(auth, plugin_id).await?;
+        let newer = self.password_list(auth, connected_account_id).await?;
         Ok(newer.map_or(PasswordAnswer::Gone, PasswordAnswer::Updated))
     }
 
@@ -433,22 +458,22 @@ impl PluginSyncEngine {
     async fn next_poll(
         &self,
         auth: &AuthUser,
-        plugin: &PluginRecord,
+        connected_account: &ConnectedAccountRecord,
     ) -> Result<Poll, ServiceError> {
-        let plugin = plugin.clone();
+        let connected_account = connected_account.clone();
         self.pools
             .with_write_tx(&auth.caller, move |tx| {
                 Box::pin(async move {
-                    lock_unchanged(tx, &plugin).await?;
+                    lock_unchanged(tx, &connected_account).await?;
                     let request = sqlx::query(
                         "WITH due AS (
                            UPDATE ingest.password_sign_ins s SET polled_at = now()
-                           WHERE plugin_id = $1 AND request_id IS NULL AND ingest.may_poll_phone(s)
+                           WHERE connected_account_id = $1 AND request_id IS NULL AND ingest.may_poll_phone(s)
                            RETURNING sign_in)
                          SELECT (SELECT sign_in FROM due) AS sign_in FROM ingest.password_sign_ins
-                         WHERE plugin_id = $1 AND request_id IS NULL AND ends_at > now()",
+                         WHERE connected_account_id = $1 AND request_id IS NULL AND ends_at > now()",
                     )
-                    .bind(plugin.id.as_uuid())
+                    .bind(connected_account.id.as_uuid())
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(from_sqlx)?;
@@ -462,25 +487,25 @@ impl PluginSyncEngine {
             .await
     }
 
-    /// When this request ended, or nothing if another check was faster. A check that began before a change of the plugin
+    /// When this request ended, or nothing if another check was faster. A check that began before a change of the connected account
     /// does not end the request that came after it.
     async fn end_request(
         &self,
         auth: &AuthUser,
-        plugin: &PluginRecord,
+        connected_account: &ConnectedAccountRecord,
         sign_in: &SealedValue,
     ) -> Result<Option<Timestamp>, ServiceError> {
-        let plugin = plugin.clone();
+        let connected_account = connected_account.clone();
         let sign_in = sign_in.clone();
         self.pools
             .with_write_tx(&auth.caller, move |tx| {
                 Box::pin(async move {
-                    lock_unchanged(tx, &plugin).await?;
+                    lock_unchanged(tx, &connected_account).await?;
                     let ended = sqlx::query(
-                        "DELETE FROM ingest.password_sign_ins WHERE plugin_id = $1 AND sign_in = $2
+                        "DELETE FROM ingest.password_sign_ins WHERE connected_account_id = $1 AND sign_in = $2
                          RETURNING clock_timestamp() AS ended_at",
                     )
-                    .bind(plugin.id.as_uuid())
+                    .bind(connected_account.id.as_uuid())
                     .bind(sign_in.as_bytes())
                     .fetch_optional(&mut **tx)
                     .await
@@ -511,9 +536,11 @@ impl PluginSyncEngine {
             });
         };
         // Only now, so that it belongs to the sign-in. If it changes later, that ends the sign-in.
-        let (plugin, passwords, login) = self.open_password_manager(auth, asked.plugin_id).await?;
-        let connection = self.connection(&plugin, &login);
-        let sign_in = plugin.login_binding().open_part(
+        let (connected_account, passwords, login) = self
+            .open_password_manager(auth, asked.connected_account_id)
+            .await?;
+        let connection = self.connection(&connected_account, &login);
+        let sign_in = connected_account.login_binding().open_part(
             self.pools.keys(),
             &sign_in_part(Some(request)),
             &saved,
@@ -605,26 +632,26 @@ impl PluginSyncEngine {
     async fn save_password_list(
         &self,
         auth: &AuthUser,
-        plugin: PluginRecord,
+        connected_account: ConnectedAccountRecord,
         list: &PasswordList,
         read_at: Timestamp,
-        audit: PluginAuditMeta<'_>,
+        audit: ConnectedAccountAuditMeta<'_>,
     ) -> Result<bool, ServiceError> {
         // Not the names: the log is not encrypted.
         let details = json!({ "items": list.items.len(), "unreadable": list.unreadable });
-        let list = plugin.login_binding().seal_part(
+        let list = connected_account.login_binding().seal_part(
             self.pools.keys(),
             LIST,
             &list.to_bytes().map_err(service_error)?,
         )?;
         let mut tx = self.pools.begin_write_tx(&auth.caller).await?;
-        lock_unchanged(&mut tx, &plugin).await?;
+        lock_unchanged(&mut tx, &connected_account).await?;
         let saved = sqlx::query(
-            "INSERT INTO ingest.password_lists AS l (plugin_id, list, read_at) VALUES ($1, $2, $3)
-             ON CONFLICT (plugin_id) DO UPDATE SET list = excluded.list, read_at = excluded.read_at
+            "INSERT INTO ingest.password_lists AS l (connected_account_id, list, read_at) VALUES ($1, $2, $3)
+             ON CONFLICT (connected_account_id) DO UPDATE SET list = excluded.list, read_at = excluded.read_at
              WHERE l.read_at < excluded.read_at",
         )
-        .bind(plugin.id.as_uuid())
+        .bind(connected_account.id.as_uuid())
         .bind(list.as_bytes())
         .bind(read_at.to_sqlx())
         .execute(&mut *tx)
@@ -633,11 +660,11 @@ impl PluginSyncEngine {
         if saved.rows_affected() == 0 {
             return Ok(false);
         }
-        insert_plugin_audit_in_tx(
+        insert_connected_account_audit_in_tx(
             &mut tx,
-            PluginOwner::from(auth),
-            plugin.id,
-            PluginAuditAction::PasswordListUpdated,
+            ConnectedAccountOwner::from(auth),
+            connected_account.id,
+            ConnectedAccountAuditAction::PasswordListUpdated,
             audit,
             details,
         )
@@ -649,7 +676,7 @@ impl PluginSyncEngine {
 
 #[cfg(test)]
 mod tests {
-    use myctx_plugin_api::PasswordItemKind;
+    use myctx_connector_api::PasswordItemKind;
     use rstest::rstest;
     use uuid::Uuid;
 

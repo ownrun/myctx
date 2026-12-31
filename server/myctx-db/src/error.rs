@@ -57,10 +57,10 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
                             ErrorCode::OwnerAccessRequired,
                             "This action requires owner access on the document, file or circle.",
                         )
-                    } else if detail == "plugin_key_reserved" {
+                    } else if detail == "connected_account_key_reserved" {
                         ServiceError::tool(
                             ErrorCode::InvalidInput,
-                            "`external_key` values in the `email:`, `thread:` and `paperless:` plugin formats are reserved for records imported by the owner of that plugin. Use a different key, or update the record by `id` without changing `external_key`.",
+                            "`external_key` values in the `email:`, `thread:` and `paperless:` connected account formats are reserved for records imported by the owner of that connected account. Use a different key, or update the record by `id` without changing `external_key`.",
                         )
                     } else if detail == "person_required" {
                         ServiceError::person_required()

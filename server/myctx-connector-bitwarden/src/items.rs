@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use myctx_connector_api::{Approval, PasswordItem, PasswordItemKind, PasswordList, SecretInfo};
 use myctx_net_guard::Host;
-use myctx_plugin_api::{Approval, PasswordItem, PasswordItemKind, PasswordList, SecretInfo};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::Value;

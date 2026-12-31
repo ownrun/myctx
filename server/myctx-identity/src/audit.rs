@@ -53,7 +53,7 @@ pub struct AuthAuditRow {
 }
 
 /// Structured auth lifecycle event appended to always-on `mcp.auth_audit_log` (independent of
-/// `[plugins].enabled`; never contains raw cookies, tokens, passwords, or secrets).
+/// `[connectors].enabled`; never contains raw cookies, tokens, passwords, or secrets).
 #[derive(Debug, Clone)]
 pub struct NewAuthAuditEvent<'a> {
     pub user_id: Option<UserId>,

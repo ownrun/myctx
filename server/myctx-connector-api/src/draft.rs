@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use myctx_types::{BoxFuture, ExternalKey};
 use serde_json::{Map, Value};
 
-use crate::PluginError;
+use crate::ConnectorError;
 
 /// The document and the files that one item, or one conversation, becomes. Nothing of it is saved yet.
 pub struct Draft<'a> {
@@ -51,7 +51,7 @@ pub struct DraftFile<'a> {
 pub enum Content<'a> {
     Bytes(Vec<u8>),
     /// Starts only when the import is allowed. It gives the final name of the file and its bytes.
-    Download(BoxFuture<'a, Result<(String, Vec<u8>), PluginError>>),
+    Download(BoxFuture<'a, Result<(String, Vec<u8>), ConnectorError>>),
     /// The file stays in the other system.
     Elsewhere,
 }
@@ -81,13 +81,13 @@ pub struct NewItem {
     /// Where the next sync starts when this item is saved, but not the later ones.
     pub place: Value,
     /// Reads the item. This can take a while, so it runs on a thread of its own, one item after the other.
-    pub open: Box<dyn FnOnce() -> Result<Found, PluginError> + Send>,
+    pub open: Box<dyn FnOnce() -> Result<Found, ConnectorError> + Send>,
 }
 
 pub enum Found {
     Draft(Box<Draft<'static>>),
     /// The settings of the connection leave it out.
     Unwanted,
-    /// Nobody can read it. The plugin logs it.
+    /// Nobody can read it. The connector logs it.
     Unreadable,
 }

@@ -72,24 +72,24 @@ impl Work {
     }
 }
 
-pub async fn work_for_plugins(env: &TestServer) -> Result<()> {
+pub async fn work_for_connected_accounts(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
-    let plugin = async |fields: Value| -> Result<String> {
+    let connected_account = async |fields: Value| -> Result<String> {
         let created = alice
-            .post_json("/api/plugins", fields, StatusCode::CREATED)
+            .post_json("/api/connected-accounts", fields, StatusCode::CREATED)
             .await?;
-        Ok(json_str(&created["plugin"], "id")?.to_owned())
+        Ok(json_str(&created["connected_account"], "id")?.to_owned())
     };
-    let mailbox = plugin(mail_payload("Mail", "super-secret-app-pw", "auto")).await?;
-    let scans = plugin(paperless_payload(env, "Scans")).await?;
+    let mailbox = connected_account(mail_payload("Mail", "super-secret-app-pw", "auto")).await?;
+    let scans = connected_account(paperless_payload(env, "Scans")).await?;
 
-    let search = "/api/plugins/items/search";
+    let search = "/api/connected-accounts/items/search";
     let listed = alice.post_json(search, json!({}), StatusCode::OK).await?;
     let listed = listed["messages"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|hit| hit["plugin_id"] == json!(mailbox))
+        .find(|hit| hit["connected_account_id"] == json!(mailbox))
         .map(|hit| json!({ "items": [hit["item"]] }))
         .context("a listed mail")?;
 
@@ -104,7 +104,7 @@ pub async fn work_for_plugins(env: &TestServer) -> Result<()> {
         ("search", json!({}), (0, 11)),
         (
             "search",
-            json!({ "plugin_id": mailbox, "query": "receipt" }),
+            json!({ "connected_account_id": mailbox, "query": "receipt" }),
             (1, 11),
         ),
         ("preview", item(207), (1, 14)),
@@ -126,16 +126,16 @@ pub async fn work_for_plugins(env: &TestServer) -> Result<()> {
     ];
     for (path, body, limit) in requests {
         work.take();
-        let url = format!("/api/plugins/items/{path}");
+        let url = format!("/api/connected-accounts/items/{path}");
         alice.post_json(&url, body, StatusCode::OK).await?;
         check(path, work.take(), limit);
     }
     for (imported, limit) in [(1, (1, 38)), (0, (1, 19))] {
-        sqlx::query("UPDATE ingest.plugins SET next_sync_at = NULL")
+        sqlx::query("UPDATE ingest.connected_accounts SET next_sync_at = NULL")
             .execute(&env.ephemeral_admin_pool)
             .await?;
         work.take();
-        let outcomes = env.sync_engine.sync_due_plugins().await?;
+        let outcomes = env.sync_engine.sync_due_connected_accounts().await?;
         check("sync", work.take(), limit);
         let documents: Vec<_> = outcomes
             .iter()

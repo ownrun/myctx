@@ -12,7 +12,7 @@ http = { workspace = true }
 jiff = { workspace = true }
 myctx-access = { workspace = true }
 myctx-caller = { workspace = true }
-myctx-plugin-host = { workspace = true }
+myctx-connector-host = { workspace = true }
 myctx-records = { workspace = true }
 myctx-search = { workspace = true }
 myctx-secret = { workspace = true }

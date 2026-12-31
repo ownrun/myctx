@@ -20,10 +20,10 @@ use crate::macros::to_ascii_lowercase_string;
 pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
 
 // ============================================================================
-// Plugin & Sync Enums
+// Connected account & Sync Enums
 // ============================================================================
 
-// Kind of a plugin (`imap`, `paperless` or `bitwarden`).
+// Kind of a connected account (`imap`, `paperless` or `bitwarden`).
 // Assistants cannot use a password manager yet, so the schemas of their tools do not name it.
 // Kept as a non-doc comment so `schemars` does not repeat descriptions in MCP tool schemas.
 #[derive(
@@ -46,14 +46,14 @@ pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
 #[schemars(inline, extend("enum" = ["imap", "paperless"]))]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase", ascii_case_insensitive)]
-pub enum PluginKind {
+pub enum ConnectorKind {
     #[default]
     Imap,
     Paperless,
     Bitwarden,
 }
 
-impl PluginKind {
+impl ConnectorKind {
     pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
 
     pub fn as_str(self) -> &'static str {
@@ -64,18 +64,18 @@ impl PluginKind {
 /// The settings of one connection, as its system has them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum PluginSettings {
+pub enum ConnectorSettings {
     Imap(MailSettings),
     Paperless(PaperlessSettings),
     Bitwarden(BitwardenSettings),
 }
 
-impl PluginSettings {
-    pub fn kind(&self) -> PluginKind {
+impl ConnectorSettings {
+    pub fn kind(&self) -> ConnectorKind {
         match self {
-            Self::Imap(_) => PluginKind::Imap,
-            Self::Paperless(_) => PluginKind::Paperless,
-            Self::Bitwarden(_) => PluginKind::Bitwarden,
+            Self::Imap(_) => ConnectorKind::Imap,
+            Self::Paperless(_) => ConnectorKind::Paperless,
+            Self::Bitwarden(_) => ConnectorKind::Bitwarden,
         }
     }
 }
@@ -114,7 +114,7 @@ impl ImapTlsMode {
     }
 }
 
-// Background polling mode for external plugins (`manual` or `auto`).
+// Background polling mode for connected accounts (`manual` or `auto`).
 // Kept as a non-doc comment so `schemars` does not repeat descriptions in MCP tool schemas.
 #[derive(
     Debug,
@@ -150,7 +150,7 @@ impl SyncMode {
     }
 }
 
-/// Import triage status of an external plugin item (`new`, `imported`, `archived`, `dismissed`).
+/// Import triage status of a connected account item (`new`, `imported`, `archived`, `dismissed`).
 #[derive(
     Debug,
     Clone,
@@ -184,7 +184,7 @@ impl EmailImportStatus {
     }
 }
 
-// Filter for external plugin search results (`all`, `new`, `imported`, `archived`, `dismissed`).
+// Filter for connected account search results (`all`, `new`, `imported`, `archived`, `dismissed`).
 // Kept as a non-doc comment so `schemars` does not repeat descriptions in MCP tool schemas.
 #[derive(
     Debug,
@@ -205,7 +205,7 @@ impl EmailImportStatus {
 #[schemars(inline)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case", ascii_case_insensitive)]
-pub enum PluginStatusFilter {
+pub enum ConnectedAccountStatusFilter {
     All,
     New,
     Imported,
@@ -213,7 +213,7 @@ pub enum PluginStatusFilter {
     Dismissed,
 }
 
-impl PluginStatusFilter {
+impl ConnectedAccountStatusFilter {
     pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
 
     pub fn as_str(self) -> &'static str {
@@ -231,7 +231,7 @@ impl PluginStatusFilter {
     }
 }
 
-/// Outcome of importing a single plugin record (`created`, `existing`, `archived_skip`).
+/// Outcome of importing a single connected account record (`created`, `existing`, `archived_skip`).
 #[derive(
     Debug,
     Clone,
@@ -265,7 +265,7 @@ impl ImportEmailStatus {
 }
 
 // ============================================================================
-// PluginName, PluginPrefix & ImapFolder
+// ConnectedAccountName, ConnectedAccountPrefix & ImapFolder
 // ============================================================================
 
 single_line_validator!(ImapFolder, ImapFolderError, "IMAP folder name");
@@ -359,9 +359,9 @@ pub struct PaperlessDocumentRef {
     pub doc_id: PaperlessDocId,
 }
 
-single_line_validator!(SyncPart, SyncPartError, "part of a plugin");
+single_line_validator!(SyncPart, SyncPartError, "part of a connected account");
 
-/// A part of a plugin that syncs on its own, such as a folder of a mailbox.
+/// A part of a connected account that syncs on its own, such as a folder of a mailbox.
 #[nutype(
     sanitize(trim),
     validate(with = SyncPart::validate, error = SyncPartError),
@@ -392,12 +392,16 @@ impl SyncPart {
     }
 }
 
-name_validator!(PluginName, PluginNameError, "plugin name");
+name_validator!(
+    ConnectedAccountName,
+    ConnectedAccountNameError,
+    "connected account name"
+);
 
-/// Validated ingestion plugin display name (`1..=120` chars, trimmed, no control chars).
+/// Validated ingestion connected account display name (`1..=120` chars, trimmed, no control chars).
 #[nutype(
     sanitize(with = without_noise, trim),
-    validate(with = PluginName::validate, error = PluginNameError),
+    validate(with = ConnectedAccountName::validate, error = ConnectedAccountNameError),
     derive(
         Debug,
         Clone,
@@ -415,13 +419,13 @@ name_validator!(PluginName, PluginNameError, "plugin name");
         Deserialize,
     )
 )]
-pub struct PluginName(String);
+pub struct ConnectedAccountName(String);
 
-impl PluginName {
+impl ConnectedAccountName {
     const MAX_CHARS: usize = 120;
 
     /// Treat blank input as omitted. Apply normal validation to all other values.
-    pub fn try_optional(raw: Option<&str>) -> Result<Option<Self>, PluginNameError> {
+    pub fn try_optional(raw: Option<&str>) -> Result<Option<Self>, ConnectedAccountNameError> {
         raw.filter(|s| !s.trim().is_empty())
             .map(Self::try_new)
             .transpose()
@@ -434,13 +438,13 @@ impl PluginName {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("This is not the `item` of a mail or Paperless document. Copy it from a search.")]
-pub struct PluginItemError;
+pub struct ConnectedAccountItemError;
 
-/// Names one mail or Paperless document with its plugin. Who gets it copies it and does not take it apart. It is not
-/// signed, so the server checks each time that the plugin belongs to the person.
+/// Names one mail or Paperless document with its connected account. Who gets it copies it and does not take it apart. It is not
+/// signed, so the server checks each time that the connected account belongs to the person.
 #[nutype(
     sanitize(trim),
-    validate(with = PluginItem::validate, error = PluginItemError),
+    validate(with = ConnectedAccountItem::validate, error = ConnectedAccountItemError),
     derive(
         Debug,
         Clone,
@@ -455,18 +459,18 @@ pub struct PluginItemError;
         Deserialize,
     )
 )]
-pub struct PluginItem(String);
+pub struct ConnectedAccountItem(String);
 
-impl PluginItem {
+impl ConnectedAccountItem {
     /// Longer than the longest name of a folder needs.
     const MAX_CHARS: usize = 4000;
 
-    fn validate(s: &str) -> Result<(), PluginItemError> {
+    fn validate(s: &str) -> Result<(), ConnectedAccountItemError> {
         let is_base64url = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
         if (1..=Self::MAX_CHARS).contains(&s.len()) && s.bytes().all(is_base64url) {
             Ok(())
         } else {
-            Err(PluginItemError)
+            Err(ConnectedAccountItemError)
         }
     }
 
@@ -476,16 +480,16 @@ impl PluginItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum PluginPrefixError {
-    #[error("Invalid `plugin_prefix`: expected 8 to 32 hexadecimal characters.")]
+pub enum ConnectedAccountPrefixError {
+    #[error("Invalid `connected_account_prefix`: expected 8 to 32 hexadecimal characters.")]
     InvalidFormat,
 }
 
-/// Strictly validated 8..=32-character lowercase hexadecimal plugin UUID prefix used to filter
-/// synced email documents (`/?src=<hex>` / `?plugin_prefix=<hex>`).
+/// Strictly validated 8..=32-character lowercase hexadecimal connected account UUID prefix used to filter
+/// synced email documents (`/?src=<hex>` / `?connected_account_prefix=<hex>`).
 #[nutype(
     sanitize(trim, with = to_ascii_lowercase_string),
-    validate(with = PluginPrefix::validate, error = PluginPrefixError),
+    validate(with = ConnectedAccountPrefix::validate, error = ConnectedAccountPrefixError),
     derive(
         Debug,
         Clone,
@@ -503,17 +507,17 @@ pub enum PluginPrefixError {
         Deserialize,
     )
 )]
-pub struct PluginPrefix(String);
+pub struct ConnectedAccountPrefix(String);
 
-impl PluginPrefix {
+impl ConnectedAccountPrefix {
     pub const MIN_LEN: usize = 8;
     pub const MAX_LEN: usize = 32;
 
-    fn validate(s: &str) -> Result<(), PluginPrefixError> {
+    fn validate(s: &str) -> Result<(), ConnectedAccountPrefixError> {
         if !(Self::MIN_LEN..=Self::MAX_LEN).contains(&s.len())
             || !s.bytes().all(|b| b.is_ascii_hexdigit())
         {
-            return Err(PluginPrefixError::InvalidFormat);
+            return Err(ConnectedAccountPrefixError::InvalidFormat);
         }
         Ok(())
     }
@@ -522,7 +526,7 @@ impl PluginPrefix {
         self.as_ref()
     }
 
-    /// Extract a validated `PluginPrefix` from an `email:<hex>:<rest>` external key.
+    /// Extract a validated `ConnectedAccountPrefix` from an `email:<hex>:<rest>` external key.
     pub fn from_email_external_key(key: &str) -> Option<Self> {
         let rest = key.trim().strip_prefix("email:")?;
         let (prefix, _) = rest.split_once(':')?;
@@ -537,12 +541,12 @@ impl PluginPrefix {
 
 impl_str_partial_eq! {
     ImapFolder,
-    PluginName,
-    PluginPrefix,
+    ConnectedAccountName,
+    ConnectedAccountPrefix,
 }
 
 impl_json_schema_delegate! {
     ImapFolder => String,
-    PluginName => String,
-    PluginPrefix => String,
+    ConnectedAccountName => String,
+    ConnectedAccountPrefix => String,
 }

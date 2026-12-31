@@ -146,7 +146,7 @@
 
 .settings-dir-row:disabled { opacity: 0.45; cursor: not-allowed; }
 
-.settings-dir-left, .plugin-catalog-left {
+.settings-dir-left, .connected-account-catalog-left {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -233,7 +233,7 @@
 }
 
 .section-head h2 { margin: 0; font-size: 13px; font-weight: 500; color: var(--muted); }
-.section-head-actions, .plugin-row-end, .lightbox-actions {
+.section-head-actions, .connected-account-row-end, .lightbox-actions {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -325,10 +325,10 @@
   outline-offset: 1px;
 }
 
-/* Flush Settings -> Plugins Rows & Paperless Plugin Editor */
-.plugins-flush-row { padding: 0; gap: 8px; }
-.plugins-flush-row:hover { background: var(--list-bg); }
-.plugins-flush-row .plugin-row-trigger { padding: 12px 6px 12px 0; }
+/* Flush Settings -> ConnectedAccounts Rows & Paperless ConnectedAccount Editor */
+.connected-accounts-flush-row { padding: 0; gap: 8px; }
+.connected-accounts-flush-row:hover { background: var(--list-bg); }
+.connected-accounts-flush-row .connected-account-row-trigger { padding: 12px 6px 12px 0; }
 
 .paperless-editor {
   display: flex;
@@ -501,7 +501,7 @@
   .theme-segment-btn {
     flex: 1;
   }
-  .plugin-row.plugins-flush-row { padding-right: 0; }
+  .connected-account-row.connected-accounts-flush-row { padding-right: 0; }
   .paperless-field-grid { grid-template-columns: 1fr; }
   .paperless-form-footer { flex-direction: column-reverse; align-items: stretch; }
   .paperless-form-footer .btn { width: 100%; }

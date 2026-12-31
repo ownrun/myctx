@@ -1,6 +1,6 @@
 //! How does this one system work?
 //!
-//! Never knows: Our database, records, settings, other plugins.
+//! Never knows: Our database, records, settings, other connectors.
 //!
 //! Reads a vault of Bitwarden or Vaultwarden. Whoever uses this crate saves nothing that opens the vault:
 //!
@@ -10,7 +10,7 @@
 //! 3. [`list_items`] reads what the items are called, or [`reveal`] reads one secret. Both use up the approval, and
 //!    the key of the vault is gone when they return. Delete the saved [`SignIn`] before, so nobody uses it twice.
 //!
-//! [`BitwardenPlugin`] offers this to the server.
+//! [`BitwardenConnector`] offers this to the server.
 //!
 //! What this cannot prevent: the servers do not bind an encrypted value to its item and field. So a server that was
 //! taken over can put one encrypted value in the place of another, and a password into the name of an item.
@@ -20,11 +20,11 @@
 //! Bitwarden does not allow this.
 
 mod client;
+mod connector;
 mod crypto;
 mod error;
 mod items;
 mod phrase;
-mod plugin;
 mod reveal;
 mod sign_in;
 #[cfg(test)]
@@ -33,10 +33,10 @@ mod totp;
 mod website;
 
 pub use client::{ApiKey, Login};
+pub use connector::BitwardenConnector;
 pub use crypto::CryptoError;
 pub use error::Error;
 pub use items::list_items;
-pub use plugin::BitwardenPlugin;
 pub use reveal::{Target, reveal};
 pub use sign_in::{SignIn, Started, check_login, start};
 pub use totp::TotpError;

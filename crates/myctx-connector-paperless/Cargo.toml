@@ -1,5 +1,5 @@
 [package]
-name = "myctx-plugin-paperless"
+name = "myctx-connector-paperless"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
@@ -10,7 +10,7 @@ anyhow = { workspace = true }
 jiff = { workspace = true }
 myctx-hidden-text = { workspace = true }
 myctx-net-guard = { workspace = true }
-myctx-plugin-api = { workspace = true }
+myctx-connector-api = { workspace = true }
 myctx-types = { workspace = true }
 nutype = { workspace = true }
 reqwest = { workspace = true }

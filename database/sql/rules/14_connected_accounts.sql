@@ -1,22 +1,22 @@
--- Only the person who connected a plugin can use it.
+-- Only the owner of a connected account can use it.
 
--- Whether the plugin did not change since the sync began, and the sync is still at this place, or at none.
-CREATE FUNCTION context.lock_sync_plugin(
+-- Whether the connected account did not change since the sync began, and the sync is still at this place, or at none.
+CREATE FUNCTION context.lock_sync_connected_account(
   src uuid, revision timestamp with time zone, sync_part text, known_place jsonb
 ) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    PERFORM FROM ingest.plugins s WHERE s.id=src AND s.enabled AND s.updated_at=revision
+    PERFORM FROM ingest.connected_accounts s WHERE s.id=src AND s.enabled AND s.updated_at=revision
         AND s.owner_user_id=context._acting_enabled_user_id()
         AND current_setting('myctx.actor',true)='email-sync' AND NOT context.is_assistant()
         AND context.has_scope('context:write')
         FOR UPDATE;
     IF NOT FOUND THEN RETURN false; END IF;
-    RETURN (SELECT p.place FROM ingest.sync_places p WHERE p.plugin_id=src AND p.part=sync_part)
+    RETURN (SELECT p.place FROM ingest.sync_places p WHERE p.connected_account_id=src AND p.part=sync_part)
         IS NOT DISTINCT FROM known_place;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.lock_sync_plugin(uuid, timestamp with time zone, text, jsonb)
+GRANT EXECUTE ON FUNCTION context.lock_sync_connected_account(uuid, timestamp with time zone, text, jsonb)
 TO myctx_user;
 
 -- The sensitive records of the caller that came from one of these mails, scans or conversations and, with p_files, the
@@ -87,21 +87,21 @@ $$;
 GRANT EXECUTE ON FUNCTION context.sensitive_imports(text[], boolean, uuid) TO myctx_user;
 
 -- The scheduler has to find work before it knows the person. It gets no names, settings or
--- passwords. The revision shows it whether a plugin changed before it was loaded.
-CREATE FUNCTION ingest.plugins_to_sync() RETURNS TABLE (
-  plugin_id uuid, owner_user_id uuid, revision timestamp with time zone, due boolean
+-- passwords. The revision shows it whether a connected account changed before it was loaded.
+CREATE FUNCTION ingest.connected_accounts_to_sync() RETURNS TABLE (
+  connected_account_id uuid, owner_user_id uuid, revision timestamp with time zone, due boolean
 )
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT s.id, s.owner_user_id, s.updated_at,
     s.kind = 'imap' AND coalesce(s.config->>'sync_mode', 'auto') <> 'manual'
       AND (s.next_sync_at IS NULL OR s.next_sync_at <= now())
-  FROM ingest.plugins s JOIN context.users u ON u.id = s.owner_user_id AND u.enabled
+  FROM ingest.connected_accounts s JOIN context.users u ON u.id = s.owner_user_id AND u.enabled
   WHERE s.enabled
   ORDER BY s.next_sync_at NULLS FIRST, s.created_at;
 $$;
-GRANT EXECUTE ON FUNCTION ingest.plugins_to_sync() TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION ingest.connected_accounts_to_sync() TO myctx_mcp;
 
--- What an assistant filled in for a new plugin. The person finishes it in the console.
+-- What an assistant filled in for a new connected account. The person finishes it in the console.
 CREATE FUNCTION mcp.issue_setup_draft(
   token_hash bytea, uid uuid, details jsonb
 ) RETURNS timestamp with time zone
@@ -134,79 +134,79 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION mcp.take_setup_draft(bytea, uuid) TO myctx_mcp;
 
--- ingest.plugins
-GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.plugins TO myctx_user;
+-- ingest.connected_accounts
+GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.connected_accounts TO myctx_user;
 -- An assistant only reads them. The person adds, changes and deletes them in the console.
 -- Each switch of an assistant is only about its own kinds. Neither an assistant nor background work can use a new kind
 -- before somebody decides about it. The other tables follow this one, or have only the keys of mail and Paperless.
-CREATE POLICY covered_kinds ON ingest.plugins AS RESTRICTIVE
+CREATE POLICY covered_kinds ON ingest.connected_accounts AS RESTRICTIVE
 USING (
   context.is_console()
   OR kind IN ('imap', 'paperless') AND (SELECT context.may_use_plugins())
   OR kind = 'bitwarden' AND (SELECT context.may_use_passwords())
 );
-CREATE POLICY own_read ON ingest.plugins FOR SELECT
+CREATE POLICY own_read ON ingest.connected_accounts FOR SELECT
 USING (owner_user_id = context.acting_user_id());
-CREATE POLICY own_insert ON ingest.plugins FOR INSERT
+CREATE POLICY own_insert ON ingest.connected_accounts FOR INSERT
 WITH CHECK (owner_user_id = context.acting_user_id() AND context.is_console());
 -- The sync of the server writes when it ran, also if an assistant started it.
-CREATE POLICY own_update ON ingest.plugins FOR UPDATE
+CREATE POLICY own_update ON ingest.connected_accounts FOR UPDATE
 USING (
   owner_user_id = context.acting_user_id() AND NOT context.is_assistant() AND context.has_scope('context:write')
 );
-CREATE POLICY own_delete ON ingest.plugins FOR DELETE
+CREATE POLICY own_delete ON ingest.connected_accounts FOR DELETE
 USING (owner_user_id = context.acting_user_id() AND context.is_console());
 
 -- ingest.sync_places
 GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.sync_places TO myctx_user;
--- The subquery follows the rules of ingest.plugins.
-CREATE POLICY own_plugin ON ingest.sync_places
+-- The subquery follows the rules of ingest.connected_accounts.
+CREATE POLICY own_connected_account ON ingest.sync_places
 USING (
   NOT context.is_assistant() AND context.has_scope('context:write')
   AND EXISTS (
-    SELECT FROM ingest.plugins s
-    WHERE s.id = sync_places.plugin_id
+    SELECT FROM ingest.connected_accounts s
+    WHERE s.id = sync_places.connected_account_id
   )
 );
 
 -- ingest.password_lists
 GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.password_lists TO myctx_user;
-CREATE POLICY own_plugin ON ingest.password_lists
+CREATE POLICY own_connected_account ON ingest.password_lists
 USING (
   context.is_console() AND EXISTS (
-    SELECT FROM ingest.plugins s
-    WHERE s.id = password_lists.plugin_id
+    SELECT FROM ingest.connected_accounts s
+    WHERE s.id = password_lists.connected_account_id
   )
 );
 
--- An assistant that finds the plugin reads its list too, but not during a pause. It never sees the request to the
+-- An assistant that finds the connected account reads its list too, but not during a pause. It never sees the request to the
 -- phone.
 CREATE POLICY assistant_read ON ingest.password_lists FOR SELECT
 USING (
   EXISTS (
-    SELECT FROM ingest.plugins s
-    WHERE s.id = password_lists.plugin_id AND s.enabled
+    SELECT FROM ingest.connected_accounts s
+    WHERE s.id = password_lists.connected_account_id AND s.enabled
   )
 );
 
 -- ingest.password_sign_ins
 GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.password_sign_ins TO myctx_user;
-CREATE POLICY own_plugin ON ingest.password_sign_ins
+CREATE POLICY own_connected_account ON ingest.password_sign_ins
 USING (
   context.is_console() AND EXISTS (
-    SELECT FROM ingest.plugins s
-    WHERE s.id = password_sign_ins.plugin_id
+    SELECT FROM ingest.connected_accounts s
+    WHERE s.id = password_sign_ins.connected_account_id
   )
 )
 WITH CHECK (
   context.is_console() AND EXISTS (
-    SELECT FROM ingest.plugins s
-    WHERE s.id = password_sign_ins.plugin_id
+    SELECT FROM ingest.connected_accounts s
+    WHERE s.id = password_sign_ins.connected_account_id
   )
   AND (request_id IS null OR EXISTS (
     SELECT FROM context.action_requests q
     WHERE
-      q.id = password_sign_ins.request_id AND q.action ->> 'plugin_id' = password_sign_ins.plugin_id::text
+      q.id = password_sign_ins.request_id AND q.action ->> 'connected_account_id' = password_sign_ins.connected_account_id::text
       AND context.password_allowed(q)
   ))
 );
@@ -297,8 +297,8 @@ WITH CHECK (
   owner_user_id = context.acting_user_id()
   AND context.has_scope('context:write') AND (SELECT context.may_use_plugins())
   AND EXISTS (
-    SELECT FROM ingest.plugins s
-    WHERE s.id = email_triage.plugin_id
+    SELECT FROM ingest.connected_accounts s
+    WHERE s.id = email_triage.connected_account_id
   )
 );
 CREATE POLICY own_delete ON ingest.email_triage FOR DELETE
@@ -316,35 +316,35 @@ WITH CHECK (
 );
 
 -- updated_at is the revision observed by both sync and the header cache.
-CREATE FUNCTION ingest.bump_plugin_revision() RETURNS trigger
+CREATE FUNCTION ingest.bump_connected_account_revision() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     NEW.updated_at := greatest(clock_timestamp(), OLD.updated_at + interval '1 microsecond');
     RETURN NEW;
 END;
 $$;
-CREATE TRIGGER bump_plugin_revision BEFORE UPDATE ON ingest.plugins
-FOR EACH ROW EXECUTE FUNCTION ingest.bump_plugin_revision();
+CREATE TRIGGER bump_connected_account_revision BEFORE UPDATE ON ingest.connected_accounts
+FOR EACH ROW EXECUTE FUNCTION ingest.bump_connected_account_revision();
 
--- A paused plugin opens no vault, also if the person approves afterwards. Another server, login or owner makes the
+-- A paused connected account opens no vault, also if the person approves afterwards. Another server, login or owner makes the
 -- list worthless too.
 CREATE FUNCTION ingest.end_password_sign_in() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    -- An UPDATE names these columns also when only the name of the plugin changes.
+    -- An UPDATE names these columns also when only the name of the connected account changes.
     other_vault boolean := (NEW.config, NEW.login, NEW.owner_user_id)
         IS DISTINCT FROM (OLD.config, OLD.login, OLD.owner_user_id);
 BEGIN
     IF other_vault OR NEW.enabled IS DISTINCT FROM OLD.enabled THEN
-        DELETE FROM ingest.password_sign_ins WHERE plugin_id = NEW.id;
+        DELETE FROM ingest.password_sign_ins WHERE connected_account_id = NEW.id;
     END IF;
     IF other_vault THEN
-        DELETE FROM ingest.password_lists WHERE plugin_id = NEW.id;
+        DELETE FROM ingest.password_lists WHERE connected_account_id = NEW.id;
     END IF;
     RETURN NULL;
 END;
 $$;
-CREATE TRIGGER end_password_sign_in AFTER UPDATE OF enabled, config, login, owner_user_id ON ingest.plugins
+CREATE TRIGGER end_password_sign_in AFTER UPDATE OF enabled, config, login, owner_user_id ON ingest.connected_accounts
 FOR EACH ROW EXECUTE FUNCTION ingest.end_password_sign_in();
 
 -- mcp.setup_drafts has row security and no policy, so only its owner can use it.

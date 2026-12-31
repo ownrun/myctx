@@ -56,7 +56,7 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 #[case::version_uuid(ValidationError::from(VersionUuidError::NilUuid))]
 #[case::record_or_version_uuid(ValidationError::from(RecordOrVersionUuidError::NilUuid))]
 #[case::upload_uuid(ValidationError::from(UploadUuidError::NilUuid))]
-#[case::plugin_uuid(ValidationError::from(PluginUuidError::NilUuid))]
+#[case::connected_account_uuid(ValidationError::from(ConnectedAccountUuidError::NilUuid))]
 #[case::session_uuid(ValidationError::from(SessionUuidError::NilUuid))]
 #[case::question_uuid(ValidationError::from(QuestionUuidError::NilUuid))]
 #[case::call_uuid(ValidationError::from(CallUuidError::NilUuid))]
@@ -83,8 +83,10 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 #[case::imap_uid(ValidationError::from(ImapUidError::Zero))]
 #[case::imap_uid_validity(ValidationError::from(ImapUidValidityError::Zero))]
 #[case::paperless_doc_id(ValidationError::from(PaperlessDocIdError::OutOfRange { min: 1, max: PaperlessDocId::MAX, actual: 0 }))]
-#[case::plugin_name(ValidationError::from(PluginNameError::Empty))]
-#[case::plugin_prefix(ValidationError::from(PluginPrefixError::InvalidFormat))]
+#[case::connected_account_name(ValidationError::from(ConnectedAccountNameError::Empty))]
+#[case::connected_account_prefix(ValidationError::from(
+    ConnectedAccountPrefixError::InvalidFormat
+))]
 #[case::upload_filename(ValidationError::from(UploadFilenameError::Empty))]
 #[case::short_description(ValidationError::from(ShortDescriptionError::ControlCharacters))]
 #[case::sha256_hex(ValidationError::from(Sha256HexError::InvalidHexCharacters))]
@@ -196,14 +198,14 @@ fn validated_string_newtypes_support_direct_str_partial_eq_and_uniform_traits() 
     assert_string_newtype_ergonomics(AuditReason::try_new("cleanup")?, "cleanup");
     assert_string_newtype_ergonomics(LinkRelation::try_new("related_to")?, "related_to");
     assert_string_newtype_ergonomics(ImapFolder::try_new("INBOX")?, "INBOX");
-    assert_string_newtype_ergonomics(PluginName::try_new("Main Mail")?, "Main Mail");
+    assert_string_newtype_ergonomics(ConnectedAccountName::try_new("Main Mail")?, "Main Mail");
     assert_string_newtype_ergonomics(UploadFilename::try_new("doc.pdf")?, "doc.pdf");
     assert_string_newtype_ergonomics(ShortDescription::try_new("Shared docs")?, "Shared docs");
     assert_string_newtype_ergonomics(Sha256Hex::try_new(hex64)?, hex64);
     assert_string_newtype_ergonomics(title, "Passport");
     assert_string_newtype_ergonomics(AgentName::try_new("Assistant")?, "Assistant");
     assert_string_newtype_ergonomics(AgentId::try_new(hex64)?, hex64);
-    assert_string_newtype_ergonomics(PluginPrefix::try_new("01234567")?, "01234567");
+    assert_string_newtype_ergonomics(ConnectedAccountPrefix::try_new("01234567")?, "01234567");
     assert_string_newtype_ergonomics(StoreName::try_new("primary")?, "primary");
     assert_string_newtype_ergonomics(S3Bucket::try_new("my-bucket")?, "my-bucket");
     assert_string_newtype_ergonomics(S3Prefix::try_new("prod/blobs")?, "prod/blobs");

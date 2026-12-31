@@ -21,7 +21,7 @@ myctx-access = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-console-api = { workspace = true }
 myctx-identity = { workspace = true }
-myctx-plugin-host = { workspace = true }
+myctx-connector-host = { workspace = true }
 myctx-records = { workspace = true }
 myctx-search = { workspace = true }
 myctx-secret = { workspace = true }
@@ -43,8 +43,8 @@ uuid = { workspace = true }
 [dev-dependencies]
 myctx-blobs = { workspace = true }
 myctx-db = { workspace = true }
-myctx-plugin-imap = { workspace = true }
-myctx-plugin-paperless = { workspace = true }
+myctx-connector-imap = { workspace = true }
+myctx-connector-paperless = { workspace = true }
 myctx-schema-tests = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-test-basics = { workspace = true }

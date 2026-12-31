@@ -72,7 +72,7 @@ INSERT INTO open VALUES
   -- The server calls these with an identity or a claim of its own.
   ('context.assert_upload_publishable(uuid,text)'), ('context.lock_embedding_claim(uuid,uuid,text)'),
   ('context.note_upload_published(uuid,uuid)'),
-  ('context.lock_sync_plugin(uuid,timestamp with time zone,text,jsonb)'), ('context.mail_is_known(text[])'),
+  ('context.lock_sync_connected_account(uuid,timestamp with time zone,text,jsonb)'), ('context.mail_is_known(text[])'),
   ('context.deleted_imports(text[])'), ('context.imported(text[])'), ('context.mails_to_update(uuid)'),
   ('context.sensitive_imports(text[],boolean,uuid)'),
   ('context.name_agent(text)'),

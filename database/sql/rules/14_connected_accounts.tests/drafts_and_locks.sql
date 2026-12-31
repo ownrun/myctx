@@ -1,4 +1,4 @@
--- Setup drafts, and the lock that a sync takes on its plugin.
+-- Setup drafts, and the lock that a sync takes on its connected account.
 BEGIN;
 INSERT INTO context.users (username) VALUES ('links_a'), ('links_b');
 DO $$
@@ -25,26 +25,26 @@ BEGIN
     RESET ROLE;
     PERFORM set_config('myctx.user_id',a::text,true);
     INSERT INTO context.agents (user_id,agent_id,default_name) VALUES (a,repeat('a',64),'Helper');
-    INSERT INTO ingest.plugins(owner_user_id,name,kind,config,login)
+    INSERT INTO ingest.connected_accounts(owner_user_id,name,kind,config,login)
         VALUES (a,'Mail','imap','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id,updated_at INTO src,revision;
     SET LOCAL myctx.actor='email-sync';
     SET LOCAL myctx.scopes='context:read,context:write';
     SET LOCAL ROLE myctx_user;
-    ASSERT context.lock_sync_plugin(src,revision,'INBOX',NULL);
+    ASSERT context.lock_sync_connected_account(src,revision,'INBOX',NULL);
     -- The sync works for the person, also if an assistant started it.
     PERFORM set_config('myctx.agent_id',repeat('a',64),true);
     ASSERT context.has_scope('context:write'), 'the rights of the assistant';
-    ASSERT NOT context.lock_sync_plugin(src,revision,'INBOX',NULL), 'an assistant asks for the place of a sync';
+    ASSERT NOT context.lock_sync_connected_account(src,revision,'INBOX',NULL), 'an assistant asks for the place of a sync';
     SET LOCAL myctx.agent_id='';
     RESET ROLE;
-    INSERT INTO ingest.sync_places(plugin_id,part,place) VALUES(src,'INBOX','{"last": 12}');
-    ASSERT NOT context.lock_sync_plugin(src,revision,'INBOX',NULL);
-    ASSERT NOT context.lock_sync_plugin(src,revision,'INBOX','{"last": 11}');
-    ASSERT context.lock_sync_plugin(src,revision,'INBOX','{"last": 12}');
-    ASSERT context.lock_sync_plugin(src,revision,'Sent',NULL);
-    UPDATE ingest.plugins SET name='New mailbox' WHERE id=src;
-    DELETE FROM ingest.sync_places WHERE plugin_id=src;
-    ASSERT NOT context.lock_sync_plugin(src,revision,'INBOX',NULL);
+    INSERT INTO ingest.sync_places(connected_account_id,part,place) VALUES(src,'INBOX','{"last": 12}');
+    ASSERT NOT context.lock_sync_connected_account(src,revision,'INBOX',NULL);
+    ASSERT NOT context.lock_sync_connected_account(src,revision,'INBOX','{"last": 11}');
+    ASSERT context.lock_sync_connected_account(src,revision,'INBOX','{"last": 12}');
+    ASSERT context.lock_sync_connected_account(src,revision,'Sent',NULL);
+    UPDATE ingest.connected_accounts SET name='New mailbox' WHERE id=src;
+    DELETE FROM ingest.sync_places WHERE connected_account_id=src;
+    ASSERT NOT context.lock_sync_connected_account(src,revision,'INBOX',NULL);
 END;
 $$;
 ROLLBACK;

@@ -9,8 +9,8 @@ use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
 use myctx_types::{
-    ArchivedFilter, DocumentSortOrder as SortOrder, FileKind, MAX_QUERY_CHARS, OriginFilter,
-    PluginPrefix, RecordKind, RecordPrefix, RecordUuid, SpaceName, Username,
+    ArchivedFilter, ConnectedAccountPrefix, DocumentSortOrder as SortOrder, FileKind,
+    MAX_QUERY_CHARS, OriginFilter, RecordKind, RecordPrefix, RecordUuid, SpaceName, Username,
 };
 use sqlx::Row;
 use sqlx::postgres::PgArguments;
@@ -50,7 +50,7 @@ pub struct RecordFilter {
     pub sensitive: Option<bool>,
     /// Only documents, because files come from no mailbox.
     pub origin: Option<OriginFilter>,
-    pub plugin_prefix: Option<PluginPrefix>,
+    pub connected_account_prefix: Option<ConnectedAccountPrefix>,
     pub shared_with: Option<SharedWith>,
 }
 
@@ -96,7 +96,7 @@ impl RecordFilter {
             attached: None,
             sensitive: None,
             origin: None,
-            plugin_prefix: None,
+            connected_account_prefix: None,
         } = self
         else {
             return false;
@@ -417,9 +417,9 @@ fn bind_filter<'q>(
         .bind(filter.origin.map(OriginFilter::as_str))
         .bind(
             filter
-                .plugin_prefix
+                .connected_account_prefix
                 .as_ref()
-                .map(PluginPrefix::email_external_key_prefix),
+                .map(ConnectedAccountPrefix::email_external_key_prefix),
         )
         .bind(filter.shared_with.as_ref().map(|with| match with {
             SharedWith::Me => "",

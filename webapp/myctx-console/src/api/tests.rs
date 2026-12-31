@@ -1,17 +1,17 @@
 use myctx_console_api::access::{AgentRecordsQuery, CirclesListResponse};
+use myctx_console_api::connected_accounts::{
+    ConnectedAccountForm, ConnectedAccountPayload, ItemImportPayload, ItemPreviewPayload,
+    ItemSearchPayload, ItemsPayload,
+};
 use myctx_console_api::endpoint::Method;
 use myctx_console_api::endpoints;
-use myctx_console_api::plugins::{
-    ItemImportPayload, ItemPreviewPayload, ItemSearchPayload, ItemsPayload, PluginForm,
-    PluginPayload,
-};
 use myctx_console_api::records::DocumentDetailQuery;
 use myctx_console_api::search::{ArchivedFilter, RecordsQuery};
 use myctx_types::{
     AgentId, AuditReason, BitwardenClientId, BitwardenClientSecret, BitwardenLogin,
-    BitwardenSettings, CircleName, DocumentSortOrder, FileKind, OriginFilter, PluginItem,
-    PluginName, PluginPrefix, PluginUuid, RecordKind, RecordPrefix, RecordUuid, SpaceName, TextOf,
-    UploadUuid,
+    BitwardenSettings, CircleName, ConnectedAccountItem, ConnectedAccountName,
+    ConnectedAccountPrefix, ConnectedAccountUuid, DocumentSortOrder, FileKind, OriginFilter,
+    RecordKind, RecordPrefix, RecordUuid, SpaceName, TextOf, UploadUuid,
 };
 
 use super::error::Effect;
@@ -35,7 +35,7 @@ fn lists_and_documents_send_all_fields() -> anyhow::Result<()> {
         attached: Some(false),
         sensitive: Some(true),
         origin: Some(OriginFilter::Email),
-        plugin_prefix: Some(PluginPrefix::try_new("deadbeef")?),
+        connected_account_prefix: Some(ConnectedAccountPrefix::try_new("deadbeef")?),
         sort: Some(DocumentSortOrder::Updated),
         shared_with: Some(SpaceName::try_new("bob")?),
         limit: Some(50),
@@ -57,7 +57,7 @@ fn lists_and_documents_send_all_fields() -> anyhow::Result<()> {
         "attached=0",
         "sensitive=1",
         "origin=email",
-        "plugin_prefix=deadbeef",
+        "connected_account_prefix=deadbeef",
         "sort=updated",
         "shared_with=bob",
         "limit=50",
@@ -191,19 +191,22 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
     );
     assert!(unlink_call.request().requires_csrf());
 
-    // External plugins & feed calls: verify all 18 endpoints' methods, paths, route groups, effects, and CSRF.
-    let src_id = PluginUuid::from_non_nil(uuid::Uuid::from_u128(0xABCD))?;
-    let draft_call = api.consume_plugin_draft("tok/123");
+    // External connected accounts & feed calls: verify all 18 endpoints' methods, paths, route groups, effects, and CSRF.
+    let src_id = ConnectedAccountUuid::from_non_nil(uuid::Uuid::from_u128(0xABCD))?;
+    let draft_call = api.consume_connected_account_draft("tok/123");
     assert_eq!(draft_call.request().method(), Method::Get);
-    assert_eq!(draft_call.request().path(), "/api/plugins/draft/tok%2F123");
+    assert_eq!(
+        draft_call.request().path(),
+        "/api/connected-accounts/draft/tok%2F123"
+    );
     assert_eq!(draft_call.request().group(), RouteGroup::Api);
     assert_eq!(draft_call.request().effect_kind(), Effect::Mutation);
     assert!(!draft_call.request().requires_csrf());
 
-    let payload = PluginPayload {
-        name: PluginName::try_new("Passwords")?,
+    let payload = ConnectedAccountPayload {
+        name: ConnectedAccountName::try_new("Passwords")?,
         enabled: true,
-        system: PluginForm::Bitwarden {
+        system: ConnectedAccountForm::Bitwarden {
             settings: BitwardenSettings {
                 base_url: "https://vault.example.com".to_string(),
             },
@@ -214,57 +217,57 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
             },
         },
     };
-    let create_src = api.create_plugin(&payload);
+    let create_src = api.create_connected_account(&payload);
     assert_eq!(create_src.request().method(), Method::Post);
-    assert_eq!(create_src.request().path(), "/api/plugins");
+    assert_eq!(create_src.request().path(), "/api/connected-accounts");
     assert_eq!(create_src.request().group(), RouteGroup::Api);
     assert_eq!(create_src.request().effect_kind(), Effect::Mutation);
     assert!(create_src.request().requires_csrf());
 
-    let update_src = api.update_plugin(src_id, &payload);
+    let update_src = api.update_connected_account(src_id, &payload);
     assert_eq!(update_src.request().method(), Method::Put);
     assert_eq!(
         update_src.request().path(),
-        format!("/api/plugins/{src_id}")
+        format!("/api/connected-accounts/{src_id}")
     );
     assert_eq!(update_src.request().group(), RouteGroup::Api);
     assert!(update_src.request().requires_csrf());
 
-    let delete_src = api.delete_plugin(src_id);
+    let delete_src = api.delete_connected_account(src_id);
     assert_eq!(delete_src.request().method(), Method::Delete);
     assert_eq!(
         delete_src.request().path(),
-        format!("/api/plugins/{src_id}")
+        format!("/api/connected-accounts/{src_id}")
     );
     assert_eq!(delete_src.request().group(), RouteGroup::Api);
     assert!(delete_src.request().requires_csrf());
 
-    let toggle_src = api.toggle_plugin(src_id);
+    let toggle_src = api.toggle_connected_account(src_id);
     assert_eq!(toggle_src.request().method(), Method::Post);
     assert_eq!(
         toggle_src.request().path(),
-        format!("/api/plugins/{src_id}/toggle")
+        format!("/api/connected-accounts/{src_id}/toggle")
     );
     assert_eq!(toggle_src.request().group(), RouteGroup::Api);
     assert!(toggle_src.request().requires_csrf());
 
-    let test_call = api.test_plugin(src_id);
+    let test_call = api.test_connected_account(src_id);
     assert_eq!(
         test_call.request().path(),
-        format!("/api/plugins/{src_id}/test")
+        format!("/api/connected-accounts/{src_id}/test")
     );
     assert_eq!(test_call.request().group(), RouteGroup::Slow);
     assert_eq!(test_call.request().effect_kind(), Effect::Read);
 
-    let sync_call = api.sync_plugin(src_id);
+    let sync_call = api.sync_connected_account(src_id);
     assert_eq!(
         sync_call.request().path(),
-        format!("/api/plugins/{src_id}/sync")
+        format!("/api/connected-accounts/{src_id}/sync")
     );
     assert_eq!(sync_call.request().group(), RouteGroup::Slow);
     assert_eq!(sync_call.request().effect_kind(), Effect::Mutation);
 
-    let item = PluginItem::try_new("WyJhIl0")?;
+    let item = ConnectedAccountItem::try_new("WyJhIl0")?;
     let items = ItemsPayload {
         items: vec![item.clone()],
     };
@@ -287,27 +290,34 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
     };
     fn check<T>(call: &ApiCall<T>, action: &str, effect: Effect) {
         let request = call.request();
-        assert_eq!(request.path(), format!("/api/plugins/items/{action}"));
+        assert_eq!(
+            request.path(),
+            format!("/api/connected-accounts/items/{action}")
+        );
         assert_eq!(request.method(), Method::Post);
         assert_eq!(request.group(), RouteGroup::Slow, "{action}");
         assert_eq!(request.effect_kind(), effect, "{action}");
         assert!(request.requires_csrf(), "{action}");
     }
-    let search = api.search_plugin_items(&ItemSearchPayload::default());
+    let search = api.search_account_items(&ItemSearchPayload::default());
     check(&search, "search", Effect::Read);
-    check(&api.preview_plugin_item(&preview), "preview", Effect::Read);
     check(
-        &api.import_plugin_items(&import),
+        &api.preview_connected_account_item(&preview),
+        "preview",
+        Effect::Read,
+    );
+    check(
+        &api.import_account_items(&import),
         "import",
         Effect::Mutation,
     );
     check(
-        &api.dismiss_plugin_items(&items),
+        &api.dismiss_connected_account_items(&items),
         "dismiss",
         Effect::Mutation,
     );
     check(
-        &api.undismiss_plugin_items(&items),
+        &api.undismiss_connected_account_items(&items),
         "undismiss",
         Effect::Mutation,
     );

@@ -190,9 +190,9 @@ async fn single_shot_upload_route_auth_and_capabilities() -> anyhow::Result<()> 
 
 #[rstest::rstest]
 #[case::nothing(json!({}), "/")]
-#[case::return_to(json!({"return_to": "/?tab=plugins"}), "/?tab=plugins")]
+#[case::return_to(json!({"return_to": "/?tab=connected-accounts"}), "/?tab=connected-accounts")]
 #[case::old_name(json!({"next": "/?tab=auth"}), "/?tab=auth")]
-#[case::return_to_wins(json!({"return_to": "/?tab=plugins", "next": "/?tab=auth"}), "/?tab=plugins")]
+#[case::return_to_wins(json!({"return_to": "/?tab=connected-accounts", "next": "/?tab=auth"}), "/?tab=connected-accounts")]
 #[case::other_site(json!({"next": "//example.com"}), "/")]
 fn a_sign_in_returns_to_the_page_in_the_address(
     #[case] query: serde_json::Value,

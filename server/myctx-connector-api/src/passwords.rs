@@ -6,7 +6,7 @@ use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{Connection, PluginError};
+use crate::{Connection, ConnectorError};
 
 /// A password manager. It opens nothing before the person approved it on their phone, and each approval works once.
 pub trait Passwords: Send + Sync {
@@ -15,14 +15,14 @@ pub trait Passwords: Send + Sync {
         &'a self,
         connection: &'a Connection<'a>,
         secret: Option<WantedSecret>,
-    ) -> BoxFuture<'a, Result<Started, PluginError>>;
+    ) -> BoxFuture<'a, Result<Started, ConnectorError>>;
 
     /// Ask once if the person answered. The other server limits how often it can be asked.
     fn poll<'a>(
         &'a self,
         connection: &'a Connection<'a>,
         sign_in: &'a SignIn,
-    ) -> BoxFuture<'a, Result<Answer, PluginError>>;
+    ) -> BoxFuture<'a, Result<Answer, ConnectorError>>;
 
     /// Read what the items are called. Delete the saved [`SignIn`] before, so that nobody uses it twice.
     fn list<'a>(
@@ -30,7 +30,7 @@ pub trait Passwords: Send + Sync {
         connection: &'a Connection<'a>,
         sign_in: SignIn,
         approval: Approval,
-    ) -> BoxFuture<'a, Result<PasswordList, PluginError>>;
+    ) -> BoxFuture<'a, Result<PasswordList, ConnectorError>>;
 
     /// Read the secret that the [`SignIn`] was made for. Delete the saved one before, as for [`Self::list`].
     fn reveal<'a>(
@@ -38,7 +38,7 @@ pub trait Passwords: Send + Sync {
         connection: &'a Connection<'a>,
         sign_in: SignIn,
         approval: Approval,
-    ) -> BoxFuture<'a, Result<Revealed, PluginError>>;
+    ) -> BoxFuture<'a, Result<Revealed, ConnectorError>>;
 }
 
 /// Which secret the person is asked for.
@@ -142,12 +142,12 @@ pub struct SecretInfo {
 }
 
 impl PasswordList {
-    pub fn to_bytes(&self) -> Result<SecretBytes, PluginError> {
+    pub fn to_bytes(&self) -> Result<SecretBytes, ConnectorError> {
         let json = serde_json::to_vec(self).context("the list has no JSON")?;
         Ok(json.into())
     }
 
-    pub fn from_bytes(bytes: &SecretBytes) -> Result<Self, PluginError> {
+    pub fn from_bytes(bytes: &SecretBytes) -> Result<Self, ConnectorError> {
         serde_json::from_slice(bytes.expose())
             .map_err(|_may_quote_names| anyhow::anyhow!("the saved list is damaged").into())
     }

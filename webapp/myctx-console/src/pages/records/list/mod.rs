@@ -47,7 +47,7 @@ use crate::ui::{
 pub fn RecordsView(
     api: ConsoleApi,
     overview: Signal<Option<ContentOverviewResponse>>,
-    plugins_enabled: bool,
+    connectors_enabled: bool,
     filter: Signal<ListFilter>,
     uploads: UploadCapabilitiesView,
     user_id: UserId,
@@ -602,7 +602,7 @@ pub fn RecordsView(
         effective_sort,
         overview,
         related_tags,
-        plugins_enabled,
+        connectors_enabled,
         filter_input_ref,
         set_keyword_filter_open,
         on_filter,
@@ -753,27 +753,27 @@ pub fn RecordsView(
                                     <EmptyState
                                         scene=MascotScene::Empty
                                         title="Nothing saved yet"
-                                        description=if plugins_enabled {
-                                            "Connect a plugin or MCP client."
+                                        description=if connectors_enabled {
+                                            "Add a connected account or MCP client."
                                         } else {
                                             "Connect an MCP client."
                                         }
                                     >
                                         <div class="quick-starts">
-                                            {plugins_enabled.then(|| view! {
+                                            {connectors_enabled.then(|| view! {
                                                 <button
                                                     type="button"
                                                     class="btn btn-primary"
                                                     on:click=move |_| {
-                                                        let _ = on_navigate.try_run(ConsoleRoute::Settings(SettingsRoute::plugins(None)));
+                                                        let _ = on_navigate.try_run(ConsoleRoute::Settings(SettingsRoute::connected_accounts(None)));
                                                     }
                                                 >
-                                                    "Connect a plugin"
+                                                    "Add a connected account"
                                                 </button>
                                             })}
                                             <button
                                                 type="button"
-                                                class=if plugins_enabled { "btn" } else { "btn btn-primary" }
+                                                class=if connectors_enabled { "btn" } else { "btn btn-primary" }
                                                 on:click=move |_| {
                                                     let _ = on_navigate.try_run(ConsoleRoute::Settings(SettingsRoute::account()));
                                                 }

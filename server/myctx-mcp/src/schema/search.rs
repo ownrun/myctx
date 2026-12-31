@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AclRole, ArchivedFilter, CircleName, FileKind, PageNumber, PluginKind, PluginUuid, RecordKind,
-    RecordLevel, RecordPrefix, RecordUuid, SyncMode, SyncPart, Username,
+    AclRole, ArchivedFilter, CircleName, ConnectedAccountUuid, ConnectorKind, FileKind, PageNumber,
+    RecordKind, RecordLevel, RecordPrefix, RecordUuid, SyncMode, SyncPart, Username,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -91,11 +91,11 @@ pub struct ExpiringDocumentSummary {
 }
 
 #[derive(Debug, Serialize)]
-pub struct OrientPluginSummary {
-    pub id: PluginUuid,
-    pub kind: PluginKind,
+pub struct OrientConnectedAccountSummary {
+    pub id: ConnectedAccountUuid,
+    pub kind: ConnectorKind,
     pub name: String,
-    /// Those that `search_plugin_items` can take, if it can filter this plugin.
+    /// Those that `search_account_items` can take, if it can filter this connected account.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folders: Option<Vec<SyncPart>>,
     pub sync_mode: SyncMode,
@@ -123,7 +123,7 @@ pub struct ConsolePages {
     pub trash: String,
     /// Missing if the server has them turned off.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub plugins: Option<String>,
+    pub connected_accounts: Option<String>,
     pub requests: String,
     pub assistants: String,
     /// What the assistants of the person changed.
@@ -164,14 +164,14 @@ pub struct OrientOutput {
     pub recent_records: Vec<RecentRecordSummary>,
     pub expiring_soon: Vec<ExpiringDocumentSummary>,
     pub expiring_has_more: bool,
-    /// Whether the person lets the assistant use mail and Paperless. Missing if the server has no plugins.
+    /// Whether the person lets the assistant use mail and Paperless. Missing if the server has no connected accounts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub use_plugins: Option<bool>,
     /// The same for password managers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub use_passwords: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub plugins: Option<Vec<OrientPluginSummary>>,
+    pub connected_accounts: Option<Vec<OrientConnectedAccountSummary>>,
     pub console_pages: ConsolePages,
 }
 

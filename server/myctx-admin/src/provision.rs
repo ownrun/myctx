@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use clap::Args;
 use hmac::{Hmac, KeyInit as _, Mac as _};
-use myctx_plugin_host::Plugins;
+use myctx_connector_host::Connectors;
 use myctx_secret::SecretText;
 use nutype::nutype;
 use sha2::{Digest as _, Sha256};
@@ -166,7 +166,7 @@ async fn set_up(
     Ok(())
 }
 
-pub async fn cmd_bootstrap(args: BootstrapArgs, plugins: &Plugins) -> Result<()> {
+pub async fn cmd_bootstrap(args: BootstrapArgs, connected_accounts: &Connectors) -> Result<()> {
     anyhow::ensure!(
         !args.host.is_empty()
             && !args.host.contains(['/', '@', ',', '?'])
@@ -255,7 +255,7 @@ pub async fn cmd_bootstrap(args: BootstrapArgs, plugins: &Plugins) -> Result<()>
         .context("runtime login failed")?
         .close()
         .await?;
-    cmd_migrate(&pool, &args.keys, plugins).await?;
+    cmd_migrate(&pool, &args.keys, connected_accounts).await?;
     cmd_check(&pool).await?;
     pool.close().await;
     println!("Database bootstrap complete.");

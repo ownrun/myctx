@@ -6,28 +6,30 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::PluginError;
+use crate::ConnectorError;
 
-/// Where to find one thing in the other system, such as a message. Only the plugin knows what is in it. Assistants and
+/// Where to find one thing in the other system, such as a message. Only the connector knows what is in it. Assistants and
 /// the console send it back, so anybody can change it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ItemRef(Value);
 
 impl ItemRef {
-    pub fn of(item: &impl Serialize) -> Result<Self, PluginError> {
+    pub fn of(item: &impl Serialize) -> Result<Self, ConnectorError> {
         let json = serde_json::to_value(item).context("the reference has no JSON")?;
         Ok(Self(json))
     }
 
-    pub fn read<T: DeserializeOwned>(&self) -> Result<T, PluginError> {
+    pub fn read<T: DeserializeOwned>(&self) -> Result<T, ConnectorError> {
         T::deserialize(&self.0).map_err(|err| {
-            PluginError::Invalid(format!("This is not an item of this plugin: {err}."))
+            ConnectorError::Invalid(format!(
+                "This is not an item of this connected_account: {err}."
+            ))
         })
     }
 }
 
-/// What to list. The folder, the sender and the dates are only for a plugin with [`crate::Items::can_filter`].
+/// What to list. The folder, the sender and the dates are only for a connector with [`crate::Items::can_filter`].
 #[derive(Clone, Default)]
 pub struct Query {
     pub folder: Option<SyncPart>,

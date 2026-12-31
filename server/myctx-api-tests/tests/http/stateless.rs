@@ -41,7 +41,7 @@ fn replica_app(
         pools: pools.clone(),
         oauth: env.oauth.clone(),
         files: files.clone(),
-        plugins: None,
+        connected_accounts: None,
     })
 }
 

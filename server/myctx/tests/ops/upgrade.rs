@@ -10,7 +10,7 @@ use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_schema_tests::{describe, isolated};
 use myctx_sealing::{LoginPlace, SealedKey, SealedValue};
 use myctx_test_basics::TestTempDir;
-use myctx_types::{PluginUuid, RecordUuid, UserId, VersionUuid};
+use myctx_types::{ConnectedAccountUuid, RecordUuid, UserId, VersionUuid};
 use sqlx::Executor as _;
 
 use crate::cli::cli_with;
@@ -180,7 +180,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         .await?;
         assert_eq!((title.as_str(), sensitive, text.as_str()), ("Home Wi-Fi", true, ""));
         let (login, mom): (Vec<u8>, uuid::Uuid) =
-            sqlx::query_as("SELECT login, owner_user_id FROM ingest.plugins")
+            sqlx::query_as("SELECT login, owner_user_id FROM ingest.connected_accounts")
                 .fetch_one(&db.admin)
                 .await?;
         // The restore key alone opens everything.
@@ -202,7 +202,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         let description = key.open_upload(VersionUuid::parse(UPLOAD)?, &SealedValue::try_new(sealed)?)?;
         assert_eq!((readable.as_str(), description.as_ref().expose()), ("", "DEMO-upload"));
         let place = LoginPlace {
-            plugin: PluginUuid::parse(SOURCE)?,
+            connected_account: ConnectedAccountUuid::parse(SOURCE)?,
             owner: UserId::from_non_nil(mom)?,
             endpoint: "imap:imap.example.com:993:implicit",
             part: None,

@@ -3,17 +3,18 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::plugins::{
+use myctx_console_api::connected_accounts::{
     EmailFeedHitView, EmailImportStatusWire, EmailThreadMemberView, ImportEmailStatusWire,
     ItemImportPayload, ItemPreviewPayload, ItemPreviewView, ItemSearchPayload, ItemsPayload,
 };
-use myctx_types::{ImapFolder, PluginItem, RecordUuid, SpaceName};
+use myctx_types::{ConnectedAccountItem, ImapFolder, RecordUuid, SpaceName};
 
 use super::model::{
     CustomImportFields, CustomImportInput, DEFAULT_PREVIEW_BODY_CHARS, FeedToast, apply_statuses,
     apply_thread_import_result, build_custom_import_fields, chain_count,
     default_attachment_selection, has_new, items_to_import, items_with_status, left_out_note,
-    mails, merge_plugin_statuses, next_triage_candidate, recompute_thread_aggregate, same_mails,
+    mails, merge_connected_account_statuses, next_triage_candidate, recompute_thread_aggregate,
+    same_mails,
 };
 use super::state::FeedState;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -42,13 +43,13 @@ impl FeedState {
         if append && cursor.is_none() {
             return;
         }
-        if self.plugins.get_untracked().is_empty() {
+        if self.connected_accounts.get_untracked().is_empty() {
             let _ = self.feed_gen.next_token();
             self.set_loading.set(false);
             self.set_refreshing.set(false);
             self.set_loading_more.set(false);
             self.set_all_messages.set(Vec::new());
-            self.set_plugin_statuses.set(Vec::new());
+            self.set_connected_account_statuses.set(Vec::new());
             self.set_next_cursor.set(None);
             return;
         }
@@ -79,13 +80,13 @@ impl FeedState {
             self.set_loading.set(true);
         }
 
-        let src_id = self.selected_plugin_id.get_untracked();
+        let src_id = self.selected_connected_account_id.get_untracked();
         let folder = self.selected_folder.get_untracked();
         let kind = self.selected_kind.get_untracked();
         let q = self.route_query.get_untracked();
 
         let payload = ItemSearchPayload {
-            plugin_id: src_id,
+            connected_account_id: src_id,
             kind: if src_id.is_none() { kind } else { None },
             folder: if src_id.is_some() {
                 ImapFolder::try_new(&folder).ok()
@@ -100,7 +101,7 @@ impl FeedState {
         };
 
         spawn_local(async move {
-            let res = client.search_plugin_items(&payload).await;
+            let res = client.search_account_items(&payload).await;
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
@@ -122,19 +123,21 @@ impl FeedState {
                 Ok(data) => {
                     let _ = self.set_next_cursor.try_set(data.next_cursor);
                     if append {
-                        let _ = self
-                            .set_plugin_statuses
-                            .try_update(|known| merge_plugin_statuses(known, data.plugins));
+                        let _ = self.set_connected_account_statuses.try_update(|known| {
+                            merge_connected_account_statuses(known, data.connected_accounts)
+                        });
                         let _ = self.set_all_messages.try_update(|existing| {
-                            let seen: HashSet<PluginItem> =
+                            let seen: HashSet<ConnectedAccountItem> =
                                 existing.iter().map(|m| m.item.clone()).collect();
                             let more = data.messages.into_iter();
                             existing.extend(more.filter(|m| !seen.contains(&m.item)));
-                            // Each plugin goes on from its own place, so the next page can have newer items.
+                            // Each connected account goes on from its own place, so the next page can have newer items.
                             existing.sort_by_key(|m| std::cmp::Reverse(m.date));
                         });
                     } else {
-                        let _ = self.set_plugin_statuses.try_set(data.plugins);
+                        let _ = self
+                            .set_connected_account_statuses
+                            .try_set(data.connected_accounts);
                         let still_selected = self.selected_key.get_untracked().is_some_and(|sel| {
                             let shown = self.selected_hit.get_untracked();
                             data.messages.iter().any(|new| {
@@ -159,7 +162,7 @@ impl FeedState {
         });
     }
 
-    pub(super) fn load_thread_member_preview(self, m_key: PluginItem) {
+    pub(super) fn load_thread_member_preview(self, m_key: ConnectedAccountItem) {
         if let Some(ItemPreviewView::Imap(cached)) =
             self.preview_cache.get_untracked().get(&m_key).cloned()
         {
@@ -191,7 +194,7 @@ impl FeedState {
             max_body_chars: Some(DEFAULT_PREVIEW_BODY_CHARS),
         };
         spawn_local(async move {
-            let res = client.preview_plugin_item(&req).await;
+            let res = client.preview_connected_account_item(&req).await;
             if !alive_tok.load(Ordering::Acquire)
                 || preview_gen_arc.load(Ordering::Acquire) != expected_seq
             {
@@ -305,7 +308,7 @@ impl FeedState {
             max_body_chars: Some(DEFAULT_PREVIEW_BODY_CHARS),
         };
         spawn_local(async move {
-            let res = client.preview_plugin_item(&req).await;
+            let res = client.preview_connected_account_item(&req).await;
             if !alive_tok.load(Ordering::Acquire) || preview_gen_arc.load(Ordering::Acquire) != seq
             {
                 return;
@@ -330,7 +333,7 @@ impl FeedState {
     }
 
     /// Change one row of the list.
-    fn update_hit(self, item: &PluginItem, change: impl Fn(&mut EmailFeedHitView)) {
+    fn update_hit(self, item: &ConnectedAccountItem, change: impl Fn(&mut EmailFeedHitView)) {
         // An answer that is still on its way does not know about the change.
         let _ = self.feed_mutation_rev.next_token();
         let _ = self.set_all_messages.try_update(|list| {
@@ -342,8 +345,8 @@ impl FeedState {
 
     fn update_imported(
         self,
-        hit: &PluginItem,
-        items: &[PluginItem],
+        hit: &ConnectedAccountItem,
+        items: &[ConnectedAccountItem],
         status: EmailImportStatusWire,
         document: RecordUuid,
         space: &SpaceName,
@@ -440,7 +443,7 @@ impl FeedState {
         }
 
         spawn_local(async move {
-            let res = client.import_plugin_items(&req).await;
+            let res = client.import_account_items(&req).await;
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
@@ -524,7 +527,7 @@ impl FeedState {
         self.set_mutating.set(true);
         self.set_action_error.set(None);
         spawn_local(async move {
-            let res = client.import_plugin_items(&req).await;
+            let res = client.import_account_items(&req).await;
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
@@ -653,7 +656,7 @@ impl FeedState {
         client: &ConsoleApi,
         hit: &EmailFeedHitView,
         dismiss: bool,
-    ) -> Result<Vec<PluginItem>, ApiClientError> {
+    ) -> Result<Vec<ConnectedAccountItem>, ApiClientError> {
         let items = if dismiss {
             items_with_status(hit, EmailImportStatusWire::New)
         } else {
@@ -661,9 +664,9 @@ impl FeedState {
         };
         let payload = ItemsPayload { items };
         let answer = if dismiss {
-            client.dismiss_plugin_items(&payload).await?
+            client.dismiss_connected_account_items(&payload).await?
         } else {
-            client.undismiss_plugin_items(&payload).await?
+            client.undismiss_connected_account_items(&payload).await?
         };
         self.update_hit(&hit.item, |msg| {
             apply_statuses(msg, &payload.items, &answer.import_statuses);
@@ -671,7 +674,10 @@ impl FeedState {
         Ok(payload.items)
     }
 
-    pub(super) fn run_undo_toast(self, rows: Vec<(PluginItem, Vec<PluginItem>)>) {
+    pub(super) fn run_undo_toast(
+        self,
+        rows: Vec<(ConnectedAccountItem, Vec<ConnectedAccountItem>)>,
+    ) {
         let Some(client) = self.api_store.try_get_value() else {
             return;
         };
@@ -686,7 +692,7 @@ impl FeedState {
 
             for (hit, items) in rows {
                 let payload = ItemsPayload { items };
-                let res = client.undismiss_plugin_items(&payload).await;
+                let res = client.undismiss_connected_account_items(&payload).await;
                 if !alive_tok.load(Ordering::Acquire) {
                     return;
                 }
@@ -789,7 +795,7 @@ impl FeedState {
                     let items = items_to_import(&hit);
                     let save_files = feed_of(hit.kind).and_then(|feed| feed.saves_files);
                     let req = import_payload(items.clone(), fields.clone(), save_files, None);
-                    let res = client.import_plugin_items(&req).await;
+                    let res = client.import_account_items(&req).await;
                     if !alive_tok.load(Ordering::Acquire) {
                         return;
                     }
@@ -875,7 +881,7 @@ impl FeedState {
 }
 
 fn import_payload(
-    items: Vec<PluginItem>,
+    items: Vec<ConnectedAccountItem>,
     fields: CustomImportFields,
     save_files: Option<bool>,
     attachment_indices: Option<Vec<usize>>,

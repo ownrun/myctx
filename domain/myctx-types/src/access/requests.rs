@@ -5,7 +5,7 @@ use uuid::Uuid;
 use super::{AclRole, AgentId, CircleAccess, CircleName, SpaceName};
 use crate::auth::Username;
 use crate::content::{RecordLevel, ShortDescription};
-use crate::ids::{PluginUuid, RecordUuid};
+use crate::ids::{ConnectedAccountUuid, RecordUuid};
 
 /// Who has access to a record, and which.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,7 +107,7 @@ pub enum AssistantAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AskedSecret {
-    pub plugin_id: PluginUuid,
+    pub connected_account_id: ConnectedAccountUuid,
     pub item_id: Uuid,
     pub key: String,
     /// Of the item in the saved list. The key of a custom field is its position, so after a change of the item it can
@@ -132,7 +132,7 @@ pub struct NewLimits {
     pub use_passwords: Option<bool>,
 }
 
-/// What "Use plugins" allows, for the switch in the console and for the page of a request.
+/// What "Use connected accounts" allows, for the switch in the console and for the page of a request.
 pub const USE_PLUGINS_ALLOWS: &str = "It can search and read everything in your mailboxes and Paperless servers, also in those that you connect later. It can import from them only as far as its level and sign-in allow. Mail can hold login codes, and anybody can send you one.";
 
 /// What "Use passwords" allows, for the same two places.

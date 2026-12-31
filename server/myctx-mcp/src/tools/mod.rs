@@ -1,6 +1,6 @@
 mod access;
+mod connected_accounts;
 mod passwords;
-mod plugins;
 mod records;
 mod search;
 #[cfg(test)]
@@ -14,7 +14,7 @@ use myctx_access::Access;
 use myctx_access::only_selected;
 use myctx_access::requests::{RequestAnswer, request_answer};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_plugin_host::{Connections, PluginsHandle};
+use myctx_connector_host::{ConnectedAccountsHandle, Connections};
 use myctx_records::Records;
 use myctx_records::changes::{Changes, ask_action};
 use myctx_search::Search;
@@ -29,8 +29,10 @@ use serde_json::json;
 pub use self::access::{
     create_approval_link, manage_assistant, manage_circle, manage_record_access,
 };
+pub use self::connected_accounts::{
+    get_account_item, import_account_items, manage_connected_account, search_account_items,
+};
 pub use self::passwords::{get_password, search_passwords};
-pub use self::plugins::{get_plugin_item, import_plugin_items, manage_plugin, search_plugin_items};
 pub use self::records::{get_record, manage_record, manage_record_links, save_record};
 pub use self::search::{orient, search_records};
 pub use self::transfers::{create_upload_link, upload_file};
@@ -48,7 +50,7 @@ pub struct ToolDeps {
     pub search: Search,
     pub connections: Connections,
     pub transfers: Arc<FileTransfers>,
-    pub plugins: Option<PluginsHandle>,
+    pub connected_accounts: Option<ConnectedAccountsHandle>,
 }
 
 /// What to do after a conflict.

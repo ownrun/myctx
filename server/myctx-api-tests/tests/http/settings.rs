@@ -24,8 +24,8 @@ pub fn app(env: &TestServer) -> Result<Router> {
     config.server.trash_days = 3;
     config.server.mcp_max_request_body_bytes = MAX_SAVE_BYTES;
     config.auth.sessions.fresh_auth_ttl = FreshAuthTtl::try_new(Duration::from_mins(4))?;
-    config.plugins.default_poll_interval = PollInterval::try_new(Duration::from_mins(7))?;
-    config.plugins.max_initial_messages = InitialMessages::try_new(40)?;
+    config.connectors.default_poll_interval = PollInterval::try_new(Duration::from_mins(7))?;
+    config.connectors.max_initial_messages = InitialMessages::try_new(40)?;
     app_with(env, Arc::new(config))
 }
 

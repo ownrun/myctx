@@ -14,16 +14,16 @@ use jsonwebtoken::jwk::{Jwk, KeyOperations, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use myctx_access::Access;
 use myctx_caller::AuthUser;
+use myctx_connector_host::Connections;
 use myctx_identity::audit::AuthAuditAction;
 use myctx_identity::options::{IntrospectionClientSecret, OAuthOptions};
 use myctx_identity::{OAuthState, SignIns};
-use myctx_plugin_host::Connections;
 use myctx_records::Records;
 use myctx_records::changes::Changes;
 use myctx_search::Search;
 use myctx_server::options::{http_options, oauth_options};
 use myctx_test_server::fixtures::TestServer;
-use myctx_test_server::mocks::{TEST_E2E_ES256_PEM, ed25519_test_key, mock_plugins};
+use myctx_test_server::mocks::{TEST_E2E_ES256_PEM, ed25519_test_key, mock_connectors};
 use myctx_types::{AuthScope, EffectiveScopes, OidcIssuer, ProviderRegistrationMode, UserId};
 use myctx_web_server::{Readiness, WebServer, router};
 use serde_json::{Value, json};
@@ -163,10 +163,10 @@ fn protected(env: &TestServer, options: OAuthOptions) -> Result<Router> {
         changes: Changes::new(pools.clone(), env.config.server.trash_days),
         search: Search::new(Arc::default(), pools.clone()),
         sign_ins: SignIns::new(pools.clone()),
-        connections: Connections::new(pools.clone(), mock_plugins()),
+        connections: Connections::new(pools.clone(), mock_connectors()),
         oauth: Arc::new(OAuthState::new(options, pools)?),
         files: env.files.clone(),
-        plugins: None,
+        connected_accounts: None,
         mcp: get(who),
         ready: Arc::new(|| {
             Box::pin(async {

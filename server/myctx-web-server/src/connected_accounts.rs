@@ -10,32 +10,37 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use myctx_caller::{AuthUser, ServiceError};
+use myctx_connector_host::Settings;
+use myctx_connector_host::draft::{ConnectedAccountDraft, DraftToken};
+use myctx_connector_host::store::{
+    ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
+    ConnectedAccountRecord, delete_connected_account_with_audit, get_user_connected_account,
+    list_user_connected_accounts, toggle_connected_account_enabled_with_audit,
+};
+use myctx_connector_host::sync::{
+    ConnectedAccountSyncEngine, PasswordAnswer, PasswordRequest, SavedPasswordList,
+    SyncAuditContext, SyncOutcome,
+};
 use myctx_console_api::DeletedResponse;
+pub use myctx_console_api::connected_accounts::{
+    ConnectedAccountDefaultsView, ConnectedAccountView,
+};
+use myctx_console_api::connected_accounts::{
+    ConnectedAccountDraftView, ConnectedAccountEnvelope, ConnectedAccountToggleResponse,
+    ConnectedAccountsListEnvelope, DraftEnvelope, ImapTestResponse, ItemImportPayload,
+    ItemPreviewPayload, ItemSearchPayload, ItemsPayload, ItemsStatusResponse,
+    PaperlessTestResponse, PasswordAnswerView, PasswordListResponse, PasswordListView,
+    PasswordRequestView, SyncOutcomeView, SyncResponse,
+};
 use myctx_console_api::endpoints;
-use myctx_console_api::plugins::{
-    DraftEnvelope, ImapTestResponse, ItemImportPayload, ItemPreviewPayload, ItemSearchPayload,
-    ItemsPayload, ItemsStatusResponse, PaperlessTestResponse, PasswordAnswerView,
-    PasswordListResponse, PasswordListView, PasswordRequestView, PluginDraftView, PluginEnvelope,
-    PluginToggleResponse, PluginsListEnvelope, SyncOutcomeView, SyncResponse,
-};
-pub use myctx_console_api::plugins::{PluginDefaultsView, PluginView};
 use myctx_identity::WebSessionUser;
-use myctx_plugin_host::Settings;
-use myctx_plugin_host::draft::{DraftToken, PluginDraft};
-use myctx_plugin_host::store::{
-    PluginAuditActor, PluginAuditMeta, PluginOwner, PluginRecord, delete_plugin_with_audit,
-    get_user_plugin, list_user_plugins, toggle_plugin_enabled_with_audit,
-};
-use myctx_plugin_host::sync::{
-    PasswordAnswer, PasswordRequest, PluginSyncEngine, SavedPasswordList, SyncAuditContext,
-    SyncOutcome,
-};
 use myctx_records::changes::open_request;
-use myctx_types::{AssistantAction, PluginKind, PluginSettings, SyncMode, UserId};
+use myctx_types::{AssistantAction, ConnectorKind, ConnectorSettings, SyncMode, UserId};
 use serde::de::DeserializeOwned;
 
 use self::input::{
-    PluginPayload, parse_item_import, parse_item_search, parse_plugin_payload, preview_limit,
+    ConnectedAccountPayload, parse_connected_account_payload, parse_item_import, parse_item_search,
+    preview_limit,
 };
 use self::views::{feed_view, imported_view, preview_view};
 use crate::ConsoleState;
@@ -53,32 +58,68 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
     use crate::session::protected;
 
     let slow = ConsoleRouter::new()
-        .on(endpoints::SEARCH_PLUGIN_ITEMS, post_api_search_items)
-        .on(endpoints::TEST_PLUGIN, post_api_test_plugin)
-        .on(endpoints::SYNC_PLUGIN, post_api_sync_plugin)
-        .on(endpoints::PREVIEW_PLUGIN_ITEM, post_api_preview_item)
-        .on(endpoints::IMPORT_PLUGIN_ITEMS, post_api_import_items)
+        .on(
+            endpoints::SEARCH_CONNECTED_ACCOUNT_ITEMS,
+            post_api_search_items,
+        )
+        .on(
+            endpoints::TEST_CONNECTED_ACCOUNT,
+            post_api_test_connected_account,
+        )
+        .on(
+            endpoints::SYNC_CONNECTED_ACCOUNT,
+            post_api_sync_connected_account,
+        )
+        .on(
+            endpoints::PREVIEW_CONNECTED_ACCOUNT_ITEM,
+            post_api_preview_item,
+        )
+        .on(
+            endpoints::IMPORT_CONNECTED_ACCOUNT_ITEMS,
+            post_api_import_items,
+        )
         .on(endpoints::REQUEST_PASSWORD_LIST, post_api_request_passwords)
         .on(endpoints::CHECK_PASSWORD_REQUEST, post_api_check_passwords)
         .on(endpoints::ASK_PHONE_FOR_PASSWORD, post_api_ask_phone)
         // An item whose list did not know its import key is fetched.
-        .on(endpoints::DISMISS_PLUGIN_ITEMS, post_api_dismiss_items)
-        .on(endpoints::UNDISMISS_PLUGIN_ITEMS, post_api_undismiss_items);
+        .on(
+            endpoints::DISMISS_CONNECTED_ACCOUNT_ITEMS,
+            post_api_dismiss_items,
+        )
+        .on(
+            endpoints::UNDISMISS_CONNECTED_ACCOUNT_ITEMS,
+            post_api_undismiss_items,
+        );
     let management = ConsoleRouter::new()
-        .on(endpoints::TAKE_PLUGIN_DRAFT, get_api_draft)
-        .on(endpoints::LIST_PLUGINS, get_api_plugins)
-        .on(endpoints::CREATE_PLUGIN, post_api_create_plugin)
-        .on(endpoints::UPDATE_PLUGIN, put_api_update_plugin)
-        .on(endpoints::DELETE_PLUGIN, delete_api_plugin)
-        .on(endpoints::TOGGLE_PLUGIN, post_api_toggle_plugin)
+        .on(endpoints::TAKE_CONNECTED_ACCOUNT_DRAFT, get_api_draft)
+        .on(
+            endpoints::LIST_CONNECTED_ACCOUNTS,
+            get_api_connected_accounts,
+        )
+        .on(
+            endpoints::CREATE_CONNECTED_ACCOUNT,
+            post_api_create_connected_account,
+        )
+        .on(
+            endpoints::UPDATE_CONNECTED_ACCOUNT,
+            put_api_update_connected_account,
+        )
+        .on(
+            endpoints::DELETE_CONNECTED_ACCOUNT,
+            delete_api_connected_account,
+        )
+        .on(
+            endpoints::TOGGLE_CONNECTED_ACCOUNT,
+            post_api_toggle_connected_account,
+        )
         .on(endpoints::GET_PASSWORD_LIST, get_api_passwords);
     let guard = |routes: ConsoleRouter| {
-        if state.plugins.is_some() {
+        if state.connected_accounts.is_some() {
             protected(routes, state).layer(DefaultBodyLimit::max(64 * 1024))
         } else {
             routes.route_layer(middleware::from_fn(
                 |_: axum::extract::Request, _: middleware::Next| async {
-                    plugins_disabled_response()
+                    connected_accounts_disabled_response()
                 },
             ))
         }
@@ -91,15 +132,18 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
     ))
 }
 
-fn plugin_view(src: &PluginRecord, username: Option<String>) -> Result<PluginView, ServiceError> {
-    Ok(PluginView {
+fn connected_account_view(
+    src: &ConnectedAccountRecord,
+    username: Option<String>,
+) -> Result<ConnectedAccountView, ServiceError> {
+    Ok(ConnectedAccountView {
         id: src.id,
         name: src.name.as_str().to_string(),
         username: username.unwrap_or_default(),
         settings: match src.kind {
-            PluginKind::Imap => PluginSettings::Imap(read_settings(&src.settings)?),
-            PluginKind::Paperless => PluginSettings::Paperless(read_settings(&src.settings)?),
-            PluginKind::Bitwarden => PluginSettings::Bitwarden(read_settings(&src.settings)?),
+            ConnectorKind::Imap => ConnectorSettings::Imap(read_settings(&src.settings)?),
+            ConnectorKind::Paperless => ConnectorSettings::Paperless(read_settings(&src.settings)?),
+            ConnectorKind::Bitwarden => ConnectorSettings::Bitwarden(read_settings(&src.settings)?),
         },
         enabled: src.enabled,
         last_sync_at: src.last_sync_at,
@@ -115,9 +159,9 @@ fn read_settings<T: DeserializeOwned>(settings: &Settings) -> Result<T, ServiceE
     T::deserialize(&settings.saved).map_err(|err| ServiceError::Internal(err.into()))
 }
 
-fn plugin_draft_view(draft: PluginDraft) -> PluginDraftView {
-    PluginDraftView {
-        plugin_id: draft.plugin_id,
+fn connected_account_draft_view(draft: ConnectedAccountDraft) -> ConnectedAccountDraftView {
+    ConnectedAccountDraftView {
+        connected_account_id: draft.connected_account_id,
         kind: draft.kind,
         name: draft.name,
         base_url: draft.base_url,
@@ -130,7 +174,7 @@ fn plugin_draft_view(draft: PluginDraft) -> PluginDraftView {
 
 fn sync_outcome_view(o: &SyncOutcome) -> SyncOutcomeView {
     SyncOutcomeView {
-        plugin_name: o.plugin_name.as_str().to_string(),
+        connected_account_name: o.connected_account_name.as_str().to_string(),
         owner_role: o.owner_role.clone(),
         fetched_messages: o.fetched_messages,
         imported_documents: o.imported_documents,
@@ -140,49 +184,52 @@ fn sync_outcome_view(o: &SyncOutcome) -> SyncOutcomeView {
     }
 }
 
-fn plugin_username(sync: &PluginSyncEngine, src: &PluginRecord) -> Option<String> {
-    sync.plugin_username(src)
+fn connected_account_username(
+    sync: &ConnectedAccountSyncEngine,
+    src: &ConnectedAccountRecord,
+) -> Option<String> {
+    sync.connected_account_username(src)
         .unwrap_or_else(|_| Some("(unable to decrypt username)".to_string()))
 }
 
 fn ui_sync_audit(auth: &AuthUser) -> SyncAuditContext<'_> {
     SyncAuditContext {
-        actor: PluginAuditActor::Ui,
+        actor: ConnectedAccountAuditActor::Ui,
         auth_key_id: None,
         session_jti: auth.caller.credential_id(),
     }
 }
 
-fn ui_audit(auth: &AuthUser) -> PluginAuditMeta<'_> {
-    PluginAuditMeta {
-        actor: PluginAuditActor::Ui,
+fn ui_audit(auth: &AuthUser) -> ConnectedAccountAuditMeta<'_> {
+    ConnectedAccountAuditMeta {
+        actor: ConnectedAccountAuditActor::Ui,
         auth_key_id: None,
         session_jti: auth.caller.credential_id(),
         enc_key_id: None,
     }
 }
 
-fn plugins_disabled_response() -> Response {
+fn connected_accounts_disabled_response() -> Response {
     api_error(
         StatusCode::NOT_FOUND,
-        "Plugins are not enabled on this server.",
+        "Connected accounts are not enabled on this server.",
     )
 }
 
-fn require_sync(state: &ConsoleState) -> Result<&Arc<PluginSyncEngine>, ApiErr> {
+fn require_sync(state: &ConsoleState) -> Result<&Arc<ConnectedAccountSyncEngine>, ApiErr> {
     state
-        .plugins
+        .connected_accounts
         .as_ref()
         .map(|s| &s.sync)
-        .ok_or_else(|| plugins_disabled_response().into())
+        .ok_or_else(|| connected_accounts_disabled_response().into())
 }
 
-fn plugin_not_found() -> ApiErr {
-    api_error(StatusCode::NOT_FOUND, "Plugin not found.").into()
+fn connected_account_not_found() -> ApiErr {
+    api_error(StatusCode::NOT_FOUND, "Connected account not found.").into()
 }
 
 pub fn invalidate_feed_cache(state: &ConsoleState, user_id: UserId) {
-    if let Some(services) = &state.plugins {
+    if let Some(services) = &state.connected_accounts {
         services.sync.invalidate_feed_cache(user_id);
     }
 }
@@ -193,14 +240,14 @@ async fn get_api_draft(
     Session(session): Session,
 ) -> ApiResult {
     state
-        .plugins
+        .connected_accounts
         .as_ref()
-        .ok_or_else(plugins_disabled_response)?;
-    match PluginDraft::consume(&state.connections, session.user_id, &tok).await? {
+        .ok_or_else(connected_accounts_disabled_response)?;
+    match ConnectedAccountDraft::consume(&state.connections, session.user_id, &tok).await? {
         Some(draft) => Ok(api_json(
             StatusCode::OK,
             &DraftEnvelope {
-                draft: plugin_draft_view(draft),
+                draft: connected_account_draft_view(draft),
             },
         )),
         None => Err(api_error(
@@ -211,133 +258,148 @@ async fn get_api_draft(
     }
 }
 
-pub async fn load_plugin_views(
+pub async fn load_connected_account_views(
     state: &ConsoleState,
-    sync: &PluginSyncEngine,
+    sync: &ConnectedAccountSyncEngine,
     session: &WebSessionUser,
-) -> Result<Vec<PluginView>, Response> {
-    let records = list_user_plugins(&state.connections, &session.caller())
+) -> Result<Vec<ConnectedAccountView>, Response> {
+    let records = list_user_connected_accounts(&state.connections, &session.caller())
         .await
         .map_err(|err| {
-            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user plugins");
+            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user connected accounts");
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed loading your plugins from the database.",
+                "Failed loading your connected accounts from the database.",
             )
         })?;
 
     records
         .iter()
-        .map(|src| plugin_view(src, plugin_username(sync, src)))
+        .map(|src| connected_account_view(src, connected_account_username(sync, src)))
         .collect::<Result<_, _>>()
         .map_err(|err| {
-            tracing::error!(error = %err, db_role = %session.db_role, "failed reading the settings of a plugin");
+            tracing::error!(error = %err, db_role = %session.db_role, "failed reading the settings of a connected account");
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed loading your plugins from the database.",
+                "Failed loading your connected accounts from the database.",
             )
         })
 }
 
-async fn get_api_plugins(
+async fn get_api_connected_accounts(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
 
-    let plugins = load_plugin_views(&state, sync, &session).await?;
-    Ok(api_json(StatusCode::OK, &PluginsListEnvelope { plugins }))
+    let connected_accounts = load_connected_account_views(&state, sync, &session).await?;
+    Ok(api_json(
+        StatusCode::OK,
+        &ConnectedAccountsListEnvelope { connected_accounts },
+    ))
 }
 
-async fn post_api_create_plugin(
+async fn post_api_create_connected_account(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
-    payload: Result<Json<PluginPayload>, JsonRejection>,
+    payload: Result<Json<ConnectedAccountPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
     let payload = parse_json(payload)?;
 
-    let parsed = parse_plugin_payload(
+    let parsed = parse_connected_account_payload(
         &state.connections,
         payload,
-        &state.options.plugin_defaults,
+        &state.options.connected_account_defaults,
         true,
     )?;
 
     let auth = web_session_auth_user(&session);
-    let (created, username_for_view) = sync.create_plugin(&auth, parsed, ui_audit(&auth)).await?;
-    let view = plugin_view(&created, username_for_view)?;
+    let (created, username_for_view) = sync
+        .create_connected_account(&auth, parsed, ui_audit(&auth))
+        .await?;
+    let view = connected_account_view(&created, username_for_view)?;
     Ok(api_json(
         StatusCode::CREATED,
-        &PluginEnvelope { plugin: view },
+        &ConnectedAccountEnvelope {
+            connected_account: view,
+        },
     ))
 }
 
-async fn put_api_update_plugin(
+async fn put_api_update_connected_account(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<PluginPayload>, JsonRejection>,
+    payload: Result<Json<ConnectedAccountPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
     let payload = parse_json(payload)?;
-    let plugin_id = parse_uuid(&raw_id, "plugin")?;
+    let connected_account_id = parse_uuid(&raw_id, "connected_account")?;
 
-    let parsed = parse_plugin_payload(
+    let parsed = parse_connected_account_payload(
         &state.connections,
         payload,
-        &state.options.plugin_defaults,
+        &state.options.connected_account_defaults,
         false,
     )?;
 
     let auth = web_session_auth_user(&session);
     let (updated, final_username) = sync
-        .update_plugin(&auth, plugin_id, parsed, ui_audit(&auth))
+        .update_connected_account(&auth, connected_account_id, parsed, ui_audit(&auth))
         .await?;
-    let view = plugin_view(&updated, final_username)?;
-    Ok(api_json(StatusCode::OK, &PluginEnvelope { plugin: view }))
+    let view = connected_account_view(&updated, final_username)?;
+    Ok(api_json(
+        StatusCode::OK,
+        &ConnectedAccountEnvelope {
+            connected_account: view,
+        },
+    ))
 }
 
-async fn post_api_toggle_plugin(
+async fn post_api_toggle_connected_account(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let plugin_id = parse_uuid(&raw_id, "plugin")?;
+    let connected_account_id = parse_uuid(&raw_id, "connected_account")?;
 
     let auth = web_session_auth_user(&session);
     let audit_meta = ui_audit(&auth);
 
-    let Some(enabled) = toggle_plugin_enabled_with_audit(
+    let Some(enabled) = toggle_connected_account_enabled_with_audit(
         &state.connections,
-        &session.caller().with_reason("Toggle plugin"),
-        PluginOwner::from(&auth),
-        plugin_id,
+        &session.caller().with_reason("Toggle connected account"),
+        ConnectedAccountOwner::from(&auth),
+        connected_account_id,
         audit_meta,
     )
     .await?
     else {
-        return Err(plugin_not_found());
+        return Err(connected_account_not_found());
     };
     sync.invalidate_feed_cache(session.user_id);
     if enabled {
         sync.wake_scheduler();
     }
-    Ok(api_json(StatusCode::OK, &PluginToggleResponse { enabled }))
+    Ok(api_json(
+        StatusCode::OK,
+        &ConnectedAccountToggleResponse { enabled },
+    ))
 }
 
-async fn post_api_test_plugin(
+async fn post_api_test_connected_account(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let plugin_id = parse_uuid(&raw_id, "plugin")?;
+    let connected_account_id = parse_uuid(&raw_id, "connected_account")?;
 
     let auth = web_session_auth_user(&session);
     let outcome = sync
-        .test_plugin(&auth, plugin_id, ui_audit(&auth))
+        .test_connected_account(&auth, connected_account_id, ui_audit(&auth))
         .await
         .map_err(|failure| failure.error)?;
     Ok(match outcome.folders {
@@ -353,17 +415,18 @@ async fn post_api_test_plugin(
     })
 }
 
-async fn post_api_sync_plugin(
+async fn post_api_sync_connected_account(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let plugin_id = parse_uuid(&raw_id, "plugin")?;
+    let connected_account_id = parse_uuid(&raw_id, "connected_account")?;
 
-    let src = get_user_plugin(&state.connections, &session.caller(), plugin_id)
-        .await?
-        .ok_or_else(plugin_not_found)?;
+    let src =
+        get_user_connected_account(&state.connections, &session.caller(), connected_account_id)
+            .await?
+            .ok_or_else(connected_account_not_found)?;
     if src.settings.sync_mode == SyncMode::Manual {
         return Err(bad_request(format!(
             "{:?} does not sync by itself. Turn on automatic sync first, or import single items.",
@@ -373,7 +436,7 @@ async fn post_api_sync_plugin(
 
     let auth = web_session_auth_user(&session);
     let outcome = sync
-        .sync_plugin_record_with_audit(&src, ui_sync_audit(&auth))
+        .sync_connected_account_record_with_audit(&src, ui_sync_audit(&auth))
         .await
         .map_err(|err| {
             api_error(
@@ -382,18 +445,19 @@ async fn post_api_sync_plugin(
             )
         })?;
     sync.invalidate_feed_cache(session.user_id);
-    let refreshed = get_user_plugin(&state.connections, &session.caller(), plugin_id)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(src);
-    let username = plugin_username(sync, &refreshed);
-    let view = plugin_view(&refreshed, username)?;
+    let refreshed =
+        get_user_connected_account(&state.connections, &session.caller(), connected_account_id)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(src);
+    let username = connected_account_username(sync, &refreshed);
+    let view = connected_account_view(&refreshed, username)?;
     Ok(api_json(
         StatusCode::OK,
         &SyncResponse {
             outcome: sync_outcome_view(&outcome),
-            plugin: view,
+            connected_account: view,
         },
     ))
 }
@@ -414,7 +478,7 @@ async fn get_api_passwords(
     let sync = require_sync(&state)?;
     let auth = web_session_auth_user(&session);
     let saved = sync
-        .password_list(&auth, parse_uuid(&raw_id, "plugin")?)
+        .password_list(&auth, parse_uuid(&raw_id, "connected_account")?)
         .await?;
     Ok(api_json(
         StatusCode::OK,
@@ -432,7 +496,7 @@ async fn post_api_request_passwords(
     let sync = require_sync(&state)?;
     let auth = web_session_auth_user(&session);
     let request = sync
-        .request_password_list(&auth, parse_uuid(&raw_id, "plugin")?)
+        .request_password_list(&auth, parse_uuid(&raw_id, "connected_account")?)
         .await?;
     Ok(phone_asked(request))
 }
@@ -474,7 +538,11 @@ async fn post_api_check_passwords(
     let sync = require_sync(&state)?;
     let auth = web_session_auth_user(&session);
     let answer = sync
-        .check_password_request(&auth, parse_uuid(&raw_id, "plugin")?, ui_audit(&auth))
+        .check_password_request(
+            &auth,
+            parse_uuid(&raw_id, "connected_account")?,
+            ui_audit(&auth),
+        )
         .await?;
     Ok(api_json(
         StatusCode::OK,
@@ -497,7 +565,7 @@ async fn post_api_search_items(
     let sync = require_sync(&state)?;
     let request = parse_item_search(parse_json(payload)?)?;
     let auth = web_session_auth_user(&session);
-    let outcome = sync.fetch_plugins_feed(&auth, &request).await?;
+    let outcome = sync.fetch_connected_accounts_feed(&auth, &request).await?;
     Ok(api_json(StatusCode::OK, &feed_view(outcome)))
 }
 
@@ -563,26 +631,26 @@ async fn set_dismissed(
     ))
 }
 
-async fn delete_api_plugin(
+async fn delete_api_connected_account(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
 ) -> ApiResult {
-    let plugin_id = parse_uuid(&raw_id, "plugin")?;
+    let connected_account_id = parse_uuid(&raw_id, "connected_account")?;
 
     let auth = web_session_auth_user(&session);
     let audit_meta = ui_audit(&auth);
 
-    let deleted = delete_plugin_with_audit(
+    let deleted = delete_connected_account_with_audit(
         &state.connections,
-        &session.caller().with_reason("Delete plugin"),
-        PluginOwner::from(&auth),
-        plugin_id,
+        &session.caller().with_reason("Delete connected account"),
+        ConnectedAccountOwner::from(&auth),
+        connected_account_id,
         audit_meta,
     )
     .await?;
     if !deleted {
-        return Err(plugin_not_found());
+        return Err(connected_account_not_found());
     }
     invalidate_feed_cache(&state, session.user_id);
     Ok(api_json(StatusCode::OK, &DeletedResponse { deleted: true }))

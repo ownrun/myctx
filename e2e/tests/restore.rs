@@ -17,7 +17,7 @@ const USERNAME: &str = "archive@mail.example.com";
 const PASSWORD: &str = "only-for-tests-mail-password";
 
 const FILE_STORE: &str = r#"
-[plugins]
+[connectors]
 enabled = true
 [files]
 default_store = "local_enc"
@@ -46,9 +46,10 @@ async fn a_backup_and_the_restore_key_are_enough_for_a_new_server() -> Result<()
     check(&agent, &note, &file).await?;
 
     let psql = "exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres";
-    let seed_unlogged = b"INSERT INTO ingest.password_sign_ins (plugin_id, sign_in, ends_at) \
+    let seed_unlogged =
+        b"INSERT INTO ingest.password_sign_ins (connected_account_id, sign_in, ends_at) \
         SELECT id, decode('02' || repeat('5a', 48), 'hex'), now() + interval '15 minutes' \
-        FROM ingest.plugins LIMIT 1;";
+        FROM ingest.connected_accounts LIMIT 1;";
     compose(&old, &format!("{psql} -d context"), seed_unlogged)?;
     let before_count = compose(
         &old,
@@ -180,7 +181,7 @@ async fn save(agent: &Agent) -> Result<(String, String)> {
             "login": { "username": USERNAME, "password": PASSWORD },
         } },
     });
-    let connect = console.post(format!("{CONSOLE_URL}/api/plugins"));
+    let connect = console.post(format!("{CONSOLE_URL}/api/connected-accounts"));
     connect.json(&mailbox).send().await?.error_for_status()?;
     Ok((note, file))
 }
@@ -198,6 +199,10 @@ async fn check(agent: &Agent, note: &str, file: &str) -> Result<()> {
     assert!(get(format!("content/records/{note}")).await?.contains(NOTE));
     assert_eq!(get(format!("content/files/{file}")).await?, FILE);
     // The name and the password of a login are encrypted together.
-    assert!(get("plugins".to_owned()).await?.contains(USERNAME));
+    assert!(
+        get("connected_accounts".to_owned())
+            .await?
+            .contains(USERNAME)
+    );
     Ok(())
 }

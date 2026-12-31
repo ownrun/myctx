@@ -1,7 +1,7 @@
 use std::time::Duration;
 
+use myctx_connector_api::{ConnectorError, Failure, Reason};
 use myctx_net_guard::{ConnectError, Host, http_client_builder};
-use myctx_plugin_api::{Failure, PluginError, Reason};
 use myctx_types::{PaperlessDocId, PaperlessLogin};
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue};
 use reqwest::{Client, Response, StatusCode, Url};
@@ -25,7 +25,7 @@ impl Server {
         base_url: &str,
         login: &PaperlessLogin,
         allowed_private_hosts: &[Host],
-    ) -> Result<Self, PluginError> {
+    ) -> Result<Self, ConnectorError> {
         let address: Address = base_url.parse()?;
         let authorization = authorization(login)?;
         let client = http_client_builder(address.as_ref(), allowed_private_hosts)
@@ -48,9 +48,9 @@ impl Server {
         &self,
         path: &str,
         query: &[(&str, String)],
-    ) -> Result<Vec<u8>, PluginError> {
+    ) -> Result<Vec<u8>, ConnectorError> {
         self.json(path, query).await.map_err(|error| match error {
-            PluginError::NotFound => PluginError::Invalid(format!(
+            ConnectorError::NotFound => ConnectorError::Invalid(format!(
                 "Paperless-ngx was not found: `api/{path}` is missing below this URL. Check the URL in Settings."
             )),
             error => error,
@@ -58,14 +58,18 @@ impl Server {
     }
 
     /// The JSON at a path below `/api/`.
-    pub async fn json(&self, path: &str, query: &[(&str, String)]) -> Result<Vec<u8>, PluginError> {
+    pub async fn json(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<Vec<u8>, ConnectorError> {
         let mut url = self.address.api(path);
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
         let response = self.get(url, "application/json").await?;
         read_body(response, MAX_JSON_BYTES).await?.ok_or_else(|| {
-            PluginError::TooLarge(format!(
+            ConnectorError::TooLarge(format!(
                 "The answer of Paperless-ngx is larger than {}.",
                 size(MAX_JSON_BYTES)
             ))
@@ -78,18 +82,18 @@ impl Server {
         &self,
         doc_id: PaperlessDocId,
         max_bytes: u64,
-    ) -> Result<Vec<u8>, PluginError> {
+    ) -> Result<Vec<u8>, ConnectorError> {
         let max_bytes = usize::try_from(max_bytes).unwrap_or(usize::MAX);
         let url = self.address.api(&format!("documents/{doc_id}/download/"));
         let response = self.get(url, "application/pdf, */*").await?;
         let bytes = read_body(response, max_bytes).await?.ok_or_else(|| {
-            PluginError::TooLarge(format!(
+            ConnectorError::TooLarge(format!(
                 "The PDF is larger than {}. Import the document without it.",
                 size(max_bytes)
             ))
         })?;
         if !bytes.starts_with(b"%PDF-") {
-            return Err(PluginError::WrongFile(
+            return Err(ConnectorError::WrongFile(
                 "Downloaded Paperless-ngx file is not a valid PDF document (missing %PDF- header)."
                     .to_owned(),
             ));
@@ -97,7 +101,7 @@ impl Server {
         Ok(bytes)
     }
 
-    async fn get(&self, url: Url, accept: &'static str) -> Result<Response, PluginError> {
+    async fn get(&self, url: Url, accept: &'static str) -> Result<Response, ConnectorError> {
         let response = self
             .client
             .get(url)
@@ -111,48 +115,50 @@ impl Server {
     }
 }
 
-fn not_connected(error: ConnectError) -> PluginError {
+fn not_connected(error: ConnectError) -> ConnectorError {
     let reason = match error {
-        ConnectError::NotHttps => return PluginError::Invalid(format!("Paperless-ngx: {error}.")),
+        ConnectError::NotHttps => {
+            return ConnectorError::Invalid(format!("Paperless-ngx: {error}."));
+        }
         ConnectError::TimedOut(_) => Reason::TimedOut,
         _ => Reason::Other,
     };
     let text = format!("Paperless-ngx connection failed: {error}.");
-    PluginError::Unavailable(Failure {
+    ConnectorError::Unavailable(Failure {
         reason,
         error: anyhow::Error::new(error).context(text),
     })
 }
 
 /// Without the cause, which can name the address that the host led to.
-fn no_answer(error: reqwest::Error) -> PluginError {
+fn no_answer(error: reqwest::Error) -> ConnectorError {
     if error.is_timeout() {
-        PluginError::unavailable(Reason::TimedOut, "Paperless-ngx request timed out.")
+        ConnectorError::unavailable(Reason::TimedOut, "Paperless-ngx request timed out.")
     } else if error.is_connect() {
-        PluginError::unavailable(Reason::Other, "Paperless-ngx connection failed.")
+        ConnectorError::unavailable(Reason::Other, "Paperless-ngx connection failed.")
     } else {
-        PluginError::unavailable(Reason::Other, "Paperless-ngx HTTP request failed.")
+        ConnectorError::unavailable(Reason::Other, "Paperless-ngx HTTP request failed.")
     }
 }
 
-fn check_status(status: StatusCode) -> Result<(), PluginError> {
+fn check_status(status: StatusCode) -> Result<(), ConnectorError> {
     let code = status.as_u16();
     match status {
         _ if status.is_success() => Ok(()),
-        _ if status.is_redirection() => Err(PluginError::unavailable(
+        _ if status.is_redirection() => Err(ConnectorError::unavailable(
             Reason::Redirected,
             "Paperless-ngx server returned an HTTP redirect; configure the final canonical server URL directly.",
         )),
         // Paperless-ngx answers a wrong token with 401. This is a user without a right, for example to see tags, or a proxy.
-        StatusCode::FORBIDDEN => Err(PluginError::Refused(format!(
+        StatusCode::FORBIDDEN => Err(ConnectorError::Refused(format!(
             "Paperless-ngx or a proxy in front of it does not allow this (HTTP {code}). Check the rights of the user of the API token, and the proxy if there is one."
         ))),
-        StatusCode::UNAUTHORIZED => Err(PluginError::unavailable(
+        StatusCode::UNAUTHORIZED => Err(ConnectorError::unavailable(
             Reason::LoginRefused,
             format!("Paperless-ngx rejected the API token (HTTP {code})."),
         )),
-        StatusCode::NOT_FOUND => Err(PluginError::NotFound),
-        _ => Err(PluginError::unavailable(
+        StatusCode::NOT_FOUND => Err(ConnectorError::NotFound),
+        _ => Err(ConnectorError::unavailable(
             Reason::Other,
             format!("Paperless-ngx request failed (HTTP {code})."),
         )),
@@ -163,7 +169,7 @@ fn check_status(status: StatusCode) -> Result<(), PluginError> {
 async fn read_body(
     mut response: Response,
     max_bytes: usize,
-) -> Result<Option<Vec<u8>>, PluginError> {
+) -> Result<Option<Vec<u8>>, ConnectorError> {
     if response
         .content_length()
         .is_some_and(|declared| declared > max_bytes as u64)
@@ -192,10 +198,10 @@ pub fn size(bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use myctx_plugin_api::Plugin as _;
+    use myctx_connector_api::Connector as _;
 
     use super::*;
-    use crate::PaperlessPlugin;
+    use crate::PaperlessConnector;
     use crate::fake_server::{TOKEN, address_of, connect, login};
 
     #[tokio::test]
@@ -210,7 +216,7 @@ mod tests {
     #[tokio::test]
     async fn a_public_server_without_https_is_a_wrong_setting() -> anyhow::Result<()> {
         let refused = Server::connect("http://paperless.example.com", &login(TOKEN), &[]).await;
-        let Err(refused @ PluginError::Invalid(_)) = refused else {
+        let Err(refused @ ConnectorError::Invalid(_)) = refused else {
             anyhow::bail!("a public server was accepted without https");
         };
         assert_eq!(
@@ -218,7 +224,7 @@ mod tests {
             "Paperless-ngx: the address must start with https, unless its host is an allowed private host."
         );
         assert_eq!(
-            PaperlessPlugin.explain(&refused),
+            PaperlessConnector.explain(&refused),
             "Check the URL and the API token of Paperless-ngx in Settings. The URL must start with https, unless the server allows its private host. If you change the URL, enter the API token again."
         );
         Ok(())
@@ -229,7 +235,7 @@ mod tests {
         let server = connect(|_| (302, Vec::new())).await?;
         let refused = server.json("tags/", &[]).await;
         assert!(
-            matches!(&refused, Err(PluginError::Unavailable(why)) if why.reason == Reason::Redirected),
+            matches!(&refused, Err(ConnectorError::Unavailable(why)) if why.reason == Reason::Redirected),
             "{refused:?}"
         );
         Ok(())
@@ -240,7 +246,7 @@ mod tests {
         let base_url = address_of(|_| (200, b"{}".to_vec())).await?;
         let hosts = ["127.0.0.1".parse()?];
         let server = Server::connect(&base_url, &login("horse-battery"), &hosts).await?;
-        let Err(PluginError::Unavailable(refused)) = server.json("tags/", &[]).await else {
+        let Err(ConnectorError::Unavailable(refused)) = server.json("tags/", &[]).await else {
             anyhow::bail!("expected a refused login");
         };
         assert_eq!(refused.reason, Reason::LoginRefused);
@@ -254,11 +260,11 @@ mod tests {
     #[tokio::test]
     async fn a_missing_right_is_not_a_wrong_token() -> anyhow::Result<()> {
         let server = connect(|_| (403, Vec::new())).await?;
-        let Err(refused @ PluginError::Refused(_)) = server.json("tags/", &[]).await else {
+        let Err(refused @ ConnectorError::Refused(_)) = server.json("tags/", &[]).await else {
             anyhow::bail!("expected a missing right");
         };
         assert!(
-            PaperlessPlugin
+            PaperlessConnector
                 .explain(&refused)
                 .contains("the proxy if there is one")
         );
@@ -275,7 +281,7 @@ mod tests {
         assert_eq!(server.json("documents/", &[]).await?.len(), MAX_JSON_BYTES);
         let refused = server.json("tags/", &[]).await;
         assert!(
-            matches!(&refused, Err(PluginError::TooLarge(text)) if text.contains("larger than 4 MiB")),
+            matches!(&refused, Err(ConnectorError::TooLarge(text)) if text.contains("larger than 4 MiB")),
             "{refused:?}"
         );
         Ok(())
@@ -297,10 +303,10 @@ mod tests {
             b"%PDF-1.7"
         );
         let refused = server.pdf(PaperlessDocId::try_new(419)?, 8).await;
-        assert!(matches!(refused, Err(PluginError::WrongFile(_))));
+        assert!(matches!(refused, Err(ConnectorError::WrongFile(_))));
         let refused = server.pdf(PaperlessDocId::try_new(418)?, 7).await;
         assert!(
-            matches!(&refused, Err(PluginError::TooLarge(text)) if text.contains("larger than 7 bytes")),
+            matches!(&refused, Err(ConnectorError::TooLarge(text)) if text.contains("larger than 7 bytes")),
             "{refused:?}"
         );
         Ok(())

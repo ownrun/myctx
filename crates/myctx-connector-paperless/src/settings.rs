@@ -1,13 +1,13 @@
 use std::time::Duration;
 
-use myctx_plugin_api::{MAX_TAGS, PluginError, Settings};
+use myctx_connector_api::{ConnectorError, MAX_TAGS, Settings};
 use myctx_types::{PaperlessSettings, Tag};
 use serde_json::Map;
 
 use crate::address::Address;
 
 /// What everybody else needs to know of the settings.
-pub fn settings_of(server: &PaperlessSettings) -> Result<Settings, PluginError> {
+pub fn settings_of(server: &PaperlessSettings) -> Result<Settings, ConnectorError> {
     Ok(Settings {
         saved: Settings::json(server)?,
         endpoint: format!("paperless:{}", server.base_url.trim().trim_end_matches('/')),
@@ -23,7 +23,7 @@ pub fn settings_of(server: &PaperlessSettings) -> Result<Settings, PluginError> 
     })
 }
 
-pub fn validate_and_normalize(server: &mut PaperlessSettings) -> Result<(), PluginError> {
+pub fn validate_and_normalize(server: &mut PaperlessSettings) -> Result<(), ConnectorError> {
     server.base_url = server.base_url.parse::<Address>()?.saved().to_owned();
 
     server.default_tags = Tag::merge_list(

@@ -12,40 +12,40 @@ use axum::{Form, Json, Router};
 use http::{HeaderMap, StatusCode, header};
 use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use myctx_net_guard::Host;
-use myctx_plugin_api::{
-    Accounts, Answer, Approval, Connection, Login, PasswordItem, PasswordItemKind, PasswordList,
-    Passwords, Plugin, PluginError, Reason, Revealed, RevealedSecret, SecretInfo, Settings, SignIn,
-    Started, Tested, WantedSecret, Wording,
+use myctx_connector_api::{
+    Accounts, Answer, Approval, Connection, Connector, ConnectorError, Login, PasswordItem,
+    PasswordItemKind, PasswordList, Passwords, Reason, Revealed, RevealedSecret, SecretInfo,
+    Settings, SignIn, Started, Tested, WantedSecret, Wording,
 };
-use myctx_plugin_bitwarden::BitwardenPlugin;
-use myctx_plugin_host::Plugins;
-use myctx_plugin_imap::{
+use myctx_connector_bitwarden::BitwardenConnector;
+use myctx_connector_host::Connectors;
+use myctx_connector_imap::{
     FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCursor, ImapSearchHit,
-    ImapSearchRequest, ImapSearchResult, ImapTransport, MailPlugin,
+    ImapSearchRequest, ImapSearchResult, ImapTransport, MailConnector,
 };
-use myctx_plugin_paperless::PaperlessPlugin;
+use myctx_connector_paperless::PaperlessConnector;
+use myctx_net_guard::Host;
 use myctx_types::{
-    BoxFuture, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MailLogin, MailSettings,
-    PluginKind, ValidationError,
+    BoxFuture, ConnectorKind, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MailLogin,
+    MailSettings, ValidationError,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify};
 
-/// The plugins of the server. Only Paperless uses the network: see [`start_paperless`].
-pub fn mock_plugins() -> Plugins {
-    Plugins::new([
-        Arc::new(MailPlugin::new(Arc::new(MockImapTransport))) as _,
-        Arc::new(PaperlessPlugin) as _,
-        Arc::new(MockBitwarden(BitwardenPlugin)) as _,
+/// The connectors of the server. Only Paperless uses the network: see [`start_paperless`].
+pub fn mock_connectors() -> Connectors {
+    Connectors::new([
+        Arc::new(MailConnector::new(Arc::new(MockImapTransport))) as _,
+        Arc::new(PaperlessConnector) as _,
+        Arc::new(MockBitwarden(BitwardenConnector)) as _,
     ])
 }
 
 /// Bitwarden without a network. The email address of the account says what the person answers on the phone: `waiting`,
 /// `denied`, or else yes. For `slow` the answer comes only after [`SLOW`], and for `slow-list` the first list. For one
 /// secret the item says it too, see [`VAULT`].
-struct MockBitwarden(BitwardenPlugin);
+struct MockBitwarden(BitwardenConnector);
 
 /// The items of the vault, with the numbers of their IDs.
 const VAULT: [(u128, &str); 7] = [
@@ -123,8 +123,8 @@ async fn wait_in_slow_call() {
     SLOW.1.notified().await;
 }
 
-impl Plugin for MockBitwarden {
-    fn kind(&self) -> PluginKind {
+impl Connector for MockBitwarden {
+    fn kind(&self) -> ConnectorKind {
         self.0.kind()
     }
 
@@ -132,23 +132,23 @@ impl Plugin for MockBitwarden {
         self.0.wording()
     }
 
-    fn check_settings(&self, entered: Value) -> Result<Settings, PluginError> {
+    fn check_settings(&self, entered: Value) -> Result<Settings, ConnectorError> {
         self.0.check_settings(entered)
     }
 
-    fn read_settings(&self, saved: Value) -> Result<Settings, PluginError> {
+    fn read_settings(&self, saved: Value) -> Result<Settings, ConnectorError> {
         self.0.read_settings(saved)
     }
 
-    fn check_login(&self, entered: &Login) -> Result<Login, PluginError> {
+    fn check_login(&self, entered: &Login) -> Result<Login, ConnectorError> {
         self.0.check_login(entered)
     }
 
-    fn test<'a>(&'a self, _: &'a Connection<'a>) -> BoxFuture<'a, Result<Tested, PluginError>> {
+    fn test<'a>(&'a self, _: &'a Connection<'a>) -> BoxFuture<'a, Result<Tested, ConnectorError>> {
         Box::pin(async { Ok(Tested::default()) })
     }
 
-    fn explain(&self, err: &PluginError) -> &'static str {
+    fn explain(&self, err: &ConnectorError) -> &'static str {
         self.0.explain(err)
     }
 
@@ -166,12 +166,12 @@ impl Passwords for MockBitwarden {
         &'a self,
         _: &'a Connection<'a>,
         secret: Option<WantedSecret>,
-    ) -> BoxFuture<'a, Result<Started, PluginError>> {
+    ) -> BoxFuture<'a, Result<Started, ConnectorError>> {
         Box::pin(async {
             let number = PHONE_REQUESTS.fetch_add(1, Ordering::Relaxed);
             let target = match secret {
                 Some(wanted) if wanted.revision != revision(wanted.item.as_u128()) => {
-                    return Err(PluginError::Changed("the item changed".to_owned()));
+                    return Err(ConnectorError::Changed("the item changed".to_owned()));
                 }
                 Some(wanted) => format!("{}:{}", wanted.item.as_u128(), wanted.key),
                 None => String::new(),
@@ -189,7 +189,7 @@ impl Passwords for MockBitwarden {
         &'a self,
         connection: &'a Connection<'a>,
         sign_in: &'a SignIn,
-    ) -> BoxFuture<'a, Result<Answer, PluginError>> {
+    ) -> BoxFuture<'a, Result<Answer, ConnectorError>> {
         Box::pin(async move {
             static SCHOOL_IS_SLOW: AtomicBool = AtomicBool::new(true);
             static CINEMA_IS_SLOW: AtomicBool = AtomicBool::new(true);
@@ -220,7 +220,7 @@ impl Passwords for MockBitwarden {
         connection: &'a Connection<'a>,
         sign_in: SignIn,
         approval: Approval,
-    ) -> BoxFuture<'a, Result<PasswordList, PluginError>> {
+    ) -> BoxFuture<'a, Result<PasswordList, ConnectorError>> {
         Box::pin(async move {
             assert_eq!(wanted(&sign_in)?, None);
             static FIRST_LIST: AtomicBool = AtomicBool::new(true);
@@ -254,7 +254,7 @@ impl Passwords for MockBitwarden {
         _: &'a Connection<'a>,
         sign_in: SignIn,
         approval: Approval,
-    ) -> BoxFuture<'a, Result<Revealed, PluginError>> {
+    ) -> BoxFuture<'a, Result<Revealed, ConnectorError>> {
         Box::pin(async move {
             assert_eq!(approval.as_ref().expose(), "KEY-OF-THE-VAULT");
             let (item, key) = wanted(&sign_in)?.context("asked for the list")?;
@@ -263,7 +263,7 @@ impl Passwords for MockBitwarden {
                 wait_in_slow_call().await;
             }
             if library_changed(item) {
-                return Err(PluginError::Changed("the item changed".to_owned()));
+                return Err(ConnectorError::Changed("the item changed".to_owned()));
             }
             Ok(Revealed {
                 secret: RevealedSecret::new(format!("SECRET-{key}-OF-{item}").into()),
@@ -313,12 +313,12 @@ fn connects() {
 
 pub struct MockImapTransport;
 
-fn check_mock_imap_creds(creds: &MailLogin) -> Result<(), PluginError> {
+fn check_mock_imap_creds(creds: &MailLogin) -> Result<(), ConnectorError> {
     connects();
     if creds.username != "alice@gmail.com"
         || creds.password.as_ref().expose() != "super-secret-app-pw"
     {
-        return Err(PluginError::unavailable(
+        return Err(ConnectorError::unavailable(
             Reason::LoginRefused,
             "IMAP LOGIN failed: unexpected mock IMAP credentials",
         ));
@@ -349,10 +349,10 @@ const MAIL_101: &str = concat!(
     "--E2EBOUND--\r\n"
 );
 
-fn mock_message(message: &ImapMessageFetchRef) -> Result<FetchedSingleMessage, PluginError> {
+fn mock_message(message: &ImapMessageFetchRef) -> Result<FetchedSingleMessage, ConnectorError> {
     let server_uidvalidity = ImapUidValidity::try_new(9001).map_err(ValidationError::from)?;
     if message.uidvalidity != server_uidvalidity {
-        return Err(PluginError::Changed(format!(
+        return Err(ConnectorError::Changed(format!(
             "IMAP mailbox UIDVALIDITY changed (expected {}, server {server_uidvalidity}). Re-run search_emails.",
             message.uidvalidity
         )));
@@ -477,7 +477,7 @@ fn mock_message(message: &ImapMessageFetchRef) -> Result<FetchedSingleMessage, P
             "--REPLYFILE--\r\n"
         ),
         _ => {
-            return Err(PluginError::NotFound);
+            return Err(ConnectorError::NotFound);
         }
     };
     let raw_bytes = raw.as_bytes().to_vec();
@@ -497,7 +497,7 @@ impl ImapTransport for MockImapTransport {
         _cfg: &'a MailSettings,
         creds: &'a MailLogin,
         _allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<Vec<String>, PluginError>> {
+    ) -> BoxFuture<'a, Result<Vec<String>, ConnectorError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
             Ok(vec!["INBOX".to_string(), "School".to_string()])
@@ -512,7 +512,7 @@ impl ImapTransport for MockImapTransport {
         cursor: Option<&'a ImapCursor>,
         _max_message_bytes: usize,
         _allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<FolderFetchResult, PluginError>> {
+    ) -> BoxFuture<'a, Result<FolderFetchResult, ConnectorError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
             let uidvalidity = ImapUidValidity::try_new(9001).map_err(ValidationError::from)?;
@@ -545,7 +545,7 @@ impl ImapTransport for MockImapTransport {
         creds: &'a MailLogin,
         req: &'a ImapSearchRequest,
         _allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
+    ) -> BoxFuture<'a, Result<ImapSearchResult, ConnectorError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
             let folder = match &req.folder {
@@ -626,7 +626,7 @@ impl ImapTransport for MockImapTransport {
         message: &'a ImapMessageFetchRef,
         _max_message_bytes: usize,
         _allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<FetchedSingleMessage, PluginError>> {
+    ) -> BoxFuture<'a, Result<FetchedSingleMessage, ConnectorError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
             mock_message(message)
@@ -640,7 +640,7 @@ impl ImapTransport for MockImapTransport {
         refs: &'a [ImapMessageFetchRef],
         _max_message_bytes: usize,
         _allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<Vec<FetchedSingleMessage>, PluginError>> {
+    ) -> BoxFuture<'a, Result<Vec<FetchedSingleMessage>, ConnectorError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
             refs.iter().map(mock_message).collect()

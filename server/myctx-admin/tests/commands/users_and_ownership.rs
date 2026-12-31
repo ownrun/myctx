@@ -11,14 +11,17 @@ use myctx_admin::users::{
     ownership_transfer_circle, ownership_transfer_document, update_user,
 };
 use myctx_caller::{Caller, ServiceError};
-use myctx_plugin_host::store::{
-    PluginChange, PluginOwner, create_plugin_with_limit, list_user_plugins, update_plugin_tx,
+use myctx_connector_host::store::{
+    ConnectedAccountChange, ConnectedAccountOwner, create_connected_account_with_limit,
+    list_user_connected_accounts, update_connected_account_tx,
 };
-use myctx_plugin_host::{Connections, Login, LoginChange, PluginAuditActor, PluginAuditMeta};
+use myctx_connector_host::{
+    ConnectedAccountAuditActor, ConnectedAccountAuditMeta, Connections, Login, LoginChange,
+};
 use myctx_schema_tests::begin_role_tx;
 use myctx_test_server::fixtures::TestServer;
-use myctx_test_server::mocks::mock_plugins;
-use myctx_types::{EffectiveScopes, PluginKind, RecordKind, TokenHash, UserId};
+use myctx_test_server::mocks::mock_connectors;
+use myctx_types::{ConnectorKind, EffectiveScopes, RecordKind, TokenHash, UserId};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -141,7 +144,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             .any(|u| u.username == "dave" && u.display_name == "Dave Primary")
     );
 
-    // 2. Seed circle, documents, colliding external_key, and encrypted IMAP plugin on `dave_old`.
+    // 2. Seed circle, documents, colliding external_key, and encrypted IMAP connected account on `dave_old`.
     let mut tx = ctx_pool.begin().await?;
     sqlx::query(
         "SELECT pg_catalog.set_config('myctx.user_id', $1, true),
@@ -299,29 +302,29 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         .await?;
     tx.commit().await?;
 
-    let connections = Connections::new(env.pools.clone(), mock_plugins());
+    let connections = Connections::new(env.pools.clone(), mock_connectors());
     let settings = connections
         .check_settings(
-            PluginKind::Imap,
+            ConnectorKind::Imap,
             serde_json::json!({ "host": "imap.example.com", "sync_mode": "manual" }),
         )
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let dave_old = myctx_types::Username::try_new("dave_old")?;
     let caller = console_caller(src_uid);
-    let owner = PluginOwner {
+    let owner = ConnectedAccountOwner {
         id: src_uid,
         username: &dave_old,
     };
-    let audit = PluginAuditMeta {
-        actor: PluginAuditActor::Cli,
+    let audit = ConnectedAccountAuditMeta {
+        actor: ConnectedAccountAuditActor::Cli,
         auth_key_id: None,
         session_jti: None,
         enc_key_id: None,
     };
     let with_password = |password: &str| {
-        anyhow::Ok(PluginChange {
-            name: myctx_types::PluginName::try_new("Personal IMAP")?,
-            kind: PluginKind::Imap,
+        anyhow::Ok(ConnectedAccountChange {
+            name: myctx_types::ConnectedAccountName::try_new("Personal IMAP")?,
+            kind: ConnectorKind::Imap,
             settings: settings.clone(),
             login: LoginChange::New(Login::of(&serde_json::json!({
                 "username": "dave@example.com",
@@ -339,13 +342,22 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     // A mail server would read the second line as a command.
     let wrong = "app-password\nsecret";
     let change = with_password(wrong)?;
-    let created = create_plugin_with_limit(&connections, &caller, owner, 5, change, audit).await;
+    let created =
+        create_connected_account_with_limit(&connections, &caller, owner, 5, change, audit).await;
     refused(created.map(|_| ()));
     let change = with_password("app-password-secret")?;
-    let (plugin, _) =
-        create_plugin_with_limit(&connections, &caller, owner, 5, change, audit).await?;
+    let (connected_account, _) =
+        create_connected_account_with_limit(&connections, &caller, owner, 5, change, audit).await?;
     let change = with_password(wrong)?;
-    let updated = update_plugin_tx(&connections, &caller, owner, plugin.id, change, audit).await;
+    let updated = update_connected_account_tx(
+        &connections,
+        &caller,
+        owner,
+        connected_account.id,
+        change,
+        audit,
+    )
+    .await;
     refused(updated.map(|_| ()));
 
     // 3. [M-5] Active-only session count on `disable_user`: seed 1 active + 1 already-expired unrevoked session!
@@ -563,7 +575,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             dry_run: false,
         },
         env.config.secrets.main_key.as_ref(),
-        &mock_plugins(),
+        &mock_connectors(),
     )
     .await;
     assert!(
@@ -635,11 +647,11 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             dry_run: true,
         },
         env.config.secrets.main_key.as_ref(),
-        &mock_plugins(),
+        &mock_connectors(),
     )
     .await?;
     assert!(dry.dry_run);
-    assert_eq!(dry.plugins_reassigned, 1);
+    assert_eq!(dry.connected_accounts_reassigned, 1);
     assert_eq!(dry.identities_reparented, 1);
     assert_eq!(
         dry.web_sessions_revoked, 1,
@@ -684,12 +696,12 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             dry_run: false,
         },
         env.config.secrets.main_key.as_ref(),
-        &mock_plugins(),
+        &mock_connectors(),
     )
     .await?;
     assert!(!merged.dry_run);
-    assert_eq!(merged.plugins_reassigned, 1);
-    let moved = list_user_plugins(&connections, &console_caller(dst_uid))
+    assert_eq!(merged.connected_accounts_reassigned, 1);
+    let moved = list_user_connected_accounts(&connections, &console_caller(dst_uid))
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let login: serde_json::Value = moved[0]

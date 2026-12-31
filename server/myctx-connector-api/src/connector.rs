@@ -3,38 +3,41 @@ use std::time::Duration;
 use anyhow::Context as _;
 use myctx_net_guard::Host;
 use myctx_types::{
-    BoxFuture, DocumentTitle, ExternalKey, PluginKind, PluginName, PluginUuid, SyncPart,
+    BoxFuture, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, DocumentTitle,
+    ExternalKey, SyncPart,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::{Draft, ItemRef, Login, News, Page, Passwords, PluginError, Preview, Query, Settings};
+use crate::{
+    ConnectorError, Draft, ItemRef, Login, News, Page, Passwords, Preview, Query, Settings,
+};
 
-/// A sync gives up on a plugin that needs longer for one part.
+/// A sync gives up on a connector that needs longer for one part.
 pub const FIND_NEW_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// One system that a person can connect to, such as a mailbox.
-pub trait Plugin: Send + Sync {
-    fn kind(&self) -> PluginKind;
+pub trait Connector: Send + Sync {
+    fn kind(&self) -> ConnectorKind;
 
     fn wording(&self) -> &'static Wording;
 
     /// Check what a person entered and bring it into the form that is saved.
-    fn check_settings(&self, entered: Value) -> Result<Settings, PluginError>;
+    fn check_settings(&self, entered: Value) -> Result<Settings, ConnectorError>;
 
     /// Read settings that were checked when they were saved.
-    fn read_settings(&self, saved: Value) -> Result<Settings, PluginError>;
+    fn read_settings(&self, saved: Value) -> Result<Settings, ConnectorError>;
 
     /// Check a login that a person entered and bring it into the form that is sealed.
-    fn check_login(&self, entered: &Login) -> Result<Login, PluginError>;
+    fn check_login(&self, entered: &Login) -> Result<Login, ConnectorError>;
 
     fn test<'a>(
         &'a self,
         connection: &'a Connection<'a>,
-    ) -> BoxFuture<'a, Result<Tested, PluginError>>;
+    ) -> BoxFuture<'a, Result<Tested, ConnectorError>>;
 
     /// Short words for a person that never repeat a login, an address or an answer of the other system.
-    fn explain(&self, err: &PluginError) -> &'static str;
+    fn explain(&self, err: &ConnectorError) -> &'static str;
 
     /// If a login names an account.
     fn accounts(&self) -> Option<&dyn Accounts> {
@@ -71,30 +74,34 @@ pub trait Items: Send + Sync {
         &'a self,
         connection: &'a Connection<'a>,
         query: &'a Query,
-    ) -> BoxFuture<'a, Result<Page, PluginError>>;
+    ) -> BoxFuture<'a, Result<Page, ConnectorError>>;
 
     fn preview<'a>(
         &'a self,
         connection: &'a Connection<'a>,
         item: &'a ItemRef,
-    ) -> BoxFuture<'a, Result<Preview, PluginError>>;
+    ) -> BoxFuture<'a, Result<Preview, ConnectorError>>;
 
     fn fetch<'a>(
         &'a self,
         connection: &'a Connection<'a>,
         asked: &'a Asked,
         wish: &'a Wish,
-    ) -> BoxFuture<'a, Result<Draft<'a>, PluginError>>;
+    ) -> BoxFuture<'a, Result<Draft<'a>, ConnectorError>>;
 
     /// The import key of something that a person wants to hide or see again. `None` if only a preview can say it.
-    fn key(&self, plugin: PluginUuid, item: &ItemRef) -> Result<Option<ExternalKey>, PluginError>;
+    fn key(
+        &self,
+        connected_account: ConnectedAccountUuid,
+        item: &ItemRef,
+    ) -> Result<Option<ExternalKey>, ConnectorError>;
 }
 
 pub trait Accounts {
-    fn name(&self, login: &Login) -> Result<String, PluginError>;
+    fn name(&self, login: &Login) -> Result<String, ConnectorError>;
 
     /// The same secret for another account.
-    fn rename(&self, login: &Login, name: &str) -> Result<Login, PluginError>;
+    fn rename(&self, login: &Login, name: &str) -> Result<Login, ConnectorError>;
 }
 
 pub trait FindsNew: Send + Sync {
@@ -104,14 +111,14 @@ pub trait FindsNew: Send + Sync {
         connection: &'a Connection<'a>,
         part: &'a SyncPart,
         place: Option<&'a Value>,
-    ) -> BoxFuture<'a, Result<News, PluginError>>;
+    ) -> BoxFuture<'a, Result<News, ConnectorError>>;
 }
 
 /// One connection of a person, for one call.
 #[derive(Debug, Clone, Copy)]
 pub struct Connection<'a> {
-    pub id: PluginUuid,
-    pub name: &'a PluginName,
+    pub id: ConnectedAccountUuid,
+    pub name: &'a ConnectedAccountName,
     /// [`Settings::saved`].
     pub settings: &'a Value,
     pub login: &'a Login,
@@ -119,7 +126,7 @@ pub struct Connection<'a> {
 }
 
 impl Connection<'_> {
-    pub fn settings<T: DeserializeOwned>(&self) -> Result<T, PluginError> {
+    pub fn settings<T: DeserializeOwned>(&self) -> Result<T, ConnectorError> {
         Ok(T::deserialize(self.settings).context("the settings are damaged")?)
     }
 }

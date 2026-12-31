@@ -1,6 +1,6 @@
 use jiff::Timestamp;
+use myctx_connector_api::ConnectorError;
 use myctx_email::{Address, Email, Headers, MessageId, clean_single_line, visible};
-use myctx_plugin_api::PluginError;
 use myctx_types::DocumentTitle;
 
 use crate::email::files::{Files, MailFile};
@@ -46,7 +46,11 @@ pub struct Mail {
 
 impl Mail {
     /// Fails if `files` names a file that the mail does not have.
-    pub fn of(email: &Email<'_>, files: &Files, max_file_bytes: u64) -> Result<Self, PluginError> {
+    pub fn of(
+        email: &Email<'_>,
+        files: &Files,
+        max_file_bytes: u64,
+    ) -> Result<Self, ConnectorError> {
         let text = email.text();
         Ok(Self {
             attachments: files.read(email, max_file_bytes)?,

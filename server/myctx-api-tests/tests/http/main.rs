@@ -9,7 +9,7 @@ use myctx_api_tests::{with_configured_server, with_server};
 use myctx_test_server::fixtures::with_fixture;
 
 #[tokio::test]
-async fn rename_preserves_sessions_acls_and_plugins() -> Result<()> {
+async fn rename_preserves_sessions_acls_and_connected_accounts() -> Result<()> {
     with_server(rename::user_rename).await
 }
 

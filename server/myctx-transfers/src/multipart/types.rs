@@ -482,7 +482,7 @@ pub fn is_definite_business_rejection(err: &UploadError) -> bool {
                     | ErrorCode::PersonRequired
             ),
             ServiceError::LimitReached(_)
-            | ServiceError::PluginFailed(_)
+            | ServiceError::ConnectedAccountFailed(_)
             | ServiceError::Unavailable(_)
             | ServiceError::Database(_)
             | ServiceError::Io(_)

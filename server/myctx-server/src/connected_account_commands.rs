@@ -5,59 +5,65 @@ use anyhow::{Context, Result};
 use myctx_caller::Caller;
 use myctx_config::stores;
 use myctx_config::{Config, DbRole};
-use myctx_db::db::DbPools;
-use myctx_plugin_host::store::{
-    PluginChange, PluginOwner, create_plugin_with_limit, list_user_plugins, update_plugin_tx,
+use myctx_connector_host::store::{
+    ConnectedAccountChange, ConnectedAccountOwner, create_connected_account_with_limit,
+    list_user_connected_accounts, update_connected_account_tx,
 };
-use myctx_plugin_host::{
-    Connections, Login, LoginChange, PluginAuditActor, PluginAuditMeta, PluginRecord,
-    PluginSyncEngine, SyncOutcome,
+use myctx_connector_host::{
+    ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountRecord,
+    ConnectedAccountSyncEngine, Connections, Login, LoginChange, SyncOutcome,
 };
-use myctx_plugin_imap::{
+use myctx_connector_imap::{
     ImapTransport as _, LiveImapTransport, check_login, settings_of, validate_and_normalize,
 };
+use myctx_db::db::DbPools;
 use myctx_transfers::FileStore;
 use myctx_types::{
-    EffectiveScopes, ImapTlsMode, MailLogin, MailPassword, MailSettings, PluginKind, PluginName,
-    PluginUuid, SyncMode, UserId, Username,
+    ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, EffectiveScopes, ImapTlsMode,
+    MailLogin, MailPassword, MailSettings, SyncMode, UserId, Username,
 };
 use zeroize::Zeroizing;
 
+use crate::connectors::connectors;
 use crate::options::{pool_options, sync_options};
-use crate::plugins::plugins;
 use crate::run::connect_database;
 
 fn load_config() -> Result<Config> {
     let config = Config::load_from_env()?;
-    if config.plugins.enabled == Some(false) {
-        anyhow::bail!("plugins are turned off: plugins.enabled is false");
+    if config.connectors.enabled == Some(false) {
+        anyhow::bail!("connected accounts are turned off: connectors.enabled is false");
     }
     config.verify_runtime_prereqs()?;
     Ok(config)
 }
 
-async fn start_engine() -> Result<(DbPools, PluginSyncEngine)> {
+async fn start_engine() -> Result<(DbPools, ConnectedAccountSyncEngine)> {
     let mut config = load_config()?;
     let (pools, _enabled_users) = connect_database(&pool_options(&config)?).await?;
 
     let store = FileStore::new(Arc::new(stores::open_registry(&config).await?));
     // Drop and zeroize all private age keys immediately after eager boot validation.
     config.secrets.drop_private_keys();
-    let engine = PluginSyncEngine::new(sync_options(&config), pools.clone(), store, plugins());
+    let engine =
+        ConnectedAccountSyncEngine::new(sync_options(&config), pools.clone(), store, connectors());
     Ok((pools, engine))
 }
 
-pub async fn sync_plugin(plugin_id: PluginUuid) -> Result<SyncOutcome> {
+pub async fn sync_connected_account(
+    connected_account_id: ConnectedAccountUuid,
+) -> Result<SyncOutcome> {
     let (pools, engine) = start_engine().await?;
-    let outcome = engine.sync_plugin_by_id(plugin_id).await?;
+    let outcome = engine
+        .sync_connected_account_by_id(connected_account_id)
+        .await?;
     pools.close().await;
     Ok(outcome)
 }
 
-/// Sync all enabled plugins that find new items, or those of one person by ID or name. The number counts the ones that could not be loaded.
-pub async fn sync_plugins(
+/// Sync all enabled connected accounts that find new items, or those of one person by ID or name. The number counts the ones that could not be loaded.
+pub async fn sync_connected_accounts(
     user: Option<&str>,
-) -> Result<(Vec<(PluginRecord, Result<SyncOutcome>)>, usize)> {
+) -> Result<(Vec<(ConnectedAccountRecord, Result<SyncOutcome>)>, usize)> {
     let (pools, engine) = start_engine().await?;
     let user_filter = match user {
         Some(raw) => {
@@ -86,8 +92,8 @@ pub async fn sync_plugins(
     Ok(synced)
 }
 
-/// An IMAP plugin as a person typed it. Nothing is checked yet.
-pub struct ImapPlugin {
+/// An IMAP connected account as a person typed it. Nothing is checked yet.
+pub struct ImapConnectedAccount {
     /// ID or name of the owner.
     pub user: String,
     pub name: String,
@@ -103,14 +109,17 @@ pub struct ImapPlugin {
     pub no_test: bool,
 }
 
-pub struct UpsertedPlugin {
-    pub record: PluginRecord,
+pub struct UpsertedConnectedAccount {
+    pub record: ConnectedAccountRecord,
     pub owner_role: Username,
     pub created: bool,
 }
 
-/// Create the plugin, or change the one of this person with the same name.
-pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<UpsertedPlugin> {
+/// Create the connected account, or change the one of this person with the same name.
+pub async fn upsert_connected_account(
+    args: ImapConnectedAccount,
+    password: impl Read,
+) -> Result<UpsertedConnectedAccount> {
     let raw_user = args.user.trim().to_string();
     let parsed_uid = UserId::parse(&raw_user).ok();
     let parsed_role = if parsed_uid.is_none() {
@@ -118,7 +127,7 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
     } else {
         None
     };
-    let name = PluginName::try_new(&args.name)?;
+    let name = ConnectedAccountName::try_new(&args.name)?;
     let tls_mode = args
         .tls_mode
         .trim()
@@ -189,22 +198,22 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
         sender_rules: Vec::new(),
         only_matching_rules: false,
         save_attachments: args.save_attachments,
-        max_initial_messages: config.plugins.max_initial_messages.into_inner(),
-        poll_interval: config.plugins.default_poll_interval.into_inner(),
+        max_initial_messages: config.connectors.max_initial_messages.into_inner(),
+        poll_interval: config.connectors.default_poll_interval.into_inner(),
         sync_mode,
     };
     validate_and_normalize(&mut imap_cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
 
     if !args.no_test {
         LiveImapTransport
-            .test_and_list_folders(&imap_cfg, &creds, &config.plugins.allowed_private_hosts)
+            .test_and_list_folders(&imap_cfg, &creds, &config.connectors.allowed_private_hosts)
             .await
             .context("IMAP connectivity test failed (pass --no-test to skip)")?;
     }
 
     let key_id = pools.keys().id();
-    let audit_meta = PluginAuditMeta {
-        actor: PluginAuditActor::Cli,
+    let audit_meta = ConnectedAccountAuditMeta {
+        actor: ConnectedAccountAuditActor::Cli,
         auth_key_id: None,
         session_jti: None,
         enc_key_id: key_id.as_deref(),
@@ -215,23 +224,23 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
         reason = "the administrator acts for the owner"
     )]
     let caller = Caller::new(owner_user_id, EffectiveScopes::console_full(), "sync-cli")
-        .with_reason("myctx upsert-plugin");
-    let connections = Connections::new(pools.clone(), plugins());
-    let existing = list_user_plugins(&connections, &caller)
+        .with_reason("myctx upsert-connected-account");
+    let connections = Connections::new(pools.clone(), connectors());
+    let existing = list_user_connected_accounts(&connections, &caller)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .into_iter()
         .find(|s| s.name.eq_ignore_ascii_case(name.as_str()));
 
-    let owner = PluginOwner {
+    let owner = ConnectedAccountOwner {
         id: owner_user_id,
         username: &owner_role,
     };
     let (record, created) = if let Some(prev) = existing {
-        if prev.kind != PluginKind::Imap {
+        if prev.kind != ConnectorKind::Imap {
             pools.close().await;
             anyhow::bail!(
-                "plugin {:?} already exists and is not a mailbox ({})",
+                "connected account {:?} already exists and is not a mailbox ({})",
                 prev.name,
                 prev.kind.as_str()
             );
@@ -257,14 +266,14 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
             poll_interval,
             ..imap_cfg
         };
-        let updated = update_plugin_tx(
+        let updated = update_connected_account_tx(
             &connections,
             &caller,
             owner,
             prev.id,
-            PluginChange {
+            ConnectedAccountChange {
                 name,
-                kind: PluginKind::Imap,
+                kind: ConnectorKind::Imap,
                 settings: settings_of(&imap_cfg)?,
                 login: LoginChange::New(Login::of(&creds)?),
                 enabled: true,
@@ -273,18 +282,21 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
         )
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?
-        .context("plugin disappeared during update")?
+        .context("connected account disappeared during update")?
         .0;
         (updated, false)
     } else {
-        let inserted = create_plugin_with_limit(
+        let inserted = create_connected_account_with_limit(
             &connections,
             &caller,
             owner,
-            config.plugins.max_plugins_per_user.into_inner(),
-            PluginChange {
+            config
+                .connectors
+                .max_connected_accounts_per_user
+                .into_inner(),
+            ConnectedAccountChange {
                 name,
-                kind: PluginKind::Imap,
+                kind: ConnectorKind::Imap,
                 settings: settings_of(&imap_cfg)?,
                 login: LoginChange::New(Login::of(&creds)?),
                 enabled: true,
@@ -298,7 +310,7 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
     };
 
     pools.close().await;
-    Ok(UpsertedPlugin {
+    Ok(UpsertedConnectedAccount {
         record,
         owner_role,
         created,

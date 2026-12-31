@@ -3,9 +3,9 @@ use std::fmt;
 
 use myctx_types::ValidationError;
 
-/// Why a plugin could not do its work. People and assistants see the texts, except the one of `Other`.
+/// Why a connector could not do its work. People and assistants see the texts, except the one of `Other`.
 #[derive(Debug, thiserror::Error)]
-pub enum PluginError {
+pub enum ConnectorError {
     /// What somebody entered or asked for cannot work.
     #[error("{0}")]
     Invalid(String),
@@ -18,7 +18,7 @@ pub enum PluginError {
     #[error("{0}")]
     Refused(String),
     /// The mail or document is not there. The server also says this to an assistant about one that the person deleted,
-    /// so a plugin cannot add anything to the text.
+    /// so a connector cannot add anything to the text.
     #[error("This mail or document was not found.")]
     NotFound,
     /// The other system changed since it was asked before.
@@ -34,7 +34,7 @@ pub enum PluginError {
     Other(#[from] anyhow::Error),
 }
 
-impl PluginError {
+impl ConnectorError {
     pub fn unavailable(reason: Reason, message: impl Into<String>) -> Self {
         Self::Unavailable(Failure {
             reason,
@@ -83,8 +83,8 @@ mod tests {
             anyhow::Error::from(std::io::Error::other("connection reset")).context("login failed")
         };
         [
-            PluginError::Other(failed()),
-            PluginError::Unavailable(Failure {
+            ConnectorError::Other(failed()),
+            ConnectorError::Unavailable(Failure {
                 reason: Reason::LoginRefused,
                 error: failed(),
             }),

@@ -28,7 +28,7 @@ pub(super) fn AskedPassword(password: AskedPasswordView) -> impl IntoView {
                 <dd><bdi>{username}</bdi></dd>
             })}
             <dt>"Password manager"</dt>
-            <dd><bdi>{password.plugin}</bdi></dd>
+            <dd><bdi>{password.connected_account}</bdi></dd>
         </dl>
     }
 }

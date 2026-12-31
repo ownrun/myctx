@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use myctx_connector_api::{ConnectorError, MAX_TAGS, Settings};
 use myctx_net_guard::Host;
-use myctx_plugin_api::{MAX_TAGS, PluginError, Settings};
 use myctx_types::{
     ImapFolder, ImapUid, ImapUidValidity, MailSettings, SenderRule, Tag, ValidationError,
 };
@@ -13,7 +13,7 @@ const MAX_FOLDERS: usize = 20;
 const MAX_SENDER_RULES: usize = 50;
 
 /// What everybody else needs to know of the settings.
-pub fn settings_of(mail: &MailSettings) -> Result<Settings, PluginError> {
+pub fn settings_of(mail: &MailSettings) -> Result<Settings, ConnectorError> {
     let noted = [
         ("host", mail.host.as_str().into()),
         ("port", mail.port.into()),
@@ -43,16 +43,16 @@ pub fn settings_of(mail: &MailSettings) -> Result<Settings, PluginError> {
     })
 }
 
-pub fn validate_and_normalize(mail: &mut MailSettings) -> Result<(), PluginError> {
+pub fn validate_and_normalize(mail: &mut MailSettings) -> Result<(), ConnectorError> {
     mail.host = mail.host.trim().to_ascii_lowercase();
     if mail.host.parse::<Host>().is_err() {
-        return Err(PluginError::Invalid(
+        return Err(ConnectorError::Invalid(
             "IMAP host must be a valid hostname or IP address without scheme or path.".to_string(),
         ));
     }
 
     if mail.port == 0 {
-        return Err(PluginError::Invalid(
+        return Err(ConnectorError::Invalid(
             "IMAP port must be between 1 and 65535.".to_string(),
         ));
     }
@@ -68,8 +68,8 @@ pub fn validate_and_normalize(mail: &mut MailSettings) -> Result<(), PluginError
         clean_folders.push(ImapFolder::try_new("INBOX").map_err(ValidationError::from)?);
     }
     if clean_folders.len() > MAX_FOLDERS {
-        return Err(PluginError::Invalid(format!(
-            "At most {MAX_FOLDERS} IMAP folders may be configured per plugin."
+        return Err(ConnectorError::Invalid(format!(
+            "At most {MAX_FOLDERS} IMAP folders may be configured per connected account."
         )));
     }
     mail.folders = clean_folders;
@@ -84,8 +84,8 @@ pub fn validate_and_normalize(mail: &mut MailSettings) -> Result<(), PluginError
     )?;
 
     if mail.sender_rules.len() > MAX_SENDER_RULES {
-        return Err(PluginError::Invalid(format!(
-            "At most {MAX_SENDER_RULES} sender rules may be configured per plugin."
+        return Err(ConnectorError::Invalid(format!(
+            "At most {MAX_SENDER_RULES} sender rules may be configured per connected account."
         )));
     }
     let mut clean_rules = Vec::with_capacity(mail.sender_rules.len());
@@ -97,17 +97,17 @@ pub fn validate_and_normalize(mail: &mut MailSettings) -> Result<(), PluginError
             .map(|s| s.trim().to_lowercase())
             .filter(|s| !s.is_empty());
         if from.is_empty() && subj.is_none() {
-            return Ok::<_, PluginError>(());
+            return Ok::<_, ConnectorError>(());
         }
         if from.chars().count() > 200 || from.chars().any(char::is_control) {
-            return Err(PluginError::Invalid(
+            return Err(ConnectorError::Invalid(
                 "Sender rule matcher is invalid or too long.".to_string(),
             ));
         }
         if let Some(ref s) = subj
             && (s.chars().count() > 200 || s.chars().any(char::is_control))
         {
-            return Err(PluginError::Invalid(
+            return Err(ConnectorError::Invalid(
                 "Subject rule matcher is invalid or too long.".to_string(),
             ));
         }
@@ -117,12 +117,12 @@ pub fn validate_and_normalize(mail: &mut MailSettings) -> Result<(), PluginError
             subject_contains: subj,
             tags,
         });
-        Ok::<_, PluginError>(())
+        Ok::<_, ConnectorError>(())
     })?;
     mail.sender_rules = clean_rules;
 
     if mail.only_matching_rules && mail.sender_rules.is_empty() {
-        return Err(PluginError::Invalid(
+        return Err(ConnectorError::Invalid(
             "'Only import matching rules' requires at least one sender/subject rule.".to_string(),
         ));
     }

@@ -14,7 +14,7 @@ use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuid
 use myctx_records::files::{FileRow, map_file};
 pub use myctx_types::DocumentSortOrder;
 use myctx_types::{
-    AclRole, FileKind, OriginFilter, PageNumber, PluginPrefix, RecordKind, RecordPrefix,
+    AclRole, ConnectedAccountPrefix, FileKind, OriginFilter, PageNumber, RecordKind, RecordPrefix,
     RecordUuid, SnippetSegment, SpaceName,
 };
 use serde::Serialize;
@@ -376,9 +376,9 @@ async fn search_rows(
         .bind(filter.origin.map(OriginFilter::as_str))
         .bind(
             filter
-                .plugin_prefix
+                .connected_account_prefix
                 .as_ref()
-                .map(PluginPrefix::email_external_key_prefix),
+                .map(ConnectedAccountPrefix::email_external_key_prefix),
         )
         .bind(myctx_types::FILE_EXTRACTOR_VERSION)
         .bind(file_type)

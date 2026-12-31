@@ -40,7 +40,7 @@ fn entity_uuid_types_validate_and_roundtrip_strictly() -> anyhow::Result<()> {
     assert_entity_uuid_roundtrip!(RecordUuid, RecordUuidError);
     assert_entity_uuid_roundtrip!(VersionUuid, VersionUuidError);
     assert_entity_uuid_roundtrip!(UploadUuid, UploadUuidError);
-    assert_entity_uuid_roundtrip!(PluginUuid, PluginUuidError);
+    assert_entity_uuid_roundtrip!(ConnectedAccountUuid, ConnectedAccountUuidError);
     assert_entity_uuid_roundtrip!(SessionUuid, SessionUuidError);
     assert_entity_uuid_roundtrip!(RecordOrVersionUuid, RecordOrVersionUuidError);
     assert_entity_uuid_roundtrip!(QuestionUuid, QuestionUuidError);
@@ -71,7 +71,7 @@ fn entity_uuid_types_are_distinct_types() {
         std::any::TypeId::of::<VersionUuid>()
     );
     assert_ne!(
-        std::any::TypeId::of::<PluginUuid>(),
+        std::any::TypeId::of::<ConnectedAccountUuid>(),
         std::any::TypeId::of::<SessionUuid>()
     );
     assert_ne!(

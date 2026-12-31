@@ -1,10 +1,10 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{HashMap, HashSet};
 
+use myctx_connector_api::{ConnectorError, Conversation, ItemRef, ListedItem, Member};
 use myctx_email::{Headers, MessageId};
-use myctx_plugin_api::{Conversation, ItemRef, ListedItem, Member, PluginError};
 use myctx_types::{
-    ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, PluginUuid,
+    ConnectedAccountUuid, ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity,
 };
 use serde::{Deserialize, Serialize};
 
@@ -41,18 +41,18 @@ pub struct Listed {
 
 impl Listed {
     pub fn new(
-        plugin_id: PluginUuid,
+        connected_account_id: ConnectedAccountUuid,
         folder: &ImapFolder,
         uidvalidity: ImapUidValidity,
         hit: ImapSearchHit,
-    ) -> Result<Self, PluginError> {
+    ) -> Result<Self, ConnectorError> {
         let headers = Headers::parse(&hit.raw_headers);
         let conversation_ids = conversation_ids(&headers);
         let head = MailHead::from(headers);
         let key = head
             .message_id
             .as_ref()
-            .map(|id| compute_external_key_from_message_id(plugin_id, id))
+            .map(|id| compute_external_key_from_message_id(connected_account_id, id))
             .and_then(|key| ExternalKey::try_new(key).ok());
         let item = ItemRef::of(&MailItem {
             place: ImapMessageFetchRef {
@@ -171,15 +171,15 @@ fn oldest_first(a: &Listed, b: &Listed) -> Ordering {
     (a.head.date, a.uid).cmp(&(b.head.date, b.uid))
 }
 
-/// Group IMAP hits for ONE `plugin_id` using deterministic Union-Find threading:
+/// Group IMAP hits for ONE `connected_account_id` using deterministic Union-Find threading:
 /// 1. Primary: union messages sharing any normalized `Message-ID`, `In-Reply-To`, or `References` token.
-/// 2. Fallback: union messages in the same `plugin_id` sharing a non-empty `normalize_thread_subject`
+/// 2. Fallback: union messages in the same `connected_account_id` sharing a non-empty `normalize_thread_subject`
 ///    (`len >= 4`, excluding `"(no subject)"`) AND (at least one has a `Re:`/`Fwd:`/`Fw:`/`Aw:`/`Sv:`
 ///    prefix OR their dates are within 30 days of each other).
 ///
 /// `matched` says that the messages are the answer to a search.
 pub fn group_into_conversations(
-    plugin_id: PluginUuid,
+    connected_account_id: ConnectedAccountUuid,
     mut members: Vec<Listed>,
     matched: bool,
 ) -> Vec<ListedItem> {
@@ -205,7 +205,7 @@ pub fn group_into_conversations(
         });
     });
 
-    // Pass 2: Fallback subject grouping within the same `plugin_id`.
+    // Pass 2: Fallback subject grouping within the same `connected_account_id`.
     let mut subject_buckets: HashMap<String, Vec<usize>> = HashMap::new();
     members.iter().enumerate().for_each(|(idx, member)| {
         let norm_subj = normalize_thread_subject(&member.head.subject);
@@ -264,7 +264,7 @@ pub fn group_into_conversations(
                 uid: m.uid,
             })
             .collect();
-        let thread_id = compute_thread_id_for_sorted_members(plugin_id, &id_members);
+        let thread_id = compute_thread_id_for_sorted_members(connected_account_id, &id_members);
 
         let mut participants = Vec::new();
         let mut seen_participants = HashSet::new();

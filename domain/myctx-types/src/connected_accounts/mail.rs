@@ -5,7 +5,7 @@ use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use zeroize::ZeroizeOnDrop;
 
-use crate::plugins::{ImapFolder, ImapTlsMode, SyncMode};
+use crate::connected_accounts::{ImapFolder, ImapTlsMode, SyncMode};
 
 /// The settings of one mailbox, without its login. They are saved as JSON, so the names of the fields must stay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

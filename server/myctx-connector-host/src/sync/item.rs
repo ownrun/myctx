@@ -2,19 +2,27 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use myctx_caller::ServiceError;
-use myctx_types::{PluginItem, PluginItemError, PluginUuid};
+use myctx_types::{ConnectedAccountItem, ConnectedAccountItemError, ConnectedAccountUuid};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::ItemRef;
 
-pub(super) fn name_item(plugin: PluginUuid, item: &ItemRef) -> Result<PluginItem, ServiceError> {
-    Ok(PluginItem::try_new(to_text(&(plugin, item))?)?)
+pub(super) fn name_item(
+    connected_account: ConnectedAccountUuid,
+    item: &ItemRef,
+) -> Result<ConnectedAccountItem, ServiceError> {
+    Ok(ConnectedAccountItem::try_new(to_text(&(
+        connected_account,
+        item,
+    ))?)?)
 }
 
-/// Whoever uses the plugin still has to check that it belongs to the person.
-pub(super) fn open_item(item: &PluginItem) -> Result<(PluginUuid, ItemRef), ServiceError> {
-    Ok(from_text(item.as_str()).ok_or(PluginItemError)?)
+/// Whoever uses the connected account still has to check that it belongs to the person.
+pub(super) fn open_item(
+    item: &ConnectedAccountItem,
+) -> Result<(ConnectedAccountUuid, ItemRef), ServiceError> {
+    Ok(from_text(item.as_str()).ok_or(ConnectedAccountItemError)?)
 }
 
 pub(super) fn to_text(value: &impl Serialize) -> Result<String, ServiceError> {
@@ -36,12 +44,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_item_keeps_its_plugin_and_reference() -> anyhow::Result<()> {
-        let plugin = PluginUuid::now_v7();
+    fn an_item_keeps_its_connected_account_and_reference() -> anyhow::Result<()> {
+        let connected_account = ConnectedAccountUuid::now_v7();
         let item = ItemRef::of(&json!({ "folder": "Reisen/Süden", "uid": 7 }))?;
-        let named = name_item(plugin, &item)?;
-        assert_eq!(open_item(&named)?, (plugin, item));
-        let cut = PluginItem::try_new(&named.as_str()[1..])?;
+        let named = name_item(connected_account, &item)?;
+        assert_eq!(open_item(&named)?, (connected_account, item));
+        let cut = ConnectedAccountItem::try_new(&named.as_str()[1..])?;
         assert_eq!(
             open_item(&cut).err().map(|err| err.code()),
             Some(ErrorCode::InvalidInput)

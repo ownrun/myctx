@@ -9,8 +9,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use futures_util::TryStreamExt;
 use jiff::civil::Date;
+use myctx_connector_api::{ConnectorError, FIND_NEW_TIMEOUT, Failure, Reason};
 use myctx_net_guard::{ConnectError, Host, Port, connect_tcp};
-use myctx_plugin_api::{FIND_NEW_TIMEOUT, Failure, PluginError, Reason};
 use myctx_types::{
     BoxFuture, ImapFolder, ImapMessageFetchRef, ImapTlsMode, ImapUid, ImapUidValidity, MailLogin,
     MailSettings, ValidationError,
@@ -110,7 +110,7 @@ pub trait ImapTransport: Send + Sync {
         cfg: &'a MailSettings,
         creds: &'a MailLogin,
         allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<Vec<String>, PluginError>>;
+    ) -> BoxFuture<'a, Result<Vec<String>, ConnectorError>>;
 
     fn fetch_folder<'a>(
         &'a self,
@@ -120,7 +120,7 @@ pub trait ImapTransport: Send + Sync {
         cursor: Option<&'a ImapCursor>,
         max_message_bytes: usize,
         allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<FolderFetchResult, PluginError>>;
+    ) -> BoxFuture<'a, Result<FolderFetchResult, ConnectorError>>;
 
     fn search_messages<'a>(
         &'a self,
@@ -128,9 +128,9 @@ pub trait ImapTransport: Send + Sync {
         _creds: &'a MailLogin,
         _req: &'a ImapSearchRequest,
         _allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
+    ) -> BoxFuture<'a, Result<ImapSearchResult, ConnectorError>> {
         Box::pin(async {
-            Err(PluginError::Other(anyhow::anyhow!(
+            Err(ConnectorError::Other(anyhow::anyhow!(
                 "search_messages is not implemented for this ImapTransport"
             )))
         })
@@ -143,9 +143,9 @@ pub trait ImapTransport: Send + Sync {
         _message: &'a ImapMessageFetchRef,
         _max_message_bytes: usize,
         _allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<FetchedSingleMessage, PluginError>> {
+    ) -> BoxFuture<'a, Result<FetchedSingleMessage, ConnectorError>> {
         Box::pin(async {
-            Err(PluginError::Other(anyhow::anyhow!(
+            Err(ConnectorError::Other(anyhow::anyhow!(
                 "fetch_single_message is not implemented for this ImapTransport"
             )))
         })
@@ -160,7 +160,7 @@ pub trait ImapTransport: Send + Sync {
         refs: &'a [ImapMessageFetchRef],
         max_message_bytes: usize,
         allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<Vec<FetchedSingleMessage>, PluginError>> {
+    ) -> BoxFuture<'a, Result<Vec<FetchedSingleMessage>, ConnectorError>> {
         Box::pin(async move {
             let mut out = Vec::with_capacity(refs.len());
             let mut total_bytes: usize = 0;
@@ -170,7 +170,7 @@ pub trait ImapTransport: Send + Sync {
                     .await?;
                 total_bytes = total_bytes.saturating_add(msg.raw_rfc822.len());
                 if total_bytes > MAX_FOLDER_PASS_BYTES {
-                    return Err(PluginError::TooLarge(format!(
+                    return Err(ConnectorError::TooLarge(format!(
                         "Combined email thread size exceeds maximum allowed budget ({MAX_FOLDER_PASS_BYTES} bytes)."
                     )));
                 }
@@ -191,11 +191,11 @@ impl ImapTransport for LiveImapTransport {
         cfg: &'a MailSettings,
         creds: &'a MailLogin,
         allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<Vec<String>, PluginError>> {
+    ) -> BoxFuture<'a, Result<Vec<String>, ConnectorError>> {
         Box::pin(async move {
             let mut session = connect_and_login(cfg, creds, allowed_private_hosts)
                 .await
-                .map_err(PluginError::Unavailable)?;
+                .map_err(ConnectorError::Unavailable)?;
             let names: Vec<async_imap::types::Name> = timeout(IMAP_OP_TIMEOUT, async {
                 let mut list_stream = session
                     .list(Some(""), Some("*"))
@@ -227,7 +227,7 @@ impl ImapTransport for LiveImapTransport {
                 )
             })
             .and_then(|names| names.map_err(|error| failure(Reason::Other, error)))
-            .map_err(PluginError::Unavailable)?;
+            .map_err(ConnectorError::Unavailable)?;
 
             logout_best_effort(&mut session).await;
 
@@ -247,7 +247,7 @@ impl ImapTransport for LiveImapTransport {
         cursor: Option<&'a ImapCursor>,
         max_message_bytes: usize,
         allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<FolderFetchResult, PluginError>> {
+    ) -> BoxFuture<'a, Result<FolderFetchResult, ConnectorError>> {
         Box::pin(async move {
             let session_deadline = TokioInstant::now() + IMAP_SESSION_TIMEOUT;
             Ok(timeout_at(session_deadline, async move {
@@ -279,7 +279,7 @@ impl ImapTransport for LiveImapTransport {
         creds: &'a MailLogin,
         req: &'a ImapSearchRequest,
         allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
+    ) -> BoxFuture<'a, Result<ImapSearchResult, ConnectorError>> {
         Box::pin(async move {
             let folder = match &req.folder {
                 Some(folder) => folder.clone(),
@@ -302,10 +302,10 @@ impl ImapTransport for LiveImapTransport {
                 let caps = timeout(IMAP_OP_TIMEOUT, session.capabilities())
                     .await
                     .map_err(|_elapsed| {
-                        PluginError::unavailable(Reason::TimedOut, "IMAP CAPABILITY timed out.")
+                        ConnectorError::unavailable(Reason::TimedOut, "IMAP CAPABILITY timed out.")
                     })?
                     .map_err(|e| {
-                        PluginError::unavailable(
+                        ConnectorError::unavailable(
                             Reason::Other,
                             format!("IMAP CAPABILITY failed: {e}"),
                         )
@@ -335,10 +335,13 @@ impl ImapTransport for LiveImapTransport {
             let uid_set = timeout(IMAP_OP_TIMEOUT, session.uid_search(&search_query))
                 .await
                 .map_err(|_elapsed| {
-                    PluginError::unavailable(Reason::TimedOut, "IMAP UID SEARCH timed out.")
+                    ConnectorError::unavailable(Reason::TimedOut, "IMAP UID SEARCH timed out.")
                 })?
                 .map_err(|e| {
-                    PluginError::unavailable(Reason::Other, format!("IMAP UID SEARCH failed: {e}"))
+                    ConnectorError::unavailable(
+                        Reason::Other,
+                        format!("IMAP UID SEARCH failed: {e}"),
+                    )
                 })?;
 
             let mut matched_uids: Vec<ImapUid> =
@@ -391,7 +394,7 @@ impl ImapTransport for LiveImapTransport {
         message: &'a ImapMessageFetchRef,
         max_message_bytes: usize,
         allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<FetchedSingleMessage, PluginError>> {
+    ) -> BoxFuture<'a, Result<FetchedSingleMessage, ConnectorError>> {
         Box::pin(async move {
             let uid = message.uid;
             let mut fetched = fetch_messages_by_uid_inner(
@@ -405,7 +408,7 @@ impl ImapTransport for LiveImapTransport {
             .await?;
             fetched.pop().ok_or_else(|| {
                 tracing::info!(%uid, "the mail server did not send the text of a mail");
-                PluginError::NotFound
+                ConnectorError::NotFound
             })
         })
     }
@@ -417,7 +420,7 @@ impl ImapTransport for LiveImapTransport {
         refs: &'a [ImapMessageFetchRef],
         max_message_bytes: usize,
         allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<Vec<FetchedSingleMessage>, PluginError>> {
+    ) -> BoxFuture<'a, Result<Vec<FetchedSingleMessage>, ConnectorError>> {
         Box::pin(async move {
             fetch_messages_by_uid_inner(
                 cfg,
@@ -485,19 +488,19 @@ async fn connect_and_login_app(
     cfg: &MailSettings,
     creds: &MailLogin,
     allowed_private_hosts: &[Host],
-) -> Result<ImapSession, PluginError> {
+) -> Result<ImapSession, ConnectorError> {
     connect_and_login(cfg, creds, allowed_private_hosts)
         .await
-        .map_err(|e| PluginError::unavailable(e.reason, format!("IMAP connection failed: {e}")))
+        .map_err(|e| ConnectorError::unavailable(e.reason, format!("IMAP connection failed: {e}")))
 }
 
 async fn examine_folder_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
     session: &mut async_imap::Session<S>,
     folder: &ImapFolder,
     session_deadline: TokioInstant,
-) -> Result<async_imap::types::Mailbox, PluginError> {
+) -> Result<async_imap::types::Mailbox, ConnectorError> {
     if TokioInstant::now() >= session_deadline {
-        return Err(PluginError::unavailable(
+        return Err(ConnectorError::unavailable(
             Reason::TimedOut,
             "IMAP session exceeded overall deadline.",
         ));
@@ -511,20 +514,20 @@ async fn examine_folder_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debu
         Ok(Ok(mb)) => Ok(mb),
         Ok(Err(e)) => {
             logout_best_effort(session).await;
-            Err(PluginError::Refused(format!(
+            Err(ConnectorError::Refused(format!(
                 "Unable to open IMAP folder {:?}: {e}",
                 folder.as_str()
             )))
         }
         Err(_) => {
             if TokioInstant::now() >= session_deadline {
-                return Err(PluginError::unavailable(
+                return Err(ConnectorError::unavailable(
                     Reason::TimedOut,
                     "IMAP session exceeded overall deadline.",
                 ));
             }
             logout_best_effort(session).await;
-            Err(PluginError::unavailable(
+            Err(ConnectorError::unavailable(
                 Reason::TimedOut,
                 format!("IMAP EXAMINE {:?} timed out.", folder.as_str()),
             ))
@@ -592,9 +595,9 @@ async fn uid_fetch_bounded_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
     max_responses: usize,
     op_label: &str,
     session_deadline: TokioInstant,
-) -> Result<Vec<async_imap::types::Fetch>, PluginError> {
+) -> Result<Vec<async_imap::types::Fetch>, ConnectorError> {
     if TokioInstant::now() >= session_deadline {
-        return Err(PluginError::unavailable(
+        return Err(ConnectorError::unavailable(
             Reason::TimedOut,
             "IMAP session exceeded overall deadline.",
         ));
@@ -608,20 +611,20 @@ async fn uid_fetch_bounded_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
         Ok(Ok(v)) => Ok(v),
         Ok(Err(e)) => {
             logout_best_effort(session).await;
-            Err(PluginError::unavailable(
+            Err(ConnectorError::unavailable(
                 Reason::Other,
                 format!("{op_label} failed: {e}"),
             ))
         }
         Err(_) => {
             if TokioInstant::now() >= session_deadline {
-                return Err(PluginError::unavailable(
+                return Err(ConnectorError::unavailable(
                     Reason::TimedOut,
                     "IMAP session exceeded overall deadline.",
                 ));
             }
             logout_best_effort(session).await;
-            Err(PluginError::unavailable(
+            Err(ConnectorError::unavailable(
                 Reason::TimedOut,
                 format!("{op_label} timed out."),
             ))
@@ -827,7 +830,7 @@ async fn fetch_messages_by_uid_inner(
     max_message_bytes: usize,
     allowed_private_hosts: &[Host],
     enforce_batch_budget: bool,
-) -> Result<Vec<FetchedSingleMessage>, PluginError> {
+) -> Result<Vec<FetchedSingleMessage>, ConnectorError> {
     if refs.is_empty() {
         return Ok(Vec::new());
     }
@@ -867,7 +870,7 @@ async fn fetch_messages_by_uid_inner(
     })
     .await
     .map_err(|_elapsed| {
-        PluginError::unavailable(
+        ConnectorError::unavailable(
             Reason::TimedOut,
             format!(
                 "IMAP message fetch session exceeded {}s deadline.",
@@ -884,7 +887,7 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
     enforce_batch_budget: bool,
     initial_capacity: usize,
     session_deadline: TokioInstant,
-) -> Result<Vec<FetchedSingleMessage>, PluginError> {
+) -> Result<Vec<FetchedSingleMessage>, ConnectorError> {
     timeout_at(session_deadline, async move {
         let mut results = Vec::with_capacity(initial_capacity);
         let mut total_bytes: usize = 0;
@@ -901,7 +904,7 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
 
             for chunk in uids.chunks(IMAP_FETCH_BATCH_SIZE) {
                 if TokioInstant::now() >= session_deadline {
-                    return Err(PluginError::unavailable(
+                    return Err(ConnectorError::unavailable(
             Reason::TimedOut,
             "IMAP message fetch session exceeded overall deadline.",
         ));
@@ -933,7 +936,7 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
                     }
                     if (size as usize) > max_message_bytes {
                         logout_best_effort(session).await;
-                        return Err(PluginError::TooLarge(format!(
+                        return Err(ConnectorError::TooLarge(format!(
                             "Email UID {uid} ({size} bytes) exceeds maximum allowed message size ({max_message_bytes} bytes)."
                         )));
                     }
@@ -941,7 +944,7 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
                 for &uid in chunk {
                     if !seen_sizes.contains(&uid) {
                         logout_best_effort(session).await;
-                        return Err(PluginError::NotFound);
+                        return Err(ConnectorError::NotFound);
                     }
                 }
 
@@ -969,7 +972,7 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
                     }
                     if body.len() > max_message_bytes {
                         logout_best_effort(session).await;
-                        return Err(PluginError::TooLarge(format!(
+                        return Err(ConnectorError::TooLarge(format!(
                             "Email UID {uid} ({} bytes) exceeds maximum allowed message size ({max_message_bytes} bytes).",
                             body.len()
                         )));
@@ -978,7 +981,7 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
                         total_bytes = total_bytes.saturating_add(body.len());
                         if total_bytes > MAX_FOLDER_PASS_BYTES {
                             logout_best_effort(session).await;
-                            return Err(PluginError::TooLarge(format!(
+                            return Err(ConnectorError::TooLarge(format!(
                                 "Combined email thread size exceeds maximum allowed budget ({MAX_FOLDER_PASS_BYTES} bytes)."
                             )));
                         }
@@ -997,7 +1000,7 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
                     if !seen_bodies.contains(&uid) {
                         logout_best_effort(session).await;
                         tracing::info!(%uid, "the mail server did not send the text of a mail");
-                        return Err(PluginError::NotFound);
+                        return Err(ConnectorError::NotFound);
                     }
                 }
             }
@@ -1008,7 +1011,7 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
     })
     .await
     .map_err(|_elapsed| {
-        PluginError::unavailable(
+        ConnectorError::unavailable(
             Reason::TimedOut,
             "IMAP message fetch session exceeded overall deadline.",
         )
@@ -1016,15 +1019,15 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
 }
 
 /// Verify that a mailbox's `UIDVALIDITY` matches the expected value from `search_emails`.
-/// Returns `PluginError::Changed` on mismatch or missing server `UIDVALIDITY`.
+/// Returns `ConnectorError::Changed` on mismatch or missing server `UIDVALIDITY`.
 fn verify_uidvalidity(
     folder: &ImapFolder,
     expected: ImapUidValidity,
     actual: Option<ImapUidValidity>,
-) -> Result<(), PluginError> {
+) -> Result<(), ConnectorError> {
     if actual != Some(expected) {
         let actual_raw = actual.map_or(0, ImapUidValidity::get);
-        return Err(PluginError::Changed(format!(
+        return Err(ConnectorError::Changed(format!(
             "Mailbox UIDVALIDITY changed for {:?} (expected {expected}, got {actual_raw}); re-run search_emails to refresh UIDs.",
             folder.as_str()
         )));
@@ -1041,25 +1044,25 @@ pub fn format_imap_date(date: Date) -> String {
     format!("{:02}-{mon}-{:04}", date.day(), date.year())
 }
 
-fn validate_search_term<'a>(label: &str, raw: &'a str) -> Result<Option<&'a str>, PluginError> {
+fn validate_search_term<'a>(label: &str, raw: &'a str) -> Result<Option<&'a str>, ConnectorError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(None);
     }
     if trimmed.chars().count() > MAX_SEARCH_TERM_CHARS {
-        return Err(PluginError::Invalid(format!(
+        return Err(ConnectorError::Invalid(format!(
             "IMAP search {label} exceeds maximum length of {MAX_SEARCH_TERM_CHARS} characters."
         )));
     }
     if trimmed.chars().any(char::is_control) {
-        return Err(PluginError::Invalid(format!(
+        return Err(ConnectorError::Invalid(format!(
             "IMAP search {label} must not contain CR, LF, NUL, or control characters."
         )));
     }
     Ok(Some(trimmed))
 }
 
-fn request_has_non_ascii_term(req: &ImapSearchRequest) -> Result<bool, PluginError> {
+fn request_has_non_ascii_term(req: &ImapSearchRequest) -> Result<bool, ConnectorError> {
     [
         ("query", req.query.as_deref()),
         ("from", req.from.as_deref()),
@@ -1076,7 +1079,7 @@ fn request_has_non_ascii_term(req: &ImapSearchRequest) -> Result<bool, PluginErr
 fn encode_imap_search_string(
     term: &str,
     supports_utf8_literal: bool,
-) -> Result<String, PluginError> {
+) -> Result<String, ConnectorError> {
     if term.is_ascii() {
         let mut out = String::with_capacity(term.len() + 2);
         out.push('"');
@@ -1093,7 +1096,7 @@ fn encode_imap_search_string(
         // including CR/LF/NUL were already rejected and byte length is bounded <= 2000 bytes).
         Ok(format!("{{{}+}}\r\n{term}", term.len()))
     } else {
-        Err(PluginError::Invalid(
+        Err(ConnectorError::Invalid(
             "This IMAP server does not advertise UTF-8 search literals (LITERAL+); use ASCII search terms or filter by sender/date."
                 .to_string(),
         ))
@@ -1106,7 +1109,7 @@ fn encode_imap_search_string(
 pub fn build_imap_search_query(
     req: &ImapSearchRequest,
     supports_utf8_literal: bool,
-) -> Result<String, PluginError> {
+) -> Result<String, ConnectorError> {
     let mut parts: Vec<String> = Vec::new();
     let mut needs_utf8_charset = false;
 
@@ -1125,7 +1128,7 @@ pub fn build_imap_search_query(
             let encoded = encode_imap_search_string(term, supports_utf8_literal)?;
             parts.push(format!("{keyword} {encoded}"));
         }
-        Ok::<_, PluginError>(())
+        Ok::<_, ConnectorError>(())
     })?;
 
     if let Some(since) = req.since {
@@ -1599,7 +1602,7 @@ mod tests {
             assert!(
                 matches!(
                     build_imap_search_query(&inj, true),
-                    Err(PluginError::Invalid(_))
+                    Err(ConnectorError::Invalid(_))
                 ),
                 "injection payload must be rejected: {bad:?}"
             );
@@ -1624,14 +1627,14 @@ mod tests {
             anyhow::bail!("expected error on UIDVALIDITY mismatch");
         };
         assert!(
-            matches!(mismatch, PluginError::Changed(ref msg) if msg.contains("expected 42, got 99")),
+            matches!(mismatch, ConnectorError::Changed(ref msg) if msg.contains("expected 42, got 99")),
             "expected Conflict on UIDVALIDITY mismatch, got {mismatch:?}"
         );
 
         let Err(missing_actual) = verify_uidvalidity(&inbox, uv42, None) else {
             anyhow::bail!("expected error on missing actual UIDVALIDITY");
         };
-        assert!(matches!(missing_actual, PluginError::Changed(_)));
+        assert!(matches!(missing_actual, ConnectorError::Changed(_)));
         Ok(())
     }
 
@@ -1837,7 +1840,7 @@ mod tests {
             );
         };
         assert!(
-            matches!(err2, PluginError::Unavailable(ref err) if err.reason == Reason::TimedOut),
+            matches!(err2, ConnectorError::Unavailable(ref err) if err.reason == Reason::TimedOut),
             "expected BadGateway deadline error, got: {err2:?}"
         );
         assert!(
