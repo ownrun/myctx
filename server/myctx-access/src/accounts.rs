@@ -2,8 +2,8 @@
 use std::collections::HashMap;
 
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_transactions::tx::UserTx;
-use myctx_transactions::{RowEntityUuid, RowValidated, from_sqlx};
+use myctx_database::tx::UserTx;
+use myctx_database::{RowEntityUuid, RowValidated, from_sqlx};
 use myctx_types::{
     AccountAccess, AgentId, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind,
 };

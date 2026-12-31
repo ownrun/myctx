@@ -30,8 +30,8 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 myctx-blobs = { workspace = true }
+myctx-database = { workspace = true }
 myctx-sealing = { workspace = true }
-myctx-transactions = { workspace = true }
 rstest = { workspace = true }
 sqlx = { workspace = true }
 tempfile = { workspace = true }

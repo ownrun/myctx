@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use myctx_blobs::multipart_uploads::FinishUploadOutcome;
 use myctx_caller::ServiceError;
-use myctx_transactions::{RowEntityUuid, RowValidated, from_sqlx};
+use myctx_database::{RowEntityUuid, RowValidated, from_sqlx};
 use myctx_types::{MultipartUploadStatus, UploadUuid};
 use sqlx::Row as _;
 

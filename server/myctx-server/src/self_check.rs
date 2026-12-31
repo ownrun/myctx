@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use myctx_access::users::{EnabledUser, list_enabled_users};
-use myctx_transactions::db::DbPools;
+use myctx_database::db::DbPools;
 use sqlx::Connection as _;
 
 /// Check the login, its rights and that a request without a person gets nothing. Then return the

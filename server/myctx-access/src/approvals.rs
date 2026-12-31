@@ -3,8 +3,8 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_transactions::tx::UserTx;
-use myctx_transactions::{
+use myctx_database::tx::UserTx;
+use myctx_database::{
     RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
 };
 use myctx_types::{

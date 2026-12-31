@@ -23,7 +23,7 @@ struct FoundCrate {
     clippy: Option<PathBuf>,
 }
 
-/// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-transactions`. The
+/// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-database`. The
 /// file stores and their keys count too, because a store does not check who reads. All names that end with `BlobStore`
 /// belong to them.
 const DATABASE: [&str; 17] = [
@@ -158,7 +158,7 @@ fn gives_database(code: &str) -> Vec<String> {
                     gives.trim_end_matches("BlobStore")
                 }
             } else if item.starts_with("pub use ")
-                && ["myctx_blobs", "myctx_sealing", "myctx_transactions", "sqlx"]
+                && ["myctx_blobs", "myctx_sealing", "myctx_database", "sqlx"]
                     .iter()
                     .any(|all| item.contains(all))
             {
@@ -432,7 +432,7 @@ fn example(name: &str) -> FoundCrate {
 #[case::other_crate_gives_database(
     FoundCrate {
         gives_database: vec![("pub pools: DbPools,".to_owned(), "lib.rs".into())],
-        ..example("myctx-transactions")
+        ..example("myctx-database")
     },
     None
 )]
@@ -537,7 +537,7 @@ fn tests_are_left_out(#[case] code: &str, #[case] expected: &str) {
     true
 )]
 #[case::reference_to_the_field("type Target = DbPools;", true)]
-#[case::other_name("pub use myctx_transactions::db::DbPools;", true)]
+#[case::other_name("pub use myctx_database::db::DbPools;", true)]
 #[case::pattern_on_several_lines(
     "pub async fn begin(\n    FileTransfers {\n        pools,\n        ..\n    }: &FileTransfers,\n) -> Result<UserTx, ServiceError> {",
     true
@@ -556,9 +556,9 @@ fn tests_are_left_out(#[case] code: &str, #[case] expected: &str) {
 #[case::as_ref_of_a_store("impl AsRef<dyn BlobStore> for Files {", true)]
 #[case::keys_of_a_store("pub keys: Arc<StoreKeys>,", true)]
 #[case::whole_crate("pub use sqlx;", true)]
-#[case::glob("pub use myctx_transactions::*;", true)]
+#[case::glob("pub use myctx_database::*;", true)]
 #[case::glob_of_keys("pub use myctx_sealing::*;", true)]
-#[case::module("pub use myctx_transactions::db;", true)]
+#[case::module("pub use myctx_database::db;", true)]
 #[case::as_ref("impl AsRef<DbPools> for Records {", true)]
 #[case::borrow(
     "impl<T> Borrow<DbPools>\n    for Files<T>\nwhere\n    T: Copy,\n{",

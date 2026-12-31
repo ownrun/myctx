@@ -7,7 +7,7 @@ use myctx_access::circles::{self, InviteCircleMemberParams};
 use myctx_access::rights::{RecordsToChange, lock_owned};
 use myctx_access::sharing::{AccessChange, FileLeftOut, change_access_in_tx};
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_transactions::tx::UserTx;
+use myctx_database::tx::UserTx;
 use myctx_types::{
     AccountAccess, AssistantAction, RecordUuid, ShareWith, ShortDescription, UnshareWith, UserId,
 };

@@ -6,11 +6,11 @@ use myctx_access::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, check_access_once, load_document_acl_rows,
 };
 use myctx_caller::{Caller, ServiceError};
+use myctx_database::tx::UserTx;
+use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_records::documents::links::load_document_links_by_dir;
 use myctx_records::texts::text;
 use myctx_sealing::Keys;
-use myctx_transactions::tx::UserTx;
-use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     DocumentLinkDirection, LinkRelation, RecordKind, RecordUuid, RelatedDocumentKind, SpaceName,
 };

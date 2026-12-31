@@ -26,7 +26,7 @@ pub struct StoreSecrets {
 #[derive(Debug, Clone)]
 pub struct RuntimeSecrets {
     pub embedding_profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
-    /// As the administrator entered it. `DatabaseUrl` of `myctx-transactions` makes it fit for `sqlx`.
+    /// As the administrator entered it. `DatabaseUrl` of `myctx-database` makes it fit for `sqlx`.
     pub db_url: SecretText,
     /// Per-provider confidential OIDC client secrets keyed by `OidcProviderId` string.
     pub oidc_client_secrets: HashMap<String, SecretText>,

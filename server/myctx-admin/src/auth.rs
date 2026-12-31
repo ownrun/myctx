@@ -4,8 +4,8 @@ use anyhow::{Context, Result};
 use clap::Args;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
+use myctx_database::RowTimestamp;
 use myctx_secret::SecretText;
-use myctx_transactions::RowTimestamp;
 use myctx_types::{
     CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject, TokenHash, UserId,
 };

@@ -3,10 +3,10 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use myctx_caller::{Caller, ServiceError};
+use myctx_database::RowEntityUuid as _;
+use myctx_database::db::DbPools;
 use myctx_records::files::FileContents;
 use myctx_records::files::text::{FileText, save_text, saved_text};
-use myctx_transactions::RowEntityUuid as _;
-use myctx_transactions::db::DbPools;
 use myctx_transfers::download::{find_contents, log_unreadable};
 use myctx_transfers::{FileStore, FileTransfers};
 use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, RecordText, UserId};

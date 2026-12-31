@@ -12,9 +12,9 @@ axum = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
 myctx-connector-host = { workspace = true }
+myctx-database = { workspace = true }
 myctx-server = { workspace = true }
 myctx-test-server = { workspace = true }
-myctx-transactions = { workspace = true }
 myctx-types = { workspace = true }
 
 [dev-dependencies]

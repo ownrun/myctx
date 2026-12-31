@@ -1,4 +1,4 @@
-use myctx_transactions::db::DbPools;
+use myctx_database::db::DbPools;
 use myctx_types::UploadUuid;
 use uuid::Uuid;
 

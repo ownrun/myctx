@@ -10,9 +10,9 @@ use myctx_access::approvals::{ApprovedRecord, log_opened};
 use myctx_access::rights::RecordChange;
 use myctx_access::sharing::{FileLeftOut, RecordName};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_database::tx::UserTx;
+use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_sealing::Keys;
-use myctx_transactions::tx::UserTx;
-use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     AclRole, FileStorageKind, RecordOrVersionUuid, RecordPrefix, RecordText, RecordUuid, Sha256Hex,
     SpaceName, VersionUuid,

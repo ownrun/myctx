@@ -1,9 +1,9 @@
 //! The text of files, which is kept for search.
 use myctx_access::approved_files::read_approved_pages;
 use myctx_caller::ServiceError;
+use myctx_database::from_sqlx;
+use myctx_database::tx::UserTx;
 use myctx_hidden_text::mark_hidden;
-use myctx_transactions::from_sqlx;
-use myctx_transactions::tx::UserTx;
 use myctx_types::{FILE_EXTRACTOR_VERSION, RecordUuid, VersionUuid};
 
 /// The limit of `context.record_pages.body`.

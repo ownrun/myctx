@@ -4,10 +4,10 @@ use myctx_blobs::multipart_uploads::{
     CompletedPart, MultipartUploadPlan, MultipartUploadStore, SavedUpload,
 };
 use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_records::files::place::UploadPlace;
 use myctx_records::texts::StoredText;
 use myctx_secret::SecretText;
-use myctx_transactions::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     GenerationId, MultipartUploadStatus, RecordUuid, Sha256Hex, StoreName, TokenHash, UploadUuid,
     UserId, Username, VersionUuid,

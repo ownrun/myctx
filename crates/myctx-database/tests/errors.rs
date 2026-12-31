@@ -5,8 +5,8 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use myctx_caller::{BrokenRule, ServiceError};
+use myctx_database::{answer_for_constraint, from_sqlx};
 use myctx_schema_tests::isolated;
-use myctx_transactions::{answer_for_constraint, from_sqlx};
 use serde_json::json;
 
 /// SQLSTATE | `DETAIL` | constraint or unique index | code | text for the app

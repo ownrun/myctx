@@ -1,7 +1,7 @@
 //! The texts of records as the database has them: readable, or encrypted if the record is sensitive.
 use myctx_caller::ServiceError;
+use myctx_database::{RowValidated as _, from_sqlx};
 use myctx_sealing::{Keys, KeysError, SealedValue};
-use myctx_transactions::{RowValidated as _, from_sqlx};
 use myctx_types::{RecordText, RecordUuid};
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;

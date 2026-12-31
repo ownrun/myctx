@@ -17,8 +17,8 @@ pub mod sensitive;
 pub mod texts;
 pub mod trash;
 
+use myctx_database::db::DbPools;
 use myctx_sealing::Keys;
-use myctx_transactions::db::DbPools;
 
 /// The documents and files.
 ///
