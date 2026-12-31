@@ -658,6 +658,8 @@ pub async fn connected_accounts_ui_and_sync(
             found.context("the worker did not find the mailbox")??;
         }
     }
+    // The stopped worker can still have the mailbox, because a sync saves its result first.
+    env.sync_engine.give_back_claims().await;
 
     // Re-sync is incremental & idempotent
     let sync_again_body = alice_web
