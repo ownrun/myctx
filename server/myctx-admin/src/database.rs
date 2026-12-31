@@ -50,7 +50,7 @@ pub enum DbCommand {
     SetupSql,
     /// Show applied and pending sqlx migrations
     Status(DatabaseUrlArg),
-    /// Make, show, test or reseal the key for sensitive records and logins
+    /// Make, show, test, reseal or replace the key for sensitive records and logins
     Key(KeyArgs),
     /// Check database setup and exit nonzero on missing roles, missing users table or identity issues
     Check(DatabaseUrlArg),
@@ -71,7 +71,7 @@ impl DbCommand {
                 })
                 .await
             }
-            Self::Key(args) => cmd_key(args).await,
+            Self::Key(args) => cmd_key(args, connected_accounts).await,
             Self::Status(arg) => with_owner_pool(arg.database_url.as_ref(), cmd_status).await,
             Self::Check(arg) => with_owner_pool(arg.database_url.as_ref(), cmd_check).await,
             Self::Revert(args) => {

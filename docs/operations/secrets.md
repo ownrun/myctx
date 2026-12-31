@@ -100,15 +100,16 @@ If you lose the main key, the restore key replaces it. **If you lose both, nobod
 
 ## 3. Look after the keys
 
-These commands need the [connection of the database owner](../operations.md#run-administration-commands). `show` and `reseal` also need the main key, and so does `myctx users merge` when people have connected accounts.
+These commands need the [connection of the database owner](../operations.md#run-administration-commands). `show`, `reseal` and `replace-data-key` also need the main key, and so does `myctx users merge` when people have connected accounts.
 
 | Command | What it does |
 | --- | --- |
 | `myctx db key show` | Shows which keys open the data key |
 | `myctx db key test --restore-key-file FILE` | Checks that your saved restore key works |
 | `myctx db key reseal` | Seals the data key again after you replaced one of the two |
+| `myctx db key replace-data-key` | Makes a new data key and encrypts everything again, after [somebody else had a key](#leaked-key) |
 
-An encrypted file store has sealed keys of its own, also if it uses the same two keys. `reseal` does not change them. Do the steps for a [lost](storage.md#recover-a-lost-server-identity) or [leaked](storage.md#respond-to-a-key-compromise) key there too.
+An encrypted file store has sealed keys of its own, also if it uses the same two keys. These commands do not change them. Do the steps for a [lost](storage.md#recover-a-lost-server-identity) or [leaked](storage.md#respond-to-a-key-compromise) key there too.
 
 **Test the restore key** after you made it and once a year. Restore a backup on your own computer and run the test there, so that the restore key never gets to the server. This also tests the backup. The file must belong to the user that runs the command and have mode `0600`.
 
@@ -149,7 +150,24 @@ docker compose run --rm -T admin db key reseal --restore-key-file /dev/stdin < r
 
 **The restore key is lost.** Make a new one and set its public part as `MYCTX_RESTORE_RECIPIENT`. Then [replace the main key](#replace-the-server-key) too, with the new public part, and make a new backup. With the old main key, somebody who can write to the database could put back the row for the old restore key, and the server would not notice. Older backups open only with the main key of their time.
 
-**Somebody else has one of the keys.** **Making a new one does not lock them out.** Whoever opened the data key once can open every copy of the database, also a later one with the changed passwords in it. This version cannot replace that key. So keep every copy and backup away from them. If it was the restore key, make a new one. [Replace the main key](#replace-the-server-key) in any case. Change the passwords that are in sensitive notes and connected accounts. Then make a new backup, test it, and delete the old ones.
+<a name="leaked-key"></a>
+
+**Somebody else has one of the keys.** Making a new one is not enough. Whoever opened the data key once can open every copy of the database, also a later one. So replace the data key too:
+
+1. [Make a backup](backup-and-restore.md#back-up-the-instance).
+2. If it was the restore key, make a new one and set its public part as `MYCTX_RESTORE_RECIPIENT`.
+3. Make a new main key in any case, as in step 1 of [replace the main key](#replace-the-server-key). Keep the old one.
+4. Stop everything that uses the database: the server, the worker, `gc` and backups. In Docker Compose, that is `docker compose stop myctx worker gc`, and in the standalone stack `docker compose stop myctx gc`. The command refuses to start while something is connected. A program with the old key that you forgot cannot save texts or logins afterwards, until you restart it with the new one.
+5. Run the command of step 2 of [replace the main key](#replace-the-server-key) with `replace-data-key` instead of `reseal`. It encrypts all sensitive texts, logins and descriptions of uploads again, and opens each of them with the new key before it saves. If it stops before the end, nothing has changed and the old keys still work. At the end it shows which keys open the new data key. If a key that leaked is there, start again at step 2. The database needs free space for a second copy of these texts.
+
+   **If the connection is lost while it saves,** the error says so. Then either main key can be the right one. Keep both, and ask `myctx db key show` with each of them.
+
+6. Start only the server and the worker, with the new main key. In Docker Compose, that is `docker compose up -d myctx worker`, and in the standalone stack `docker compose up -d myctx`. Open a sensitive document. Open upload and download links have ended. A password manager that was waiting for your phone asks again.
+7. If you have an encrypted file store, [replace its keys too](storage.md#respond-to-a-key-compromise), but do its last step, which deletes old backups, only after step 9 here. The server can run in between. Then start `gc` and your backups again, with containers by `docker compose up -d`.
+8. Change the passwords that are in sensitive notes and connected accounts. The other person may have read them already.
+9. Make a new backup, test it, and delete the old ones. **Old backups still open with the old keys.** If you restore one, replace the data key again.
+
+PostgreSQL keeps the old encrypted rows for a while in unused space of its files. To remove them, run `VACUUM FULL` as the [database owner](../operations.md#run-administration-commands) while myctx is stopped. It needs as much free space as the largest table. WAL archives keep the old rows until you delete those.
 
 <a name="main-key-is-missing"></a>
 

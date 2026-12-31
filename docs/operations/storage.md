@@ -82,7 +82,7 @@ Routine rotation, no suspected leak:
 
 ### 4.2 Key compromise
 
-Rewrapping cannot revoke a copied key. In every affected store:
+Rewrapping cannot revoke a copied key. If the same key also opens the database, [replace the data key](secrets.md#leaked-key) first, and delete old backups only when a new one is made and tested. In every affected store:
 
 1. Identify affected generations (a leaked identity exposes all it could decrypt). On a trusted host, replace the compromised recipient, keeping old keys readable and a working restore recipient.
 2. Run `myctx keys --store STORE rotate-gen --init-only`. Add the new generation and commitment to `config.toml` as `active_gen`, advance `min_next_gen` past it, and record that high-water mark outside the backup. Keep prior generations for reads. Run `doctor`; restart every writer.

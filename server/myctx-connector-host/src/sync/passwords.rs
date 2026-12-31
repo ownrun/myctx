@@ -8,7 +8,7 @@ use myctx_connector_api::{
     Answer, Login, PasswordItem, PasswordList, Passwords, Revealed, SignIn, WantedSecret,
 };
 use myctx_db::tx::UserTx;
-use myctx_db::{RowTimestamp as _, RowValidated as _, from_sqlx};
+use myctx_db::{Keys, RowTimestamp as _, RowValidated as _, from_sqlx};
 use myctx_sealing::SealedValue;
 use myctx_types::{
     AskedSecret, AssistantAction, ConnectedAccountName, ConnectedAccountUuid, QuestionUuid,
@@ -20,6 +20,7 @@ use sqlx::types::Json;
 use uuid::Uuid;
 
 use super::ConnectedAccountSyncEngine;
+use crate::crypto::LoginBinding;
 use crate::error::service_error;
 use crate::store::{
     ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
@@ -96,6 +97,18 @@ const SIGN_IN: &str = "password sign-in";
 /// What the person reads if they allow a secret that the list does not have like this any more.
 pub const ITEM_CHANGED: &str =
     "The item changed since the assistant asked. The assistant has to ask again.";
+
+impl LoginBinding {
+    /// The saved list, encrypted for another data key.
+    pub fn seal_list_again(
+        &self,
+        from: &Keys,
+        to: &Keys,
+        list: &SealedValue,
+    ) -> Result<SealedValue, ServiceError> {
+        self.seal_part(to, LIST, &self.open_part(from, LIST, list)?)
+    }
+}
 
 /// So nobody can use the answer for one request for another one, or for the list.
 fn sign_in_part(request: Option<QuestionUuid>) -> String {

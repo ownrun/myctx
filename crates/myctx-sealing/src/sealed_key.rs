@@ -196,6 +196,12 @@ impl OpenedKey {
         self.recipients.get(1)
     }
 
+    /// Whether it was sealed for this main key or restore key.
+    pub fn opens_with(&self, key: &AgeIdentities) -> Result<bool, SealedKeyError> {
+        let public = key.recipients()?;
+        Ok(self.recipients.iter().any(|known| public.contains(known)))
+    }
+
     /// Seal the same key again, after the main key or the restore key was replaced. Also returns what the new one
     /// opens to.
     pub fn reseal(
