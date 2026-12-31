@@ -195,7 +195,7 @@ $$;
 GRANT EXECUTE ON FUNCTION ingest.connected_accounts_to_sync() TO myctx_mcp;
 
 -- The right to sync this connected account, or without p_account the next one whose turn it is. No row if somebody
--- else has it or nothing is due. It is for longer than a sync may take, so it only runs out if the worker stopped.
+-- else has it or nothing is due. It is for longer than a sync may take, so it only runs out if nobody gave it back.
 -- It changes the revision, which each save of a sync compares, so a worker that lost its claim saves nothing.
 CREATE FUNCTION ingest.claim_sync(p_seconds integer, p_account uuid DEFAULT null)
 RETURNS TABLE (ticket uuid, connected_account_id uuid, owner_user_id uuid, revision timestamptz)

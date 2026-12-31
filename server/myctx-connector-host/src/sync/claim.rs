@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
+use myctx_connector_api::FIND_NEW_TIMEOUT;
 use myctx_transactions::db::DbPools;
 use myctx_transactions::{RowEntityUuid as _, RowTimestamp as _, from_sqlx};
 use myctx_types::{ConnectedAccountUuid, UserId};
@@ -10,9 +11,9 @@ use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 use uuid::Uuid;
 
-use super::scheduler::SYNC_TIMEOUT;
-
-/// So that a claim only runs out if its server was killed.
+/// Longer than a connector has for one part, so that what it found until then still gets saved.
+pub(super) const SYNC_TIMEOUT: Duration = Duration::from_secs(FIND_NEW_TIMEOUT.as_secs() + 120);
+/// So that a claim only runs out if its process ended without giving it back.
 const CLAIM_TIME: Duration = Duration::from_secs(SYNC_TIMEOUT.as_secs() + 60);
 /// The next try for a connected account that cannot be loaded. Changing it makes it due at once.
 const TRY_AGAIN: Duration = Duration::from_secs(300);

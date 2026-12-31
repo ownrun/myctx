@@ -11,14 +11,14 @@ use myctx_types::{
 };
 use uuid::Uuid;
 
-use super::cache::{
+use super::*;
+use crate::sync::cache::{
     CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, FeedHeaderCache, FeedItem,
 };
-use super::feed::{
+use crate::sync::feed::{
     annotate_feed_payload, classify_email_status, listed_folder, truncate_preview_body,
 };
-use super::item::open_item;
-use super::*;
+use crate::sync::item::open_item;
 
 #[test]
 fn preview_body_truncation_and_search_folder_selection_work() -> anyhow::Result<()> {

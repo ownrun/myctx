@@ -5,8 +5,8 @@ use myctx_transactions::from_sqlx;
 use myctx_types::{ConnectedAccountUuid, SyncPart};
 use serde_json::Value;
 
-use super::crud::require_current_connected_account;
-use super::types::ConnectedAccountRecord;
+use crate::store::crud::require_current_connected_account;
+use crate::store::types::ConnectedAccountRecord;
 
 /// How far the sync came in one part of a connected account. Only its system reads the place.
 pub async fn get_place(

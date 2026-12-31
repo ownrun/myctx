@@ -548,10 +548,35 @@ pub async fn connected_accounts_ui_and_sync(
     }
     env.sync_engine.give_back_claims().await;
     assert_eq!(claims().await?, 0, "a dropped sync must free the mailbox");
-    // The worker stops while it waits for the mail server.
+    // The worker goes on with another mailbox while it waits for the mail server, and then it stops.
+    let other = alice_web
+        .post_json(
+            "/api/connected-accounts",
+            imap_connected_account_payload("Second Inbox", "imap.gmail.com", "super-secret-app-pw"),
+            StatusCode::CREATED,
+        )
+        .await?;
+    let other = json_uuid(&other["connected_account"], "id")?;
+    // The slow one was never due before, so it comes first.
+    sqlx::query(
+        "UPDATE ingest.connected_accounts SET next_sync_at = now() - interval '1 minute',
+         config = jsonb_set(config, '{sync_mode}', '\"auto\"') WHERE id = $1",
+    )
+    .bind(other)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
     let (shutdown, stop) = tokio::sync::watch::channel(false);
     let stopping = async {
         claimed().await?;
+        while sqlx::query_scalar::<_, bool>(
+            "SELECT next_sync_at < now() FROM ingest.connected_accounts WHERE id = $1",
+        )
+        .bind(other)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         // It takes a moment to give the claim back.
         let mut busy = env.ephemeral_admin_pool.begin().await?;
         sqlx::query("SELECT FROM ingest.sync_claims FOR UPDATE")
@@ -576,6 +601,13 @@ pub async fn connected_accounts_ui_and_sync(
         "the worker must free the mailbox before it stops"
     );
     assert_eq!(claims().await?, 0, "a stopped worker must free the mailbox");
+    alice_web
+        .delete_json(
+            &format!("/api/connected-accounts/{other}"),
+            None,
+            StatusCode::OK,
+        )
+        .await?;
     set_config(&config).await?;
 
     // Nobody tells the worker that it is due again.

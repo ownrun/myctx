@@ -191,7 +191,7 @@ flowchart LR
 | Role | Can log in | Documents and files (`context`) | Connected accounts (`ingest`) | Sign-ins (`mcp`) |
 | --- | --- | --- | --- | --- |
 | `context` | Yes, for operators | All rows | All rows | All rows |
-| `myctx_mcp` | Yes, the server | No | Only which connected accounts to sync, whose they are, when they last changed and whether they are due | Yes, all people's rows |
+| `myctx_mcp` | Yes, the server | No | Only functions that say which connected accounts to sync and whose they are, reserve one for a sync, and set when its next sync is due | Yes, all people's rows |
 | `myctx_user` | No | Rows the row rules allow | Rows the row rules allow | No |
 
 - `context` owns the tables, so the row rules do not apply to it. The same is true inside the functions it owns. Those functions must check access themselves.
@@ -219,7 +219,7 @@ A server role that can reach these tables sees everyone's rows. The server filte
 | Applied migrations (`public._sqlx_migrations`) | `myctx_mcp`: read version, checksum and result only |
 | Accounts (`context.users`) | No server role. Functions and views only |
 
-File links, setup links, quotas, enrolment and both indexing queues have no grants at all. The server reaches them only through functions.
+File links, setup links, quotas, enrolment, both indexing queues and the claims of syncs have no grants at all. The server reaches them only through functions.
 
 See the [role definitions](../database/sql/setup.sql) and the [rules](../database/sql/rules/) for the exact grants and policies.
 

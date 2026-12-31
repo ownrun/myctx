@@ -17,14 +17,14 @@ use myctx_types::{
 use serde_json::{Map, Value};
 use sqlx::Row;
 
-use super::audit::{
-    AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditMeta, insert_audit_event_in_tx,
-};
-use super::types::{
-    ConnectedAccountChange, ConnectedAccountOwner, ConnectedAccountRecord, LoginChange,
-};
 use crate::crypto::LoginBinding;
 use crate::error::service_error;
+use crate::store::audit::{
+    AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditMeta, insert_audit_event_in_tx,
+};
+use crate::store::types::{
+    ConnectedAccountChange, ConnectedAccountOwner, ConnectedAccountRecord, LoginChange,
+};
 use crate::{Connections, Connectors};
 
 pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
@@ -111,13 +111,13 @@ pub async fn get_user_connected_account(
 
 /// An enabled connected account of an enabled person.
 #[derive(Debug, Clone, Copy)]
-pub struct SyncTarget {
-    pub connected_account_id: ConnectedAccountUuid,
-    pub owner_user_id: UserId,
+pub(crate) struct SyncTarget {
+    pub(crate) connected_account_id: ConnectedAccountUuid,
+    pub(crate) owner_user_id: UserId,
 }
 
 /// Connected accounts of all people, the longest overdue first.
-pub async fn list_connected_accounts_to_sync(
+pub(crate) async fn list_connected_accounts_to_sync(
     pools: &DbPools,
 ) -> Result<Vec<SyncTarget>, ServiceError> {
     let rows = sqlx::query(

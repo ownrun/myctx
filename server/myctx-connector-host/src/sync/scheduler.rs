@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use jiff_sqlx::ToSqlx;
 use myctx_access::users::find_enabled_user;
 use myctx_caller::{Caller, ServiceError};
-use myctx_connector_api::{Draft, FIND_NEW_TIMEOUT, Found};
+use myctx_connector_api::{Draft, Found};
 use myctx_records::imports::{add_import, may_add_files};
 use myctx_records::quotas::UploadTarget;
 use myctx_transactions::from_sqlx;
@@ -17,23 +17,21 @@ use myctx_types::{
 use serde_json::Value;
 use tokio::sync::watch;
 
-use super::claim::SyncClaim;
-use super::import::add_file_contents;
-use super::types::{SyncAuditContext, SyncOutcome};
-use super::{ConnectedAccountSyncEngine, SYNC_ACTOR};
 use crate::store::{
     ConnectedAccountAuditAction, ConnectedAccountAuditActor, ConnectedAccountRecord, SyncTarget,
     get_place, get_user_connected_account, list_connected_accounts_to_sync, record_sync_error,
     record_sync_success, save_place,
 };
+use crate::sync::claim::{SYNC_TIMEOUT, SyncClaim};
+use crate::sync::import::add_file_contents;
+use crate::sync::types::{SyncAuditContext, SyncOutcome};
+use crate::sync::{ConnectedAccountSyncEngine, SYNC_ACTOR};
 
-/// Each worker syncs one connected account at a time, so that a slow mail server does not hold up the others.
+/// Each worker syncs one connected account at a time, so that one slow mailbox does not hold up the others.
 const WORKERS: usize = 4;
 /// Between two looks for a connected account whose turn it is.
 const LOOK_FOR_WORK: Duration = Duration::from_secs(2);
 const AFTER_ERROR: Duration = Duration::from_secs(60);
-/// Longer than a connector has for one part, so that what it found until then still gets saved.
-pub(super) const SYNC_TIMEOUT: Duration = Duration::from_secs(FIND_NEW_TIMEOUT.as_secs() + 120);
 
 /// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
 /// writes documents and attaches files
@@ -75,7 +73,7 @@ impl ConnectedAccountSyncEngine {
     async fn run_worker(&self) {
         loop {
             match self.sync_next().await {
-                Ok(Some(Some(_))) => {}
+                Ok(Some(Ok(_))) => {}
                 // After a failure too, because it may still be due if the failure could not be saved.
                 Ok(_) => tokio::time::sleep(LOOK_FOR_WORK).await,
                 Err(error) => {
@@ -95,8 +93,8 @@ impl ConnectedAccountSyncEngine {
         Ok(outcomes)
     }
 
-    /// Sync the next connected account whose turn it is. `None` if there is none, and `Some(None)` if the sync failed.
-    async fn sync_next(&self) -> Result<Option<Option<SyncOutcome>>, ServiceError> {
+    /// Sync the next connected account whose turn it is. `None` if there is none. The log already has the error.
+    async fn sync_next(&self) -> Result<Option<Result<SyncOutcome>>, ServiceError> {
         let Some(claim) = self.claims.take(None).await? else {
             return Ok(None);
         };
@@ -115,23 +113,19 @@ impl ConnectedAccountSyncEngine {
                 } else {
                     claim.release_for_later().await;
                 }
-                return Ok(Some(None));
+                return Ok(Some(Err(error)));
             }
         };
         let synced = self.sync_loaded(&ready, audit).await;
         claim.release().await;
-        Ok(Some(
-            synced
-                .inspect_err(|error| {
-                    tracing::warn!(
-                        %connected_account_id,
-                        owner_user_id = %ready.owner_user_id,
-                        error = %format!("{error:#}"),
-                        "scheduled connected account sync failed"
-                    );
-                })
-                .ok(),
-        ))
+        Ok(Some(synced.inspect_err(|error| {
+            tracing::warn!(
+                %connected_account_id,
+                owner_user_id = %ready.owner_user_id,
+                error = %format!("{error:#}"),
+                "scheduled connected account sync failed"
+            );
+        })))
     }
 
     /// Sync all enabled connected accounts that find new items (used by `myctx sync-connected-accounts`). Also returns how many could not be
@@ -295,8 +289,8 @@ impl ConnectedAccountSyncEngine {
             .await
             .unwrap_or_else(|_| {
                 Err(anyhow::anyhow!(
-                    "the sync took longer than {} seconds",
-                    SYNC_TIMEOUT.as_secs()
+                    "the sync took longer than {} minutes",
+                    SYNC_TIMEOUT.as_secs() / 60
                 ))
             });
 

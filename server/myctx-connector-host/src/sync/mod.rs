@@ -13,7 +13,6 @@ mod types;
 use std::sync::Mutex;
 
 use anyhow::Result;
-use claim::SyncClaims;
 pub use import::query_connected_account_import_stats;
 pub use item::account_of_item;
 pub use management::TestFailure;
@@ -36,14 +35,15 @@ pub use types::{
     ImportOutcome, ImportRequest, Original, PreviewOutcome, SyncAuditContext, SyncOutcome,
 };
 
-use self::cache::{
-    FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
-};
 use crate::options::SyncOptions;
 use crate::store::{
     AuditEvent, ConnectedAccountAuditAction, ConnectedAccountRecord, get_user_connected_account,
     insert_audit_event, undismiss_triage_key,
 };
+use crate::sync::cache::{
+    FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
+};
+use crate::sync::claim::SyncClaims;
 use crate::{Connections, Connectors, service_error};
 
 /// The app that the history shows for a sync.
