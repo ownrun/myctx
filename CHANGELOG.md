@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **From a version before v0.2.0, upgrade to v0.2.0 first, then to this version.** `myctx db migrate` and the setup job refuse an older database and change nothing. An empty database and one of v0.2.0 work as before. See [how to go through v0.2.0](docs/operations/secrets.md#secret-fields).
+
+  **An older backup goes through v0.2.0 too, with its two old keys.** So do not delete `MYCTX_SECRETS_KEY` and `MYCTX_SOURCES_KEY` while you keep a backup from before v0.2.0. This version does not read them any more, and `--secrets-key-file` and `--sources-key-file` are gone.
 - **Two changes that wait for each other no longer give an internal error.** PostgreSQL then stops one of them. The answer is now to try again, with the code `lock_timeout`. Nothing of the stopped change is saved, as before.
 - **If an account is disabled while a request or an upload runs, the code is now `user_disabled`.** Before, it was `space_access_denied`. If your app looks for that code, look for the new one.
 - **`db_statement_timeout` and `db_file_statement_timeout` can be at most `24h`.** With a longer time the server does not start now, and says so. Before, PostgreSQL refused more than 24 days, so the server started, but then requests failed: with `db_statement_timeout` every request of a person, with `db_file_statement_timeout` uploads and the reading of files. If you want no limit, set `0s`.
@@ -88,7 +91,7 @@
 - **Delete now** in the trash is only for what no other owner can restore. The rest stays until its days are over.
 - **`myctx doctor` now checks all settings and secrets that the server checks when it starts.** Before, it could pass although the server did not start, for example with `mode = "hybrid"` under `[embeddings]` and no provider.
 - **All commands now refuse a file with a key, password or token that other users can read or write,** as the server did before. The error names the variable or option and the file. If you see it, make the user that runs myctx the owner of the file and run `chmod 600` on it. Files with the address or a password of the database may still be readable for others, because the setup with Docker needs it.
-  - New is this for `MYCTX_MAIN_KEY_FILE` in the commands of the database owner: `myctx db bootstrap`, `myctx db migrate`, `myctx db key` and `myctx users merge`. The first two now also check `MYCTX_SECRETS_KEY_FILE`, `MYCTX_SOURCES_KEY_FILE`, `--secrets-key-file` and `--sources-key-file`.
+  - New is this for `MYCTX_MAIN_KEY_FILE` in the commands of the database owner: `myctx db bootstrap`, `myctx db migrate`, `myctx db key` and `myctx users merge`.
   - The commands that load all settings, such as `myctx doctor`, now stop at such a file. `doctor` then shows only this error, and no longer the mode of each file.
   - The server, the worker, `myctx sync-connected-accounts` and `myctx upsert-connected-account` no longer start if they cannot read the file with the token for embeddings, or if it is empty. Before, only the embeddings failed.
   - Each of these files can have at most 64 KiB.
@@ -468,6 +471,8 @@ A source no longer reports "already in progress in another process" for a while 
 - Removing a sign-in identity that is already gone answers "not found". Before, the server reported an internal error.
 
 ### Upgrade from v0.1.10
+
+**Read these steps in the [changelog of v0.2.0](https://github.com/ownrun/myctx/blob/v0.2.0/CHANGELOG.md#upgrade-from-v0110).** Its links lead to the guides, commands and names of settings of that version.
 
 These steps go with the [upgrade commands](docs/operations.md#upgrade) for your setup.
 

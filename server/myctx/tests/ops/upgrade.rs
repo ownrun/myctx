@@ -1,15 +1,14 @@
-//! The upgrade of an installation that has secret fields and a login of a mailbox, with the commands that people run.
+//! The upgrade of an installation of v0.2.0 with encrypted contents, and its keys, with the commands that people run.
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::process::Command;
 
-use aes_gcm::aead::{Aead as _, KeyInit as _, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context, Result};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_sealing::{DataKey, LoginPlace, OpenError, SealedKey, SealedValue};
 use myctx_test_basics::TestTempDir;
-use myctx_test_database::{describe, isolated};
+use myctx_test_database::{TestDatabase, describe, isolated, replace_db_and_creds};
 use myctx_types::{
     ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, RecordUuid, UserId, VersionUuid,
 };
@@ -18,24 +17,49 @@ use sqlx::{Connection as _, Executor as _, PgConnection};
 use crate::cli::cli_with;
 use crate::worker::config;
 
-/// The values were encrypted by an older version for this document, with the public key of the demo.
-/// The first value of the Wi-Fi password was replaced in the save that added it.
-const OLD_DATA: &str = "
-    INSERT INTO context.users (username) VALUES ('mom');
-    INSERT INTO context.documents (id, space, title, body)
-      VALUES ('01a2d000-0000-7000-8000-000000000042', 'mom', 'Home Wi-Fi', 'The guest network is Maple.');
-    INSERT INTO vault.entries (id, document_id, kind, name, is_secret, archived_at)
-      SELECT ('00000000-0000-7000-8000-00000000000' || n)::uuid, '01a2d000-0000-7000-8000-000000000042', kind, name, secret, ended
-      FROM (VALUES
-        (1, 'field', 'wifi_password', true, NULL::timestamptz), (2, 'field', 'router_pin', true, NULL),
-        (3, 'file', NULL, false, NULL), (4, 'file', NULL, true, NULL), (5, 'file', NULL, false, '2026-02-01')
-      ) e (n, kind, name, secret, ended);
-    INSERT INTO vault.field_versions (entry_id, revision, value, replaced_at, created_at) VALUES
-      ('00000000-0000-7000-8000-000000000001', 1, 'v1:9b3738f3e41c42d4:TipvQSNOwr09WNrdWuqgKxzk4bBWzhlknG4MveESNhotl1OvAbWIMiukdw', '2026-01-01', '2026-01-01'),
-      ('00000000-0000-7000-8000-000000000001', 2, 'v1:9b3738f3e41c42d4:TipvQSNOwr09WNrdWuqgKxzk4bBWzhlknG4MveESNhotl1OvAbWIMiukdw', NULL, '2026-01-01'),
-      ('00000000-0000-7000-8000-000000000002', 1, 'v1:9b3738f3e41c42d4:XQBI7VvfrpWMfRZpKq1JWpgjSchixZxHNvCcGjSE4KrWl9uIziAQlSx4', NULL, '2026-01-01')";
+/// As v0.2.0 saved it. The parameters are the two texts of the document, an empty text of the sensitive file, the login and
+/// the description of the upload, all encrypted.
+const V0_2_0_DATA: &str = "
+    WITH mom AS (
+      INSERT INTO context.users (id, username) VALUES ('01a2d000-0000-7000-8000-000000000001', 'mom') RETURNING id
+    ), blobs AS (
+      INSERT INTO context.blobs (sha256, size_bytes, uri) SELECT * FROM unnest($6::text[], $7::bigint[], $8::text[])
+    ), records AS (
+      INSERT INTO context.records (id, kind, space, title, sensitive, archived_at) VALUES
+        ('01a2d000-0000-7000-8000-000000000042', 'document', 'mom', 'Home Wi-Fi', true, NULL),
+        ('00000000-0000-7000-8000-000000000003', 'file', 'mom', 'plan.txt', false, NULL),
+        ('00000000-0000-7000-8000-000000000004', 'file', 'mom', 'secret.txt', true, NULL),
+        ('00000000-0000-7000-8000-000000000005', 'file', 'mom', 'archived.txt', false, '2026-02-01')
+    ), texts AS (
+      INSERT INTO context.record_texts (record_id, sealed) VALUES
+        ('01a2d000-0000-7000-8000-000000000042', $2), ('00000000-0000-7000-8000-000000000003', NULL),
+        ('00000000-0000-7000-8000-000000000004', $3), ('00000000-0000-7000-8000-000000000005', NULL)
+    ), documents AS (
+      INSERT INTO context.record_versions (record_id, kind, version, title, body, tags, sealed, replaced_at) VALUES
+        ('01a2d000-0000-7000-8000-000000000042', 'document', 1, 'Home Wi-Fi', '', '{}', $1, '2026-01-02'),
+        ('01a2d000-0000-7000-8000-000000000042', 'document', 2, 'Home Wi-Fi', '', '{}', $2, NULL)
+    ), files AS (
+      INSERT INTO context.record_versions
+        (record_id, kind, version, title, body, sealed, checksum, size_bytes, mime_type, replaced_at)
+      SELECT ('00000000-0000-7000-8000-00000000000' || n)::uuid, 'file', version, title, '',
+        CASE WHEN n = 4 THEN $3::bytea END, ($6::text[])[i], ($7::bigint[])[i], 'text/plain', ended
+      FROM (VALUES (1, 3, 1, 'plan.txt', '2026-01-02'::timestamptz), (2, 3, 2, 'plan.txt', NULL),
+        (3, 4, 1, 'secret.txt', NULL), (4, 5, 1, 'archived.txt', NULL)) f (i, n, version, title, ended)
+    ), sources AS (
+      INSERT INTO ingest.sources (id, owner_user_id, name, kind, config, login)
+      SELECT '01a2d000-0000-7000-8000-000000000051', id, 'Mail', 'imap',
+        '{\"host\":\"imap.example.com\",\"port\":993,\"tls_mode\":\"implicit\"}', $4 FROM mom
+    )
+    INSERT INTO mcp.blob_uploads (file_id, user_id, actor, document_id, store_name, store_id, blob_id, s3_key,
+      chunks_per_part, gen_id, gen_commitment, encrypted_dek, filename, sealed_description, reason, sensitive,
+      total_size_bytes, part_size_bytes, total_parts, expires_at)
+    SELECT '01a2d000-0000-7000-8000-000000000043', id, 'console', '01a2d000-0000-7000-8000-000000000042', 'primary',
+      uuidv7(), uuidv7(), 'blobs/test', 5, 1, repeat('a', 64), decode(repeat('00', 72), 'hex'), 'scan.pdf', $5, 'Scan',
+      true, 1024, 5242880, 1, now() + interval '1 day' FROM mom";
 
+const MOM: &str = "01a2d000-0000-7000-8000-000000000001";
 const DOCUMENT: &str = "01a2d000-0000-7000-8000-000000000042";
+const SECRET_FILE: &str = "00000000-0000-7000-8000-000000000004";
 const SOURCE: &str = "01a2d000-0000-7000-8000-000000000051";
 const UPLOAD: &str = "01a2d000-0000-7000-8000-000000000043";
 /// Every encrypted value. `myctx db key replace-data-key` must know each of these columns, or it loses what is in them.
@@ -48,110 +72,20 @@ const SEALED: [(&str, &str); 7] = [
     ("ingest.password_sign_ins", "sign_in"),
     ("mcp.blob_uploads", "sealed_description"),
 ];
-const OLD_SOURCES_KEY: [u8; 32] = [0xa5; 32];
 const LOGIN: &[u8] = br#"{"username":"mom@example.com","password":"DEMO-mail"}"#;
 
-/// Add a mailbox as an older version did.
-async fn add_old_login(admin: &sqlx::PgPool) -> Result<()> {
-    let nonce = [7; 12];
-    let place = format!("myctx:ingest.sources:v2:mom:{SOURCE}:imap.example.com:993:implicit");
-    let login = Aes256Gcm::new(&OLD_SOURCES_KEY.into())
-        .encrypt(
-            &Nonce::from(nonce),
-            Payload {
-                msg: LOGIN,
-                aad: place.as_bytes(),
-            },
-        )
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    sqlx::query(
-        "INSERT INTO ingest.sources
-           (id, owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce, key_version)
-         SELECT $1::uuid, id, 'mom', 'Mail', 'imap',
-           '{\"host\":\"imap.example.com\",\"port\":993,\"tls_mode\":\"implicit\"}', $2, $3, 2
-         FROM context.users WHERE username = 'mom'",
-    )
-    .bind(SOURCE)
-    .bind(login)
-    .bind(nonce)
-    .execute(admin)
-    .await?;
-    Ok(())
-}
+const V0_2_0: &str = "20270103000001";
+const BEFORE_V0_2_0: &str = "20270102000001";
+const TOO_OLD: &str = "First upgrade it to v0.2.0";
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
-async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> Result<()> {
+async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        cli_with(db, &[], &["db", "revert", "--to", "20261231000006", "--yes"], None)?;
-        db.admin.execute(OLD_DATA).await?;
-        add_old_login(&db.admin).await?;
-        // An unfinished upload of a secret file.
-        sqlx::query(
-            "INSERT INTO mcp.blob_uploads (file_id, user_id, actor, document_id, store_name, store_id, blob_id, s3_key,
-               chunks_per_part, gen_id, gen_commitment, encrypted_dek, filename, description, reason, is_secret, total_size_bytes,
-               part_size_bytes, total_parts, expires_at)
-             SELECT $1::uuid, id, 'console', $2::uuid, 'primary', uuidv7(), uuidv7(), 'blobs/test', 5, 1, repeat('a', 64),
-               decode(repeat('00', 72), 'hex'), 'scan.pdf', 'DEMO-upload', 'Scan', true, 1024, 5242880, 1, now() + interval '1 day'
-             FROM context.users WHERE username = 'mom'",
-        )
-        .bind(UPLOAD)
-        .bind(DOCUMENT)
-        .execute(&db.admin)
-        .await?;
-        let dir = TestTempDir::new("cli-upgrade")?;
-        let store = LocalPlaintextBlobStore::open(dir.join("blobs"))?;
-        // An earlier version, the current one, a secret file and an archived one.
-        for (contents, entry, version, replaced) in [
-            ("first", 3, 1, Some("2026-01-02")),
-            ("second", 3, 2, None),
-            ("secret", 4, 1, None),
-            ("archived", 5, 1, None),
-        ] {
-            let stored = store.put(Box::pin(contents.as_bytes()), 1024).await?;
-            sqlx::query("INSERT INTO vault.blobs (sha256, size_bytes, uri) VALUES ($1, $2, $3)")
-                .bind(stored.sha256_hex.as_str())
-                .bind(stored.size_bytes as i64)
-                .bind(stored.blob_ref.to_uri())
-                .execute(&db.admin)
-                .await?;
-            sqlx::query(
-                "INSERT INTO vault.file_versions (entry_id, revision, filename, mime_type, checksum, size_bytes, replaced_at, created_at)
-                 VALUES (('00000000-0000-7000-8000-00000000000' || $1::integer)::uuid, $2, $3 || '.txt', 'text/plain', $4, $5, $6::text::timestamptz, '2026-01-01')",
-            )
-            .bind(entry)
-            .bind(version)
-            .bind(contents)
-            .bind(stored.sha256_hex.as_str())
-            .bind(stored.size_bytes as i64)
-            .bind(replaced)
-            .execute(&db.admin)
-            .await?;
-        }
-
-        let before = describe(&db.admin).await?;
         let migrate = ["db", "migrate"];
-        let refusal = cli_with(db, &[], &migrate, Some("--secrets-key-file"))?;
-        assert!(refusal.contains("Nothing was changed"), "{refusal}");
-        let key_file = dir.join("secrets_key");
-        fs::write(&key_file, "08".repeat(32))?;
-        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600))?;
-        let key_path = key_file.to_str().context("path")?;
-        let with_wrong_file = [("MYCTX_SECRETS_KEY_FILE", key_path)];
-        let refusal = cli_with(db, &with_wrong_file, &migrate, Some("encrypted with key 9b3738f3e41c42d4"))?;
-        assert!(refusal.contains("Nothing was changed"), "{refusal}");
-        assert!(before == describe(&db.admin).await?);
-        let fields: i64 = sqlx::query_scalar("SELECT count(*) FROM vault.field_versions")
-            .fetch_one(&db.admin)
-            .await?;
-        assert_eq!(fields, 3);
-
-        // The option counts before the environment. Without the new keys, or the old key of the logins, nothing changes.
-        fs::write(&key_file, "de".repeat(32))?;
-        let migrate_fields = ["db", "migrate", "--secrets-key-file", key_path];
-        let old_key = ("MYCTX_SECRETS_KEY", "not a key");
-        cli_with(db, &[old_key], &migrate_fields, Some("Upgrade with the server key and the recovery key"))?;
+        cli_with(db, &[], &["db", "revert", "--to", V0_2_0, "--yes"], None)?;
+        let dir = TestTempDir::new("cli-upgrade")?;
         let make_key = |name: &str| -> Result<(String, String)> {
             let made = cli_with(db, &[], &["db", "key", "new"], None)?;
             let file = dir.join(name);
@@ -167,29 +101,51 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         let (restore_file, restore_public) = make_key("restore")?;
         let main_key = ("MYCTX_MAIN_KEY_FILE", main_file.as_str());
         let same = ("MYCTX_RESTORE_RECIPIENT", main_public.as_str());
-        cli_with(db, &[old_key, main_key, same], &migrate_fields, Some("the restore key is the main key"))?;
+        cli_with(db, &[main_key, same], &migrate, Some("the restore key is the main key"))?;
         let old_name = ("MYCTX_RECOVERY_RECIPIENT", restore_public.as_str());
         // There is no such setting, so it must not count as the new name.
         let no_setting = ("MYCTX_RESTORE_RECIPIENT_FILE", "/gone");
-        cli_with(db, &[old_key, main_key, old_name, no_setting], &migrate_fields, Some("MYCTX_RECOVERY_RECIPIENT has a new name"))?;
+        cli_with(db, &[main_key, old_name, no_setting], &migrate, Some("MYCTX_RECOVERY_RECIPIENT has a new name"))?;
         let restore = ("MYCTX_RESTORE_RECIPIENT", restore_public.as_str());
-        cli_with(db, &[old_key, main_key, restore], &migrate_fields, Some("MYCTX_SOURCES_KEY_FILE"))?;
-        let sources_key = "a5".repeat(32);
-        // The main key alone is enough for logins, but not for something sensitive.
-        cli_with(
-            db,
-            &[old_key, main_key, ("MYCTX_SOURCES_KEY", &sources_key)],
-            &migrate_fields,
-            Some("Upgrade with the server key and the recovery key"),
-        )?;
-        assert!(before == describe(&db.admin).await?);
-        let done = cli_with(
-            db,
-            &[old_key, main_key, restore, ("MYCTX_SOURCES_KEY", &sources_key)],
-            &migrate_fields,
-            None,
-        )?;
-        assert!(done.contains("1 earlier values of secret fields were replaced"), "{done}");
+
+        let store = LocalPlaintextBlobStore::open(dir.join("blobs"))?;
+        // An earlier version, the current one, a secret file and an archived one.
+        let (mut sums, mut sizes, mut places) = (Vec::new(), Vec::new(), Vec::new());
+        for contents in ["first", "second", "secret", "archived"] {
+            let stored = store.put(Box::pin(contents.as_bytes()), 1024).await?;
+            sums.push(stored.sha256_hex.as_str().to_owned());
+            sizes.push(stored.size_bytes as i64);
+            places.push(stored.blob_ref.to_uri());
+        }
+        let main = AgeIdentities::parse(&fs::read_to_string(&main_file)?.into(), ClassicalKeys::Refused)?;
+        let (sealed, opened) = SealedKey::generate(&main, Some(&AgeRecipient::try_new(&restore_public)?))?;
+        sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
+            .bind(sealed.sealed)
+            .bind(sealed.proof)
+            .execute(&db.admin)
+            .await?;
+        let key = opened.key;
+        let document = RecordUuid::parse(DOCUMENT)?;
+        let place = LoginPlace {
+            connected_account: ConnectedAccountUuid::parse(SOURCE)?,
+            owner: UserId::parse(MOM)?,
+            endpoint: &ConnectedAccountEndpoint::of(ConnectorKind::Imap, "imap.example.com:993:implicit"),
+            part: None,
+        };
+        sqlx::query(V0_2_0_DATA)
+            .bind(key.seal_text(document, &"DEMO-first".parse()?)?.into_inner())
+            .bind(key.seal_text(document, &"DEMO-maple-42".parse()?)?.into_inner())
+            .bind(key.seal_text(RecordUuid::parse(SECRET_FILE)?, &"".parse()?)?.into_inner())
+            .bind(key.seal_login(&place, &LOGIN.into())?.into_inner())
+            .bind(key.seal_upload(VersionUuid::parse(UPLOAD)?, &"DEMO-upload".parse()?)?.into_inner())
+            .bind(sums)
+            .bind(sizes)
+            .bind(places)
+            .execute(&db.admin)
+            .await?;
+        // PostgreSQL cannot decrypt, so the way back would lose the texts.
+        cli_with(db, &[], &["db", "revert", "--to", BEFORE_V0_2_0, "--yes"], Some("Restore the backup"))?;
+        let done = cli_with(db, &[main_key, restore], &migrate, None)?;
         assert!(!done.contains("DEMO-"), "{done}");
         let (title, sensitive, text, sealed_text): (String, bool, String, Vec<u8>) = sqlx::query_as(
             "SELECT r.title, r.sensitive, t.body, t.sealed FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
@@ -198,10 +154,9 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         .fetch_one(&db.admin)
         .await?;
         assert_eq!((title.as_str(), sensitive, text.as_str()), ("Home Wi-Fi", true, ""));
-        let (login, mom): (Vec<u8>, uuid::Uuid) =
-            sqlx::query_as("SELECT login, owner_user_id FROM ingest.connected_accounts")
-                .fetch_one(&db.admin)
-                .await?;
+        let (login,): (Vec<u8>,) = sqlx::query_as("SELECT login FROM ingest.connected_accounts")
+            .fetch_one(&db.admin)
+            .await?;
         // The restore key alone opens everything.
         let data_key = async || -> Result<_> {
             let (sealed, proof) = sqlx::query_as("SELECT sealed, proof FROM mcp.database_key")
@@ -211,26 +166,18 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
             Ok(SealedKey { sealed, proof }.open_with_restore_key(&restore)?.key)
         };
         let key = data_key().await?;
-        let text = key.open_text(RecordUuid::parse(DOCUMENT)?, &SealedValue::try_new(sealed_text)?)?;
-        let text = text.as_ref().expose();
-        assert!(text.contains("DEMO-maple-42") && text.contains("DEMO-private"), "{text}");
+        let text = key.open_text(document, &SealedValue::try_new(sealed_text)?)?;
+        assert_eq!(text.as_ref().expose(), "DEMO-maple-42");
         let (readable, sealed): (String, Vec<u8>) =
             sqlx::query_as("SELECT description, sealed_description FROM mcp.blob_uploads")
                 .fetch_one(&db.admin)
                 .await?;
         let description = key.open_upload(VersionUuid::parse(UPLOAD)?, &SealedValue::try_new(sealed)?)?;
         assert_eq!((readable.as_str(), description.as_ref().expose()), ("", "DEMO-upload"));
-        let place = LoginPlace {
-            connected_account: ConnectedAccountUuid::parse(SOURCE)?,
-            owner: UserId::from_non_nil(mom)?,
-            endpoint: &ConnectedAccountEndpoint::of(ConnectorKind::Imap, "imap.example.com:993:implicit"),
-            part: None,
-        };
         assert_eq!(key.open_login(&place, &SealedValue::try_new(login)?)?.expose(), LOGIN);
 
-        // The fields are gone, so the key can go too. A later upgrade keeps the data key.
-        let gone = [("MYCTX_SECRETS_KEY_FILE", "/gone"), ("MYCTX_SOURCES_KEY_FILE", "/gone")];
-        cli_with(db, &gone, &migrate, None)?;
+        // A later upgrade needs no key, and keeps the data key.
+        cli_with(db, &[], &migrate, None)?;
         let shown = cli_with(db, &[main_key], &["db", "key", "show"], None)?;
         assert!(shown.contains(&main_public) && shown.contains(&restore_public), "{shown}");
 
@@ -462,6 +409,71 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
             .await?;
         assert_eq!(rule, 0);
         Ok(())
+    })
+    .await
+}
+
+/// Also after the restore of an old backup, because that has the same tables.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_database_from_before_v0_2_0_is_refused_before_anything_changes() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        db.create_user("mom").await?;
+        cli_with(
+            db,
+            &[],
+            &["db", "revert", "--to", BEFORE_V0_2_0, "--yes"],
+            None,
+        )?;
+        let dir = TestTempDir::new("cli-too-old")?;
+        let main_file = dir.join("main_key");
+        // The setup makes a main key if this file is missing.
+        let main_key = ("MYCTX_MAIN_KEY_FILE", main_file.to_str().context("path")?);
+        let refuse = async |db: &TestDatabase| -> Result<()> {
+            let before = describe(&db.admin).await?;
+            cli_with(db, &[main_key], &["db", "migrate"], Some(TOO_OLD))?;
+            assert!(
+                before == describe(&db.admin).await?,
+                "changed something before it refused"
+            );
+            assert!(!main_file.exists(), "made a key before it refused");
+            Ok(())
+        };
+        refuse(db).await?;
+
+        let backup = dir.join("backup");
+        let run = |program: &str, url: &str, args: &[&std::ffi::OsStr]| -> Result<()> {
+            let done = Command::new(program)
+                .arg("--dbname")
+                .arg(url)
+                .args(args)
+                .output()?;
+            anyhow::ensure!(done.status.success(), "{program}: {done:?}");
+            Ok(())
+        };
+        let admin = std::env::var("MYCTX_TEST_ADMIN_URL")?;
+        let at = |db: &TestDatabase| replace_db_and_creds(&admin, None, None, &db.name);
+        run(
+            "pg_dump",
+            &at(db)?,
+            &[
+                "--format=custom".as_ref(),
+                "--file".as_ref(),
+                backup.as_os_str(),
+            ],
+        )?;
+        db.with_sibling(async |restored| {
+            let args = [
+                "--clean".as_ref(),
+                "--if-exists".as_ref(),
+                "--exit-on-error".as_ref(),
+                backup.as_os_str(),
+            ];
+            run("pg_restore", &at(restored)?, &args)?;
+            refuse(restored).await
+        })
+        .await
     })
     .await
 }

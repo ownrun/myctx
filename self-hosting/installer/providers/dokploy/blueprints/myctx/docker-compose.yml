@@ -72,9 +72,6 @@ services:
       MYCTX_MAIN_KEY_FILE: /var/lib/myctx-keys/main_key
       # Turns on sensitive records.
       MYCTX_RESTORE_RECIPIENT: ${MYCTX_RESTORE_RECIPIENT:-}
-      # Only for the upgrade of a version that still has secret fields or its own key for connected accounts.
-      MYCTX_SECRETS_KEY: ${MYCTX_SECRETS_KEY:-}
-      MYCTX_SOURCES_KEY: ${MYCTX_SOURCES_KEY:-}
     volumes:
       - keys:/var/lib/myctx-keys
     # Without the volume, a new main key would be gone with the container. So making one must fail then.

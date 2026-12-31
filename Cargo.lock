@@ -31,21 +31,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aes-gcm"
-version = "0.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f"
-dependencies = [
- "aead",
- "aes",
- "cipher",
- "ctr",
- "ctutils",
- "ghash",
- "zeroize",
-]
-
-[[package]]
 name = "age"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1076,15 +1061,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ctr"
-version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21"
-dependencies = [
- "cipher",
-]
-
-[[package]]
 name = "ctutils"
 version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1673,16 +1649,6 @@ dependencies = [
  "r-efi",
  "rand_core 0.10.1",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "ghash"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
-dependencies = [
- "polyval",
- "zeroize",
 ]
 
 [[package]]
@@ -2849,7 +2815,6 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 name = "myctx"
 version = "0.2.0"
 dependencies = [
- "aes-gcm",
  "age",
  "anyhow",
  "clap",
@@ -2880,13 +2845,11 @@ dependencies = [
 name = "myctx-admin"
 version = "0.2.0"
 dependencies = [
- "aes-gcm",
  "age",
  "anyhow",
  "base64 0.23.1",
  "clap",
  "futures-util",
- "hex",
  "hmac",
  "http",
  "jiff",
@@ -3058,8 +3021,6 @@ name = "myctx-config"
 version = "0.2.0"
 dependencies = [
  "anyhow",
- "base16ct",
- "base64 0.23.1",
  "jiff",
  "myctx-age-keys",
  "myctx-blobs",
@@ -3553,21 +3514,17 @@ dependencies = [
  "jiff-sqlx",
  "myctx-admin",
  "myctx-age-keys",
- "myctx-connector-host",
  "myctx-hidden-text",
  "myctx-sealing",
  "myctx-test-database",
  "myctx-types",
  "percent-encoding",
- "rand 0.10.5",
  "rstest",
- "serde_json",
  "sha2 0.11.3",
  "sqlx",
  "tokio",
  "url",
  "uuid",
- "zeroize",
 ]
 
 [[package]]
@@ -4226,18 +4183,6 @@ checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
 dependencies = [
  "cpufeatures 0.3.2",
  "universal-hash",
-]
-
-[[package]]
-name = "polyval"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd"
-dependencies = [
- "cpubits",
- "cpufeatures 0.3.2",
- "universal-hash",
- "zeroize",
 ]
 
 [[package]]

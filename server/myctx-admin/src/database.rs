@@ -1,28 +1,22 @@
 use std::collections::HashMap;
 use std::fs;
-use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
-use myctx_config::{OldSourcesKey, load_old_secrets_key, load_old_sources_key};
-use myctx_connector_host::{Connectors, LoginBinding};
+use myctx_connector_host::Connectors;
 pub use myctx_database::options::DatabaseUrl;
 use myctx_schema::{
-    MIGRATOR, OldLogin, OldSecrets, SETUP_SQL, SecretField, UpgradeKey, applied_migrations,
-    check_access, check_version, up_migrations,
+    MIGRATOR, SETUP_SQL, UpgradeKey, applied_migrations, check_access, check_version,
+    refuse_old_database, up_migrations,
 };
-use myctx_sealing::{DataKey, SealedValue};
 use myctx_secret::SecretText;
-use myctx_types::{ConnectedAccountUuid, UserId};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 use zeroize::Zeroizing;
 
 use crate::data_key::{KeyArgs, RestoreRecipientArg, add_restore_key, cmd_key, key_for_upgrade};
-use crate::old_login::OldLogin as OpenOldLogin;
 use crate::owner::assert_owner;
 use crate::provision::{BootstrapArgs, cmd_bootstrap};
-use crate::secret_fields::SecretCipher;
 
 #[derive(Subcommand)]
 pub enum DbCommand {
@@ -40,8 +34,7 @@ pub enum DbCommand {
     Bootstrap(BootstrapArgs),
     /// Apply all pending sqlx migrations (must run as DB owner `context`)
     ///
-    /// Take a backup first. The upgrade from a version with secret fields adds them to the text of
-    /// their documents, makes these sensitive and needs the key. Without it, nothing changes.
+    /// Take a backup first. A database from before v0.2.0 is refused: upgrade it to v0.2.0 first.
     Migrate(MigrateArgs),
     /// Revert applied sqlx migrations (must run as DB owner `context`; requires --yes)
     Revert(RevertArgs),
@@ -57,17 +50,17 @@ pub enum DbCommand {
 }
 
 impl DbCommand {
-    /// `connected_accounts` say to which server an old login goes.
+    /// `connected_accounts` say to which server a login goes.
     pub async fn run(self, connected_accounts: &Connectors) -> Result<()> {
         match self {
-            Self::Bootstrap(args) => cmd_bootstrap(args, connected_accounts).await,
+            Self::Bootstrap(args) => cmd_bootstrap(args).await,
             Self::SetupSql => {
                 print!("{SETUP_SQL}");
                 Ok(())
             }
             Self::Migrate(args) => {
                 with_owner_pool(args.database.database_url.as_ref(), async |pool| {
-                    cmd_migrate(pool, &args.keys, connected_accounts).await
+                    cmd_migrate(pool, &args.restore).await
                 })
                 .await
             }
@@ -91,26 +84,12 @@ pub struct DatabaseUrlArg {
     pub(crate) database_url: Option<SecretText>,
 }
 
-#[derive(Debug, Clone, Default, Args)]
-pub struct UpgradeKeyArgs {
-    /// File with the key of the secret fields that older versions had. The upgrade adds them to
-    /// the text of their documents and needs the key once (defaults to MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY)
-    #[arg(long)]
-    secrets_key_file: Option<String>,
-    /// File with the key of the logins of connected services that older versions had. The upgrade encrypts them with the
-    /// data key and needs the old key once (defaults to MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY)
-    #[arg(long)]
-    sources_key_file: Option<String>,
-    #[command(flatten)]
-    restore: RestoreRecipientArg,
-}
-
 #[derive(Debug, Clone, Args)]
 pub struct MigrateArgs {
     #[command(flatten)]
     database: DatabaseUrlArg,
     #[command(flatten)]
-    keys: UpgradeKeyArgs,
+    restore: RestoreRecipientArg,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -216,80 +195,16 @@ pub(super) fn owner_pool_options() -> PgPoolOptions {
         })
 }
 
-pub async fn cmd_migrate(
-    pool: &PgPool,
-    keys: &UpgradeKeyArgs,
-    connected_accounts: &Connectors,
-) -> Result<()> {
-    // Read the key only for a field. Later upgrades must not fail because the key is gone.
-    let cipher = LazyLock::new(|| {
-        let key = load_old_secrets_key(keys.secrets_key_file.as_deref())?;
-        anyhow::Ok(key.map(SecretCipher::new))
-    });
-    let open_field = |field: &SecretField| {
-        let cipher = match &*cipher {
-            Ok(Some(cipher)) => cipher,
-            Ok(None) => anyhow::bail!(
-                "this version keeps secret fields in the text of their documents, and needs their key once. Run the command again with the key that the server used until now, in MYCTX_SECRETS_KEY_FILE, MYCTX_SECRETS_KEY or --secrets-key-file"
-            ),
-            Err(error) => anyhow::bail!("{error:#}"),
-        };
-        // A text stays as it is, without the quotes of JSON.
-        let text = match cipher.open(field.document, &field.name, &field.value)? {
-            serde_json::Value::String(text) => text,
-            value => value.to_string(),
-        };
-        anyhow::ensure!(
-            !text.contains('\0'),
-            "the value has a NUL character, which a text in PostgreSQL cannot hold. Save the field without it in the version you are upgrading from"
-        );
-        Ok(text)
-    };
-    let sources_key = LazyLock::new(|| load_old_sources_key(keys.sources_key_file.as_deref()));
-    let seal_login = |key: &DataKey, old: &OldLogin| {
-        let old_key = match &*sources_key {
-            Ok(Some(old_key)) => old_key,
-            Ok(None) => anyhow::bail!(
-                "this version encrypts logins with another key, and needs the old one once. Run the command again with the key that the server used until now, in MYCTX_SOURCES_KEY_FILE, MYCTX_SOURCES_KEY or --sources-key-file"
-            ),
-            Err(error) => anyhow::bail!("{error:#}"),
-        };
-        reseal_login(key, old_key, old, connected_accounts)
-    };
-    let key = key_for_upgrade(pool, &keys.restore).await?;
-    let old = OldSecrets {
-        open_field: Some(&open_field),
-        seal_login: Some(&seal_login),
-    };
-    myctx_schema::migrate(pool.acquire().await?.detach(), key.as_ref(), &old).await?;
+pub async fn cmd_migrate(pool: &PgPool, restore: &RestoreRecipientArg) -> Result<()> {
+    let mut conn = pool.acquire().await?.detach();
+    // This comes first, because the next step can make a file with a main key.
+    refuse_old_database(&mut conn).await?;
+    let key = key_for_upgrade(pool, restore).await?;
+    myctx_schema::migrate(conn, key.as_ref()).await?;
     println!("Migrations and access rules are up to date.");
-    let made_key = matches!(key, Some(UpgradeKey::New(..)));
-    add_restore_key(pool, &keys.restore, made_key).await?;
+    let made_key = matches!(key, Some(UpgradeKey::New(_)));
+    add_restore_key(pool, restore, made_key).await?;
     cmd_status(pool).await
-}
-
-fn reseal_login(
-    key: &DataKey,
-    old_key: &OldSourcesKey,
-    old: &OldLogin,
-    connected_accounts: &Connectors,
-) -> Result<SealedValue> {
-    let source = ConnectedAccountUuid::try_from(old.id)?;
-    let endpoint = connected_accounts
-        .read_settings(old.kind.parse()?, old.config.clone())?
-        .endpoint;
-    let old_endpoint = endpoint.to_string();
-    let login = OpenOldLogin {
-        source,
-        owner: &old.aad_owner,
-        endpoint: &old_endpoint,
-        version: old.key_version,
-        ciphertext: &old.credentials_enc,
-        nonce: &old.credentials_nonce,
-    }
-    .open(old_key)?;
-    let binding = LoginBinding::new(source, UserId::try_from(old.owner_user_id)?, &endpoint);
-    Ok(key.seal_login(&binding.place(), &login)?)
 }
 
 pub async fn run_search_languages_cmd(args: SearchLanguagesArgs) -> Result<()> {

@@ -148,7 +148,7 @@ sudo journalctl -u myctx -u myctx-worker -n 30 --no-pager
 | `migration ... is missing, failed or differs in the database` | Run `myctx db migrate` as the [database owner](#run-administration-commands). |
 | `the access rules in the database are not the ones of this myctx version` | Run `myctx db migrate` of the version that you want to start. |
 | `the database has migration ..., which this myctx version does not know` | Start the newer version, or use it to [undo the upgrade](#undo-an-upgrade). |
-| `myctx db migrate` stops at a secret field, a connected account or a key | See [if the upgrade stops](operations/secrets.md#if-the-server-does-not-start). |
+| `the database is from a version before v0.2.0` | [Upgrade it to v0.2.0 first](operations/secrets.md#secret-fields). |
 | `MYCTX_MAIN_KEY_FILE and MYCTX_MAIN_KEY are missing` | Give the server its [key](operations/secrets.md#keys). If it is lost, use the [restore key](operations/secrets.md#lost-server-key). |
 | `the main key is missing: there is no file ...` | The database has a key that only this main key opens, so the setup makes no new one. [What to do](operations/secrets.md#main-key-is-missing). |
 | `its mode is ..., so others can use it` | Make the user that runs myctx the owner of the named file, and set mode `0600`. |
@@ -173,11 +173,13 @@ sudo journalctl -u myctx -u myctx-worker -n 30 --no-pager
 
 Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun/myctx/releases) for migration notes first.
 
+**From a version before v0.2.0, [upgrade to v0.2.0 first](operations/secrets.md#secret-fields),** then to this one.
+
 1. [Back up](operations/backup-and-restore.md#back-up-the-instance); record the current tag and checksum or image digest.
 2. Stop `myctx` with its worker and clean-up, not PostgreSQL. On a host, run `sudo systemctl stop myctx myctx-worker myctx-gc.timer myctx-gc.service` and install the [verified binary](../SECURITY.md#verify-a-linux-binary). With Compose, update the checkout too, because `docker-compose.yml` can change between versions.
 
    ```sh
-   docker compose stop myctx worker gc # From v0.1.10 or earlier: docker compose stop myctx
+   docker compose stop myctx worker gc
    git stash # puts your edits aside
    git fetch --depth 1 origin tag vX.Y.Z
    git checkout vX.Y.Z
@@ -197,7 +199,7 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
    /usr/local/bin/myctx db setup-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
    ```
 
-4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`. If your server still has secret fields, or connected accounts from v0.1.10 or earlier, `db migrate` needs [their keys](operations/secrets.md#give-the-key-to-the-upgrade).
+4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`.
 5. Follow the steps in the [changelog](../CHANGELOG.md) that come after the migration, if there are any.
 6. Start `myctx`, its [worker](#background-jobs) and the [daily clean-up](#daily-clean-up); repeat the [checks](#check-the-service). It starts only if the migrations and access rules in the database are exactly the ones of its version.
 

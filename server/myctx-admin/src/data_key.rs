@@ -221,8 +221,8 @@ pub(super) async fn key_for_upgrade(
         );
         return Ok(None);
     };
-    let (sealed, opened) = SealedKey::generate(&main, restore.as_ref())?;
-    Ok(Some(UpgradeKey::New(sealed, opened)))
+    let (sealed, _) = SealedKey::generate(&main, restore.as_ref())?;
+    Ok(Some(UpgradeKey::New(sealed)))
 }
 
 /// Seal the data key for the first restore key too. To replace a restore key, people also need a new main key, so that

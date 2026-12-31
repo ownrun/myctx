@@ -153,12 +153,7 @@ async fn create_migrated(pool: &PgPool, url: &str, password: &str) -> Result<Str
         admin.execute(myctx_schema::SETUP_SQL).await?;
         admin.close().await?;
         let owner = replace_db_and_creds(url, Some("context"), Some(password), &name)?;
-        myctx_schema::migrate(
-            PgConnection::connect(&owner).await?,
-            None,
-            &myctx_schema::OldSecrets::default(),
-        )
-        .await
+        myctx_schema::migrate(PgConnection::connect(&owner).await?, None).await
     }
     .await;
     if let Err(error) = migrated {
@@ -369,12 +364,7 @@ impl TestDatabase {
         // setup.sql grants access in each database but also updates cluster-wide settings.
         let mut roles = ROLES.lock().await;
         self.admin.execute(myctx_schema::SETUP_SQL).await?;
-        myctx_schema::migrate(
-            PgConnection::connect(&self.owner_url).await?,
-            None,
-            &myctx_schema::OldSecrets::default(),
-        )
-        .await?;
+        myctx_schema::migrate(PgConnection::connect(&self.owner_url).await?, None).await?;
         if roles.proxy.is_none() {
             let password = Uuid::now_v7().simple().to_string();
             self.admin

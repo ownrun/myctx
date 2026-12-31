@@ -7,12 +7,12 @@ use crate::access_rules::{access_problems, has_these_rules, load_rules, remove_r
 use crate::data_key::{UpgradeKey, save_data_key};
 use crate::imports::prepare_imports;
 use crate::migrations::{
-    MIGRATOR, applied_migrations, records_migrations, run_migrations, up_migrations,
+    MIGRATOR, applied_migrations, newest_migration, run_migrations, up_migrations,
 };
 use crate::names::mark_names;
-use crate::old_versions::{
-    FILL_RECORDS, OldSecrets, SEALED_TEXTS, adopt_baseline, prepare_sealing,
-};
+
+/// The last migration of v0.2.0. No upgrade starts from an older version.
+const OLDEST_UPGRADABLE: i64 = 20270103000001;
 
 /// Refuse a database whose migrations or access rules are not exactly the ones of this binary.
 pub async fn check_version(db: impl PgExecutor<'_> + Copy) -> Result<()> {
@@ -45,29 +45,32 @@ pub async fn check_version(db: impl PgExecutor<'_> + Copy) -> Result<()> {
     Ok(())
 }
 
+/// Refuse the database of a version that an upgrade no longer knows. [`migrate`] does it too. Call it before if you
+/// change something else first, such as making a key.
+pub async fn refuse_old_database(conn: &mut PgConnection) -> Result<()> {
+    if let Some(newest) = newest_migration(conn).await? {
+        anyhow::ensure!(
+            newest >= OLDEST_UPGRADABLE,
+            "the database is from a version before v0.2.0, at migration {newest}. First upgrade it to v0.2.0 with that version, then run this again. Nothing was changed. See CHANGELOG.md"
+        );
+    }
+    Ok(())
+}
+
 /// Bring the tables and rules to the version of this binary, or change nothing. Load the rules
 /// again if someone changed the rights.
 ///
-/// A database refuses the upgrade without the `key` or the `old` secrets that it needs.
+/// A database refuses the upgrade without the `key` that it needs, and one from before v0.2.0 always does.
 ///
 /// This takes the connection because sqlx may still hold a lock on it after an error.
-pub async fn migrate(
-    mut conn: PgConnection,
-    key: Option<&UpgradeKey>,
-    old: &OldSecrets<'_>,
-) -> Result<()> {
+pub async fn migrate(mut conn: PgConnection, key: Option<&UpgradeKey>) -> Result<()> {
     let mut tx = conn.begin().await?;
     tx.execute("SELECT pg_advisory_xact_lock(hashtextextended('myctx.migrate', 0))")
         .await
         .context("failed to wait for another migration")?;
-    let newest: Option<i64> = if records_migrations(&mut *tx).await? {
-        adopt_baseline(&mut tx).await?;
-        sqlx::query_scalar("SELECT max(version) FROM public._sqlx_migrations")
-            .fetch_one(&mut *tx)
-            .await?
-    } else {
-        None
-    };
+    // Behind the lock, because somebody can restore a backup or undo an upgrade at the same time.
+    refuse_old_database(&mut tx).await?;
+    let newest = newest_migration(&mut tx).await?;
     let outdated = newest != up_migrations().map(|m| m.version).max()
         || !has_these_rules(&mut *tx).await?
         || !access_problems(&mut *tx).await?.is_empty();
@@ -75,35 +78,21 @@ pub async fn migrate(
     if outdated && newest.is_some() {
         remove_rules(&mut tx).await?;
     }
-    let new_key = match key {
-        Some(UpgradeKey::New(sealed, opened)) => Some((sealed, opened)),
-        _ => None,
-    };
-    let seals_texts = newest.is_none_or(|version| version < SEALED_TEXTS);
-    if seals_texts {
-        prepare_sealing(&mut tx, newest, new_key.map(|(_, opened)| opened), old).await?;
-    }
     if newest.is_some() {
-        prepare_imports(&mut tx, key.map(UpgradeKey::data_key)).await?;
+        prepare_imports(&mut tx, key.and_then(UpgradeKey::present)).await?;
     }
     run_migrations(&mut tx, None).await?;
     if outdated {
         mark_names(&mut tx).await?;
         load_rules(&mut tx).await?;
     }
-    if let Some((sealed, _)) = new_key {
-        save_data_key(&mut tx, sealed, !seals_texts).await?;
+    if let Some(UpgradeKey::New(sealed)) = key {
+        save_data_key(&mut tx, sealed).await?;
     }
     // pgvector may have been installed after the last upgrade.
     tx.execute("SELECT context.enable_native_embeddings()")
         .await
         .context("failed to enable native embedding storage")?;
-    // This also forgets the words of the sensitive texts. The search still finds their titles and tags.
-    if seals_texts {
-        tx.execute(FILL_RECORDS)
-            .await
-            .context("failed to make the search index")?;
-    }
     tx.commit().await?;
     conn.close().await?;
     Ok(())

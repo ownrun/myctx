@@ -69,5 +69,6 @@ own.
 - PostgreSQL does not look up the tables that a PL/pgSQL function uses until it
   runs. Only a test that calls the function finds a wrong name.
 - The roles must exist before the first migration.
-- Databases from before the baseline have to reach its last migration first.
-  [`myctx-schema`](../../crates/myctx-schema/src/lib.rs) then switches them over.
+- An upgrade starts from v0.2.0 or later. [`myctx-schema`](../../crates/myctx-schema/src/upgrade.rs)
+  refuses an older database, which has to go through v0.2.0 first. So the code for
+  databases from before the baseline is gone.

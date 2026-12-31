@@ -2,22 +2,23 @@
 
 use anyhow::{Context as _, Result};
 use myctx_age_keys::AgeIdentities;
-use myctx_sealing::{DataKey, Keys, OpenedKey, SealedKey};
+use myctx_sealing::{DataKey, Keys, SealedKey};
 use sqlx::{Executor as _, PgConnection, PgExecutor};
 
-/// The key that an upgrade encrypts and decrypts with.
+/// The key of the database, before or after the upgrade.
 pub enum UpgradeKey {
-    /// For a database without one.
-    New(SealedKey, OpenedKey),
+    /// For a database without one. Nothing is encrypted there yet.
+    New(SealedKey),
     /// The one that the database has. Needed if there are sensitive mails from before `context.record_imports`.
     Present(DataKey),
 }
 
 impl UpgradeKey {
-    pub(crate) fn data_key(&self) -> &DataKey {
+    /// The key that opens what is encrypted already.
+    pub(crate) fn present(&self) -> Option<&DataKey> {
         match self {
-            Self::New(_, opened) => &opened.key,
-            Self::Present(key) => key,
+            Self::New(_) => None,
+            Self::Present(key) => Some(key),
         }
     }
 }
@@ -47,23 +48,17 @@ pub async fn open_data_key(
     Ok(SealedKey { sealed, proof }.open(main_key)?.into())
 }
 
-/// Save a new key, unless the database has one. `may_have_values` is false if this upgrade encrypted all values itself,
-/// with the new key.
-pub(crate) async fn save_data_key(
-    conn: &mut PgConnection,
-    new_key: &SealedKey,
-    may_have_values: bool,
-) -> Result<()> {
+/// Save a new key, unless the database has one.
+pub(crate) async fn save_data_key(conn: &mut PgConnection, new_key: &SealedKey) -> Result<()> {
     // After an incomplete restore, a new key would hide that nobody can read the old values.
-    let lost_key: bool = may_have_values
-        && sqlx::query_scalar(
-            "SELECT NOT EXISTS (SELECT FROM mcp.database_key) AND (
+    let lost_key: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM mcp.database_key) AND (
                EXISTS (SELECT FROM context.record_versions WHERE sealed IS NOT NULL)
                OR EXISTS (SELECT FROM ingest.connected_accounts)
                OR EXISTS (SELECT FROM mcp.blob_uploads WHERE sealed_description IS NOT NULL))",
-        )
-        .fetch_one(&mut *conn)
-        .await?;
+    )
+    .fetch_one(&mut *conn)
+    .await?;
     anyhow::ensure!(
         !lost_key,
         "the database has encrypted texts or logins, but the row of mcp.database_key that opens them is missing. Restore that row from a backup. Nothing was changed"

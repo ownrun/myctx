@@ -44,7 +44,17 @@ pub async fn applied_migrations(
     .await
 }
 
-pub(crate) async fn records_migrations(db: impl PgExecutor<'_>) -> sqlx::Result<bool> {
+/// `None` for a new database.
+pub(crate) async fn newest_migration(conn: &mut PgConnection) -> sqlx::Result<Option<i64>> {
+    if !records_migrations(&mut *conn).await? {
+        return Ok(None);
+    }
+    sqlx::query_scalar("SELECT max(version) FROM public._sqlx_migrations")
+        .fetch_one(conn)
+        .await
+}
+
+async fn records_migrations(db: impl PgExecutor<'_>) -> sqlx::Result<bool> {
     sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
         .fetch_one(db)
         .await
