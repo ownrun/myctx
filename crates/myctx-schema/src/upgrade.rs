@@ -1,18 +1,50 @@
 //! Brings a database to the version of this binary and back, and refuses one of another version.
 
 use anyhow::{Context as _, Result};
+use myctx_sealing::{DataKey, SealedKey};
+use sqlx::migrate::{Migration, Migrator};
 use sqlx::{Connection as _, Executor as _, PgConnection, PgExecutor};
 
 use crate::access_rules::{access_problems, has_these_rules, load_rules, remove_rules};
-use crate::data_key::{UpgradeKey, save_data_key};
-use crate::imports::prepare_imports;
-use crate::migrations::{
-    MIGRATOR, applied_migrations, newest_migration, run_migrations, up_migrations,
-};
+use crate::data_key::save_data_key;
+use crate::imports::read_mails;
 use crate::names::mark_names;
 
 /// The last migration of v0.2.0. No upgrade starts from an older version.
 const OLDEST_UPGRADABLE: i64 = 20270103000001;
+/// The last migration before the one that adds `context.record_imports` and needs the imported mails for it.
+const BEFORE_RECORD_IMPORTS: i64 = 20270108000001;
+
+pub static MIGRATOR: Migrator = sqlx::migrate!("sql/migrations");
+
+/// Forward migrations only.
+pub fn up_migrations() -> impl Iterator<Item = &'static Migration> {
+    MIGRATOR
+        .iter()
+        .filter(|m| m.migration_type.is_up_migration())
+}
+
+/// A migration that the database has recorded.
+#[derive(sqlx::FromRow)]
+pub struct AppliedMigration {
+    pub version: i64,
+    checksum: Vec<u8>,
+    pub success: bool,
+}
+
+/// From the oldest to the newest. Empty before the first [`migrate`].
+pub async fn applied_migrations(
+    db: impl PgExecutor<'_> + Copy,
+) -> sqlx::Result<Vec<AppliedMigration>> {
+    if !records_migrations(db).await? {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as(
+        "SELECT version, checksum, success FROM public._sqlx_migrations ORDER BY version",
+    )
+    .fetch_all(db)
+    .await
+}
 
 /// Refuse a database whose migrations or access rules are not exactly the ones of this binary.
 pub async fn check_version(db: impl PgExecutor<'_> + Copy) -> Result<()> {
@@ -57,6 +89,14 @@ pub async fn refuse_old_database(conn: &mut PgConnection) -> Result<()> {
     Ok(())
 }
 
+/// The key of the database, before or after the upgrade.
+pub enum UpgradeKey {
+    /// For a database without one. Nothing is encrypted there yet.
+    New(SealedKey),
+    /// The one that the database has. Needed if there are sensitive mails from before `context.record_imports`.
+    Present(DataKey),
+}
+
 /// Bring the tables and rules to the version of this binary, or change nothing. Load the rules
 /// again if someone changed the rights.
 ///
@@ -78,10 +118,21 @@ pub async fn migrate(mut conn: PgConnection, key: Option<&UpgradeKey>) -> Result
     if outdated && newest.is_some() {
         remove_rules(&mut tx).await?;
     }
-    if newest.is_some() {
-        prepare_imports(&mut tx, key.and_then(UpgradeKey::present)).await?;
+    if newest.is_some() && !remembers_imports(&mut tx).await? {
+        MIGRATOR
+            .run_to(BEFORE_RECORD_IMPORTS, &mut *tx)
+            .await
+            .context("failed to apply sqlx migrations")?;
+        let present = match key {
+            Some(UpgradeKey::Present(key)) => Some(key),
+            Some(UpgradeKey::New(_)) | None => None,
+        };
+        read_mails(&mut tx, present).await?;
     }
-    run_migrations(&mut tx, None).await?;
+    MIGRATOR
+        .run(&mut *tx)
+        .await
+        .context("failed to apply sqlx migrations")?;
     if outdated {
         mark_names(&mut tx).await?;
         load_rules(&mut tx).await?;
@@ -109,4 +160,67 @@ pub async fn revert(mut conn: PgConnection, target: i64) -> Result<()> {
     tx.commit().await?;
     conn.close().await?;
     Ok(())
+}
+
+/// `None` for a new database.
+async fn newest_migration(conn: &mut PgConnection) -> sqlx::Result<Option<i64>> {
+    if !records_migrations(&mut *conn).await? {
+        return Ok(None);
+    }
+    sqlx::query_scalar("SELECT max(version) FROM public._sqlx_migrations")
+        .fetch_one(conn)
+        .await
+}
+
+async fn records_migrations(db: impl PgExecutor<'_>) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
+        .fetch_one(db)
+        .await
+}
+
+/// Not by the number of its migration, because a later one can be applied already.
+async fn remembers_imports(conn: &mut PgConnection) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT to_regclass('context.record_imports') IS NOT NULL")
+        .fetch_one(conn)
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrator_has_exact_one_to_one_up_and_down_pairs() {
+        let up: Vec<(i64, &str)> = up_migrations()
+            .map(|m| (m.version, m.description.as_ref()))
+            .collect();
+        let down: Vec<(i64, &str)> = MIGRATOR
+            .iter()
+            .filter(|m| m.migration_type.is_down_migration())
+            .map(|m| (m.version, m.description.as_ref()))
+            .collect();
+        assert!(!up.is_empty(), "expected at least one forward migration");
+        assert_eq!(
+            up.len(),
+            down.len(),
+            "every forward migration must have a paired down migration"
+        );
+        up.windows(2).for_each(|pair| {
+            assert!(
+                pair[0].0 < pair[1].0,
+                "migration versions must be strictly increasing and unique: {} vs {}",
+                pair[0].0,
+                pair[1].0
+            );
+        });
+        assert_eq!(
+            up, down,
+            "every .up.sql migration must have a matching .down.sql with identical version and description"
+        );
+        assert_eq!(
+            MIGRATOR.iter().count(),
+            up.len() + down.len(),
+            "no unpaired simple .sql migrations allowed"
+        );
+    }
 }
