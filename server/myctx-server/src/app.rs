@@ -802,10 +802,10 @@ blob_dir = "{}"
 
         use age::secrecy::ExposeSecret as _;
         use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
-        use myctx_blobs::maintenance::KeysInitOutcome;
+        use myctx_blobs::maintenance::NewGeneration;
         use myctx_blobs::options::KeyLocation;
         use myctx_config::StoreSecrets;
-        use myctx_test_stores::init_keys;
+        use myctx_test_stores::init_test_keys;
         use myctx_types::StoreName;
 
         let base = myctx_test_basics::TestTempDir::new("readyz-multi")?;
@@ -819,11 +819,11 @@ blob_dir = "{}"
         let location = KeyLocation::Local {
             blob_dir: enc_dir.clone(),
         };
-        let KeysInitOutcome {
+        let NewGeneration {
             store_id,
             commitment,
             ..
-        } = init_keys(&enc_name, location, &rec).await?;
+        } = init_test_keys(&enc_name, location, &rec).await?;
 
         let toml = format!(
             r#"

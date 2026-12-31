@@ -14,7 +14,7 @@ use crate::crypto::{
 };
 use crate::encrypted_store::EncryptedStore;
 use crate::options::MaintenanceOptions;
-use crate::pinned_dir::{SafeDir, SafeEntryGuard, sync_fd};
+use crate::pinned_dir::{PinnedDir, RemoveOnDrop, sync_fd};
 
 fn refuse_existing(output_path: &Path) -> Result<()> {
     if output_path.exists() {
@@ -30,10 +30,10 @@ fn refuse_existing(output_path: &Path) -> Result<()> {
 /// only in [`Self::commit`], never replaces another file, and is removed if anything fails before.
 struct NewOutputFile {
     file: File,
-    dir: SafeDir,
+    dir: PinnedDir,
     tmp_name: String,
     name: String,
-    guard: SafeEntryGuard,
+    guard: RemoveOnDrop,
 }
 
 impl NewOutputFile {
@@ -53,10 +53,10 @@ impl NewOutputFile {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        // `SafeDir` refuses a link, but the folder of the output may be one.
+        // `PinnedDir` refuses a link, but the folder of the output may be one.
         let parent = fs::canonicalize(parent)
             .with_context(|| format!("failed finding output folder {}", parent.display()))?;
-        let dir = SafeDir::open_root(&parent, false)?;
+        let dir = PinnedDir::open_root(&parent, false)?;
 
         let tmp_name = format!(".{name}.partial-{}", Uuid::now_v7());
         // Without `fchmod`, which fails on some disks, such as a network share.
@@ -70,7 +70,7 @@ impl NewOutputFile {
             })?;
         Ok(Self {
             file,
-            guard: SafeEntryGuard::file(dir.clone(), tmp_name.clone()),
+            guard: RemoveOnDrop::file(dir.clone(), tmp_name.clone()),
             dir,
             tmp_name,
             name,
@@ -85,7 +85,7 @@ impl NewOutputFile {
             )
         })?;
         drop(self.file);
-        SafeDir::publish_no_replace(&self.dir, &self.tmp_name, &self.dir, &self.name)?;
+        PinnedDir::publish_no_replace(&self.dir, &self.tmp_name, &self.dir, &self.name)?;
         drop(self.guard);
         self.dir.sync().with_context(|| {
             format!(
@@ -98,7 +98,7 @@ impl NewOutputFile {
 
 /// Options for 100% standalone offline `myctx recover-blob`.
 #[derive(Debug, Clone)]
-pub struct RecoverBlobOfflineOptions {
+pub struct RecoverBlobFromFileOptions {
     pub key_file: PathBuf,
     pub store_id: StoreId,
     pub blob_id: BlobId,
@@ -114,8 +114,8 @@ pub struct RecoverBlobOfflineOptions {
 /// - Decrypts into a new temp file next to it, syncs it, and gives it the name
 ///   `--output` only after full authentication succeeds.
 /// - Tries to remove the temp file on every error path, and logs a warning if that fails.
-pub fn run_recover_blob_offline(
-    opts: &RecoverBlobOfflineOptions,
+pub fn recover_blob_from_file(
+    opts: &RecoverBlobFromFileOptions,
     identities: AgeIdentities,
 ) -> Result<RecoveredBlobInfo> {
     refuse_existing(&opts.output_path)?;
@@ -191,31 +191,35 @@ pub struct RecoverBlobFromStoreOptions {
 ///   record plus full-span plaintext SHA-256, syncs it, and gives it the name `--output` only
 ///   after full verification succeeds.
 /// - Tries to remove the temp file on every error path, and logs a warning if that fails.
-pub async fn run_recover_blob_from_store(
-    bundle: &MaintenanceOptions,
+pub async fn recover_blob_from_store(
+    options: &MaintenanceOptions,
     identities: AgeIdentities,
-    opts: &RecoverBlobFromStoreOptions,
+    wanted: &RecoverBlobFromStoreOptions,
 ) -> Result<RecoveredBlobInfo> {
-    refuse_existing(&opts.output_path)?;
+    refuse_existing(&wanted.output_path)?;
 
-    let store = EncryptedStore::open(bundle.store_name.clone(), bundle.store.clone(), &identities)
-        .await
-        .with_context(|| format!("failed opening store {:?}", bundle.store_name))?;
+    let store = EncryptedStore::open(
+        options.store_name.clone(),
+        options.store.clone(),
+        &identities,
+    )
+    .await
+    .with_context(|| format!("failed opening store {:?}", options.store_name))?;
     drop(identities);
 
     let footer = store
-        .verify_blob(opts.blob_id, None, None, true)
+        .verify_blob(wanted.blob_id, None, None, true)
         .await
         .with_context(|| {
             format!(
                 "failed authenticating LCB2 EOF footer for blob {} in store {:?}",
-                opts.blob_id, bundle.store_name
+                wanted.blob_id, options.store_name
             )
         })?;
 
     let blob_ref = BlobRef::StoreV1 {
-        store: bundle.store_name.clone(),
-        blob_id: opts.blob_id,
+        store: options.store_name.clone(),
+        blob_id: wanted.blob_id,
     };
     let mut stream = store
         .open_range(
@@ -229,11 +233,11 @@ pub async fn run_recover_blob_from_store(
         .with_context(|| {
             format!(
                 "failed opening encrypted blob {} in store {:?}",
-                opts.blob_id, bundle.store_name
+                wanted.blob_id, options.store_name
             )
         })?;
 
-    let out_file = NewOutputFile::create(&opts.output_path)?;
+    let out_file = NewOutputFile::create(&wanted.output_path)?;
     // Reading the whole file checks its size and its SHA-256.
     let mut file = tokio::fs::File::from_std(out_file.file.try_clone()?);
     tokio::io::copy(&mut stream.reader, &mut file)
@@ -241,8 +245,8 @@ pub async fn run_recover_blob_from_store(
         .with_context(|| {
             format!(
                 "failed recovering blob {} to {}",
-                opts.blob_id,
-                opts.output_path.display()
+                wanted.blob_id,
+                wanted.output_path.display()
             )
         })?;
     // Waits until all is written.
@@ -251,7 +255,7 @@ pub async fn run_recover_blob_from_store(
     Ok(RecoveredBlobInfo {
         store_id: footer.store_id,
         gen_id: footer.gen_id,
-        blob_id: opts.blob_id,
+        blob_id: wanted.blob_id,
         plaintext_len: footer.plaintext_len,
         plaintext_sha256_hex: footer.plaintext_sha256_hex.into_inner(),
     })

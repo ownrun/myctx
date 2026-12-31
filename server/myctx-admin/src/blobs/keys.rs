@@ -7,8 +7,7 @@ use anyhow::{Context, Result};
 use clap::{ArgGroup, Args, Subcommand};
 use myctx_age_keys::ClassicalKeys;
 use myctx_blobs::maintenance::{
-    NewKeyCheck, run_keys_init_encrypted, run_keys_init_recover_existing, run_keys_inspect,
-    run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted,
+    NewKeyCheck, add_generation, finish_init, init_keys, inspect_key, rewrap_keys,
 };
 use myctx_config::stores;
 use myctx_config::{Config, load_store_identities};
@@ -162,9 +161,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                     .context("--identity <path> is required with --recover-existing")?;
                 let bundle = Config::load_encrypted_store_for_inspect(&store_name)?;
                 let identities = read_identities("--identity", id_path, ClassicalKeys::Refused)?;
-                let outcome =
-                    run_keys_init_recover_existing(&stores::key_setup(&bundle), &identities)
-                        .await?;
+                let outcome = finish_init(&stores::key_setup(&bundle), &identities).await?;
                 drop(identities);
                 if outcome.marker_created {
                     writeln!(
@@ -195,7 +192,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 Some(path) => Some(read_identities("--identity", path, ClassicalKeys::Refused)?),
                 None => load_store_identities(&store_name)?,
             };
-            let outcome = run_keys_init_encrypted(
+            let outcome = init_keys(
                 &stores::key_setup(&bundle),
                 verify_identities.as_ref(),
                 force,
@@ -211,9 +208,9 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 notes,
                 "Initialized store {:?}: published {} ({} bytes, version={}, recipients={}, {verify_note}).",
                 outcome.store_name,
-                outcome.object_key,
-                outcome.envelope_bytes,
-                outcome.etag,
+                outcome.location,
+                outcome.key_file_bytes,
+                outcome.version,
                 outcome.recipient_count
             )?;
             writeln!(notes, "Add the following block to config.toml:\n")?;
@@ -227,8 +224,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             let bundle = Config::load_encrypted_store_for_inspect(&store_name)?;
             let classical_keys = bundle.target.encryption().recipient_policy.classical_keys();
             let identities = read_identities("--identity", &identity, classical_keys)?;
-            let outcome =
-                run_keys_inspect(&stores::key_setup(&bundle), gen_id, &identities).await?;
+            let outcome = inspect_key(&stores::key_setup(&bundle), gen_id, &identities).await?;
             drop(identities);
             let marker_note = match outcome.marker_initial_store_name {
                 Some(ref init_name) => {
@@ -268,7 +264,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 .as_deref()
                 .map(|path| read_identities("--verify-identity", path, ClassicalKeys::Refused))
                 .transpose()?;
-            let outcome = run_keys_rewrap_encrypted(
+            let outcome = rewrap_keys(
                 &stores::maintenance(&bundle)?,
                 target_gen,
                 &decrypt_identities,
@@ -293,11 +289,9 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                     }
                     None => bundle.identities.take(),
                 };
-                let outcome = run_keys_rotate_gen_init_encrypted(
-                    &stores::maintenance(&bundle)?,
-                    verify_identities.as_ref(),
-                )
-                .await?;
+                let outcome =
+                    add_generation(&stores::maintenance(&bundle)?, verify_identities.as_ref())
+                        .await?;
                 drop(verify_identities);
                 let verify_note = if outcome.roundtrip_verified {
                     "round-trip decryption verified"
@@ -309,9 +303,9 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                     "Minted generation {} for store {:?}: published {} ({} bytes, version={}, recipients={}, {verify_note}).",
                     outcome.gen_id,
                     outcome.store_name,
-                    outcome.object_key,
-                    outcome.envelope_bytes,
-                    outcome.etag,
+                    outcome.location,
+                    outcome.key_file_bytes,
+                    outcome.version,
                     outcome.recipient_count
                 )?;
                 print!("{}", render_keys_update_hint(&outcome));

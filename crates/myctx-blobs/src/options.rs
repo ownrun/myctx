@@ -50,7 +50,7 @@ pub struct LocalEncryptedOptions {
     pub blob_dir: PathBuf,
     pub encryption: EncryptionOptions,
     /// Files up to this size are decrypted in memory.
-    pub upload_cutoff_bytes: u64,
+    pub max_bytes_in_memory: u64,
 }
 
 /// Whether S3 is asked to encrypt the objects again on its side.

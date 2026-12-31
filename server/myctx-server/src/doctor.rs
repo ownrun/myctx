@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use myctx_blobs::options::StoreOptions;
-use myctx_blobs::{EncryptedStore, LocalPlaintextBlobStore, validate_local_store_dirfd_overlaps};
+use myctx_blobs::{EncryptedStore, LocalPlaintextBlobStore, refuse_overlapping_stores};
 use myctx_config::stores;
 use myctx_config::{
     ClientAuthMethod, Config, LocalPlaintextConfig, ProviderRegistrationMode, StoreConfig,
@@ -321,7 +321,7 @@ pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
 /// The text has all causes.
 #[cfg(unix)]
 fn overlap_failure(local_roots: &[(StoreName, PathBuf)]) -> Option<String> {
-    let err = anyhow::Error::from(validate_local_store_dirfd_overlaps(local_roots).err()?);
+    let err = anyhow::Error::from(refuse_overlapping_stores(local_roots).err()?);
     Some(format!("local store root overlap check failed: {err:#}"))
 }
 
@@ -907,10 +907,10 @@ enabled = {enabled}
         use std::collections::HashMap;
         use std::os::unix::fs::PermissionsExt as _;
 
-        use myctx_blobs::maintenance::KeysInitOutcome;
+        use myctx_blobs::maintenance::NewGeneration;
         use myctx_blobs::options::KeyLocation;
         use myctx_config::StoreSecrets;
-        use myctx_test_stores::init_keys;
+        use myctx_test_stores::init_test_keys;
 
         let base = myctx_test_basics::TestTempDir::new("doc-ro")?;
         let cas_dir = base.join("cas");
@@ -931,11 +931,11 @@ enabled = {enabled}
         let location = KeyLocation::Local {
             blob_dir: enc_dir.clone(),
         };
-        let KeysInitOutcome {
+        let NewGeneration {
             store_id,
             commitment,
             ..
-        } = init_keys(&init_name, location, &rec).await?;
+        } = init_test_keys(&init_name, location, &rec).await?;
 
         let build_multi_cfg = |enc_store_name: &str| {
             let toml = format!(

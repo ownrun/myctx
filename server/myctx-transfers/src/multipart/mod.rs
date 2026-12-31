@@ -61,7 +61,7 @@ mod upload;
 use std::sync::{Arc, Weak};
 
 use myctx_blobs::S3EncryptedBlobStore;
-use myctx_blobs::uploads::{PartUpload, ResumeUploadError};
+use myctx_blobs::uploads::{ResumeUploadError, ResumedUpload};
 use myctx_types::UploadUuid;
 use tokio::sync::OwnedMutexGuard;
 
@@ -99,7 +99,7 @@ impl FileTransfers {
         &self,
         session: &UploadSessionRow,
         require_writable_policy: bool,
-    ) -> Result<PartUpload, UploadError> {
+    ) -> Result<ResumedUpload, UploadError> {
         let Some(ref registry) = self.registry else {
             return Err(UploadError::coded(
                 UploadErrorCode::GenerationRevoked,

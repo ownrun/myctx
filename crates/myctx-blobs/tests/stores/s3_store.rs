@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use http::StatusCode;
-use myctx_blobs::maintenance::run_keys_rotate_gen_init_encrypted;
+use myctx_blobs::maintenance::add_generation;
 use myctx_blobs::options::{
     EncryptedStoreOptions, MaintenanceOptions, PinnedGeneration, RecipientPolicy,
 };
@@ -54,7 +54,7 @@ async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_gc() -> Result
         anyhow::bail!("expected StoreV1 BlobRef");
     };
 
-    // Single-trip fast path: exactly 1 S3 GET when expected_external_size <= cutoff
+    // Single-trip fast path: exactly 1 S3 GET when expected_size <= cutoff
     mock.reset_request_count();
     let mut full = store
         .open_range(
@@ -354,7 +354,7 @@ async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_inva
             credentials: fx.credentials.clone(),
         },
     };
-    let second = run_keys_rotate_gen_init_encrypted(&with_first, None).await?;
+    let second = add_generation(&with_first, None).await?;
     let mut options = fx.options;
     options.encryption.min_next_gen = second.min_next_gen;
     options.encryption.generations.push(PinnedGeneration {

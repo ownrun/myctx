@@ -14,8 +14,7 @@ use myctx_admin::blobs::{
 };
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::maintenance::{
-    KeysInitOutcome, RecoverBlobFromStoreOptions, run_keys_init_encrypted,
-    run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store,
+    NewGeneration, RecoverBlobFromStoreOptions, add_generation, init_keys, recover_blob_from_store,
 };
 use myctx_blobs::{BlobStore as _, EncryptedStore, StoreRegistry};
 use myctx_config::stores;
@@ -44,9 +43,9 @@ struct LocalEncryptedE2eCtx {
     local_name: StoreName,
     local_enc_name: StoreName,
     s3_name: StoreName,
-    enc_g1: KeysInitOutcome,
-    s3_g1: KeysInitOutcome,
-    enc_g2: KeysInitOutcome,
+    enc_g1: NewGeneration,
+    s3_g1: NewGeneration,
+    enc_g2: NewGeneration,
     stores_toml: String,
     full_cfg: Config,
     registry: Arc<StoreRegistry>,
@@ -169,8 +168,8 @@ async fn init_stores_and_gen2(
     s3_name: &StoreName,
     pub1: &str,
     parsed_id1: &AgeIdentities,
-) -> Result<(KeysInitOutcome, KeysInitOutcome, KeysInitOutcome)> {
-    // 1. Initialize `local_enc` and `myb2` via unified `run_keys_init_encrypted`
+) -> Result<(NewGeneration, NewGeneration, NewGeneration)> {
+    // 1. Initialize `local_enc` and `myb2` via unified `init_keys`
     let enc_boot_toml = format!(
         r#"
 [files]
@@ -191,7 +190,7 @@ recipients = ["{pub1}"]
         Config::from_toml_for_encrypted_keys_init_with_env(&enc_boot_toml, local_enc_name, |_| {
             None
         })?;
-    let enc_g1 = Box::pin(run_keys_init_encrypted(
+    let enc_g1 = Box::pin(init_keys(
         &stores::key_setup(&enc_boot),
         Some(parsed_id1),
         false,
@@ -226,7 +225,7 @@ recipients = ["{pub1}"]
             "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some("secrete2e".to_string()),
             _ => None,
         })?;
-    let s3_g1 = Box::pin(run_keys_init_encrypted(
+    let s3_g1 = Box::pin(init_keys(
         &stores::key_setup(&s3_boot),
         Some(parsed_id1),
         false,
@@ -249,7 +248,7 @@ recipients = ["{pub1}"]
         false,
         |_| None,
     )?;
-    let enc_g2 = Box::pin(run_keys_rotate_gen_init_encrypted(
+    let enc_g2 = Box::pin(add_generation(
         &stores::maintenance(&enc_g1_cli)?,
         Some(parsed_id1),
     ))
@@ -575,7 +574,7 @@ async fn phase_migrate_local_to_enc_and_recover(
             _ => None,
         },
     )?;
-    let rec_info = Box::pin(run_recover_blob_from_store(
+    let rec_info = Box::pin(recover_blob_from_store(
         &stores::maintenance(&enc_g2_cli)?,
         AgeIdentities::parse(&ctx.id1_str.as_str().into(), ClassicalKeys::Refused)?,
         &RecoverBlobFromStoreOptions {
@@ -871,7 +870,7 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
     let p4 = ret_size_2(phase_identity_free_gc_local_enc);
     let p5 = ret_size_2(phase_gc_marker_name_mismatch_guard);
     let verify = ret_size_3(run_verify_blobs_encrypted);
-    let recover = ret_size_3(run_recover_blob_from_store);
+    let recover = ret_size_3(recover_blob_from_store);
 
     assert!(
         top < MAX_PHASE_FUTURE_BYTES,
@@ -892,7 +891,7 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
     );
     assert!(
         recover < MAX_PHASE_FUTURE_BYTES,
-        "run_recover_blob_from_store future too large: {recover} B"
+        "recover_blob_from_store future too large: {recover} B"
     );
 
     // Also prove the local PQ init -> rotate-gen -> open -> put -> verify_blob path
@@ -921,7 +920,7 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                     &store_name,
                     |_| None,
                 )?;
-                let g1 = Box::pin(run_keys_init_encrypted(
+                let g1 = Box::pin(init_keys(
                     &stores::key_setup(&boot),
                     Some(&parsed_id1),
                     false,
@@ -945,7 +944,7 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                         _ => None,
                     },
                 )?;
-                let g2 = Box::pin(run_keys_rotate_gen_init_encrypted(
+                let g2 = Box::pin(add_generation(
                     &stores::maintenance(&g1_cli)?,
                     Some(&parsed_id1),
                 ))

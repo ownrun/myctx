@@ -9,7 +9,7 @@ use http::{StatusCode, header};
 use myctx_admin::blobs::{VerifyBlobsOptions, run_keys_drain_uploads, run_verify_blobs_encrypted};
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::StoreRegistry;
-use myctx_blobs::maintenance::run_keys_init_encrypted;
+use myctx_blobs::maintenance::init_keys;
 use myctx_caller::{Caller, ServiceError};
 use myctx_config::stores;
 use myctx_config::{Config, S3StoreCliConfig, StoreSecrets};
@@ -348,7 +348,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         &id1.to_string().expose_secret().into(),
         ClassicalKeys::Refused,
     )?;
-    let init_outcome = run_keys_init_encrypted(
+    let init_outcome = init_keys(
         &stores::key_setup(&bootstrap_bundle),
         Some(&parsed_id1),
         false,

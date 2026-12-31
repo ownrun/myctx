@@ -818,7 +818,7 @@ blob_dir = "/tmp/myctx-cfg-test-blobs"
     assert_eq!(cfg.files.stores.len(), 1);
     let (local_name, local_cfg) = cfg
         .files
-        .legacy_cas_store()
+        .plaintext_store()
         .context("synthesized local CAS store must exist")?;
     assert_eq!(local_name.as_str(), "local");
     assert_eq!(
@@ -1394,7 +1394,7 @@ default_store = "myb2"
     let mut cfg = Config::from_toml_and_secrets(&toml, secrets)?;
     // Point unused legacy blob_dir at an impossible path to prove remote-only skips local dir creation
     cfg.files.blob_dir = dir.path().join("never-created-local-blob-dir");
-    assert!(cfg.files.legacy_cas_store().is_none());
+    assert!(cfg.files.plaintext_store().is_none());
     assert_eq!(cfg.files.local_stores().count(), 0);
 
     cfg.verify_runtime_prereqs()?;
@@ -1569,7 +1569,7 @@ client_id = "lc"
     let fresh_cfg =
         Config::from_toml_and_secrets(&fresh_local_enc, local_enc_test_secrets(&["local"])?)?;
     assert_eq!(fresh_cfg.files.default_store.as_str(), "local");
-    assert!(fresh_cfg.files.legacy_cas_store().is_none());
+    assert!(fresh_cfg.files.plaintext_store().is_none());
     let local_name = StoreName::try_new("local")?;
     let default_store_cfg = fresh_cfg
         .files
@@ -1581,7 +1581,7 @@ client_id = "lc"
         default_store_cfg.local_root(),
         Some(Path::new("/var/lib/myctx/blobs-enc"))
     );
-    assert!(!default_store_cfg.uses_legacy_cas());
+    assert!(!default_store_cfg.is_plaintext());
     assert!(default_store_cfg.encryption().is_some());
     assert!(default_store_cfg.is_writable());
     assert!(!default_store_cfg.supports_resumable_uploads());
@@ -1641,7 +1641,7 @@ blob_dir = "/tmp/lc-mixed-cas"
         .files
         .store(&StoreName::try_new("local")?)
         .context("local")?;
-    assert!(local_plaintext.uses_legacy_cas());
+    assert!(local_plaintext.is_plaintext());
     assert!(!local_plaintext.encryption().is_some());
     assert!(local_plaintext.is_writable());
     assert!(!local_plaintext.supports_resumable_uploads());
@@ -1655,7 +1655,7 @@ blob_dir = "/tmp/lc-mixed-cas"
         .files
         .store(&StoreName::try_new("enc_ro")?)
         .context("enc_ro")?;
-    assert!(!enc_ro.uses_legacy_cas());
+    assert!(!enc_ro.is_plaintext());
     assert!(enc_ro.encryption().is_some());
     assert!(!enc_ro.is_writable());
     assert!(!enc_ro.supports_resumable_uploads());
@@ -1664,7 +1664,7 @@ blob_dir = "/tmp/lc-mixed-cas"
         .files
         .store(&StoreName::try_new("myb2")?)
         .context("myb2")?;
-    assert!(!s3.uses_legacy_cas());
+    assert!(!s3.is_plaintext());
     assert!(s3.encryption().is_some());
     assert!(s3.is_writable());
     assert!(s3.supports_resumable_uploads());

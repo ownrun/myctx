@@ -236,7 +236,7 @@ impl S3EncryptedBlobStore {
     pub fn resume_upload(
         self: &Arc<Self>,
         saved: &SavedUpload,
-    ) -> Result<PartUpload, ResumeUploadError> {
+    ) -> Result<ResumedUpload, ResumeUploadError> {
         let keys = self.keys();
         let store_id = keys.store_id();
         if store_id != saved.store_id {
@@ -255,7 +255,7 @@ impl S3EncryptedBlobStore {
         {
             return Err(ResumeUploadError::OtherKey);
         }
-        Ok(PartUpload {
+        Ok(ResumedUpload {
             store: Arc::clone(self),
             saved: saved.clone(),
             gen_id,
@@ -265,7 +265,7 @@ impl S3EncryptedBlobStore {
 }
 
 /// A saved upload whose store and key were checked.
-pub struct PartUpload {
+pub struct ResumedUpload {
     store: Arc<S3EncryptedBlobStore>,
     saved: SavedUpload,
     gen_id: u32,
@@ -285,7 +285,7 @@ pub struct PartSizes {
 
 /// One part that is ready to be stored.
 pub struct UploadPart<'a> {
-    upload: &'a PartUpload,
+    upload: &'a ResumedUpload,
     part_number: u32,
     s3_upload_id: &'a str,
     sizes: PartSizes,
@@ -352,7 +352,7 @@ pub enum FinishedUpload {
     NotStarted,
 }
 
-impl PartUpload {
+impl ResumedUpload {
     /// Prepare to store the 1-based `part_number`.
     pub fn part(&self, part_number: u32) -> anyhow::Result<UploadPart<'_>> {
         if !self.store.accepts_uploads() {
@@ -551,7 +551,7 @@ impl UploadPart<'_> {
         E: Display,
         F: Future<Output = Result<(), E>>,
     {
-        let PartUpload {
+        let ResumedUpload {
             store,
             saved,
             gen_id,

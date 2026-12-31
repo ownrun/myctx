@@ -680,7 +680,7 @@ pub fn decrypt_lcb2_bytes(
     ciphertext: &[u8],
     keys: &StoreKeys,
     expected_blob_id: BlobId,
-    expected_external_size: Option<u64>,
+    expected_size: Option<u64>,
     expected_sha256: Option<&str>,
 ) -> Result<(Vec<u8>, AuthenticatedLcb2Footer), Lcb2Error> {
     let total_ct_len = ciphertext.len() as u64;
@@ -700,7 +700,7 @@ pub fn decrypt_lcb2_bytes(
             found: total_ct_len,
         });
     }
-    if let Some(expected) = expected_external_size
+    if let Some(expected) = expected_size
         && plaintext_len != expected
     {
         return Err(Lcb2Error::OtherSize {

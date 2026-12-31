@@ -21,8 +21,7 @@ use crate::options::{S3Connection, S3Credentials, S3SseMode};
 use crate::s3::types::{
     CompleteMultipartOutput, CompletedPart, ContentRangeHeader, DeleteObjectsOutput,
     GetObjectOutput, HeadObjectOutput, ListObjectsV2Output, MAX_DELETE_OBJECTS_BATCH,
-    MAX_UPLOAD_PARTS, PutCondition, PutObjectOutput, S3Error, new_get_object_output,
-    normalize_etag,
+    MAX_UPLOAD_PARTS, PutCondition, PutObjectOutput, S3Error, normalize_etag,
 };
 use crate::s3::xml::{
     build_complete_multipart_xml, build_delete_objects_xml, parse_complete_multipart_xml,
@@ -253,7 +252,7 @@ impl S3Client {
                     None => None,
                 };
 
-                Ok(new_get_object_output(
+                Ok(GetObjectOutput::new(
                     status,
                     etag,
                     content_length,
@@ -450,7 +449,7 @@ impl S3Client {
 
         // Do NOT blindly retry CompleteMultipartUpload on ambiguous transport error, because
         // S3 may have already committed the object and a retry would return 404 NoSuchUpload.
-        // `PartUpload::finish` reads the footer to learn what happened.
+        // `ResumedUpload::finish` reads the footer to learn what happened.
         let resp = self
             .send_signed_buffered(
                 Method::POST,

@@ -11,8 +11,7 @@ use myctx_admin::blobs::{
 };
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::maintenance::{
-    NewKeyCheck, RecoverBlobOfflineOptions, run_keys_init_encrypted, run_keys_rewrap_encrypted,
-    run_recover_blob_offline,
+    NewKeyCheck, RecoverBlobFromFileOptions, init_keys, recover_blob_from_file, rewrap_keys,
 };
 use myctx_blobs::{BlobStore, EncryptedStore, S3EncryptedBlobStore};
 use myctx_config::stores;
@@ -117,10 +116,10 @@ recipients = ["{pub1}", "{pub_recovery}"]
         ClassicalKeys::Refused,
     )?;
     let setup = stores::key_setup(&bootstrap_bundle);
-    let init_outcome = run_keys_init_encrypted(&setup, Some(&parsed_id1), false).await?;
+    let init_outcome = init_keys(&setup, Some(&parsed_id1), false).await?;
     assert_eq!(init_outcome.gen_id, 1);
     assert_eq!(init_outcome.min_next_gen, 2);
-    assert_eq!(init_outcome.object_key, "prod/keys/gen-1.age");
+    assert_eq!(init_outcome.location, "prod/keys/gen-1.age");
     assert!(init_outcome.roundtrip_verified);
     assert_eq!(init_outcome.commitment.as_str().len(), 64);
     let snippet = render_keys_init_snippet(&init_outcome, bootstrap_bundle.target.encryption());
@@ -131,9 +130,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 
     // Second `keys init` MUST fail closed via `If-None-Match: *` (refusing overwrite of `gen-1.age`).
     assert!(
-        run_keys_init_encrypted(&setup, Some(&parsed_id1), false)
-            .await
-            .is_err(),
+        init_keys(&setup, Some(&parsed_id1), false).await.is_err(),
         "second keys init must fail via If-None-Match: *"
     );
 
@@ -894,7 +891,7 @@ recipients = [{recipients_toml}]
                 _ => None,
             }
         })?;
-    let rewrap_out = run_keys_rewrap_encrypted(
+    let rewrap_out = rewrap_keys(
         &stores::maintenance(&rewrap_bundle)?,
         None,
         &AgeIdentities::parse(&both_ids.as_str().into(), ClassicalKeys::Refused)?,
@@ -1107,8 +1104,8 @@ recipients = [{recipients_toml}]
             .context("missing large blob in mock_s3")?,
     )?;
 
-    let recovered_info = run_recover_blob_offline(
-        &RecoverBlobOfflineOptions {
+    let recovered_info = recover_blob_from_file(
+        &RecoverBlobFromFileOptions {
             key_file,
             store_id: init_outcome.store_id,
             blob_id: large_blob_id,

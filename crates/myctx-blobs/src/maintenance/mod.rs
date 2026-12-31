@@ -4,13 +4,12 @@ mod keys;
 mod recover;
 
 pub use keys::{
-    KeysInitOutcome, KeysInspectOutcome, KeysRecoverExistingOutcome, KeysRewrapOutcome,
-    NewKeyCheck, RewrappedGenSummary, run_keys_init_encrypted, run_keys_init_recover_existing,
-    run_keys_inspect, run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted,
+    FinishedInit, InspectedKey, NewGeneration, NewKeyCheck, RewrappedKey, RewrappedKeys,
+    add_generation, finish_init, init_keys, inspect_key, rewrap_keys,
 };
 pub use recover::{
-    RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, run_recover_blob_from_store,
-    run_recover_blob_offline,
+    RecoverBlobFromFileOptions, RecoverBlobFromStoreOptions, recover_blob_from_file,
+    recover_blob_from_store,
 };
 
 pub use crate::crypto::RecoveredBlobInfo;

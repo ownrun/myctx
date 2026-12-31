@@ -22,17 +22,17 @@ use crate::local_encrypted_store::marker::{
     LocalStoreMarker, open_store_folder, open_verified_local_root, read_and_validate_marker,
 };
 use crate::options::LocalEncryptedOptions;
-use crate::pinned_dir::{DirError, PublishMethod, SafeDir, sync_fd};
+use crate::pinned_dir::{DirError, PinnedDir, PublishMethod, sync_fd};
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) local filesystem blob store.
 #[derive(Clone)]
 pub struct LocalEncryptedBlobStore {
     store_name: StoreName,
     options: LocalEncryptedOptions,
-    root_dir: SafeDir,
-    blobs_dir: SafeDir,
-    tmp_dir: SafeDir,
-    keys_dir: SafeDir,
+    root_dir: PinnedDir,
+    blobs_dir: PinnedDir,
+    tmp_dir: PinnedDir,
+    keys_dir: PinnedDir,
     marker: LocalStoreMarker,
     keys: Arc<StoreKeys>,
 }
@@ -205,7 +205,7 @@ impl LocalEncryptedBlobStore {
                 .ensure_child_dir_0700(&jj)
                 .map_err(anyhow::Error::from)?;
 
-            let method = match SafeDir::publish_no_replace_and_sync(
+            let method = match PinnedDir::publish_no_replace_and_sync(
                 &tmp_dir,
                 &part_name_pub,
                 &jj_dir,
@@ -246,7 +246,7 @@ impl LocalEncryptedBlobStore {
     async fn open_pinned_blob_and_footer(
         &self,
         blob_id: BlobId,
-        expected_external_size: Option<u64>,
+        expected_size: Option<u64>,
         expected_sha256: Option<&str>,
     ) -> Result<(std::fs::File, AuthenticatedLcb2Footer, u64), BlobError> {
         let blobs_dir = self.blobs_dir.clone();
@@ -311,7 +311,7 @@ impl LocalEncryptedBlobStore {
                 &store_name,
                 blob_id,
                 total_ct_len,
-                expected_external_size,
+                expected_size,
                 expected_sha256.as_deref(),
             )?;
 
@@ -326,19 +326,19 @@ impl LocalEncryptedBlobStore {
     pub async fn verify_blob(
         &self,
         blob_id: BlobId,
-        expected_external_size: Option<u64>,
+        expected_size: Option<u64>,
         expected_sha256: Option<&str>,
-        headers_only: bool,
+        footer_only: bool,
     ) -> Result<VerifiedBlobReport, BlobError> {
         let (std_file, footer, total_ct_len) = self
-            .open_pinned_blob_and_footer(blob_id, expected_external_size, expected_sha256)
+            .open_pinned_blob_and_footer(blob_id, expected_size, expected_sha256)
             .await?;
 
         verify_lcb2_blob_with_footer(
             blob_id,
             footer,
             total_ct_len,
-            headers_only,
+            footer_only,
             |plan| async move {
                 let mut async_file = tokio::fs::File::from_std(std_file);
                 async_file
@@ -368,7 +368,7 @@ impl BlobStore for LocalEncryptedBlobStore {
         blob_ref: &BlobRef,
         start: u64,
         end_inclusive: Option<u64>,
-        expected_external_size: Option<u64>,
+        expected_size: Option<u64>,
         expected_sha256: Option<&str>,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
@@ -376,21 +376,17 @@ impl BlobStore for LocalEncryptedBlobStore {
         Box::pin(async move {
             let blob_id = blob_ref.blob_id_in(&self.store_name)?;
             let (std_file, footer, total_ct_len) = self
-                .open_pinned_blob_and_footer(
-                    blob_id,
-                    expected_external_size,
-                    expected_sha256.as_deref(),
-                )
+                .open_pinned_blob_and_footer(blob_id, expected_size, expected_sha256.as_deref())
                 .await?;
 
             let plan = plan_lcb2_range(footer.header.plaintext_len, start, end_inclusive)
                 .map_err(|e| BlobError::BadRequest(format!("Invalid byte range: {e}")))?;
 
-            // Small full-span reads (<= upload_cutoff_bytes) authenticate in memory from the
+            // Small full-span reads (<= max_bytes_in_memory) authenticate in memory from the
             // exact same pinned file descriptor before returning the stream.
             if plan.start == 0
                 && plan.content_length == footer.header.plaintext_len
-                && footer.header.plaintext_len <= self.options.upload_cutoff_bytes
+                && footer.header.plaintext_len <= self.options.max_bytes_in_memory
                 && let Ok(ct_usize) = usize::try_from(total_ct_len)
             {
                 let keys = self.keys.clone();

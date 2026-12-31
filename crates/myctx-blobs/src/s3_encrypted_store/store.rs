@@ -155,19 +155,19 @@ impl S3EncryptedBlobStore {
     pub async fn verify_blob(
         &self,
         blob_id: BlobId,
-        expected_external_size: Option<u64>,
+        expected_size: Option<u64>,
         expected_sha256: Option<&str>,
-        headers_only: bool,
+        footer_only: bool,
     ) -> Result<VerifiedBlobReport, BlobError> {
         let (footer, footer_etag, total_ct_len) = self
-            .fetch_authenticated_footer(blob_id, expected_external_size, expected_sha256)
+            .fetch_authenticated_footer(blob_id, expected_size, expected_sha256)
             .await?;
 
         verify_lcb2_blob_with_footer(
             blob_id,
             footer,
             total_ct_len,
-            headers_only,
+            footer_only,
             |plan| async move { self.fetch_payload_reader(blob_id, &footer_etag, plan).await },
         )
         .await
@@ -176,7 +176,7 @@ impl S3EncryptedBlobStore {
     async fn fetch_authenticated_footer(
         &self,
         blob_id: BlobId,
-        expected_external_size: Option<u64>,
+        expected_size: Option<u64>,
         expected_sha256: Option<&str>,
     ) -> Result<(AuthenticatedLcb2Footer, String, u64), BlobError> {
         if let Some(sha) = expected_sha256
@@ -188,11 +188,11 @@ impl S3EncryptedBlobStore {
         }
 
         let key = self.options.connection.blob_object_key(blob_id);
-        let (range_header, expected_ct_len_opt) = match expected_external_size {
+        let (range_header, expected_ct_len_opt) = match expected_size {
             Some(exp_pt_len) => {
                 let exp_ct = lcb2_ciphertext_len(exp_pt_len).ok_or_else(|| {
                     BlobError::Internal(anyhow::anyhow!(
-                        "expected_external_size {exp_pt_len} exceeds LCB2_MAX_PLAINTEXT_BYTES"
+                        "expected_size {exp_pt_len} exceeds LCB2_MAX_PLAINTEXT_BYTES"
                     ))
                 })?;
                 (
@@ -271,7 +271,7 @@ impl S3EncryptedBlobStore {
             &self.store_name,
             blob_id,
             total_ct_len,
-            expected_external_size,
+            expected_size,
             expected_sha256,
         )?;
 
@@ -564,7 +564,7 @@ impl BlobStore for S3EncryptedBlobStore {
         blob_ref: &BlobRef,
         start: u64,
         end_inclusive: Option<u64>,
-        expected_external_size: Option<u64>,
+        expected_size: Option<u64>,
         expected_sha256: Option<&str>,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
@@ -574,7 +574,7 @@ impl BlobStore for S3EncryptedBlobStore {
 
             // Single-trip fast path for small full-span GET (L_p <= upload_cutoff_bytes)
             if start == 0
-                && let Some(exp_pt_len) = expected_external_size
+                && let Some(exp_pt_len) = expected_size
                 && exp_pt_len <= self.options.upload_cutoff_bytes
                 && (end_inclusive.is_none()
                     || (exp_pt_len > 0 && end_inclusive == Some(exp_pt_len - 1)))
@@ -610,11 +610,7 @@ impl BlobStore for S3EncryptedBlobStore {
             }
 
             let (footer, footer_etag, _total_ct_len) = self
-                .fetch_authenticated_footer(
-                    blob_id,
-                    expected_external_size,
-                    expected_sha256.as_deref(),
-                )
+                .fetch_authenticated_footer(blob_id, expected_size, expected_sha256.as_deref())
                 .await?;
             let plan = plan_lcb2_range(footer.header.plaintext_len, start, end_inclusive)
                 .map_err(|e| BlobError::BadRequest(format!("Invalid byte range: {e}")))?;

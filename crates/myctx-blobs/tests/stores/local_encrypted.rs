@@ -7,14 +7,14 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
-use myctx_blobs::maintenance::{RecoverBlobOfflineOptions, run_recover_blob_offline};
+use myctx_blobs::maintenance::{RecoverBlobFromFileOptions, recover_blob_from_file};
 use myctx_blobs::options::{KeyLocation, LocalEncryptedOptions, RecipientPolicy};
 use myctx_blobs::{
     BlobStore, BlobStoreGc, EncryptedStore, LocalEncryptedBlobStore, LocalEncryptedGcStore,
     LocalStoreError, OpenStoreError, StoreRegistry,
 };
 use myctx_test_basics::TestTempDir;
-use myctx_test_stores::{TestLocalEncFixture, init_keys};
+use myctx_test_stores::{TestLocalEncFixture, init_test_keys};
 use myctx_types::blob::{BlobError, BlobListEntry, BlobRef, LCB2_CHUNK_BYTES, lcb2_ciphertext_len};
 use myctx_types::{BlobId, StoreId, StoreName};
 use rstest::rstest;
@@ -122,8 +122,8 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
         // The file of the blob and the key file are enough to read it.
         let (hh, jj) = blob_id.shard_components();
         let output_path = recovered_dir.join(blob_id.to_string());
-        let info = run_recover_blob_offline(
-            &RecoverBlobOfflineOptions {
+        let info = recover_blob_from_file(
+            &RecoverBlobFromFileOptions {
                 key_file: root.join("keys/gen-1.age"),
                 store_id,
                 blob_id: *blob_id,
@@ -253,7 +253,7 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
     let location = KeyLocation::Local {
         blob_dir: sha_root.path().to_path_buf(),
     };
-    let keys = init_keys(&fx.store_name, location, &fx.recipient).await;
+    let keys = init_test_keys(&fx.store_name, location, &fx.recipient).await;
     assert_refused(keys, "plaintext CAS entry");
     assert!(!sha_root.join("keys").exists());
     assert!(!sha_root.join(".myctx-store").exists());
@@ -526,7 +526,7 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     }
 
     // The footer ends with its tag and then 4 bytes of magic.
-    for (damaged, headers_only, reason) in [
+    for (damaged, footer_only, reason) in [
         (0, false, "LCB2 record authentication failed"),
         (
             orig_ct.len() - 5,
@@ -540,7 +540,7 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
         fs::write(&blob_path, &tampered)?;
         let verified = fx
             .store
-            .verify_blob(blob_id, Some(50), Some(&put.sha256_hex), headers_only)
+            .verify_blob(blob_id, Some(50), Some(&put.sha256_hex), footer_only)
             .await;
         assert_refused(verified, reason);
     }

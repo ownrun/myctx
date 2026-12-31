@@ -19,9 +19,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, ReadBuf};
 use uuid::Uuid;
 
 use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc};
-use crate::layout::{LocalStoreError, check_local_plaintext_no_encrypted_artifacts, is_shard_name};
+use crate::layout::{LocalStoreError, is_shard_name, refuse_encrypted_store};
 use crate::pinned_dir::{
-    DirError, SafeDir, checked_metadata_effective_timestamp, invalid_timestamp_sentinel,
+    DirError, PinnedDir, checked_metadata_effective_timestamp, invalid_timestamp_sentinel,
 };
 
 /// Chunk size for streaming uploads to `.tmp/` (`64 KiB` keeps RAM O(1)).
@@ -34,7 +34,7 @@ const STALE_PART_MAX_AGE: Duration = Duration::from_secs(3600);
 #[derive(Debug, Clone)]
 pub struct LocalPlaintextBlobStore {
     root: PathBuf,
-    root_dir: SafeDir,
+    root_dir: PinnedDir,
     read_only: bool,
 }
 
@@ -46,10 +46,10 @@ impl LocalPlaintextBlobStore {
     /// permissions, or sweeping `.tmp/`, failing closed if `.myctx-store`, `keys`, or
     /// `blobs` exists (including dangling symlinks).
     pub fn open(root: PathBuf) -> Result<Self, LocalStoreError> {
-        check_local_plaintext_no_encrypted_artifacts(&root)?;
+        refuse_encrypted_store(&root)?;
         if fs::symlink_metadata(&root).is_ok_and(|found| found.is_symlink()) {
             // Refuses the link. `ensure_dir_0700` would follow it and change its target.
-            SafeDir::open_root(&root, true)?;
+            PinnedDir::open_root(&root, true)?;
         }
         let missing = root
             .ancestors()
@@ -59,7 +59,7 @@ impl LocalPlaintextBlobStore {
         root.ancestors()
             .take(missing)
             .for_each(|dir| log_unsynced(dir, sync_parent(dir)));
-        let root_dir = SafeDir::open_root(&root, true)?;
+        let root_dir = PinnedDir::open_root(&root, true)?;
         ensure_dir_0700(&root.join("sha256"))?;
         let tmp_dir = root.join(".tmp");
         ensure_dir_0700(&tmp_dir)?;
@@ -76,7 +76,7 @@ impl LocalPlaintextBlobStore {
     /// Open an existing local CAS root strictly read-only WITHOUT creating directories, changing
     /// permissions, or sweeping `.tmp/*.part`.
     ///
-    /// Enforces `check_local_plaintext_no_encrypted_artifacts` before opening and rejects all write
+    /// Enforces `refuse_encrypted_store` before opening and rejects all write
     /// or delete calls (`put`, `delete`, `delete_batch`).
     pub fn open_readonly(root: PathBuf) -> Result<Self, LocalStoreError> {
         Self::open_existing_inner(root, true)
@@ -89,8 +89,8 @@ impl LocalPlaintextBlobStore {
     }
 
     fn open_existing_inner(root: PathBuf, read_only: bool) -> Result<Self, LocalStoreError> {
-        check_local_plaintext_no_encrypted_artifacts(&root)?;
-        let root_dir = SafeDir::open_root(&root, false)?;
+        refuse_encrypted_store(&root)?;
+        let root_dir = PinnedDir::open_root(&root, false)?;
         Ok(Self {
             root,
             root_dir,
@@ -100,8 +100,8 @@ impl LocalPlaintextBlobStore {
 
     /// Check the folders of an existing store without changing them.
     pub fn check_dirs(root: &Path) -> Result<(), LocalStoreError> {
-        check_local_plaintext_no_encrypted_artifacts(root)?;
-        let root = SafeDir::open_root(root, true)?;
+        refuse_encrypted_store(root)?;
+        let root = PinnedDir::open_root(root, true)?;
         root.open_child_dir("sha256", true)?;
         root.open_child_dir(".tmp", true)?;
         Ok(())
@@ -119,7 +119,7 @@ impl LocalPlaintextBlobStore {
     /// to the pinned `(st_dev, st_ino)` opened at boot and contains no encrypted-store artifacts.
     pub(crate) fn verify_health(&self) -> Result<(), LocalStoreError> {
         self.root_dir.verify_mount_identity()?;
-        check_local_plaintext_no_encrypted_artifacts(&self.root)?;
+        refuse_encrypted_store(&self.root)?;
         Ok(())
     }
 
@@ -334,7 +334,7 @@ impl BlobStore for LocalPlaintextBlobStore {
         blob_ref: &BlobRef,
         start: u64,
         end_inclusive: Option<u64>,
-        expected_external_size: Option<u64>,
+        expected_size: Option<u64>,
         expected_sha256: Option<&str>,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
@@ -384,11 +384,11 @@ impl BlobStore for LocalPlaintextBlobStore {
                 ));
             }
             let total_size = meta.len();
-            if let Some(exp_size) = expected_external_size
+            if let Some(exp_size) = expected_size
                 && total_size != exp_size
             {
                 return Err(BlobError::Internal(anyhow::anyhow!(
-                    "local blob size {total_size} does not match expected_external_size {exp_size}"
+                    "local blob size {total_size} does not match expected_size {exp_size}"
                 )));
             }
 
@@ -975,7 +975,7 @@ mod tests {
             .await;
         assert!(matches!(
             opened,
-            Err(BlobError::Internal(error)) if error.to_string().contains("expected_external_size 11")
+            Err(BlobError::Internal(error)) if error.to_string().contains("expected_size 11")
         ));
         Ok(())
     }

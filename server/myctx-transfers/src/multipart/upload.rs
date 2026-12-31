@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
 use myctx_blobs::uploads::{
-    PartHash, PartSizes, PartUpload, StorePartError, StoredPart, UploadPart,
+    PartHash, PartSizes, ResumedUpload, StorePartError, StoredPart, UploadPart,
 };
 use myctx_caller::ServiceError;
 use myctx_db::from_sqlx;
@@ -20,7 +20,7 @@ use crate::security::enforce_upload_mime_policy;
 
 struct ClaimedPartUpload {
     session: UploadSessionRow,
-    upload: PartUpload,
+    upload: ResumedUpload,
     attempt_id: Uuid,
     lease_epoch: i64,
 }

@@ -262,7 +262,7 @@ async fn a_local_store_opens_saved_files() -> Result<()> {
     let options = LocalEncryptedOptions {
         blob_dir: dir.path().to_path_buf(),
         encryption: encryption()?,
-        upload_cutoff_bytes: 1024 * 1024,
+        max_bytes_in_memory: 1024 * 1024,
     };
     let name = StoreName::try_new("photos")?;
     assert_eq!(

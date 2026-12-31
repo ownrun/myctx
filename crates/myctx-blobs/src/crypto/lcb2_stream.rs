@@ -257,7 +257,7 @@ where
 fn validate_authenticated_footer(
     footer: &AuthenticatedLcb2Footer,
     total_ct_len: u64,
-    expected_external_size: Option<u64>,
+    expected_size: Option<u64>,
     expected_sha256: Option<&str>,
 ) -> anyhow::Result<()> {
     if let Some(sha) = expected_sha256
@@ -274,7 +274,7 @@ fn validate_authenticated_footer(
             "LCB2 object length {total_ct_len} does not match authenticated plaintext_len {plaintext_len} (expected {computed_ct_len})"
         );
     }
-    if let Some(recorded) = expected_external_size
+    if let Some(recorded) = expected_size
         && plaintext_len != recorded
     {
         anyhow::bail!(
@@ -499,18 +499,13 @@ pub(crate) fn open_and_validate_lcb2_footer(
     store_name: &StoreName,
     blob_id: BlobId,
     total_ct_len: u64,
-    expected_external_size: Option<u64>,
+    expected_size: Option<u64>,
     expected_sha256: Option<&str>,
 ) -> Result<AuthenticatedLcb2Footer, BlobError> {
     open_lcb2_footer(footer_bytes, keys, blob_id)
         .map_err(anyhow::Error::from)
         .and_then(|footer| {
-            validate_authenticated_footer(
-                &footer,
-                total_ct_len,
-                expected_external_size,
-                expected_sha256,
-            )?;
+            validate_authenticated_footer(&footer, total_ct_len, expected_size, expected_sha256)?;
             Ok(footer)
         })
         .with_context(|| format!("failed checking blob {blob_id} of store {store_name}"))
@@ -524,12 +519,11 @@ pub(crate) fn decrypt_small_lcb2_to_range_stream(
     keys: &StoreKeys,
     store_name: &StoreName,
     blob_id: BlobId,
-    expected_external_size: Option<u64>,
+    expected_size: Option<u64>,
     expected_sha256: Option<&str>,
 ) -> Result<BlobRangeStream, BlobError> {
-    let (plaintext, footer) =
-        decrypt_lcb2_bytes(ct, keys, blob_id, expected_external_size, expected_sha256)
-            .with_context(|| format!("failed checking blob {blob_id} of store {store_name}"))?;
+    let (plaintext, footer) = decrypt_lcb2_bytes(ct, keys, blob_id, expected_size, expected_sha256)
+        .with_context(|| format!("failed checking blob {blob_id} of store {store_name}"))?;
     let total_size = footer.header.plaintext_len;
     let end_out = total_size.saturating_sub(1);
     Ok(BlobRangeStream {
@@ -549,7 +543,7 @@ pub async fn verify_lcb2_blob_with_footer<F, Fut>(
     blob_id: BlobId,
     footer: AuthenticatedLcb2Footer,
     total_ct_len: u64,
-    headers_only: bool,
+    footer_only: bool,
     open_payload: F,
 ) -> Result<VerifiedBlobReport, BlobError>
 where
@@ -562,7 +556,7 @@ where
     let plaintext_sha256_hex =
         Sha256Hex::try_new(footer.plaintext_sha256_hex()).context("invalid footer sha256 hex")?;
 
-    if headers_only {
+    if footer_only {
         return Ok(VerifiedBlobReport {
             blob_id,
             store_id,

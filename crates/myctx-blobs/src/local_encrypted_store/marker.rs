@@ -7,9 +7,9 @@ use uuid::Uuid;
 
 use crate::layout::{
     LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LOCAL_STORE_MARKER_FILE, LocalStoreError,
-    check_local_encrypted_no_cas_artifacts,
+    refuse_plaintext_store,
 };
-use crate::pinned_dir::SafeDir;
+use crate::pinned_dir::PinnedDir;
 
 /// Maximum accepted byte size of `.myctx-store` JSON marker (`16 KiB`).
 const MAX_MARKER_BYTES: usize = 16 * 1024;
@@ -27,7 +27,7 @@ pub struct LocalStoreMarker {
 }
 
 /// Read and parse `<root>/.myctx-store` without mutating disk (`Ok(None)` if absent).
-pub fn read_marker_from_dir(root: &SafeDir) -> Result<Option<LocalStoreMarker>, LocalStoreError> {
+pub fn read_marker_from_dir(root: &PinnedDir) -> Result<Option<LocalStoreMarker>, LocalStoreError> {
     let Some(raw) =
         root.read_owner_only_regular_file_bounded(LOCAL_STORE_MARKER_FILE, MAX_MARKER_BYTES)?
     else {
@@ -61,7 +61,7 @@ pub fn read_marker_from_dir(root: &SafeDir) -> Result<Option<LocalStoreMarker>, 
 /// When `false` (`serve`, `verify-blobs`, `doctor`), emits a prominent warning while still
 /// requiring exact `store_id` match.
 pub fn read_and_validate_marker(
-    root: &SafeDir,
+    root: &PinnedDir,
     expected_store_id: StoreId,
     expected_store_name: &StoreName,
     strict_store_name: bool,
@@ -102,7 +102,7 @@ pub fn read_and_validate_marker(
 
 /// Stage and atomically publish `<root>/.myctx-store` (`0600`) without replacing an existing
 /// marker (fails closed on `EEXIST`). Stages strictly inside `<root>/` (same mount).
-pub fn write_marker_exclusive(root: &SafeDir, marker: &LocalStoreMarker) -> anyhow::Result<()> {
+pub fn write_marker_exclusive(root: &PinnedDir, marker: &LocalStoreMarker) -> anyhow::Result<()> {
     let tmp_name = format!("{LOCAL_STORE_MARKER_FILE}.tmp-{}", Uuid::now_v7());
     let mut payload = serde_json::to_vec_pretty(marker)?;
     payload.push(b'\n');
@@ -110,16 +110,16 @@ pub fn write_marker_exclusive(root: &SafeDir, marker: &LocalStoreMarker) -> anyh
     Ok(())
 }
 
-/// Open and verify a `LocalEncrypted` root directory (`lstat` downgrade check + `0700` `SafeDir` +
+/// Open and verify a `LocalEncrypted` root directory (`lstat` downgrade check + `0700` `PinnedDir` +
 /// `.myctx-store` marker validation).
 pub fn open_verified_local_root(
     root: &Path,
     store_name: &StoreName,
     expected_store_id: StoreId,
     strict_store_name: bool,
-) -> Result<(SafeDir, LocalStoreMarker), LocalStoreError> {
-    check_local_encrypted_no_cas_artifacts(root)?;
-    let root_dir = SafeDir::open_root(root, true).map_err(|source| LocalStoreError::Root {
+) -> Result<(PinnedDir, LocalStoreMarker), LocalStoreError> {
+    refuse_plaintext_store(root)?;
+    let root_dir = PinnedDir::open_root(root, true).map_err(|source| LocalStoreError::Root {
         name: store_name.clone(),
         root: root.to_path_buf(),
         source,
@@ -131,10 +131,10 @@ pub fn open_verified_local_root(
 
 /// Open a folder of a store that [`open_verified_local_root`] has opened.
 pub fn open_store_folder(
-    root: &SafeDir,
+    root: &PinnedDir,
     store_name: &StoreName,
     folder: &str,
-) -> Result<SafeDir, LocalStoreError> {
+) -> Result<PinnedDir, LocalStoreError> {
     root.open_child_dir(folder, true)
         .map_err(|source| LocalStoreError::Folder {
             name: store_name.clone(),
@@ -158,7 +158,7 @@ mod tests {
     fn the_marker_file_keeps_its_bytes() -> Result<()> {
         let dir = TestTempDir::new("marker")?;
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
-        let root = SafeDir::open_root(dir.path(), true)?;
+        let root = PinnedDir::open_root(dir.path(), true)?;
         let marker = LocalStoreMarker {
             marker_version: LOCAL_MARKER_VERSION,
             format: LOCAL_MARKER_FORMAT.to_owned(),
@@ -188,7 +188,7 @@ mod tests {
     ) -> Result<()> {
         let dir = TestTempDir::new("marker-refused")?;
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
-        let root = SafeDir::open_root(dir.path(), true)?;
+        let root = PinnedDir::open_root(dir.path(), true)?;
         let id = StoreId::parse("01950a1b-0000-7000-8000-000000000001")?;
         let name = StoreName::try_new("photos")?;
         let read = || read_and_validate_marker(&root, id, &name, true);

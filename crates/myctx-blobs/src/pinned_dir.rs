@@ -120,7 +120,7 @@ impl DirError {
     }
 }
 
-/// Method used by [`SafeDir::publish_no_replace`].
+/// Method used by [`PinnedDir::publish_no_replace`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublishMethod {
     /// Published via `linkat`; caller must sync destination dir, unlink staging name, and sync staging dir.
@@ -204,22 +204,22 @@ pub fn sync_fd<Fd: AsFd>(fd: Fd) -> io::Result<()> {
 
 /// Pinned POSIX directory descriptor enforcing single-component no-symlink operations.
 #[derive(Clone)]
-pub struct SafeDir {
+pub struct PinnedDir {
     fd: Arc<File>,
     path: PathBuf,
     identity: DirIdentity,
 }
 
-impl std::fmt::Debug for SafeDir {
+impl std::fmt::Debug for PinnedDir {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SafeDir")
+        f.debug_struct("PinnedDir")
             .field("path", &self.path)
             .field("identity", &self.identity)
             .finish()
     }
 }
 
-impl SafeDir {
+impl PinnedDir {
     /// Open an existing root directory with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`,
     /// verify via `fstat` that it is a directory (and mode `0700` when `require_mode_0700`),
     /// and pin its `(st_dev, st_ino)` identity.
@@ -433,16 +433,16 @@ impl SafeDir {
         })
     }
 
-    /// Atomically create a new exclusive regular file (`0600`) paired with a [`SafeEntryGuard`]
+    /// Atomically create a new exclusive regular file (`0600`) paired with a [`RemoveOnDrop`]
     /// constructed immediately after creation so dropping the returned tuple (including when a
     /// `spawn_blocking` `JoinHandle` is cancelled before being polled) cannot leak the file.
     pub fn create_exclusive_temp_file_0600(
         &self,
         name: impl Into<String>,
-    ) -> io::Result<(File, SafeEntryGuard)> {
+    ) -> io::Result<(File, RemoveOnDrop)> {
         let name = name.into();
         let file = self.create_exclusive_file_0600(&name)?;
-        let guard = SafeEntryGuard::file(self.clone(), name);
+        let guard = RemoveOnDrop::file(self.clone(), name);
         Ok((file, guard))
     }
 
@@ -543,7 +543,7 @@ impl SafeDir {
         src_name: &str,
         dst_dir: &Self,
         dst_name: &str,
-        guard: Option<&mut SafeEntryGuard>,
+        guard: Option<&mut RemoveOnDrop>,
     ) -> Result<PublishMethod, DirError> {
         let method = Self::publish_no_replace(src_dir, src_name, dst_dir, dst_name)?;
         dst_dir.synced()?;
@@ -606,7 +606,7 @@ impl SafeDir {
         Ok(())
     }
 
-    fn create_staging_file(&self, name: &str) -> Result<(File, SafeEntryGuard), DirError> {
+    fn create_staging_file(&self, name: &str) -> Result<(File, RemoveOnDrop), DirError> {
         self.create_exclusive_temp_file_0600(name).map_err(|err| {
             let path = self.path.join(name);
             if err.kind() == ErrorKind::AlreadyExists {
@@ -683,9 +683,13 @@ impl SafeDir {
             .map_err(|err| DirError::io("syncing directory", &self.path, err))
     }
 
-    /// Walk `..` descriptors from `self` up to the filesystem root, returning every ancestor
-    /// [`DirIdentity`] (excluding `self.identity` itself).
-    fn ancestor_identities(&self) -> io::Result<Vec<DirIdentity>> {
+    /// The folders above this one, up to the root of the disk.
+    pub fn ancestor_identities(&self) -> Result<Vec<DirIdentity>, DirError> {
+        self.walk_up()
+            .map_err(|err| DirError::io("walking the ancestors of", self.path(), err))
+    }
+
+    fn walk_up(&self) -> io::Result<Vec<DirIdentity>> {
         let mut ancestors = Vec::new();
         let mut seen = HashSet::new();
         seen.insert(self.identity);
@@ -715,15 +719,15 @@ impl SafeDir {
 }
 
 /// RAII drop guard that removes a staged temporary file (`unlink_child`) or empty directory
-/// (`rmdir_child`) via its pinned [`SafeDir`] on error, cancellation, or panic.
-pub struct SafeEntryGuard {
-    dir: SafeDir,
+/// (`rmdir_child`) via its pinned [`PinnedDir`] on error, cancellation, or panic.
+pub struct RemoveOnDrop {
+    dir: PinnedDir,
     name: Option<String>,
     is_dir: bool,
 }
 
-impl SafeEntryGuard {
-    pub fn file(dir: SafeDir, name: String) -> Self {
+impl RemoveOnDrop {
+    pub fn file(dir: PinnedDir, name: String) -> Self {
         Self {
             dir,
             name: Some(name),
@@ -731,7 +735,7 @@ impl SafeEntryGuard {
         }
     }
 
-    pub fn dir(dir: SafeDir, name: String) -> Self {
+    pub fn dir(dir: PinnedDir, name: String) -> Self {
         Self {
             dir,
             name: Some(name),
@@ -744,7 +748,7 @@ impl SafeEntryGuard {
     }
 }
 
-impl Drop for SafeEntryGuard {
+impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
         if let Some(name) = self.name.take() {
             let result = if self.is_dir {
@@ -764,7 +768,7 @@ impl Drop for SafeEntryGuard {
 #[derive(Debug)]
 pub struct OpenedOrCreatedRootDir {
     /// Pinned non-symlink directory descriptor for `<root>`.
-    pub dir: SafeDir,
+    pub dir: PinnedDir,
     /// Only if this call made the folder itself, not if it was there already or somebody else was faster.
     created_leaf_parent: Option<(OwnedFd, OsString)>,
 }
@@ -790,7 +794,7 @@ impl OpenedOrCreatedRootDir {
     }
 
     /// Enforce mode `0700` on `<root>` and durably sync `<root>` when this invocation created it.
-    pub fn finalize_0700(self) -> Result<SafeDir, DirError> {
+    pub fn finalize_0700(self) -> Result<PinnedDir, DirError> {
         self.dir.ensure_mode_0700()?;
         if self.created_leaf_parent.is_some() {
             self.dir.synced()?;
@@ -803,10 +807,10 @@ impl OpenedOrCreatedRootDir {
 /// parent directories component-by-component if needed and durably syncing every affected parent
 /// directory up to the first pre-existing ancestor), WITHOUT calling `fchmod` on `<root>`.
 ///
-/// Callers that must validate the opened [`SafeDir`] against sibling stores before mutating
-/// permissions should call this helper, run [`validate_opened_local_store_dirfd_overlaps`] (calling
+/// Callers that must validate the opened [`PinnedDir`] against sibling stores before mutating
+/// permissions should call this helper, run [`refuse_overlap_of_opened`] (calling
 /// [`OpenedOrCreatedRootDir::remove_created_leaf`] on failure), and only then enforce `0700` via
-/// [`SafeDir::ensure_mode_0700`].
+/// [`PinnedDir::ensure_mode_0700`].
 pub fn open_or_create_root_dir_and_sync_parent(
     root: &Path,
 ) -> Result<OpenedOrCreatedRootDir, DirError> {
@@ -837,7 +841,7 @@ where
         Mode::empty(),
     ) {
         Ok(fd) => {
-            let dir = SafeDir::from_opened_dir_fd(fd, root.to_path_buf(), false)?;
+            let dir = PinnedDir::from_opened_dir_fd(fd, root.to_path_buf(), false)?;
             return Ok(OpenedOrCreatedRootDir {
                 dir,
                 created_leaf_parent: None,
@@ -879,7 +883,7 @@ where
             Mode::empty(),
         )
         .map_err(|err| DirError::io(OPENING, root, err))?;
-        let dir = SafeDir::from_opened_dir_fd(fd, root.to_path_buf(), false)?;
+        let dir = PinnedDir::from_opened_dir_fd(fd, root.to_path_buf(), false)?;
         return Ok(OpenedOrCreatedRootDir {
             dir,
             created_leaf_parent: None,
@@ -929,7 +933,7 @@ where
             Ok((child_fd, next_path))
         },
     )?;
-    let dir = SafeDir::from_opened_dir_fd(leaf_fd, root.to_path_buf(), false)?;
+    let dir = PinnedDir::from_opened_dir_fd(leaf_fd, root.to_path_buf(), false)?;
     Ok(OpenedOrCreatedRootDir {
         dir,
         created_leaf_parent,
@@ -938,14 +942,9 @@ where
 
 /// Create `<root>` with mode `0700` (creating missing parent directories component-by-component
 /// if needed), durably sync every affected parent directory up to the first pre-existing ancestor
-/// (propagating all `openat`/`sync_fd` errors), and open `<root>` as a pinned [`SafeDir`].
-pub fn create_root_dir_0700_and_sync_parent(root: &Path) -> Result<SafeDir, DirError> {
+/// (propagating all `openat`/`sync_fd` errors), and open `<root>` as a pinned [`PinnedDir`].
+pub fn create_root_dir_0700_and_sync_parent(root: &Path) -> Result<PinnedDir, DirError> {
     open_or_create_root_dir_and_sync_parent(root)?.finalize_0700()
-}
-
-pub fn safe_dir_ancestor_identities(dir: &SafeDir) -> Result<Vec<DirIdentity>, DirError> {
-    dir.ancestor_identities()
-        .map_err(|err| DirError::io("walking the ancestors of", dir.path(), err))
 }
 
 #[cfg(test)]
@@ -958,10 +957,10 @@ mod tests {
     use myctx_types::StoreName;
 
     use super::*;
-    use crate::overlap::validate_opened_local_store_dirfd_overlaps;
+    use crate::overlap::refuse_overlap_of_opened;
 
     fn temp_dir(label: &str) -> TestTempDir {
-        TestTempDir::uncreated(&format!("safefs-{label}"))
+        TestTempDir::uncreated(&format!("pinned-dir-{label}"))
     }
 
     #[test]
@@ -978,7 +977,7 @@ mod tests {
 
     #[test]
     fn pinned_directory_identity_rejects_a_symlink_back_to_the_same_directory() -> Result<()> {
-        let base = TestTempDir::new("safefs-identity")?;
+        let base = TestTempDir::new("pinned-dir-identity")?;
         let root = base.join("root");
         let safe = create_root_dir_0700_and_sync_parent(&root)?;
         safe.verify_mount_identity()?;
@@ -1007,7 +1006,7 @@ mod tests {
 
     #[test]
     fn a_taken_name_keeps_its_file_and_leaves_no_staging_file() -> Result<()> {
-        let base = TestTempDir::new("safefs-publish")?;
+        let base = TestTempDir::new("pinned-dir-publish")?;
         let dir = create_root_dir_0700_and_sync_parent(&base.join("root"))?;
         dir.write_and_publish_no_replace_0600(".new", "key", b"first")?;
         assert!(matches!(
@@ -1019,7 +1018,7 @@ mod tests {
 
         // Without its staging file, the error names both files.
         assert!(matches!(
-            SafeDir::publish_no_replace(&dir, ".new", &dir, "other"),
+            PinnedDir::publish_no_replace(&dir, ".new", &dir, "other"),
             Err(DirError::Publish { from, to, source })
                 if from.ends_with(".new") && to.ends_with("other") && source.kind() == ErrorKind::NotFound
         ));
@@ -1028,7 +1027,7 @@ mod tests {
 
     #[test]
     fn what_others_can_read_and_what_is_too_long_is_refused() -> Result<()> {
-        let base = TestTempDir::new("safefs-owner-only")?;
+        let base = TestTempDir::new("pinned-dir-owner-only")?;
         let safe = create_root_dir_0700_and_sync_parent(&base.join("root"))?;
         let file = base.join("root/key");
         fs::write(&file, b"four")?;
@@ -1044,15 +1043,15 @@ mod tests {
 
         fs::set_permissions(safe.path(), fs::Permissions::from_mode(0o750))?;
         assert!(matches!(
-            SafeDir::open_root(safe.path(), true),
+            PinnedDir::open_root(safe.path(), true),
             Err(DirError::Mode { mode: 0o750, .. })
         ));
         Ok(())
     }
 
     #[test]
-    fn safe_dir_rejects_symlinks_and_enforces_no_replace() -> Result<()> {
-        let base = TestTempDir::new("safefs-symlinks")?;
+    fn a_symlink_is_refused_and_a_file_is_not_replaced() -> Result<()> {
+        let base = TestTempDir::new("pinned-dir-symlinks")?;
         let root = base.join("root");
         let safe = create_root_dir_0700_and_sync_parent(&root)?;
 
@@ -1066,7 +1065,7 @@ mod tests {
         let root_link = base.join("root-link");
         symlink(&root, &root_link)?;
         assert!(matches!(
-            SafeDir::open_root(&root_link, false),
+            PinnedDir::open_root(&root_link, false),
             Err(DirError::Io { .. })
         ));
 
@@ -1079,7 +1078,7 @@ mod tests {
             f1.write_all(b"first")?;
             sync_fd(&f1)?;
         }
-        let m = SafeDir::publish_no_replace(&tmp, "a.part", &blobs, "obj1")?;
+        let m = PinnedDir::publish_no_replace(&tmp, "a.part", &blobs, "obj1")?;
         if m == PublishMethod::HardLink {
             tmp.unlink_child("a.part")?;
         }
@@ -1091,7 +1090,7 @@ mod tests {
             sync_fd(&f2)?;
         }
         assert!(matches!(
-            SafeDir::publish_no_replace(&tmp, "b.part", &blobs, "obj1"),
+            PinnedDir::publish_no_replace(&tmp, "b.part", &blobs, "obj1"),
             Err(DirError::Exists(path)) if path.ends_with("blobs/obj1")
         ));
         assert_eq!(fs::read(root.join("blobs/obj1"))?, b"first");
@@ -1233,7 +1232,7 @@ mod tests {
 
     #[test]
     fn open_or_create_root_dir_tracks_eexist_without_chmod_or_removal() -> Result<()> {
-        let base = TestTempDir::new("safefs-eexist-race")?;
+        let base = TestTempDir::new("pinned-dir-eexist-race")?;
 
         // 1. Pre-existing 0755 directory: mode preserved, no removal.
         let existing = base.join("existing");
@@ -1263,7 +1262,7 @@ mod tests {
         let target_name = StoreName::try_new("local_enc")?;
         let sib_name = StoreName::try_new("local")?;
         assert!(
-            validate_opened_local_store_dirfd_overlaps(
+            refuse_overlap_of_opened(
                 &target_name,
                 &opened_raced.dir,
                 &[(sib_name, raced.clone())],

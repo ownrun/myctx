@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use clap::Args;
-use myctx_blobs::{run_local_filesystem_qualification, run_s3_provider_qualification};
+use myctx_blobs::{qualify_local_store, qualify_s3_store};
 use myctx_config::Config;
 use myctx_config::stores;
 use myctx_types::{S3Prefix, StoreName};
@@ -41,7 +41,7 @@ pub async fn cmd_s3_qualify(args: S3QualifyArgs) -> Result<()> {
         }
         None => bundle.store.prefix.join_key("_qualify"),
     };
-    let report = run_s3_provider_qualification(
+    let report = qualify_s3_store(
         &stores::s3_connection(&bundle.store),
         &bundle.credentials,
         &probe_prefix,
@@ -66,7 +66,7 @@ pub fn cmd_local_qualify(args: LocalQualifyArgs) -> Result<()> {
     let store_name = StoreName::parse_strict(&args.store)
         .map_err(|e| anyhow::anyhow!("invalid --store {:?}: {e}", args.store))?;
     let bundle = Config::load_for_local_qualify(&store_name)?;
-    let report = run_local_filesystem_qualification(&bundle.blob_dir, bundle.is_encrypted)?;
+    let report = qualify_local_store(&bundle.blob_dir, bundle.is_encrypted)?;
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({

@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context, Result};
 use myctx_blobs::{
     BlobStoreGc, LocalEncryptedGcStore, LocalPlaintextBlobStore, S3EncryptedGcStore, TmpSweepStats,
-    validate_local_store_dirfd_overlaps,
+    refuse_overlapping_stores,
 };
 use myctx_config::stores::s3_connection;
 use myctx_config::{Config, FilesConfig, StoreConfig};
@@ -312,7 +312,7 @@ pub async fn run_gc_blobs_with_options(
             .local_stores()
             .map(|(name, path, _)| (name.clone(), path.to_path_buf()))
             .collect();
-        validate_local_store_dirfd_overlaps(&all_local_roots)
+        refuse_overlapping_stores(&all_local_roots)
             .context("gc-blobs refused: Stage 2 local directory overlap detected")?;
     }
 

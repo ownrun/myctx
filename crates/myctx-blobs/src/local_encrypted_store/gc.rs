@@ -13,7 +13,7 @@ use serde::Serialize;
 use crate::blob_store::BlobStoreGc;
 use crate::layout::{LocalStoreError, is_shard_name};
 use crate::local_encrypted_store::marker::{open_store_folder, open_verified_local_root};
-use crate::pinned_dir::{SafeDir, checked_stat_effective_timestamp, invalid_timestamp_sentinel};
+use crate::pinned_dir::{PinnedDir, checked_stat_effective_timestamp, invalid_timestamp_sentinel};
 
 /// Summary returned by [`LocalEncryptedGcStore::sweep_tmp_orphans`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -38,8 +38,8 @@ pub struct TmpSweepStats {
 #[derive(Clone, Debug)]
 pub struct LocalEncryptedGcStore {
     store_name: StoreName,
-    blobs_dir: SafeDir,
-    tmp_dir: SafeDir,
+    blobs_dir: PinnedDir,
+    tmp_dir: PinnedDir,
 }
 
 impl LocalEncryptedGcStore {
@@ -182,9 +182,9 @@ impl BlobStoreGc for LocalEncryptedGcStore {
 /// `Ok(Some((hh, jj, jj_dir)))` when an entry was unlinked and its shard directory needs syncing,
 /// or `Ok(None)` when the shard or blob did not exist.
 fn unlink_blob_in_shard(
-    blobs_dir: &SafeDir,
+    blobs_dir: &PinnedDir,
     blob_id: BlobId,
-) -> Result<Option<(String, String, SafeDir)>, BlobError> {
+) -> Result<Option<(String, String, PinnedDir)>, BlobError> {
     let (hh, jj) = blob_id.shard_components();
     let Some(hh_dir) = blobs_dir
         .open_child_dir_optional(&hh, false)
@@ -215,7 +215,7 @@ fn unlink_blob_in_shard(
 }
 
 pub fn delete_local_encrypted_blob_sync(
-    blobs_dir: &SafeDir,
+    blobs_dir: &PinnedDir,
     blob_id: BlobId,
 ) -> Result<bool, BlobError> {
     if let Some((_hh, _jj, jj_dir)) = unlink_blob_in_shard(blobs_dir, blob_id)? {
@@ -227,7 +227,7 @@ pub fn delete_local_encrypted_blob_sync(
 }
 
 fn delete_local_encrypted_blobs_batch_sync(
-    blobs_dir: &SafeDir,
+    blobs_dir: &PinnedDir,
     store_name: &StoreName,
     blobs: &[BlobRef],
 ) -> Result<BlobDeleteBatchResult, BlobError> {
@@ -269,7 +269,7 @@ fn delete_local_encrypted_blobs_batch_sync(
     Ok(out)
 }
 
-fn sync_shard(blobs_dir: &SafeDir, hh: &str, jj: &str) -> anyhow::Result<()> {
+fn sync_shard(blobs_dir: &PinnedDir, hh: &str, jj: &str) -> anyhow::Result<()> {
     if let Some(hh_dir) = blobs_dir.open_child_dir_optional(hh, false)?
         && let Some(jj_dir) = hh_dir.open_child_dir_optional(jj, false)?
     {
@@ -285,7 +285,7 @@ fn sync_shard(blobs_dir: &SafeDir, hh: &str, jj: &str) -> anyhow::Result<()> {
 /// returns at most `limit` entries with `next_cursor` set to the last returned key iff more
 /// entries exist.
 fn list_local_encrypted_blobs_page_sync(
-    blobs_dir: &SafeDir,
+    blobs_dir: &PinnedDir,
     store_name: &StoreName,
     cursor: Option<&str>,
     limit: usize,
