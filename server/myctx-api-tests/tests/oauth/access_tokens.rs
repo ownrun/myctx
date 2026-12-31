@@ -15,7 +15,6 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use myctx_caller::AuthUser;
 use myctx_connector_host::Connections;
 use myctx_database::Database;
-use myctx_database::access::Access;
 use myctx_database::auth::audit::AuthAuditAction;
 use myctx_identity::OAuthState;
 use myctx_identity::options::{IntrospectionClientSecret, OAuthOptions};
@@ -159,7 +158,6 @@ fn protected(env: &TestServer, options: OAuthOptions) -> Result<Router> {
     let pools = env.pools.clone();
     router(WebServer {
         options: Arc::new(web),
-        access: Access::new(pools.clone()),
         records: Records::new(pools.clone(), env.keys.clone()),
         changes: Changes::new(
             pools.clone(),

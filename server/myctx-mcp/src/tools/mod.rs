@@ -12,7 +12,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_host::{ConnectedAccountsHandle, Connections};
-use myctx_database::access::Access;
+use myctx_database::Database;
 use myctx_database::access::only_selected;
 use myctx_database::access::requests::{RequestAnswer, request_answer};
 use myctx_records::Records;
@@ -44,7 +44,7 @@ use crate::schema::parse_uuid;
 #[derive(Clone)]
 pub struct ToolDeps {
     pub options: Arc<McpOptions>,
-    pub access: Access,
+    pub database: Database,
     pub records: Records,
     pub changes: Changes,
     pub search: Search,
@@ -105,7 +105,7 @@ pub(crate) async fn explain_scope_error(
     if !required.is_some_and(|names| names.contains(&AuthScope::SharingWrite.as_str().into())) {
         return err;
     }
-    match only_selected(&deps.access, &auth.caller).await {
+    match only_selected(&deps.database, &auth.caller).await {
         Ok(false) => err,
         Ok(true) => ServiceError::tool(
             ErrorCode::WriteAccessDenied,
@@ -220,7 +220,7 @@ async fn request_result(
     // PostgreSQL checks which of the two scopes the request needs.
     require_read(auth)?;
     let id = parse_uuid(id, "request_id")?;
-    let answer = request_answer(&deps.access, &auth.caller, id)
+    let answer = request_answer(&deps.database, &auth.caller, id)
         .await?
         .ok_or_else(no_request)?;
     match answer {

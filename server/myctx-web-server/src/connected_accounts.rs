@@ -293,7 +293,7 @@ pub async fn load_connected_account_views(
     let records = list_user_connected_accounts(&state.connections, &caller)
         .await
         .map_err(failed)?;
-    let assistants = assistant_settings(&state.access, &caller)
+    let assistants = assistant_settings(&state.database, &caller)
         .await
         .map_err(failed)?;
 
@@ -342,7 +342,7 @@ async fn post_api_create_connected_account(
     let (created, username_for_view) = sync
         .create_connected_account(&auth, parsed, ui_audit(&auth))
         .await?;
-    let assistants = assistant_settings(&state.access, &auth.caller).await?;
+    let assistants = assistant_settings(&state.database, &auth.caller).await?;
     let view = connected_account_view(&created, username_for_view, &assistants)?;
     Ok(api_json(
         StatusCode::CREATED,
@@ -373,7 +373,7 @@ async fn put_api_update_connected_account(
     let (updated, final_username) = sync
         .update_connected_account(&auth, connected_account_id, parsed, ui_audit(&auth))
         .await?;
-    let assistants = assistant_settings(&state.access, &auth.caller).await?;
+    let assistants = assistant_settings(&state.database, &auth.caller).await?;
     let view = connected_account_view(&updated, final_username, &assistants)?;
     Ok(api_json(
         StatusCode::OK,
@@ -394,7 +394,7 @@ async fn put_api_account_access(
     let caller = session
         .caller()
         .with_reason("Change what assistants may do with a connected account");
-    set_account_access(&state.access, &caller, id, access).await?;
+    set_account_access(&state.database, &caller, id, access).await?;
     saved_account(&state, &session, id).await
 }
 
@@ -410,7 +410,7 @@ async fn put_api_assistant_account(
     let caller = session
         .caller()
         .with_reason("Change what an assistant may do with a connected account");
-    set_assistant_account(&state.access, &caller, assistant, id, access).await?;
+    set_assistant_account(&state.database, &caller, assistant, id, access).await?;
     saved_account(&state, &session, id).await
 }
 
@@ -425,7 +425,7 @@ async fn saved_account(
     let saved = get_user_connected_account(&state.connections, &caller, id)
         .await?
         .ok_or_else(connected_account_not_found)?;
-    let assistants = assistant_settings(&state.access, &caller).await?;
+    let assistants = assistant_settings(&state.database, &caller).await?;
     let username = connected_account_username(sync, &saved);
     Ok(api_json(
         StatusCode::OK,
@@ -527,7 +527,7 @@ async fn post_api_sync_connected_account(
             .flatten()
             .unwrap_or(src);
     let username = connected_account_username(sync, &refreshed);
-    let assistants = assistant_settings(&state.access, &auth.caller).await?;
+    let assistants = assistant_settings(&state.database, &auth.caller).await?;
     let view = connected_account_view(&refreshed, username, &assistants)?;
     Ok(api_json(
         StatusCode::OK,

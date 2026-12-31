@@ -31,7 +31,7 @@ async fn get_api_content_document_versions(
     let caller = session.caller();
 
     let found = match history::list(&state.records, &caller, document_id).await {
-        Ok(Some(history)) => who_reads_versions(&state.access, &caller, document_id)
+        Ok(Some(history)) => who_reads_versions(&state.database, &caller, document_id)
             .await?
             .map(|readers| (history, readers)),
         Ok(None) | Err(ServiceError::Tool { .. }) => None,

@@ -59,7 +59,7 @@ pub(super) async fn visible_accounts(
 ) -> Result<Vec<MyAccount>, ServiceError> {
     require_connected_accounts(deps)?;
     // First why it sees none, because another sign-in does not help against that.
-    let accounts = my_accounts(&deps.access, &auth.caller)
+    let accounts = my_accounts(&deps.database, &auth.caller)
         .await?
         .map_err(|why| {
             let message = match why {

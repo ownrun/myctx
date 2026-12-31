@@ -8,7 +8,7 @@ use serde::Serialize;
 use sqlx::Row;
 use sqlx::types::Json;
 
-use crate::access::Access;
+use crate::Database;
 use crate::tx::UserTx;
 use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 
@@ -253,7 +253,7 @@ pub struct VersionReaders {
 /// Who can open a record, and who could read an earlier version only after somebody restores it. Nothing if the caller
 /// cannot open the record.
 pub async fn who_reads_versions(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
     id: RecordUuid,
 ) -> Result<Option<VersionReaders>, ServiceError> {

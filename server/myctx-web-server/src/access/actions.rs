@@ -27,7 +27,7 @@ async fn get_actions(
         access_only: query.access_only.unwrap_or(false),
         before: query.cursor,
     };
-    let (found, more) = actions::list(&state.access, &session.caller(), filter).await?;
+    let (found, more) = actions::list(&state.database, &session.caller(), filter).await?;
     let actions: Vec<_> = found.into_iter().map(action_view).collect();
     let next_cursor = actions.last().filter(|_| more).map(|last| last.id);
     Ok(no_cache_json(&ActionsResponse {

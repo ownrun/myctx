@@ -9,7 +9,6 @@ use myctx_connector_host::{Connections, Connectors};
 use myctx_connector_imap::{LiveImapTransport, MailConnector};
 use myctx_connector_paperless::PaperlessConnector;
 use myctx_database::Database;
-use myctx_database::access::Access;
 use myctx_database::db::DbPools;
 use myctx_identity::OAuthState;
 use myctx_identity::options::{
@@ -161,7 +160,6 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
     Ok(ConsoleState {
         options: Arc::new(test_options(&oauth)),
         oauth: Arc::new(OAuthState::new(oauth, pools.clone())?),
-        access: Access::new(pools.clone()),
         records: Records::new(pools.clone(), Keys::default()),
         changes: Changes::new(pools.clone(), Keys::default(), 3),
         search: Search::new(Arc::default(), pools.clone(), Keys::default()),

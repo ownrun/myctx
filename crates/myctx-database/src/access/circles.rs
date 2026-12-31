@@ -5,7 +5,7 @@ use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_types::{AclRole, CircleAccess, CircleName, RecordUuid, SpaceName, UserId, Username};
 use sqlx::Row;
 
-use crate::access::Access;
+use crate::Database;
 use crate::access::rights::{
     ChangedRecords, Failed, OwnedRecord, RecordsToChange, check_assistant, check_assistant_each,
     check_seen, lock_found, needs_level_edit,
@@ -109,7 +109,9 @@ pub struct KnownUser {
 }
 
 /// Enabled accounts by username.
-pub async fn list_known_users(Access { pools }: &Access) -> Result<Vec<KnownUser>, ServiceError> {
+pub async fn list_known_users(
+    Database { pools }: &Database,
+) -> Result<Vec<KnownUser>, ServiceError> {
     let mut users = sqlx::query("SELECT username, display_name FROM mcp.users_ro WHERE enabled")
         .fetch_all(pools.system())
         .await
@@ -502,7 +504,7 @@ async fn mutate_scoped_member_role(
 
 /// List circles visible to the caller, with member rosters and active document counts.
 pub async fn list_circles(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
     include_archived: bool,
     order: MemberOrder,
@@ -580,7 +582,7 @@ pub async fn list_circles(
 
 /// One circle of the caller.
 pub async fn get_circle(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
     circle: &CircleName,
     detail_options: CircleDetailOptions,
@@ -596,7 +598,7 @@ fn taken(primary_key: &'static str, text: &str) -> impl FnOnce(sqlx::Error) -> S
 }
 
 pub async fn create_circle(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
     name: CircleName,
     description: String,
@@ -641,7 +643,7 @@ pub async fn create_circle(
 }
 
 pub async fn update_circle(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
     name: CircleName,
     description: Option<String>,
@@ -732,7 +734,7 @@ pub async fn archive_circle(
 }
 
 pub async fn set_circle_archived(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
     name: CircleName,
     archive: bool,
@@ -784,7 +786,7 @@ pub async fn add_to_circle(
 }
 
 pub async fn invite_circle_member(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
     params: InviteCircleMemberParams,
     detail_options: CircleDetailOptions,
@@ -829,7 +831,7 @@ pub async fn change_circle_role(
 }
 
 pub async fn set_circle_member_role(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
     circle: CircleName,
     member: Username,
@@ -848,7 +850,7 @@ pub async fn set_circle_member_role(
 }
 
 pub async fn remove_circle_member(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
     circle: CircleName,
     member: Username,
@@ -908,7 +910,7 @@ pub async fn remove_from_circle(
 }
 
 pub async fn leave_circle(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
     circle: CircleName,
 ) -> Result<LeaveCircleResult, ServiceError> {

@@ -50,7 +50,7 @@ async fn get_open_questions(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
-    let questions: Vec<_> = approvals::open_questions(&state.access, &session.caller())
+    let questions: Vec<_> = approvals::open_questions(&state.database, &session.caller())
         .await?
         .into_iter()
         .map(open_question_view)
@@ -64,7 +64,7 @@ async fn get_question(
     Session(session): Session,
 ) -> ApiResult {
     let id: QuestionUuid = parse_uuid(&raw_id, "request")?;
-    let question = approvals::question(&state.access, &session.caller(), id).await?;
+    let question = approvals::question(&state.database, &session.caller(), id).await?;
     if let Some(question) = question {
         return Ok(no_cache_json(&question_view(question)));
     }
@@ -119,12 +119,12 @@ async fn post_answer(
         .map(|record| (record.id, record.level, record.time))
         .collect();
     let caller = session.caller().with_reason("Answered an assistant");
-    if let Some(allowed) = approvals::answer_question(&state.access, &caller, id, allow).await? {
+    if let Some(allowed) = approvals::answer_question(&state.database, &caller, id, allow).await? {
         return Ok(no_cache_json(&AnswerQuestionResponse { allowed }));
     }
     // PostgreSQL cannot read the list, so it cannot check this.
     if seen.is_some()
-        && let Some(asked) = asked_secret(&state.access, &caller, id).await?
+        && let Some(asked) = asked_secret(&state.database, &caller, id).await?
         && asked_password(&state, &session, &asked).await?.is_none()
     {
         return Err(api_error(StatusCode::CONFLICT, ITEM_CHANGED).into());
@@ -144,7 +144,7 @@ async fn get_approvals(
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
     let limit = parse_query(query)?.limit;
-    let found = approvals::approvals(&state.access, &session.caller(), &agent, limit).await?;
+    let found = approvals::approvals(&state.database, &session.caller(), &agent, limit).await?;
     Ok(no_cache_json(&approvals_view(found)))
 }
 
@@ -173,7 +173,7 @@ async fn end_approvals(
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
     let caller = session.caller().with_reason("Changed approvals");
-    let ended = approvals::end_approvals(&state.access, &caller, agent, record).await?;
+    let ended = approvals::end_approvals(&state.database, &caller, agent, record).await?;
     Ok(no_cache_json(&EndedApprovalsResponse {
         ended: i64::from(ended),
     }))
@@ -186,7 +186,7 @@ async fn let_ask_again(
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
     let caller = session.caller().with_reason("Let an assistant ask again");
-    let ended = approvals::end_denials(&state.access, &caller, agent).await?;
+    let ended = approvals::end_denials(&state.database, &caller, agent).await?;
     Ok(no_cache_json(&EndedApprovalsResponse {
         ended: i64::from(ended),
     }))
@@ -198,7 +198,7 @@ async fn get_record_agents(
     Session(session): Session,
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
-    let agents: Vec<_> = approvals::record_agents(&state.access, &session.caller(), id)
+    let agents: Vec<_> = approvals::record_agents(&state.database, &session.caller(), id)
         .await?
         .ok_or_else(|| ApiErr::from(api_error(StatusCode::NOT_FOUND, "Document not found.")))?
         .into_iter()
@@ -214,10 +214,11 @@ async fn get_record_reads(
     Session(session): Session,
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
-    let reads: Vec<RecordReadView> = approvals::record_reads(&state.access, &session.caller(), id)
-        .await?
-        .into_iter()
-        .map(read_view)
-        .collect();
+    let reads: Vec<RecordReadView> =
+        approvals::record_reads(&state.database, &session.caller(), id)
+            .await?
+            .into_iter()
+            .map(read_view)
+            .collect();
     Ok(no_cache_json(&reads))
 }
