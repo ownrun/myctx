@@ -22,7 +22,7 @@ use crate::local_encrypted_store::marker::{
     LocalStoreMarker, open_store_folder, open_verified_local_root, read_and_validate_marker,
 };
 use crate::options::LocalEncryptedOptions;
-use crate::pinned_dir::{DirError, PinnedDir, PublishMethod, sync_fd};
+use crate::pinned_dir::{DirError, PinnedDir, sync_fd};
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) local filesystem blob store.
 #[derive(Clone, Debug)]
@@ -194,25 +194,19 @@ impl LocalEncryptedBlobStore {
                 .ensure_child_dir_0700(&jj)
                 .map_err(anyhow::Error::from)?;
 
-            let method = match PinnedDir::publish_no_replace_and_sync(
+            match PinnedDir::publish_no_replace_and_sync(
                 &tmp_dir,
                 &part_name_pub,
                 &jj_dir,
                 &blob_name_pub,
                 None,
             ) {
-                Ok(m) => m,
-                Err(DirError::Exists(_)) => {
-                    return Err(BlobError::Internal(anyhow::anyhow!(
-                        "UUIDv7 collision publishing immutable encrypted blob {blob_name_pub}; refusing overwrite/dedup"
-                    )));
-                }
-                Err(err) => return Err(BlobError::Internal(err.into())),
-            };
-            if method == PublishMethod::RenameNoReplace {
-                tmp_dir.sync().map_err(BlobError::Io)?;
+                Ok(_method) => Ok(()),
+                Err(DirError::Exists(_)) => Err(BlobError::Internal(anyhow::anyhow!(
+                    "UUIDv7 collision publishing immutable encrypted blob {blob_name_pub}; refusing overwrite/dedup"
+                ))),
+                Err(err) => Err(BlobError::Internal(err.into())),
             }
-            Ok(())
         })
         .await
         .context("publish blob task failed")??;

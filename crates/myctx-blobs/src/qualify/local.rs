@@ -90,9 +90,6 @@ fn probe_publish_between(
                 return Err(err.into());
             }
         };
-        if method == PublishMethod::RenameNoReplace {
-            src_dir.sync()?;
-        }
 
         let (mut f2, mut g_s2) = src_dir.create_exclusive_temp_file_0600(s2.clone())?;
         f2.write_all(b"immutable-2")?;

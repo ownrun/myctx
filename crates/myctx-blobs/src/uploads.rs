@@ -581,191 +581,148 @@ impl UploadPart<'_> {
         );
 
         let producer_fut = async move {
-            let mut hasher = initial_hasher;
-            let mut chunk_idx = start_chunk_idx;
-            let mut total_read = 0u64;
-            let mut total_emitted_pt = 0u64;
-            let mut pending = Vec::with_capacity(
-                (LCB2_CHUNK_BYTES as usize).min(usize::try_from(expected_pt_len).unwrap_or(0)),
-            );
+            let sent: Result<PartHash, ProducerError<E>> = async {
+                let mut hasher = initial_hasher;
+                let mut chunk_idx = start_chunk_idx;
+                let mut total_read = 0u64;
+                let mut total_emitted_pt = 0u64;
+                let mut pending = Vec::with_capacity(
+                    (LCB2_CHUNK_BYTES as usize).min(usize::try_from(expected_pt_len).unwrap_or(0)),
+                );
 
-            // Helper closure to feed incoming plaintext slices and flush full non-last chunks.
-            let mut process_slice = |mut slice: &[u8]| -> Result<Vec<Bytes>, StorePartError<E>> {
-                std::iter::from_fn(|| {
-                    if slice.is_empty() {
-                        return None;
-                    }
-                    let mut next_record = || -> Result<Option<Bytes>, StorePartError<E>> {
-                        let next_total = total_read.saturating_add(slice.len() as u64);
-                        if next_total > expected_pt_len {
-                            return Err(StorePartError::TooLong {
-                                part_number,
-                                expected: expected_pt_len,
-                            });
-                        }
-                        let room = (LCB2_CHUNK_BYTES as usize).saturating_sub(pending.len());
-                        let take = slice.len().min(room);
-                        pending.extend_from_slice(&slice[..take]);
-                        total_read += take as u64;
-                        slice = &slice[take..];
+                // Helper closure to feed incoming plaintext slices and flush full non-last chunks.
+                let mut process_slice =
+                    |mut slice: &[u8]| -> Result<Vec<Bytes>, StorePartError<E>> {
+                        std::iter::from_fn(|| {
+                            if slice.is_empty() {
+                                return None;
+                            }
+                            let mut next_record = || -> Result<Option<Bytes>, StorePartError<E>> {
+                                let next_total = total_read.saturating_add(slice.len() as u64);
+                                if next_total > expected_pt_len {
+                                    return Err(StorePartError::TooLong {
+                                        part_number,
+                                        expected: expected_pt_len,
+                                    });
+                                }
+                                let room =
+                                    (LCB2_CHUNK_BYTES as usize).saturating_sub(pending.len());
+                                let take = slice.len().min(room);
+                                pending.extend_from_slice(&slice[..take]);
+                                total_read += take as u64;
+                                slice = &slice[take..];
 
-                        // Flush immediately only when strictly more plaintext bytes remain in this part.
-                        // The final record of the part stays in `pending` until EOF is confirmed!
-                        if pending.len() == LCB2_CHUNK_BYTES as usize
-                            && total_emitted_pt + LCB2_CHUNK_BYTES < expected_pt_len
-                        {
-                            hasher.update(&pending);
-                            let aad = build_record_aad(store_id, gen_id, blob_id, chunk_idx, false);
-                            let rec = encrypt_lcb2_record(&stream_key, &aad, &pending)
-                                .map_err(|err| StorePartError::Internal(err.into()))?;
-                            chunk_idx = chunk_idx.checked_add(1).ok_or_else(|| {
-                                StorePartError::Internal(anyhow::anyhow!("LCB2 chunk_idx overflow"))
-                            })?;
-                            total_emitted_pt += LCB2_CHUNK_BYTES;
-                            pending.clear();
-                            return Ok(Some(Bytes::from(rec)));
-                        }
-                        Ok(None)
+                                // Flush immediately only when strictly more plaintext bytes remain in this part.
+                                // The final record of the part stays in `pending` until EOF is confirmed!
+                                if pending.len() == LCB2_CHUNK_BYTES as usize
+                                    && total_emitted_pt + LCB2_CHUNK_BYTES < expected_pt_len
+                                {
+                                    hasher.update(&pending);
+                                    let aad = build_record_aad(
+                                        store_id, gen_id, blob_id, chunk_idx, false,
+                                    );
+                                    let rec = encrypt_lcb2_record(&stream_key, &aad, &pending)
+                                        .map_err(|err| StorePartError::Internal(err.into()))?;
+                                    chunk_idx = chunk_idx.checked_add(1).ok_or_else(|| {
+                                        StorePartError::Internal(anyhow::anyhow!(
+                                            "LCB2 chunk_idx overflow"
+                                        ))
+                                    })?;
+                                    total_emitted_pt += LCB2_CHUNK_BYTES;
+                                    pending.clear();
+                                    return Ok(Some(Bytes::from(rec)));
+                                }
+                                Ok(None)
+                            };
+                            Some(next_record())
+                        })
+                        .filter_map(Result::transpose)
+                        .collect()
                     };
-                    Some(next_record())
-                })
-                .filter_map(Result::transpose)
-                .collect()
-            };
 
-            if !head.is_empty() {
-                let ready = match process_slice(&head) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        send_stream_error(
-                            &tx_ct,
-                            std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()),
-                        )
-                        .await;
-                        return Err(ProducerError::Failed(e));
-                    }
-                };
-                for rec in ready {
-                    if tx_ct.send(Ok(rec)).await.is_err() {
-                        return Err(ProducerError::ChannelClosed);
-                    }
-                }
-            }
-
-            if let Some(mut rest) = rest {
-                while let Some(part) = rest.next().await {
-                    let chunk = match part {
-                        Ok(c) => c,
-                        Err(e) => {
-                            send_stream_error(
-                                &tx_ct,
-                                std::io::Error::new(std::io::ErrorKind::BrokenPipe, e.to_string()),
-                            )
-                            .await;
-                            return Err(ProducerError::Failed(StorePartError::Caller(e)));
-                        }
-                    };
-                    if chunk.is_empty() {
-                        continue;
-                    }
-                    let ready = match process_slice(&chunk) {
-                        Ok(r) => r,
-                        Err(e) => {
-                            send_stream_error(
-                                &tx_ct,
-                                std::io::Error::new(
-                                    std::io::ErrorKind::InvalidInput,
-                                    e.to_string(),
-                                ),
-                            )
-                            .await;
-                            return Err(ProducerError::Failed(e));
-                        }
-                    };
-                    for rec in ready {
+                if !head.is_empty() {
+                    for rec in process_slice(&head)? {
                         if tx_ct.send(Ok(rec)).await.is_err() {
                             return Err(ProducerError::ChannelClosed);
                         }
-                        if let Err(e) = after_record(LCB2_CHUNK_BYTES).await {
-                            send_stream_error(
-                                &tx_ct,
-                                std::io::Error::new(std::io::ErrorKind::Interrupted, e.to_string()),
-                            )
-                            .await;
-                            return Err(ProducerError::Failed(StorePartError::Caller(e)));
+                    }
+                }
+
+                if let Some(mut rest) = rest {
+                    while let Some(part) = rest.next().await {
+                        let chunk = part.map_err(StorePartError::Caller)?;
+                        if chunk.is_empty() {
+                            continue;
+                        }
+                        for rec in process_slice(&chunk)? {
+                            if tx_ct.send(Ok(rec)).await.is_err() {
+                                return Err(ProducerError::ChannelClosed);
+                            }
+                            after_record(LCB2_CHUNK_BYTES)
+                                .await
+                                .map_err(StorePartError::Caller)?;
                         }
                     }
                 }
-            }
 
-            // EOF reached: verify exact byte length before emitting the final record of this part.
-            if total_read != expected_pt_len {
-                let err = StorePartError::TooShort {
-                    part_number,
-                    received: total_read,
-                    expected: expected_pt_len,
-                };
-                send_stream_error(
-                    &tx_ct,
-                    std::io::Error::new(std::io::ErrorKind::UnexpectedEof, err.to_string()),
-                )
-                .await;
-                return Err(ProducerError::Failed(err));
-            }
-            if pending.is_empty() || total_emitted_pt + (pending.len() as u64) != expected_pt_len {
-                let err = StorePartError::Internal(anyhow::anyhow!(
-                    "internal LCB2 part framing invariant violation"
-                ));
-                send_stream_error(&tx_ct, std::io::Error::other(err.to_string())).await;
-                return Err(ProducerError::Failed(err));
-            }
-
-            hasher.update(&pending);
-            let aad = build_record_aad(store_id, gen_id, blob_id, chunk_idx, is_final_part);
-            let final_rec = match encrypt_lcb2_record(&stream_key, &aad, &pending) {
-                Ok(r) => r,
-                Err(e) => {
-                    send_stream_error(&tx_ct, std::io::Error::other(e.to_string())).await;
-                    return Err(ProducerError::Failed(StorePartError::Internal(e.into())));
-                }
-            };
-            if tx_ct.send(Ok(Bytes::from(final_rec))).await.is_err() {
-                return Err(ProducerError::ChannelClosed);
-            }
-
-            let outcome = if is_final_part {
-                let digest: [u8; 32] = hasher.finalize().into();
-                let footer = match seal_lcb2_footer(
-                    generation_key,
-                    store_id,
-                    gen_id,
-                    blob_id,
-                    total_size_bytes,
-                    &file_key,
-                    &digest,
-                ) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        send_stream_error(&tx_ct, std::io::Error::other(e.to_string())).await;
-                        return Err(ProducerError::Failed(StorePartError::Internal(e.into())));
+                // EOF reached: verify exact byte length before emitting the final record of this part.
+                if total_read != expected_pt_len {
+                    return Err(StorePartError::TooShort {
+                        part_number,
+                        received: total_read,
+                        expected: expected_pt_len,
                     }
-                };
-                if tx_ct
-                    .send(Ok(Bytes::copy_from_slice(&footer)))
-                    .await
-                    .is_err()
+                    .into());
+                }
+                if pending.is_empty()
+                    || total_emitted_pt + (pending.len() as u64) != expected_pt_len
                 {
+                    return Err(StorePartError::Internal(anyhow::anyhow!(
+                        "internal LCB2 part framing invariant violation"
+                    ))
+                    .into());
+                }
+
+                hasher.update(&pending);
+                let aad = build_record_aad(store_id, gen_id, blob_id, chunk_idx, is_final_part);
+                let final_rec = encrypt_lcb2_record(&stream_key, &aad, &pending)
+                    .map_err(|err| StorePartError::Internal(err.into()))?;
+                if tx_ct.send(Ok(Bytes::from(final_rec))).await.is_err() {
                     return Err(ProducerError::ChannelClosed);
                 }
-                let sha256 = Sha256Hex::try_new(hex::encode(digest))
-                    .map_err(|err| ProducerError::Failed(StorePartError::Internal(err.into())))?;
-                PartHash::Final(sha256)
-            } else {
-                PartHash::Checkpoint(serialize_sha256_checkpoint(&hasher))
-            };
 
-            drop(tx_ct);
-            Ok(outcome)
+                Ok(if is_final_part {
+                    let digest: [u8; 32] = hasher.finalize().into();
+                    let footer = seal_lcb2_footer(
+                        generation_key,
+                        store_id,
+                        gen_id,
+                        blob_id,
+                        total_size_bytes,
+                        &file_key,
+                        &digest,
+                    )
+                    .map_err(|err| StorePartError::Internal(err.into()))?;
+                    if tx_ct
+                        .send(Ok(Bytes::copy_from_slice(&footer)))
+                        .await
+                        .is_err()
+                    {
+                        return Err(ProducerError::ChannelClosed);
+                    }
+                    let sha256 = Sha256Hex::try_new(hex::encode(digest))
+                        .map_err(|err| StorePartError::Internal(err.into()))?;
+                    PartHash::Final(sha256)
+                } else {
+                    PartHash::Checkpoint(serialize_sha256_checkpoint(&hasher))
+                })
+            }
+            .await;
+            // The request to S3 ends with an error, and not like a part that is complete.
+            if let Err(ProducerError::Failed(err)) = &sent {
+                send_stream_error(&tx_ct, std::io::Error::other(err.to_string())).await;
+            }
+            sent
         };
 
         let (prod_res, s3_res) = tokio::join!(producer_fut, s3_upload_fut);
@@ -785,6 +742,12 @@ impl UploadPart<'_> {
 enum ProducerError<E> {
     Failed(StorePartError<E>),
     ChannelClosed,
+}
+
+impl<E> From<StorePartError<E>> for ProducerError<E> {
+    fn from(err: StorePartError<E>) -> Self {
+        Self::Failed(err)
+    }
 }
 
 async fn send_stream_error(
