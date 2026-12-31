@@ -45,7 +45,7 @@ For example, a user writes in the chat:
 - **Asks first:** nothing happens until the user [allows it with a click](#12-what-does-asking-mean), every time.
 - **A dash:** the connector does not offer it.
 
-Another connector can offer other actions, and says for each one if it asks.
+Another connector can offer other actions. If an action asks is a [fixed rule](#types) of myctx, and a connector cannot change it.
 
 **The action decides if the assistant asks.** There are no sensitive folders, senders or tags to set up. There is one exception: what the user marked as
 sensitive in myctx [asks before it is read](#rules). If an account is set to [Ask](#boundary), the assistant also asks once before it uses the account.
@@ -177,6 +177,7 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 | [0020, 3](0020-console-and-assistant-actions.md#one-click) | For most changes, the page shows what the server tried, and all of it happens or nothing | A change in another system cannot be tried, and each item has its own result |
 | [0021, 2.3](0021-crate-layering.md#23-what-a-person-can-check) | A plugin never sees our records | It gets the one text or file that goes to the other system |
 | [0021, 2.3, 2.4 and 3](0021-crate-layering.md#24-the-type-says-whose-rights-apply) | `myctx-records` makes every change that an assistant asks for, in the transaction of the click | For another system, the crate that runs the connectors makes the change. The click is one transaction and each result another |
+| [0021, 2.2 and 2.9](0021-crate-layering.md#22-one-question-for-each-crate) | A trait says what a plugin must be able to do | [Types](#types) say which actions each system has. The trait only passes them on |
 | [0021, 2.9](0021-crate-layering.md#29-plugins) | Giving something to another system needs a permission of its own. The word is "plugin" | An assistant that can use the account and has the level Edit can also send, with a click for each mail. The words are "connector" and "account" |
 
 **After an upgrade,** for the accounts that are connected already:
@@ -199,6 +200,8 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 - **Separate switches for reading and writing.** They draw the wrong line: a wrong draft does less harm than a password that was read.
 - **Ask before every change.** People stop reading questions that come often, and a job at night would wait until the morning.
 - **Find dangerous text and remove it.** We tried that for hidden text ([#581](https://github.com/ownrun/myctx/pull/581)), and there was always a way around it.
+- **A trait with one optional part for each action.** Then each connector says what it can do and if it asks, and a mistake there could send a mail without a
+  question.
 - **Keep the word plugin.** [Decision 0021](0021-crate-layering.md#4-alternatives) refused "connector" only because it would have been a second word beside
   "plugin". Now it replaces it.
 
@@ -215,6 +218,66 @@ Assistants can already find, read and import, hide items, test, start the sync, 
 4. **Paperless:** upload and delete.
 5. **Send a mail.**
 6. **Save a new login.** First we check that the password manager lets myctx add one after the approval on the phone.
+
+<a name="types"></a>
+
+### 6.1 The types
+
+**Each action is a type in `myctx-types`,** as the kinds of systems and their settings are already. So the table in [1.1](#11-what-a-connector-offers) is
+the code, and an action that a system does not have, such as sending with Paperless, cannot be written:
+
+```rust
+pub enum MailAction {
+    Find(MailQuery),
+    Read(MailRef),
+    ReadThread(MailRef),
+    Import(Vec<MailRef>),
+    Archive(Vec<MailRef>),
+    SaveDraft(NewMail),
+    Delete(Vec<MailRef>),
+    Send(NewMail),
+}
+
+pub enum PaperlessAction {
+    Find(ScanQuery),
+    Read(ScanRef),
+    Import(Vec<ScanRef>),
+    Upload(RecordUuid),
+    Delete(Vec<ScanRef>),
+}
+
+pub enum PasswordAction {
+    Find(LoginQuery),
+    ReadSecret(SecretRef),
+    SaveLogin(NewLogin),
+}
+
+pub enum AccountAction {
+    Mail(MailAction),
+    Paperless(PaperlessAction),
+    Passwords(PasswordAction),
+}
+
+pub enum Asks { No, Click, ClickAndPhone }
+
+impl AccountAction {
+    pub fn asks(&self) -> Asks;
+}
+
+/// Of an account, or of one assistant for it.
+pub enum AccountAccess { Allow, Ask, Deny }
+
+/// Of each item, after the action.
+pub enum ItemResult { Done, Failed, Unknown }
+```
+
+The names are a draft. Hiding an item, the test and the sync are left out here.
+
+- **`asks` is one `match` without a default case.** Who adds an action has to say there if it asks, or the code does not compile.
+- **An action that waits for a click is saved encrypted,** because it can hold a mail or a password. Today a request is saved as plain JSON.
+- **The setting of an account is a column,** and a table has the assistants with a setting of their own.
+- **A small trait stays** between `myctx-plugin-host` and the crate of each system, because the host does not use these crates. It takes the action of its
+  system and returns the results. It does not say what a system can do.
 
 Tests will check each row of the table in [1.1](#11-what-a-connector-offers). In step 2 we also send mails with instructions to several assistants, to see which
 of them follow.
