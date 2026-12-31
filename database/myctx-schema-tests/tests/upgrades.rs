@@ -1512,21 +1512,18 @@ async fn new_names_for_connected_accounts_keep_every_row() -> Result<()> {
         )
         .execute(&owner)
         .await?;
-        let rows = async |owner: &PgPool, name: &str| -> Result<Vec<serde_json::Value>> {
+        let rows = async |owner: &PgPool, name: &str| -> Result<String> {
             let all = format!(
-                "SELECT replace(r::text, '{name}_id', 'ID')::jsonb FROM (
-                   SELECT to_jsonb(t) FROM ingest.{name}s t UNION ALL SELECT to_jsonb(t) FROM ingest.password_lists t
-                   UNION ALL SELECT to_jsonb(t) FROM ingest.password_sign_ins t UNION ALL SELECT to_jsonb(t) FROM mcp.setup_drafts t
-                   UNION ALL SELECT to_jsonb(t) FROM context.action_requests t) AS r (r)"
+                "SELECT string_agg(r::text, chr(10) ORDER BY r) FROM (
+                   SELECT replace(r::text, '{name}_id', 'ID')::jsonb FROM (
+                     SELECT to_jsonb(t) FROM ingest.{name}s t UNION ALL SELECT to_jsonb(t) FROM ingest.password_lists t
+                     UNION ALL SELECT to_jsonb(t) FROM ingest.password_sign_ins t UNION ALL SELECT to_jsonb(t) FROM mcp.setup_drafts t
+                     UNION ALL SELECT to_jsonb(t) FROM context.action_requests t) AS t (r)) AS t (r)"
             );
-            Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(all)).fetch_all(owner).await?)
+            Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(all)).fetch_one(owner).await?)
         };
         let before = rows(&owner, "connected_account").await?;
-        assert_eq!(before.len(), 7);
-        let same = |after: Vec<serde_json::Value>| {
-            assert_eq!(after.len(), before.len());
-            before.iter().for_each(|row| assert!(after.contains(row), "{row}: {after:?}"));
-        };
+        assert_eq!(before.lines().count(), 7);
         let to_plugins = RevertArgs {
             database_url: None,
             steps: None,
@@ -1535,11 +1532,11 @@ async fn new_names_for_connected_accounts_keep_every_row() -> Result<()> {
             yes: true,
         };
         cmd_revert(&owner, &to_plugins).await?;
-        same(rows(&owner, "plugin").await?);
+        assert_eq!(rows(&owner, "plugin").await?, before);
         owner.close().await;
         db.prepare().await?;
         let owner = connect_owner(db).await?;
-        same(rows(&owner, "connected_account").await?);
+        assert_eq!(rows(&owner, "connected_account").await?, before);
         owner.close().await;
         Ok(())
     })
