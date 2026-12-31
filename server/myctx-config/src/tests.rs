@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_blobs::options::{S3AccessKeyId, S3Credentials, S3SecretAccessKey};
+use myctx_embeddings::BgeM3Provider;
 use myctx_secret::SecretText;
 use myctx_types::{AuthScope, StoreId, StoreName};
 use rstest::rstest;
@@ -2957,7 +2958,7 @@ fn a_wrong_token_for_embeddings_is_refused_at_the_start(
     config.secrets.embedding_profiles.insert(
         "green".parse()?,
         EmbeddingBackend::BgeM3 {
-            host: BgeM3Host::Novita,
+            provider: BgeM3Provider::Novita,
             token_file: path.clone().into(),
         },
     );

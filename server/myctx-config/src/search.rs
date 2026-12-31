@@ -4,9 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
-use myctx_embeddings::{
-    BgeM3Provider, EmbeddingProvider, EmbeddingToken, ProviderPlace, TokenFile,
-};
+use myctx_embeddings::{EmbeddingProvider, EmbeddingToken, ProviderPlace, TokenFile};
 use myctx_search::options::{EmbeddingMode, SearchOptions};
 use myctx_types::EmbeddingProfile;
 
@@ -30,7 +28,7 @@ pub fn embedding_profiles(
 ) -> BTreeMap<EmbeddingProfile, EmbeddingProvider> {
     profiles
         .iter()
-        .map(|(name, backend)| (name.clone(), embedding_backend(backend)))
+        .map(|(name, backend)| (name.clone(), embedding_provider(backend)))
         .collect()
 }
 
@@ -53,7 +51,7 @@ fn token_file(path: &Path) -> TokenFile {
     }
 }
 
-pub fn embedding_backend(backend: &crate::EmbeddingBackend) -> EmbeddingProvider {
+pub fn embedding_provider(backend: &crate::EmbeddingBackend) -> EmbeddingProvider {
     use crate::EmbeddingBackend as Settings;
 
     match backend {
@@ -65,10 +63,10 @@ pub fn embedding_backend(backend: &crate::EmbeddingBackend) -> EmbeddingProvider
             token_file: token_file(path),
         },
         Settings::BgeM3 {
-            host,
+            provider,
             token_file: path,
         } => EmbeddingProvider::BgeM3 {
-            provider: bge_m3_host(*host),
+            provider: *provider,
             token_file: token_file(path),
         },
         Settings::OpenAiCompatible {
@@ -93,19 +91,9 @@ pub fn embedding_backend(backend: &crate::EmbeddingBackend) -> EmbeddingProvider
     }
 }
 
-fn bge_m3_host(host: crate::BgeM3Host) -> BgeM3Provider {
-    match host {
-        crate::BgeM3Host::DeepInfra => BgeM3Provider::DeepInfra,
-        crate::BgeM3Host::Novita => BgeM3Provider::Novita,
-        crate::BgeM3Host::OpenRouter => BgeM3Provider::OpenRouter,
-        crate::BgeM3Host::OvhCloud => BgeM3Provider::OvhCloud,
-        crate::BgeM3Host::SiliconFlow => BgeM3Provider::SiliconFlow,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use myctx_embeddings::CloudflareAccountId;
+    use myctx_embeddings::{BgeM3Provider, CloudflareAccountId};
     use rstest::rstest;
 
     use super::*;
@@ -129,7 +117,7 @@ mod tests {
             (
                 "hosted".parse()?,
                 Settings::BgeM3 {
-                    host: crate::BgeM3Host::Novita,
+                    provider: BgeM3Provider::Novita,
                     token_file: "/keys/novita".into(),
                 },
             ),
@@ -225,14 +213,6 @@ mod tests {
         Ok(())
     }
 
-    /// Both crates name the services: one reads the names, the other writes them to the log.
-    #[test]
-    fn every_host_keeps_its_name() {
-        crate::BgeM3Host::ALL
-            .into_iter()
-            .for_each(|host| assert_eq!(bge_m3_host(host).name(), host.name()));
-    }
-
     #[rstest]
     #[case::remote("https://encoder.example.com/v1", false, ProviderPlace::Remote)]
     // The settings refuse this one. Even so, its texts would not count as staying here.
@@ -244,7 +224,7 @@ mod tests {
         #[case] trusted_local: bool,
         #[case] expected: ProviderPlace,
     ) -> Result<()> {
-        let backend = embedding_backend(&Settings::OpenAiCompatible {
+        let backend = embedding_provider(&Settings::OpenAiCompatible {
             endpoint: endpoint.parse().context("endpoint")?,
             trusted_local,
             model: "green".into(),

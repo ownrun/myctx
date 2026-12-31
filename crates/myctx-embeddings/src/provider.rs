@@ -10,6 +10,8 @@ pub(crate) const BGE_M3_AT_CLOUDFLARE: &str = "@cf/baai/bge-m3";
 
 /// Runs the BGE-M3 model behind the OpenAI request format. The vectors match the
 /// ones from Workers AI, so changing the provider keeps the index.
+///
+/// People write the names in their settings, so they must not change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BgeM3Provider {
     DeepInfra,
@@ -29,7 +31,7 @@ impl BgeM3Provider {
         Self::SiliconFlow,
     ];
 
-    /// Its name in logs and in the output of commands.
+    /// Its name in the settings, in logs and in the output of commands.
     pub fn name(self) -> &'static str {
         match self {
             Self::DeepInfra => "deepinfra",
@@ -194,6 +196,20 @@ mod tests {
             dimensions: 384,
             token_file: None,
         })
+    }
+
+    #[test]
+    fn the_names_in_the_settings_stay() {
+        assert_eq!(
+            BgeM3Provider::ALL.map(BgeM3Provider::name),
+            [
+                "deepinfra",
+                "novita",
+                "openrouter",
+                "ovhcloud",
+                "siliconflow"
+            ]
+        );
     }
 
     #[test]

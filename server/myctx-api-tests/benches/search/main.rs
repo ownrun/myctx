@@ -10,7 +10,7 @@ use axum::{Json, Router, routing::post};
 use clap::Parser;
 use http::StatusCode;
 use myctx_api_tests::with_configured_server;
-use myctx_config::search::embedding_backend;
+use myctx_config::search::embedding_provider;
 use myctx_config::{EmbeddingBackend, EmbeddingDimensions};
 use myctx_test_database::{begin_role_tx, enroll_embeddings};
 use myctx_test_server::fixtures::{TestServer, WebClient, json_str};
@@ -144,7 +144,7 @@ async fn main() -> Result<()> {
         None => Results::new(),
     };
     let backend = encoder().await?;
-    let model = embedding_backend(&backend).model_key()?;
+    let model = embedding_provider(&backend).model_key()?;
     let mut results = Results::new();
     for &(mode, cases) in MODES {
         with_configured_server(

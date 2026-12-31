@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_embeddings::CloudflareAccountId;
+use myctx_embeddings::{BgeM3Provider, CloudflareAccountId};
 use myctx_types::EmbeddingProfile;
 use serde::Deserialize;
 
@@ -23,48 +23,16 @@ pub struct EmbeddingsConfig {
     pub mode: EmbeddingMode,
 }
 
-/// Services that run the BGE-M3 model behind the OpenAI request format. Their
-/// vectors match the ones from Workers AI, so changing host keeps the index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BgeM3Host {
-    DeepInfra,
-    Novita,
-    /// Passes requests on to other hosts of the model.
-    OpenRouter,
-    OvhCloud,
-    SiliconFlow,
-}
-
-impl BgeM3Host {
-    pub(crate) const ALL: [Self; 5] = [
-        Self::DeepInfra,
-        Self::Novita,
-        Self::OpenRouter,
-        Self::OvhCloud,
-        Self::SiliconFlow,
-    ];
-
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::DeepInfra => "deepinfra",
-            Self::Novita => "novita",
-            Self::OpenRouter => "openrouter",
-            Self::OvhCloud => "ovhcloud",
-            Self::SiliconFlow => "siliconflow",
-        }
-    }
-
-    fn parse(name: &str) -> Result<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|host| host.name() == name)
-            .with_context(|| {
-                format!(
-                    "unknown MYCTX_EMBEDDING_PROVIDER, use one of: {}",
-                    Self::ALL.map(Self::name).join(", ")
-                )
-            })
-    }
+fn bge_m3_provider(name: &str) -> Result<BgeM3Provider> {
+    BgeM3Provider::ALL
+        .into_iter()
+        .find(|provider| provider.name() == name)
+        .with_context(|| {
+            format!(
+                "unknown MYCTX_EMBEDDING_PROVIDER, use one of: {}",
+                BgeM3Provider::ALL.map(BgeM3Provider::name).join(", ")
+            )
+        })
 }
 
 /// Deployment-only credentials. Tokens are read from owner-only files on demand.
@@ -75,7 +43,7 @@ pub enum EmbeddingBackend {
         token_file: PathBuf,
     },
     BgeM3 {
-        host: BgeM3Host,
+        provider: BgeM3Provider,
         token_file: PathBuf,
     },
     OpenAiCompatible {
@@ -159,7 +127,7 @@ impl EmbeddingBackend {
         let model = lookup("MYCTX_EMBEDDING_MODEL");
         let dimensions = lookup("MYCTX_EMBEDDING_DIMENSIONS");
         let key = lookup("MYCTX_EMBEDDING_TOKEN_FILE");
-        let backend = if let Some(host) = lookup("MYCTX_EMBEDDING_PROVIDER") {
+        let backend = if let Some(name) = lookup("MYCTX_EMBEDDING_PROVIDER") {
             anyhow::ensure!(
                 account.is_none() && file.is_none() && endpoint.is_none(),
                 "configure only one embedding provider"
@@ -169,7 +137,7 @@ impl EmbeddingBackend {
                 "MYCTX_EMBEDDING_PROVIDER sets the model and its dimensions"
             );
             Self::BgeM3 {
-                host: BgeM3Host::parse(&host)?,
+                provider: bge_m3_provider(&name)?,
                 token_file: key.context("missing MYCTX_EMBEDDING_TOKEN_FILE")?.into(),
             }
         } else if endpoint.is_some() || model.is_some() || dimensions.is_some() || key.is_some() {
@@ -317,13 +285,20 @@ mod tests {
             })
         };
         let key = ("MYCTX_EMBEDDING_TOKEN_FILE", "/token");
-        BgeM3Host::ALL.into_iter().try_for_each(|expected| {
-            let backend = load(expected.name(), &[key])?.context("host")?;
-            assert!(matches!(&backend, EmbeddingBackend::BgeM3 { host, .. } if *host == expected));
+        BgeM3Provider::ALL.into_iter().try_for_each(|expected| {
+            let backend = load(expected.name(), &[key])?.context("provider")?;
+            assert!(matches!(&backend, EmbeddingBackend::BgeM3 { provider, .. } if *provider == expected));
             assert!(!backend.accepts_protected_inputs() && !backend.is_loopback());
             anyhow::Ok(())
         })?;
-        assert!(load("unknown", &[key]).is_err());
+        assert_eq!(
+            load("unknown", &[key]).err().map(|error| error.to_string()),
+            Some(
+                "unknown MYCTX_EMBEDDING_PROVIDER, use one of: \
+                 deepinfra, novita, openrouter, ovhcloud, siliconflow"
+                    .to_owned()
+            )
+        );
         assert!(load("novita", &[]).is_err());
         assert!(load("novita", &[("MYCTX_EMBEDDING_TOKEN_FILE", "token")]).is_err());
         [

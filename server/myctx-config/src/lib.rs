@@ -30,7 +30,7 @@ pub use auth::{
     ProviderRegistrationMode, SessionsConfig,
 };
 pub use duration::parse_config_duration;
-pub use embeddings::{BgeM3Host, EmbeddingBackend, EmbeddingMode, EmbeddingsConfig};
+pub use embeddings::{EmbeddingBackend, EmbeddingMode, EmbeddingsConfig};
 pub use files::{
     DEFAULT_LOCAL_STORE_NAME, DEFAULT_MAX_OPEN_UPLOADS_PER_USER,
     DEFAULT_MAX_PROXIED_CHUNKS_PER_PART, DEFAULT_MULTIPART_CHUNKS_PER_PART,
