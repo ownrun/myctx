@@ -295,11 +295,10 @@ impl BlobStore for TestBlobStore {
         Box::pin(async { Err(myctx_types::BlobError::Io(std::io::Error::other("noop"))) })
     }
 
-    fn stat(
+    fn size(
         &self,
         _blob_ref: &myctx_types::BlobRef,
-    ) -> myctx_types::BoxFuture<'_, Result<Option<myctx_types::BlobMeta>, myctx_types::BlobError>>
-    {
+    ) -> myctx_types::BoxFuture<'_, Result<Option<u64>, myctx_types::BlobError>> {
         Box::pin(async { Ok(None) })
     }
 

@@ -1,13 +1,11 @@
 use std::fs::{self, File};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
 use myctx_types::{BlobId, BlobRef, StoreId};
-use sha2::{Digest as _, Sha256};
-use tokio::io::AsyncReadExt as _;
+use tokio::io::AsyncWriteExt as _;
 use uuid::Uuid;
 
 use crate::blob_store::BlobStore as _;
@@ -241,42 +239,20 @@ pub async fn run_recover_blob_from_store(
             )
         })?;
 
-    let mut out_file = NewOutputFile::create(&opts.output_path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut written = 0u64;
-    loop {
-        let n = stream
-            .reader
-            .read(&mut buf)
-            .await
-            .context("failed reading decrypted blob stream")?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        out_file.file.write_all(&buf[..n]).with_context(|| {
+    let out_file = NewOutputFile::create(&opts.output_path)?;
+    // Reading the whole file checks its size and its SHA-256.
+    let mut file = tokio::fs::File::from_std(out_file.file.try_clone()?);
+    tokio::io::copy(&mut stream.reader, &mut file)
+        .await
+        .with_context(|| {
             format!(
-                "failed writing recovered plaintext to {}",
+                "failed recovering blob {} to {}",
+                opts.blob_id,
                 opts.output_path.display()
             )
         })?;
-        written = written.saturating_add(n as u64);
-    }
-    if written != footer.plaintext_len {
-        anyhow::bail!(
-            "recovered plaintext length mismatch: wrote {written} bytes, expected {}",
-            footer.plaintext_len
-        );
-    }
-    let digest_hex = hex::encode(hasher.finalize());
-    if digest_hex != footer.plaintext_sha256_hex.as_str() {
-        anyhow::bail!(
-            "recovered plaintext SHA-256 mismatch: got {digest_hex}, expected {}",
-            footer.plaintext_sha256_hex
-        );
-    }
-
+    // Waits until all is written.
+    file.flush().await?;
     out_file.commit()?;
     Ok(RecoveredBlobInfo {
         store_id: footer.store_id,

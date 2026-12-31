@@ -7,7 +7,7 @@ use myctx_blobs::{BlobRangeStream, BlobStore};
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
-use myctx_types::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture, Sha256Hex, VersionUuid};
+use myctx_types::{BlobError, BlobPutResult, BlobRef, BoxFuture, Sha256Hex, VersionUuid};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 use crate::FileStore;
@@ -50,7 +50,7 @@ impl StoredFile {
     pub async fn total_size(&self) -> Result<Option<u64>, ServiceError> {
         match self.known_size() {
             Some(size) => Ok(Some(size)),
-            None => Ok(self.store.stat(&self.blob).await?.map(|m| m.size_bytes)),
+            None => Ok(self.store.size(&self.blob).await?),
         }
     }
 
@@ -274,7 +274,7 @@ impl BlobStore for DatabaseContents {
         })
     }
 
-    fn stat(&self, _blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, BlobError>> {
+    fn size(&self, _blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<u64>, BlobError>> {
         read_only()
     }
 

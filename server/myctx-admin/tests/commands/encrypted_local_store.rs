@@ -492,9 +492,9 @@ async fn phase_migrate_local_to_enc_and_recover(
     ctx: &LocalEncryptedE2eCtx,
 ) -> Result<(Uuid, Vec<u8>)> {
     // 2. Seed a `LocalPlaintext` row -> migrate `local -> local_enc` with `verify: None`
-    let (_, cas_store) = ctx
+    let cas_store = ctx
         .registry
-        .legacy_cas_store()
+        .store(&ctx.local_name)
         .context("missing legacy LocalPlaintext store")?;
     let pt_cas = b"%PDF-1.7\nlegacy plaintext payload\n%%EOF".to_vec();
     let cas_put = cas_store

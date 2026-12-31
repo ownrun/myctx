@@ -25,6 +25,9 @@ pub const MAX_XML_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum keys allowed per S3 `DeleteObjects` batch.
 pub const MAX_DELETE_OBJECTS_BATCH: usize = 1000;
 
+/// Maximum number of parts of one upload.
+pub const MAX_UPLOAD_PARTS: u32 = 10_000;
+
 /// Minimum wall-clock deadline applied to streaming `GetObject` downloads (`360 s`).
 pub const MIN_STREAM_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(360);
 

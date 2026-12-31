@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 use anyhow::Context as _;
 use myctx_types::Sha256Hex;
 use myctx_types::blob::{
-    BlobDeleteBatchResult, BlobEntry, BlobError, BlobListEntry, BlobListPage, BlobMeta,
-    BlobPutResult, BlobRef, BoxFuture, is_valid_sha256_hex,
+    BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobPutResult, BlobRef,
+    BoxFuture, is_valid_sha256_hex,
 };
 use rustix::fs::OFlags;
 use sha2::{Digest, Sha256};
@@ -64,8 +64,8 @@ pub trait BlobStore: Send + Sync {
         expected_sha256: Option<&str>,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>>;
 
-    /// Stat a single blob without reading its payload (returns `None` if absent).
-    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, BlobError>>;
+    /// The size of the file in bytes, without reading its contents. `None` if the store does not have it.
+    fn size(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<u64>, BlobError>>;
 
     /// Delete a blob that no file uses. The server does so when an upload fails. Garbage collection uses
     /// [`BlobStoreGc::delete_batch`].
@@ -503,7 +503,7 @@ impl BlobStore for LocalPlaintextBlobStore {
         })
     }
 
-    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, BlobError>> {
+    fn size(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<u64>, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let sha256_hex = Self::extract_local_sha256(&blob_ref)?;
@@ -518,12 +518,7 @@ impl BlobStore for LocalPlaintextBlobStore {
                     "Invalid blob storage entry.".to_string(),
                 ));
             }
-            let modified_at = checked_metadata_effective_timestamp(&meta)
-                .unwrap_or_else(invalid_timestamp_sentinel);
-            Ok(Some(BlobMeta {
-                size_bytes: meta.len(),
-                modified_at,
-            }))
+            Ok(Some(meta.len()))
         })
     }
 
@@ -564,23 +559,16 @@ impl BlobStoreGc for LocalPlaintextBlobStore {
             .context("blob scan task failed")??;
             let has_more = blobs.len() > limit;
             blobs.truncate(limit);
-            let last_hex = blobs.last().map(|b| b.sha256_hex.to_string());
-            let entries = blobs
-                .into_iter()
-                .map(|item| {
-                    let hex = item.sha256_hex.as_str();
-                    BlobListEntry {
-                        key: format!("sha256/{}/{}/{}", &hex[0..2], &hex[2..4], hex),
-                        blob_ref: BlobRef::LocalSha256(item.sha256_hex),
-                        size_bytes: item.size_bytes,
-                        modified_at: item.modified_at,
-                    }
-                })
-                .collect();
+            let next_cursor = match blobs.last() {
+                Some(last) if has_more => {
+                    Some(Self::extract_local_sha256(&last.blob_ref)?.to_string())
+                }
+                _ => None,
+            };
 
             Ok(BlobListPage {
-                entries,
-                next_cursor: if has_more { last_hex } else { None },
+                entries: blobs,
+                next_cursor,
             })
         })
     }
@@ -727,7 +715,7 @@ fn scan_blobs_sync(
     sha_root: &Path,
     after: Option<&str>,
     limit: usize,
-) -> Result<Vec<BlobEntry>, BlobError> {
+) -> Result<Vec<BlobListEntry>, BlobError> {
     let after = after.unwrap_or_default();
     let first_hh = after.get(..2).unwrap_or_default();
     let first_jj = after.get(2..4).unwrap_or_default();
@@ -779,7 +767,7 @@ fn shard_dirs(parent: &Path, first: &str) -> Result<Vec<(String, PathBuf)>, Blob
 }
 
 /// The blobs in one shard folder after the hash `after`, sorted by hash.
-fn shard_blobs(dir: &Path, prefix: &str, after: &str) -> Result<Vec<BlobEntry>, BlobError> {
+fn shard_blobs(dir: &Path, prefix: &str, after: &str) -> Result<Vec<BlobListEntry>, BlobError> {
     let mut blobs = fs::read_dir(dir)?
         .map(|entry| {
             let entry = entry?;
@@ -792,8 +780,10 @@ fn shard_blobs(dir: &Path, prefix: &str, after: &str) -> Result<Vec<BlobEntry>, 
                 return Ok(None);
             };
             let meta = entry.metadata()?;
-            Ok(meta.is_file().then(|| BlobEntry {
-                sha256_hex,
+            let hex = sha256_hex.as_str();
+            Ok(meta.is_file().then(|| BlobListEntry {
+                key: format!("sha256/{}/{}/{hex}", &hex[..2], &hex[2..4]),
+                blob_ref: BlobRef::LocalSha256(sha256_hex.clone()),
                 size_bytes: meta.len(),
                 modified_at: checked_metadata_effective_timestamp(&meta)
                     .unwrap_or_else(invalid_timestamp_sentinel),
@@ -801,7 +791,7 @@ fn shard_blobs(dir: &Path, prefix: &str, after: &str) -> Result<Vec<BlobEntry>, 
         })
         .filter_map(std::io::Result::transpose)
         .collect::<std::io::Result<Vec<_>>>()?;
-    blobs.sort_by(|a, b| a.sha256_hex.cmp(&b.sha256_hex));
+    blobs.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(blobs)
 }
 
@@ -926,12 +916,10 @@ mod tests {
             .await?;
         assert_eq!(res1.sha256_hex, res2.sha256_hex);
 
-        // Stat matches size
-        let meta = store
-            .stat(&res1.blob_ref)
-            .await?
-            .context("stored blob must exist")?;
-        assert_eq!(meta.size_bytes, payload.len() as u64);
+        assert_eq!(
+            store.size(&res1.blob_ref).await?,
+            Some(payload.len() as u64)
+        );
 
         // Full read & byte range read
         let mut range = store
@@ -957,7 +945,7 @@ mod tests {
 
         assert!(store.delete(&res1.blob_ref).await?);
         assert!(!store.delete(&res1.blob_ref).await?);
-        assert!(store.stat(&res1.blob_ref).await?.is_none());
+        assert!(store.size(&res1.blob_ref).await?.is_none());
 
         Ok(())
     }
@@ -1078,7 +1066,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, shard.join(&fake_hex))?;
 
         assert!(matches!(
-            store.stat(&fake_ref).await,
+            store.size(&fake_ref).await,
             Err(BlobError::Forbidden(_))
         ));
         assert!(matches!(
@@ -1215,7 +1203,7 @@ mod tests {
         );
 
         // Read-only operations succeed cleanly.
-        assert!(ro.stat(&put.blob_ref).await?.is_some());
+        assert!(ro.size(&put.blob_ref).await?.is_some());
         let page = ro.list_page(None, 10).await?;
         assert_eq!(page.entries.len(), 1);
         let mut range = ro

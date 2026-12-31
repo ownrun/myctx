@@ -959,15 +959,3 @@ pub fn safe_dir_ancestor_identities(dir: &SafeDir) -> Result<Vec<DirIdentity>, D
     dir.ancestor_identities()
         .map_err(|err| DirError::io("walking the ancestors of", dir.path(), err))
 }
-
-#[cfg(test)]
-pub fn create_exclusive_file_0600_with_for_test<F>(
-    dir: &SafeDir,
-    name: &str,
-    post_create: F,
-) -> io::Result<File>
-where
-    F: FnOnce(&OwnedFd) -> io::Result<()>,
-{
-    dir.create_exclusive_file_0600_with(name, post_create)
-}

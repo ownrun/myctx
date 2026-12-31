@@ -2,13 +2,10 @@ use std::io::{ErrorKind, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
-use myctx_types::blob::{
-    BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture, LCB2_FOOTER_BYTES,
-};
+use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture, LCB2_FOOTER_BYTES};
 use myctx_types::{BlobId, StoreId, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 
@@ -25,10 +22,7 @@ use crate::lcb2_codec::{
     open_runtime_from_envelope_backend, verify_lcb2_blob_with_footer,
 };
 use crate::options::LocalEncryptedOptions;
-use crate::safe_fs::{
-    DirError, PublishMethod, SafeDir, checked_stat_effective_timestamp, invalid_timestamp_sentinel,
-    sync_fd,
-};
+use crate::safe_fs::{DirError, PublishMethod, SafeDir, sync_fd};
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) local filesystem blob store.
 #[derive(Clone)]
@@ -321,7 +315,7 @@ impl LocalEncryptedBlobStore {
         blob_id: BlobId,
         expected_external_size: Option<u64>,
         expected_sha256: Option<&str>,
-    ) -> Result<(std::fs::File, AuthenticatedLcb2Footer, u64, SystemTime), BlobError> {
+    ) -> Result<(std::fs::File, AuthenticatedLcb2Footer, u64), BlobError> {
         let blobs_dir = self.blobs_dir.clone();
         let runtime = self.runtime.clone();
         let store_name = self.store_name.clone();
@@ -388,10 +382,7 @@ impl LocalEncryptedBlobStore {
                 expected_sha256.as_deref(),
             )?;
 
-            let modified_at =
-                checked_stat_effective_timestamp(&st).unwrap_or_else(invalid_timestamp_sentinel);
-
-            Ok((file, footer, total_ct_len, modified_at))
+            Ok((file, footer, total_ct_len))
         })
         .await
         .context("open blob task failed")?
@@ -406,7 +397,7 @@ impl LocalEncryptedBlobStore {
         expected_sha256: Option<&str>,
         headers_only: bool,
     ) -> Result<VerifiedBlobReport, BlobError> {
-        let (std_file, footer, total_ct_len, _modified_at) = self
+        let (std_file, footer, total_ct_len) = self
             .open_pinned_blob_and_footer(blob_id, expected_external_size, expected_sha256)
             .await?;
 
@@ -414,7 +405,6 @@ impl LocalEncryptedBlobStore {
             blob_id,
             footer,
             total_ct_len,
-            expected_sha256,
             headers_only,
             |plan| async move {
                 let mut async_file = tokio::fs::File::from_std(std_file);
@@ -461,7 +451,7 @@ impl BlobStore for LocalEncryptedBlobStore {
         let expected_sha256 = expected_sha256.map(str::to_string);
         Box::pin(async move {
             let blob_id = self.extract_blob_id(&blob_ref)?;
-            let (std_file, footer, total_ct_len, _modified_at) = self
+            let (std_file, footer, total_ct_len) = self
                 .open_pinned_blob_and_footer(
                     blob_id,
                     expected_external_size,
@@ -517,20 +507,16 @@ impl BlobStore for LocalEncryptedBlobStore {
             let upstream: Pin<Box<dyn AsyncRead + Send>> =
                 Box::pin(async_file.take(plan.expected_payload_bytes()));
 
-            build_lcb2_decrypt_stream(upstream, blob_id, footer, plan, expected_sha256.as_deref())
-                .await
+            build_lcb2_decrypt_stream(upstream, blob_id, footer, plan).await
         })
     }
 
-    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, BlobError>> {
+    fn size(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<u64>, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let blob_id = self.extract_blob_id(&blob_ref)?;
             match self.open_pinned_blob_and_footer(blob_id, None, None).await {
-                Ok((_file, footer, _ct_len, modified_at)) => Ok(Some(BlobMeta {
-                    size_bytes: footer.header.plaintext_len,
-                    modified_at,
-                })),
+                Ok((_, footer, _)) => Ok(Some(footer.header.plaintext_len)),
                 Err(BlobError::NotFound(_)) => Ok(None),
                 Err(err) => Err(err),
             }

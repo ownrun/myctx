@@ -789,7 +789,7 @@ mod tests {
         assert_eq!(stats_fresh.skipped_grace, 1);
         assert_eq!(stats_fresh.eligible, 0);
         assert_eq!(stats_fresh.deleted, 0);
-        assert!(store.stat(&orphan.blob_ref).await?.is_some());
+        assert!(store.size(&orphan.blob_ref).await?.is_some());
 
         // Past 24h grace period -> orphan deleted, referenced kept
         let future_now = SystemTime::now() + GC_GRACE_PERIOD + Duration::from_secs(60);
@@ -802,8 +802,8 @@ mod tests {
         assert_eq!(stats_old.deleted, 1);
         assert_eq!(stats_old.freed_bytes, orphan.size_bytes);
         assert_eq!(stats_old.failed, 0);
-        assert!(store.stat(&kept.blob_ref).await?.is_some());
-        assert!(store.stat(&orphan.blob_ref).await?.is_none());
+        assert!(store.size(&kept.blob_ref).await?.is_some());
+        assert!(store.size(&orphan.blob_ref).await?.is_none());
 
         Ok(())
     }
@@ -838,8 +838,8 @@ mod tests {
         assert_eq!(stats.scanned, 2);
         assert_eq!(stats.referenced, 1);
         assert_eq!(stats.deleted, 1);
-        assert!(store.stat(&kept.blob_ref).await?.is_some());
-        assert!(store.stat(&orphan.blob_ref).await?.is_none());
+        assert!(store.size(&kept.blob_ref).await?.is_some());
+        assert!(store.size(&orphan.blob_ref).await?.is_none());
         assert!(
             mock.get_raw_object("prod/keys/gen-1.age").is_some(),
             "S3 GC MUST NEVER delete prod/keys/gen-1.age"
@@ -1453,7 +1453,7 @@ required_scopes = ["context:read"]
         )
         .await?;
         assert_eq!(during_upload.deleted, 0);
-        assert!(fx.store.stat(&orphan.blob_ref).await?.is_some());
+        assert!(fx.store.size(&orphan.blob_ref).await?.is_some());
 
         let mut referenced = HashSet::new();
         referenced.insert(kept.blob_ref.clone());
@@ -1470,8 +1470,8 @@ required_scopes = ["context:read"]
         assert_eq!(stats.scanned, 2);
         assert_eq!(stats.referenced, 1);
         assert_eq!(stats.deleted, 1);
-        assert!(fx.store.stat(&kept.blob_ref).await?.is_some());
-        assert!(fx.store.stat(&orphan.blob_ref).await?.is_none());
+        assert!(fx.store.size(&kept.blob_ref).await?.is_some());
+        assert!(fx.store.size(&orphan.blob_ref).await?.is_none());
         // keys/gen-1.age MUST remain completely untouched
         assert!(fx.root.join("keys/gen-1.age").exists());
 

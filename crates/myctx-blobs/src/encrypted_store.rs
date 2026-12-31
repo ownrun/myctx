@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use myctx_age_keys::AgeIdentities;
-use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
+use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, StoreId, StoreName};
 use tokio::io::AsyncRead;
 use tokio::task::JoinError;
@@ -635,10 +635,10 @@ impl BlobStore for EncryptedStore {
         }
     }
 
-    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, BlobError>> {
+    fn size(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<u64>, BlobError>> {
         match self {
-            Self::S3(s) => s.stat(blob_ref),
-            Self::Local(l) => l.stat(blob_ref),
+            Self::S3(s) => s.size(blob_ref),
+            Self::Local(l) => l.size(blob_ref),
         }
     }
 
