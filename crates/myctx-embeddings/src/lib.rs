@@ -19,7 +19,7 @@ mod provider;
 mod request;
 
 pub use check::ProviderCheck;
-pub use credentials::{CloudflareAccountId, EmbeddingToken};
+pub use credentials::{CloudflareAccountId, EmbeddingToken, EmbeddingTokenError};
 pub use embedding::Embedding;
 pub use error::EmbeddingError;
 pub use provider::{

@@ -26,7 +26,8 @@ pub struct EmbeddingSettings {
 }
 
 impl EmbeddingSettings {
-    pub fn read_token(&self) -> Result<EmbeddingProvider> {
+    /// Reads the file with the token, if the provider has one.
+    pub fn load_provider(&self) -> Result<EmbeddingProvider> {
         let provider = self.provider.clone();
         Ok(match &self.token_file {
             Some(path) => provider.with_token(read_token(path)?),
@@ -51,7 +52,7 @@ pub(crate) fn embedding_profiles(
     }
     settings
         .into_iter()
-        .map(|(name, settings)| Ok((name, settings.read_token()?)))
+        .map(|(name, settings)| Ok((name, settings.load_provider()?)))
         .collect()
 }
 
@@ -82,23 +83,15 @@ fn embedding_settings(
 }
 
 fn read_token(path: &Path) -> Result<EmbeddingToken> {
-    let token = read_secret_file(path)
-        .with_context(|| format!("failed to read the embedding token at {}", path.display()))?;
-    let token = token.expose().trim();
-    anyhow::ensure!(
-        !token.is_empty(),
-        "the embedding token at {} is empty",
-        path.display()
-    );
-    Ok(EmbeddingToken::new(token.into()))
+    read_secret_file(path)
+        .map_err(anyhow::Error::from)
+        .and_then(|token| Ok(EmbeddingToken::try_new(token.expose().trim().into())?))
+        .with_context(|| format!("failed to read the embedding token at {}", path.display()))
 }
 
-fn token_file(path: String) -> Result<PathBuf> {
+fn token_file(setting: &str, path: String) -> Result<PathBuf> {
     let path = PathBuf::from(path);
-    anyhow::ensure!(
-        path.is_absolute(),
-        "embedding token file must have an absolute path"
-    );
+    anyhow::ensure!(path.is_absolute(), "{setting} must be an absolute path");
     Ok(path)
 }
 
@@ -133,7 +126,10 @@ fn load(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<EmbeddingSett
             })?,
             token: None,
         };
-        let file = token_file(key.context("missing MYCTX_EMBEDDING_TOKEN_FILE")?)?;
+        let file = token_file(
+            "MYCTX_EMBEDDING_TOKEN_FILE",
+            key.context("missing MYCTX_EMBEDDING_TOKEN_FILE")?,
+        )?;
         (provider, Some(file))
     } else if has_url || model.is_some() || dimensions.is_some() || key.is_some() {
         anyhow::ensure!(
@@ -166,7 +162,11 @@ fn load(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<EmbeddingSett
                 .context("invalid MYCTX_EMBEDDING_DIMENSIONS")?,
             token: None,
         };
-        (provider, key.map(token_file).transpose()?)
+        (
+            provider,
+            key.map(|path| token_file("MYCTX_EMBEDDING_TOKEN_FILE", path))
+                .transpose()?,
+        )
     } else if account.is_some() || file.is_some() {
         let account_id = account.context("missing MYCTX_CLOUDFLARE_ACCOUNT_ID")?;
         let provider = EmbeddingProvider::Cloudflare {
@@ -175,7 +175,10 @@ fn load(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<EmbeddingSett
                 .context("invalid MYCTX_CLOUDFLARE_ACCOUNT_ID")?,
             token: None,
         };
-        let file = token_file(file.context("missing MYCTX_WORKERS_AI_TOKEN_FILE")?)?;
+        let file = token_file(
+            "MYCTX_WORKERS_AI_TOKEN_FILE",
+            file.context("missing MYCTX_WORKERS_AI_TOKEN_FILE")?,
+        )?;
         (provider, Some(file))
     } else {
         return Ok(None);
@@ -217,10 +220,26 @@ mod tests {
     #[case::not_local(&[("MYCTX_LOCAL_EMBEDDING_URL", "https://example.com")], "invalid MYCTX_LOCAL_EMBEDDING_URL: must be a loopback endpoint")]
     #[case::no_model(&[("MYCTX_EMBEDDING_URL", LOCAL), ("MYCTX_EMBEDDING_MODEL", " ")], "missing MYCTX_EMBEDDING_MODEL")]
     #[case::dimensions(&[("MYCTX_EMBEDDING_URL", LOCAL), ("MYCTX_EMBEDDING_DIMENSIONS", "1")], "invalid MYCTX_EMBEDDING_DIMENSIONS: must be between 2 and 4096, not 1.")]
-    #[case::relative(&[("MYCTX_EMBEDDING_URL", LOCAL), ("MYCTX_EMBEDDING_TOKEN_FILE", "token")], "embedding token file must have an absolute path")]
+    #[case::relative(&[("MYCTX_EMBEDDING_URL", LOCAL), ("MYCTX_EMBEDDING_TOKEN_FILE", "token")], "MYCTX_EMBEDDING_TOKEN_FILE must be an absolute path")]
     fn a_wrong_setting_is_refused(#[case] settings: &[(&str, &str)], #[case] expected: &str) {
         let error = own(settings).err().map(|error| format!("{error:#}"));
         assert_eq!(error.as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn the_path_for_cloudflare_is_absolute_too() {
+        let loaded = load(&|key| {
+            let value = match key {
+                "MYCTX_CLOUDFLARE_ACCOUNT_ID" => "0123456789abcdef0123456789abcdef",
+                "MYCTX_WORKERS_AI_TOKEN_FILE" => "token",
+                _ => return None,
+            };
+            Some(value.into())
+        });
+        assert_eq!(
+            loaded.err().map(|error| error.to_string()).as_deref(),
+            Some("MYCTX_WORKERS_AI_TOKEN_FILE must be an absolute path")
+        );
     }
 
     /// It must not look as if there were no provider at all.

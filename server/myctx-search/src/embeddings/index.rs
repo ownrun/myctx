@@ -133,7 +133,6 @@ async fn encode_parts(
         );
         waited += started.elapsed();
     }
-    anyhow::ensure!(parts.len() == vectors.len(), "incomplete passage set");
     tracing::debug!(
         target: "myctx::embeddings",
         profile = %worker.name,

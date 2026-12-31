@@ -60,12 +60,13 @@ pub enum EndpointError {
 
 impl Endpoint {
     pub fn new(url: Url) -> Result<Self, EndpointError> {
-        let private = url.scheme() == "https" || url.scheme() == "http" && is_loopback_url(&url);
+        let encrypted_or_local =
+            url.scheme() == "https" || url.scheme() == "http" && is_loopback_url(&url);
         let only_an_address = url.username().is_empty()
             && url.password().is_none()
             && url.query().is_none()
             && url.fragment().is_none();
-        if !private || !only_an_address {
+        if !encrypted_or_local || !only_an_address {
             return Err(EndpointError::NotPlainHttpsOrLoopback);
         }
         Ok(Self {
@@ -193,24 +194,13 @@ impl EmbeddingProvider {
         matches!(self, Self::OpenAiCompatible { endpoint, .. } if endpoint.trusted)
     }
 
-    pub(crate) fn is_local(&self) -> bool {
-        matches!(self, Self::OpenAiCompatible { endpoint, .. } if is_loopback_url(&endpoint.url))
-    }
-
-    /// The settings make sure that a provider that needs a token gets one.
+    /// Only a provider of one's own can work without a token.
     pub fn with_token(mut self, new: EmbeddingToken) -> Self {
         let (Self::Cloudflare { token, .. }
         | Self::BgeM3 { token, .. }
         | Self::OpenAiCompatible { token, .. }) = &mut self;
         *token = Some(new);
         self
-    }
-
-    pub(crate) fn token(&self) -> Option<&EmbeddingToken> {
-        let (Self::Cloudflare { token, .. }
-        | Self::BgeM3 { token, .. }
-        | Self::OpenAiCompatible { token, .. }) = self;
-        token.as_ref()
     }
 }
 

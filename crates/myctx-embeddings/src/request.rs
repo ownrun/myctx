@@ -3,10 +3,12 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use myctx_types::is_loopback_url;
 use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
 
+use crate::credentials::EmbeddingToken;
 use crate::embedding::Embedding;
 use crate::error::EmbeddingError;
 use crate::provider::{BGE_M3_AT_CLOUDFLARE, BgeM3Provider, EmbeddingProvider, MAX_DIMENSIONS};
@@ -37,6 +39,17 @@ fn openai_body(model: &str, texts: &[&str]) -> Value {
 }
 
 impl EmbeddingProvider {
+    fn is_local(&self) -> bool {
+        matches!(self, Self::OpenAiCompatible { endpoint, .. } if is_loopback_url(endpoint.url()))
+    }
+
+    fn token(&self) -> Option<&EmbeddingToken> {
+        let (Self::Cloudflare { token, .. }
+        | Self::BgeM3 { token, .. }
+        | Self::OpenAiCompatible { token, .. }) = self;
+        token.as_ref()
+    }
+
     /// Still without the token.
     fn request(&self, client: &Client, texts: &[&str]) -> RequestBuilder {
         match self {
@@ -109,8 +122,8 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::ModelName;
     use crate::provider::tests::{cloudflare, own};
-    use crate::{EmbeddingToken, ModelName};
 
     /// Long enough for a busy machine.
     const DEADLINE: Duration = Duration::from_secs(20);
@@ -274,7 +287,7 @@ mod tests {
         let provider = own(&fake.url)?;
         provider.embed(&["text"], DEADLINE).await?;
         assert_eq!(fake.seen(), [None]);
-        let provider = provider.with_token(EmbeddingToken::new("DEMO-token".into()));
+        let provider = provider.with_token(EmbeddingToken::try_new("DEMO-token".into())?);
         provider.embed(&["text"], DEADLINE).await?;
         assert_eq!(fake.seen(), [Some("Bearer DEMO-token".to_owned())]);
         Ok(())
@@ -319,7 +332,7 @@ mod tests {
     ) -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let provider = own(&format!("http://{}/secret-path", listener.local_addr()?))?
-            .with_token(EmbeddingToken::new("DEMO-token".into()));
+            .with_token(EmbeddingToken::try_new("DEMO-token".into())?);
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await?;
             // The request ends with the only `}` of its body.
