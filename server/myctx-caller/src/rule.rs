@@ -6,8 +6,7 @@ use crate::{ErrorCode, ServiceError};
 /// Two people saved the same thing, and this one was second.
 const REPLACED: &str = "It was changed or removed in the meantime. Reload it and try again.";
 
-/// A rule of ours that PostgreSQL enforces. It parses from the name that PostgreSQL gives: the `DETAIL` of the error,
-/// or the constraint.
+/// A rule of ours that somebody broke. It parses from its name, which is also the `DETAIL` of an error in our SQL.
 #[derive(Debug, Clone, Copy, EnumString)]
 #[strum(serialize_all = "snake_case")]
 pub enum BrokenRule {
@@ -25,39 +24,25 @@ pub enum BrokenRule {
     AssistantCannotAsk,
     SharingScopeRequired,
     VerifiedEmailExists,
-    #[strum(
-        serialize = "identity_already_linked",
-        serialize = "user_identities_pkey"
-    )]
     IdentityAlreadyLinked,
     LastIdentity,
-    #[strum(serialize = "users_pkey", serialize = "users_username_key")]
     UsernameTaken,
     UsernameConflictsWithCircle,
     UserIdImmutable,
-    #[strum(serialize = "records_external_key")]
     KeyInUseInSpace,
-    #[strum(serialize = "document_key_in_use", serialize = "record_keys_current")]
     DocumentKeyInUse,
-    #[strum(
-        serialize = "version_replaced",
-        serialize = "record_versions_number",
-        serialize = "record_versions_current"
-    )]
     VersionReplaced,
     RecordArchived,
     AttachmentKind,
     CircleArchived,
     CircleNameReserved,
     MemberNotFound,
-    TextNotSealed,
-    #[strum(serialize = "sealed_value_data_key")]
     DataKeyReplaced,
 }
 
 impl BrokenRule {
-    /// What an app hears. `err` is the error of the database.
-    pub fn answer(self, err: impl std::error::Error + Send + Sync + 'static) -> ServiceError {
+    /// What an app hears.
+    pub fn answer(self) -> ServiceError {
         let (code, message) = match self {
             Self::UserDisabled => (ErrorCode::UserDisabled, "User account is disabled."),
             Self::InviteIssuerMismatch => (
@@ -155,13 +140,6 @@ impl BrokenRule {
                 "Circle name conflicts with an existing user.",
             ),
             Self::MemberNotFound => (ErrorCode::InvalidInput, "Target member does not exist."),
-            // The server sent it in the wrong form.
-            Self::TextNotSealed => {
-                tracing::error!(
-                    "the text of a record is encrypted and should not be, or the other way round"
-                );
-                return ServiceError::Database(Box::new(err));
-            }
             // `myctx db key replace-data-key` made this rule while the server was running.
             Self::DataKeyReplaced => {
                 tracing::error!("the data key was replaced, so this server must be restarted");

@@ -1,6 +1,20 @@
 use myctx_caller::{BrokenRule, ErrorCode, ServiceError};
 use sqlx::postgres::PgDatabaseError;
 
+/// The rule behind a constraint or unique index that several SQL functions can break. If only one insert can break it,
+/// the answer is there.
+fn rule_of(constraint: &str) -> Option<BrokenRule> {
+    Some(match constraint {
+        "user_identities_pkey" => BrokenRule::IdentityAlreadyLinked,
+        "users_pkey" | "users_username_key" => BrokenRule::UsernameTaken,
+        "records_external_key" => BrokenRule::KeyInUseInSpace,
+        "record_keys_current" => BrokenRule::DocumentKeyInUse,
+        "record_versions_number" | "record_versions_current" => BrokenRule::VersionReplaced,
+        "sealed_value_data_key" => BrokenRule::DataKeyReplaced,
+        _ => return None,
+    })
+}
+
 /// Map a `sqlx::Error` into a safe, non-leaking `ServiceError` using PostgreSQL SQLSTATE codes.
 pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
     match &err {
@@ -13,11 +27,9 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
 
             // insufficient_privilege, unique_violation and check_violation can name one of our rules.
             if matches!(code.as_ref(), "42501" | "23505" | "23514")
-                && let Ok(rule) = detail
-                    .parse::<BrokenRule>()
-                    .or_else(|_unknown| constraint.parse())
+                && let Some(rule) = detail.parse().ok().or_else(|| rule_of(constraint))
             {
-                return rule.answer(err);
+                return rule.answer();
             }
             match code.as_ref() {
                 "57P01" | "57P02" | "57P03" | "53300" | "08006" | "08001" => {
@@ -44,6 +56,13 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
                 ),
                 // unique_violation
                 "23505" => ServiceError::Conflict("Resource already exists.".to_string()),
+                // The server sent it in the wrong form.
+                "23514" if detail == "text_not_sealed" => {
+                    tracing::error!(
+                        "the text of a record is encrypted and should not be, or the other way round"
+                    );
+                    ServiceError::Database(err.into())
+                }
                 // check_violation
                 "23514" => ServiceError::tool(
                     ErrorCode::InvalidInput,

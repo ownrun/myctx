@@ -1151,7 +1151,10 @@ pub(crate) async fn add_member(
     .bind(role.as_str())
     .execute(&mut **tx)
     .await
-    .map_err(from_sqlx)?;
+    .map_err(taken(
+        "record_members_pkey",
+        "Member already has direct access on this document.",
+    ))?;
 
     Ok(())
 }
@@ -1310,7 +1313,10 @@ pub(crate) async fn link_circle(
     .bind(access.as_str())
     .execute(&mut **tx)
     .await
-    .map_err(from_sqlx)?;
+    .map_err(taken(
+        "record_circles_pkey",
+        "Document is already linked to this circle.",
+    ))?;
 
     Ok(())
 }
