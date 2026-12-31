@@ -150,7 +150,7 @@ async fn load_activity(
         .filter_map(|id| id.parse().ok())
         .collect();
     let caller = session.caller();
-    let names = activity_names(&state.access, &caller, &records, &agents, &accounts).await?;
+    let names = activity_names(&state.database, &caller, &records, &agents, &accounts).await?;
     entries
         .iter_mut()
         .filter_map(|entry| entry.details.as_object_mut())

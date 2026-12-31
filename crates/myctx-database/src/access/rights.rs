@@ -12,7 +12,7 @@ use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 
 /// Say why an assistant may not change a record, or who can see it, although the person may. The rules in
 /// PostgreSQL refuse it as well, but they only hide the record. An approval does not count here.
-pub async fn check_assistant(
+pub(super) async fn check_assistant(
     tx: &mut UserTx,
     id: RecordUuid,
     sharing: bool,
@@ -51,7 +51,7 @@ pub async fn check_assistant(
     Err(needs_level_edit())
 }
 
-pub(crate) fn needs_level_edit() -> ServiceError {
+pub(super) fn needs_level_edit() -> ServiceError {
     ServiceError::tool(
         ErrorCode::WriteAccessDenied,
         "The person did not give you the level `edit`. They can allow it in the console.",
@@ -73,7 +73,7 @@ pub async fn check_assistant_all(
 }
 
 /// [`check_assistant_all`] that only notes for which records the person is needed, because others can still fail.
-pub(crate) async fn check_assistant_each(
+pub(super) async fn check_assistant_each(
     tx: &mut UserTx,
     records: &[OwnedRecord],
     sharing: bool,
@@ -122,7 +122,7 @@ pub struct OwnedRecord {
     pub id: RecordUuid,
     kind: RecordKind,
     title: String,
-    pub(crate) space: SpaceName,
+    pub(super) space: SpaceName,
     pub revision: i32,
     pub archived: bool,
     pub sensitive: bool,
@@ -168,7 +168,7 @@ pub async fn lock_records(
 }
 
 /// [`lock_owned`] for a change that can also fail in other ways, so that one error names all records.
-pub(crate) async fn lock_found(
+pub(super) async fn lock_found(
     tx: &mut UserTx,
     records: &RecordsToChange,
 ) -> Result<(Vec<OwnedRecord>, Failed), ServiceError> {
@@ -259,29 +259,29 @@ async fn read_found(
 /// The records of one call that cannot change. The call goes on after the first one, so that its error names all of
 /// them, and then it changes nothing.
 #[derive(Debug, Default)]
-pub(crate) struct Failed(Vec<(RecordUuid, ServiceError)>);
+pub(super) struct Failed(Vec<(RecordUuid, ServiceError)>);
 
 impl Failed {
-    pub(crate) fn push(&mut self, id: RecordUuid, why: ServiceError) {
+    pub(super) fn push(&mut self, id: RecordUuid, why: ServiceError) {
         self.0.push((id, why));
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    pub(crate) fn has(&self, id: RecordUuid) -> bool {
+    pub(super) fn has(&self, id: RecordUuid) -> bool {
         self.0.iter().any(|(failed, _)| *failed == id)
     }
 
     /// Before the change of one record. The caller holds the locks already, because undoing it gives back those that it
     /// took.
-    pub(crate) async fn try_one(tx: &mut UserTx) -> Result<(), ServiceError> {
+    pub(super) async fn try_one(tx: &mut UserTx) -> Result<(), ServiceError> {
         run(tx, "SAVEPOINT one_record").await
     }
 
     /// After it. `None` if this record cannot change. What is wrong with the whole call is an error at once.
-    pub(crate) async fn keep<T>(
+    pub(super) async fn keep<T>(
         &mut self,
         tx: &mut UserTx,
         id: RecordUuid,
@@ -301,7 +301,7 @@ impl Failed {
     }
 
     /// One error for all of them. What the person can allow only counts if nothing else is in the way.
-    pub(crate) fn finish(self, records: usize) -> Result<(), ServiceError> {
+    pub(super) fn finish(self, records: usize) -> Result<(), ServiceError> {
         let (to_ask, failed): (Vec<_>, Vec<_>) = self
             .0
             .into_iter()

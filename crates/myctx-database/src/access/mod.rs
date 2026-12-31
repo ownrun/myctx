@@ -26,23 +26,8 @@ use myctx_types::{
 use serde::Serialize;
 use sqlx::Row;
 
-use crate::db::DbPools;
 use crate::tx::UserTx;
-use crate::{BrokenRule, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
-
-/// Who gets access, and who decided it.
-///
-/// Routes and tools hold it and cannot reach the database in it. So they can only call the functions that take it.
-#[derive(Clone)]
-pub struct Access {
-    pools: DbPools,
-}
-
-impl Access {
-    pub fn new(pools: DbPools) -> Self {
-        Self { pools }
-    }
-}
+use crate::{BrokenRule, Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 /// Ordering strategy for member lists (`circle_members` and `document_members`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,7 +102,7 @@ pub async fn check_access_each(tx: &mut UserTx) -> Result<(), ServiceError> {
 }
 
 /// Resolve an enabled user's UUID by username via `context.resolve_user_id($1)`.
-pub(crate) async fn resolve_enabled_user_id(
+async fn resolve_enabled_user_id(
     tx: &mut UserTx,
     member: &Username,
     not_found_msg: &'static str,
@@ -159,7 +144,7 @@ pub async fn load_my_level(tx: &mut UserTx) -> Result<RecordLevel, ServiceError>
 
 /// [`load_my_level`] on its own.
 pub async fn my_level(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
 ) -> Result<RecordLevel, ServiceError> {
     load_my_level(&mut pools.begin_read_tx(caller).await?).await
@@ -167,7 +152,7 @@ pub async fn my_level(
 
 /// Whether the person lets this assistant use only a selection of records and circles.
 pub async fn only_selected(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
 ) -> Result<bool, ServiceError> {
     only_selected_in_tx(&mut pools.begin_read_tx(caller).await?).await

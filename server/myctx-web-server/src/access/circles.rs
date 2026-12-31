@@ -25,8 +25,8 @@ use serde::de::DeserializeOwned;
 use super::sharing::change;
 use crate::ConsoleState;
 use crate::http::EndpointRouter as _;
-use crate::http::{ApiErr, ApiResult, ConsoleRouter, parse_json, parse_query};
-use crate::http::{api_error, api_json};
+use crate::http::api_json;
+use crate::http::{ApiResult, ConsoleRouter, parse_json, parse_query};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -225,22 +225,15 @@ async fn get_api_circles(
 ) -> ApiResult {
     let query = parse_query(query)?;
     let include_archived = query.include_archived.unwrap_or(false);
-    let known_users = circles_domain::list_known_users(&state.access)
-        .await
-        .map_err(|err| {
-            tracing::error!(error = %err, "failed listing enabled users from mcp.users_ro");
-            ApiErr::from(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed loading known users.",
-            ))
-        })?
+    let caller = session.caller();
+    let known_users = circles_domain::list_known_users(&state.database, &caller)
+        .await?
         .into_iter()
         .map(|user| user.username)
         .collect();
 
-    let caller = session.caller();
     let circles = circles_domain::list_circles(
-        &state.access,
+        &state.database,
         &caller,
         include_archived,
         MemberOrder::RoleThenUsername,
@@ -269,7 +262,7 @@ async fn post_api_create_circle(
     let reason = reason_or_default(req.reason, "Created circle from web console");
     let caller = session.caller().with_reason(reason);
     let circle = circles_domain::create_circle(
-        &state.access,
+        &state.database,
         &caller,
         req.name,
         description,
@@ -311,7 +304,7 @@ async fn put_api_update_circle(
         return change_circle(&state, &caller, &action, &name, req.seen, StatusCode::OK).await;
     }
     let circle = circles_domain::update_circle(
-        &state.access,
+        &state.database,
         &caller,
         name,
         description.map(ShortDescription::into_inner),
@@ -337,7 +330,7 @@ async fn post_api_archive_circle(
     let name = normalize_circle_name(&raw_name)?;
     let caller = session.caller().with_reason(reason);
     let circle = circles_domain::set_circle_archived(
-        &state.access,
+        &state.database,
         &caller,
         name,
         true,
@@ -378,7 +371,7 @@ async fn change_circle(
     status: StatusCode,
 ) -> ApiResult {
     change(state, caller, action, &RecordsToChange::new(), seen).await?;
-    let circle = circles_domain::get_circle(&state.access, caller, circle, CONSOLE_CIRCLE_DETAIL);
+    let circle = circles_domain::get_circle(&state.database, caller, circle, CONSOLE_CIRCLE_DETAIL);
     Ok(api_json(
         status,
         &CircleEnvelope {
@@ -455,8 +448,8 @@ async fn delete_api_remove_circle_member(
     let circle = if is_self_leave {
         None
     } else {
-        let access = &state.access;
-        Some(circles_domain::get_circle(access, &caller, &name, CONSOLE_CIRCLE_DETAIL).await?)
+        let database = &state.database;
+        Some(circles_domain::get_circle(database, &caller, &name, CONSOLE_CIRCLE_DETAIL).await?)
     };
     let resp = RemoveCircleMemberResponse {
         removed: true,

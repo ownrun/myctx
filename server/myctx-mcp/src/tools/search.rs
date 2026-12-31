@@ -73,7 +73,7 @@ pub async fn orient(
     let scopes = auth.caller.scopes();
     if scopes.has(AuthScope::VaultRead) && !scopes.has(AuthScope::ContextRead) {
         return json_success(&OrientLimitsOutput {
-            level: my_level(&deps.access, &auth.caller).await?,
+            level: my_level(&deps.database, &auth.caller).await?,
             console_pages: console_pages(deps),
         });
     }
@@ -83,7 +83,7 @@ pub async fn orient(
     let effective_scopes = auth.caller.scopes().to_strings();
     let caller = &auth.caller;
 
-    let archived_circles = list_circles(&deps.access, caller, true, MemberOrder::UsernameAsc)
+    let archived_circles = list_circles(&deps.database, caller, true, MemberOrder::UsernameAsc)
         .await?
         .into_iter()
         .filter(|circle| circle.archived_at.is_some())
@@ -104,7 +104,7 @@ pub async fn orient(
         .flatten()
         .map(|member| member.member.as_str())
         .collect();
-    let known_users = list_known_users(&deps.access).await?;
+    let known_users = list_known_users(&deps.database, caller).await?;
     let (known_users, people_truncated) = first_people(known_users, &in_circles);
     let circles: Vec<CircleSummary> = found
         .circles
@@ -362,7 +362,7 @@ async fn accounts_to_mention(
     if deps.connected_accounts.is_none() {
         return Ok(Vec::new());
     }
-    Ok(my_accounts(&deps.access, &auth.caller)
+    Ok(my_accounts(&deps.database, &auth.caller)
         .await?
         .unwrap_or_default())
 }

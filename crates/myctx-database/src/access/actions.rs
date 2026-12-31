@@ -8,7 +8,7 @@ use serde::Deserialize;
 use sqlx::Row;
 use sqlx::types::Json;
 
-use crate::access::Access;
+use crate::Database;
 use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 const PAGE: usize = 50;
@@ -64,7 +64,7 @@ pub struct ActionEffect {
 
 /// One page, the latest call first, and if there are more. The database gives them only to the person in the console.
 pub async fn list(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
     filter: ActionsFilter,
 ) -> Result<(Vec<Action>, bool), ServiceError> {

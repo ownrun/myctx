@@ -37,7 +37,6 @@ where
 {
     let WebServer {
         options,
-        access,
         records,
         changes,
         search,
@@ -55,7 +54,6 @@ where
     };
     let console = Arc::new(ConsoleState {
         options: options.clone(),
-        access,
         records,
         changes,
         search,

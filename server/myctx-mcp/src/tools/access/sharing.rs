@@ -148,7 +148,7 @@ async fn change_circle(
                 "`member` and `role` are not valid for `action: \"create\"`.",
             )?;
             let detail = circles_domain::create_circle(
-                &deps.access,
+                &deps.database,
                 &caller,
                 circle,
                 description.unwrap_or_default(),
@@ -168,7 +168,7 @@ async fn change_circle(
                 "Provide `description` and/or `joint_ownership` for `action: \"update\"`.",
             )?;
             let detail = circles_domain::update_circle(
-                &deps.access,
+                &deps.database,
                 &caller,
                 circle,
                 description,
@@ -189,7 +189,7 @@ async fn change_circle(
                 ),
             )?;
             let detail = circles_domain::set_circle_archived(
-                &deps.access,
+                &deps.database,
                 &caller,
                 circle,
                 action == ManageCircleAction::Archive,
@@ -212,7 +212,7 @@ async fn change_circle(
             };
             let detail = if action == ManageCircleAction::AddMember {
                 circles_domain::invite_circle_member(
-                    &deps.access,
+                    &deps.database,
                     &caller,
                     InviteCircleMemberParams {
                         circle,
@@ -224,7 +224,7 @@ async fn change_circle(
                 .await?
             } else {
                 circles_domain::set_circle_member_role(
-                    &deps.access,
+                    &deps.database,
                     &caller,
                     circle,
                     member,
@@ -249,7 +249,7 @@ async fn change_circle(
                 "Use `action: \"leave\"` to leave a circle yourself.",
             )?;
             let detail = circles_domain::remove_circle_member(
-                &deps.access,
+                &deps.database,
                 &caller,
                 circle,
                 member,
@@ -266,7 +266,7 @@ async fn change_circle(
                     || role.is_some(),
                 "`description`, `joint_ownership`, `member`, and `role` are not valid for `action: \"leave\"`.",
             )?;
-            let left = circles_domain::leave_circle(&deps.access, &caller, circle).await?;
+            let left = circles_domain::leave_circle(&deps.database, &caller, circle).await?;
             ManageCircleOutput {
                 circle: left.name.into_inner(),
                 action: act,

@@ -628,7 +628,7 @@ impl ServerHandler for MyctxMcpServer {
         {
             let caller = auth.caller.with_reason("MCP client display name");
             if myctx_database::access::approvals::remember_client_name(
-                &self.deps.access,
+                &self.deps.database,
                 &caller,
                 &request.client_info.name,
             )

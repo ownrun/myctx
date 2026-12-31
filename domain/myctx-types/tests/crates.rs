@@ -57,9 +57,20 @@ const SERVICES: [&str; 6] = [
 ];
 
 /// Here `myctx-database` starts the transactions that it lends to the crates with queries of their own. Its topics, and
-/// the `Database` that web addresses have, must not hand one out.
+/// the `Database` that web addresses and tools have, must not hand one out.
 // The last step of decision 0021 makes transactions private and removes this list.
 const LENDS_TRANSACTIONS: [&str; 2] = ["myctx-database/src/db.rs", "myctx-database/src/tx.rs"];
+
+/// The topics of `myctx-database`. Each uses only those before it, as decision 0021 says.
+const TOPICS: [&str; 7] = [
+    "auth",
+    "access",
+    "records",
+    "transfers",
+    "connected_accounts",
+    "changes",
+    "search",
+];
 
 /// All Rust files below a folder, without the ones for tests, such as `tests.rs` and `test_support.rs`.
 fn files_in(folder: &Path) -> Result<Vec<PathBuf>> {
@@ -368,6 +379,84 @@ fn crates_keep_their_promises() -> Result<()> {
         Ok(())
     })?;
     Ok(())
+}
+
+/// The topics after the one of this file that its code uses. The path starts in `src`.
+fn later_topics(file: &Path, code: &str) -> Vec<&'static str> {
+    let module = file.with_extension("");
+    let module: Vec<_> = module
+        .iter()
+        .filter_map(|part| part.to_str())
+        .filter(|part| *part != "mod")
+        .collect();
+    let code: String = without_tests(code)
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<String>()
+        // As often as the module is deep, `super::` is the crate.
+        .replace(&"super::".repeat(module.len()), "crate::");
+    let used: Vec<_> = code
+        .split("crate::")
+        .skip(1)
+        .flat_map(|path| {
+            let is_name = |c: char| c.is_alphanumeric() || c == '_';
+            // `crate::{` names several, up to the end of the import.
+            let end = if path.starts_with('{') {
+                path.find(';')
+            } else {
+                path.find(|c| !is_name(c))
+            };
+            path[..end.unwrap_or(path.len())].split(move |c| !is_name(c))
+        })
+        .collect();
+    TOPICS
+        .into_iter()
+        .skip_while(|other| module.first() != Some(other))
+        .skip(1)
+        .filter(|other| used.contains(other))
+        .collect()
+}
+
+#[rstest]
+#[case::before("use crate::auth::users;", &[])]
+#[case::itself("use crate::access::rights;", &[])]
+#[case::after("use crate::records::texts;", &["records"])]
+#[case::one_of_several("use crate::{\n    Database,\n    changes::run,\n};", &["changes"])]
+#[case::in_a_function("fn a() { crate::search::find() }", &["search"])]
+#[case::comment("    // crate::records does it", &[])]
+fn topics_in_the_wrong_order_are_found(#[case] code: &str, #[case] expected: &[&str]) {
+    assert_eq!(later_topics(Path::new("access/rights.rs"), code), expected);
+}
+
+#[rstest]
+#[case::file_of_a_topic("access.rs", "use crate::records::texts;", &["records"])]
+#[case::parent_of_a_file("access.rs", "use super::records::texts;", &["records"])]
+#[case::parent_of_a_folder("access/mod.rs", "use super::{auth, records};", &["records"])]
+#[case::parent_of_the_parent("access/rights.rs", "use super::super::records::texts;", &["records"])]
+#[case::same_name_in_the_topic("access/rights.rs", "use super::records::texts;", &[])]
+#[case::no_topic("db.rs", "use crate::records::texts;", &[])]
+fn topics_are_found_from_every_file(
+    #[case] file: &str,
+    #[case] code: &str,
+    #[case] expected: &[&str],
+) {
+    assert_eq!(later_topics(Path::new(file), code), expected);
+}
+
+#[test]
+fn topics_use_only_those_before_them() -> Result<()> {
+    let database = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/myctx-database/src");
+    let files = files_in(&database)?;
+    anyhow::ensure!(!files.is_empty(), "no code in {}", database.display());
+    files.iter().try_for_each(|file| {
+        let later = later_topics(file.strip_prefix(&database)?, &fs::read_to_string(file)?);
+        anyhow::ensure!(
+            later.is_empty(),
+            "{} uses {later:?}, which come after its own topic",
+            file.display()
+        );
+        Ok(())
+    })
 }
 
 /// What all systems share must not know a single one of them. That belongs into the crate of the system.

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use sqlx::types::Json;
 
-use crate::access::Access;
+use crate::Database;
 use crate::access::rights::RecordChange;
 use crate::access::sharing::FileLeftOut;
 use crate::tx::UserTx;
@@ -148,7 +148,7 @@ pub enum RequestAnswer {
 /// What became of a request, for the assistant that made it. `None` for everybody else, and if it ended or never
 /// existed. This changes nothing.
 pub async fn request_answer(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
     id: QuestionUuid,
 ) -> Result<Option<RequestAnswer>, ServiceError> {
@@ -181,7 +181,7 @@ pub async fn request_answer(
 /// Which secret this request of the caller is about, if it is about one. This crate cannot know if the password manager
 /// still has it.
 pub async fn asked_secret(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
     id: QuestionUuid,
 ) -> Result<Option<AskedSecret>, ServiceError> {

@@ -111,7 +111,7 @@ async fn allowed_password(
     auth: &AuthUser,
     id: QuestionUuid,
 ) -> Result<CallToolResult, ServiceError> {
-    let answer = request_answer(&deps.access, &auth.caller, id)
+    let answer = request_answer(&deps.database, &auth.caller, id)
         .await?
         .ok_or_else(no_request)?;
     match answer {

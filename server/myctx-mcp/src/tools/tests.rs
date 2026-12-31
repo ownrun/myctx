@@ -46,7 +46,7 @@ fn test_file_options() -> FileOptions {
 pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
     ToolDeps {
         options: Arc::new(test_options()),
-        access: Access::new(pools.clone()),
+        database: Database::new(pools.clone()),
         records: Records::new(pools.clone(), Keys::default()),
         changes: Changes::new(pools.clone(), Keys::default(), 3),
         search: Search::new(Arc::default(), pools.clone(), Keys::default()),

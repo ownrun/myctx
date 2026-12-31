@@ -8,7 +8,7 @@ use myctx_types::{
 use sqlx::Row;
 use sqlx::types::Json;
 
-use crate::access::Access;
+use crate::Database;
 use crate::tx::UserTx;
 use crate::{RowEntityUuid, RowValidated, from_sqlx};
 
@@ -50,7 +50,7 @@ pub async fn my_accounts_in_tx(tx: &mut UserTx) -> Result<Vec<MyAccount>, Servic
 
 /// All accounts of the person for the calling assistant, also those that it may not use.
 pub async fn my_accounts(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
 ) -> Result<Result<Vec<MyAccount>, SeesNoAccounts>, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
@@ -80,7 +80,7 @@ pub struct AssistantSettings {
 
 /// The assistants of the person, the last seen first. An app that cannot be identified is not one of them.
 pub async fn assistant_settings(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
 ) -> Result<Vec<AssistantSettings>, ServiceError> {
     sqlx::query(
@@ -109,7 +109,7 @@ pub async fn assistant_settings(
 
 /// The person sets what assistants may do with an account. It does not change those with a setting of their own.
 pub async fn set_account_access(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
     account: ConnectedAccountUuid,
     access: AccountAccess,
@@ -131,7 +131,7 @@ pub async fn set_account_access(
 
 /// The person sets it for one assistant. Without a value the setting of the account counts again.
 pub async fn set_assistant_account(
-    Access { pools }: &Access,
+    Database { pools }: &Database,
     caller: &Caller,
     assistant: AgentId,
     account: ConnectedAccountUuid,

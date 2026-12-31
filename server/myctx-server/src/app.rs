@@ -7,7 +7,6 @@ use myctx_config::Config;
 use myctx_config::search::search_options;
 use myctx_connector_host::{ConnectedAccountsHandle, Connections};
 use myctx_database::Database;
-use myctx_database::access::Access;
 use myctx_database::db::DbPools;
 use myctx_database::self_check::check_connection;
 use myctx_identity::OAuthState;
@@ -42,7 +41,6 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         connected_accounts,
     } = components;
 
-    let access = Access::new(pools.clone());
     let records = Records::new(pools.clone(), keys.clone());
     let changes = Changes::new(pools.clone(), keys.clone(), config.server.trash_days);
     let search = Search::new(
@@ -54,7 +52,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let connections = Connections::new(pools.clone(), keys, crate::connectors::connectors());
     let mcp = myctx_mcp::streamable_http_service(ToolDeps {
         options: Arc::new(mcp_options(&config)?),
-        access: access.clone(),
+        database: database.clone(),
         records: records.clone(),
         changes: changes.clone(),
         search: search.clone(),
@@ -66,7 +64,6 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let has_stores = !config.files.stores.is_empty();
     myctx_web_server::router(WebServer {
         options: Arc::new(http_options(&config)),
-        access,
         records,
         changes,
         search,
