@@ -12,25 +12,21 @@ use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use sha2::{Digest, Sha256};
 
-use super::envelope::KeyFileError;
-use super::lcb2::{
+use super::*;
+use crate::crypto::envelope::KeyFileError;
+use crate::crypto::lcb2::{
     Lcb2Error, Lcb2FooterHeader, RangeError, encrypt_lcb2_record_with_nonce,
     parse_lcb2_footer_header, seal_lcb2_footer_with_nonce,
 };
-use super::session::{SessionKeyError, build_session_dek_aad, wrap_session_dek_with_nonce};
-use super::*;
+use crate::crypto::session::{SessionKeyError, build_session_dek_aad, wrap_session_dek_with_nonce};
 use crate::options::RecipientPolicy;
 
-fn test_store_id() -> StoreId {
-    StoreId::parse("01950a1b-0000-7000-8000-000000000001")
-        .ok()
-        .unwrap_or_else(StoreId::now_v7)
+fn test_store_id() -> Result<StoreId> {
+    Ok(StoreId::parse("01950a1b-0000-7000-8000-000000000001")?)
 }
 
-fn test_blob_id() -> BlobId {
-    BlobId::parse("01950a1b-0000-7000-8000-000000000099")
-        .ok()
-        .unwrap_or_else(BlobId::now_v7)
+fn test_blob_id() -> Result<BlobId> {
+    Ok(BlobId::parse("01950a1b-0000-7000-8000-000000000099")?)
 }
 
 /// A key or nonce for the fixed values. No byte is in it twice, so bytes in another order give other values.
@@ -66,7 +62,7 @@ fn make_runtime(store_id: StoreId, gen_id: u32, kek: GenerationKey) -> Result<St
 
 #[test]
 fn commitment_matches_domain_separated_preimage() -> Result<()> {
-    let store_id = StoreId::parse("01950a1b-0000-7000-8000-000000000001")?;
+    let store_id = test_store_id()?;
     let gen_id = 1u32;
     let gen_kek = [0x42u8; 32];
 
@@ -115,7 +111,7 @@ fn a_key_file_for_all_allowed_recipients_can_be_read() -> Result<()> {
     let recipients = (0..MAX_STORE_RECIPIENTS)
         .map(|_| AgeRecipient::try_new(age::pq::Identity::generate().to_public().to_string()))
         .collect::<Result<Vec<_>, _>>()?;
-    let (envelope, _key, _commitment) = GenKekEnvelope::generate(test_store_id(), u32::MAX)?;
+    let (envelope, _key, _commitment) = GenKekEnvelope::generate(test_store_id()?, u32::MAX)?;
     let file = encrypt_gen_kek_envelope(&envelope, &recipients, RecipientPolicy::PqRequired)?;
     assert!(file.len() <= MAX_GEN_ENVELOPE_BYTES, "{}", file.len());
     Ok(())
@@ -128,7 +124,7 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
     let r1 = AgeRecipient::try_new(id1.to_public().to_string())?;
     let r2 = AgeRecipient::try_new(id2.to_public().to_string())?;
 
-    let store_id = test_store_id();
+    let store_id = test_store_id()?;
     let (env, kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
     let ct = encrypt_gen_kek_envelope(&env, &[r1.clone(), r2], RecipientPolicy::PqRequired)?;
     // Two PQ stanzas + GREASE + payload fits comfortably in 3-5 KiB
@@ -200,7 +196,7 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
 
 #[test]
 fn deterministic_lcb2_vector_record_and_footer() -> Result<()> {
-    let store_id = StoreId::parse("01950a1b-0000-7000-8000-000000000001")?;
+    let store_id = test_store_id()?;
     let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000a1b2")?;
     let gen_id = 7u32;
     let gen_kek = fixed_generation_key()?;
@@ -281,7 +277,7 @@ fn deterministic_lcb2_vector_record_and_footer() -> Result<()> {
 
 /// A file as the code writes it, only with the fixed keys and nonces.
 fn write_file(blob_id: BlobId, contents: &[u8]) -> Result<Vec<u8>> {
-    let (store_id, gen_id) = (test_store_id(), 7);
+    let (store_id, gen_id) = (test_store_id()?, 7);
     let stream_key = derive_lcb2_stream_key(&fixed_file_key()?, blob_id)?;
     let blocks = contents.len().div_ceil(1 << 20).max(1);
     let mut file = (0..blocks).try_fold(Vec::new(), |mut file, index| {
@@ -333,7 +329,7 @@ fn empty_and_large_files_keep_their_bytes() -> Result<()> {
 /// Each of these numbers uses more bytes than the ones in the other saved values.
 #[test]
 fn large_numbers_keep_their_bytes() -> Result<()> {
-    let store_id = test_store_id();
+    let store_id = test_store_id()?;
     let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000a1b2")?;
     let (block, gen_id, size) = (0x0102, 0x0102_0304, 0x01_0203_0405);
     let (gen_kek, file_key) = (fixed_generation_key()?, fixed_file_key()?);
@@ -388,8 +384,8 @@ fn large_numbers_keep_their_bytes() -> Result<()> {
 #[case::one_mib_plus_one(1_048_577)]
 #[case::two_point_five_mib(2_621_440)]
 fn lcb2_roundtrip_and_offline_recover_sizes(#[case] size: usize) -> Result<()> {
-    let store_id = test_store_id();
-    let blob_id = test_blob_id();
+    let store_id = test_store_id()?;
+    let blob_id = test_blob_id()?;
     let gen_id = 1u32;
     let gen_kek = [0xABu8; 32];
     let runtime = make_runtime(store_id, gen_id, generation_key(gen_kek)?)?;
@@ -434,8 +430,8 @@ fn lcb2_roundtrip_and_offline_recover_sizes(#[case] size: usize) -> Result<()> {
 
 #[test]
 fn lcb2_rejects_tampering_reorder_truncation_extension_and_cross_domain() -> Result<()> {
-    let store_id = test_store_id();
-    let blob_id = test_blob_id();
+    let store_id = test_store_id()?;
+    let blob_id = test_blob_id()?;
     let gen_id = 1u32;
     let gen_kek = [0x5Au8; 32];
     let runtime = make_runtime(store_id, gen_id, generation_key(gen_kek)?)?;
@@ -539,12 +535,51 @@ fn lcb2_rejects_tampering_reorder_truncation_extension_and_cross_domain() -> Res
     Ok(())
 }
 
+#[test]
+fn offline_recovery_names_the_damaged_block() -> Result<()> {
+    let mut file = write_file(test_blob_id()?, &vec![7; (2 << 20) + 1])?;
+    file[LCB2_FULL_RECORD_BYTES as usize + 40] ^= 0x01;
+    let key = Arc::new(fixed_generation_key()?);
+    let recovered = decrypt_lcb2_reader_to_writer(
+        &mut Cursor::new(file),
+        &mut Vec::new(),
+        test_store_id()?,
+        test_blob_id()?,
+        |_| Ok(key),
+    );
+    assert!(matches!(recovered, Err(Lcb2Error::Record { index: 1, .. })));
+    Ok(())
+}
+
+#[rstest]
+#[case::nothing(0)]
+#[case::one_byte_less(199)]
+fn a_file_too_short_for_a_block_and_a_footer_is_refused(#[case] length: usize) -> Result<()> {
+    let file = vec![0; length];
+    let runtime = make_runtime(test_store_id()?, 7, fixed_generation_key()?)?;
+    assert!(matches!(
+        decrypt_lcb2_bytes(&file, &runtime, test_blob_id()?, None, None),
+        Err(Lcb2Error::TooShort(found)) if found == length as u64
+    ));
+
+    let key = Arc::new(fixed_generation_key()?);
+    let recovered = decrypt_lcb2_reader_to_writer(
+        &mut Cursor::new(file),
+        &mut Vec::new(),
+        test_store_id()?,
+        test_blob_id()?,
+        |_| Ok(key),
+    );
+    assert!(matches!(recovered, Err(Lcb2Error::TooShort(found)) if found == length as u64));
+    Ok(())
+}
+
 #[rstest]
 #[case::too_short(39)]
 #[case::too_long(1_048_617)]
 fn a_record_of_a_wrong_length_is_refused(#[case] length: usize) -> Result<()> {
-    let stream_key = derive_lcb2_stream_key(&fixed_file_key()?, test_blob_id())?;
-    let aad = build_record_aad(test_store_id(), 1, test_blob_id(), 0, true);
+    let stream_key = derive_lcb2_stream_key(&fixed_file_key()?, test_blob_id()?)?;
+    let aad = build_record_aad(test_store_id()?, 1, test_blob_id()?, 0, true);
     assert!(matches!(
         decrypt_lcb2_record(&stream_key, &aad, &vec![0; length]),
         Err(Lcb2Error::RecordLength(found)) if found == length
@@ -589,6 +624,10 @@ fn lcb2_range_plan_matches_rfc_boundary_table() -> Result<()> {
     assert_eq!((p5.ct_start, p5.ct_end), (0, 39));
     assert!(p5.is_full_span);
 
+    // An end after the file means its last byte
+    let p6 = plan_lcb2_range(10, 3, Some(99))?;
+    assert_eq!((p6.end_inclusive, p6.content_length), (9, 7));
+
     // Past EOF rejected
     assert!(matches!(
         plan_lcb2_range(2_500_000, 2_500_000, Some(2_500_099)),
@@ -607,8 +646,8 @@ fn lcb2_range_plan_matches_rfc_boundary_table() -> Result<()> {
 
 #[test]
 fn session_dek_wrap_unwrap_and_tamper_aad_rejection() -> Result<()> {
-    let store_id = test_store_id();
-    let blob_id = test_blob_id();
+    let store_id = test_store_id()?;
+    let blob_id = test_blob_id()?;
     let gen_id = 3u32;
     let gen_kek_bytes = [0x3Cu8; 32];
     let gen_kek = generation_key(gen_kek_bytes)?;
@@ -713,7 +752,7 @@ fn session_dek_wrap_unwrap_and_tamper_aad_rejection() -> Result<()> {
 /// An upload can go on after an update of the server, so both values are read by newer versions.
 #[test]
 fn the_state_of_an_upload_keeps_its_bytes() -> Result<()> {
-    let store_id = test_store_id();
+    let store_id = test_store_id()?;
     let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000c5d6")?;
     let (gen_kek, file_key, size) = (fixed_generation_key()?, fixed_file_key()?, 5_242_980);
     let nonce = fixed_nonce(0);
@@ -854,7 +893,7 @@ fn sha256_checkpoint_rejects_invalid_length_version_and_corrupt_state() {
 fn the_envelope_of_a_generation_key_keeps_its_text() -> Result<()> {
     let text = r#"{"version":3,"store_id":"01950a1b-0000-7000-8000-000000000001","gen_id":7,"algorithm":"lcb2-xchacha20poly1305-v1","created_at":"2026-12-10T09:00:00.123456789Z","kek_b64":"AxQlNkdYaXqLnK2+z+DxAhMkNUZXaHmKm6y9zt/wARI="}"#;
     let gen_kek = fixed_generation_key()?;
-    let mut written = GenKekEnvelope::new(test_store_id(), 7, &gen_kek)?;
+    let mut written = GenKekEnvelope::new(test_store_id()?, 7, &gen_kek)?;
     written.created_at = "2026-12-10T09:00:00.123456789Z".parse()?;
     assert_eq!(serde_json::to_string(&written)?, text);
     let read: GenKekEnvelope = serde_json::from_str(text)?;
@@ -877,7 +916,7 @@ fn an_error_about_a_damaged_key_does_not_show_it() -> Result<()> {
         &identity.to_string().expose_secret().into(),
         ClassicalKeys::Refused,
     )?;
-    let store_id = test_store_id();
+    let store_id = test_store_id()?;
     let key = "AxQlNkdYaXqLnK2+z+DxAhMkNUZXaHmKm6y9zt/wARI=";
     let algorithm = "lcb2-xchacha20poly1305-v1";
     let contents = |version: &str, algorithm: &str, key: &str| {
