@@ -101,17 +101,18 @@ pub struct EmbeddingDimensions(usize);
 
 #[nutype(
     const_fn,
-    validate(with = seconds::<10, NO_MAX>, error = TimeOutsideLimit),
-    derive(Debug, Clone, Copy, Deserialize)
-)]
-pub struct PollTick(#[serde(deserialize_with = "deserialize_duration")] Duration);
-
-#[nutype(
-    const_fn,
     validate(with = seconds::<MINUTE, DAY>, error = TimeOutsideLimit),
     derive(Debug, Clone, Copy, Deserialize)
 )]
 pub struct PollInterval(#[serde(deserialize_with = "deserialize_duration")] Duration);
+
+/// Well below a minute: after that time without a look, a worker with another model takes over the queue for vectors.
+#[nutype(
+    const_fn,
+    validate(with = seconds::<1, 30>, error = TimeOutsideLimit),
+    derive(Debug, Clone, Copy, Deserialize)
+)]
+pub struct WorkerPollInterval(#[serde(deserialize_with = "deserialize_duration")] Duration);
 
 #[nutype(
     const_fn,
@@ -305,7 +306,6 @@ mod tests {
 
     #[test]
     fn a_unit_smaller_than_the_limit_does_not_round() {
-        assert!(PollTick::try_new(Duration::from_millis(9_999)).is_err());
         assert!(StatementTimeout::try_new(Duration::from_micros(999)).is_err());
         assert!(S3RequestTimeout::try_new(Duration::from_nanos(1)).is_ok());
     }

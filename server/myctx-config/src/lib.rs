@@ -56,17 +56,17 @@ pub use secrets::{
     refuse_old_name,
 };
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 pub use server::{DEFAULT_ALLOWED_ORIGINS, OriginsBase, ServerConfig, ServerOriginsConfig};
 
 use crate::auth::{RawAuthConfig, resolve_raw_auth};
 use crate::defaults::{
     default_connectors_max_connected_accounts_per_user, default_connectors_max_initial_messages,
     default_connectors_max_message_bytes, default_connectors_poll_interval,
-    default_connectors_poll_tick,
+    default_worker_poll_interval,
 };
 use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
-use crate::limits::{ConnectedAccountsPerUser, MessageBytes, PollTick};
+use crate::limits::{ConnectedAccountsPerUser, MessageBytes, WorkerPollInterval};
 use crate::secrets::missing_s3_creds_message;
 use crate::server::{RawServerConfig, resolve_raw_server};
 
@@ -98,6 +98,7 @@ pub struct Config {
     pub auth: AuthConfig,
     pub files: FilesConfig,
     pub connectors: ConnectorsConfig,
+    pub worker: WorkerConfig,
     pub embeddings: EmbeddingsConfig,
     pub quotas: QuotasConfig,
     pub secrets: RuntimeSecrets,
@@ -115,6 +116,8 @@ struct RawConfig {
     plugins: Option<ConnectorsConfig>,
     sources: Option<ConnectorsConfig>,
     #[serde(default)]
+    worker: WorkerConfig,
+    #[serde(default)]
     embeddings: EmbeddingsConfig,
     #[serde(default)]
     quotas: QuotasConfig,
@@ -125,8 +128,8 @@ struct RawConfig {
 pub struct ConnectorsConfig {
     /// Without a value, connected accounts are on as soon as the database has a key.
     pub enabled: Option<bool>,
-    #[serde(default = "default_connectors_poll_tick")]
-    pub poll_tick: PollTick,
+    /// Older versions had it.
+    poll_tick: Option<IgnoredAny>,
     #[serde(default = "default_connectors_poll_interval")]
     pub default_poll_interval: PollInterval,
     #[serde(default = "default_connectors_max_message_bytes")]
@@ -154,12 +157,28 @@ impl Default for ConnectorsConfig {
     fn default() -> Self {
         Self {
             enabled: None,
-            poll_tick: default_connectors_poll_tick(),
+            poll_tick: None,
             default_poll_interval: default_connectors_poll_interval(),
             max_message_bytes: default_connectors_max_message_bytes(),
             max_initial_messages: default_connectors_max_initial_messages(),
             max_connected_accounts_per_user: default_connectors_max_connected_accounts_per_user(),
             allowed_private_hosts: Vec::new(),
+        }
+    }
+}
+
+/// For the background jobs, in `myctx worker` and with `myctx serve --with-worker`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkerConfig {
+    /// Between two looks into a queue when nothing is due.
+    pub poll_interval: WorkerPollInterval,
+}
+
+impl Default for WorkerConfig {
+    fn default() -> Self {
+        Self {
+            poll_interval: default_worker_poll_interval(),
         }
     }
 }
@@ -184,7 +203,13 @@ fn one_table(
             "the configuration has both {one} and {other}. [plugins] and [sources] are old names of [connectors], so keep only one of them"
         );
     }
-    Ok(first.map(|(_, table)| table).unwrap_or_default())
+    let (name, connectors) = first.unwrap_or_else(|| ("[connectors]", ConnectorsConfig::default()));
+    if connectors.poll_tick.is_some() {
+        tracing::warn!(
+            "poll_tick in {name} is ignored, so remove it. The worker has poll_interval in [worker]"
+        );
+    }
+    Ok(connectors)
 }
 
 struct ConfigToml {
@@ -305,6 +330,7 @@ impl Config {
             auth,
             files,
             connectors: one_table(raw.connectors, raw.plugins, raw.sources)?,
+            worker: raw.worker,
             embeddings: raw.embeddings,
             quotas: raw.quotas,
             secrets,

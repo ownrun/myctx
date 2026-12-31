@@ -563,7 +563,7 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
             alice.set_sensitive(&file.to_string(), false).await?;
         }
         while (Extractor { embeddings: true })
-            .index_next(&env.pools, &env.signals, store)
+            .index_next(&env.pools, store)
             .await?
         {}
         let text: Option<String> = sqlx::query_scalar(

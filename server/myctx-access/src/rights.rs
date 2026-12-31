@@ -115,12 +115,6 @@ pub struct ChangedRecords<F> {
     pub files_left_out: Vec<F>,
 }
 
-impl<F> ChangedRecords<F> {
-    pub fn changed(&self) -> bool {
-        self.records.iter().any(|record| record.changed)
-    }
-}
-
 /// A record of the caller as it is now.
 #[derive(Debug)]
 pub struct OwnedRecord {

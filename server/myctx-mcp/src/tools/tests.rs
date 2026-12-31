@@ -6,7 +6,6 @@ use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_connector_host::ConnectedAccountSyncEngine;
 use myctx_connector_host::options::SyncOptions;
-use myctx_records::signals::Signals;
 use myctx_sealing::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::FileStore;
@@ -45,12 +44,11 @@ fn test_file_options() -> FileOptions {
 }
 
 pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
-    let signals = Signals::default();
     ToolDeps {
         options: Arc::new(test_options()),
         access: Access::new(pools.clone()),
-        records: Records::new(pools.clone(), Keys::default(), signals.clone()),
-        changes: Changes::new(pools.clone(), Keys::default(), signals.clone(), 3),
+        records: Records::new(pools.clone(), Keys::default()),
+        changes: Changes::new(pools.clone(), Keys::default(), 3),
         search: Search::new(Arc::default(), pools.clone(), Keys::default()),
         connections: Connections::new(
             pools.clone(),
@@ -61,7 +59,6 @@ pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
             Arc::new(test_file_options()),
             pools.clone(),
             Keys::default(),
-            signals,
             FileStore::new(blobs),
         )),
         connected_accounts: None,
@@ -71,7 +68,6 @@ pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
 pub fn with_accounts(deps: ToolDeps, pools: DbPools) -> ToolDeps {
     let sync = Arc::new(ConnectedAccountSyncEngine::new(
         SyncOptions {
-            poll_tick: Duration::from_secs(11),
             max_message_bytes: 100_000,
             max_blob_bytes: 1_000_000,
             max_connected_accounts_per_user: 2,
@@ -79,7 +75,6 @@ pub fn with_accounts(deps: ToolDeps, pools: DbPools) -> ToolDeps {
         },
         pools,
         Keys::default(),
-        Signals::default(),
         deps.transfers.store().clone(),
         myctx_connector_host::Connectors::new([]),
     ));

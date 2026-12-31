@@ -1,6 +1,6 @@
 # Lock in the database, and store files so that they need no lock
 
-**Accepted.** The code works like this, except for [syncs](#5-what-is-left).
+**Accepted.** The code works like this.
 
 ## 1. Context
 
@@ -51,7 +51,7 @@ A transaction takes only the locks it needs, and skips the rest:
 | 6 | Records | By ID |
 | 7 | Versions of a record, then the rows that say what it was imported from | |
 | 8 | Approvals | By ID |
-| 9 | The row of a connected account. The sync only adds new records while it holds it | |
+| 9 | The row of a connected account, then who syncs it. The sync only adds new records while it holds the row | |
 | 10 | The counter for stored bytes. One lock for the whole server | |
 | 11 | Jobs for search by meaning | By model, then record |
 | 12 | Jobs for the text of files | By record |
@@ -82,6 +82,9 @@ Never hold a database lock or a connection while waiting for a mail server, a st
 a model. Save a claim with an end time, do the work, and check the claim in the
 transaction that saves the result. If a server stops, another one takes over when
 the claim ends.
+
+Taking the claim of a sync changes the revision of the connected account. The sync compares that
+revision when it loads the account and in each save, which also covers changes by the owner in the meantime.
 
 ### 2.3 Stored contents
 
@@ -136,6 +139,3 @@ at once succeeds.
 
 The [order of locks](#order-of-locks) is the one of [decision 0019](0019-standalone-files.md). Tests
 let two people change the same record, and let the clean-up run at the same time.
-
-**Syncs** still hold a connection for their lock.
-[#295](https://github.com/ownrun/myctx/pull/295) replaces it with a claim.

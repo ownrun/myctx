@@ -19,11 +19,7 @@ use crate::texts::{RowSealed as _, key_error, text};
 /// Make records sensitive or ordinary, all or none, as an owner of each. An assistant can only make them sensitive.
 /// The files that are left out are those on the records that stay ordinary.
 pub async fn set_sensitive(
-    Records {
-        pools,
-        keys,
-        signals,
-    }: &Records,
+    Records { pools, keys }: &Records,
     caller: &Caller,
     records: &RecordsToChange,
     sensitive: bool,
@@ -37,9 +33,6 @@ pub async fn set_sensitive(
         files_left_out.retain(|file| !file.record.sensitive);
     }
     tx.commit().await?;
-    if !sensitive {
-        signals.wake_file_indexing();
-    }
     Ok(ChangedRecords {
         records: changes,
         files_left_out,

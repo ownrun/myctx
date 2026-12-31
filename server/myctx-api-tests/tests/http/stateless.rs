@@ -10,7 +10,6 @@ use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_caller::Caller;
 use myctx_config::{DbRole, PoolConnections};
 use myctx_records::files::place::UploadPlace;
-use myctx_records::signals::Signals;
 use myctx_sealing::Keys;
 use myctx_server::options::pool_options;
 use myctx_server::{ServerComponents, build_app};
@@ -42,7 +41,6 @@ fn replica_app(
         config: env.config.clone(),
         pools: pools.clone(),
         keys: keys.clone(),
-        signals: Signals::default(),
         oauth: env.oauth.clone(),
         files: files.clone(),
         connected_accounts: None,
@@ -60,7 +58,6 @@ async fn replica(env: &TestServer) -> anyhow::Result<(Arc<FilesState>, DbPools, 
         Arc::new(options),
         pools.clone(),
         keys.clone(),
-        Signals::default(),
         Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),
     );
     Ok((Arc::new(state), pools, keys))
@@ -385,7 +382,6 @@ async fn shared_state(
         env.files.transfers.options().clone(),
         env.pools.clone(),
         env.keys.clone(),
-        env.signals.clone(),
         env.blobs.clone(),
     );
     let abandoned = issuer.reserve_upload(&token).await?;

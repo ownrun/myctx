@@ -299,7 +299,9 @@ async fn a_connection_keeps_nothing_for_its_next_user() -> Result<()> {
             .await?;
         assert_eq!(left().await?, clean);
 
-        drop(pools.try_session_lock(42).await?.context("not free")?);
+        sqlx::query("SELECT pg_advisory_lock(42)")
+            .execute(pools.system())
+            .await?;
         // It gets the same connection, so that one is back in the pool.
         left().await?;
         let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(42)")
@@ -341,10 +343,6 @@ async fn a_lock_is_the_one_that_sql_takes_by_the_same_name() -> Result<()> {
         assert!(free("garden", 7).await?);
         assert!(free("house", 0).await?);
 
-        let held = pools.try_session_lock(42).await?.context("not free")?;
-        assert!(pools.try_session_lock(42).await?.is_none());
-        held.release().await;
-        assert!(pools.try_session_lock(42).await?.is_some());
         pools.close().await;
         Ok(())
     })

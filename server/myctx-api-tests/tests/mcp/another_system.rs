@@ -423,7 +423,6 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
         sync_options(&env.config),
         env.pools.clone(),
         env.keys.clone(),
-        env.signals.clone(),
         env.files.transfers.store().clone(),
         connected_accounts,
     );

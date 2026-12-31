@@ -27,15 +27,15 @@ use subtle::ConstantTimeEq as _;
 use tracing::Instrument as _;
 use uuid::Uuid;
 
-use super::FileTransfers;
-use super::UploadCompletion;
-use super::types::{
+use crate::capability::UploadToken;
+use crate::error::{UploadError, UploadErrorCode};
+use crate::multipart::FileTransfers;
+use crate::multipart::UploadCompletion;
+use crate::multipart::types::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartStatusResponse,
     SessionAccessRow, UploadSessionRow, is_definite_business_rejection, load_completed_parts,
     parse_place, parse_session_row, plan_multipart_upload, upload_lock,
 };
-use crate::capability::UploadToken;
-use crate::error::{UploadError, UploadErrorCode};
 use crate::security::extract_and_validate_filename;
 use crate::upload::commit_multipart_upload;
 
@@ -1183,7 +1183,6 @@ impl FileTransfers {
         let commit_res = commit_multipart_upload(
             &self.pools,
             &self.keys,
-            &self.signals,
             &publisher,
             NewContents {
                 place: session.place.clone(),

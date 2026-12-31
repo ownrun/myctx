@@ -387,7 +387,7 @@ can take minutes:
 A queue is a table in PostgreSQL. The transaction that makes the work also adds
 the job, so neither exists without the other. A job has IDs and times,
 never a text, and people cannot read these tables. Jobs for vectors exist only while somebody is enrolled. The worker
-[looks for jobs every two seconds](0007-stateless-server.md#23-how-does-indexing-recover).
+[looks for jobs by itself](0007-stateless-server.md#23-how-does-indexing-recover).
 
 ```mermaid
 sequenceDiagram

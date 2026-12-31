@@ -9,7 +9,6 @@ use myctx_config::search::search_options;
 use myctx_config::stores;
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
 use myctx_identity::OAuthState;
-use myctx_records::signals::Signals;
 use myctx_sealing::Keys;
 use myctx_search::options::EmbeddingMode;
 use myctx_transactions::db::DbPools;
@@ -92,7 +91,6 @@ struct Runtime {
     config: Arc<Config>,
     pools: DbPools,
     keys: Keys,
-    signals: Signals,
     enabled_users: Vec<EnabledUser>,
     oauth: Arc<OAuthState>,
     files: Arc<FilesState>,
@@ -126,12 +124,10 @@ impl Runtime {
         }
         let config = Arc::new(config);
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
-        let signals = Signals::default();
         let files = Arc::new(FilesState::with_registry(
             Arc::new(file_options(&config)),
             pools.clone(),
             keys.clone(),
-            signals.clone(),
             store_registry,
         ));
         let sync = if config.connectors.are_on(keys.id().is_some()) {
@@ -139,7 +135,6 @@ impl Runtime {
                 sync_options(&config),
                 pools.clone(),
                 keys.clone(),
-                signals.clone(),
                 files.transfers.store().clone(),
                 connectors(),
             )))
@@ -150,7 +145,6 @@ impl Runtime {
             config,
             pools,
             keys,
-            signals,
             enabled_users,
             oauth,
             files,
@@ -160,29 +154,25 @@ impl Runtime {
 
     /// Start all work that no request waits for.
     fn spawn_jobs(&self, shutdown: &watch::Receiver<bool>) -> Result<JoinSet<()>> {
-        let Self {
-            config,
-            pools,
-            signals,
-            ..
-        } = self;
+        let Self { config, pools, .. } = self;
         let search = search_options(config);
         let embeddings_on = search.mode != EmbeddingMode::Off;
+        let poll_interval = config.worker.poll_interval.into_inner();
         let mut jobs = JoinSet::new();
         let extractor = myctx_search::text::Extractor {
             embeddings: embeddings_on,
         };
         jobs.spawn(extractor.run(
             pools.clone(),
-            signals.clone(),
             self.files.transfers.store().clone(),
+            poll_interval,
             shutdown.clone(),
         ));
         if embeddings_on {
             jobs.spawn(myctx_search::embeddings::run_indexer(
                 search,
                 pools.clone(),
-                signals.clone(),
+                poll_interval,
                 shutdown.clone(),
             ));
         }
@@ -199,7 +189,10 @@ impl Runtime {
                 .run_background_sweeper(Duration::from_secs(3600), shutdown.clone()),
         );
         if let Some(sync) = &self.sync {
-            jobs.spawn(sync.clone().run_background_loop(shutdown.clone()));
+            jobs.spawn(
+                sync.clone()
+                    .run_background_loop(poll_interval, shutdown.clone()),
+            );
         }
         Ok(jobs)
     }
@@ -275,7 +268,6 @@ pub async fn serve(
         config,
         pools,
         keys,
-        signals,
         enabled_users,
         oauth,
         files,
@@ -287,10 +279,9 @@ pub async fn serve(
         config: config.clone(),
         pools: pools.clone(),
         keys,
-        signals,
         oauth,
         files,
-        connected_accounts: sync.map(|sync| ConnectedAccountsHandle { sync }),
+        connected_accounts: sync.clone().map(|sync| ConnectedAccountsHandle { sync }),
     })?;
 
     let bind_addr = config.server.bind_addr;
@@ -321,6 +312,9 @@ pub async fn serve(
 
     shutdown_tx.send_replace(true);
     finish_jobs(jobs).await;
+    if let Some(sync) = sync {
+        sync.give_back_claims().await;
+    }
 
     tracing::info!("draining database pools");
     pools.close().await;

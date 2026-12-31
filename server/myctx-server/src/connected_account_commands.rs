@@ -17,7 +17,6 @@ use myctx_connector_host::{
 use myctx_connector_imap::{
     ImapTransport as _, LiveImapTransport, check_login, settings_of, validate_and_normalize,
 };
-use myctx_records::signals::Signals;
 use myctx_records::texts::key_error;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::FileStore;
@@ -52,27 +51,41 @@ async fn start_engine() -> Result<(DbPools, ConnectedAccountSyncEngine)> {
         sync_options(&config),
         pools.clone(),
         keys,
-        Signals::default(),
         store,
         connectors(),
     );
     Ok((pools, engine))
 }
 
+/// Run `sync` until `stop`, then let others sync these connected accounts.
+async fn sync_until<T>(
+    stop: impl Future<Output = ()>,
+    pools: &DbPools,
+    engine: &ConnectedAccountSyncEngine,
+    sync: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let synced = tokio::select! {
+        synced = sync => synced,
+        () = stop => Err(anyhow::anyhow!("stopped before the end, run it again to go on")),
+    };
+    engine.give_back_claims().await;
+    pools.close().await;
+    synced
+}
+
 pub async fn sync_connected_account(
     connected_account_id: ConnectedAccountUuid,
+    stop: impl Future<Output = ()>,
 ) -> Result<SyncOutcome> {
     let (pools, engine) = start_engine().await?;
-    let outcome = engine
-        .sync_connected_account_by_id(connected_account_id)
-        .await?;
-    pools.close().await;
-    Ok(outcome)
+    let sync = Box::pin(engine.sync_connected_account_by_id(connected_account_id));
+    sync_until(stop, &pools, &engine, sync).await
 }
 
 /// Sync all enabled connected accounts that find new items, or those of one person by ID or name. The number counts the ones that could not be loaded.
 pub async fn sync_connected_accounts(
     user: Option<&str>,
+    stop: impl Future<Output = ()>,
 ) -> Result<(Vec<(ConnectedAccountRecord, Result<SyncOutcome>)>, usize)> {
     let (pools, engine) = start_engine().await?;
     let user_filter = match user {
@@ -94,9 +107,8 @@ pub async fn sync_connected_accounts(
         }
         None => None,
     };
-    let synced = engine.sync_all_enabled(user_filter).await?;
-    pools.close().await;
-    Ok(synced)
+    let sync = Box::pin(engine.sync_all_enabled(user_filter));
+    sync_until(stop, &pools, &engine, sync).await
 }
 
 /// An IMAP connected account as a person typed it. Nothing is checked yet.

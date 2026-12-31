@@ -43,13 +43,13 @@ use myctx_types::{
 };
 use serde::de::DeserializeOwned;
 
-use self::input::{
+use crate::ConsoleState;
+use crate::access::agents::parse_agent_id;
+use crate::connected_accounts::input::{
     ConnectedAccountPayload, parse_connected_account_payload, parse_item_import, parse_item_search,
     preview_limit,
 };
-use self::views::{feed_view, imported_view, preview_view};
-use crate::ConsoleState;
-use crate::access::agents::parse_agent_id;
+use crate::connected_accounts::views::{feed_view, imported_view, preview_view};
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
 use crate::http::{ApiErr, ApiResult, api_error, api_json, bad_request, parse_json, parse_uuid};
@@ -458,9 +458,6 @@ async fn post_api_toggle_connected_account(
         return Err(connected_account_not_found());
     };
     sync.invalidate_feed_cache(session.user_id);
-    if enabled {
-        sync.wake_scheduler();
-    }
     Ok(api_json(
         StatusCode::OK,
         &ConnectedAccountToggleResponse { enabled },

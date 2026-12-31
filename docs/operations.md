@@ -75,9 +75,11 @@ Two programs work in the background: the worker and the daily clean-up.
 Search by words is not on this list, because [the save itself](architecture.md#save-and-worker) prepares it. The worker needs the same configuration, secrets and file stores as the server. `myctx serve` does none of this.
 
 - **Compose and systemd:** the worker is its own service, `worker` or `myctx-worker.service`.
-- **One process for server and worker:** run `myctx serve --with-worker`. The image does this unless you give it another command, so the one-click installations have no `worker` service.
+- **One process for server and worker:** run `myctx serve --with-worker`. It runs the same jobs with the same settings. The image does this unless you give it another command, so the one-click installations have no `worker` service.
 
 Without a worker, people can still sign in, save, open files and use keyword search. New documents are found by every word, but do not reach semantic search. New files are not searchable by content, and connected accounts sync only on request.
+
+An idle worker looks for new work in PostgreSQL every two seconds. To change that, set `poll_interval` in `[worker]` of [`config.toml`](../self-hosting/config.toml), from `1s` to `30s`. With a longer time, new work waits longer.
 
 You can run several workers. They share the work through PostgreSQL. Together, all servers and workers must stay within the connection limit of the `myctx_mcp` role. Each can open `db_max_connections` plus `db_file_pool_connections`. With the defaults, one server and one worker fit. For more, lower these settings or [raise the limit](decisions/0010-database-setup.md#4-consequences).
 

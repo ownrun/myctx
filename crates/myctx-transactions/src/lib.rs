@@ -12,7 +12,7 @@
 //!
 //! It talks to PostgreSQL, because only a connection can have these rights. It logs what the answer of [`from_sqlx`]
 //! leaves out: that the database is down, which column cannot be read, or an error that has no answer of its own. It
-//! also logs a failure to undo or unlock.
+//! also logs a failure to undo.
 //!
 //! It promises that a disabled account gets no transaction, and that the next user of a connection has none of the
 //! rights of the last one.

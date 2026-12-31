@@ -1,8 +1,8 @@
 mod cache;
+mod claim;
 mod feed;
 mod import;
 mod item;
-mod locks;
 mod management;
 mod passwords;
 mod scheduler;
@@ -10,7 +10,6 @@ mod scheduler;
 mod tests;
 mod types;
 
-use std::collections::HashSet;
 use std::sync::Mutex;
 
 use anyhow::Result;
@@ -22,7 +21,6 @@ use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_connector_api::{Connection, Connector, ConnectorError, ItemRef, Items, Limits, Login};
 use myctx_records::Records;
 use myctx_records::imports::ImportLink;
-use myctx_records::signals::Signals;
 use myctx_sealing::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::FileStore;
@@ -31,7 +29,6 @@ pub use passwords::{
     ITEM_CHANGED, ListedSecret, PasswordAnswer, PasswordForAssistant, PasswordRequest,
     SavedPasswordList,
 };
-use tokio::sync::Notify;
 pub use types::{
     ConnectedAccountImportStats, ConnectedAccountImportedEmailSummary, ConnectedAccountsHandle,
     EmailFeedConnectedAccountStatus, EmailFeedCounts, EmailFeedHit, EmailFeedOutcome,
@@ -39,14 +36,15 @@ pub use types::{
     ImportOutcome, ImportRequest, Original, PreviewOutcome, SyncAuditContext, SyncOutcome,
 };
 
-use self::cache::{
-    FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
-};
 use crate::options::SyncOptions;
 use crate::store::{
     AuditEvent, ConnectedAccountAuditAction, ConnectedAccountRecord, get_user_connected_account,
     insert_audit_event, undismiss_triage_key,
 };
+use crate::sync::cache::{
+    FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
+};
+use crate::sync::claim::SyncClaims;
 use crate::{Connections, Connectors, service_error};
 
 /// The app that the history shows for a sync.
@@ -67,30 +65,19 @@ pub struct ConnectedAccountSyncEngine {
     options: SyncOptions,
     pools: DbPools,
     keys: Keys,
-    signals: Signals,
     connections: Connections,
     records: Records,
     store: FileStore,
     limits: Limits,
-    in_flight: Mutex<HashSet<ConnectedAccountUuid>>,
     feed_cache: Mutex<FeedHeaderCache>,
-    wake: Notify,
+    claims: SyncClaims,
 }
 
 impl ConnectedAccountSyncEngine {
-    fn wake_after_import(&self, has_files: bool) {
-        if has_files {
-            self.signals.wake_file_indexing();
-        } else {
-            self.signals.wake_embeddings();
-        }
-    }
-
     pub fn new(
         options: SyncOptions,
         pools: DbPools,
         keys: Keys,
-        signals: Signals,
         store: FileStore,
         systems: Connectors,
     ) -> Self {
@@ -102,18 +89,16 @@ impl ConnectedAccountSyncEngine {
             },
             options,
             connections: Connections::new(pools.clone(), keys.clone(), systems),
-            records: Records::new(pools.clone(), keys.clone(), signals.clone()),
+            records: Records::new(pools.clone(), keys.clone()),
+            claims: SyncClaims::new(pools.clone()),
             pools,
             keys,
-            signals,
             store,
-            in_flight: Mutex::new(HashSet::new()),
             feed_cache: Mutex::new(FeedHeaderCache::new(
                 FEED_CACHE_TTL,
                 FEED_CACHE_MAX_GLOBAL,
                 FEED_CACHE_MAX_PER_OWNER,
             )),
-            wake: Notify::new(),
         }
     }
 
@@ -144,10 +129,6 @@ impl ConnectedAccountSyncEngine {
     /// Names the data key in the log.
     pub fn key_id(&self) -> Option<String> {
         self.keys.id()
-    }
-
-    pub fn wake_scheduler(&self) {
-        self.wake.notify_one();
     }
 
     async fn record_audit(

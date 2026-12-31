@@ -9,7 +9,6 @@ use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
-use myctx_records::signals::Signals;
 use myctx_sealing::Keys;
 use myctx_transactions::db::DbPools;
 use myctx_transfers::security::resolve_and_enforce_upload_policy;
@@ -734,7 +733,6 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         Arc::new(test_file_options()),
         failing_pools,
         Keys::default(),
-        Signals::default(),
         FileStore::new(blobs.clone()),
     );
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]

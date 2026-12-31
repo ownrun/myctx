@@ -3174,6 +3174,7 @@ dependencies = [
  "sha2 0.11.3",
  "sqlx",
  "tokio",
+ "tokio-util",
  "tracing",
  "uuid",
 ]
@@ -3479,7 +3480,6 @@ dependencies = [
  "sha2 0.11.3",
  "sqlx",
  "thiserror 2.0.24",
- "tokio",
  "tracing",
  "uuid",
 ]
@@ -3705,7 +3705,6 @@ dependencies = [
  "myctx-connector-paperless",
  "myctx-identity",
  "myctx-net-guard",
- "myctx-records",
  "myctx-schema",
  "myctx-schema-tests",
  "myctx-sealing",
@@ -6015,6 +6014,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",

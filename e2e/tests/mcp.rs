@@ -82,7 +82,7 @@ async fn an_uploaded_file_can_be_searched_and_downloaded(
     let contents = "Lee brings the spare lantern.";
     let file = upload(&agent, &id, "packing.txt", contents).await?;
 
-    // The background worker reads new files every 30 seconds.
+    // The background worker looks for new files by itself.
     let indexed = async {
         while search(&agent, "lantern").await? != [file.clone()] {
             tokio::time::sleep(Duration::from_secs(1)).await;

@@ -14,14 +14,11 @@ pub mod files;
 pub mod imports;
 pub mod quotas;
 pub mod sensitive;
-pub mod signals;
 pub mod texts;
 pub mod trash;
 
 use myctx_sealing::Keys;
 use myctx_transactions::db::DbPools;
-
-use self::signals::Signals;
 
 /// The documents and files.
 ///
@@ -30,15 +27,10 @@ use self::signals::Signals;
 pub struct Records {
     pools: DbPools,
     keys: Keys,
-    signals: Signals,
 }
 
 impl Records {
-    pub fn new(pools: DbPools, keys: Keys, signals: Signals) -> Self {
-        Self {
-            pools,
-            keys,
-            signals,
-        }
+    pub fn new(pools: DbPools, keys: Keys) -> Self {
+        Self { pools, keys }
     }
 }
