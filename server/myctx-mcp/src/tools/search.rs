@@ -290,7 +290,8 @@ const WRONG_CURSOR: &str = "`cursor` works only with the same inputs as the page
 const MAX_HITS: usize = 60;
 
 /// The filters of a search that somebody uses, and the places that have them. Some assistants send each input, so a blank
-/// one or the default does not count. A blank `shared_with` does: it is refused, because it must not give all records.
+/// one or the default does not count. A blank `shared_with` or `document_id` does: it is refused, and must not give all
+/// records.
 fn used_filters(input: &SearchInput) -> Vec<(&'static str, &'static [SearchPlace])> {
     let has_text =
         |text: &Option<String>| text.as_ref().is_some_and(|text| !text.trim().is_empty());
@@ -308,7 +309,11 @@ fn used_filters(input: &SearchInput) -> Vec<(&'static str, &'static [SearchPlace
         ("prefix", has_text(&input.prefix), MYCTX),
         (
             "tags",
-            input.tags.as_ref().is_some_and(|tags| !tags.is_empty()),
+            input
+                .tags
+                .iter()
+                .flatten()
+                .any(|tag| !tag.trim().is_empty()),
             MYCTX,
         ),
         (
@@ -467,13 +472,13 @@ pub async fn search(
             }
         },
     )?;
-    let some_waited = open.len() > MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS;
-    let open = open.into_iter().zip(found);
+    let open = open.into_iter().zip(found).enumerate();
     let mut groups: Vec<SearchGroup> = in_myctx
         .into_iter()
-        .chain(
-            open.map(|((account, place), found)| account_group(account, place, found, some_waited)),
-        )
+        .chain(open.map(|(index, ((account, place), found))| {
+            let waited = index >= MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS;
+            account_group(account, place, found, waited)
+        }))
         .chain(
             closed
                 .into_iter()
@@ -618,6 +623,7 @@ mod tests {
 
     #[rstest]
     #[case::blank(json!({ "from": "", "since": " ", "before": "", "folder": "", "space": " ", "prefix": "", "tags": [] }), &[])]
+    #[case::blank_tag(json!({ "tags": [" "] }), &[])]
     #[case::defaults(json!({ "status": "all", "archived": "exclude" }), &[])]
     #[case::used(json!({ "from": "shop", "status": "new", "tags": ["tax"], "archived": "only" }), &["from", "status", "tags", "archived"])]
     #[case::refused_later(json!({ "shared_with": "" }), &["shared_with"])]

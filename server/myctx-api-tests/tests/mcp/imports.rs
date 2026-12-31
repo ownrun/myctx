@@ -906,10 +906,11 @@ pub async fn a_search_in_many_accounts(env: &TestServer) -> Result<()> {
             .await?;
         Ok(json_str(&created["connected_account"], "id")?.to_owned())
     };
-    let slow = connect("A slow one", SLOW_MAIL_SERVER).await?;
     for number in 1..=14 {
         connect(&format!("Mail {number:02}"), "imap.gmail.com").await?;
     }
+    // They are asked by name, so this one has to wait for others.
+    let slow = connect("Slow", SLOW_MAIL_SERVER).await?;
 
     // The slow one costs only its own part. 30 hits are for myctx, so each of the 15 mailboxes gives two.
     let both = json!({ "in": ["myctx", "mail"], "query": "weekly", "limit": 30 });
@@ -928,14 +929,14 @@ pub async fn a_search_in_many_accounts(env: &TestServer) -> Result<()> {
         .collect();
     let mut expected = vec![(Some("ok"), Some(2), true); 16];
     expected[0] = (Some("ok"), Some(0), false);
-    expected[1] = (Some("timed_out"), Some(0), false);
+    expected[15] = (Some("timed_out"), Some(0), false);
     assert_eq!(seen, expected, "{found}");
-    assert_eq!(groups[1]["account_id"], json!(slow));
-    assert!(json_str(&groups[1], "error")?.contains("Try it alone"));
+    assert_eq!(groups[15]["account_id"], json!(slow));
+    assert!(json_str(&groups[15], "error")?.contains("Try it alone"));
 
     // The next page goes on after these two, although one mailbox alone could give more.
     let next = json!({
-        "in": ["mail"], "query": "weekly", "limit": 30, "cursor": groups[2]["next_cursor"]
+        "in": ["mail"], "query": "weekly", "limit": 30, "cursor": groups[1]["next_cursor"]
     });
     let next = search(&jwt, next).await?;
     assert_eq!(json_arr(&next, "groups")?.len(), 1, "{next}");

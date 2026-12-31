@@ -57,7 +57,7 @@ person has, with the names of the accounts, and if they are fast or slow. Withou
 | `connected_files` | Document servers, such as Paperless | Slow |
 | `mail` | Mailboxes, such as Gmail | Slow |
 
-The slow ones are asked live, and only if the assistant names them. All places get the same `query`, but `"phrase"`, `OR` and `-exclude` are for `myctx`. A mail server
+The slow ones are asked live, and only if the assistant names them. The same search can give the same answer again for a short time. With `account_id` myctx always asks again. All places get the same `query`, but `"phrase"`, `OR` and `-exclude` are for `myctx`. A mail server
 looks for the words as they are, and Paperless has rules of its own.
 
 | Argument | Needed | Type or values | Details |
@@ -102,7 +102,7 @@ the account set to [Allow](permissions.md#use-connected-accounts).
 
 **Limits:** the slow places together may take two thirds of the time for the whole call. What is late is `timed_out`, and the others still answer. myctx asks four accounts at once, so only if
 four are late, others can be too. An answer has up to 60 hits. With many accounts each
-gives fewer, but at least one. If the search in `myctx` fails, the whole call fails.
+gives fewer, but at least one, so with very many it can be more. If the search in `myctx` fails, the whole call fails.
 If a record is in the trash of myctx, its mail or document is not shown, and one deleted mail hides its whole conversation. Repeating a search is safe, because it changes nothing.
 
 ### `search_passwords`

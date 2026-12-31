@@ -138,7 +138,7 @@ pub async fn on_demand_email(
     assert_eq!(undis_res["action"], "undismiss");
     assert_eq!(undis_res["import_statuses"], json!(["new"]));
 
-    // 13.2 `get_account_item` reads full body + attachment summary with ZERO DB writes
+    // 13.2 `get_connected_item` reads full body + attachment summary with ZERO DB writes
     let got_email = env
         .tool_ok(alice_jwt, "get_connected_item", json!({ "item": listed }))
         .await?;
@@ -163,7 +163,7 @@ pub async fn on_demand_email(
         "search and get_connected_item must be strictly read-only"
     );
 
-    // 13.3 `import_account_items` imports email + PDF attachment + links `evidence_for` -> `dossier_id`
+    // 13.3 `import_connected_items` imports email + PDF attachment + links `evidence_for` -> `dossier_id`
     let imp1 = env
         .tool_ok(
             alice_jwt,
@@ -207,7 +207,7 @@ pub async fn on_demand_email(
         .context("manual connected account missing from ls_after")?;
     assert_eq!(src_after["imported_count"], 1);
 
-    // 13.3b `import_account_items` of a thread
+    // 13.3b `import_connected_items` of a thread
     let imp_thread = env
         .tool_ok(
             alice_jwt,

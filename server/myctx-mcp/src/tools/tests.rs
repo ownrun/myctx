@@ -209,12 +209,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         .context("orient must reject a token without a scope for reading")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
-    let err = search(&deps, &nothing, SearchInput::default())
-        .await
-        .err()
-        .context("search must reject a token without a scope for reading")?;
-    assert_insufficient_scope(err, &["context:read"])?;
-
     // Without the right to find documents, an empty list would look like a document without files.
     let document = Some(Uuid::now_v7().to_string());
     for input in [

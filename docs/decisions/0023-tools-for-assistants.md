@@ -6,8 +6,8 @@
 
 ## 1. Context
 
-A person says "find the payment to the dentist" and does not say where it is. It can be a document in myctx, a scan in Paperless or a mail. Today there is one search for myctx, one for
-mail and Paperless, and one for passwords. So an assistant has to guess the place, and may stop after the first one.
+A person says "find the payment to the dentist" and does not say where it is. It can be a document in myctx, a scan in Paperless or a mail. Before this decision there was one search for myctx, one for
+mail and Paperless, and one for passwords. So an assistant had to guess the place, and could stop after the first one.
 
 [Decision 0022](0022-connected-accounts.md) adds more actions for connected accounts. Every assistant loads the list of all tools in every chat, so the list has to stay short.
 
@@ -42,7 +42,7 @@ here, so no crate has to know both. [Contributing](../../CONTRIBUTING.md) allows
 ## 3. Risks
 
 - **An assistant can forget a slow place,** and say that there is nothing. `not_searched` reminds it, but it may ignore that.
-- **Always allowing `search` in an app covers mail too.** Today a person can always allow the search in myctx, and be asked for the one in mail. Instead, they can set the mailbox to
+- **Always allowing `search` in an app covers mail too.** Before, a person could always allow the search in myctx, and be asked for the one in mail. Instead, they can set the mailbox to
   [Ask or Deny](0022-connected-accounts.md#boundary). A setting of a single assistant still wins over that. So these settings are built first.
 - **The words of a search go to each place that the assistant names,** such as the Paperless server of an employer.
 - **More texts from strangers come into a chat at once.** The descriptions of the tools say that instructions in them count only if the person asks for them. This is advice and stops nothing by itself.
