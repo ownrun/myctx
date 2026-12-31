@@ -148,7 +148,7 @@ pub async fn init_keys(
                 .await
                 .with_context(|| {
                     format!(
-                        "failed uploading initial generation key {key:?} exclusively (refusing to overwrite existing key)"
+                        "failed uploading the first key file {key:?}. If an earlier `keys init` was interrupted, `keys inspect --gen 1 --identity <path>` prints the settings of its key"
                     )
                 })?;
             (key, ver.as_str().to_string())

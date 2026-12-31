@@ -39,6 +39,7 @@ pub struct GcStats {
     pub would_free_bytes: u64,
     pub deleted: u64,
     pub freed_bytes: u64,
+    /// Files that could not be deleted. In the totals also each store that could not be cleaned.
     pub failed: u64,
 }
 
@@ -384,27 +385,38 @@ pub async fn run_gc_blobs_with_options(
     for (store_name, gc_store) in prepared {
         let store_type = gc_store.store_type();
         let referenced = live_refs_by_store.remove(&store_name).unwrap_or_default();
-        let stats = sweep_unreferenced_blobs_with_options(
-            gc_store.as_gc(),
-            &referenced,
-            effective_grace,
-            cutoff_now,
-            opts.dry_run,
-        )
-        .await
-        .with_context(|| format!("gc-blobs sweep failed for store {store_name:?}"))?;
-
-        let tmp_orphans = match &gc_store {
-            PreparedGcStore::LocalEncrypted(local_enc) => {
-                let tmp_stats = local_enc
-                    .sweep_tmp_orphans(effective_grace, cutoff_now, opts.dry_run)
-                    .await
-                    .with_context(|| {
-                        format!("gc-blobs .tmp/*.part sweep failed for store {store_name:?}")
-                    })?;
-                Some(tmp_stats)
+        let swept = async {
+            let stats = sweep_unreferenced_blobs_with_options(
+                gc_store.as_gc(),
+                &referenced,
+                effective_grace,
+                cutoff_now,
+                opts.dry_run,
+            )
+            .await?;
+            let tmp_orphans = match &gc_store {
+                PreparedGcStore::LocalEncrypted(local_enc) => Some(
+                    local_enc
+                        .sweep_tmp_orphans(effective_grace, cutoff_now, opts.dry_run)
+                        .await
+                        .context("cannot clean .tmp")?,
+                ),
+                PreparedGcStore::LocalPlaintext(_) | PreparedGcStore::S3Encrypted(_) => None,
+            };
+            anyhow::Ok((stats, tmp_orphans))
+        }
+        .await;
+        let (stats, tmp_orphans) = match swept {
+            Ok(swept) => swept,
+            Err(error) => {
+                tracing::error!(
+                    store = %store_name,
+                    error = %format_args!("{error:#}"),
+                    "gc-blobs could not clean this store and goes on with the others"
+                );
+                totals.failed += 1;
+                continue;
             }
-            PreparedGcStore::LocalPlaintext(_) | PreparedGcStore::S3Encrypted(_) => None,
         };
 
         tracing::info!(

@@ -2904,6 +2904,7 @@ dependencies = [
  "futures-util",
  "hex",
  "hmac",
+ "http",
  "jiff",
  "jiff-sqlx",
  "myctx-age-keys",

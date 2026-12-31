@@ -147,14 +147,18 @@ impl FileTransfers {
             return;
         }
 
-        let Ok(upload) = self.resume_session_upload(session, false) else {
-            tracing::warn!(
-                upload_id = %session.id,
-                store = %session.store_name,
-                "sweeper skipping completing session whose store/generation is not loaded"
-            );
-            self.end_expired_completing_session(session.id, stats).await;
-            return;
+        let upload = match self.resume_session_upload(session, false) {
+            Ok(upload) => upload,
+            Err(err) => {
+                tracing::warn!(
+                    upload_id = %session.id,
+                    store = %session.store_name,
+                    error = %format!("{:#}", anyhow::Error::from(err)),
+                    "sweeper cannot finish an upload"
+                );
+                self.end_expired_completing_session(session.id, stats).await;
+                return;
+            }
         };
         let parts = match load_completed_parts(self.pools.system(), session.id).await {
             Ok(p) => p,
