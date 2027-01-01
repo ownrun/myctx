@@ -1005,12 +1005,12 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
     .await?;
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     sqlx::query(
-        "SELECT context.add_record('file',context.acting_user(),name,p_mime=>'text/plain',p_checksum=>sha256,
+        "SELECT context.add_record('file',context.acting_user(),name,p_mime=>mime,p_checksum=>sha256,
                                    p_sensitive=>sensitive,p_sealed=>CASE WHEN sensitive THEN $3 END)
          FROM (VALUES
-           ('database.txt',$1,false), ('folder.txt',$2,false),
-           ('sensitive.txt',$1,true), ('encrypted.txt',repeat('e',64),false)
-         ) file(name,sha256,sensitive)",
+           ('database.txt','text/plain',$1,false), ('folder.yaml','application/yaml',$2,false),
+           ('sensitive.txt','text/plain',$1,true), ('encrypted.txt','text/plain',repeat('e',64),false)
+         ) file(name,mime,sha256,sensitive)",
     )
     .bind(database)
     .bind(folder.sha256_hex.as_str())
@@ -1043,7 +1043,7 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
     };
 
     let names = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
-    let unencrypted = names(&["database.txt", "folder.txt"]);
+    let unencrypted = names(&["database.txt", "folder.yaml"]);
     assert_eq!(read_all(false).await?, (unencrypted.clone(), 0));
     // Semantic search is off on the server, so being enrolled changes nothing.
     enroll_embeddings(admin, env.alice_id.as_uuid()).await?;

@@ -57,13 +57,9 @@ pub async fn read_text(
     caller: &Caller,
     file: &FileContents,
 ) -> Result<Result<RecordText, NoText>, TransferError> {
-    let is_text = file.mime_type.starts_with("text/")
-        || file
-            .mime_type
-            .strip_prefix("application/")
-            .and_then(|kind| kind.rsplit('+').next())
-            .is_some_and(|kind| matches!(kind, "json" | "xml" | "yaml" | "x-yaml"));
-    if is_text && let Some(stored) = transfers.find_contents(caller, file.version_id).await? {
+    if file.is_text
+        && let Some(stored) = transfers.find_contents(caller, file.version_id).await?
+    {
         let bytes = match stored.read_all(MAX_TEXT as u64).await {
             Ok(bytes) => bytes,
             Err(err) => {

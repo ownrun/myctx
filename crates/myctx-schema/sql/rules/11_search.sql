@@ -1004,7 +1004,7 @@ CREATE FUNCTION context.wants_text(r context.records, v context.record_versions)
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT r.archived_at IS NULL AND r.deleted_at IS NULL AND NOT r.sensitive AND v.replaced_at IS NULL
       AND v.kind='file' AND v.checksum IS NOT NULL AND coalesce(v.size_bytes,0)<=2097152
-      AND coalesce(v.mime_type LIKE 'text/%' OR v.mime_type='application/json',false)
+      AND context.is_text_type(v.mime_type)
 $$;
 
 CREATE FUNCTION context.queue_file_text() RETURNS trigger

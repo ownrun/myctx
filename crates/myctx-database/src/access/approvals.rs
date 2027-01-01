@@ -126,6 +126,8 @@ pub struct ApprovedRecord {
     pub starts_on: Option<Timestamp>,
     pub ends_on: Option<Timestamp>,
     pub mime_type: Option<String>,
+    /// Whether it is a file whose contents the server can read as text.
+    pub is_text: bool,
     pub external_uri: Option<String>,
     pub size_bytes: Option<i64>,
     pub checksum: Option<Sha256Hex>,
@@ -170,40 +172,43 @@ pub(crate) async fn read_approved(
     id: RecordUuid,
     version: Option<i32>,
 ) -> Result<Option<SealedApprovedRecord>, ServiceError> {
-    let approved: Option<SealedApprovedRecord> =
-        sqlx::query("SELECT * FROM context.read_approved($1, $2)")
-            .bind(id.as_uuid())
-            .bind(version)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(from_sqlx)?
-            .map(|row| {
-                let record = ApprovedRecord {
-                    record_id: row.entity_uuid("record_id")?,
-                    version_id: row.entity_uuid("version_id")?,
-                    version: row.get("version"),
-                    title: row.get("title"),
-                    body: RecordText::default(),
-                    tags: row.get("tags"),
-                    starts_on: row.opt_timestamp("starts_on"),
-                    ends_on: row.opt_timestamp("ends_on"),
-                    mime_type: row.get("mime_type"),
-                    external_uri: row.get("external_uri"),
-                    size_bytes: row.get("size_bytes"),
-                    checksum: row.opt_validated("checksum")?,
-                    changed_at: row.timestamp("changed_at"),
-                    changed_by: row.get("changed_by"),
-                    actor_app: row.get("actor_app"),
-                    change_reason: row.get("change_reason"),
-                    replaced_at: row.opt_timestamp("replaced_at"),
-                };
-                let text = match row.try_get("sealed").map_err(from_sqlx)? {
-                    Some(sealed) => ApprovedText::Sealed(sealed),
-                    None => ApprovedText::Readable(row.validated("body")?),
-                };
-                Ok::<_, ServiceError>(SealedApprovedRecord { record, text })
-            })
-            .transpose()?;
+    let approved: Option<SealedApprovedRecord> = sqlx::query(
+        "SELECT *, context.is_text_type(mime_type) AS is_text
+             FROM context.read_approved($1, $2)",
+    )
+    .bind(id.as_uuid())
+    .bind(version)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(from_sqlx)?
+    .map(|row| {
+        let record = ApprovedRecord {
+            record_id: row.entity_uuid("record_id")?,
+            version_id: row.entity_uuid("version_id")?,
+            version: row.get("version"),
+            title: row.get("title"),
+            body: RecordText::default(),
+            tags: row.get("tags"),
+            starts_on: row.opt_timestamp("starts_on"),
+            ends_on: row.opt_timestamp("ends_on"),
+            mime_type: row.get("mime_type"),
+            is_text: row.get("is_text"),
+            external_uri: row.get("external_uri"),
+            size_bytes: row.get("size_bytes"),
+            checksum: row.opt_validated("checksum")?,
+            changed_at: row.timestamp("changed_at"),
+            changed_by: row.get("changed_by"),
+            actor_app: row.get("actor_app"),
+            change_reason: row.get("change_reason"),
+            replaced_at: row.opt_timestamp("replaced_at"),
+        };
+        let text = match row.try_get("sealed").map_err(from_sqlx)? {
+            Some(sealed) => ApprovedText::Sealed(sealed),
+            None => ApprovedText::Readable(row.validated("body")?),
+        };
+        Ok::<_, ServiceError>(SealedApprovedRecord { record, text })
+    })
+    .transpose()?;
     if approved.is_none() && version.is_some() {
         let has_approval: bool = sqlx::query_scalar("SELECT context.my_grant($1) IS NOT NULL")
             .bind(id.as_uuid())
