@@ -107,7 +107,7 @@ impl S3EncryptedBlobStore {
         blob_id: BlobId,
         expected_size: Option<u64>,
         expected_sha256: Option<&Sha256Hex>,
-    ) -> Result<(AuthenticatedLcb2Footer, String), BlobError> {
+    ) -> Result<(AuthenticatedLcb2Footer, ETag), BlobError> {
         let key = self.options.location.blob_object_key(blob_id);
         let range = match expected_size {
             Some(size) => {
