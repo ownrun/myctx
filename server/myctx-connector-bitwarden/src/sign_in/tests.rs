@@ -29,7 +29,7 @@ async fn an_approval_fits_only_its_purpose_and_login() -> anyhow::Result<()> {
 async fn understands_waiting_denied_and_gone() -> anyhow::Result<()> {
     const PATH: &str = "/api/auth-requests/";
     let fake = Fake::new().await?;
-    let sign_in = fake.ask_for_list().await?;
+    let sign_in = fake.ask(None).await?;
 
     fake.replace(PATH, 429, "");
     assert!(matches!(
@@ -77,7 +77,7 @@ async fn understands_waiting_denied_and_gone() -> anyhow::Result<()> {
 #[tokio::test]
 async fn refuses_answers_that_do_not_fit_the_request(#[case] answer: Value) -> anyhow::Result<()> {
     let fake = Fake::new().await?;
-    let sign_in = fake.ask_for_list().await?;
+    let sign_in = fake.ask(None).await?;
     fake.replace("/api/auth-requests/", 200, answer.to_string());
     let refused = sign_in.poll(&fake.allowed).await;
     assert!(matches!(refused, Err(Error::UnexpectedAnswer)));
@@ -87,7 +87,7 @@ async fn refuses_answers_that_do_not_fit_the_request(#[case] answer: Value) -> a
 #[tokio::test]
 async fn errors_do_not_quote_secrets() -> anyhow::Result<()> {
     let fake = Fake::new().await?;
-    let sign_in = fake.ask_for_list().await?;
+    let sign_in = fake.ask(None).await?;
     let mut saved: Value = serde_json::from_slice(sign_in.to_bytes()?.expose())?;
     let code = saved["access_code"].as_str().unwrap_or_default().to_owned();
     // Nobody listens there.

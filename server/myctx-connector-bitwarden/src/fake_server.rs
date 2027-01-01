@@ -107,19 +107,18 @@ impl Fake {
         })
     }
 
-    /// Asks for the list of all items.
-    pub(crate) async fn ask_for_list(&self) -> anyhow::Result<SignIn> {
-        let started = start(&self.login, None, &self.allowed).await?;
+    /// Starts, saves and opens what was saved.
+    pub(crate) async fn ask(&self, target: Option<Target>) -> anyhow::Result<SignIn> {
+        let started = start(&self.login, target, &self.allowed).await?;
         Ok(SignIn::from_bytes(started.sign_in.as_ref())?)
     }
 
-    /// Starts, saves, lets the person approve and asks for the answer.
+    /// Also lets the person approve, and asks for the answer.
     pub(crate) async fn approve(
         &self,
         target: Option<Target>,
     ) -> anyhow::Result<(SignIn, Approval)> {
-        let started = start(&self.login, target, &self.allowed).await?;
-        let sign_in = SignIn::from_bytes(started.sign_in.as_ref())?;
+        let sign_in = self.ask(target).await?;
         self.change(|state| {
             state
                 .approved_key

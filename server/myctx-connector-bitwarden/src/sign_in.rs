@@ -161,13 +161,13 @@ struct Saved {
 
 impl SignIn {
     /// Save these bytes encrypted.
-    pub fn to_bytes(&self) -> Result<SecretBytes, Error> {
+    fn to_bytes(&self) -> Result<SecretBytes, Error> {
         let mut bytes = Zeroizing::new(Vec::with_capacity(SAVED_BYTES));
         serde_json::to_writer(&mut *bytes, &self.0).map_err(|_not_json| Error::InvalidSavedData)?;
         Ok(bytes.as_slice().into())
     }
 
-    pub fn from_bytes(bytes: &SecretBytes) -> Result<Self, Error> {
+    pub(crate) fn from_bytes(bytes: &SecretBytes) -> Result<Self, Error> {
         bytes
             .expose_to(|bytes| serde_json::from_slice(bytes))
             .map(Self)
@@ -175,7 +175,7 @@ impl SignIn {
     }
 
     /// Asks once. The servers limit how often one address may ask, so wait some seconds in between.
-    pub async fn poll(&self, allowed_private_hosts: &[Host]) -> Result<Answer, Error> {
+    pub(crate) async fn poll(&self, allowed_private_hosts: &[Host]) -> Result<Answer, Error> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Request {

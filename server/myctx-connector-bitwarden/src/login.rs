@@ -22,18 +22,18 @@ pub(crate) struct Login {
 #[derive(Debug, Serialize, Deserialize, ZeroizeOnDrop)]
 pub(crate) struct ApiKey {
     /// It must come from the person: `start` says why.
-    pub email: String,
+    pub(crate) email: String,
     // The server seals the key as JSON.
     #[serde(serialize_with = "myctx_secret::expose_in_json")]
     #[zeroize(skip)] // It wipes itself.
-    pub client_id: BitwardenClientId,
+    pub(crate) client_id: BitwardenClientId,
     #[serde(serialize_with = "myctx_secret::expose_in_json")]
     #[zeroize(skip)]
-    pub client_secret: BitwardenClientSecret,
+    pub(crate) client_secret: BitwardenClientSecret,
     /// A random ID that stays the same for a key, because the server lists each one as a device of the account.
     #[serde(default = "Uuid::now_v7")]
     #[zeroize(skip)]
-    pub device: Uuid,
+    pub(crate) device: Uuid,
 }
 
 impl ApiKey {
@@ -63,7 +63,7 @@ impl ApiKey {
 }
 
 impl Login {
-    pub fn new(server: &str, key: ApiKey) -> Result<Self, Error> {
+    pub(crate) fn new(server: &str, key: ApiKey) -> Result<Self, Error> {
         Ok(Self {
             server: normalize(server)?,
             key: key.checked()?,

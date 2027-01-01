@@ -16,12 +16,12 @@ use crate::totp::code_at;
 /// The one secret that the person is asked for.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Target {
-    pub item: Uuid,
+    pub(crate) item: Uuid,
     /// The key of the secret in the list of items.
-    pub secret: String,
+    pub(crate) secret: String,
     /// The revision in the list of items. If the item changed since, nothing is shown: `custom.1` could be another
     /// field now, and the person saw the old name.
-    pub revision: String,
+    pub(crate) revision: String,
 }
 
 impl Target {

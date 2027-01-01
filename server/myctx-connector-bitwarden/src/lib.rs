@@ -2,12 +2,13 @@
 //!
 //! Never knows: Our database, records, settings, other connectors.
 //!
-//! [`BitwardenConnector`] reads a vault of Bitwarden or Vaultwarden. Nothing that the caller saves
-//! opens the vault:
+//! [`BitwardenConnector`] reads a vault of Bitwarden or Vaultwarden. It saves nothing itself, and nothing that the caller
+//! saves opens the vault:
 //!
 //! 1. `start` signs in with the personal API key, which opens no item, and asks the phone of the person for approval. The
 //!    person compares five words.
-//! 2. `poll` asks if the person answered. The caller keeps what `start` returned in between, and saves it only encrypted.
+//! 2. `poll` asks if the person answered. In between, the caller saves the sign-in that `start` returned, only encrypted.
+//!    It never saves the words.
 //! 3. `list` reads what the items are called, or `reveal` reads one secret. The caller deletes what it saved before, so
 //!    nobody uses an approval twice. The key of the vault is gone when they return.
 //!
