@@ -275,6 +275,15 @@ flowchart LR
 
 This is as today. Only the store key is now in the config.
 
+**Each encrypted store has a key of its own.** A store is an S3 bucket with a prefix, or a local folder. So whoever gets one store key opens only the files of that store. The list has one line for each:
+
+```toml
+files.stores.photos.store_key = "AGE-SECRET-KEY-PQ-1..."
+files.stores.archive.store_key = "AGE-SECRET-KEY-PQ-1..."
+```
+
+A store that shares its key with another one today keeps it, and the key is then in both lines. With a plain config, the variables for store keys stay as they are.
+
 <a name="replace"></a>
 
 ### 2.8 Replacing a key
