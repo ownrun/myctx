@@ -20,6 +20,8 @@
 //! - No input takes the login of a connected account. The person enters it in the console, through a setup link that works once.
 //! - A sensitive record opens only with an approval of the person, and each read is logged. For what only the person can
 //!   do, PostgreSQL refuses with `PERSON_REQUIRED`, and the tool passes it on with a link (decision 0020).
+//!
+//! It logs the cause of an internal error, because the assistant hears only that something failed.
 
 mod old_names;
 pub mod options;

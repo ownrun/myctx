@@ -92,7 +92,6 @@ deny = [
   { crate = "tracing", reason = "most crates return an error with its cause and let the caller log it", wrappers = [
     "myctx",
     "myctx-admin",
-    "myctx-api-tests",
     "myctx-blobs",
     "myctx-config",
     "myctx-connector-bitwarden",
