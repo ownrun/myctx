@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use jiff::Timestamp;
-use myctx_pinned_dir::PinnedDir;
+use myctx_pinned_dir::{OtherModes, PinnedDir};
 use myctx_types::{StoreId, StoreName};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -110,11 +110,12 @@ pub fn open_verified_local_root(
     strict_store_name: bool,
 ) -> Result<(PinnedDir, LocalStoreMarker), LocalStoreError> {
     refuse_plaintext_store(root)?;
-    let root_dir = PinnedDir::open_root(root, true).map_err(|source| LocalStoreError::Root {
-        name: store_name.clone(),
-        root: root.to_path_buf(),
-        source,
-    })?;
+    let root_dir =
+        PinnedDir::open(root, OtherModes::Refused).map_err(|source| LocalStoreError::Root {
+            name: store_name.clone(),
+            root: root.to_path_buf(),
+            source,
+        })?;
     let marker =
         read_and_validate_marker(&root_dir, expected_store_id, store_name, strict_store_name)?;
     Ok((root_dir, marker))
@@ -126,7 +127,7 @@ pub fn open_store_folder(
     store_name: &StoreName,
     folder: &str,
 ) -> Result<PinnedDir, LocalStoreError> {
-    root.open_child_dir(folder, true)
+    root.open_child_dir(folder, OtherModes::Refused)
         .map_err(|source| LocalStoreError::Folder {
             name: store_name.clone(),
             path: root.path().join(folder),
@@ -149,7 +150,7 @@ mod tests {
     fn the_marker_file_keeps_its_bytes() -> Result<()> {
         let dir = TestTempDir::new("marker")?;
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
-        let root = PinnedDir::open_root(dir.path(), true)?;
+        let root = PinnedDir::open(dir.path(), OtherModes::Refused)?;
         let marker = LocalStoreMarker {
             marker_version: LOCAL_MARKER_VERSION,
             format: LOCAL_MARKER_FORMAT.to_owned(),
@@ -179,7 +180,7 @@ mod tests {
     ) -> Result<()> {
         let dir = TestTempDir::new("marker-refused")?;
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
-        let root = PinnedDir::open_root(dir.path(), true)?;
+        let root = PinnedDir::open(dir.path(), OtherModes::Refused)?;
         let id = StoreId::parse("01950a1b-0000-7000-8000-000000000001")?;
         let name = StoreName::try_new("photos")?;
         let read = || read_and_validate_marker(&root, id, &name, true);
