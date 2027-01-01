@@ -3,7 +3,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jiff::Timestamp;
 use jsonwebtoken::jwk::PublicKeyUse;
-use jsonwebtoken::{Header, encode};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::time::timeout;
@@ -11,13 +10,7 @@ use tokio::time::timeout;
 use super::*;
 use crate::options::{IntrospectionOptions, IntrospectionSecret};
 use crate::request::MAX_RESPONSE_BYTES;
-use crate::test_support::{discovery, es256_jwk, es256_key, not_found, options, serve};
-
-fn signed(kid: &str, claims: &serde_json::Value) -> Result<String> {
-    let mut header = Header::new(Algorithm::ES256);
-    header.kid = Some(kid.to_owned());
-    Ok(encode(&header, claims, &es256_key()?)?)
-}
+use crate::test_support::{discovery, es256_jwk, not_found, options, serve, signed};
 
 /// As if the provider had been asked this much earlier.
 async fn age_refreshes(provider: &Provider, by: StdDuration) {

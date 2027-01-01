@@ -149,10 +149,12 @@ fn pkce_challenge(verifier: &SecretText) -> String {
 
 #[cfg(test)]
 mod tests {
+    use jiff::Timestamp;
+    use jsonwebtoken::jwk::PublicKeyUse;
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::test_support::{discovery, options, serve};
+    use crate::test_support::{discovery, es256_jwk, not_found, options, serve, signed};
 
     #[test]
     fn the_challenge_of_a_verifier_is_the_one_in_rfc_7636() {
@@ -172,6 +174,79 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn a_person_signs_in_and_out_at_the_provider() -> Result<()> {
+        const CALLBACK: &str = "http://localhost:8090/oauth/callback";
+        // The verifier and its challenge are those of RFC 7636.
+        const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let issuer = format!("http://{}", listener.local_addr()?);
+        let mut doc = discovery(&issuer);
+        doc["end_session_endpoint"] = format!("{issuer}/oidc/logout").into();
+        let now = Timestamp::now().as_second();
+        let claims = serde_json::json!({
+            "iss": issuer, "sub": "alice", "aud": "myctx", "exp": now + 300, "iat": now,
+            "nonce": "nonce"
+        });
+        let answer = serde_json::json!({ "id_token": signed("key", &claims)? });
+        let keys = serde_json::json!({ "keys": [es256_jwk("key", PublicKeyUse::Signature)?] });
+        serve(listener, move |request| {
+            let (doc, keys, answer) = (doc.to_string(), keys.to_string(), answer.to_string());
+            async move {
+                match request.as_str() {
+                    "GET /.well-known/openid-configuration" => ("200 OK", doc),
+                    "GET /oidc/certs" => ("200 OK", keys),
+                    "POST /oidc/token grant_type=authorization_code&code=code&\
+                     redirect_uri=http%3A%2F%2Flocalhost%3A8090%2Foauth%2Fcallback&\
+                     code_verifier=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk&\
+                     client_id=myctx" => ("200 OK", answer),
+                    _ => not_found(),
+                }
+            }
+        });
+        let provider = Provider::new(options(&issuer)?)?;
+
+        let sign_in = AuthorizeRequest {
+            redirect_uri: CALLBACK.into(),
+            state: "state".into(),
+            nonce: "nonce".into(),
+            pkce_verifier: VERIFIER.into(),
+            max_age: Some(Duration::from_secs(60)),
+        };
+        assert_eq!(
+            provider.authorize_url(&sign_in).await?.as_str(),
+            format!(
+                "{issuer}/oidc/authorize?client_id=myctx\
+                 &redirect_uri=http%3A%2F%2Flocalhost%3A8090%2Foauth%2Fcallback\
+                 &response_type=code&scope=openid&state=state&nonce=nonce\
+                 &code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM\
+                 &code_challenge_method=S256&max_age=60"
+            )
+        );
+
+        let code = CodeToRedeem {
+            code: serde_json::from_value("code".into())?,
+            redirect_uri: CALLBACK.into(),
+            nonce: "nonce".into(),
+            pkce_verifier: VERIFIER.into(),
+        };
+        let person = provider.redeem_code(code).await?;
+        assert_eq!(
+            (person.sub.as_str(), person.key_id.as_str()),
+            ("alice", "key")
+        );
+
+        let sign_out = provider.end_session_url("http://localhost:8090/").await?;
+        assert_eq!(
+            sign_out.context("no page for signing out")?.as_str(),
+            format!(
+                "{issuer}/oidc/logout?client_id=myctx\
+                 &post_logout_redirect_uri=http%3A%2F%2Flocalhost%3A8090%2F"
+            )
+        );
+        Ok(())
+    }
+
     async fn redeem(
         answer: Option<(&'static str, &'static str)>,
         token_endpoint: Option<&str>,
@@ -187,7 +262,9 @@ mod tests {
             async move {
                 match (request.as_str(), answer) {
                     ("GET /.well-known/openid-configuration", Some(_)) => ("200 OK", doc),
-                    ("POST /oidc/token", Some((head, body))) => (head, body.to_owned()),
+                    (post, Some((head, body))) if post.starts_with("POST /oidc/token ") => {
+                        (head, body.to_owned())
+                    }
                     _ => ("404 Not Found", String::new()),
                 }
             }

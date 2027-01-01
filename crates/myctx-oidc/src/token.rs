@@ -456,7 +456,58 @@ fn validate_logout_token_iat(iat_secs: i64, now: Timestamp) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use jsonwebtoken::jwk::PublicKeyUse;
+    use jsonwebtoken::{DecodingKey, Header, encode};
+
     use super::*;
+    use crate::test_support::{es256_jwk, es256_key, signed};
+
+    #[test]
+    fn no_token_passes_as_another_kind() -> Result<()> {
+        let accepts = |kind: &Kind, typ: &str| {
+            let mut header = Header::new(Algorithm::ES256);
+            header.kid = Some("key".into());
+            header.typ = Some(typ.to_owned());
+            let token = encode(&header, &serde_json::json!({}), &es256_key()?)?;
+            anyhow::Ok(read_header(kind, &token).is_ok())
+        };
+        assert!(accepts(&ACCESS_TOKEN, "at+JWT")?);
+        assert!(accepts(&ACCESS_TOKEN, "JWT")?);
+        assert!(!accepts(&ACCESS_TOKEN, "logout+jwt")?);
+        assert!(accepts(&LOGOUT_TOKEN, "logout+JWT")?);
+        assert!(accepts(&LOGOUT_TOKEN, "JWT")?);
+        assert!(!accepts(&LOGOUT_TOKEN, "at+jwt")?);
+        assert!(accepts(&ID_TOKEN, "JWT")?);
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_logout_token_may_leave_out_when_it_ends_and_for_whom_it_is() -> Result<()> {
+        let issuer = OidcIssuer::try_new("https://id.example.com")?;
+        let key = DecodingKey::from_jwk(&es256_jwk("key", PublicKeyUse::Signature)?)?;
+        let now = Timestamp::now().as_second();
+        let complete = serde_json::json!({
+            "iss": issuer.as_str(), "sub": "alice", "aud": "myctx", "exp": now + 300
+        });
+        let accepts_without = |kind: &Kind, claim: &str| {
+            let mut claims = complete.clone();
+            claims.as_object_mut().context("no claims")?.remove(claim);
+            let validation = validation(kind, Algorithm::ES256, &issuer, "myctx");
+            let token = signed("key", &claims)?;
+            anyhow::Ok(decode::<serde_json::Value>(&token, &key, &validation).is_ok())
+        };
+        for kind in [&ID_TOKEN, &ACCESS_TOKEN, &LOGOUT_TOKEN] {
+            assert!(accepts_without(kind, "nothing")?, "{}", kind.name);
+            assert!(!accepts_without(kind, "iss")?, "{}", kind.name);
+            assert!(!accepts_without(kind, "aud")?, "{}", kind.name);
+        }
+        for claim in ["exp", "sub"] {
+            assert!(!accepts_without(&ID_TOKEN, claim)?, "{claim}");
+            assert!(!accepts_without(&ACCESS_TOKEN, claim)?, "{claim}");
+            assert!(accepts_without(&LOGOUT_TOKEN, claim)?, "{claim}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn logout_token_iat_rejects_old_and_future_timestamps() -> Result<()> {

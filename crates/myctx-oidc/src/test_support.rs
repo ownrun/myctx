@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
-use jsonwebtoken::{Algorithm, EncodingKey};
+use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use myctx_types::{OidcIssuer, OidcProviderId};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
@@ -28,6 +28,12 @@ pub(crate) fn es256_jwk(kid: &str, key_use: PublicKeyUse) -> Result<Jwk> {
     Ok(jwk)
 }
 
+pub(crate) fn signed(kid: &str, claims: &serde_json::Value) -> Result<String> {
+    let mut header = Header::new(Algorithm::ES256);
+    header.kid = Some(kid.to_owned());
+    Ok(encode(&header, claims, &es256_key()?)?)
+}
+
 pub(crate) fn options(issuer: &str) -> Result<ClientOptions> {
     Ok(ClientOptions {
         id: OidcProviderId::try_new("oidc")?,
@@ -49,7 +55,7 @@ pub(crate) fn not_found() -> Answer {
     ("404 Not Found", String::new())
 }
 
-/// Answers each request by its method and path, such as `GET /certs`.
+/// Answers each request by its method, its path and its body if there is one, such as `GET /certs`.
 pub(crate) fn serve<F>(listener: TcpListener, answer: impl Fn(String) -> F + Send + Sync + 'static)
 where
     F: Future<Output = Answer> + Send + 'static,
@@ -69,9 +75,11 @@ where
                     .to_ascii_lowercase()
                     .lines()
                     .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok());
-                stream.read_exact(&mut vec![0; length.unwrap_or(0)]).await?;
+                let mut body = vec![0; length.unwrap_or(0)];
+                stream.read_exact(&mut body).await?;
                 let request = request.trim_end().trim_end_matches(" HTTP/1.1");
-                let (head, body) = answer(request.to_owned()).await;
+                let request = format!("{request} {}", String::from_utf8_lossy(&body));
+                let (head, body) = answer(request.trim_end().to_owned()).await;
                 let length = body.len();
                 let response = format!(
                     "HTTP/1.1 {head}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
