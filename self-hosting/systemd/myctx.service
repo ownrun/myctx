@@ -16,8 +16,7 @@ ConfigurationDirectory=myctx
 Environment="MYCTX_CONFIG=/etc/myctx/config.toml"
 Environment="MYCTX_DB_URL=postgresql:///context?host=/run/postgresql"
 Environment="RUST_LOG=info,myctx=info,sqlx=warn"
-# Optional: uncomment for confidential provider secrets (client_secret_env / introspection_client_secret_env),
-# MYCTX_MAIN_KEY_FILE or a TCP DB URL.
+# Optional: uncomment for MYCTX_MAIN_KEY_FILE or a TCP DB URL.
 # EnvironmentFile=-/etc/myctx/env
 ExecStart=/usr/local/bin/myctx serve
 Restart=on-failure

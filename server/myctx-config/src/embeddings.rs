@@ -6,11 +6,11 @@ use myctx_embeddings::{
     Endpoint, ModelName,
 };
 use myctx_search::options::EmbeddingMode;
-use myctx_secret::SecretText;
 use myctx_types::EmbeddingProfile;
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 use url::Url;
+
+use crate::secrets::SecretSetting;
 
 #[derive(Debug, Clone, Default)]
 pub struct EmbeddingsConfig {
@@ -30,24 +30,6 @@ impl RawEmbeddingsConfig {
         self.profiles
             .values()
             .any(|provider| !matches!(provider, RawProvider::Compatible { token: None, .. }))
-    }
-}
-
-/// A secret such as `7341` without quotes is a number. The error of `serde` would repeat it, so this takes any value
-/// and refuses it later.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-enum SecretSetting {
-    Text(SecretText),
-    Other(IgnoredAny),
-}
-
-impl SecretSetting {
-    fn into_text(self) -> Result<SecretText> {
-        match self {
-            Self::Text(text) => Ok(text),
-            Self::Other(_) => anyhow::bail!("must be a text in quotes"),
-        }
     }
 }
 

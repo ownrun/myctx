@@ -59,7 +59,6 @@ services:
     environment:
       MYCTX_CONFIG: /etc/myctx/config.toml
       MYCTX_DB_URL_FILE: /etc/myctx/db_url
-      # Set provider client_secret_env / introspection_client_secret_env vars as needed.
       MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
       MYCTX_MAIN_KEY_FILE: /var/lib/myctx-keys/main_key
       RUST_LOG: info,myctx=info,sqlx=warn

@@ -4,9 +4,7 @@ use anyhow::Result;
 use myctx_blobs::options::StoreOptions;
 use myctx_blobs::{EncryptedStore, LocalPlaintextBlobStore, refuse_overlapping_stores};
 use myctx_config::stores;
-use myctx_config::{
-    ClientAuthMethod, Config, LocalPlaintextConfig, ProviderRegistrationMode, StoreConfig,
-};
+use myctx_config::{Config, LocalPlaintextConfig, ProviderRegistrationMode, StoreConfig};
 use myctx_database::db::DbPools;
 use myctx_identity::probe_oidc_provider_discovery_and_jwks;
 use myctx_types::StoreName;
@@ -110,51 +108,22 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
     let result = (|| -> Result<String> {
         let mut parts = Vec::new();
 
-        // 1. Provider client secrets
-        let mut oidc_secret_parts = Vec::new();
-        config.auth.providers().iter().try_for_each(|provider| {
-            let pid = provider.id.as_str();
-            if provider.client_auth != ClientAuthMethod::None
-                && config.secrets.oidc_client_secret(pid).is_none()
-            {
-                let env_name = provider
-                    .client_secret_env
-                    .as_deref()
-                    .unwrap_or("MYCTX_OIDC_CLIENT_SECRET");
-                anyhow::bail!(
-                    "OIDC provider {pid:?} uses client_auth={:?} but {env_name} / {env_name}_FILE is not set",
-                    provider.client_auth
-                );
-            }
-            if config.secrets.oidc_client_secret(pid).is_some() {
-                oidc_secret_parts.push(pid);
-            }
-            anyhow::Ok(())
-        })?;
-        if !oidc_secret_parts.is_empty() {
+        let with_secret: Vec<_> = config
+            .auth
+            .providers()
+            .iter()
+            .filter(|provider| provider.client_secret.is_some())
+            .map(|provider| provider.id.as_str())
+            .collect();
+        if !with_secret.is_empty() {
             parts.push(format!(
                 "OIDC client secrets ok ({})",
-                oidc_secret_parts.join(", ")
+                with_secret.join(", ")
             ));
         }
-
-        // 2. Optional RFC 7662 introspection secret
         if config.auth.external_as.introspect {
-            if config.secrets.introspection_client_secret().is_none() {
-                let env_name = config
-                    .auth
-                    .external_as
-                    .introspection_client_secret_env
-                    .as_deref()
-                    .unwrap_or("MYCTX_INTROSPECTION_CLIENT_SECRET");
-                anyhow::bail!(
-                    "auth.external_as.introspect = true requires {env_name} or {env_name}_FILE"
-                );
-            }
             parts.push("introspection secret ok".to_string());
         }
-
-        // 3. The key that opens the data key
         if config.secrets.main_key.is_some() {
             parts.push("main key ok".to_string());
         }
@@ -533,8 +502,6 @@ blob_dir = "{}"
 
         let secrets = RuntimeSecrets {
             db_url: "postgres://myctx_mcp:supersecret@127.0.0.1:5432/context".into(),
-            oidc_client_secrets: Default::default(),
-            introspection_client_secret: None,
             main_key: None,
             store_secrets: Default::default(),
         };
@@ -717,8 +684,9 @@ blob_dir = "{}"
     }
 
     #[rstest]
-    #[case::unknown_setting("client_secret = \"made-up-secret\"", "client_secret")]
-    #[case::not_the_name_of_a_variable(
+    #[case::unknown_setting("client_password = \"made-up-secret\"", "client_password")]
+    #[case::public_client("client_secret = \"made-up-secret\"", "client_secret")]
+    #[case::old_setting(
         "client_auth = \"client_secret_basic\"\nclient_secret_env = \"made-up-secret\"",
         "client_secret_env"
     )]
@@ -853,8 +821,6 @@ enabled = {enabled}
             );
             let secrets = RuntimeSecrets {
                 db_url: "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
-                oidc_client_secrets: Default::default(),
-                introspection_client_secret: None,
                 main_key,
                 store_secrets: Default::default(),
             };

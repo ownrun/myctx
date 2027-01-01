@@ -53,8 +53,6 @@ fn encrypted_stores(names: &[&StoreName]) -> BTreeMap<StoreName, ClassicalKeys> 
 fn minimal_secrets() -> RuntimeSecrets {
     RuntimeSecrets {
         db_url: "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
-        oidc_client_secrets: HashMap::new(),
-        introspection_client_secret: None,
         main_key: None,
         store_secrets: HashMap::new(),
     }
@@ -248,109 +246,82 @@ client_id = "lc"
     });
 }
 
-#[test]
-fn client_auth_and_introspection_secret_rules_fail_closed() -> Result<()> {
-    // client_auth = "none" with client_secret_env -> error
-    let none_with_env = r#"
-[server]
-public_base_url = "https://ctx.example.com"
-[auth.provider]
-id = "rauthy"
-issuer = "https://auth.example.com/auth/v1"
-client_id = "lc"
-client_auth = "none"
-client_secret_env = "MYCTX_RAUTHY_SECRET"
-"#;
-    assert!(Config::from_toml_and_secrets(none_with_env, minimal_secrets()).is_err());
-
-    // client_auth = "client_secret_basic" without client_secret_env -> error
-    let basic_no_env = r#"
-[server]
-public_base_url = "https://ctx.example.com"
-[auth.provider]
-id = "rauthy"
-issuer = "https://auth.example.com/auth/v1"
-client_id = "lc"
-client_auth = "client_secret_basic"
-"#;
-    assert!(Config::from_toml_and_secrets(basic_no_env, minimal_secrets()).is_err());
-
-    // client_auth = "client_secret_basic" with client_secret_env loads secret or fails closed
-    let basic_ok = r#"
-[server]
-public_base_url = "https://ctx.example.com"
-[auth.provider]
-id = "rauthy"
-issuer = "https://auth.example.com/auth/v1"
-client_id = "lc"
-client_auth = "client_secret_basic"
-client_secret_env = "MYCTX_RAUTHY_SECRET"
-"#;
-    let cfg = Config::from_toml_and_secrets(basic_ok, minimal_secrets())?;
-    // Missing secret must fail in load_for_auth_with AND verify_runtime_prereqs.
-    let without_secret = |auth: &AuthConfig| {
-        let loaded = load_runtime_secrets_with(auth, &[], &BTreeMap::new(), |k| {
-            (k == "MYCTX_DB_URL").then(|| "postgres://myctx_mcp:pw@127.0.0.1/context".to_string())
-        });
-        loaded.err().map(|err| format!("{err:#}"))
-    };
-    // The name of the variable can be the secret itself, entered in the wrong place.
-    let names_only_the_setting = |error: Option<String>, setting: &str, entered: &str| {
-        error.is_some_and(|error| error.contains(setting) && !error.contains(entered))
-    };
-    assert!(names_only_the_setting(
-        without_secret(&cfg.auth),
-        "client_secret_env",
-        "MYCTX_RAUTHY_SECRET"
-    ));
-    assert!(cfg.verify_runtime_prereqs().is_err());
-
-    let loaded = load_runtime_secrets_with(&cfg.auth, &[], &BTreeMap::new(), |k| match k {
-        "MYCTX_DB_URL" => Some("postgres://myctx_mcp:pw@127.0.0.1/context".to_string()),
-        "MYCTX_RAUTHY_SECRET" => Some("super-secret".to_string()),
-        _ => None,
-    })?;
-    assert_eq!(
-        loaded.oidc_client_secret("rauthy").map(SecretText::expose),
-        Some("super-secret")
+/// `client` goes into `[auth.provider]` and `external` into `[auth.external_as]`.
+fn auth_with(client: &str, external: &str) -> Result<AuthConfig> {
+    let toml = base_toml(external).replace(
+        "client_id = \"myctx-console\"",
+        &format!("client_id = \"myctx-console\"\n{client}"),
     );
+    Ok(Config::from_toml_and_secrets(&toml, minimal_secrets())?.auth)
+}
 
-    // introspect = true requires client_id & client_secret_env
-    let introspect_bad = r#"
-[server]
-public_base_url = "https://ctx.example.com"
-[auth.provider]
-id = "rauthy"
-issuer = "https://auth.example.com/auth/v1"
-client_id = "lc"
-[auth.external_as]
-provider = "rauthy"
-introspect = true
-"#;
-    assert!(Config::from_toml_and_secrets(introspect_bad, minimal_secrets()).is_err());
+const INTROSPECT: &str = "introspect = true\nintrospection_client_id = \"rs\"\n";
 
-    let introspect_ok = r#"
-[server]
-public_base_url = "https://ctx.example.com"
-[auth.provider]
-id = "rauthy"
-issuer = "https://auth.example.com/auth/v1"
-client_id = "lc"
-[auth.external_as]
-provider = "rauthy"
-introspect = true
-introspection_url = "https://auth.example.com/auth/v1/oidc/introspect"
-introspection_client_id = "lc-rs"
-introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
-"#;
-    let cfg_i = Config::from_toml_and_secrets(introspect_ok, minimal_secrets())?;
-    assert!(cfg_i.auth.external_as.introspect);
-    assert!(cfg_i.verify_runtime_prereqs().is_err());
-    assert!(names_only_the_setting(
-        without_secret(&cfg_i.auth),
-        "introspection_client_secret_env",
-        "MYCTX_INTROSPECT_SECRET"
-    ));
+#[test]
+fn each_client_has_its_own_secret() -> Result<()> {
+    let auth = auth_with(
+        "client_auth = \"client_secret_basic\"\nclient_secret = \"DEMO-sign-in\"",
+        &format!("{INTROSPECT}introspection_client_secret = \"DEMO-introspect\""),
+    )?;
+    let sign_in = auth.providers[0].client_secret.as_ref();
+    assert_eq!(sign_in.map(SecretText::expose), Some("DEMO-sign-in"));
+    let introspect = auth.external_as.introspection_client_secret.as_ref();
+    assert_eq!(introspect.map(SecretText::expose), Some("DEMO-introspect"));
+    assert!(!format!("{auth:?}").contains("DEMO"));
+    Ok(())
+}
+
+#[rstest]
+#[case::missing("client_auth = \"client_secret_post\"", "client_secret is required")]
+#[case::public_client(
+    "client_secret = \"DEMO-secret\"",
+    "client_secret is forbidden when client_auth = \"none\""
+)]
+#[case::empty(
+    "client_auth = \"client_secret_basic\"\nclient_secret = \"\"",
+    "invalid auth.provider.client_secret: it is empty"
+)]
+#[case::white_space(
+    "client_auth = \"client_secret_basic\"\nclient_secret = \"DEMO-secret \"",
+    "invalid auth.provider.client_secret: it has white space at the start or the end"
+)]
+#[case::number(
+    "client_auth = \"client_secret_basic\"\nclient_secret = 7341",
+    "invalid auth.provider.client_secret: must be a text in quotes"
+)]
+#[case::old_setting(
+    "client_auth = \"client_secret_basic\"\nclient_secret_env = \"DEMO_VARIABLE\"",
+    "Put the secret itself into auth.provider.client_secret and remove auth.provider.client_secret_env"
+)]
+fn a_wrong_client_secret_is_refused(#[case] client: &str, #[case] reason: &str) -> Result<()> {
+    refused_without_the_secret(auth_with(client, ""), reason)
+}
+
+#[rstest]
+#[case::missing("", "introspection_client_secret is required when introspect = true")]
+#[case::number(
+    "introspection_client_secret = 7341",
+    "invalid auth.external_as.introspection_client_secret: must be a text in quotes"
+)]
+#[case::old_setting(
+    "introspection_client_secret_env = \"DEMO_VARIABLE\"",
+    "Put the secret itself into auth.external_as.introspection_client_secret"
+)]
+fn a_wrong_secret_for_introspection_is_refused(
+    #[case] setting: &str,
+    #[case] reason: &str,
+) -> Result<()> {
+    refused_without_the_secret(auth_with("", &format!("{INTROSPECT}{setting}")), reason)
+}
+
+fn refused_without_the_secret(loaded: Result<AuthConfig>, reason: &str) -> Result<()> {
+    let error = loaded.err().context("it was accepted")?;
+    let shown = format!("{error:#}");
+    assert!(shown.contains(reason), "{shown}");
+    assert!(
+        !shown.contains("DEMO") && !shown.contains("7341"),
+        "{shown}"
+    );
     Ok(())
 }
 
@@ -2404,13 +2375,11 @@ provider = "rauthy"
 introspect = true
 introspection_url = "http://127.0.0.1:8080/oauth/introspect"
 introspection_client_id = "myctx-rs"
-introspection_client_secret_env = "MYCTX_INTROSPECTION_CLIENT_SECRET"
+introspection_client_secret = "DEMO-introspect"
 scopes_supported = ["openid", "email", "groups"]
 required_scopes = ["openid"]
 "#;
-    let mut secrets = minimal_secrets();
-    secrets.introspection_client_secret = Some("introspect-sec".into());
-    let cfg = Config::from_toml_and_secrets(toml, secrets)?;
+    let cfg = Config::from_toml_and_secrets(toml, minimal_secrets())?;
 
     assert_eq!(
         cfg.server.public_base_url_trimmed(),
@@ -2738,8 +2707,6 @@ fn s3_store_changed(from: &str, to: &str) -> Result<Config> {
 #[cfg(unix)]
 #[rstest]
 #[case::main_key("MYCTX_MAIN_KEY_FILE", false)]
-#[case::sign_in("MYCTX_CLIENT_FILE", false)]
-#[case::introspection("MYCTX_INTROSPECT_FILE", false)]
 #[case::s3_id("MYCTX_STORE_MYB2_ACCESS_KEY_ID_FILE", false)]
 #[case::s3_secret("MYCTX_STORE_MYB2_SECRET_ACCESS_KEY_FILE", false)]
 #[case::s3_token("MYCTX_STORE_MYB2_SESSION_TOKEN_FILE", false)]
@@ -2754,11 +2721,6 @@ fn a_secret_that_others_can_read_is_refused_at_the_start(
 ) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let mut auth = Config::from_toml_and_secrets(&base_toml(""), minimal_secrets())?.auth;
-    auth.providers[0].client_auth = ClientAuthMethod::ClientSecretBasic;
-    auth.providers[0].client_secret_env = Some("MYCTX_CLIENT".to_owned());
-    auth.external_as.introspect = true;
-    auth.external_as.introspection_client_secret_env = Some("MYCTX_INTROSPECT".to_owned());
     let stores = [StoreName::try_new("myb2")?];
     let dir = tempfile::tempdir()?;
     let (private, _public) = new_identity()?;
@@ -2767,11 +2729,10 @@ fn a_secret_that_others_can_read_is_refused_at_the_start(
     let path = secret_file(&dir, "secret", secret)?;
     let encrypted = encrypted_stores(&[&stores[0]]);
     let load = || {
-        load_runtime_secrets_with(&auth, &stores, &encrypted, |name| {
+        load_runtime_secrets_with(&stores, &encrypted, |name| {
             match name {
                 name if name == variable => Some(path.clone()),
                 "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".to_owned()),
-                "MYCTX_CLIENT" | "MYCTX_INTROSPECT" => Some("DEMO-client".to_owned()),
                 "MYCTX_S3_ACCESS_KEY_ID" | "MYCTX_S3_SECRET_ACCESS_KEY" => {
                     Some("DEMO-s3".to_owned())
                 }
@@ -2810,7 +2771,6 @@ fn a_secret_that_others_can_read_is_refused_at_the_start(
 #[case::key("MYCTX_SERVER_KEY", "MYCTX_MAIN_KEY")]
 #[case::file("MYCTX_SERVER_KEY_FILE", "MYCTX_MAIN_KEY_FILE")]
 fn the_old_name_of_the_main_key_is_refused(#[case] old: &str, #[case] new: &str) -> Result<()> {
-    let auth = Config::from_toml_and_secrets(&base_toml(""), minimal_secrets())?.auth;
     let dir = tempfile::tempdir()?;
     let ((old_key, _), (new_key, new_public)) = (new_identity()?, new_identity()?);
     let value = |name: &str, key: &str| -> Result<String> {
@@ -2823,7 +2783,7 @@ fn the_old_name_of_the_main_key_is_refused(#[case] old: &str, #[case] new: &str)
     let old_value = value("old", old_key.as_ref().expose())?;
     let new_value = value("new", new_key.as_ref().expose())?;
     let load = |settings: &[(&str, &str)]| {
-        load_runtime_secrets_with(&auth, &[], &BTreeMap::new(), |asked| {
+        load_runtime_secrets_with(&[], &BTreeMap::new(), |asked| {
             [("MYCTX_DB_URL", "postgres://127.0.0.1/context")]
                 .iter()
                 .chain(settings)
@@ -2935,15 +2895,10 @@ fn a_wrong_private_key_is_refused_at_the_start(
     ));
     let config = Config::from_toml_and_secrets(&toml, local_enc_test_secrets(&["local_enc"])?)?;
     let load = |name: &str, value: &str| {
-        load_runtime_secrets_with(
-            &config.auth,
-            &[],
-            &config.files.encrypted_stores(),
-            |asked| match asked {
-                "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".to_owned()),
-                asked => (asked == name).then(|| value.to_owned()),
-            },
-        )
+        load_runtime_secrets_with(&[], &config.files.encrypted_stores(), |asked| match asked {
+            "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".to_owned()),
+            asked => (asked == name).then(|| value.to_owned()),
+        })
     };
     let dir = tempfile::tempdir()?;
     let file_variable = format!("{variable}_FILE");
@@ -2968,27 +2923,35 @@ fn a_wrong_private_key_is_refused_at_the_start(
     refused(&old)
 }
 
+const TOKEN: &str =
+    "[embeddings.profiles.default]\nprovider='bge-m3'\nhost='novita'\ntoken='DEMO-token'";
+
 #[cfg(unix)]
 #[rstest]
-#[case::only_the_owner(0o600, "token='DEMO-token'", true)]
-#[case::the_group(0o640, "token='DEMO-token'", true)]
-#[case::everybody(0o644, "token='DEMO-token'", false)]
-#[case::everybody_can_write(0o602, "token='DEMO-token'", false)]
-#[case::no_token(0o644, "", true)]
-fn a_config_with_a_token_is_not_open_to_everybody(
+#[case::only_the_owner(0o600, TOKEN, true)]
+#[case::the_group(0o640, TOKEN, true)]
+#[case::everybody(0o644, TOKEN, false)]
+#[case::everybody_can_write(0o602, TOKEN, false)]
+#[case::introspection(0o644, "introspection_client_secret='DEMO-secret'", false)]
+#[case::sign_in(
+    0o644,
+    "[[auth.providers]]\nissuer='https://id.example.com'\nclient_id='two'\nclient_secret='DEMO-secret'",
+    false
+)]
+#[case::no_secret(0o644, "", true)]
+fn a_config_with_a_secret_is_not_open_to_everybody(
     #[case] mode: u32,
-    #[case] token: &str,
+    #[case] settings: &str,
     #[case] allowed: bool,
 ) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
 
     let dir = tempfile::tempdir()?;
-    let own = "[embeddings.profiles.default]\nprovider='compatible'\nurl='http://127.0.0.1/v1'\nmodel='local'\ndimensions=3\n";
-    let path = secret_file(&dir, "config.toml", &base_toml(&format!("{own}{token}")))?;
+    let path = secret_file(&dir, "config.toml", &base_toml(settings))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
     let config = Config::read_config_from(Err(std::env::VarError::NotPresent), path.clone())?;
     let raw: RawConfig = parse_toml(&config.contents)?;
-    let checked = config.refuse_open_secret(raw.embeddings.has_token());
+    let checked = config.refuse_open_secret(raw.has_secret());
     assert_eq!(checked.is_ok(), allowed);
     if let Err(error) = checked {
         let shown = format!("{error:#}");

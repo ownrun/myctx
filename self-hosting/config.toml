@@ -27,7 +27,7 @@ display_name = "Rauthy"
 issuer = "https://auth.example.com/auth/v1"
 client_id = "myctx-console"
 client_auth = "none"                 # "none" (PKCE S256) | "client_secret_basic" | "client_secret_post"
-# client_secret_env = "MYCTX_RAUTHY_SECRET"  # required when client_auth != "none"
+# client_secret = "..."             # required when client_auth != "none"
 scopes = ["openid", "profile", "email", "groups"]
 registration = "group"               # "invite_only" (default) | "group" | "anyone"
 groups_claim = "groups"              # dot-path supported (e.g. "realm_access.roles")
@@ -47,7 +47,7 @@ required_scopes = ["context:read"]   # initial 401 WWW-Authenticate scopes (keep
 # introspect = false                 # optional RFC 7662 token introspection
 # introspection_url = "https://auth.example.com/auth/v1/oidc/introspect"
 # introspection_client_id = "myctx-rs"
-# introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
+# introspection_client_secret = "..."
 
 [auth.sessions]
 idle_ttl = "7d"                      # sliding idle expiry
