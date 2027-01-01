@@ -33,7 +33,7 @@ fn named_like_inputs(fields: Vec<String>) -> Vec<String> {
     fields.into_iter().map(name).collect()
 }
 
-pub async fn get_record(
+pub(crate) async fn get_record(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: GetRecordInput,

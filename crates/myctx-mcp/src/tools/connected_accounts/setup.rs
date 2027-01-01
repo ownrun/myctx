@@ -11,7 +11,8 @@ use crate::schema::connected_accounts::{
     ManageConnectedAccountInput, ManageConnectedAccountSetupLinkOutput, SetupUrl,
 };
 use crate::schema::parse_opt_uuid;
-use crate::tools::connected_accounts::{mail, paperless, with_items};
+use crate::tools::connected_accounts::access::with_items;
+use crate::tools::connected_accounts::{mail, paperless};
 use crate::tools::{ToolDeps, json_success, reject_if};
 
 /// What an assistant enters for a setup link.
