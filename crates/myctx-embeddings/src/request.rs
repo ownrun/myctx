@@ -191,7 +191,7 @@ mod tests {
         // The saved vectors stay valid if somebody changes to another provider.
         assert_eq!(provider.model_key(), cloudflare()?.model_key());
         assert_eq!(provider.dimensions(), cloudflare()?.dimensions());
-        assert!(!provider.accepts_protected_inputs());
+        assert!(!provider.is_trusted_local());
         let mut body = json!({"model": model, "input": ["a", "b"], "encoding_format": "float"});
         if name == "openrouter" {
             body["provider"] = json!({"data_collection": "deny"});
