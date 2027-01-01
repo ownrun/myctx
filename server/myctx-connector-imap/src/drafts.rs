@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::client::{SEARCH_FIELDS, verify_uidvalidity};
 use crate::conversation::{Failed, FolderUse, FoundMail, can_name_use, list_folders};
+use crate::library_error::without_answer;
 use crate::moves::{MAX_HEADER_BYTES, fetch, say_goodbye};
 
 /// A line of a mail has at most 998 bytes, and each ID can have its own.
@@ -35,7 +36,7 @@ pub(crate) async fn find_drafts<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::
     deadline: Instant,
 ) -> Result<DraftPlace, ConnectorError> {
     let found = timeout_at(deadline, async {
-        let capabilities = session.capabilities().await.map_err(Failed::from)?;
+        let capabilities = session.capabilities().await.map_err(Failed::at("CAPABILITY"))?;
         let folders = list_folders(session, can_name_use(&capabilities)).await?;
         let folder = folders
             .iter()
@@ -71,7 +72,7 @@ async fn read<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
     let mailbox = match session
         .examine(place.folder.as_str())
         .await
-        .map_err(Failed::from)
+        .map_err(Failed::at("EXAMINE"))
     {
         Err(Failed::Refused(_)) => return Err(ConnectorError::NotFound),
         opened => opened?,
@@ -128,6 +129,7 @@ pub(crate) async fn save_draft<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
             ConnectorError::Refused("The mail server refused to save this draft.".to_owned()),
         ),
         Ok(Err(error)) => {
+            let error = without_answer("APPEND")(error);
             tracing::warn!(%error, "a mailbox broke while it got a draft");
             SavedDraft::Unknown
         }

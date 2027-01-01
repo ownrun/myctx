@@ -7,7 +7,7 @@ use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use futures_util::TryStreamExt;
+use futures_util::{TryFutureExt, TryStreamExt};
 use jiff::civil::Date;
 use myctx_connector_api::{ConnectorError, FIND_NEW_TIMEOUT, Failure, Reason, SavedDraft};
 use myctx_net_guard::{ConnectError, Host, Port, connect_tcp};
@@ -23,6 +23,7 @@ use tokio_rustls::rustls::{self, pki_types::ServerName};
 
 use crate::conversation::{ConversationRequest, FoundConversation, find_conversation};
 use crate::drafts::{DraftPlace, find_drafts, save_draft};
+use crate::library_error::without_answer;
 use crate::moves::{
     FindToMove, MailMove, MailMoved, MovableMail, find_to_move, move_mails, not_tried,
 };
@@ -284,11 +285,13 @@ impl ImapTransport for LiveImapTransport {
                 let mut list_stream = session
                     .list(Some(""), Some("*"))
                     .await
+                    .map_err(without_answer("LIST"))
                     .context("IMAP LIST failed")?;
                 let mut collected = Vec::new();
                 while let Some(name) = list_stream
                     .try_next()
                     .await
+                    .map_err(without_answer("LIST"))
                     .context("failed reading IMAP folder list")?
                 {
                     if collected.len() >= MAX_LIST_FOLDERS {
@@ -391,7 +394,10 @@ impl ImapTransport for LiveImapTransport {
                     .map_err(|e| {
                         ConnectorError::unavailable(
                             Reason::Other,
-                            format!("IMAP CAPABILITY failed: {e}"),
+                            format!(
+                                "IMAP CAPABILITY failed: {}",
+                                without_answer("CAPABILITY")(e)
+                            ),
                         )
                     })?;
                 caps.has_str("LITERAL+") || caps.has_str("LITERAL-")
@@ -424,7 +430,7 @@ impl ImapTransport for LiveImapTransport {
                 .map_err(|e| {
                     ConnectorError::unavailable(
                         Reason::Other,
-                        format!("IMAP UID SEARCH failed: {e}"),
+                        format!("IMAP UID SEARCH failed: {}", without_answer("SEARCH")(e)),
                     )
                 })?;
 
@@ -698,8 +704,9 @@ async fn examine_folder_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debu
         Ok(Err(e)) => {
             logout_best_effort(session).await;
             Err(ConnectorError::Refused(format!(
-                "Unable to open IMAP folder {:?}: {e}",
-                folder.as_str()
+                "Unable to open IMAP folder {:?}: {}",
+                folder.as_str(),
+                without_answer("EXAMINE")(e)
             )))
         }
         Err(_) => {
@@ -729,11 +736,13 @@ async fn collect_uid_fetch_stream<S: AsyncRead + AsyncWrite + Unpin + Send + fmt
     let mut stream = session
         .uid_fetch(seq_set, query)
         .await
+        .map_err(without_answer("FETCH"))
         .with_context(|| format!("{op_label} failed"))?;
     let mut collected = Vec::with_capacity(capacity);
     while let Some(item) = stream
         .try_next()
         .await
+        .map_err(without_answer("FETCH"))
         .with_context(|| format!("failed reading {op_label} response"))?
     {
         if collected.len() >= max_responses {
@@ -815,7 +824,9 @@ async fn uid_fetch_bounded_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
     }
 }
 
-async fn fetch_folder_on_session<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+pub(crate) async fn fetch_folder_on_session<
+    S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug,
+>(
     session: &mut async_imap::Session<S>,
     cfg: &MailSettings,
     folder: &ImapFolder,
@@ -832,6 +843,7 @@ async fn fetch_folder_on_session<S: AsyncRead + AsyncWrite + Unpin + Send + fmt:
         )
         .await
         .with_context(|| format!("IMAP EXAMINE {folder_name:?} timed out"))?
+        .map_err(without_answer("EXAMINE"))
         .with_context(|| format!("IMAP EXAMINE {folder_name:?} failed"))?;
 
         let uidvalidity = mailbox.uid_validity.and_then(ImapUidValidity::new);
@@ -868,6 +880,7 @@ async fn fetch_folder_on_session<S: AsyncRead + AsyncWrite + Unpin + Send + fmt:
         )
         .await
         .with_context(|| format!("IMAP UID SEARCH in {folder_name:?} timed out"))?
+        .map_err(without_answer("SEARCH"))
         .with_context(|| format!("IMAP UID SEARCH in {folder_name:?} failed"))?;
 
         let uids = select_uids_for_pass(
@@ -1410,7 +1423,8 @@ impl<S: AsyncRead + Unpin> AsyncRead for BoundedStream<S> {
                 let delta = (buf.filled().len().saturating_sub(before)) as u64;
                 this.bytes_read = this.bytes_read.saturating_add(delta);
                 if this.bytes_read > this.max_read_bytes {
-                    return Poll::Ready(Err(io::Error::other(
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::QuotaExceeded,
                         "IMAP session exceeded maximum allowed read byte budget",
                     )));
                 }
@@ -1517,7 +1531,7 @@ async fn connect_and_login(
                 Reason::Other,
                 name,
                 format!("{name} read failed"),
-                client.read_response(),
+                client.read_response().map_err(without_answer("greeting")),
             )
             .await?;
             check_imap_greeting(greeting.as_ref().map(|r| r.parsed()), name)
@@ -1532,7 +1546,9 @@ async fn connect_and_login(
                 Reason::Tls,
                 name,
                 format!("{name} read failed"),
-                plain_client.read_response(),
+                plain_client
+                    .read_response()
+                    .map_err(without_answer("greeting")),
             )
             .await?;
             check_imap_greeting(greeting.as_ref().map(|r| r.parsed()), name)
@@ -1543,7 +1559,9 @@ async fn connect_and_login(
                 Reason::Tls,
                 "IMAP STARTTLS command",
                 "IMAP server rejected STARTTLS upgrade".into(),
-                plain_client.run_command_and_check_ok("STARTTLS", None),
+                plain_client
+                    .run_command_and_check_ok("STARTTLS", None)
+                    .map_err(without_answer("STARTTLS")),
             )
             .await?;
 
@@ -1572,7 +1590,10 @@ async fn connect_and_login(
     .map_err(|(err, _client)| {
         failure(
             Reason::LoginRefused,
-            login_refused(&err.to_string(), creds.password.as_ref().expose()),
+            login_refused(
+                &without_answer("LOGIN")(err).to_string(),
+                creds.password.as_ref().expose(),
+            ),
         )
     })
 }

@@ -4,6 +4,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fmt;
 
+use async_imap::error::Error as ImapError;
 use async_imap::imap_proto::{
     AttributeValue, MailboxDatum, NameAttribute, Response, Status as AnswerStatus,
 };
@@ -21,6 +22,7 @@ use crate::client::{
     logout_best_effort, uid_fetch_bounded, verify_uidvalidity,
 };
 use crate::group::conversation_ids;
+use crate::library_error::without_answer;
 
 const MAX_MAILS: usize = 100;
 /// As many as one import takes.
@@ -90,12 +92,11 @@ pub(crate) enum Failed {
     Broken(anyhow::Error),
 }
 
-impl From<async_imap::error::Error> for Failed {
-    fn from(error: async_imap::error::Error) -> Self {
-        match error {
-            async_imap::error::Error::No(why) | async_imap::error::Error::Bad(why) => {
-                Self::Refused(why)
-            }
+impl Failed {
+    /// For an error of the library.
+    pub(crate) fn at<E: Into<ImapError>>(step: &str) -> impl FnOnce(E) -> Self {
+        move |error| match without_answer(step)(error) {
+            ImapError::No(why) | ImapError::Bad(why) => Self::Refused(why),
             error => Self::Broken(error.into()),
         }
     }
@@ -203,7 +204,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
 
     /// Searches for the IDs of the mails that it knows, and again for the new IDs that this brings.
     async fn find_others(&mut self) -> Result<(), ConnectorError> {
-        let capabilities = self.session.capabilities().await.map_err(Failed::from)?;
+        let capabilities = self
+            .session
+            .capabilities()
+            .await
+            .map_err(Failed::at("CAPABILITY"))?;
         let gmail_thread = match capabilities.has_str("X-GM-EXT-1") {
             true => self.gmail_thread().await?,
             false => None,
@@ -279,7 +284,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Search<'_, S> {
             return Ok(open.uidvalidity);
         }
         self.open = None;
-        let mailbox = self.session.examine(folder.as_str()).await?;
+        let mailbox = self
+            .session
+            .examine(folder.as_str())
+            .await
+            .map_err(Failed::at("EXAMINE"))?;
         let uidvalidity = mailbox
             .uid_validity
             .and_then(ImapUidValidity::new)
@@ -655,14 +664,19 @@ pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug, T
     command: &str,
     pick: impl Fn(&Response<'_>) -> Option<T>,
 ) -> Result<Vec<T>, Failed> {
-    let tag = session.run_command(command).await?;
+    let step = command.strip_prefix("UID ").unwrap_or(command);
+    let step = step.split(' ').next().unwrap_or_default();
+    let tag = session
+        .run_command(command)
+        .await
+        .map_err(Failed::at(step))?;
     let mut picked = Vec::new();
     loop {
         let answer = session
             .read_response()
             .await
-            .map_err(|error| Failed::Broken(error.into()))?
-            .ok_or(async_imap::error::Error::ConnectionLost)?;
+            .map_err(Failed::at(step))?
+            .ok_or_else(|| Failed::Broken(ImapError::ConnectionLost.into()))?;
         match answer.parsed() {
             last @ Response::Done {
                 tag: done,
