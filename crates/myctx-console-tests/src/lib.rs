@@ -31,7 +31,7 @@ pub use crate::page::{
 
 static SHARED_ENV: OnceCell<Arc<WasmTestEnv>> = OnceCell::const_new();
 
-/// Shared headless Chrome instance + static file server serving `webapp/myctx-console/dist`.
+/// Shared headless Chrome instance + static file server serving `crates/myctx-console/dist`.
 pub struct WasmTestEnv {
     pub browser: Arc<Browser>,
     pub base_url: String,
@@ -91,7 +91,7 @@ fn resolve_dist_dir() -> Result<PathBuf> {
         .join("dist");
     anyhow::ensure!(
         dist.join("index.html").is_file(),
-        "Wasm dist directory missing index.html at {} (run trunk build --locked --release in webapp/myctx-console first)",
+        "Wasm dist directory missing index.html at {} (run trunk build --locked --release in crates/myctx-console first)",
         dist.display()
     );
     Ok(dist)

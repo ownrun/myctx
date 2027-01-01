@@ -100,7 +100,7 @@ jobs:
 
       # The server embeds the console, so build the console first.
       - name: Build the console with Trunk
-        working-directory: webapp/myctx-console
+        working-directory: crates/myctx-console
         env:
           # Quicker to build than the settings of the shipped bundle.
           CARGO_PROFILE_WEB_RELEASE_LTO: thin

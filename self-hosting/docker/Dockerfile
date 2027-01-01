@@ -50,21 +50,22 @@ RUN set -eu; \
 FROM base AS web
 ARG TARGETARCH
 COPY Cargo.toml Cargo.lock ./
-COPY --parents crates/*/Cargo.toml e2e/Cargo.toml server/*/Cargo.toml webapp/myctx-*-tests/Cargo.toml ./
-RUN for crate in crates/* e2e server/* webapp/myctx-*-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
+COPY --parents crates/*/Cargo.toml e2e/Cargo.toml server/*/Cargo.toml ./
+RUN for crate in crates/* e2e server/*; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
+    rm crates/myctx-console/src/lib.rs && \
     mkdir -p crates/myctx-api-tests/benches/search && touch crates/myctx-api-tests/benches/search/main.rs
 COPY crates/myctx-console-api ./crates/myctx-console-api
 COPY crates/myctx-hidden-text ./crates/myctx-hidden-text
 COPY crates/myctx-markdown ./crates/myctx-markdown
 COPY crates/myctx-secret ./crates/myctx-secret
 COPY crates/myctx-types ./crates/myctx-types
-COPY --exclude=dist webapp/myctx-console ./webapp/myctx-console
+COPY --exclude=dist crates/myctx-console ./crates/myctx-console
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=myctx-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=myctx-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
-    find crates/myctx-console-api crates/myctx-hidden-text crates/myctx-markdown crates/myctx-secret crates/myctx-types webapp -type f -exec touch {} + && \
+    find crates/myctx-console crates/myctx-console-api crates/myctx-hidden-text crates/myctx-markdown crates/myctx-secret crates/myctx-types -type f -exec touch {} + && \
     cargo fetch --locked --target wasm32-unknown-unknown && \
-    cd webapp/myctx-console && \
+    cd crates/myctx-console && \
     CARGO_INCREMENTAL=0 \
     RUSTFLAGS="--remap-path-prefix=/root=/env --remap-path-prefix=/usr/local/rustup=/rustc --remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/src=/myctx" \
     trunk build --offline --locked --release && \
@@ -73,23 +74,22 @@ RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry 
 # The bundle is the same on every architecture. CI builds this stage once and passes it to each image build
 # with --build-context web-dist=<dir>.
 FROM scratch AS web-dist
-COPY --from=web /src/webapp/myctx-console/dist /
+COPY --from=web /src/crates/myctx-console/dist /
 
 FROM base AS builder
 ARG TARGETARCH
 # Copy workspace manifests and crates required to build the unified myctx binary.
 COPY Cargo.toml Cargo.lock ./
-COPY crates ./crates
+COPY --exclude=**/dist crates ./crates
 COPY --parents e2e/Cargo.toml e2e/src/lib.rs ./
 COPY server ./server
-COPY --exclude=**/dist --exclude=myctx-*-tests/tests webapp ./webapp
-COPY --from=web-dist / ./webapp/myctx-console/dist
+COPY --from=web-dist / ./crates/myctx-console/dist
 
 # Embed the console bundle into the server binary.
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=myctx-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=myctx-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
-    find crates server webapp -type f -exec touch {} + && \
+    find crates server -type f -exec touch {} + && \
     CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked -p myctx --bin myctx && \
     install -D -m 0755 target/release/myctx /out/bin/myctx && \
     ln -s /usr/local/bin/myctx /out/bin/myctx-mcp && \

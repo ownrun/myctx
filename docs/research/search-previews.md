@@ -72,9 +72,9 @@ that page compared with the index alone. These results exclude browser
 rendering. Real encoder latency, vector scoring and document lengths
 can change which branch finishes last.
 
-The [command palette](../../webapp/myctx-console/src/components/command_palette.rs)
+The [command palette](../../crates/myctx-console/src/components/command_palette.rs)
 requests the full first page and displays a subset.
-[Search all](../../webapp/myctx-console/src/search_preview.rs)
+[Search all](../../crates/myctx-console/src/search_preview.rs)
 can reuse that request. Requesting only the visible rows would save
 preview work, but changing the URL for Search all would trigger another
 search. Measure both interactions together before changing the request.

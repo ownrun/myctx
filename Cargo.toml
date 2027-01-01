@@ -5,12 +5,15 @@ members = [
   "crates/myctx-age-keys",
   "crates/myctx-api-tests",
   "crates/myctx-blobs",
+  "crates/myctx-browser-tests",
   "crates/myctx-connector-api",
   "crates/myctx-connector-bitwarden",
   "crates/myctx-connector-host",
   "crates/myctx-connector-imap",
   "crates/myctx-connector-paperless",
+  "crates/myctx-console",
   "crates/myctx-console-api",
+  "crates/myctx-console-tests",
   "crates/myctx-database",
   "crates/myctx-email",
   "crates/myctx-embeddings",
@@ -37,9 +40,6 @@ members = [
   "crates/myctx-web-server",
   "e2e",
   "server/myctx-config",
-  "webapp/myctx-browser-tests",
-  "webapp/myctx-console",
-  "webapp/myctx-console-tests",
 ]
 default-members = ["crates/myctx"]
 resolver = "3"
@@ -98,7 +98,7 @@ myctx-connector-host = { path = "crates/myctx-connector-host" }
 myctx-connector-imap = { path = "crates/myctx-connector-imap" }
 myctx-connector-paperless = { path = "crates/myctx-connector-paperless" }
 myctx-console-api = { path = "crates/myctx-console-api" }
-myctx-console-tests = { path = "webapp/myctx-console-tests" }
+myctx-console-tests = { path = "crates/myctx-console-tests" }
 myctx-database = { path = "crates/myctx-database" }
 myctx-email = { path = "crates/myctx-email" }
 myctx-embeddings = { path = "crates/myctx-embeddings" }

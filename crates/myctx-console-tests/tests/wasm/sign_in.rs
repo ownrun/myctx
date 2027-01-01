@@ -44,7 +44,7 @@ fn fingerprint_asset(prefix: &str, ext: &str, bytes: Vec<u8>) -> FingerprintedAs
 }
 
 /// Mirror `crates/myctx-web-server/src/assets.rs` single-module SRI bootstrap using the real
-/// `webapp/myctx-console/dist/` build artifacts.
+/// `crates/myctx-console/dist/` build artifacts.
 fn build_single_module_assets(env: &WasmTestEnv) -> Result<SingleModuleAssets> {
     let dist = env.dist_dir();
     let wasm_js = std::fs::read_to_string(dist.join("myctx-console.js"))
