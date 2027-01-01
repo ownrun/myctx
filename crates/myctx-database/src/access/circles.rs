@@ -1,16 +1,13 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+//! Circles: their members, and what changes if somebody comes or goes.
+use std::collections::{BTreeSet, HashMap};
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_types::{AclRole, CircleAccess, CircleName, RecordUuid, SpaceName, UserId, Username};
+use myctx_types::{AclRole, CircleName, RecordUuid, UserId, Username};
 use sqlx::Row;
 
 use crate::Database;
-use crate::access::rights::{
-    ChangedRecords, Failed, OwnedRecord, RecordsToChange, check_assistant, check_assistant_each,
-    check_seen, lock_found, needs_level_edit,
-};
-use crate::access::sharing::{FileToShare, files_by_share, lock_approvals};
+use crate::access::rights::needs_level_edit;
 use crate::access::{MemberOrder, check_access_each, check_access_once, resolve_enabled_user_id};
 use crate::tx::UserTx;
 use crate::{
@@ -87,7 +84,7 @@ pub struct InviteCircleMemberParams {
 }
 
 #[derive(Clone, Copy)]
-enum MemberScope<'a> {
+pub(super) enum MemberScope<'a> {
     Circle(&'a CircleName),
     Document(RecordUuid),
 }
@@ -380,7 +377,7 @@ async fn lock_active_circle_as_owner(
     Ok(())
 }
 
-async fn load_scoped_member(
+pub(super) async fn load_scoped_member(
     tx: &mut UserTx,
     scope: MemberScope<'_>,
     member: &Username,
@@ -411,7 +408,7 @@ async fn load_scoped_member(
     Ok((row.entity_uuid("user_id")?, row.validated("role")?))
 }
 
-async fn scoped_member_recheck_err(
+pub(super) async fn scoped_member_recheck_err(
     tx: &mut UserTx,
     scope: MemberScope<'_>,
     target_user_id: UserId,
@@ -451,7 +448,7 @@ async fn scoped_member_recheck_err(
     }
 }
 
-async fn mutate_scoped_member_role(
+pub(super) async fn mutate_scoped_member_role(
     tx: &mut UserTx,
     scope: MemberScope<'_>,
     caller_user_id: UserId,
@@ -593,7 +590,10 @@ pub async fn get_circle(
 }
 
 /// The answer to an insert that breaks this primary key, because the row is there already.
-fn taken(primary_key: &'static str, text: &str) -> impl FnOnce(sqlx::Error) -> ServiceError {
+pub(super) fn taken(
+    primary_key: &'static str,
+    text: &str,
+) -> impl FnOnce(sqlx::Error) -> ServiceError {
     let answer = ServiceError::tool(ErrorCode::ExternalKeyConflict, text);
     answer_for_constraint(primary_key, answer)
 }
@@ -967,74 +967,6 @@ pub async fn leave_circle_in_tx(
     })
 }
 
-// ============================================================================
-// Document Access (document_members & document_circles)
-// ============================================================================
-
-async fn fetch_document_access_meta(
-    tx: &mut UserTx,
-    document_id: RecordUuid,
-) -> Result<(Option<Timestamp>, i16), ServiceError> {
-    let row = sqlx::query(
-        "SELECT archived_at,
-                context.my_record_access(id) AS my_access
-         FROM context.records WHERE id = $1::uuid",
-    )
-    .bind(document_id.as_uuid())
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(from_sqlx)?
-    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Not found."))?;
-    Ok((row.opt_timestamp("archived_at"), row.get("my_access")))
-}
-
-pub async fn require_document_owner(
-    tx: &mut UserTx,
-    document_id: RecordUuid,
-    owner_msg: &'static str,
-    archived_msg: Option<&'static str>,
-) -> Result<(), ServiceError> {
-    require_owner(tx, document_id, owner_msg, archived_msg).await?;
-    check_assistant(tx, document_id, true).await
-}
-
-async fn require_owner(
-    tx: &mut UserTx,
-    document_id: RecordUuid,
-    owner_msg: &'static str,
-    archived_msg: Option<&'static str>,
-) -> Result<(), ServiceError> {
-    let (archived_at, my_access) = fetch_document_access_meta(tx, document_id).await?;
-    if my_access < 3 {
-        return Err(ServiceError::tool(
-            ErrorCode::OwnerAccessRequired,
-            owner_msg,
-        ));
-    }
-    if let Some(msg) = archived_msg
-        && archived_at.is_some()
-    {
-        return Err(ServiceError::tool(ErrorCode::RecordArchived, msg));
-    }
-    Ok(())
-}
-
-/// What the members of a circle can do with a record that is shared with it.
-pub(super) async fn shared_with_circle(
-    tx: &mut UserTx,
-    record: RecordUuid,
-    circle: &CircleName,
-) -> Result<Option<CircleAccess>, ServiceError> {
-    sqlx::query("SELECT access FROM context.record_circles WHERE record_id = $1 AND circle = $2")
-        .bind(record.as_uuid())
-        .bind(circle.as_str())
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(from_sqlx)?
-        .map(|row| row.validated("access"))
-        .transpose()
-}
-
 /// Whether anything sensitive is shared with a circle, for its owners. That can be something that they cannot find.
 pub async fn circle_has_sensitive(
     tx: &mut UserTx,
@@ -1110,309 +1042,6 @@ pub async fn left_circle(tx: &mut UserTx) -> Result<BTreeSet<RecordUuid>, Servic
     Ok(collect_entity_uuids(left)?.into_iter().collect())
 }
 
-/// The role that somebody has directly, not through a circle.
-pub(super) async fn shared_with_member(
-    tx: &mut UserTx,
-    record: RecordUuid,
-    member: &Username,
-) -> Result<Option<AclRole>, ServiceError> {
-    sqlx::query(
-        "SELECT m.role FROM context.record_members m JOIN context.user_directory u ON u.id = m.user_id
-         WHERE m.record_id = $1 AND u.username = $2",
-    )
-    .bind(record.as_uuid())
-    .bind(member.as_str())
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(from_sqlx)?
-    .map(|row| row.validated("role"))
-    .transpose()
-}
-
-/// The caller has checked that the person owns the record.
-pub(super) async fn add_member(
-    tx: &mut UserTx,
-    document_id: RecordUuid,
-    member: &Username,
-    role: AclRole,
-) -> Result<(), ServiceError> {
-    let target_user_id =
-        resolve_enabled_user_id(tx, member, "The person does not exist or is disabled.").await?;
-
-    sqlx::query(
-        "INSERT INTO context.record_members (record_id, user_id, role) VALUES ($1::uuid, $2, $3)",
-    )
-    .bind(document_id.as_uuid())
-    .bind(target_user_id.as_uuid())
-    .bind(role.as_str())
-    .execute(&mut **tx)
-    .await
-    .map_err(taken(
-        "record_members_pkey",
-        "It is already shared with this person.",
-    ))?;
-
-    Ok(())
-}
-
-/// Returns whether they had another role.
-pub(super) async fn change_member_role(
-    tx: &mut UserTx,
-    caller_user_id: UserId,
-    document_id: RecordUuid,
-    member: &Username,
-    new_role: AclRole,
-) -> Result<bool, ServiceError> {
-    require_document_owner(
-        tx,
-        document_id,
-        "Only an owner can change what a person can do with it.",
-        None,
-    )
-    .await?;
-    mutate_scoped_member_role(
-        tx,
-        MemberScope::Document(document_id),
-        caller_user_id,
-        member,
-        new_role,
-        "Nobody can demote another owner. Owners can only demote themselves.",
-        "Only an owner can change what a person can do with it.",
-    )
-    .await
-}
-
-/// The caller has called [`lock_approvals`], and checked that the person owns the record.
-pub(super) async fn remove_member(
-    tx: &mut UserTx,
-    document_id: RecordUuid,
-    member: &Username,
-) -> Result<(), ServiceError> {
-    let scope = MemberScope::Document(document_id);
-    let (target_user_id, current_role) = load_scoped_member(tx, scope, member).await?;
-    if current_role.is_owner() {
-        return Err(ServiceError::tool(
-            ErrorCode::CannotModifyCoOwner,
-            "Nobody can remove another owner. Owners can only leave it themselves.",
-        ));
-    }
-
-    let del = sqlx::query(
-        "DELETE FROM context.record_members WHERE record_id = $1::uuid AND user_id = $2",
-    )
-    .bind(document_id.as_uuid())
-    .bind(target_user_id.as_uuid())
-    .execute(&mut **tx)
-    .await
-    .map_err(from_sqlx)?;
-    if del.rows_affected() == 0 {
-        return Err(scoped_member_recheck_err(
-            tx,
-            scope,
-            target_user_id,
-            None,
-            "Nobody can remove another owner. Owners can only leave it themselves.",
-            "Only an owner can stop sharing it.",
-        )
-        .await);
-    }
-
-    Ok(())
-}
-
-pub(super) async fn leave(tx: &mut UserTx, document_id: RecordUuid) -> Result<(), ServiceError> {
-    fetch_document_access_meta(tx, document_id).await?;
-    check_assistant(tx, document_id, true).await?;
-
-    let del = sqlx::query(
-        "DELETE FROM context.record_members
-                     WHERE record_id = $1::uuid AND user_id = context.acting_user_id()",
-    )
-    .bind(document_id.as_uuid())
-    .execute(&mut **tx)
-    .await
-    .map_err(from_sqlx)?;
-    if del.rows_affected() == 0 {
-        return Err(ServiceError::tool(
-            ErrorCode::NotFound,
-            "It is not shared with you directly.",
-        ));
-    }
-
-    Ok(())
-}
-
-/// Whether the caller can share records with the circle, or give it more rights than before.
-pub(super) async fn require_circle_to_share(
-    tx: &mut UserTx,
-    circle: &CircleName,
-) -> Result<(), ServiceError> {
-    let circle_row = sqlx::query(
-        "SELECT archived_at, context.my_circle_access(name) AS circle_access
-         FROM context.circles WHERE name = $1",
-    )
-    .bind(circle.as_str())
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(from_sqlx)?
-    .ok_or_else(|| {
-        ServiceError::tool(
-            ErrorCode::SpaceAccessDenied,
-            format!("Circle `{circle}` was not found or you are not a member of it."),
-        )
-    })?;
-
-    if circle_row.opt_timestamp("archived_at").is_some() {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            format!(
-                "Circle `{circle}` is archived. Restore it before you share something with it."
-            ),
-        ));
-    }
-    if circle_row.get::<i16, _>("circle_access") < 2 {
-        return Err(ServiceError::tool(
-            ErrorCode::WriteAccessDenied,
-            format!(
-                "You need write or owner access in circle `{circle}` to share something with it."
-            ),
-        ));
-    }
-    Ok(())
-}
-
-/// The caller has checked that the person owns the record.
-pub(super) async fn link_circle(
-    tx: &mut UserTx,
-    document_id: RecordUuid,
-    circle: &CircleName,
-    access: CircleAccess,
-) -> Result<(), ServiceError> {
-    require_circle_to_share(tx, circle).await?;
-
-    sqlx::query(
-        "INSERT INTO context.record_circles (record_id, circle, access) VALUES ($1::uuid, $2, $3)",
-    )
-    .bind(document_id.as_uuid())
-    .bind(circle.as_str())
-    .bind(access.as_str())
-    .execute(&mut **tx)
-    .await
-    .map_err(taken(
-        "record_circles_pkey",
-        "It is already shared with this circle.",
-    ))?;
-
-    Ok(())
-}
-
-/// Returns whether the circle had another level.
-pub(super) async fn change_circle_access(
-    tx: &mut UserTx,
-    document_id: RecordUuid,
-    circle: &CircleName,
-    access: CircleAccess,
-) -> Result<bool, ServiceError> {
-    require_document_owner(
-        tx,
-        document_id,
-        "Only an owner can change what a circle can do with it.",
-        None,
-    )
-    .await?;
-
-    let changed: Option<bool> = sqlx::query_scalar(
-        "UPDATE context.record_circles SET access = $3 WHERE record_id = $1::uuid AND circle = $2
-         RETURNING old.access IS DISTINCT FROM new.access",
-    )
-    .bind(document_id.as_uuid())
-    .bind(circle.as_str())
-    .bind(access.as_str())
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(from_sqlx)?;
-
-    let Some(changed) = changed else {
-        return if shared_with_circle(tx, document_id, circle).await?.is_some() {
-            Err(ServiceError::tool(
-                ErrorCode::OwnerAccessRequired,
-                "Only an owner can change what a circle can do with it.",
-            ))
-        } else {
-            Err(ServiceError::tool(
-                ErrorCode::NotFound,
-                format!("It is not shared with circle `{circle}`."),
-            ))
-        };
-    };
-
-    Ok(changed)
-}
-
-/// Whoever owns the record or the circle can take it out.
-pub(super) async fn require_owner_of_either(
-    tx: &mut UserTx,
-    document_id: RecordUuid,
-    circle: &CircleName,
-) -> Result<(), ServiceError> {
-    let (_, my_access) = fetch_document_access_meta(tx, document_id).await?;
-    let circle_access: i16 = sqlx::query_scalar("SELECT context.my_circle_access($1)")
-        .bind(circle.as_str())
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-    if my_access < 3 && circle_access < 3 {
-        return Err(not_yours_to_unlink(circle));
-    }
-    check_assistant(tx, document_id, true).await
-}
-
-fn not_yours_to_unlink(circle: &CircleName) -> ServiceError {
-    ServiceError::tool(
-        ErrorCode::OwnerAccessRequired,
-        format!("Only an owner of it or of circle `{circle}` can take it out of the circle."),
-    )
-}
-
-/// The caller has called [`lock_approvals`] and [`require_owner_of_either`].
-pub(super) async fn unlink_circle(
-    tx: &mut UserTx,
-    document_id: RecordUuid,
-    circle: &CircleName,
-) -> Result<(), ServiceError> {
-    if shared_with_circle(tx, document_id, circle).await?.is_none() {
-        return Err(ServiceError::tool(
-            ErrorCode::NotFound,
-            format!("It is not shared with circle `{circle}`."),
-        ));
-    }
-
-    let del = sqlx::query(
-        "DELETE FROM context.record_circles WHERE record_id = $1::uuid AND circle = $2",
-    )
-    .bind(document_id.as_uuid())
-    .bind(circle.as_str())
-    .execute(&mut **tx)
-    .await
-    .map_err(from_sqlx)?;
-    if del.rows_affected() == 0 {
-        return if shared_with_circle(tx, document_id, circle).await?.is_some() {
-            Err(not_yours_to_unlink(circle))
-        } else {
-            Err(ServiceError::tool(
-                ErrorCode::NotFound,
-                format!("It is not shared with circle `{circle}`."),
-            ))
-        };
-    }
-
-    Ok(())
-}
-
-// ============================================================================
-// Move Records
-// ============================================================================
-
 /// Lock the circle that records come into. It comes before them in the order of the locks.
 pub async fn lock_target(tx: &mut UserTx, circle: &str) -> Result<(), ServiceError> {
     sqlx::query("SELECT context.lock_circle($1)")
@@ -1421,85 +1050,4 @@ pub async fn lock_target(tx: &mut UserTx, circle: &str) -> Result<(), ServiceErr
         .await
         .map_err(from_sqlx)?;
     Ok(())
-}
-
-/// Move records to another space, all or none, as an owner of each. The files that are left out are those on the
-/// records that the circle cannot see.
-pub async fn move_records_in_tx(
-    tx: &mut UserTx,
-    to_move: &RecordsToChange,
-    target: &SpaceName,
-) -> Result<ChangedRecords<FileToShare>, ServiceError> {
-    lock_target(tx, target.as_str()).await?;
-    let (owned, mut failed) = lock_found(tx, to_move).await?;
-    // What the assistant may not do comes first, also for a record that is there already.
-    let moves = |record: &OwnedRecord| record.space != *target;
-    check_assistant_each(tx, &owned, true, moves, &mut failed).await?;
-    owned
-        .iter()
-        .filter(|record| record.archived)
-        .for_each(|record| {
-            failed.push(
-                record.id,
-                ServiceError::tool(
-                    ErrorCode::RecordArchived,
-                    "Archived records cannot be moved. Restore them first.",
-                ),
-            );
-        });
-    let moving: Vec<_> = owned
-        .iter()
-        .filter(|record| moves(record))
-        .map(|record| record.id)
-        .collect();
-    if failed.is_empty() && !moving.is_empty() {
-        check_seen(&owned)?;
-    }
-    // Moving ends the approvals of those who lose a record.
-    lock_approvals(tx, &moving, None).await?;
-    let mut records = Vec::with_capacity(owned.len());
-    for record in owned {
-        let mut revision = None;
-        // The others are tried too, so that the error names all that cannot move.
-        if moves(&record) && !failed.has(record.id) {
-            Failed::try_one(tx).await?;
-            let moved = sqlx::query_scalar(
-                "UPDATE context.records SET space = $2 WHERE id = $1 RETURNING revision",
-            )
-            .bind(record.id.as_uuid())
-            .bind(target.as_str())
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(from_sqlx);
-            revision = failed.keep(tx, record.id, moved).await?;
-        }
-        records.push(record.after(revision));
-    }
-    failed.finish(to_move.len())?;
-    let mut out = ChangedRecords {
-        records,
-        files_left_out: Vec::new(),
-    };
-    if let Ok(circle) = CircleName::try_new(target.as_str())
-        && out.records.iter().any(|record| record.changed)
-    {
-        out.files_left_out = files_not_in(tx, to_move, &circle).await?;
-    }
-    Ok(out)
-}
-
-/// Files on the records that the circle does not see, each once.
-async fn files_not_in(
-    tx: &mut UserTx,
-    records: &RecordsToChange,
-    circle: &CircleName,
-) -> Result<Vec<FileToShare>, ServiceError> {
-    let mut files = BTreeMap::new();
-    for id in records.keys() {
-        if shared_with_circle(tx, *id, circle).await?.is_some() {
-            let left = files_by_share(tx, *id, None, Some(circle), false).await?;
-            files.extend(left.into_iter().map(|found| (found.file.id, found)));
-        }
-    }
-    Ok(files.into_values().collect())
 }
