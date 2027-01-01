@@ -4,7 +4,7 @@ use nutype::nutype;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::ConnectorError;
+use crate::error::ConnectorError;
 
 /// The login of one connection, as the JSON that is sealed in the database. Only its system reads the fields.
 #[nutype(constructor(visibility = private), derive(Debug, Clone, AsRef))]
@@ -30,6 +30,13 @@ impl Login {
         serde_json::from_slice(self.as_json())
             .map_err(|_repeats_the_login| anyhow::anyhow!("the login is damaged").into())
     }
+}
+
+pub trait Usernames {
+    fn name(&self, login: &Login) -> Result<String, ConnectorError>;
+
+    /// The same secret for another username.
+    fn rename(&self, login: &Login, name: &str) -> Result<Login, ConnectorError>;
 }
 
 #[cfg(test)]

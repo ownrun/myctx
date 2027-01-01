@@ -1,12 +1,51 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_types::{ExternalKey, MailAddress, MailSubject, RecordText, SyncPart};
+use myctx_types::{BoxFuture, ConnectedAccountUuid, DocumentTitle, ExternalKey, SyncPart};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ConnectorError;
+use crate::connection::Connection;
+use crate::draft::Draft;
+use crate::error::ConnectorError;
+
+/// Mails, scans or other things that become documents.
+pub trait Items: Send + Sync {
+    /// The first words of its import keys. The ID of the connection follows after a colon.
+    fn key_prefixes(&self) -> &'static [&'static str];
+
+    /// Whether a list can be limited to a folder, a sender and dates.
+    fn can_filter(&self) -> bool {
+        false
+    }
+
+    fn list<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        query: &'a Query,
+    ) -> BoxFuture<'a, Result<Page, ConnectorError>>;
+
+    fn preview<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        item: &'a ItemRef,
+    ) -> BoxFuture<'a, Result<Preview, ConnectorError>>;
+
+    fn fetch<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        asked: &'a Asked,
+        wish: &'a Wish,
+    ) -> BoxFuture<'a, Result<Draft<'a>, ConnectorError>>;
+
+    /// The import key of an item, without asking the other system. `None` if only a preview can say it.
+    fn key(
+        &self,
+        connected_account: ConnectedAccountUuid,
+        item: &ItemRef,
+    ) -> Result<Option<ExternalKey>, ConnectorError>;
+}
 
 /// Where to find one thing in the other system, such as a message. Only the connector knows what is in it. Assistants and
 /// the console send it back, so anybody can change it.
@@ -104,7 +143,7 @@ pub struct DocumentDetails {
     pub archive_serial_number: Option<i64>,
 }
 
-/// One item with its text, before anybody imports it.
+/// What somebody sees of one item without importing it.
 #[derive(Debug, Clone)]
 pub struct Preview {
     pub key: ExternalKey,
@@ -125,100 +164,6 @@ pub struct Preview {
     pub document: Option<DocumentDetails>,
 }
 
-/// A conversation with the texts of its newest messages.
-#[derive(Debug, Clone)]
-pub struct Thread {
-    /// Oldest first.
-    pub messages: Vec<ThreadMessage>,
-    /// False if a text is missing, or a message of the places that the connector searches can be missing.
-    pub complete: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct ThreadMessage {
-    pub item: ItemRef,
-    /// If this is false, the text and the files of `preview` are empty.
-    pub has_text: bool,
-    pub preview: Preview,
-}
-
-/// A mail that somebody wants to move.
-#[derive(Debug, Clone)]
-pub struct MailToFind {
-    pub item: ItemRef,
-    /// To move it back if it is not at `item`: what [`MailToMove::message_id`] said before it was archived.
-    pub message_id: Option<String>,
-    /// To move it back: the folder where it was. Missing for the inbox.
-    pub back_to: Option<SyncPart>,
-}
-
-#[derive(Debug, Clone)]
-pub struct MailToMove {
-    pub plan: PlannedMove,
-    pub preview: Preview,
-    /// With this ID the server finds it again. Missing if it has none that a server can search for.
-    pub message_id: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct PlannedMove {
-    /// Where the mail is now.
-    pub item: ItemRef,
-    pub from: SyncPart,
-    pub to: SyncPart,
-    /// The mail also stays in `from`, because that folder always has all mails.
-    pub stays: bool,
-}
-
-#[derive(Debug)]
-pub enum Moved {
-    /// With its new place, if the server says it.
-    Done(Option<ItemRef>),
-    /// The mail is still where it was.
-    Failed(ConnectorError),
-    /// Nobody knows if the server did it.
-    Unknown,
-}
-
-/// A new mail that somebody wrote.
-#[derive(Debug, Clone)]
-pub struct WrittenMail {
-    /// Empty only for an answer. Then it goes where the other mail says.
-    pub to: Vec<MailAddress>,
-    pub cc: Vec<MailAddress>,
-    /// If it is missing in an answer, it comes from the other mail.
-    pub subject: Option<MailSubject>,
-    pub text: RecordText,
-    pub answers: Option<ItemRef>,
-}
-
-pub struct PreparedDraft {
-    /// [`Preview::saved_keys`] of the mail that it answers.
-    pub answered_keys: Vec<String>,
-    /// An error says something about that mail. So first check if the caller may read it.
-    pub mail: Result<ReadyMail, ConnectorError>,
-}
-
-/// It has everything that the other system gets.
-pub struct ReadyMail {
-    pub folder: SyncPart,
-    /// Missing if the login is no address.
-    pub from: Option<MailAddress>,
-    pub to: Vec<MailAddress>,
-    pub cc: Vec<MailAddress>,
-    pub subject: Option<MailSubject>,
-    pub raw: Vec<u8>,
-}
-
-#[derive(Debug)]
-pub enum SavedDraft {
-    Done,
-    /// There is no new draft.
-    Failed(ConnectorError),
-    /// Nobody knows if the server did it.
-    Unknown,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileInfo {
     pub filename: String,
@@ -226,4 +171,25 @@ pub struct FileInfo {
     pub size_bytes: usize,
     pub importable: bool,
     pub is_inline: bool,
+}
+
+/// What a person wants to import as one document.
+#[derive(Debug, Clone)]
+pub enum Asked {
+    One(ItemRef),
+    Conversation(Vec<ItemRef>),
+}
+
+/// How a person wants the document of an import.
+#[derive(Debug, Clone, Default)]
+pub struct Wish {
+    /// Instead of the title in the other system.
+    pub title: Option<DocumentTitle>,
+    /// Besides the tags of the settings.
+    pub tags: Vec<String>,
+    /// Whether to save files. Without it, the connector decides: it can use
+    /// [`Settings::saves_files`](crate::Settings::saves_files) or save all of them.
+    pub files: Option<bool>,
+    /// Save only these files, by their place in [`Preview::files`].
+    pub only_files: Option<Vec<usize>>,
 }

@@ -1,22 +1,16 @@
-use std::time::Duration;
-
-use anyhow::Context as _;
-use myctx_net_guard::Host;
-use myctx_types::{
-    BoxFuture, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, DocumentTitle,
-    ExternalKey, MoveAction, SyncPart,
-};
-use serde::de::DeserializeOwned;
+use myctx_types::{BoxFuture, ConnectorKind};
 use serde_json::{Map, Value};
 
-use crate::{
-    ConnectorError, Draft, ItemRef, Login, MailToFind, MailToMove, Moved, News, Page, Passwords,
-    PlannedMove, PreparedDraft, Preview, Query, ReadyMail, SavedDraft, Settings, Thread,
-    WrittenMail,
-};
-
-/// A sync gives up on a connector that needs longer for one part.
-pub const FIND_NEW_TIMEOUT: Duration = Duration::from_secs(180);
+use crate::connection::Connection;
+use crate::error::ConnectorError;
+use crate::items::Items;
+use crate::login::{Login, Usernames};
+use crate::mail_drafts::SavesDrafts;
+use crate::moves::Moves;
+use crate::news::FindsNew;
+use crate::passwords::Passwords;
+use crate::settings::Settings;
+use crate::thread::Threads;
 
 /// One system that a person can connect to, such as a mailbox.
 pub trait Connector: Send + Sync {
@@ -77,156 +71,6 @@ pub trait Connector: Send + Sync {
     }
 }
 
-/// Mails, scans or other things that become documents.
-pub trait Items: Send + Sync {
-    /// The first words of its import keys. The ID of the connection follows after a colon.
-    fn key_prefixes(&self) -> &'static [&'static str];
-
-    /// Whether a list can be limited to a folder, a sender and dates.
-    fn can_filter(&self) -> bool {
-        false
-    }
-
-    fn list<'a>(
-        &'a self,
-        connection: &'a Connection<'a>,
-        query: &'a Query,
-    ) -> BoxFuture<'a, Result<Page, ConnectorError>>;
-
-    fn preview<'a>(
-        &'a self,
-        connection: &'a Connection<'a>,
-        item: &'a ItemRef,
-    ) -> BoxFuture<'a, Result<Preview, ConnectorError>>;
-
-    fn fetch<'a>(
-        &'a self,
-        connection: &'a Connection<'a>,
-        asked: &'a Asked,
-        wish: &'a Wish,
-    ) -> BoxFuture<'a, Result<Draft<'a>, ConnectorError>>;
-
-    /// The import key of something that a person wants to hide or see again. `None` if only a preview can say it.
-    fn key(
-        &self,
-        connected_account: ConnectedAccountUuid,
-        item: &ItemRef,
-    ) -> Result<Option<ExternalKey>, ConnectorError>;
-}
-
-pub trait Threads: Send + Sync {
-    /// The conversation of a message, wherever its messages are. Fails if `time` is over before it finds the message
-    /// itself, and else returns what it has by then.
-    fn thread<'a>(
-        &'a self,
-        connection: &'a Connection<'a>,
-        item: &'a ItemRef,
-        time: Duration,
-    ) -> BoxFuture<'a, Result<Thread, ConnectorError>>;
-}
-
-/// Only this and [`SavesDrafts`] change something in the other system.
-pub trait Moves: Send + Sync {
-    /// Looks for mails that somebody wants to move, and changes nothing. Returns one result for each, in the same order.
-    /// Fails if nothing can be moved there.
-    fn find_to_move<'a>(
-        &'a self,
-        connection: &'a Connection<'a>,
-        action: MoveAction,
-        mails: &'a [MailToFind],
-        time: Duration,
-    ) -> BoxFuture<'a, Result<Vec<Result<MailToMove, ConnectorError>>, ConnectorError>>;
-
-    /// Moves each of them once, and returns one result for each, in the same order. It starts none in the last quarter of
-    /// `time`.
-    fn move_mails<'a>(
-        &'a self,
-        connection: &'a Connection<'a>,
-        moves: &'a [PlannedMove],
-        time: Duration,
-    ) -> BoxFuture<'a, Vec<Moved>>;
-}
-
-pub trait SavesDrafts: Send + Sync {
-    /// Finds the folder for drafts and reads the mail that `mail` answers. It changes nothing.
-    fn prepare_draft<'a>(
-        &'a self,
-        connection: &'a Connection<'a>,
-        mail: &'a WrittenMail,
-        time: Duration,
-    ) -> BoxFuture<'a, Result<PreparedDraft, ConnectorError>>;
-
-    /// Saves it once, and sends nothing.
-    fn save_draft<'a>(
-        &'a self,
-        connection: &'a Connection<'a>,
-        mail: &'a ReadyMail,
-        time: Duration,
-    ) -> BoxFuture<'a, SavedDraft>;
-}
-
-pub trait Usernames {
-    fn name(&self, login: &Login) -> Result<String, ConnectorError>;
-
-    /// The same secret for another username.
-    fn rename(&self, login: &Login, name: &str) -> Result<Login, ConnectorError>;
-}
-
-pub trait FindsNew: Send + Sync {
-    /// Look for items after the saved place. `None` means that this part never synced.
-    fn find_new<'a>(
-        &'a self,
-        connection: &'a Connection<'a>,
-        part: &'a SyncPart,
-        place: Option<&'a Value>,
-    ) -> BoxFuture<'a, Result<News, ConnectorError>>;
-}
-
-/// One connection of a person, for one call.
-#[derive(Debug, Clone, Copy)]
-pub struct Connection<'a> {
-    pub id: ConnectedAccountUuid,
-    pub name: &'a ConnectedAccountName,
-    /// [`Settings::saved`].
-    pub settings: &'a Value,
-    pub login: &'a Login,
-    pub limits: &'a Limits,
-}
-
-impl Connection<'_> {
-    pub fn settings<T: DeserializeOwned>(&self) -> Result<T, ConnectorError> {
-        Ok(T::deserialize(self.settings).context("the settings are damaged")?)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Limits {
-    /// Hosts that may have a private address.
-    pub allowed_private_hosts: Vec<Host>,
-    pub max_item_bytes: usize,
-    pub max_file_bytes: u64,
-}
-
-/// What a person wants to import as one document.
-#[derive(Debug, Clone)]
-pub enum Asked {
-    One(ItemRef),
-    Conversation(Vec<ItemRef>),
-}
-
-/// How a person wants the document of an import.
-#[derive(Debug, Clone, Default)]
-pub struct Wish {
-    /// Instead of the title in the other system.
-    pub title: Option<DocumentTitle>,
-    /// Besides the tags of the settings.
-    pub tags: Vec<String>,
-    /// Whether to save files, instead of what the connection does.
-    pub files: Option<bool>,
-    /// Save only these files, by their place in [`Preview::files`].
-    pub only_files: Option<Vec<usize>>,
-}
-
 /// What a test of a connection found.
 #[derive(Debug, Clone, Default)]
 pub struct Tested {
@@ -237,7 +81,7 @@ pub struct Tested {
     pub noted: Map<String, Value>,
 }
 
-/// Sentences that name the system.
+/// Words of this system, for people and for the log.
 #[derive(Debug)]
 pub struct Wording {
     pub paused: &'static str,

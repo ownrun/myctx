@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use myctx_types::{BoxFuture, ExternalKey};
 use serde_json::{Map, Value};
 
-use crate::ConnectorError;
+use crate::error::ConnectorError;
 
 /// The document and the files that one item, or one conversation, becomes. Nothing of it is saved yet.
 pub struct Draft<'a> {
@@ -64,30 +64,4 @@ impl fmt::Debug for Content<'_> {
             Self::Elsewhere => f.write_str("Elsewhere"),
         }
     }
-}
-
-/// What a sync found in one part of a connection.
-pub struct News {
-    /// In the order in which they are saved.
-    pub items: Vec<NewItem>,
-    /// Where the next sync starts when all items are saved.
-    pub place: Value,
-    pub skipped_oversized: u32,
-}
-
-pub struct NewItem {
-    /// For errors and logs, such as `email UID 7 from folder "INBOX"`.
-    pub name: String,
-    /// Where the next sync starts when this item is saved, but not the later ones.
-    pub place: Value,
-    /// Reads the item. This can take a while, so it runs on a thread of its own, one item after the other.
-    pub open: Box<dyn FnOnce() -> Result<Found, ConnectorError> + Send>,
-}
-
-pub enum Found {
-    Draft(Box<Draft<'static>>),
-    /// The settings of the connection leave it out.
-    Unwanted,
-    /// Nobody can read it. The connector logs it.
-    Unreadable,
 }

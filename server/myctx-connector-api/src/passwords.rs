@@ -6,7 +6,8 @@ use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{Connection, ConnectorError};
+use crate::connection::Connection;
+use crate::error::ConnectorError;
 
 /// A password manager. It opens nothing before the person approved it on their phone, and each approval works once.
 pub trait Passwords: Send + Sync {

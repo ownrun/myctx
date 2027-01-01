@@ -3,7 +3,8 @@ use std::fmt;
 
 use myctx_types::ValidationError;
 
-/// Why a connector could not do its work. People and assistants see the texts, except the one of `Other`.
+/// Why a connector could not do its work. People and assistants see the texts. They see the one of `Other` only as the
+/// last error of a sync.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectorError {
     /// What somebody entered or asked for cannot work.
@@ -14,7 +15,7 @@ pub enum ConnectorError {
     /// The other system does not answer, refuses the login, or its answer makes no sense.
     #[error(transparent)]
     Unavailable(Failure),
-    /// The other system answers, but it does not open what somebody asked for, such as a folder.
+    /// The other system answers, but it does not do what somebody asked for, such as open a folder or save a draft.
     #[error("{0}")]
     Refused(String),
     /// The mail or document is not there. The server also says this to an assistant about one that the person deleted,
@@ -43,8 +44,7 @@ impl ConnectorError {
     }
 }
 
-/// Why the other system could not be used. The text can name hosts and repeat an answer, so a chat and the list of all
-/// connections show their own words for the reason instead.
+/// Why the other system could not be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
     TimedOut,
@@ -54,6 +54,8 @@ pub enum Reason {
     Other,
 }
 
+/// The text can name hosts and repeat an answer. So the list of a feed and a test of a connection in a chat show the
+/// words of [`Connector::explain`](crate::Connector::explain) instead. Other calls show this text.
 #[derive(Debug)]
 pub struct Failure {
     pub reason: Reason,
