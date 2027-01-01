@@ -46,11 +46,31 @@ struct Part1HeadResult {
     new_filename: Option<UploadFilename>,
 }
 
-enum HeadError {
-    /// The server never takes a file of this type.
-    Refused(TransferError),
+/// Why a part was not stored.
+enum PartError {
+    /// Sending the part again would not help, so the upload ends.
+    Refused(UploadError),
     /// The client can send the part again.
     Failed(UploadError),
+}
+
+impl PartError {
+    /// Give the claim back, and end the upload too if it can never be completed.
+    async fn end_claim(self, claim: PartClaim, upload_id: UploadUuid) -> UploadError {
+        match self {
+            Self::Refused(err) => {
+                // If this cannot be saved, it gives the claim back, and the upload stays open.
+                if let Err(err) = claim.refuse_upload().await {
+                    tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed to record upload state; sweeper will reconcile");
+                }
+                err
+            }
+            Self::Failed(err) => {
+                claim.release().await;
+                err
+            }
+        }
+    }
 }
 
 struct UploadedPart {
@@ -112,17 +132,7 @@ impl FileTransfers {
                 .await
             {
                 Ok(head) => head,
-                Err(HeadError::Refused(err)) => {
-                    // If it cannot be saved, the client can send the part again at once.
-                    if let Err(err) = claim.refuse_upload().await {
-                        tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed to record upload state; sweeper will reconcile");
-                    }
-                    return Err(err.into());
-                }
-                Err(HeadError::Failed(err)) => {
-                    claim.release().await;
-                    return Err(err);
-                }
+                Err(err) => return Err(err.end_claim(claim, upload_id).await),
             }
         } else {
             Part1HeadResult {
@@ -139,10 +149,7 @@ impl FileTransfers {
             .await
         {
             Ok(uploaded) => uploaded,
-            Err(err) => {
-                claim.release().await;
-                return Err(err);
-            }
+            Err(err) => return Err(err.end_claim(claim, upload_id).await),
         };
 
         // Step 4: Fenced atomic progress commit (strict lease expiry + supersession guard).
@@ -271,7 +278,7 @@ impl FileTransfers {
         part_number: u32,
         expected_pt_len: u64,
         body_stream: &mut S,
-    ) -> Result<Part1HeadResult, HeadError>
+    ) -> Result<Part1HeadResult, PartError>
     where
         S: Stream<Item = Result<Bytes, TransferError>> + Send + Unpin,
     {
@@ -284,14 +291,14 @@ impl FileTransfers {
                 Some(Ok(chunk)) => {
                     let next_len = (prefix.len() as u64).saturating_add(chunk.len() as u64);
                     if next_len > expected_pt_len {
-                        return Err(HeadError::Failed(UploadError::coded(
+                        return Err(PartError::Failed(UploadError::coded(
                             UploadErrorCode::InvalidPartLength,
                             format!("Part {part_number} exceeds expected {expected_pt_len} bytes."),
                         )));
                     }
                     prefix.extend_from_slice(&chunk);
                 }
-                Some(Err(err)) => return Err(HeadError::Failed(err.into())),
+                Some(Err(err)) => return Err(PartError::Failed(err.into())),
                 None => {
                     hit_eof = true;
                     break;
@@ -300,7 +307,7 @@ impl FileTransfers {
         }
 
         if hit_eof && (prefix.len() as u64) != expected_pt_len {
-            return Err(HeadError::Failed(UploadError::coded(
+            return Err(PartError::Failed(UploadError::coded(
                 UploadErrorCode::InvalidPartLength,
                 format!(
                     "Part {part_number} truncated: received {} bytes, expected {expected_pt_len} bytes.",
@@ -318,9 +325,9 @@ impl FileTransfers {
         )
         .map_err(|err| {
             if strict && matches!(err, TransferError::WrongFileType(_)) {
-                HeadError::Refused(err)
+                PartError::Refused(err.into())
             } else {
-                HeadError::Failed(err.into())
+                PartError::Failed(err.into())
             }
         })?;
 
@@ -339,14 +346,17 @@ impl FileTransfers {
         head: Part1HeadResult,
         body_stream: S,
         claim: &PartClaim,
-    ) -> Result<UploadedPart, UploadError>
+    ) -> Result<UploadedPart, PartError>
     where
         S: Stream<Item = Result<Bytes, TransferError>> + Send + Unpin,
     {
         let upload_id = claimed.session.id;
         let part_number = part.number();
 
-        let _permit = self.acquire().await?;
+        let _permit = self
+            .acquire()
+            .await
+            .map_err(|err| PartError::Failed(err.into()))?;
 
         let mut emitted_since_heartbeat = 0u64;
         let extend_lease = |plaintext_bytes: u64| {
@@ -395,32 +405,37 @@ impl FileTransfers {
         let stored = part
             .store(prefix, rest, extend_lease)
             .await
-            .map_err(|err| match err {
-                StorePartError::Caller(err) => err,
-                StorePartError::TooLong { .. } | StorePartError::TooShort { .. } => {
-                    UploadError::coded(UploadErrorCode::InvalidPartLength, err.to_string())
-                }
-                StorePartError::Internal(err) => TransferError::Internal(err.context(format!(
-                    "failed storing part {part_number} of upload {upload_id}"
-                )))
-                .into(),
-                StorePartError::StorageStopped => TransferError::Unavailable(
-                    "Object storage closed connection during part upload; please retry."
-                        .to_string(),
-                )
-                .into(),
-                StorePartError::UploadGone(err) => {
-                    log(err);
-                    UploadError::coded(UploadErrorCode::UploadAborted, UPLOAD_LOST)
-                }
-                StorePartError::Storage(err) => {
-                    log(err);
-                    TransferError::Unavailable(
-                        "Object storage error while uploading part; please retry this part."
+            .map_err(|err| {
+                PartError::Failed(match err {
+                    StorePartError::Caller(err) => err,
+                    StorePartError::TooLong { .. } | StorePartError::TooShort { .. } => {
+                        UploadError::coded(UploadErrorCode::InvalidPartLength, err.to_string())
+                    }
+                    StorePartError::Internal(err) => TransferError::Internal(err.context(format!(
+                        "failed storing part {part_number} of upload {upload_id}"
+                    )))
+                    .into(),
+                    StorePartError::StorageStopped => TransferError::Unavailable(
+                        "Object storage closed connection during part upload; please retry."
                             .to_string(),
                     )
-                    .into()
-                }
+                    .into(),
+                    StorePartError::UploadGone(err) => {
+                        log(err);
+                        return PartError::Refused(UploadError::coded(
+                            UploadErrorCode::UploadAborted,
+                            UPLOAD_LOST,
+                        ));
+                    }
+                    StorePartError::Storage(err) => {
+                        log(err);
+                        TransferError::Unavailable(
+                            "Object storage error while uploading part; please retry this part."
+                                .to_string(),
+                        )
+                        .into()
+                    }
+                })
             })?;
 
         Ok(UploadedPart {

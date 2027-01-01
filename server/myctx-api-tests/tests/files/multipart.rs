@@ -483,6 +483,8 @@ recipients = ["{pub1}", "{pub_recovery}"]
 #[case::finish_while_the_trash_is_emptied(finish_while_the_trash_is_emptied)]
 #[case::finish_an_upload_that_ends_meanwhile(finish_an_upload_that_ends_meanwhile)]
 #[case::finish_with_another_checksum(finish_with_another_checksum)]
+#[case::send_a_part_of_a_lost_upload(send_a_part_of_a_lost_upload)]
+#[case::start_while_the_database_fails(start_while_the_database_fails)]
 #[tokio::test]
 async fn upload<F>(#[case] scenario: F) -> Result<()>
 where
@@ -3943,5 +3945,107 @@ async fn finish_with_another_checksum(env: &TestServer, fixture: UploadFixture) 
         .fetch_one(&env.ephemeral_admin_pool)
         .await?;
     assert_eq!(status, "abort_requested");
+    Ok(())
+}
+
+/// The person has to start again, so the lost upload no longer counts as open.
+async fn send_a_part_of_a_lost_upload(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let alice = Console {
+        env,
+        base_url: &fixture.srv.base_url,
+        cookie: &fixture.alice_cookie,
+        csrf: &fixture.alice_csrf,
+    };
+    let contents = make_pdf_payload(MIB, 0xE1);
+    for (code, http, answer, expected) in [
+        (
+            "NoSuchUpload",
+            StatusCode::CONFLICT,
+            json!("UPLOAD_ABORTED"),
+            "abort_requested",
+        ),
+        // A wrong name in the settings does not end the uploads.
+        (
+            "NoSuchBucket",
+            StatusCode::SERVICE_UNAVAILABLE,
+            Value::Null,
+            "open",
+        ),
+    ] {
+        let init = json!({"filename": "scan.pdf", "total_size_bytes": contents.len(), "mime_type": "application/pdf", "attach_to": fixture.document_a});
+        let path = "/api/content/files/multipart";
+        let started = alice
+            .post(&format!("{path}/init"), init, StatusCode::CREATED)
+            .await?;
+        let upload = Uuid::parse_str(started["upload_id"].as_str().context("upload_id")?)?;
+        fixture
+            .mock_s3
+            .inject_next_error(StatusCode::NOT_FOUND, code, "gone");
+        let (status, refused) = alice
+            .send(
+                reqwest::Method::PUT,
+                &format!("{path}/{upload}/parts/1"),
+                contents.clone(),
+                "application/octet-stream",
+            )
+            .await?;
+        let refused: Value = serde_json::from_slice(&refused)?;
+        assert_eq!((status, &refused["code"]), (http, &answer), "{refused}");
+        let (status, claimed): (String, bool) = sqlx::query_as(
+            "SELECT status, in_flight_attempt_id IS NOT NULL FROM mcp.blob_uploads WHERE id = $1",
+        )
+        .bind(upload)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+        assert_eq!((status.as_str(), claimed), (expected, false), "{refused}");
+    }
+    Ok(())
+}
+
+/// The clean-up after the first error can fail too. The person still reads the first one.
+async fn start_while_the_database_fails(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let alice = Console {
+        env,
+        base_url: &fixture.srv.base_url,
+        cookie: &fixture.alice_cookie,
+        csrf: &fixture.alice_csrf,
+    };
+    sqlx::raw_sql(
+        "CREATE FUNCTION public.refuse() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN RAISE EXCEPTION 'refused' USING ERRCODE = TG_ARGV[0]; END $$;
+         CREATE CONSTRAINT TRIGGER first AFTER UPDATE ON mcp.blob_uploads DEFERRABLE INITIALLY DEFERRED
+           FOR EACH ROW WHEN (NEW.status = 'open') EXECUTE FUNCTION public.refuse('40P01')",
+    )
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    for (clean_up, left) in [
+        ("abort_requested", "initializing"),
+        ("aborted", "abort_requested"),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE OR REPLACE TRIGGER second BEFORE UPDATE ON mcp.blob_uploads
+               FOR EACH ROW WHEN (NEW.status = '{clean_up}') EXECUTE FUNCTION public.refuse('XX000')"
+        )))
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+        let init = json!({"filename": "scan.pdf", "total_size_bytes": MIB, "mime_type": "application/pdf", "attach_to": fixture.document_a});
+        let (_, refused) = alice
+            .send(
+                reqwest::Method::POST,
+                "/api/content/files/multipart/init",
+                init.to_string(),
+                "application/json",
+            )
+            .await?;
+        let refused: Value = serde_json::from_slice(&refused)?;
+        let text = "Somebody else is changing this right now. Please retry shortly.";
+        assert_eq!(refused["error"]["message"], text, "{clean_up}: {refused}");
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM mcp.blob_uploads ORDER BY created_at DESC LIMIT 1",
+        )
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+        assert_eq!(status, left);
+    }
     Ok(())
 }

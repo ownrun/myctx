@@ -261,6 +261,8 @@ impl FileTransfers {
                 Ok(true) => {}
                 Ok(false) => return Err(error),
                 Err(db_err) => {
+                    // The caller gets the first error, which says why the upload did not open.
+                    tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(db_err)), "failed cleaning up after an upload that did not open");
                     // Before COMMIT we know this attempt cannot publish, even
                     // if the database is still unreachable during cleanup.
                     if !commit_sent
@@ -270,7 +272,7 @@ impl FileTransfers {
                     {
                         tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed aborting unopened multipart upload");
                     }
-                    return Err(db_err.into());
+                    return Err(error);
                 }
             }
         }
