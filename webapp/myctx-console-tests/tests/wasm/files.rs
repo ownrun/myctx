@@ -471,9 +471,26 @@ async fn a_refused_upload_keeps_what_the_person_typed() -> Result<()> {
         "House/Lease"
     );
     page.screenshots("files-upload-refused").await?;
+    assert!(page.asks_before_closing().await?);
+
+    // Another filter of the list keeps the form, and so does the way back.
+    page.get_by_role("button", Some(NameMatch::contains(FILTER)))
+        .click()
+        .await?;
+    page.get_by_role("menuitem", Some(NameMatch::exact("Archived")))
+        .click()
+        .await?;
+    page.wait_for_url(|url| url.query().is_some_and(|query| query.contains("archived")))
+        .await?;
+    page.eval_json("history.back()").await?;
+    page.wait_for_url(|url| url.query() == Some("kind=file"))
+        .await?;
+    assert_eq!(description.input_value().await?, "Two years with Lee");
+
     send.click().await?;
     page.get_by_text("Uploaded lease.txt").wait_for().await?;
     send.wait_for_detached().await?;
+    assert!(!page.asks_before_closing().await?);
 
     // Nothing of it stays for the next file.
     choose_file(&page, "ticket.txt", "x").await?;

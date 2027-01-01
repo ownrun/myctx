@@ -151,7 +151,8 @@ impl UploadController {
         let chosen_in_list = RwSignal::new(false);
         Effect::new(move || {
             let chosen = pending_choice.with(Option::is_some) || chosen_in_list.get();
-            let _ = on_upload_open.try_run(chosen || upload_state.get().phase.is_busy());
+            let _ =
+                on_upload_open.try_run(chosen || upload_state.with(UploadUiState::would_be_lost));
         });
 
         on_cleanup(move || {

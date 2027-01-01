@@ -410,7 +410,7 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
     page.get_by_role("button", Some(NameMatch::exact("Back")))
         .click()
         .await?;
-    page.get_by_text("Finish or resolve unsaved edits before leaving this page.")
+    page.get_by_text("Finish or cancel your changes or your upload before leaving this page.")
         .wait_for()
         .await?;
     page.get_by_label("Description")

@@ -373,6 +373,14 @@ impl EditorController {
         self.start_edit_with_backup(None);
     }
 
+    /// Whether [`Self::start_edit_with_backup`] would refuse now.
+    pub(super) fn cannot_start(self) -> bool {
+        self.loading_full.get()
+            || self.reloads.get() > 0
+            || self.upload_open.get()
+            || self.questions.any()
+    }
+
     pub(super) fn start_edit_with_backup(self, pending_backup: Option<LocalDraftBackup>) {
         if untrack(|| self.questions.any()) {
             let _ = self.on_flash.try_run(FlashMessage::err(
@@ -587,7 +595,7 @@ pub(super) fn EditorBanners(edit: EditorController, on_copy_body: Callback<()>) 
                         <button
                             type="button"
                             class="btn btn-primary btn-sm"
-                            disabled=move || edit.questions.any()
+                            disabled=move || edit.cannot_start()
                             on:click=move |_| {
                                 let b = backup_restore.clone();
                                 let needs_full_load = !edit.is_editing.get_untracked()

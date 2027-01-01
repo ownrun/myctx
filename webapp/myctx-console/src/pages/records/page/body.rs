@@ -157,12 +157,7 @@ pub(super) fn ReaderDocActionBar(
                             <button
                                 type="button"
                                 class="reader-mode-toggle"
-                                disabled=move || {
-                                    edit.loading_full.get()
-                                        || edit.reloads.get() > 0
-                                        || edit.upload_open.get()
-                                        || edit.questions.any()
-                                }
+                                disabled=move || edit.cannot_start()
                                 title=format!("Edit {} (e)", edit.kind.as_str())
                                 on:click=move |_| edit.start_edit()
                             >

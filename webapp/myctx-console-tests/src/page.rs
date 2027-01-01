@@ -727,6 +727,12 @@ impl Page {
         }
     }
 
+    /// Whether the browser would ask before it closes or reloads the page.
+    pub async fn asks_before_closing(&self) -> Result<bool> {
+        let asks = "!window.dispatchEvent(new Event('beforeunload', {cancelable: true}))";
+        Ok(self.eval_json(asks).await? == Value::Bool(true))
+    }
+
     /// Waits until the browser asks whether to leave the page, and stays. A click that causes the question ends only after the answer, so wait for both together.
     pub fn stay_when_asked(&self) -> impl Future<Output = Result<()>> {
         let mut rx = self.inner.conn.subscribe();

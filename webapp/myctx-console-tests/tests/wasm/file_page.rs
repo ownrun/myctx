@@ -10,8 +10,8 @@ use myctx_console_api::records::{
     DeleteDocumentLinkResponse, DeleteRecordResponse, PreviewKind, VersionContentsView,
 };
 use myctx_console_tests::fixtures::{
-    DEFAULT_TIMESTAMP, access_changed, api_error, asks_first, attached_to, changed,
-    content_file_view, document_summary, empty_circles_response, empty_overview,
+    ALICE_USER_UUID, DEFAULT_TIMESTAMP, access_changed, api_error, asks_first, attached_to,
+    changed, content_file_view, document_summary, empty_circles_response, empty_overview,
     empty_records_response, file_detail, in_version, owner_member, signed_in_me_builder, text_page,
     trash_response, uploaded_file, utc_ts, version_conflict,
 };
@@ -922,14 +922,24 @@ async fn somebody_who_only_reads_sees_no_change_no_hidden_document_and_no_count(
     page.close().await
 }
 
-/// The browser asks before it closes the tab.
-const ASKS: &str = "!window.dispatchEvent(new Event('beforeunload', {cancelable: true}))";
-
 #[tokio::test]
 async fn a_replacement_that_is_chosen_but_not_sent_is_not_lost() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    open(&page, lease()?).await?;
+    let file = lease()?;
+    let draft = json!({
+        "revision": file.revision, "title": file.title, "body": "My draft", "tags": [],
+        "tags_modified": false, "saved_at_ms": 1.0,
+    });
+    page.add_init_script(&format!(
+        "sessionStorage.setItem('lc_doc_draft:{ALICE_USER_UUID}:{}', JSON.stringify({draft}))",
+        file.id
+    ))
+    .await?;
+    open(&page, file).await?;
+    let restore = page.get_by_role("button", button("Restore draft"));
+    restore.wait_for().await?;
+    assert!(!restore.is_disabled().await?);
     page.get_by_role("button", button("Replace"))
         .wait_for()
         .await?;
@@ -942,7 +952,9 @@ async fn a_replacement_that_is_chosen_but_not_sent_is_not_lost() -> Result<()> {
         .await?;
     let question = page.get_by_text("Replace lease.pdf with scan.pdf?");
     question.wait_for().await?;
-    assert_eq!(page.eval_json(ASKS).await?, json!(true));
+    assert!(page.asks_before_closing().await?);
+    // The editor would not open, and the draft would be gone.
+    assert!(restore.is_disabled().await?);
     // The form is on this part of the page.
     page.keyboard().press("e").await?;
     page.get_by_text("Finish or cancel the upload before editing.")
@@ -961,7 +973,8 @@ async fn a_replacement_that_is_chosen_but_not_sent_is_not_lost() -> Result<()> {
 
     page.get_by_role("button", button("Cancel")).click().await?;
     question.wait_for_detached().await?;
-    assert_eq!(page.eval_json(ASKS).await?, json!(false));
+    assert!(!restore.is_disabled().await?);
+    assert!(!page.asks_before_closing().await?);
     trash.click().await?;
     page.wait_for_url(|url| url.query() == Some("tab=trash"))
         .await?;
@@ -1025,11 +1038,11 @@ async fn leaving_the_page_does_not_stop_a_running_replacement() -> Result<()> {
     page.get_by_text("before leaving this page.")
         .wait_for()
         .await?;
-    assert_eq!(page.eval_json(ASKS).await?, json!(true));
+    assert!(page.asks_before_closing().await?);
 
     release.notify_one();
     page.get_by_text("Replaced lease.pdf.").wait_for().await?;
-    assert_eq!(page.eval_json(ASKS).await?, json!(false));
+    assert!(!page.asks_before_closing().await?);
     trash.click().await?;
     page.wait_for_url(|url| url.query() == Some("tab=trash"))
         .await?;

@@ -616,8 +616,7 @@ async fn leaving_or_reloading_asks_while_a_chosen_file_is_not_sent() -> Result<(
     button("Upload").click().await?;
     let chooser = page.get_by_label("Choose a file to upload");
     // An empty form holds nothing that could be lost.
-    let asks = "!window.dispatchEvent(new Event('beforeunload', {cancelable: true}))";
-    assert_eq!(page.eval_json(asks).await?, json!(false));
+    assert!(!page.asks_before_closing().await?);
     chooser
         .set_input_files(&[FilePayload::new(
             "lease.txt",
@@ -629,7 +628,7 @@ async fn leaving_or_reloading_asks_while_a_chosen_file_is_not_sent() -> Result<(
     description.fill("Two years with Lee").await?;
 
     button("Trash").click().await?;
-    page.get_by_text("Finish or resolve unsaved edits before leaving this page.")
+    page.get_by_text("Finish or cancel your changes or your upload before leaving this page.")
         .wait_for()
         .await?;
     tokio::try_join!(page.stay_when_asked(), reload.click())?;
