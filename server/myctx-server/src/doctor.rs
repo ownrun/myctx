@@ -411,7 +411,7 @@ pub fn check_external_as_sanity(config: &Config) -> DoctorCheck {
             index: 5,
             name: "External AS & resource server sanity",
             passed: false,
-            detail: err.to_string(),
+            detail: format!("{err:#}"),
         },
     }
 }

@@ -681,15 +681,17 @@ impl ServerHandler for MyctxMcpServer {
             && (auth.caller.secret_client().is_some() || auth.caller.scopes().agent_id().is_some())
         {
             let caller = auth.caller.with_reason("MCP client display name");
-            if myctx_database::access::agents::remember_client_name(
+            if let Err(err) = myctx_database::access::agents::remember_client_name(
                 &self.deps.database,
                 &caller,
                 &request.client_info.name,
             )
             .await
-            .is_err()
             {
-                tracing::warn!("unable to remember MCP client display name");
+                tracing::warn!(
+                    error = %format!("{:#}", anyhow::Error::from(err)),
+                    "unable to remember MCP client display name"
+                );
             }
         }
         context.peer.set_peer_info(request);

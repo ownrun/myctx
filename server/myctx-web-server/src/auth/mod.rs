@@ -275,7 +275,7 @@ async fn get_console_login(
             resp
         }
         Err(err) => {
-            tracing::error!(error = %err, "failed to start OIDC web login for /");
+            tracing::error!(error = %format!("{err:#}"), "failed to start OIDC web login for /");
             redirect_with_err(ConsoleFlashError::SignInStartFailed)
         }
     }

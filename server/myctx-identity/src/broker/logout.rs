@@ -37,7 +37,7 @@ impl Backchannel<'_> {
         let Self { state, provider } = self;
         // The check of the token does this too, but here it has an answer of its own.
         if let Err(err) = provider.client.discover().await {
-            tracing::warn!(provider_id = %provider.id(), error = %err, "BCL discovery failed");
+            tracing::warn!(provider_id = %provider.id(), error = %format!("{err:#}"), "BCL discovery failed");
             return Err(LogoutError::Invalid(
                 "Unable to verify logout token issuer.",
             ));
@@ -46,7 +46,7 @@ impl Backchannel<'_> {
         let claims = match provider.client.verify_logout_token(logout_token).await {
             Ok(c) => c,
             Err(err) => {
-                tracing::warn!(provider_id = %provider.id(), error = %err, "rejected BCL logout_token");
+                tracing::warn!(provider_id = %provider.id(), error = %format!("{err:#}"), "rejected BCL logout_token");
                 return Err(LogoutError::Invalid("Invalid logout_token."));
             }
         };

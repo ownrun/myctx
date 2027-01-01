@@ -120,18 +120,18 @@ pub async fn bearer_auth_middleware(
             description,
             detail,
         }) => {
-            tracing::debug!(error = %detail, "bearer token denied");
+            tracing::debug!(error = %format!("{detail:#}"), "bearer token denied");
             access_denied_response(&description)
         }
         Err(AccessTokenVerifyError::InsufficientScope {
             required_scopes,
             detail,
         }) => {
-            tracing::debug!(error = %detail, "bearer token rejected due to insufficient_scope");
+            tracing::debug!(error = %format!("{detail:#}"), "bearer token rejected due to insufficient_scope");
             insufficient_scope_response(&options, &required_scopes)
         }
         Err(AccessTokenVerifyError::InvalidToken(err)) => {
-            tracing::debug!(error = %err, "bearer token rejected");
+            tracing::debug!(error = %format!("{err:#}"), "bearer token rejected");
             unauthorized_response(&options)
         }
         // Without a challenge, because it would ask the person to connect the app again.
@@ -299,6 +299,7 @@ async fn oauth_callback(
             error_html_response(StatusCode::INTERNAL_SERVER_ERROR, title, message)
         }
         Err(CallbackError::Account(title, err)) => {
+            err.log_hidden_cause();
             error_html_response(err.status_code(), title, &err.to_string())
         }
     };
@@ -356,7 +357,7 @@ async fn backchannel_logout(
             return json_error(StatusCode::BAD_REQUEST, "invalid_request", message);
         }
         Err(LogoutError::Persistence(err)) => {
-            tracing::error!(error = %err, "failed applying backchannel logout");
+            tracing::error!(error = %format!("{err:#}"), "failed applying backchannel logout");
             return json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",
@@ -540,7 +541,7 @@ async fn invite_accept(
             attach_clear(resp)
         }
         Err(InviteError::Provider(err)) => {
-            tracing::error!(error = %err, "failed initiating invite OIDC flow");
+            tracing::error!(error = %format!("{err:#}"), "failed initiating invite OIDC flow");
             attach_clear(error_html_response(
                 StatusCode::BAD_GATEWAY,
                 "Identity provider unavailable",

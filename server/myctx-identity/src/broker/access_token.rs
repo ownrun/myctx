@@ -292,7 +292,7 @@ pub async fn verify_access_token_detailed(
         match approval_binding(&state.pools, token).await {
             Ok(binding) => Some(binding),
             Err(err) => {
-                tracing::warn!(error = %err, "secret approval binding key unavailable");
+                tracing::warn!(error = %format!("{err:#}"), "secret approval binding key unavailable");
                 None
             }
         }

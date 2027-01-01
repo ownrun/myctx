@@ -91,7 +91,7 @@ async fn post_api_auth_link_identity(
         )
         .await
         .map_err(|err| {
-            tracing::error!(error = %err, provider_id, "failed starting OIDC identity link flow");
+            tracing::error!(error = %format!("{err:#}"), provider_id, "failed starting OIDC identity link flow");
             api_error(
                 StatusCode::BAD_GATEWAY,
                 "Unable to start provider link flow. Please retry.",

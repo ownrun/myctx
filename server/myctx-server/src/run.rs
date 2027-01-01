@@ -361,7 +361,7 @@ async fn run_prune_loop(
                     Ok(_) => {}
                     Err(err) => {
                         tracing::warn!(
-                            error = %err,
+                            error = %format!("{err:#}"),
                             "expired auth row prune completed with errors"
                         );
                     }
