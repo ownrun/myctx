@@ -8,8 +8,7 @@ use myctx_types::{AuditReason, RecordText, UploadFilename};
 use crate::security::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
 use crate::{FileTransfers, Staged};
 
-/// A file for the MCP `upload_file` tool, with its contents in memory.
-#[derive(Debug, Clone)]
+/// A file for the MCP `upload_file` tool, with its contents in memory. No `Debug`, because they can be private.
 pub struct DirectUploadRequest {
     pub place: PlaceRequest,
     pub filename: String,

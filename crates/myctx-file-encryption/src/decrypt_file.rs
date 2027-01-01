@@ -263,8 +263,8 @@ impl RecordReader {
             .await
             .map_err(|err| {
                 std::io::Error::new(
-                    ErrorKind::UnexpectedEof,
-                    anyhow::Error::from(err).context(format!("truncated LCB2 record {index}")),
+                    err.kind(),
+                    anyhow::Error::from(err).context(format!("failed reading LCB2 record {index}")),
                 )
             })?;
         let chunk = self
@@ -742,6 +742,31 @@ mod tests {
         let read = stream.read_to_end(&mut out).await;
         assert!(matches!(read, Err(error) if error.kind() == ErrorKind::UnexpectedEof));
         assert_eq!(out.len(), chunks * chunk);
+        Ok(())
+    }
+
+    /// An administrator must not take a broken connection for a damaged file.
+    #[tokio::test]
+    async fn a_read_that_fails_is_not_a_file_that_is_too_short() -> Result<()> {
+        let key = verified_key(
+            StoreId::now_v7(),
+            GenerationId::FIRST,
+            GenerationKey::generate(),
+        );
+        let blob_id = BlobId::now_v7();
+        let (ct, _) = encrypt_lcb2_bytes(&[7; 200], &key, blob_id)?;
+        let end = ct.len() - LCB2_FOOTER_BYTES as usize;
+        let keys = store_keys(&key)?;
+        let footer = open_lcb2_footer(&ct[end..], &keys, blob_id, ct.len() as u64, None, None)?;
+        let plan = plan_lcb2_range(200, 0, None)?;
+        let upstream = StreamReader::new(stream::iter([
+            Ok(Bytes::from(ct).slice(..100)),
+            Err(std::io::Error::from(ErrorKind::ConnectionReset)),
+        ]));
+
+        let mut contents = build_lcb2_decrypt_stream(Box::pin(upstream), &footer, plan).await?;
+        let read = contents.read_to_end(&mut Vec::new()).await;
+        assert!(matches!(read, Err(error) if error.kind() == ErrorKind::ConnectionReset));
         Ok(())
     }
 

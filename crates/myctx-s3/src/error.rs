@@ -107,14 +107,14 @@ impl S3Error {
         }
     }
 
-    /// Whether an error is safe to retry on a conditional `PutObject` (`If-None-Match` / `If-Match`):
-    /// retries definite pre-commit throttles (`429`/`503` `SlowDown`/`ServiceUnavailable`) and
-    /// pre-send TCP connect failures, while NEVER retrying ambiguous transport timeouts/resets
-    /// or `500`/`502`/`504` where attempt 1 may have already committed on S3.
+    /// Whether a write with a condition can be sent again, because S3 has certainly not done it: S3 wants fewer
+    /// requests, or there was no connection. A 503 without a code of S3 can come from a proxy while S3 is still at
+    /// work. If S3 has saved the object by then, a second request fails its condition, as if somebody else had written.
     pub(crate) fn is_retryable_for_conditional_write(&self) -> bool {
         match self {
             Self::HttpStatus { status, code, .. } => {
-                matches!(*status, 429 | 503)
+                *status == 429
+                    || (*status == 503 && code.is_some())
                     || matches!(code.as_deref(), Some("SlowDown" | "ServiceUnavailable"))
             }
             Self::Transport(err) => err.is_connect(),
