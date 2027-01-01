@@ -70,6 +70,8 @@ pub(crate) struct UploadController {
     pub choice_sensitive: ReadSignal<bool>,
     pub set_choice_sensitive: WriteSignal<bool>,
     pub new_file: NewFileChoice,
+    /// A file is chosen in the form of the list, which is not [`Self::pending_choice`].
+    pub chosen_in_list: RwSignal<bool>,
     pub pending_file_handle: StoredValue<Option<web_sys::File>, LocalStorage>,
     pub active_file_handle: StoredValue<Option<web_sys::File>, LocalStorage>,
     pub(super) run_tracker: StoredValue<Rc<RefCell<RunTrackerInner>>, LocalStorage>,
@@ -94,7 +96,8 @@ pub(crate) struct UploadInputs {
     pub user_id: UserId,
     pub can_write: Signal<bool>,
     pub uploads: UploadCapabilitiesView,
-    pub on_upload_busy: Callback<bool>,
+    /// An upload runs, or a file is chosen for one. Leaving would lose it.
+    pub on_upload_open: Callback<bool>,
     pub on_reload_doc: Callback<()>,
     pub on_flash: Callback<FlashMessage>,
     pub on_auth_err: Callback<ApiClientError>,
@@ -111,7 +114,7 @@ impl UploadController {
             user_id,
             can_write,
             uploads,
-            on_upload_busy,
+            on_upload_open,
             on_reload_doc,
             on_flash,
             on_auth_err,
@@ -145,12 +148,14 @@ impl UploadController {
             }));
         });
 
+        let chosen_in_list = RwSignal::new(false);
         Effect::new(move || {
-            let _ = on_upload_busy.try_run(upload_state.get().phase.is_busy());
+            let chosen = pending_choice.with(Option::is_some) || chosen_in_list.get();
+            let _ = on_upload_open.try_run(chosen || upload_state.get().phase.is_busy());
         });
 
         on_cleanup(move || {
-            let _ = on_upload_busy.try_run(false);
+            let _ = on_upload_open.try_run(false);
             let was_single_shot = run_tracker
                 .try_get_value()
                 .is_some_and(|t| abort_run(&t, UploadAbortReason::Cancel));
@@ -177,6 +182,7 @@ impl UploadController {
             choice_sensitive,
             set_choice_sensitive,
             new_file: NewFileChoice::new(),
+            chosen_in_list,
             pending_file_handle,
             active_file_handle,
             run_tracker,

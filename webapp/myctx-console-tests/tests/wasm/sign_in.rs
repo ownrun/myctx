@@ -11,7 +11,7 @@ use myctx_console_tests::fixtures::{
     api_error, auth_provider_view, auth_providers_response, empty_overview, empty_records_response,
     signed_in_me, signed_out_me,
 };
-use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_console_tests::{FilePayload, NameMatch, Page, RouteAction, WasmTestEnv};
 use serde_json::json;
 use sha2::{Digest as _, Sha384};
 
@@ -592,5 +592,58 @@ async fn an_open_tab_notices_an_update_once_and_keeps_the_typed_text() -> Result
     .await?;
     filter.wait_for().await?;
     assert_eq!(notice.count().await?, 0);
+    page.close().await
+}
+
+#[tokio::test]
+async fn leaving_or_reloading_asks_while_a_chosen_file_is_not_sent() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let assets = Arc::new(build_single_module_assets(&env)?);
+    let page = env.new_page().await?;
+    mount_signed_in_empty_console_apis(&page).await?;
+    mount_single_module_routes(&env, &page, &assets).await?;
+    page.route("**/api/content/records?*", |_| async {
+        RouteAction::json(empty_records_response())
+            .with_header(CONSOLE_VERSION_HEADER, "0123456789abcdef")
+    })
+    .await?;
+    page.goto(&env.url("/")).await?;
+    let button = |name: &str| page.get_by_role("button", Some(NameMatch::exact(name)));
+    let reload = button("Reload");
+    reload.wait_for().await?;
+    page.eval_json("window.beforeReload = true").await?;
+
+    button("Upload").click().await?;
+    let chooser = page.get_by_label("Choose a file to upload");
+    // An empty form holds nothing that could be lost.
+    let asks = "!window.dispatchEvent(new Event('beforeunload', {cancelable: true}))";
+    assert_eq!(page.eval_json(asks).await?, json!(false));
+    chooser
+        .set_input_files(&[FilePayload::new(
+            "lease.txt",
+            "text/plain",
+            b"lease".to_vec(),
+        )])
+        .await?;
+    let description = page.get_by_label("File description (optional)");
+    description.fill("Two years with Lee").await?;
+
+    button("Trash").click().await?;
+    page.get_by_text("Finish or resolve unsaved edits before leaving this page.")
+        .wait_for()
+        .await?;
+    tokio::try_join!(page.stay_when_asked(), reload.click())?;
+    assert_eq!(page.eval_json("window.beforeReload").await?, json!(true));
+    assert_eq!(description.input_value().await?, "Two years with Lee");
+
+    button("Cancel").click().await?;
+    description.wait_for_detached().await?;
+    reload.click().await?;
+    page.wait_for_function(
+        "() => !window.beforeReload",
+        Duration::from_millis(50),
+        None,
+    )
+    .await?;
     page.close().await
 }

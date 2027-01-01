@@ -727,6 +727,41 @@ impl Page {
         }
     }
 
+    /// Waits until the browser asks whether to leave the page, and stays. A click that causes the question ends only after the answer, so wait for both together.
+    pub fn stay_when_asked(&self) -> impl Future<Output = Result<()>> {
+        let mut rx = self.inner.conn.subscribe();
+
+        async move {
+            let asked = async {
+                loop {
+                    match rx.recv().await {
+                        Ok(evt)
+                            if evt.session_id.as_deref()
+                                == Some(self.inner.session_id.as_str())
+                                && evt.method == "Page.javascriptDialogOpening" =>
+                        {
+                            return Ok(evt.params);
+                        }
+                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => {
+                            anyhow::bail!("CDP event channel closed while waiting for a dialog");
+                        }
+                    }
+                }
+            };
+            let dialog = tokio::time::timeout(self.default_timeout(), asked)
+                .await
+                .context("The browser did not ask before it left the page")??;
+            self.cdp_send("Page.handleJavaScriptDialog", json!({ "accept": false }))
+                .await?;
+            anyhow::ensure!(
+                dialog.get("type").and_then(Value::as_str) == Some("beforeunload"),
+                "expected the question before leaving, got {dialog}"
+            );
+            Ok(())
+        }
+    }
+
     /// Capture the next matching network response body (using CDP `Network.responseReceived` + `Network.getResponseBody`).
     pub fn watch_response<F>(
         &self,

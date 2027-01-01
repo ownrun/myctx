@@ -59,7 +59,7 @@ pub(super) struct EditorController {
     backup_failed: StoredValue<bool>,
     pub active_panel: ReadSignal<DocPanel>,
     pub set_active_panel: WriteSignal<DocPanel>,
-    pub upload_busy: ReadSignal<bool>,
+    pub upload_open: ReadSignal<bool>,
     pub on_sync_url: Callback<(DocPanel, HistoryMode, Option<i32>, Option<i32>)>,
     pub on_flash: Callback<FlashMessage>,
     pub on_auth_err: Callback<ApiClientError>,
@@ -76,7 +76,7 @@ pub(super) struct EditorInputs {
     pub set_doc_state: WriteSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
     pub active_panel: ReadSignal<DocPanel>,
     pub set_active_panel: WriteSignal<DocPanel>,
-    pub upload_busy: ReadSignal<bool>,
+    pub upload_open: ReadSignal<bool>,
     pub on_sync_url: Callback<(DocPanel, HistoryMode, Option<i32>, Option<i32>)>,
     pub on_flash: Callback<FlashMessage>,
     pub on_auth_err: Callback<ApiClientError>,
@@ -95,7 +95,7 @@ impl EditorController {
             set_doc_state,
             active_panel,
             set_active_panel,
-            upload_busy,
+            upload_open,
             on_sync_url,
             on_flash,
             on_auth_err,
@@ -149,7 +149,7 @@ impl EditorController {
             backup_failed,
             active_panel,
             set_active_panel,
-            upload_busy,
+            upload_open,
             on_sync_url,
             on_flash,
             on_auth_err,
@@ -380,10 +380,10 @@ impl EditorController {
             ));
             return;
         }
-        // The upload would stop with the part of the page where it runs.
-        if self.upload_busy.get_untracked() {
+        // The upload or its form would be gone with the part of the page where it is.
+        if self.upload_open.get_untracked() {
             let _ = self.on_flash.try_run(FlashMessage::err(
-                "Wait for or cancel the active upload before editing.",
+                "Finish or cancel the upload before editing.",
             ));
             return;
         }
@@ -443,7 +443,7 @@ impl EditorController {
                         .try_get_untracked()
                         .flatten()
                         .is_some_and(|ed| ed.editing)
-                        || self.upload_busy.try_get_untracked() != Some(false)
+                        || self.upload_open.try_get_untracked() != Some(false)
                         || self.active_panel.try_get_untracked() != Some(DocPanel::Reader);
                     if !blocked {
                         self.load_gen.bump();

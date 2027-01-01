@@ -160,7 +160,7 @@ pub(super) fn ReaderDocActionBar(
                                 disabled=move || {
                                     edit.loading_full.get()
                                         || edit.reloads.get() > 0
-                                        || edit.upload_busy.get()
+                                        || edit.upload_open.get()
                                         || edit.questions.any()
                                 }
                                 title=format!("Edit {} (e)", edit.kind.as_str())

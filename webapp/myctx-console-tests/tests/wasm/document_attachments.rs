@@ -193,7 +193,7 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
     page.get_by_role("button", Some(NameMatch::exact("Access and sharing")))
         .click()
         .await?;
-    page.get_by_text("Wait for or cancel the active upload before switching panels.")
+    page.get_by_text("Finish or cancel the upload before switching panels.")
         .wait_for()
         .await?;
 
