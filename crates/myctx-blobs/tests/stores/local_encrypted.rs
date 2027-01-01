@@ -47,10 +47,6 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
             )
             .await?;
         assert_eq!(put.size_bytes, payload.len() as u64);
-        assert_eq!(
-            put.stored_size_bytes,
-            lcb2_ciphertext_len(payload.len() as u64)
-        );
         let BlobRef::StoreV1 { store: s, blob_id } = &put.blob_ref else {
             anyhow::bail!("expected StoreV1 BlobRef");
         };
@@ -112,6 +108,15 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
 
         // The file of the blob and the key file are enough to read it.
         let (hh, jj) = blob_id.shard_components();
+        let blob_file = root
+            .join("blobs")
+            .join(hh)
+            .join(jj)
+            .join(blob_id.to_string());
+        assert_eq!(
+            Some(fs::metadata(&blob_file)?.len()),
+            lcb2_ciphertext_len(put.size_bytes)
+        );
         let output_path = recovered_dir.join(blob_id.to_string());
         let info = recover_blob_from_file(
             &RecoverBlobFromFileOptions {
@@ -119,11 +124,7 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
                 store_id,
                 commitment: None,
                 blob_id: *blob_id,
-                input_path: root
-                    .join("blobs")
-                    .join(hh)
-                    .join(jj)
-                    .join(blob_id.to_string()),
+                input_path: blob_file,
                 output_path: output_path.clone(),
             },
             fx.identities.clone(),

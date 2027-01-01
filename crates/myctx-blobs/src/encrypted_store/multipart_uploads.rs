@@ -579,13 +579,11 @@ impl UploadPart<'_> {
                         &hasher,
                     )));
                 }
-                let sha256 = encryptor
+                let summary = encryptor
                     .finish(&mut end)
                     .map_err(|err| StorePartError::Internal(err.into()))?;
                 send(end.into()).await?;
-                let sha256 = Sha256Hex::try_new(hex::encode(sha256))
-                    .map_err(|err| StorePartError::Internal(err.into()))?;
-                Ok(RunningHash::Final(sha256))
+                Ok(RunningHash::Final(summary.plaintext_sha256_hex))
             }
             .await;
             // The request to S3 ends with an error, and not like a part that is complete.

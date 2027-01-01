@@ -10,6 +10,20 @@ use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::AsyncRead;
 
+/// How much of a file is read at once.
+pub(crate) const READ_BUFFER_BYTES: usize = 64 * 1024;
+
+/// The size of a file with `more` bytes, or an error if it may not be that large.
+pub(crate) fn add_within_limit(size: u64, more: usize, max_bytes: u64) -> Result<u64, BlobError> {
+    let size = size.saturating_add(more as u64);
+    if size > max_bytes {
+        return Err(BlobError::PayloadTooLarge(format!(
+            "File exceeds maximum allowed size of {max_bytes} bytes."
+        )));
+    }
+    Ok(size)
+}
+
 /// Opened byte range stream over a server-managed blob.
 pub struct BlobRangeStream {
     pub reader: Pin<Box<dyn AsyncRead + Send>>,

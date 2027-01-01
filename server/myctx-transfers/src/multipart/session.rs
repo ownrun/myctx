@@ -810,7 +810,6 @@ impl FileTransfers {
                 },
                 sha256_hex: computed_sha.clone(),
                 size_bytes: total_size_bytes,
-                stored_size_bytes: None,
             },
             session.file_id,
         )

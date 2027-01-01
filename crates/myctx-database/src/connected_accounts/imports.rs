@@ -529,7 +529,6 @@ mod tests {
                 blob_ref: format!("blob:sha256/{sha256}").parse()?,
                 sha256_hex: Sha256Hex::try_new(sha256)?,
                 size_bytes: 4,
-                stored_size_bytes: None,
             };
             let key = ExternalKey::try_new(format!("email:{}:{}", connected_account.simple(), "0".repeat(24)))?;
             let (space, prefix) = (SpaceName::try_new("dad")?, RecordPrefix::default());

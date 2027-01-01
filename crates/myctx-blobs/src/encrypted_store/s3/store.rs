@@ -9,8 +9,8 @@ use anyhow::Context as _;
 use bytes::Bytes;
 use myctx_age_keys::AgeIdentities;
 use myctx_file_encryption::{
-    AuthenticatedLcb2Footer, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, Lcb2RangePlan,
-    LimitedLcb2Encryptor, StoreKeys, VerifiedBlobReport, VerifiedKey, build_lcb2_decrypt_stream,
+    AuthenticatedLcb2Footer, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, Lcb2Encryptor,
+    Lcb2RangePlan, StoreKeys, VerifiedBlobReport, VerifiedKey, build_lcb2_decrypt_stream,
     encrypt_lcb2_bytes, lcb2_ciphertext_len, open_lcb2_footer, plan_lcb2_range,
     verify_lcb2_blob_with_footer,
 };
@@ -19,7 +19,7 @@ use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
-use crate::blob_store::{BlobRangeStream, BlobStore};
+use crate::blob_store::{BlobRangeStream, BlobStore, READ_BUFFER_BYTES, add_within_limit};
 use crate::encrypted_store::key_files::{OpenStoreError, S3KeyFiles, open_store_keys};
 use crate::encrypted_store::s3::gc::S3EncryptedGcStore;
 use crate::options::{S3Credentials, S3StoreOptions};
@@ -200,7 +200,7 @@ impl S3EncryptedBlobStore {
         let blob_id = BlobId::now_v7();
         let cutoff_usize = usize::try_from(self.options.upload_cutoff_bytes).unwrap_or(usize::MAX);
         let mut buf = Vec::new();
-        let mut scratch = vec![0u8; 64 * 1024];
+        let mut scratch = vec![0u8; READ_BUFFER_BYTES];
         let mut hit_eof = false;
 
         while buf.len() <= cutoff_usize {
@@ -213,24 +213,15 @@ impl S3EncryptedBlobStore {
                 hit_eof = true;
                 break;
             }
-            let next_len = (buf.len() as u64).checked_add(n as u64).ok_or_else(|| {
-                BlobError::PayloadTooLarge("File exceeds maximum size.".to_string())
-            })?;
-            if next_len > max_bytes {
-                return Err(BlobError::PayloadTooLarge(format!(
-                    "File exceeds maximum allowed size of {max_bytes} bytes."
-                )));
-            }
+            add_within_limit(buf.len() as u64, n, max_bytes)?;
             buf.extend_from_slice(&scratch[..n]);
         }
 
         if hit_eof && (buf.len() as u64) <= self.options.upload_cutoff_bytes {
             let key = self.options.location.blob_object_key(blob_id);
-            let plaintext_len = buf.len() as u64;
-            let (ct, plaintext_sha256) = encrypt_lcb2_bytes(&buf, &encryption_key, blob_id)
+            let (ct, summary) = encrypt_lcb2_bytes(&buf, &encryption_key, blob_id)
                 .context("LCB2 encryption failed")?;
-            let ct_len = ct.len() as u64;
-            self.options.check_object_size(ct_len)?;
+            self.options.check_object_size(ct.len() as u64)?;
 
             // The key is new, so a repeated request can only replace the same bytes.
             self.client
@@ -238,16 +229,13 @@ impl S3EncryptedBlobStore {
                 .await
                 .with_context(|| format!("S3 PutObject failed for {key}"))?;
 
-            let sha256_hex = Sha256Hex::try_new(hex::encode(plaintext_sha256))
-                .context("invalid computed sha256 hex")?;
             return Ok(BlobPutResult {
                 blob_ref: BlobRef::StoreV1 {
                     store: self.store_name.clone(),
                     blob_id,
                 },
-                sha256_hex,
-                size_bytes: plaintext_len,
-                stored_size_bytes: Some(ct_len),
+                sha256_hex: summary.plaintext_sha256_hex,
+                size_bytes: summary.plaintext_len,
             });
         }
 
@@ -272,11 +260,13 @@ impl S3EncryptedBlobStore {
             .await
             .map_err(anyhow::Error::from)?;
         let encrypted = async {
-            let mut encryptor = LimitedLcb2Encryptor::new(encryption_key, blob_id, max_bytes)?;
+            let mut encryptor = Lcb2Encryptor::new(encryption_key, blob_id)
+                .context("cannot start an encrypted file")?;
+            let mut size = 0;
             parts
                 .buffer()
                 .reserve(part_ct_target + LCB2_FULL_RECORD_BYTES as usize);
-            let mut read_scratch = vec![0u8; 64 * 1024];
+            let mut read_scratch = vec![0u8; READ_BUFFER_BYTES];
 
             let mut combined = Cursor::new(pending).chain(reader);
             loop {
@@ -287,10 +277,16 @@ impl S3EncryptedBlobStore {
                 if n == 0 {
                     break;
                 }
-                encryptor.push(&read_scratch[..n], parts.buffer())?;
+                size = add_within_limit(size, n, max_bytes)?;
+                encryptor
+                    .push(&read_scratch[..n], parts.buffer())
+                    .context("LCB2 record encryption failed")?;
                 parts.send_full_parts().await.map_err(anyhow::Error::from)?;
             }
-            encryptor.finish(parts.buffer())
+            let summary = encryptor
+                .finish(parts.buffer())
+                .context("sealing the end of the LCB2 file failed")?;
+            Ok::<_, BlobError>(summary)
         }
         .await;
 
@@ -309,7 +305,6 @@ impl S3EncryptedBlobStore {
             },
             sha256_hex: summary.plaintext_sha256_hex,
             size_bytes: summary.plaintext_len,
-            stored_size_bytes: Some(summary.ciphertext_len),
         })
     }
 }

@@ -1836,7 +1836,6 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
             blob_ref: BlobRef::parse(&uri_5b).context("invalid uri_5b")?,
             sha256_hex: myctx_types::Sha256Hex::try_new(sha_5b)?,
             size_bytes: payload_5b.len() as u64,
-            stored_size_bytes: None,
         },
         myctx_types::VersionUuid::from_non_nil(file_5b_id)?,
     )

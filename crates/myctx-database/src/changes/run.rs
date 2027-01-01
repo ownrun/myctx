@@ -47,7 +47,7 @@ impl Change {
     /// The answer brings this back, so the person allows only what they saw.
     pub fn digest(&self) -> Result<Sha256Hex, ServiceError> {
         let text = serde_json::to_vec(self).map_err(|err| ServiceError::Internal(err.into()))?;
-        Ok(Sha256Hex::try_new(hex::encode(Sha256::digest(text)))?)
+        Ok(Sha256Hex::try_from_bytes(Sha256::digest(text).into())?)
     }
 }
 

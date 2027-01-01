@@ -357,7 +357,7 @@ where
         store_id,
         gen_id,
         plaintext_len,
-        plaintext_sha256_hex: Sha256Hex::try_new(footer.plaintext_sha256_hex())
+        plaintext_sha256_hex: Sha256Hex::try_from_bytes(footer.plaintext_sha256)
             .context("invalid footer sha256 hex")?,
     };
     if footer_only {
@@ -434,7 +434,7 @@ mod tests {
         let keys = store_keys(&key)?;
 
         let plaintext: Vec<u8> = (0..size).map(|i| ((i * 31 + 7) & 0xFF) as u8).collect();
-        let (ct, sha) = encrypt_lcb2_bytes(&plaintext, &key, blob_id)?;
+        let (ct, summary) = encrypt_lcb2_bytes(&plaintext, &key, blob_id)?;
         let expected_ct_len =
             lcb2_ciphertext_len(size as u64).context("expected_ct_len must be Some")?;
         assert_eq!(ct.len() as u64, expected_ct_len);
@@ -442,13 +442,12 @@ mod tests {
             assert_eq!(ct.len(), 200);
         }
 
-        let sha_hex = hex::encode(sha);
         let (dec, footer) = decrypt_lcb2_bytes(
             &ct,
             &keys,
             blob_id,
             Some(size as u64),
-            Some(&Sha256Hex::try_new(&sha_hex)?),
+            Some(&summary.plaintext_sha256_hex),
         )?;
         assert_eq!(dec, plaintext);
         assert_eq!(footer.header.plaintext_len, size as u64);
@@ -473,7 +472,10 @@ mod tests {
         let info = decrypt_lcb2_reader_to_writer(&mut cursor, &mut recovered, key, blob_id)?;
         assert_eq!(recovered, plaintext);
         assert_eq!(info.plaintext_len, size as u64);
-        assert_eq!(info.plaintext_sha256_hex, sha_hex);
+        assert_eq!(
+            info.plaintext_sha256_hex,
+            summary.plaintext_sha256_hex.as_str()
+        );
         Ok(())
     }
 
@@ -781,16 +783,15 @@ mod tests {
         // How much a reader gets before the end is checked: all but the last chunk.
         for (size, given) in [(0, 0), (17, 0), (chunk + 1, chunk)] {
             let plaintext = vec![7u8; size];
-            let (mut ct, sha256) = encrypt_lcb2_bytes(&plaintext, &key, blob_id)?;
+            let (mut ct, _) = encrypt_lcb2_bytes(&plaintext, &key, blob_id)?;
             let end = ct.len() - LCB2_FOOTER_BYTES as usize;
-            let file_key =
-                open_lcb2_footer(&ct[end..], &keys, blob_id, ct.len() as u64, None, None)?.file_key;
+            let footer = open_lcb2_footer(&ct[end..], &keys, blob_id, ct.len() as u64, None, None)?;
             let other = seal_lcb2_footer(
                 &key,
                 blob_id,
                 size as u64,
-                &file_key,
-                &sha256.map(|byte| !byte),
+                &footer.file_key,
+                &footer.plaintext_sha256.map(|byte| !byte),
             )?;
             ct[end..].copy_from_slice(&other);
 
