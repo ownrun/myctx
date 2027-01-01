@@ -16,19 +16,18 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use sqlx::Row;
 
-use super::cache::{CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, FeedItem, Place};
-use super::import::require_original_in_tx;
-use super::item::{from_text, name_item, open_item, to_text};
-use super::types::{
-    EmailFeedConnectedAccountStatus, EmailFeedCounts, EmailFeedHit, EmailFeedOutcome,
-    EmailFeedRequest, EmailImportStatus, EmailThreadMember, PreviewOutcome,
-};
-use super::{ConnectedAccountSyncEngine, items_of};
 use crate::error::service_error;
 use crate::store::{
     ConnectedAccountRecord, get_user_connected_account, list_user_connected_accounts,
 };
-use crate::sync::import::refuse_deleted_in_tx;
+use crate::sync::cache::{CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, FeedItem, Place};
+use crate::sync::import::{refuse_deleted_in_tx, require_original_in_tx};
+use crate::sync::item::{from_text, name_item, open_item, to_text};
+use crate::sync::types::{
+    EmailFeedConnectedAccountStatus, EmailFeedCounts, EmailFeedHit, EmailFeedOutcome,
+    EmailFeedRequest, EmailImportStatus, EmailThreadMember, PreviewOutcome,
+};
+use crate::sync::{ConnectedAccountSyncEngine, items_of};
 
 /// The others wait until one of these is done.
 pub const MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS: usize = 4;
@@ -247,7 +246,7 @@ pub async fn resolve_email_statuses(
     let KnownKeys {
         mut dismissed,
         mut deleted,
-    } = list_known_keys(&engine.database, &auth.caller, unique_keys).await?;
+    } = list_known_keys(&engine.pools, &auth.caller, unique_keys).await?;
     if auth.caller.scopes().is_console_full() {
         // Only an assistant must not see them at all.
         dismissed.extend(std::mem::take(&mut deleted));

@@ -99,7 +99,7 @@ BEGIN
   ASSERT NOT EXISTS (SELECT FROM ingest.password_sign_ins), 'the request of an old login';
   ASSERT NOT EXISTS (SELECT FROM ingest.password_lists), 'the list of an old login';
 
-  -- The clean-up removes what nobody answered in time.
+  -- The clean-up removes a request to a phone when its time is over.
   INSERT INTO ingest.password_sign_ins (connected_account_id,sign_in,ends_at) VALUES (vault,sealed,now() + interval '1 minute');
   SET LOCAL ROLE myctx_mcp;
   PERFORM ingest.prune_expired();

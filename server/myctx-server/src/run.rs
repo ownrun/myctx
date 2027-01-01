@@ -7,11 +7,10 @@ use myctx_config::Config;
 use myctx_config::search::search_options;
 use myctx_config::stores;
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
-use myctx_database::Database;
 use myctx_database::auth::users::EnabledUser;
-use myctx_database::connected_accounts::prune_expired;
 use myctx_database::db::DbPools;
 use myctx_database::options::PoolOptions;
+use myctx_database::{Database, connected_accounts};
 use myctx_identity::OAuthState;
 use myctx_sealing::Keys;
 use myctx_search::options::EmbeddingMode;
@@ -356,8 +355,8 @@ async fn run_prune_loop(
                 if let Err(err) = transfers.links().prune().await {
                     tracing::warn!(error = %err, "failed to prune expired links");
                 }
-                if let Err(err) = prune_expired(&pools).await {
-                    tracing::warn!(error = %err, "failed to prune expired setup links and password requests");
+                if let Err(err) = connected_accounts::prune_expired(&pools).await {
+                    tracing::warn!(error = %err, "failed to prune expired setup links and requests to a phone");
                 }
                 match oauth.run_prune_expired_auth_rows().await {
                     Ok(counts) if counts.total() > 0 => {

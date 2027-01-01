@@ -12,7 +12,7 @@ use myctx_types::{
 pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
 use serde::Serialize;
 
-use super::ConnectedAccountSyncEngine;
+use crate::sync::ConnectedAccountSyncEngine;
 
 /// Runtime handle to enabled connected account services (sync engine).
 #[derive(Clone)]
