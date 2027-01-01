@@ -285,11 +285,11 @@ async fn rotate_gen_one_row_inner(
         None => None,
     };
     let expected_sha256 = Sha256Hex::try_new(&cand.sha256).context("invalid sha256")?;
-    let footer = store
+    let info = store
         .verify_blob(blob_id, expected_size, Some(&expected_sha256), true)
         .await
         .with_context(|| format!("EOF footer inspection failed for {}", cand.uri))?;
-    if footer.gen_id != from_gen {
+    if info.gen_id != from_gen {
         return Ok(RotateGenRowOutcome::SkippedOtherGen);
     }
     if dry_run {

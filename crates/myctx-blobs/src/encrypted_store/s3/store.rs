@@ -9,10 +9,9 @@ use anyhow::Context as _;
 use bytes::Bytes;
 use myctx_age_keys::AgeIdentities;
 use myctx_file_encryption::{
-    AuthenticatedLcb2Footer, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, Lcb2Encryptor,
-    Lcb2RangePlan, StoreKeys, VerifiedBlobReport, VerifiedKey, build_lcb2_decrypt_stream,
-    encrypt_lcb2_bytes, lcb2_ciphertext_len, open_lcb2_footer, plan_lcb2_range,
-    verify_lcb2_blob_with_footer,
+    AuthenticatedLcb2Footer, EncryptedFileInfo, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
+    Lcb2Encryptor, Lcb2RangePlan, StoreKeys, VerifiedKey, build_lcb2_decrypt_stream,
+    decrypt_lcb2_bytes, encrypt_lcb2_bytes, lcb2_ciphertext_len, open_lcb2_footer,
 };
 use myctx_s3::{ByteRange, ETag, MultipartObjectWriter, PutCondition, S3Client, S3Error};
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
@@ -91,15 +90,32 @@ impl S3EncryptedBlobStore {
         expected_size: Option<u64>,
         expected_sha256: Option<&Sha256Hex>,
         footer_only: bool,
-    ) -> Result<VerifiedBlobReport, BlobError> {
+    ) -> Result<EncryptedFileInfo, BlobError> {
         let (footer, footer_etag) = self
             .fetch_authenticated_footer(blob_id, expected_size, expected_sha256)
             .await?;
 
-        verify_lcb2_blob_with_footer(footer, footer_only, |plan| async move {
-            self.fetch_payload_reader(blob_id, &footer_etag, plan).await
-        })
-        .await
+        let info = footer
+            .info()
+            .with_context(|| self.failed_checking(blob_id))?;
+        if !footer_only {
+            let plan = footer
+                .plan_range(0, None)
+                .with_context(|| self.failed_checking(blob_id))?;
+            let mut contents = self.open_contents(&footer, &footer_etag, plan).await?;
+            // Reading to the end checks every record and the hash of the contents.
+            tokio::io::copy(&mut contents, &mut tokio::io::sink())
+                .await
+                .with_context(|| self.failed_checking(blob_id))?;
+        }
+        Ok(info)
+    }
+
+    fn failed_checking(&self, blob_id: BlobId) -> String {
+        format!(
+            "failed checking blob {blob_id} of store {}",
+            self.store_name
+        )
     }
 
     async fn fetch_authenticated_footer(
@@ -150,22 +166,19 @@ impl S3EncryptedBlobStore {
             expected_size,
             expected_sha256,
         )
-        .with_context(|| {
-            format!(
-                "failed checking blob {blob_id} of store {}",
-                self.store_name
-            )
-        })?;
+        .with_context(|| self.failed_checking(blob_id))?;
 
         Ok((footer, footer_etag))
     }
 
-    async fn fetch_payload_reader(
+    /// The decrypted bytes of `plan`, if the object is still the one whose footer was opened.
+    async fn open_contents(
         &self,
-        blob_id: BlobId,
+        footer: &AuthenticatedLcb2Footer,
         footer_etag: &ETag,
         plan: Lcb2RangePlan,
     ) -> Result<Pin<Box<dyn AsyncRead + Send>>, BlobError> {
+        let blob_id = footer.header().blob_id;
         let key = self.options.location.blob_object_key(blob_id);
         let range = ByteRange::Span {
             first: plan.ct_start,
@@ -185,7 +198,11 @@ impl S3EncryptedBlobStore {
             }
         };
 
-        Ok(resp.into_async_read())
+        Ok(
+            build_lcb2_decrypt_stream(resp.into_async_read(), footer, plan)
+                .await
+                .with_context(|| self.failed_checking(blob_id))?,
+        )
     }
 
     /// Encrypts the file with the active key. It gets a new ID and a key of its own.
@@ -358,27 +375,31 @@ impl BlobStore for S3EncryptedBlobStore {
                     .into_bytes_bounded(max_ct)
                     .await
                     .with_context(|| format!("S3 single-trip GET read failed for {key}"))?;
-                return BlobRangeStream::decrypt_small(
+                let contents = decrypt_lcb2_bytes(
                     &ct,
                     &self.keys,
-                    &self.store_name,
                     blob_id,
                     Some(exp_pt_len),
                     Some(&expected_sha256),
-                );
+                )
+                .with_context(|| self.failed_checking(blob_id))?;
+                return Ok(BlobRangeStream {
+                    total_size: contents.len() as u64,
+                    reader: Box::pin(Cursor::new(contents)),
+                });
             }
 
             let (footer, footer_etag) = self
                 .fetch_authenticated_footer(blob_id, expected_size, Some(&expected_sha256))
                 .await?;
-            let plan = plan_lcb2_range(footer.header().plaintext_len, start, end_inclusive)
+            let plan = footer
+                .plan_range(start, end_inclusive)
                 .map_err(|e| BlobError::BadRequest(format!("Invalid byte range: {e}")))?;
 
-            let upstream = self
-                .fetch_payload_reader(blob_id, &footer_etag, plan)
-                .await?;
-            let reader = build_lcb2_decrypt_stream(upstream, &footer, plan).await?;
-            Ok(BlobRangeStream::decrypted(plan, reader))
+            Ok(BlobRangeStream {
+                reader: self.open_contents(&footer, &footer_etag, plan).await?,
+                total_size: footer.header().plaintext_len,
+            })
         })
     }
 

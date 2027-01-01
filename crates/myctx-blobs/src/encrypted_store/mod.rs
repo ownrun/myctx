@@ -9,7 +9,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use myctx_age_keys::AgeIdentities;
-use myctx_file_encryption::VerifiedBlobReport;
+use myctx_file_encryption::EncryptedFileInfo;
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, Sha256Hex, StoreId, StoreName};
 use tokio::io::AsyncRead;
@@ -116,7 +116,7 @@ impl EncryptedStore {
         expected_size: Option<u64>,
         expected_sha256: Option<&Sha256Hex>,
         footer_only: bool,
-    ) -> Result<VerifiedBlobReport, BlobError> {
+    ) -> Result<EncryptedFileInfo, BlobError> {
         match self {
             Self::S3(s) => {
                 s.verify_blob(blob_id, expected_size, expected_sha256, footer_only)

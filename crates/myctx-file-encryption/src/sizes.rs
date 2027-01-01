@@ -21,9 +21,6 @@ const LCB2_MAX_CHUNKS: u64 = u32::MAX as u64;
 /// Maximum plaintext byte length representable in `LCB2` (`(2^32 - 1) * 1 MiB`).
 pub const LCB2_MAX_PLAINTEXT_BYTES: u64 = LCB2_MAX_CHUNKS * LCB2_CHUNK_BYTES;
 
-/// Read buffer size for streaming `LCB2` encryption (`64 KiB` keeps RAM O(1)).
-pub(crate) const STREAM_READ_CHUNK_BYTES: usize = 64 * 1024;
-
 /// How many chunks a file of this size has. An empty file has one too.
 pub fn lcb2_chunks(plaintext_len: u64) -> u64 {
     plaintext_len.div_ceil(LCB2_CHUNK_BYTES).max(1)

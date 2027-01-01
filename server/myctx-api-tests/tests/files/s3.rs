@@ -1116,7 +1116,7 @@ recipients = [{recipients_toml}]
         AgeIdentities::parse(&recovery_raw.as_str().into(), ClassicalKeys::Refused)?,
     )?;
     assert_eq!(recovered_info.plaintext_len, large_len as u64);
-    assert_eq!(recovered_info.plaintext_sha256_hex, large_checksum);
+    assert_eq!(recovered_info.plaintext_sha256_hex.as_str(), large_checksum);
     assert_eq!(std::fs::read(&recovered_file)?, large_pdf);
     drop(offline_dir);
 

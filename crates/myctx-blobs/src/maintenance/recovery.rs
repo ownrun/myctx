@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
 use myctx_file_encryption::{
-    MAX_KEY_FILE_BYTES, RecoveredBlobInfo, RecoveryKey, decrypt_lcb2_reader_to_writer,
+    EncryptedFileInfo, MAX_KEY_FILE_BYTES, RecoveryKey, decrypt_lcb2_reader_to_writer,
 };
 use myctx_pinned_dir::{NewFile, OtherModes, PinnedDir};
 use myctx_types::{BlobId, BlobRef, GenerationCommitment, StoreId};
@@ -94,7 +94,7 @@ pub struct RecoverBlobFromFileOptions {
 pub fn recover_blob_from_file(
     opts: &RecoverBlobFromFileOptions,
     identities: AgeIdentities,
-) -> Result<RecoveredBlobInfo> {
+) -> Result<EncryptedFileInfo> {
     refuse_existing(&opts.output_path)?;
 
     let key_meta = fs::metadata(&opts.key_file)
@@ -170,7 +170,7 @@ pub async fn recover_blob_from_store(
     options: &MaintenanceOptions,
     identities: AgeIdentities,
     wanted: &RecoverBlobFromStoreOptions,
-) -> Result<RecoveredBlobInfo> {
+) -> Result<EncryptedFileInfo> {
     refuse_existing(&wanted.output_path)?;
 
     let store = EncryptedStore::open(
@@ -182,7 +182,7 @@ pub async fn recover_blob_from_store(
     .with_context(|| format!("failed opening store {:?}", options.store_name))?;
     drop(identities);
 
-    let footer = store
+    let info = store
         .verify_blob(wanted.blob_id, None, None, true)
         .await
         .with_context(|| {
@@ -201,8 +201,8 @@ pub async fn recover_blob_from_store(
             &blob_ref,
             0,
             None,
-            Some(footer.plaintext_len),
-            &footer.plaintext_sha256_hex,
+            Some(info.plaintext_len),
+            &info.plaintext_sha256_hex,
         )
         .await
         .with_context(|| {
@@ -227,11 +227,5 @@ pub async fn recover_blob_from_store(
     // Waits until all is written.
     file.flush().await?;
     out_file.commit()?;
-    Ok(RecoveredBlobInfo {
-        store_id: footer.store_id,
-        gen_id: footer.gen_id,
-        blob_id: wanted.blob_id,
-        plaintext_len: footer.plaintext_len,
-        plaintext_sha256_hex: footer.plaintext_sha256_hex.into_inner(),
-    })
+    Ok(info)
 }

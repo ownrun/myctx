@@ -977,7 +977,6 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         .await?;
         assert_eq!(rec_info.store_id, b2_gen1.store_id);
         assert_eq!(rec_info.gen_id.get(), 3);
-        assert_eq!(rec_info.blob_id, g3_active_blob_id);
         assert_eq!(fs::read(&rec_out)?, g1_active_pt);
         #[cfg(unix)]
         {

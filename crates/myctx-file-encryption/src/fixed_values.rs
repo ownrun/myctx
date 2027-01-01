@@ -231,7 +231,7 @@ mod tests {
         assert_eq!(blob, include_bytes!("../tests/saved/small.lcb2"));
 
         let keys = make_store_keys(store_id, gen_id, generation_key)?;
-        let (decrypted, auth_footer) = decrypt_lcb2_bytes(
+        let decrypted = decrypt_lcb2_bytes(
             &blob,
             &keys,
             blob_id,
@@ -239,8 +239,9 @@ mod tests {
             Some(&Sha256Hex::try_from_bytes(pt_sha)?),
         )?;
         assert_eq!(decrypted, plaintext);
-        assert_eq!(auth_footer.header.gen_id, gen_id);
-        assert_eq!(auth_footer.plaintext_sha256, pt_sha);
+        let opened = open_lcb2_footer(&footer, &keys, blob_id, blob.len() as u64, None, None)?;
+        assert_eq!(opened.header, header);
+        assert_eq!(opened.plaintext_sha256, pt_sha);
         Ok(())
     }
 
