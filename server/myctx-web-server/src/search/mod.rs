@@ -19,7 +19,8 @@ use myctx_types::{AclRole, SpaceName};
 use self::parsing::{list_query, parse_tags_filter, strip_bold};
 use self::views::{overview_view, relations_view, tag_summary};
 use crate::ConsoleState;
-use crate::http::{ApiErr, ApiResult, api_json, bad_request, parse_document_id, parse_query};
+use crate::error::hide_reason;
+use crate::http::{ApiResult, api_json, bad_request, parse_document_id, parse_query};
 use crate::http::{ConsoleRouter, EndpointRouter as _};
 use crate::records::views::{attached_to_view, file_view};
 use crate::session::Session;
@@ -129,12 +130,7 @@ async fn get_api_content_document_relations(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let caller = session.caller();
-    let res = relations::load(&state.database, &caller, document_id).await;
-    match res {
-        Ok(Some(relations)) => Ok(api_json(StatusCode::OK, &relations_view(relations))),
-        Ok(None) | Err(ServiceError::Tool { .. }) => {
-            Err(ServiceError::NotFound("Document not found.".into()).into())
-        }
-        Err(err) => Err(ApiErr::from(err)),
-    }
+    let relations = hide_reason(relations::load(&state.database, &caller, document_id).await)?
+        .ok_or_else(|| ServiceError::NotFound("Document not found.".into()))?;
+    Ok(api_json(StatusCode::OK, &relations_view(relations)))
 }

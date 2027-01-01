@@ -12,7 +12,8 @@ use myctx_database::records::files::own_attached;
 use super::views::history_view;
 use crate::ConsoleState;
 use crate::access::views::record_ref;
-use crate::http::{ApiErr, ApiResult, api_json, no_cache_json, parse_document_id};
+use crate::error::hide_reason;
+use crate::http::{ApiResult, api_json, no_cache_json, parse_document_id};
 use crate::http::{ConsoleRouter, EndpointRouter as _};
 use crate::session::Session;
 
@@ -30,12 +31,11 @@ async fn get_api_content_document_versions(
     let document_id = parse_document_id(&raw_id)?;
     let caller = session.caller();
 
-    let found = match history::list(&state.database, &caller, document_id).await {
-        Ok(Some(history)) => who_reads_versions(&state.database, &caller, document_id)
+    let found = match hide_reason(history::list(&state.database, &caller, document_id).await)? {
+        Some(history) => who_reads_versions(&state.database, &caller, document_id)
             .await?
             .map(|readers| (history, readers)),
-        Ok(None) | Err(ServiceError::Tool { .. }) => None,
-        Err(err) => return Err(ApiErr::from(err)),
+        None => None,
     };
     let Some((history, readers)) = found else {
         return Err(ServiceError::NotFound("Document not found.".into()).into());

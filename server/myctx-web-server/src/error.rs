@@ -142,6 +142,51 @@ impl HttpError for UploadError {
     }
 }
 
+/// Hides why somebody cannot open a record, because that tells them that it exists. They hear "not found" instead. A
+/// server that is busy, or an account that is disabled, tells nothing about the record.
+pub fn hide_reason<T>(found: Result<Option<T>, ServiceError>) -> Result<Option<T>, ServiceError> {
+    match found {
+        Err(ServiceError::Tool { code, .. }) if tells_about_record(code) => Ok(None),
+        found => found,
+    }
+}
+
+fn tells_about_record(code: ErrorCode) -> bool {
+    match code {
+        ErrorCode::NotFound
+        | ErrorCode::SpaceAccessDenied
+        | ErrorCode::VaultAccessDenied
+        | ErrorCode::WriteAccessDenied
+        | ErrorCode::OwnerAccessRequired
+        | ErrorCode::CannotModifyCoOwner
+        | ErrorCode::LastOwnerProtected
+        | ErrorCode::InsufficientScope
+        | ErrorCode::InviteInvalidOrExpired
+        | ErrorCode::InviteIssuerMismatch
+        | ErrorCode::InviteEmailMismatch
+        | ErrorCode::IdentityAlreadyLinked
+        | ErrorCode::VerifiedEmailExists
+        | ErrorCode::LastIdentityProtected
+        | ErrorCode::VersionConflict
+        | ErrorCode::RecordArchived
+        | ErrorCode::ExternalKeyConflict
+        | ErrorCode::Conflict
+        | ErrorCode::ApprovalRequired
+        | ErrorCode::PersonRequired
+        | ErrorCode::AccountNotAllowed
+        | ErrorCode::RequestDenied => true,
+        ErrorCode::UserDisabled
+        | ErrorCode::QuotaExceeded
+        | ErrorCode::TooManyRequests
+        | ErrorCode::InvalidInput
+        | ErrorCode::QueryTimeout
+        | ErrorCode::LockTimeout
+        | ErrorCode::Unavailable
+        | ErrorCode::ConnectedAccountFailed
+        | ErrorCode::InternalError => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use axum::http::{HeaderValue, StatusCode, header};
@@ -385,6 +430,29 @@ mod tests {
             assert_eq!(json["error"]["code"].as_str(), Some(wire_name));
         }
         Ok(())
+    }
+
+    #[test]
+    fn only_what_tells_nothing_about_a_record_is_said() {
+        let said: Vec<_> = ErrorCode::VARIANTS
+            .iter()
+            .filter(|code| hide_reason::<()>(Err(ServiceError::tool(**code, "test"))).is_err())
+            .map(|code| code.slug())
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "user_disabled",
+                "quota_exceeded",
+                "too_many_requests",
+                "invalid_input",
+                "query_timeout",
+                "lock_timeout",
+                "unavailable",
+                "connected_account_failed",
+                "internal_error"
+            ]
+        );
     }
 
     #[test]
