@@ -211,11 +211,6 @@ pub struct DeleteDocumentLinkRequest {
     pub reason: Option<AuditReason>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeleteDocumentLinkResponse {
-    pub deleted: bool,
-}
-
 /// One version of a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentFileView {

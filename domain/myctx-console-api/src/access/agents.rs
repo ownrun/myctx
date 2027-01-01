@@ -6,7 +6,7 @@ use myctx_types::{
 pub use myctx_types::{ApprovalTime, AuthScope, RecordKind, RecordLevel};
 use serde::{Deserialize, Serialize};
 
-use super::DocumentAccessSummary;
+use crate::access::DocumentAccessSummary;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentTokenView {

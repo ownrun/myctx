@@ -7,7 +7,7 @@ use myctx_types::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::ChangeView;
+use crate::access::ChangeView;
 use crate::deserialize_opt_blank_as_none;
 
 /// A document or file by name, where the rest does not matter.

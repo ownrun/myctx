@@ -24,7 +24,8 @@ pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
 // ============================================================================
 
 // Kind of a connected account (`imap`, `paperless` or `bitwarden`).
-// Assistants cannot use a password manager yet, so the schemas of their tools do not name it.
+// The tools for assistants that have a kind are for mail and Paperless. A password manager has tools of its own, so the
+// schemas do not name it.
 // Kept as a non-doc comment so `schemars` does not repeat descriptions in MCP tool schemas.
 #[derive(
     Debug,

@@ -3,12 +3,13 @@
 use std::sync::Arc;
 
 use anyhow::Result;
+use myctx_console_api::DeletedResponse;
 use myctx_console_api::access::CannotSee;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::records::{
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionSummary,
-    DeleteDocumentLinkResponse, DeleteRecordResponse,
+    DeleteRecordResponse,
 };
 use myctx_console_api::search::RecordsResponse;
 use myctx_console_tests::fixtures::{
@@ -916,7 +917,7 @@ async fn an_existing_file_is_attached_offered_and_detached() -> Result<()> {
         .record_json(
             format!("**/api/content/records/{DOC}/links"),
             "DELETE",
-            DeleteDocumentLinkResponse { deleted: true },
+            DeletedResponse { deleted: true },
         )
         .await?;
     button(&page, "Detach codes.pdf").click().await?;

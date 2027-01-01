@@ -5,13 +5,12 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use myctx_console_api::endpoints;
 use myctx_console_api::records::{
     ChangeRecordsRequest, ChangedRecordsResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationResponse, CreateDocumentLinkRequest, DeleteDocumentLinkRequest,
-    DeleteDocumentLinkResponse, DocumentLinkDirection, RecordChangeView, SetSensitiveRequest,
-    VersionMutationRequest,
+    DocumentLinkDirection, RecordChangeView, SetSensitiveRequest, VersionMutationRequest,
 };
+use myctx_console_api::{DeletedResponse, endpoints};
 use myctx_database::access::rights::{ChangedRecords, RecordsToChange};
 use myctx_database::records::documents::archive::archive_records;
 use myctx_database::records::documents::history::restore_version;
@@ -240,10 +239,7 @@ async fn delete_api_content_document_link(
         validated.relation,
     )
     .await?;
-    Ok(api_json(
-        StatusCode::OK,
-        &DeleteDocumentLinkResponse { deleted: true },
-    ))
+    Ok(api_json(StatusCode::OK, &DeletedResponse { deleted: true }))
 }
 
 /// Make an earlier version the current one, as a new version.

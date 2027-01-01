@@ -10,7 +10,7 @@ use crate::storage::{
     BlobId, GenerationCommitment, GenerationId, Sha256Hex, StoreBlobUri, StoreId, StoreName,
 };
 
-/// Convenience boxed future alias for object-safe async traits across `db`, `files`, `oauth`, and `mcp`.
+/// What an async function of a trait returns if the trait is used as `dyn`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Storage-layer error returned by blob parsing and blob storage engines.
