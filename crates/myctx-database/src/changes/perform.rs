@@ -40,7 +40,7 @@ pub(super) async fn perform(
             let moved = move_records_in_tx(tx, &records, &space).await?;
             let unchanged = moved.records.iter().filter(|record| !record.changed);
             outcome.unchanged = unchanged.map(|record| record.id).collect();
-            outcome.files_left_out = moved.files_left_out.into_iter().map(Into::into).collect();
+            outcome.files_left_out = moved.files_left_out;
         }
         AssistantAction::MarkOrdinary { .. } => {
             let owned = lock_owned(tx, &records).await?;

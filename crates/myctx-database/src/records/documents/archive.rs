@@ -1,4 +1,4 @@
-//! Archive and restore documents and files.
+//! Archive and restore records, and check that an edit is allowed and based on the current version.
 use myctx_caller::{Caller, ServiceError};
 use myctx_types::RecordUuid;
 

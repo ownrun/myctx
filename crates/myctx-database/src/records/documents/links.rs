@@ -1,7 +1,9 @@
-//! Links between documents.
+//! Links between records, also of a file to its document.
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_types::{AuthScope, LinkRelation, RecordKind, RecordLevel, RecordUuid, SpaceName};
+use myctx_types::{
+    AuthScope, LinkRelation, RecordKind, RecordLevel, RecordUuid, ShortDescription, SpaceName,
+};
 use sqlx::Row;
 
 use crate::Database;
@@ -152,7 +154,7 @@ async fn require_document_visible(
 async fn check_link_rights(
     tx: &mut UserTx,
     from_id: RecordUuid,
-    relation: &str,
+    relation: &LinkRelation,
 ) -> Result<(), ServiceError> {
     let row = sqlx::query(
         "SELECT kind, archived_at IS NOT NULL AS is_archived, context.may_edit(id) AS may_edit,
@@ -163,8 +165,8 @@ async fn check_link_rights(
     .fetch_one(&mut **tx)
     .await
     .map_err(from_sqlx)?;
-    let files =
-        relation == "attachment" || row.validated::<RecordKind>("kind")? == RecordKind::File;
+    let files = relation.as_str() == "attachment"
+        || row.validated::<RecordKind>("kind")? == RecordKind::File;
     if files && !row.get::<bool, _>("may_write_files") {
         return Err(ServiceError::insufficient_scope(&[AuthScope::VaultWrite]));
     }
@@ -190,8 +192,8 @@ pub async fn upsert_document_link(
     caller: &Caller,
     from_id: RecordUuid,
     to_id: RecordUuid,
-    relation: String,
-    note: String,
+    relation: LinkRelation,
+    note: ShortDescription,
 ) -> Result<DocumentLinkMutationResult, ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
@@ -229,12 +231,12 @@ pub async fn upsert_document_link(
                 )
                 .bind(from_id.as_uuid())
                 .bind(to_id.as_uuid())
-                .bind(&relation)
-                .bind(&note)
+                .bind(relation.as_str())
+                .bind(note.as_str())
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(from_sqlx)?;
-                let cannot_see = if relation == "attachment" {
+                let cannot_see = if relation.as_str() == "attachment" {
                     cannot_see(tx, from_id, to_id).await?
                 } else {
                     CannotSee::default()
@@ -261,17 +263,11 @@ pub async fn delete_document_link(
     caller: &Caller,
     from_id: RecordUuid,
     to_id: RecordUuid,
-    relation: String,
-    check_to_id_first: bool,
-    check_to_id_after: bool,
+    relation: LinkRelation,
 ) -> Result<(), ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                if check_to_id_first {
-                    require_document_visible(tx, to_id, "Document not found.").await?;
-                }
-
                 let from_access: Option<i16> = sqlx::query_scalar(
                     "SELECT context.my_record_access(id) FROM context.records WHERE id = $1::uuid",
                 )
@@ -297,17 +293,13 @@ pub async fn delete_document_link(
                 }
                 check_link_rights(tx, from_id, &relation).await?;
 
-                if check_to_id_after {
-                    require_document_visible(tx, to_id, "Target document `to_id` not found.").await?;
-                }
-
                 let res = sqlx::query(
                     "DELETE FROM context.record_links
                      WHERE from_id = $1::uuid AND to_id = $2::uuid AND relation = $3",
                 )
                 .bind(from_id.as_uuid())
                 .bind(to_id.as_uuid())
-                .bind(&relation)
+                .bind(relation.as_str())
                 .execute(&mut **tx)
                 .await
                 .map_err(from_sqlx)?;

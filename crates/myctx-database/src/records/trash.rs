@@ -9,7 +9,6 @@ use uuid::Uuid;
 use crate::Database;
 use crate::access::readers::who_can_open_in_tx;
 use crate::access::rights::{RecordsToChange, check_assistant_all, check_seen, read_owned};
-use crate::access::sharing::require_document_owner;
 use crate::access::sharing::{FileLeftOut, RecordName};
 use crate::tx::UserTx;
 use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
@@ -190,7 +189,7 @@ pub(crate) async fn delete_version_in_tx(
     days: u16,
     version: i32,
 ) -> Result<Timestamp, ServiceError> {
-    require_document_owner(tx, id, "Only an owner can delete it.", None).await?;
+    read_owned(tx, &RecordsToChange::from([(id, None)])).await?;
     let version: Uuid = sqlx::query_scalar(
         "SELECT version_id FROM context.record_history WHERE record_id = $1 AND version = $2",
     )

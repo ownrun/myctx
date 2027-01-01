@@ -18,7 +18,7 @@ use myctx_database::records::documents::history::restore_version;
 use myctx_database::records::documents::links::{delete_document_link, upsert_document_link};
 use myctx_database::records::sensitive::set_sensitive;
 use myctx_identity::WebSessionUser;
-use myctx_types::{AssistantAction, AuditReason, RecordUuid};
+use myctx_types::{AssistantAction, AuditReason, LinkRelation, RecordUuid, ShortDescription};
 
 use super::document::reload_first;
 use crate::ConsoleState;
@@ -137,8 +137,8 @@ async fn archive_or_restore(
 struct ValidatedCreateDocumentLink {
     from_id: RecordUuid,
     to_id: RecordUuid,
-    relation: String,
-    note: String,
+    relation: LinkRelation,
+    note: ShortDescription,
     reason: String,
 }
 
@@ -149,18 +149,12 @@ fn validate_create_document_link(
     if req.to_id == from_id {
         return Err(MutationError::SelfLink);
     }
-    let relation = req.relation.as_str().to_string();
-    let note = req
-        .note
-        .as_ref()
-        .map(|n| n.as_str().to_string())
-        .unwrap_or_default();
     let reason = reason_or_default(req.reason.as_ref(), "Linked document in web console");
     Ok(ValidatedCreateDocumentLink {
         from_id,
         to_id: req.to_id,
-        relation,
-        note,
+        relation: req.relation.clone(),
+        note: req.note.clone().unwrap_or_default(),
         reason,
     })
 }
@@ -169,8 +163,7 @@ fn validate_create_document_link(
 struct ValidatedDeleteDocumentLink {
     from_id: RecordUuid,
     to_id: RecordUuid,
-    direction: DocumentLinkDirection,
-    relation: String,
+    relation: LinkRelation,
     reason: String,
 }
 
@@ -181,18 +174,15 @@ fn validate_delete_document_link(
     if req.to_id == document_id {
         return Err(MutationError::SelfUnlink);
     }
-    let direction = req.direction.unwrap_or_default();
-    let relation = req.relation.as_str().to_string();
     let reason = reason_or_default(req.reason.as_ref(), "Removed document link in web console");
-    let (from_id, to_id) = match direction {
+    let (from_id, to_id) = match req.direction.unwrap_or_default() {
         DocumentLinkDirection::Outgoing => (document_id, req.to_id),
         DocumentLinkDirection::Incoming => (req.to_id, document_id),
     };
     Ok(ValidatedDeleteDocumentLink {
         from_id,
         to_id,
-        direction,
-        relation,
+        relation: req.relation.clone(),
         reason,
     })
 }
@@ -248,8 +238,6 @@ async fn delete_api_content_document_link(
         validated.from_id,
         validated.to_id,
         validated.relation,
-        validated.direction == DocumentLinkDirection::Incoming,
-        false,
     )
     .await?;
     Ok(api_json(

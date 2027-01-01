@@ -114,7 +114,7 @@ pub async fn load_in_tx(
     let target_external_key: Option<String> = target.get("external_key");
 
     let (members, circles) =
-        load_document_acl_rows(tx, document_id, MemberOrder::RoleAlphaThenUsername).await?;
+        load_document_acl_rows(tx, document_id, MemberOrder::RoleThenUsername).await?;
 
     // Explicit typed directional links (`context.record_links` two-sided RLS).
     let (outgoing_links, incoming_links) =

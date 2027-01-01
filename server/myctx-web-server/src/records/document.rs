@@ -15,9 +15,7 @@ use myctx_console_api::records::{
 };
 use myctx_database::access::MemberOrder;
 use myctx_database::records::documents as documents_domain;
-use myctx_database::records::documents::save::{
-    RecordPatch, VersionedMutationError, normalize_search_aliases,
-};
+use myctx_database::records::documents::save::{RecordPatch, normalize_search_aliases};
 use myctx_database::records::documents::{DocumentLookup, GetDocumentParams, OpenedRecord};
 use myctx_database::records::trash::restorable_until;
 use myctx_types::{
@@ -324,7 +322,7 @@ fn unprocessable_entity(msg: ServiceError) -> ApiErr {
 
 /// Tell someone who changed an old state what to do.
 pub(crate) fn reload_first(err: ServiceError) -> ServiceError {
-    VersionedMutationError::from_tx_error(err).into_app_error("Reload and try again.")
+    err.advise_after_conflict("Reload and try again.")
 }
 
 async fn patch_api_content_document(

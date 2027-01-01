@@ -46,24 +46,15 @@ pub struct GetDocumentParams {
     pub include_links: bool,
 }
 
-/// An earlier version, or the current one, of a document or file.
-#[derive(Debug, Clone)]
-struct DocumentVersionDetailRow {
-    pub version_id: VersionUuid,
-    pub version: i32,
-    pub changed_at: Timestamp,
-    pub changed_by: String,
-    pub actor_app: Option<String>,
-    pub change_reason: Option<String>,
-    pub changed_fields: Vec<String>,
-    pub title: String,
-    pub body: RecordText,
-    pub body_total_chars: i32,
+/// A version to show in place of the current text.
+#[derive(Debug)]
+struct VersionToShow {
+    text: TextPage,
+    title: String,
     /// Missing in an old version of a file, which does not know its tags and dates.
-    pub tags: Option<Vec<String>>,
-    pub starts_on: Option<Timestamp>,
-    pub ends_on: Option<Timestamp>,
-    pub days_left: Option<i32>,
+    tags: Option<Vec<String>>,
+    starts_on: Option<Timestamp>,
+    ends_on: Option<Timestamp>,
 }
 
 /// One page of a text of a version.
@@ -149,20 +140,6 @@ impl DocumentDetailRecord {
         if let Some(file) = &mut self.file {
             file.contents = Some(approved.clone().into());
         }
-        self.title = approved.title;
-        // An old version of a file does not know its tags and dates.
-        if let Some(tags) = approved.tags {
-            self.tags = tags;
-            self.starts_on = approved.starts_on;
-            self.ends_on = approved.ends_on;
-            self.days_left = approved.ends_on.map(|end| {
-                (end.as_second() - Timestamp::now().as_second()).div_euclid(86_400) as i32
-            });
-        }
-        if by_number {
-            self.updated_by.clone_from(&approved.changed_by);
-            self.updated_at = approved.changed_at;
-        }
         let mut text = TextPage {
             version_id: approved.version_id,
             version: approved.version,
@@ -179,19 +156,43 @@ impl DocumentDetailRecord {
             }),
         };
         text.show(&approved.body, page);
-        self.text = Some(text);
+        self.show(VersionToShow {
+            text,
+            title: approved.title,
+            tags: approved.tags,
+            starts_on: approved.starts_on,
+            ends_on: approved.ends_on,
+        });
+    }
+
+    fn show(&mut self, version: VersionToShow) {
+        self.title = version.title;
+        if let Some(tags) = version.tags {
+            self.tags = tags;
+            self.starts_on = version.starts_on;
+            self.ends_on = version.ends_on;
+            self.days_left = version.ends_on.map(|end| {
+                (end.as_second() - Timestamp::now().as_second()).div_euclid(86_400) as i32
+            });
+        }
+        if let Some(change) = &version.text.change {
+            self.updated_by.clone_from(&change.changed_by);
+            self.updated_at = change.changed_at;
+        }
+        self.text = Some(version.text);
     }
 }
 
 /// Load one version of a document or file.
-async fn load_document_version_detail(
+async fn load_document_version(
     tx: &mut UserTx,
     document_id: RecordUuid,
     version: i32,
+    latest_version: Option<i32>,
     body_offset: i32,
     max_body_chars: i32,
     keys: &Keys,
-) -> Result<Option<DocumentVersionDetailRow>, ServiceError> {
+) -> Result<Option<VersionToShow>, ServiceError> {
     let row = sqlx::query(
         "SELECT
            version_id, version, changed_at, changed_by, actor_app, change_reason,
@@ -199,11 +200,7 @@ async fn load_document_version_detail(
            title,
            substring(body FROM ($3::integer + 1) FOR $4::integer) AS body,
            char_length(body)::integer AS body_total_chars, sealed,
-           tags, starts_on, ends_on,
-           CASE WHEN ends_on IS NOT NULL
-             THEN FLOOR(EXTRACT(EPOCH FROM (ends_on - now())) / 86400)::integer
-             ELSE NULL
-           END AS days_left
+           tags, starts_on, ends_on
          FROM context.record_history
          WHERE record_id = $1::uuid AND version = $2::integer",
     )
@@ -218,21 +215,26 @@ async fn load_document_version_detail(
     row.map(|r| {
         let (body, body_total_chars) =
             text_part(keys, document_id, &r, body_offset, max_body_chars)?;
-        Ok(DocumentVersionDetailRow {
-            version_id: r.entity_uuid("version_id")?,
-            version: r.get("version"),
-            changed_at: r.timestamp("changed_at"),
-            changed_by: r.get("changed_by"),
-            actor_app: r.get("actor_app"),
-            change_reason: r.get("change_reason"),
-            changed_fields: r.get("changed_fields"),
+        Ok(VersionToShow {
+            text: TextPage {
+                version_id: r.entity_uuid("version_id")?,
+                version: r.get("version"),
+                latest_version,
+                body,
+                body_total_chars,
+                search_aliases: None,
+                change: Some(VersionOrigin {
+                    changed_at: r.timestamp("changed_at"),
+                    changed_by: r.get("changed_by"),
+                    actor_app: r.get("actor_app"),
+                    change_reason: r.get("change_reason"),
+                    changed_fields: Some(r.get("changed_fields")),
+                }),
+            },
             title: r.get("title"),
-            body,
-            body_total_chars,
             tags: r.get("tags"),
             starts_on: r.opt_timestamp("starts_on"),
             ends_on: r.opt_timestamp("ends_on"),
-            days_left: r.get("days_left"),
         })
     })
     .transpose()
@@ -252,7 +254,6 @@ pub async fn get_document_detail(
         .await
 }
 
-/// Load the document while a caller still holds its write lock.
 async fn get_document_detail_in_tx(
     tx: &mut UserTx,
     params: GetDocumentParams,
@@ -395,42 +396,20 @@ async fn get_document_detail_in_tx(
         file,
     };
 
-    if let (Some(req_ver), Some(text)) = (params.requested_version, &mut rec.text) {
-        let ver = load_document_version_detail(
+    if let (Some(version), Some(current)) = (params.requested_version, &rec.text) {
+        let found = load_document_version(
             tx,
             document_id,
-            req_ver,
+            version,
+            current.latest_version,
             params.body_offset,
             params.max_body_chars,
             keys,
         )
-        .await?
-        .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Version not found."))?;
-        *text = TextPage {
-            version_id: ver.version_id,
-            version: ver.version,
-            latest_version: text.latest_version,
-            body: ver.body,
-            body_total_chars: ver.body_total_chars,
-            search_aliases: None,
-            change: Some(VersionOrigin {
-                changed_at: ver.changed_at,
-                changed_by: ver.changed_by.clone(),
-                actor_app: ver.actor_app,
-                change_reason: ver.change_reason,
-                changed_fields: Some(ver.changed_fields),
-            }),
-        };
-        rec.title = ver.title;
-        // An old version of a file does not know its tags and dates.
-        if let Some(tags) = ver.tags {
-            rec.tags = tags;
-            rec.starts_on = ver.starts_on;
-            rec.ends_on = ver.ends_on;
-            rec.days_left = ver.days_left;
-        }
-        rec.updated_by = ver.changed_by;
-        rec.updated_at = ver.changed_at;
+        .await?;
+        rec.show(
+            found.ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Version not found."))?,
+        );
     }
 
     Ok(rec)

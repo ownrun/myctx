@@ -24,14 +24,12 @@ pub async fn manage_record_links(
             "`from_id` and `to_id` must be different.",
         ));
     }
-    let relation = LinkRelation::try_new(&input.relation)?.into_inner();
+    let relation = LinkRelation::try_new(&input.relation)?;
     let reason = AuditReason::try_new(&input.reason)?.into_inner();
     let action = input.action;
 
     let note = match action {
-        ManageRecordLinksAction::Link => {
-            ShortDescription::try_new(input.note.unwrap_or_default())?.into_inner()
-        }
+        ManageRecordLinksAction::Link => ShortDescription::try_new(input.note.unwrap_or_default())?,
         ManageRecordLinksAction::Unlink => {
             if input.note.is_some() {
                 return Err(ServiceError::tool(
@@ -39,7 +37,7 @@ pub async fn manage_record_links(
                     "`note` is not valid for `action: \"unlink\"`.",
                 ));
             }
-            String::new()
+            ShortDescription::default()
         }
     };
 
@@ -61,21 +59,12 @@ pub async fn manage_record_links(
             }
         }
         ManageRecordLinksAction::Unlink => {
-            delete_document_link(
-                &deps.database,
-                &caller,
-                from_id,
-                to_id,
-                relation.clone(),
-                false,
-                true,
-            )
-            .await?;
+            delete_document_link(&deps.database, &caller, from_id, to_id, relation.clone()).await?;
             ManageRecordLinksOutput {
                 action: action.as_str(),
                 from_id,
                 to_id,
-                relation,
+                relation: relation.into_inner(),
                 note: None,
                 changed: true,
                 cannot_see: None,

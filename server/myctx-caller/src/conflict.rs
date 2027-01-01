@@ -38,7 +38,7 @@ impl VersionConflictDetails {
         ServiceError::tool_with_details(ErrorCode::VersionConflict, message, self.to_json())
     }
 
-    pub fn from_app_error(err: &ServiceError) -> Option<Self> {
+    fn from_app_error(err: &ServiceError) -> Option<Self> {
         match err {
             ServiceError::Tool {
                 code: ErrorCode::VersionConflict,
@@ -47,5 +47,48 @@ impl VersionConflictDetails {
             } => serde_json::from_value(details.clone()).ok(),
             _ => None,
         }
+    }
+}
+
+impl ServiceError {
+    /// Add to a version conflict what to do now. Any other error stays as it is.
+    pub fn advise_after_conflict(self, advice: &str) -> Self {
+        match VersionConflictDetails::from_app_error(&self) {
+            Some(details) => details.into_app_error(Some(advice)),
+            None => self,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_version_conflict_gets_advice() -> Result<(), jiff::Error> {
+        let details = VersionConflictDetails {
+            expected_revision: 2,
+            current_revision: 5,
+            updated_by: "alice".to_string(),
+            updated_at: "2026-12-15T00:00:00Z".parse()?,
+        };
+        let advised = details
+            .into_app_error(None)
+            .advise_after_conflict("Reload and try again.");
+        assert_eq!(advised.code(), ErrorCode::VersionConflict);
+        assert_eq!(
+            advised.public_message(),
+            "It was changed in the meantime (expected revision 2, current revision 5). Reload and try again."
+        );
+        assert_eq!(
+            VersionConflictDetails::from_app_error(&advised),
+            Some(details)
+        );
+        let other = ServiceError::tool(ErrorCode::NotFound, "Not found.");
+        assert_eq!(
+            other.advise_after_conflict("Reload.").public_message(),
+            "Not found."
+        );
+        Ok(())
     }
 }

@@ -1,4 +1,4 @@
-//! Files: records whose contents are in the file store.
+//! Files, and how a document or file goes back to an earlier version.
 
 pub mod contents;
 pub mod place;

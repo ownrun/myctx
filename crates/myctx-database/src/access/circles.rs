@@ -195,20 +195,34 @@ pub async fn load_members_by_circle(
                 list.sort_by(|a, b| b.role.cmp(&a.role).then_with(|| a.member.cmp(&b.member)));
             });
         }
-        MemberOrder::RoleAlphaThenUsername => {
-            members_by_circle.values_mut().for_each(|list| {
-                list.sort_by(|a, b| {
-                    a.role
-                        .as_str()
-                        .cmp(b.role.as_str())
-                        .then_with(|| a.member.cmp(&b.member))
-                });
-            });
-        }
         MemberOrder::UsernameAsc => {}
     }
 
     Ok((members_by_circle, my_roles))
+}
+
+/// Active documents and files of each circle. A circle without any is missing.
+async fn load_counts(
+    tx: &mut UserTx,
+    circles: &[CircleName],
+) -> Result<HashMap<CircleName, RecordCounts>, ServiceError> {
+    let names: Vec<&str> = circles.iter().map(CircleName::as_str).collect();
+    check_access_once(tx).await?;
+    sqlx::query(
+        "SELECT ic.circle, count(*) FILTER (WHERE i.kind = 'document') AS documents,
+                count(*) FILTER (WHERE i.kind = 'file') AS files
+         FROM context.record_circles ic
+         JOIN context.records i ON i.id = ic.record_id
+         WHERE ic.circle = ANY($1::text[]) AND i.archived_at IS NULL
+         GROUP BY ic.circle",
+    )
+    .bind(&names)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(from_sqlx)?
+    .into_iter()
+    .map(|row| Ok((row.validated("circle")?, RecordCounts::from_row(&row))))
+    .collect()
 }
 
 /// Load a single circle's detail inside an active RLS transaction.
@@ -235,19 +249,8 @@ pub async fn load_circle_detail(
     let members = by_circle.remove(circle).unwrap_or_default();
 
     let counts = if options.include_counts {
-        check_access_once(tx).await?;
-        let row = sqlx::query(
-            "SELECT count(*) FILTER (WHERE i.kind = 'document') AS documents,
-                    count(*) FILTER (WHERE i.kind = 'file') AS files
-             FROM context.record_circles ic
-             JOIN context.records i ON i.id = ic.record_id
-             WHERE ic.circle = $1 AND i.archived_at IS NULL",
-        )
-        .bind(circle.as_str())
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-        Some(RecordCounts::from_row(&row))
+        let counts = load_counts(tx, &names).await?;
+        Some(counts.get(circle).copied().unwrap_or_default())
     } else {
         None
     };
@@ -536,23 +539,7 @@ pub async fn list_circles(
                     .collect::<Result<Vec<_>, ServiceError>>()?;
                 let (mut members_by_circle, mut my_roles) =
                     load_members_by_circle(tx, Some(&names), Some(caller_user_id), order).await?;
-                let raw_names: Vec<&str> = names.iter().map(CircleName::as_str).collect();
-                check_access_once(tx).await?;
-                let counts: HashMap<CircleName, RecordCounts> = sqlx::query(
-                    "SELECT ic.circle, count(*) FILTER (WHERE i.kind = 'document') AS documents,
-                            count(*) FILTER (WHERE i.kind = 'file') AS files
-                     FROM context.record_circles ic
-                     JOIN context.records i ON i.id = ic.record_id
-                     WHERE ic.circle = ANY($1::text[]) AND i.archived_at IS NULL
-                     GROUP BY ic.circle",
-                )
-                .bind(&raw_names)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(from_sqlx)?
-                .into_iter()
-                .map(|cr| Ok((cr.validated("circle")?, RecordCounts::from_row(&cr))))
-                .collect::<Result<HashMap<_, _>, ServiceError>>()?;
+                let counts = load_counts(tx, &names).await?;
 
                 Ok(circle_rows
                     .into_iter()

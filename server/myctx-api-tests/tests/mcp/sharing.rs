@@ -734,8 +734,9 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
         env.kid_web().await?,
     );
     let document = add(env, RecordKind::Document, "Insurance").await?;
-    let policy = add_scan(env, "a-policy.txt", Some(document)).await?;
+    // Not in the order of their titles, which the answers have.
     let codes = add_scan(env, "b-codes.txt", Some(document)).await?;
+    let policy = add_scan(env, "a-policy.txt", Some(document)).await?;
     let shown = add_scan(env, "c-shown.txt", Some(document)).await?;
     let private = add_scan(env, "private.txt", None).await?;
     alice.set_sensitive(&codes.to_string(), true).await?;

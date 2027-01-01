@@ -1,4 +1,5 @@
-//! May the caller change these records? Whoever changes records asks this first, and gets them locked.
+//! May the caller do with these records what only an owner may, such as archive, move or delete them? An edit asks
+//! `records` instead.
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;

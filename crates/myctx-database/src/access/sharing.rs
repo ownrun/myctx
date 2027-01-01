@@ -91,7 +91,7 @@ pub struct RecordName {
 
 /// An attached file that the caller can find.
 #[derive(Debug, Clone)]
-pub(crate) struct FileToShare {
+struct FileToShare {
     pub file: RecordName,
     pub archived_at: Option<Timestamp>,
     /// The person or circle has it already.
@@ -137,19 +137,6 @@ async fn files_to_share(
     .collect()
 }
 
-/// The files that the person or circle can still see (`shared`), or cannot.
-async fn files_by_share(
-    tx: &mut UserTx,
-    document: RecordUuid,
-    member: Option<&Username>,
-    circle: Option<&CircleName>,
-    shared: bool,
-) -> Result<Vec<FileToShare>, ServiceError> {
-    let mut files = files_to_share(tx, document, member, circle).await?;
-    files.retain(|found| found.shared == shared);
-    Ok(files)
-}
-
 /// An attached file that a change did not name, so that it stayed as it was.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileLeftOut {
@@ -172,7 +159,8 @@ impl From<FileToShare> for FileLeftOut {
     }
 }
 
-/// Files on several records that the same change did not name, each once.
+/// Files on several records that the same change did not name, each once and by title. They are those that the person or
+/// circle can still see (`shared`), or cannot.
 async fn files_left_out(
     tx: &mut UserTx,
     ids: &[RecordUuid],
@@ -182,11 +170,13 @@ async fn files_left_out(
 ) -> Result<Vec<FileLeftOut>, ServiceError> {
     let mut files = BTreeMap::new();
     for id in ids {
-        let found = files_by_share(tx, *id, member, circle, shared).await?;
-        files.extend(found.into_iter().map(|found| (found.file.id, found)));
+        let found = files_to_share(tx, *id, member, circle).await?.into_iter();
+        let left = found.filter(|found| found.shared == shared && !ids.contains(&found.file.id));
+        files.extend(left.map(|found| (found.file.id, found)));
     }
-    files.retain(|id, _| !ids.contains(id));
-    Ok(files.into_values().map(FileLeftOut::from).collect())
+    let mut files: Vec<_> = files.into_values().map(FileLeftOut::from).collect();
+    files.sort_by_cached_key(|left| (left.file.title.to_lowercase(), left.file.id));
+    Ok(files)
 }
 
 /// Who gets, keeps or loses access to the records of one call.
@@ -402,7 +392,7 @@ async fn fetch_document_access_meta(
     Ok((row.opt_timestamp("archived_at"), row.get("my_access")))
 }
 
-pub(crate) async fn require_document_owner(
+async fn require_document_owner(
     tx: &mut UserTx,
     document_id: RecordUuid,
     owner_msg: &'static str,
@@ -751,7 +741,7 @@ pub(crate) async fn move_records_in_tx(
     tx: &mut UserTx,
     to_move: &RecordsToChange,
     target: &SpaceName,
-) -> Result<ChangedRecords<FileToShare>, ServiceError> {
+) -> Result<ChangedRecords<FileLeftOut>, ServiceError> {
     lock_target(tx, target.as_str()).await?;
     let (owned, mut failed) = lock_found(tx, to_move).await?;
     // What the assistant may not do comes first, also for a record that is there already.
@@ -805,25 +795,15 @@ pub(crate) async fn move_records_in_tx(
     if let Ok(circle) = CircleName::try_new(target.as_str())
         && out.records.iter().any(|record| record.changed)
     {
-        out.files_left_out = files_not_in(tx, to_move, &circle).await?;
+        let mut seen = Vec::with_capacity(to_move.len());
+        for id in to_move.keys().copied() {
+            if shared_with_circle(tx, id, &circle).await?.is_some() {
+                seen.push(id);
+            }
+        }
+        out.files_left_out = files_left_out(tx, &seen, None, Some(&circle), false).await?;
     }
     Ok(out)
-}
-
-/// Files on the records that the circle does not see, each once.
-async fn files_not_in(
-    tx: &mut UserTx,
-    records: &RecordsToChange,
-    circle: &CircleName,
-) -> Result<Vec<FileToShare>, ServiceError> {
-    let mut files = BTreeMap::new();
-    for id in records.keys() {
-        if shared_with_circle(tx, *id, circle).await?.is_some() {
-            let left = files_by_share(tx, *id, None, Some(circle), false).await?;
-            files.extend(left.into_iter().map(|found| (found.file.id, found)));
-        }
-    }
-    Ok(files.into_values().collect())
 }
 
 /// People and circles that can see a document but not a file on it. Empty for a caller who may not share the file.

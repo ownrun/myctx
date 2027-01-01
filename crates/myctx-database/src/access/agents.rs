@@ -11,6 +11,7 @@ use serde::Deserialize;
 use sqlx::types::Json;
 
 use crate::Database;
+use crate::access::check_access_once;
 use crate::db::DbPools;
 use crate::tx::UserTx;
 use crate::{from_sqlx, to_raw_uuids};
@@ -151,7 +152,7 @@ pub async fn directory(
 pub(crate) async fn directory_in_tx(
     tx: &mut UserTx,
 ) -> Result<Vec<AgentDirectoryEntry>, ServiceError> {
-    crate::access::check_access_once(tx).await?;
+    check_access_once(tx).await?;
     let rows: Vec<Json<AgentDirectoryEntry>> = sqlx::query_scalar(
             "SELECT jsonb_build_object(
               'id',g.agent_id,'name',coalesce(g.custom_name,g.default_name,'Unidentified apps'),
@@ -218,9 +219,7 @@ pub async fn records(
     page: AgentRecordsFilter,
 ) -> Result<AgentRecordsPage, ServiceError> {
     pools.with_read_tx(caller, move |tx| Box::pin(async move {
-        // Check all records at once.
-        sqlx::query("SELECT set_config('myctx.keyword_search','on',true)")
-            .execute(&mut **tx).await.map_err(from_sqlx)?;
+        check_access_once(tx).await?;
         let row: Option<Json<AgentRecordsPage>> = sqlx::query_scalar(
             "SELECT jsonb_build_object(
               'revision',g.access_revision,
@@ -320,7 +319,8 @@ pub async fn forget_agent(
         .await
 }
 
-/// For the ID of a person: what they allow their assistants. `09_agents.sql` and `10_approvals.sql` take the same lock.
+/// For the ID of a person: what they allow their assistants. `09_agents.sql`, `10_approvals.sql`,
+/// `14_connected_accounts.sql` and `myctx-admin` take the same lock.
 const AGENTS_LOCK: i64 = 507;
 
 /// Only the name is editable. The registration key and grants stay unchanged.
