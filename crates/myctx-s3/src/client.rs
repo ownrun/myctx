@@ -19,14 +19,11 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rand::RngExt as _;
 use url::Url;
 
-use crate::answers::{
-    CompleteMultipartOutput, CompletedPart, DeleteObjectsOutput, HeadObjectOutput,
-    ListObjectsV2Output, PutObjectOutput,
-};
+use crate::answers::{CompletedPart, DeleteObjectsOutput, HeadObjectOutput, ListObjectsV2Output};
 use crate::byte_range::{ByteRange, ContentRangeHeader};
 use crate::download::GetObjectOutput;
 use crate::error::S3Error;
-use crate::etag::{PutCondition, normalize_etag};
+use crate::etag::{ETag, PutCondition};
 use crate::options::{S3Connection, S3Credentials, S3Limits, S3SseMode};
 use crate::xml::{
     build_complete_multipart_xml, build_delete_objects_xml, parse_complete_multipart_xml,
@@ -144,15 +141,12 @@ impl S3Client {
         key: &str,
         body: Bytes,
         condition: PutCondition,
-    ) -> Result<PutObjectOutput, S3Error> {
-        let is_conditional = !matches!(condition, PutCondition::None);
+    ) -> Result<ETag, S3Error> {
+        let is_conditional = !matches!(condition, PutCondition::Always);
         let condition_header = match condition {
-            PutCondition::None => None,
-            PutCondition::IfNoneMatchStar => Some(("if-none-match", "*".to_string())),
-            PutCondition::IfMatch(etag) => {
-                let normalized = normalize_etag(&etag)?;
-                Some(("if-match", normalized))
-            }
+            PutCondition::Always => None,
+            PutCondition::IfAbsent => Some(("if-none-match", "*".to_string())),
+            PutCondition::IfUnchanged(etag) => Some(("if-match", etag.into_inner())),
         };
 
         let attempt = || {
@@ -174,8 +168,7 @@ impl S3Client {
                     .await?;
                 let status = resp.status();
                 if status.is_success() {
-                    let etag = extract_required_etag(resp.headers(), "PutObject")?;
-                    return Ok(PutObjectOutput { etag });
+                    return extract_required_etag(resp.headers(), "PutObject");
                 }
                 Err(parse_error_response(status, resp, Some(key), self.request_timeout).await)
             }
@@ -207,11 +200,11 @@ impl S3Client {
         &self,
         key: &str,
         range: ByteRange,
-        if_match: Option<&str>,
+        if_match: Option<&ETag>,
     ) -> Result<(GetObjectOutput, u64), S3Error> {
         let mut headers = vec![("range", range.to_string())];
         if let Some(etag) = if_match {
-            headers.push(("if-match", normalize_etag(etag)?));
+            headers.push(("if-match", etag.to_string()));
         }
         let resp = self
             .send_get(key, &headers, StatusCode::PARTIAL_CONTENT)
@@ -262,6 +255,23 @@ impl S3Client {
             Err(parse_error_response(status, resp, Some(key), self.request_timeout).await)
         })
         .await
+    }
+
+    /// The XML of an answer, or the error in it, which S3 can also send after a `200 OK`.
+    async fn read_xml(
+        &self,
+        resp: reqwest::Response,
+        key: Option<&str>,
+    ) -> Result<String, S3Error> {
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_error_response(status, resp, key, self.request_timeout).await);
+        }
+        let body = read_bounded_xml_body(resp, self.request_timeout).await?;
+        match try_parse_s3_xml_error(&body, status, None) {
+            Some(err) => Err(err),
+            None => Ok(body),
+        }
     }
 
     /// `HeadObject`: `HEAD /<key>`, returning `Ok(None)` on `404`.
@@ -323,16 +333,7 @@ impl S3Client {
                     Bytes::new(),
                 )
                 .await?;
-            let status = resp.status();
-            if !status.is_success() {
-                return Err(
-                    parse_error_response(status, resp, Some(key), self.request_timeout).await,
-                );
-            }
-            let body = read_bounded_xml_body(resp, self.request_timeout).await?;
-            if let Some(err) = try_parse_s3_xml_error(&body, status, None) {
-                return Err(err);
-            }
+            let body = self.read_xml(resp, Some(key)).await?;
             parse_initiate_multipart_upload_xml(&body)
         })
         .await
@@ -413,36 +414,14 @@ impl S3Client {
         Err(parse_error_response(status, resp, Some(key), self.request_timeout).await)
     }
 
-    /// `CompleteMultipartUpload`: `POST /<key>?uploadId=ID` with `quick-xml` serialized XML body.
-    /// Strictly inspects HTTP `200 OK` bodies for top-level `<Error>` XML elements!
+    /// `CompleteMultipartUpload`: `POST /<key>?uploadId=ID`, with `parts` in the order of their numbers.
     pub async fn complete_multipart_upload(
         &self,
         key: &str,
         upload_id: &str,
         parts: &[CompletedPart],
-    ) -> Result<CompleteMultipartOutput, S3Error> {
-        if parts.is_empty() {
-            return Err(S3Error::Protocol(
-                "CompleteMultipartUpload requires at least one part".to_string(),
-            ));
-        }
-        let mut sorted: Vec<CompletedPart> = parts.to_vec();
-        sorted.sort_by_key(|p| p.part_number);
-        sorted.windows(2).try_for_each(|pair| {
-            if pair[0].part_number == pair[1].part_number {
-                return Err(S3Error::Protocol(format!(
-                    "duplicate part_number {} in CompleteMultipartUpload",
-                    pair[0].part_number
-                )));
-            }
-            Ok::<_, S3Error>(())
-        })?;
-        sorted.iter_mut().try_for_each(|part| {
-            part.etag = normalize_etag(&part.etag)?;
-            Ok::<_, S3Error>(())
-        })?;
-
-        let xml_body = build_complete_multipart_xml(&sorted)?;
+    ) -> Result<ETag, S3Error> {
+        let xml_body = build_complete_multipart_xml(parts)?;
         let extra_headers = vec![
             ("content-type", "application/xml".to_string()),
             ("content-length", xml_body.len().to_string()),
@@ -460,16 +439,8 @@ impl S3Client {
                 xml_body,
             )
             .await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(parse_error_response(status, resp, Some(key), self.request_timeout).await);
-        }
-        let body = read_bounded_xml_body(resp, self.request_timeout).await?;
-        if let Some(err) = try_parse_s3_xml_error(&body, status, None) {
-            return Err(err);
-        }
-        let etag = parse_complete_multipart_xml(&body)?;
-        Ok(CompleteMultipartOutput { etag })
+        let body = self.read_xml(resp, Some(key)).await?;
+        parse_complete_multipart_xml(&body)
     }
 
     /// `AbortMultipartUpload`: `DELETE /<key>?uploadId=ID` (tolerates `404` / `NoSuchUpload`).
@@ -521,16 +492,7 @@ impl S3Client {
                 let resp = self
                     .send_signed_buffered(Method::GET, None, &query, &[], Bytes::new())
                     .await?;
-                let status = resp.status();
-                if !status.is_success() {
-                    return Err(
-                        parse_error_response(status, resp, None, self.request_timeout).await,
-                    );
-                }
-                let body = read_bounded_xml_body(resp, self.request_timeout).await?;
-                if let Some(err) = try_parse_s3_xml_error(&body, status, None) {
-                    return Err(err);
-                }
+                let body = self.read_xml(resp, None).await?;
                 parse_list_objects_v2_xml(&body)
             }
         })
@@ -571,16 +533,7 @@ impl S3Client {
                         xml_body,
                     )
                     .await?;
-                let status = resp.status();
-                if !status.is_success() {
-                    return Err(
-                        parse_error_response(status, resp, None, self.request_timeout).await,
-                    );
-                }
-                let body = read_bounded_xml_body(resp, self.request_timeout).await?;
-                if let Some(err) = try_parse_s3_xml_error(&body, status, None) {
-                    return Err(err);
-                }
+                let body = self.read_xml(resp, None).await?;
                 parse_delete_objects_xml(&body)
             }
         })
@@ -853,17 +806,17 @@ fn compute_retry_delay(attempt: usize, retry_after: Option<Duration>) -> Duratio
     Duration::from_millis((exp_ms / 2).saturating_add(jitter_ms / 2)).min(MAX_BACKOFF)
 }
 
-fn extract_optional_etag(headers: &HeaderMap) -> Result<Option<String>, S3Error> {
+fn extract_optional_etag(headers: &HeaderMap) -> Result<Option<ETag>, S3Error> {
     let Some(val) = headers.get(http::header::ETAG) else {
         return Ok(None);
     };
     let s = val
         .to_str()
         .map_err(|_not_text| S3Error::Protocol("non-ASCII ETag header".to_string()))?;
-    normalize_etag(s).map(Some)
+    Ok(Some(ETag::try_new(s)?))
 }
 
-fn extract_required_etag(headers: &HeaderMap, op: &str) -> Result<String, S3Error> {
+fn extract_required_etag(headers: &HeaderMap, op: &str) -> Result<ETag, S3Error> {
     extract_optional_etag(headers)?
         .ok_or_else(|| S3Error::Protocol(format!("S3 {op} response missing ETag header")))
 }
@@ -945,7 +898,7 @@ async fn parse_error_response(
             && let Some(k) = key
             && matches!(
                 &err,
-                S3Error::HttpStatus { code, .. } if code == "NoSuchKey" || code == "NotFound"
+                S3Error::HttpStatus { code: Some(code), .. } if code == "NoSuchKey" || code == "NotFound"
             )
         {
             return S3Error::NotFound { key: k.to_string() };
@@ -983,7 +936,7 @@ async fn parse_error_response(
     }
     S3Error::HttpStatus {
         status: status_u16,
-        code: format!("HTTP{status_u16}"),
+        code: None,
         message,
         retry_after,
     }
@@ -1112,7 +1065,7 @@ pub(crate) mod tests {
             .put_object(
                 "prod/keys/gen-1.age",
                 Bytes::from_static(b"key file"),
-                PutCondition::IfNoneMatchStar,
+                PutCondition::IfAbsent,
             )
             .await
         else {
@@ -1312,7 +1265,7 @@ pub(crate) mod tests {
             .context("HTTP 200 <Error> XML must be rejected")?;
         assert!(matches!(
             err200,
-            S3Error::HttpStatus { status: 200, ref code, .. } if code == "InternalError"
+            S3Error::HttpStatus { status: 200, code: Some(ref code), .. } if code == "InternalError"
         ));
         client
             .abort_multipart_upload("r2/http200-err", &uid)
@@ -1325,14 +1278,13 @@ pub(crate) mod tests {
             "Please reduce your request rate.",
         );
         mock.inject_next_error(StatusCode::TOO_MANY_REQUESTS, "SlowDown", "Rate limited");
-        let put = client
+        client
             .put_object(
                 "r2/retry-ok",
                 Bytes::from_static(b"retried-payload"),
-                PutCondition::IfNoneMatchStar,
+                PutCondition::IfAbsent,
             )
             .await?;
-        assert!(!put.etag.is_empty());
 
         // 3. S3 returning 200 OK on Range GET rejected with Protocol error
         mock.set_ignore_range_return_200(true);
@@ -1349,7 +1301,7 @@ pub(crate) mod tests {
             .put_object(
                 "r2/fail-del",
                 Bytes::from_static(b"sticky"),
-                PutCondition::None,
+                PutCondition::Always,
             )
             .await?;
         mock.set_delete_error_keys(["r2/fail-del".to_string()]);

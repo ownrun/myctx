@@ -14,7 +14,7 @@ use myctx_file_encryption::{
     encrypt_lcb2_bytes, lcb2_ciphertext_len, open_lcb2_footer, plan_lcb2_range,
     verify_lcb2_blob_with_footer,
 };
-use myctx_s3::{ByteRange, MultipartObjectWriter, PutCondition, S3Client, S3Error};
+use myctx_s3::{ByteRange, ETag, MultipartObjectWriter, PutCondition, S3Client, S3Error};
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
@@ -163,7 +163,7 @@ impl S3EncryptedBlobStore {
     async fn fetch_payload_reader(
         &self,
         blob_id: BlobId,
-        footer_etag: &str,
+        footer_etag: &ETag,
         plan: Lcb2RangePlan,
     ) -> Result<Pin<Box<dyn AsyncRead + Send>>, BlobError> {
         let key = self.options.location.blob_object_key(blob_id);
@@ -234,7 +234,7 @@ impl S3EncryptedBlobStore {
 
             // The key is new, so a repeated request can only replace the same bytes.
             self.client
-                .put_object(&key, Bytes::from(ct), PutCondition::None)
+                .put_object(&key, Bytes::from(ct), PutCondition::Always)
                 .await
                 .with_context(|| format!("S3 PutObject failed for {key}"))?;
 

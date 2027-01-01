@@ -10,7 +10,7 @@ use crate::answers::{
     CompletedPart, DeleteObjectError, DeleteObjectsOutput, ListObjectsV2Output, S3ListedObject,
 };
 use crate::error::S3Error;
-use crate::etag::normalize_etag;
+use crate::etag::ETag;
 
 #[derive(Serialize)]
 #[serde(rename = "CompleteMultipartUpload")]
@@ -118,7 +118,7 @@ pub fn build_complete_multipart_xml(parts: &[CompletedPart]) -> Result<Bytes, S3
             .iter()
             .map(|p| CompletePartXml {
                 part_number: p.part_number,
-                etag: &p.etag,
+                etag: p.etag.as_ref(),
             })
             .collect(),
     };
@@ -160,7 +160,7 @@ pub fn try_parse_s3_xml_error(
     }
     Some(S3Error::HttpStatus {
         status: status_u16,
-        code,
+        code: Some(code),
         message,
         retry_after,
     })
@@ -177,9 +177,9 @@ pub fn parse_initiate_multipart_upload_xml(xml: &str) -> Result<String, S3Error>
     Ok(trimmed.to_string())
 }
 
-pub fn parse_complete_multipart_xml(xml: &str) -> Result<String, S3Error> {
+pub fn parse_complete_multipart_xml(xml: &str) -> Result<ETag, S3Error> {
     let parsed: CompleteMultipartUploadResultXml = quick_xml::de::from_str(xml)?;
-    normalize_etag(&parsed.etag)
+    Ok(ETag::try_new(parsed.etag)?)
 }
 
 pub fn parse_list_objects_v2_xml(xml: &str) -> Result<ListObjectsV2Output, S3Error> {

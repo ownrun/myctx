@@ -20,7 +20,7 @@ use myctx_file_encryption::{
     lcb2_ciphertext_len, open_lcb2_footer, serialize_sha256_checkpoint, unwrap_file_key,
     wrap_file_key,
 };
-use myctx_s3::ByteRange;
+use myctx_s3::{ByteRange, ETag};
 pub use myctx_s3::{CompletedPart, S3Error};
 use myctx_types::blob::BlobError;
 use myctx_types::{BlobId, GenerationCommitment, GenerationId, Sha256Hex, StoreId, StoreName};
@@ -302,7 +302,7 @@ pub enum StorePartError<E> {
 #[derive(Debug)]
 pub enum FinishUploadOutcome {
     /// The object exists. Without an `etag`, S3 did not name it.
-    Stored { etag: Option<String> },
+    Stored { etag: Option<ETag> },
     /// S3 knows neither the upload nor the object.
     Absent,
     /// There is an object, but its check failed. It stays in S3 until garbage collection deletes it.
@@ -393,9 +393,7 @@ impl ResumedUpload {
             .complete_multipart_upload(&self.saved.s3_key, s3_upload_id, parts)
             .await
         {
-            Ok(out) => FinishUploadOutcome::Stored {
-                etag: Some(out.etag),
-            },
+            Ok(etag) => FinishUploadOutcome::Stored { etag: Some(etag) },
             Err(s3_err) if s3_err.is_no_such_upload() => self.check_footer().await,
             Err(s3_err) if is_definite_complete_rejection(&s3_err) => {
                 FinishUploadOutcome::Rejected(s3_err)
@@ -667,7 +665,7 @@ async fn send_stream_error(
 fn is_definite_complete_rejection(err: &S3Error) -> bool {
     matches!(
         err,
-        S3Error::HttpStatus { code, .. } if matches!(
+        S3Error::HttpStatus { code: Some(code), .. } if matches!(
             code.as_str(),
             "InvalidPart" | "InvalidPartOrder" | "EntityTooSmall" | "EntityTooLarge" | "MalformedXML"
         )
@@ -675,13 +673,15 @@ fn is_definite_complete_rejection(err: &S3Error) -> bool {
 }
 
 /// Whether S3 never got the request, or answered it with an error of its own. A proxy may answer while S3
-/// is still at work: with a `502` or `504`, or without the XML of S3, and then the code is `HTTP503`.
+/// is still at work: with a `502` or `504`, or without the XML of S3, and then there is no code.
 fn has_stopped_joining(err: &S3Error) -> bool {
     match err {
-        S3Error::HttpStatus { code, .. } if code == "OperationAborted" => false,
-        S3Error::HttpStatus { status, code, .. } => {
-            matches!(status, 200 | 400..=407 | 409..=498 | 500 | 503)
-                && *code != format!("HTTP{status}")
+        S3Error::HttpStatus {
+            status,
+            code: Some(code),
+            ..
+        } => {
+            code != "OperationAborted" && matches!(status, 200 | 400..=407 | 409..=498 | 500 | 503)
         }
         S3Error::Transport(err) => err.is_connect(),
         _ => false,
@@ -696,26 +696,26 @@ mod tests {
 
     #[test]
     fn only_a_clear_answer_of_s3_says_that_it_stopped() {
-        let stopped = |status, code: &str| {
+        let stopped = |status, code: Option<&str>| {
             has_stopped_joining(&S3Error::HttpStatus {
                 status,
-                code: code.to_string(),
+                code: code.map(str::to_string),
                 message: String::new(),
                 retry_after: None,
             })
         };
-        assert!(stopped(200, "InternalError"));
-        assert!(stopped(403, "AccessDenied"));
-        assert!(stopped(500, "InternalError"));
-        assert!(stopped(503, "SlowDown"));
+        assert!(stopped(200, Some("InternalError")));
+        assert!(stopped(403, Some("AccessDenied")));
+        assert!(stopped(500, Some("InternalError")));
+        assert!(stopped(503, Some("SlowDown")));
 
-        assert!(!stopped(500, "HTTP500"));
-        assert!(!stopped(503, "HTTP503"));
-        assert!(!stopped(408, "RequestTimeout"));
-        assert!(!stopped(409, "OperationAborted"));
-        assert!(!stopped(499, "ClientClosedRequest"));
-        assert!(!stopped(502, "BadGateway"));
-        assert!(!stopped(504, "GatewayTimeout"));
+        assert!(!stopped(500, None));
+        assert!(!stopped(503, None));
+        assert!(!stopped(408, Some("RequestTimeout")));
+        assert!(!stopped(409, Some("OperationAborted")));
+        assert!(!stopped(499, Some("ClientClosedRequest")));
+        assert!(!stopped(502, Some("BadGateway")));
+        assert!(!stopped(504, Some("GatewayTimeout")));
         assert!(!has_stopped_joining(&S3Error::AnswerTimeout(
             Duration::from_secs(120)
         )));
@@ -723,32 +723,32 @@ mod tests {
 
     #[test]
     fn only_parts_that_can_never_be_joined_end_an_upload() {
-        let is_final = |status, code: &str| {
+        let is_final = |status, code: Option<&str>| {
             is_definite_complete_rejection(&S3Error::HttpStatus {
                 status,
-                code: code.to_string(),
+                code: code.map(str::to_string),
                 message: String::new(),
                 retry_after: None,
             })
         };
-        assert!(is_final(400, "InvalidPart"));
-        assert!(is_final(400, "InvalidPartOrder"));
-        assert!(is_final(400, "EntityTooSmall"));
-        assert!(is_final(400, "EntityTooLarge"));
-        assert!(is_final(400, "MalformedXML"));
+        assert!(is_final(400, Some("InvalidPart")));
+        assert!(is_final(400, Some("InvalidPartOrder")));
+        assert!(is_final(400, Some("EntityTooSmall")));
+        assert!(is_final(400, Some("EntityTooLarge")));
+        assert!(is_final(400, Some("MalformedXML")));
 
-        assert!(!is_final(200, "InternalError"));
-        assert!(!is_final(400, "RequestTimeout"));
-        assert!(!is_final(400, "ExpiredToken"));
-        assert!(!is_final(401, "Unauthorized"));
-        assert!(!is_final(403, "AccessDenied"));
-        assert!(!is_final(403, "SignatureDoesNotMatch"));
+        assert!(!is_final(200, Some("InternalError")));
+        assert!(!is_final(400, Some("RequestTimeout")));
+        assert!(!is_final(400, Some("ExpiredToken")));
+        assert!(!is_final(401, Some("Unauthorized")));
+        assert!(!is_final(403, Some("AccessDenied")));
+        assert!(!is_final(403, Some("SignatureDoesNotMatch")));
         // The text of the answer could not be read.
-        assert!(!is_final(403, "HTTP403"));
-        assert!(!is_final(404, "NoSuchUpload"));
-        assert!(!is_final(409, "OperationAborted"));
-        assert!(!is_final(429, "SlowDown"));
-        assert!(!is_final(503, "ServiceUnavailable"));
+        assert!(!is_final(403, None));
+        assert!(!is_final(404, Some("NoSuchUpload")));
+        assert!(!is_final(409, Some("OperationAborted")));
+        assert!(!is_final(429, Some("SlowDown")));
+        assert!(!is_final(503, Some("ServiceUnavailable")));
         assert!(!is_definite_complete_rejection(&S3Error::Protocol(
             "malformed XML after HTTP 200".to_string()
         )));
