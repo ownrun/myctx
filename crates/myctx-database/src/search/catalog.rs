@@ -343,7 +343,7 @@ pub async fn load_catalog(
 
 /// Load the ten records in use that changed last, in a space or linked to that circle. Files on a document that the
 /// caller can find are left out, because one mail can bring many.
-pub async fn load_recent_records(
+pub(crate) async fn load_recent_records(
     tx: &mut UserTx,
     space: Option<&str>,
 ) -> Result<Vec<RecentRecordRow>, ServiceError> {
@@ -382,7 +382,7 @@ pub async fn load_recent_records(
 }
 
 /// Load the next ten documents and files that expire within [`DEFAULT_EXPIRING_DAYS`], and whether there are more.
-pub async fn load_expiring_soon(
+pub(crate) async fn load_expiring_soon(
     tx: &mut UserTx,
     space: Option<&str>,
 ) -> Result<(Vec<ExpiringDocumentRow>, bool), ServiceError> {
