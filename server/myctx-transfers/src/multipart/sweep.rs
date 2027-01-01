@@ -212,7 +212,15 @@ impl FileTransfers {
 
         for session in sessions {
             // One that cannot be cleaned up now goes to the end of the line.
-            postpone_abort(&self.pools, session.id).await?;
+            if let Err(err) = postpone_abort(&self.pools, session.id).await {
+                tracing::warn!(
+                    upload_id = %session.id,
+                    error = %format!("{:#}", anyhow::Error::from(err)),
+                    "sweeper could not postpone an abort_requested session; the next pass takes it"
+                );
+                stats.abort_requested_deferred += 1;
+                continue;
+            }
             self.cleanup_single_abort_requested_session(&session, stats)
                 .await;
         }

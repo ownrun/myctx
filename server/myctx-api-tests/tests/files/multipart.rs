@@ -3067,12 +3067,15 @@ async fn unreadable_uploads_do_not_stop_the_sweeper(
     assert!(logged.contains("cannot put unreadable uploads at the end"));
     assert_eq!(statuses().await?, steps);
 
-    // Now the last two steps reach theirs, and the first one moves the others away.
+    // Now the first step moves the others away. Somebody holds the upload to cancel, which does not end the pass.
+    let mut holder = admin.begin().await?;
+    sqlx::query("SELECT FROM mcp.blob_uploads WHERE id = $1 FOR UPDATE")
+        .bind(uploads[2])
+        .execute(&mut *holder)
+        .await?;
     srv.transfers.run_sweeper_once().await?;
-    assert_eq!(
-        statuses().await?,
-        ["completing", "object_committed", "aborted"]
-    );
+    holder.rollback().await?;
+    assert_eq!(statuses().await?, steps);
     srv.transfers.run_sweeper_once().await?;
     assert_eq!(
         statuses().await?,
