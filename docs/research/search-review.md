@@ -58,7 +58,7 @@ took 28 seconds for these 12,000 pages on a busy laptop.
 
 The Files list took about 0.7 seconds on the 12,000 pages above. The missing
 index was not the main cause. The access policy looked up the parent
-document again for every page. The [list](../../server/myctx-search/src/lists.rs)
+document again for every page. The [list](../../crates/myctx-database/src/search/lists.rs)
 now resolves the caller's documents once, as document search already did,
 and takes about 65 ms. The policies are unchanged.
 

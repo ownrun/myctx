@@ -5,18 +5,19 @@ use myctx_database::access::circles::{CircleDetailOptions, load_circle_detail};
 use myctx_database::access::{MemberOrder, load_my_circles};
 use myctx_database::from_sqlx;
 use myctx_database::records::sensitive::set_sensitive_in_tx;
+use myctx_database::search::documents::{
+    SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts, load_search_previews,
+    query_lexical_in_tx,
+};
+use myctx_database::search::lists::{ListQuery, RecordFilter, SharedWith, browse_in_tx};
 use myctx_database::search::relations;
 use myctx_database::tx::UserTx;
 use myctx_sealing::Keys;
-use myctx_search::documents::{
-    DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts,
-    load_search_previews, query_lexical_in_tx,
-};
-use myctx_search::lists::{ListQuery, RecordFilter, SharedWith, browse_in_tx};
 use myctx_test_database::{enroll_embeddings, store_blob};
 use myctx_types::{
-    CircleName, EffectiveScopes, FILE_EXTRACTOR_VERSION, FileKind, IMPORTED_OCR_VERSION,
-    OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid, SnippetSegment, SpaceName,
+    CircleName, DocumentSortOrder, EffectiveScopes, FILE_EXTRACTOR_VERSION, FileKind,
+    IMPORTED_OCR_VERSION, OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid,
+    SnippetSegment, SpaceName,
 };
 use serde_json::Value;
 use sqlx::Executor as _;

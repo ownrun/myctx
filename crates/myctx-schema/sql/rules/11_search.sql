@@ -131,7 +131,7 @@ GRANT EXECUTE ON FUNCTION context.search_vector(text, text[], text) TO myctx_use
 -- the first language with a highlight and evaluate ts_headline only once
 -- per language. Without a highlight it returns the start of the body with its
 -- lines, because the console reads it as Markdown.
--- The characters 2 and 3 enclose each match (split_matches in myctx-search reads them).
+-- The characters 2 and 3 enclose each match (split_matches in myctx-database reads them).
 -- Text does not contain them, but it does contain ** for bold.
 CREATE FUNCTION context.search_headline(body text, terms tsquery, languages regconfig[]) RETURNS text
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
