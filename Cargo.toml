@@ -34,9 +34,9 @@ members = [
   "crates/myctx-test-stores",
   "crates/myctx-transfers",
   "crates/myctx-types",
+  "crates/myctx-web-server",
   "e2e",
   "server/myctx-config",
-  "server/myctx-web-server",
   "webapp/myctx-browser-tests",
   "webapp/myctx-console",
   "webapp/myctx-console-tests",
@@ -122,7 +122,7 @@ myctx-test-server = { path = "crates/myctx-test-server" }
 myctx-test-stores = { path = "crates/myctx-test-stores" }
 myctx-transfers = { path = "crates/myctx-transfers" }
 myctx-types = { path = "crates/myctx-types" }
-myctx-web-server = { path = "server/myctx-web-server" }
+myctx-web-server = { path = "crates/myctx-web-server" }
 # Without its defaults, one of which writes the name of the server into each mail.
 mail-builder = { version = "2.1", default-features = false }
 mail-parser = "1"
