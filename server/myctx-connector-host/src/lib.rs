@@ -10,7 +10,6 @@ pub mod accounts;
 mod connectors;
 mod error;
 pub mod options;
-pub mod store;
 pub mod sync;
 
 pub use accounts::{ConnectedAccountRecord, LoginChange};
@@ -21,11 +20,11 @@ use myctx_connector_api::{Connector, Items};
 pub use myctx_connector_api::{
     DocumentDetails, Login, PasswordItemKind, Preview, RevealedSecret, Settings,
 };
+use myctx_database::Database;
 use myctx_database::db::DbPools;
 use myctx_sealing::Keys;
 use myctx_types::ConnectorKind;
 use serde_json::Value;
-pub use store::{ConnectedAccountImportStats, ConnectedAccountImportedEmailSummary, LoginBinding};
 pub use sync::{
     ConnectedAccountSyncEngine, ConnectedAccountsHandle, EmailFeedConnectedAccountStatus,
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailImportStatus,
@@ -37,14 +36,16 @@ pub use sync::{
 /// Routes and tools hold it and cannot reach the database in it. So they can only call the functions that take it.
 #[derive(Clone)]
 pub struct Connections {
+    database: Database,
     pools: DbPools,
     keys: Keys,
     systems: Connectors,
 }
 
 impl Connections {
-    pub fn new(pools: DbPools, keys: Keys, systems: Connectors) -> Self {
+    pub fn new(database: Database, pools: DbPools, keys: Keys, systems: Connectors) -> Self {
         Self {
+            database,
             pools,
             keys,
             systems,

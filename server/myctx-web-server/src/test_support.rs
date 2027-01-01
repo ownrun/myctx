@@ -146,8 +146,10 @@ pub fn test_connected_accounts() -> Connectors {
 
 /// Connections that only check settings. They need no database.
 pub fn test_connections() -> anyhow::Result<Connections> {
+    let pools = lazy_pools(TEST_DB_URL)?;
     Ok(Connections::new(
-        lazy_pools(TEST_DB_URL)?,
+        Database::new(pools.clone(), Keys::default(), 3),
+        pools,
         Keys::default(),
         test_connected_accounts(),
     ))
@@ -155,12 +157,18 @@ pub fn test_connections() -> anyhow::Result<Connections> {
 
 pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<ConsoleState> {
     let pools = lazy_pools(db_url)?;
+    let database = Database::new(pools.clone(), Keys::default(), 3);
     Ok(ConsoleState {
         options: Arc::new(test_options(&oauth)),
         oauth: Arc::new(OAuthState::new(oauth, pools.clone())?),
         search: Search::new(Arc::default(), pools.clone(), Keys::default()),
-        database: Database::new(pools.clone(), Keys::default(), 3),
-        connections: Connections::new(pools.clone(), Keys::default(), test_connected_accounts()),
+        database: database.clone(),
+        connections: Connections::new(
+            database,
+            pools.clone(),
+            Keys::default(),
+            test_connected_accounts(),
+        ),
         connected_accounts: None,
         transfers: Arc::new(FileTransfers::new(
             Arc::new(test_file_options()),

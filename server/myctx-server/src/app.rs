@@ -46,7 +46,12 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         pools.clone(),
         keys.clone(),
     );
-    let connections = Connections::new(pools.clone(), keys, crate::connectors::connectors());
+    let connections = Connections::new(
+        database.clone(),
+        pools.clone(),
+        keys,
+        crate::connectors::connectors(),
+    );
     let mcp = myctx_mcp::streamable_http_service(ToolDeps {
         options: Arc::new(mcp_options(&config)?),
         database: database.clone(),

@@ -1,11 +1,4 @@
 use myctx_caller::{Caller, ServiceError};
-use myctx_database::connected_accounts::audit::{
-    ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
-    insert_connected_account_audit_in_tx,
-};
-use myctx_database::db::DbPools;
-use myctx_database::records::texts::RowSealed as _;
-use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, answer_for_constraint, from_sqlx};
 use myctx_sealing::Keys;
 use myctx_types::{
     AccountAccess, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, UserId,
@@ -13,11 +6,19 @@ use myctx_types::{
 use serde_json::{Map, Value};
 use sqlx::Row;
 
-use crate::Connections;
-use crate::store::logins::LoginBinding;
-use crate::store::types::{
+use crate::connected_accounts::audit::{
+    ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
+    insert_connected_account_audit_in_tx,
+};
+use crate::connected_accounts::logins::LoginBinding;
+use crate::connected_accounts::record::{
     AccountFields, ChangedConnectedAccount, CheckedSettings, ConnectedAccountRecord, DecidedLogin,
     LockedAccount, NewConnectedAccount,
+};
+use crate::db::DbPools;
+use crate::records::texts::RowSealed as _;
+use crate::{
+    Database, RowEntityUuid, RowTimestamp, RowValidated, answer_for_constraint, from_sqlx,
 };
 
 /// For the ID of a person, so that two new connected accounts cannot both be the last one that is allowed.
@@ -60,7 +61,7 @@ macro_rules! account_columns {
 
 /// Row rules limit every query here to the connected accounts of the caller.
 pub async fn list_user_connected_accounts(
-    Connections { pools, .. }: &Connections,
+    Database { pools, .. }: &Database,
     caller: &Caller,
 ) -> Result<Vec<ConnectedAccountRecord<Value>>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
@@ -77,7 +78,7 @@ pub async fn list_user_connected_accounts(
 }
 
 pub async fn get_user_connected_account(
-    Connections { pools, .. }: &Connections,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     connected_account_id: ConnectedAccountUuid,
 ) -> Result<Option<ConnectedAccountRecord<Value>>, ServiceError> {
@@ -328,7 +329,7 @@ pub async fn update_connected_account(
 }
 
 pub async fn toggle_connected_account_enabled_with_audit(
-    Connections { pools, .. }: &Connections,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     owner: ConnectedAccountOwner<'_>,
     connected_account_id: ConnectedAccountUuid,
@@ -367,7 +368,7 @@ pub async fn toggle_connected_account_enabled_with_audit(
 }
 
 pub async fn delete_connected_account_with_audit(
-    Connections { pools, .. }: &Connections,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     owner: ConnectedAccountOwner<'_>,
     connected_account_id: ConnectedAccountUuid,

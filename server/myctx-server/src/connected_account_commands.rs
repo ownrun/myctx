@@ -253,7 +253,12 @@ pub async fn upsert_connected_account(
     )]
     let caller = Caller::new(owner_user_id, EffectiveScopes::console_full(), "sync-cli")
         .with_reason("myctx upsert-connected-account");
-    let connections = Connections::new(pools.clone(), keys, connectors());
+    let connections = Connections::new(
+        Database::new(pools.clone(), keys.clone(), config.server.trash_days),
+        pools.clone(),
+        keys,
+        connectors(),
+    );
     let existing = list_user_connected_accounts(&connections, &caller)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?

@@ -5,6 +5,7 @@ use http::{StatusCode, header};
 use myctx_caller::{Caller, ServiceError};
 use myctx_connector_host::Connections;
 use myctx_connector_host::accounts::get_user_connected_account;
+use myctx_database::Database;
 use myctx_test_server::fixtures::{
     TestServer, WebClient, assert_no_store_headers, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
@@ -382,7 +383,7 @@ pub async fn connected_accounts_ui_and_sync(
     assert!(refused.to_string().contains("automatic sync"), "{refused}");
     sync_by_itself(&alice_web, &connected_account_id.to_string()).await?;
     let queued = get_user_connected_account(
-        &Connections::new(env.pools.clone(), env.keys.clone(), mock_connectors()),
+        &connections(env),
         &alice(env),
         myctx_types::ConnectedAccountUuid::from_non_nil(connected_account_id)?,
     )
@@ -1184,6 +1185,12 @@ async fn check_what_a_new_login_changes(
     Ok(())
 }
 
+fn connections(env: &TestServer) -> Connections {
+    let (pools, keys) = (env.pools.clone(), env.keys.clone());
+    let database = Database::new(pools.clone(), keys.clone(), env.config.server.trash_days);
+    Connections::new(database, pools, keys, mock_connectors())
+}
+
 async fn check_cursor_conflicts(env: &TestServer, connected_account_id: Uuid) -> Result<()> {
     use myctx_database::connected_accounts::syncs::{
         get_place, record_sync_error, record_sync_success, save_place,
@@ -1192,14 +1199,11 @@ async fn check_cursor_conflicts(env: &TestServer, connected_account_id: Uuid) ->
     let connected_account_uuid =
         myctx_types::ConnectedAccountUuid::from_non_nil(connected_account_id)?;
     let (pools, ctx) = (&env.pools, &alice(env));
-    let connected_account = get_user_connected_account(
-        &Connections::new(pools.clone(), env.keys.clone(), mock_connectors()),
-        ctx,
-        connected_account_uuid,
-    )
-    .await?
-    .context("new mailbox")?
-    .revision();
+    let connected_account =
+        get_user_connected_account(&connections(env), ctx, connected_account_uuid)
+            .await?
+            .context("new mailbox")?
+            .revision();
     let part = SyncPart::try_new("test-folder")?;
     let place = |validity: u32, uid: u32| json!({"uidvalidity": validity, "last_uid": uid});
     let (first, next) = (place(5, 17), place(6, 1));

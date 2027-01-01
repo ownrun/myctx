@@ -417,18 +417,20 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
         school_is_closed: AtomicBool::new(true),
     });
     let connected_accounts = Connectors::new([notebooks.clone() as Arc<dyn Connector>]);
+    let database = Database::new(
+        env.pools.clone(),
+        env.keys.clone(),
+        env.config.server.trash_days,
+    );
     let connections = Connections::new(
+        database.clone(),
         env.pools.clone(),
         env.keys.clone(),
         connected_accounts.clone(),
     );
     let engine = ConnectedAccountSyncEngine::new(
         sync_options(&env.config),
-        Database::new(
-            env.pools.clone(),
-            env.keys.clone(),
-            env.config.server.trash_days,
-        ),
+        database,
         env.pools.clone(),
         env.keys.clone(),
         env.files.transfers.store().clone(),

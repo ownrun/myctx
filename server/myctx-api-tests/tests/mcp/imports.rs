@@ -9,7 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
 use myctx_admin::database::{RevertArgs, cmd_migrate, cmd_revert, connect};
-use myctx_connector_host::LoginBinding;
+use myctx_database::connected_accounts::logins::LoginBinding;
 use myctx_database::records::texts::RowSealed as _;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,

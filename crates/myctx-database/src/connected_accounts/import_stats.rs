@@ -4,12 +4,11 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use myctx_caller::{AuthUser, ServiceError};
-use myctx_database::{RowEntityUuid as _, RowTimestamp as _, RowValidated as _, from_sqlx};
 use myctx_types::{AuthScope, ConnectedAccountUuid, RecordUuid, SpaceName};
 use serde::Serialize;
 use sqlx::Row as _;
 
-use crate::Connections;
+use crate::{Database, RowEntityUuid as _, RowTimestamp as _, RowValidated as _, from_sqlx};
 
 /// Summary of one recently imported email returned by [`import_stats`].
 #[derive(Debug, Clone, Serialize)]
@@ -31,7 +30,7 @@ pub struct ConnectedAccountImportStats {
 /// Query imported-document counts and up to 5 most recent active imported documents per connected account
 /// across all caller-visible spaces, respecting full RLS. `key_prefixes` are how import keys of connected accounts begin.
 pub async fn import_stats(
-    Connections { pools, .. }: &Connections,
+    Database { pools, .. }: &Database,
     auth: &AuthUser,
     connected_account_ids: &[ConnectedAccountUuid],
     key_prefixes: &[&str],

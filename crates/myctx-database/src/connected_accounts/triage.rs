@@ -141,3 +141,16 @@ pub async fn list_known_keys(
     });
     Ok(known)
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn paperless_triage_table_defines_both_connected_account_bound_check_patterns() {
+        let sql = include_str!("../../../myctx-schema/sql/tables/14_connected_accounts.sql");
+        assert!(sql.contains("kind context.connector_kind"));
+        assert!(sql.contains("chk_ingest_triage_external_key"));
+        assert!(sql.contains("^email:[0-9a-f]{32}:[0-9a-f]{24}$"));
+        assert!(sql.contains("^paperless:[0-9a-f]{32}:[0-9]{1,12}$"));
+        assert!(sql.contains("replace(connected_account_id::text, '-', '')"));
+    }
+}

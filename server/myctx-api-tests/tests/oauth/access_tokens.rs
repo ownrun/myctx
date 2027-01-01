@@ -176,15 +176,16 @@ fn protected(env: &TestServer, options: OAuthOptions) -> Result<Router> {
         }))
     };
     let pools = env.pools.clone();
+    let database = Database::new(
+        pools.clone(),
+        env.keys.clone(),
+        env.config.server.trash_days,
+    );
     router(WebServer {
         options: Arc::new(web),
         search: Search::new(Arc::default(), pools.clone(), env.keys.clone()),
-        database: Database::new(
-            pools.clone(),
-            env.keys.clone(),
-            env.config.server.trash_days,
-        ),
-        connections: Connections::new(pools.clone(), env.keys.clone(), mock_connectors()),
+        database: database.clone(),
+        connections: Connections::new(database, pools.clone(), env.keys.clone(), mock_connectors()),
         oauth: Arc::new(OAuthState::new(options, pools)?),
         files: env.files.clone(),
         connected_accounts: None,
