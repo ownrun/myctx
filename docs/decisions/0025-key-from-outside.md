@@ -272,6 +272,17 @@ ssh server curl -sS --data-binary @- http://127.0.0.1:8091/unlock < main.key
 - **A request has a time limit and a small size,** and requests from web pages are refused. The log never has the key.
 - **The other machine gives no key to a server that was away for too long,** until a person agrees. Somebody may have taken it.
 
+**How does the other machine know that it talks to myctx?** myctx cannot prove it itself: all that it knows before it has the key is on the disk, and whoever has the disk knows it too. So the checks come from outside:
+
+| Question | What answers it | What it does not stop |
+| --- | --- | --- |
+| Is it my server? | The SSH host key, and the address that the other machine connects to | Somebody who has the disk and also takes over the address |
+| Was it in other hands? | The time that it was away | Somebody who is fast |
+| Is it myctx at this port? | The user who has the port | Somebody with root |
+| Is it the real myctx program? | Nothing. Only a TPM that measures what was started can show that | Somebody who changed the disk or has root |
+
+The last row is not part of this decision. It can come later, without a change in the config.
+
 ### 2.5 The states
 
 | State | When | `/healthz` | `/readyz` | Everything else |
