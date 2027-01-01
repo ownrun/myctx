@@ -211,29 +211,34 @@ A key is right if it opens the encrypted part, and the list in it fits the setti
 
 ### 2.4 How `myctx unlock` brings the key
 
+**`myctx unlock` is a short command that runs beside the server.** It gives the main key to the server that already runs and waits, and ends. It does not start, stop or restart anything, and does not open the config itself.
+
 ```mermaid
 sequenceDiagram
-    accTitle: How another machine brings the main key
-    accDescr: The other machine asks over SSH who waits. It then sends the main key to myctx unlock, which gives it to the server and the worker. Each opens the config with it, forgets it and answers. Then both start.
-    participant O as Other machine
-    participant U as myctx unlock
+    accTitle: myctx unlock and the life of the server process
+    accDescr: systemd or Docker starts the server process. It finds an encrypted config, opens a socket and waits. A person or another machine runs myctx unlock with the main key. The command sends the key over the socket. The server opens the config, forgets the key and closes the socket. The command reports the answer and ends. The same server process goes on and runs. After a crash or a restart there is a new process, which waits again.
+    participant B as systemd, Docker
     participant S as Server
-    participant W as Worker
-    O->>U: SSH, without a key
-    U-->>O: The server and the worker wait
-    O->>U: SSH, with the main key
-    U->>S: Key
-    S->>S: Open the config
+    participant U as myctx unlock
+    participant P as Person or<br/>other machine
+    B->>+S: Start the process
+    S->>S: Config is encrypted,<br/>open the socket
+    Note over S: Waiting
+    P->>+U: Run it, with the main key
+    U->>S: Main key, over the socket
+    S->>S: Open the config, forget<br/>the key, close the socket
     S-->>U: Accepted, or why not
-    U->>W: Key
-    W->>W: Open the config
-    W-->>U: Accepted, or why not
-    U-->>O: Both answers
-    Note over S,W: Forget the key, start
+    U-->>-P: The answer. The command ends
+    Note over S: Starting, then running.<br/>Still the same process
+    S--x-B: Crash, restart or reboot
+    B->>+S: Start a new process
+    Note over S: Waiting again
+    deactivate S
 ```
 
-A person can do the same by hand: `ssh server myctx unlock < key`.
-
+- **From another machine:** `ssh server myctx unlock < main.key`. Without a key, the command only says who waits.
+- **A worker that is a process of its own** waits in the same way, with its own socket. One `myctx unlock` gives the key to both, and reports both answers.
+- **If nobody waits,** the command says so and changes nothing.
 - **`myctx unlock` writes no file.** It sends the key to a Unix socket in the folder of `main_key_from`. myctx listens there only while it waits. `myctx unlock` does not read the config. It uses `/run/myctx`, or the folder in its option, for example for a second installation on the same machine.
 - **The SSH login of the other machine can only run `myctx unlock`.** So it cannot read `config.toml` or reach the database.
 - **The script on the other machine gives no key to a server that was away for too long,** until a person agrees. Somebody may have taken it.
