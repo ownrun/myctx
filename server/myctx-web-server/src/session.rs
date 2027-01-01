@@ -5,7 +5,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use myctx_database::ErrorCode;
+use myctx_database::{AuthUser, ErrorCode};
 use myctx_identity::{ConsoleSessionError, CsrfToken, WebSessionUser};
 use myctx_types::OidcProviderId;
 
@@ -68,6 +68,16 @@ async fn verify_console_session(
             Err(eligibility_recheck_required(&provider_id))
         }
         Err(ConsoleSessionError::Unavailable) => Err(session_unavailable()),
+    }
+}
+
+/// Who is signed in, for the functions that assistants call too.
+pub fn web_session_auth_user(session: &WebSessionUser) -> AuthUser {
+    AuthUser {
+        caller: session
+            .caller()
+            .with_credential_id(Some(session.session_id.to_string())),
+        db_role: session.db_role.clone(),
     }
 }
 

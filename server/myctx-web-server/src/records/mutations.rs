@@ -23,10 +23,10 @@ use myctx_types::{AuditReason, LinkRelation, RecordUuid, ShortDescription};
 use crate::ConsoleState;
 use crate::access::sharing::{change, check_count};
 use crate::access::views::cannot_see_view;
+use crate::error::reload_first;
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
 use crate::http::{ApiErr, ApiResult, api_json, bad_request, parse_document_id, parse_json};
-use crate::records::document::reload_first;
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {

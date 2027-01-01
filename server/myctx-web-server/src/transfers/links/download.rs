@@ -90,7 +90,7 @@ pub async fn gateway_download(
 ) -> Response {
     match blob
         .serve(request, |headers, len, _| {
-            apply_file_download_headers(headers, filename, mime_type, len, true);
+            apply_file_download_headers(headers, filename, mime_type, len);
         })
         .await
     {
@@ -113,7 +113,6 @@ fn apply_file_download_headers(
     filename: &str,
     mime_type: &str,
     content_length: u64,
-    accept_ranges: bool,
 ) {
     let ct = HeaderValue::from_str(mime_type)
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
@@ -124,13 +123,9 @@ fn apply_file_download_headers(
         headers.insert(header::CONTENT_DISPOSITION, cd_val);
     }
 
-    if let Ok(len_val) = HeaderValue::from_str(&content_length.to_string()) {
-        headers.insert(header::CONTENT_LENGTH, len_val);
-    }
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(content_length));
 
-    if accept_ranges {
-        headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    }
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,

@@ -489,15 +489,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reason_and_description_validation_and_deny_unknown_fields() -> anyhow::Result<()> {
-        use crate::http::validate_reason;
-
-        assert_eq!(validate_reason(None, "default")?, "default");
-        assert_eq!(validate_reason(Some("  "), "default")?, "default");
-        assert!(validate_reason(Some(&"a".repeat(500)), "d").is_ok());
-        assert!(validate_reason(Some(&"a".repeat(501)), "d").is_err());
-        assert!(validate_reason(Some("line\nbreak"), "d").is_err());
-
+    async fn description_validation_and_deny_unknown_fields() -> anyhow::Result<()> {
         // Production TryFrom conversions preserve HTTP 400 + `invalid_input` error code.
         let ok_create =
             CreateCircleRequest::try_from(serde_json::from_str::<RawCreateCircleInput>(

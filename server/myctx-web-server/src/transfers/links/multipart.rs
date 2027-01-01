@@ -8,8 +8,8 @@ use myctx_transfers::{LinkMultipartInput, MultipartCaller, UploadToken};
 use myctx_types::UploadUuid;
 
 use crate::error::HttpError as _;
+use crate::headers::apply_json_security_headers;
 use crate::headers::verify_same_origin;
-use crate::http_util::apply_json_security_headers;
 use crate::transfers::links::LinksState;
 use crate::transfers::parts::{completion_status, multipart_error_response, upload_part};
 use crate::transfers::views::{init_view, part_view, status_view, uploaded_file_view};

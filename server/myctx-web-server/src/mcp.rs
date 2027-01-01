@@ -18,7 +18,8 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::timeout::TimeoutLayer;
 
-use crate::auth::oauth::{SignInState, bearer_auth_middleware};
+use crate::auth::oauth::SignInState;
+use crate::auth::oauth::bearer::bearer_auth_middleware;
 
 const HEADER_MCP_PROTOCOL_VERSION: HeaderName = HeaderName::from_static("mcp-protocol-version");
 const HEADER_MCP_SESSION_ID: HeaderName = HeaderName::from_static("mcp-session-id");

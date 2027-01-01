@@ -8,7 +8,7 @@ use myctx_secret::SecretText;
 use myctx_transfers::{UploadState, UploadToken};
 use myctx_types::format_bytes;
 
-use crate::http_util::escape_html;
+use crate::http::escape_html;
 use crate::transfers::links::{
     LinksState, apply_interstitial_headers, html_error_page, upload_error_response,
 };

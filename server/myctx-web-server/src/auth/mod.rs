@@ -25,6 +25,9 @@ use myctx_types::{AgentId, ConnectedAccountUuid, RecordUuid, SessionUuid, SpaceN
 use serde::Deserialize;
 
 use crate::ConsoleState;
+use crate::auth::oauth::answers::{
+    render_unknown_provider_response, render_web_provider_chooser_response,
+};
 use crate::connected_accounts::{
     ConnectedAccountDefaultsView, invalidate_feed_cache, load_connected_account_views,
 };
@@ -247,11 +250,7 @@ async fn get_console_login(
     let fresh = parse_fresh_flag(query.fresh.as_deref());
 
     if requested_provider.is_none() && state.oauth.has_multiple_providers() {
-        let mut resp = crate::auth::oauth::render_web_provider_chooser_response(
-            &state.options,
-            &return_to,
-            fresh,
-        );
+        let mut resp = render_web_provider_chooser_response(&state.options, &return_to, fresh);
         resp.headers_mut()
             .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
         return resp;
@@ -267,7 +266,7 @@ async fn get_console_login(
             set_auth_tx_token(&state.options, resp.headers_mut(), &start.tx_token);
             resp
         }
-        Err(StartError::UnknownProvider) => crate::auth::oauth::render_unknown_provider_response(),
+        Err(StartError::UnknownProvider) => render_unknown_provider_response(),
         Err(StartError::Failed(err)) => {
             tracing::error!(error = %format!("{err:#}"), "failed to start OIDC web login for /");
             redirect_with_err(ConsoleFlashError::SignInStartFailed)

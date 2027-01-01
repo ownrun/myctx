@@ -22,7 +22,7 @@ use tower_http::timeout::TimeoutLayer;
 
 use crate::ConsoleState;
 use crate::error::{HttpError as _, of_connected_account, of_transfer};
-use crate::http_util::{apply_json_security_headers, redirect_with_status};
+use crate::headers::{add_no_store_headers, apply_json_security_headers};
 
 pub type ConsoleRouter = Router<Arc<ConsoleState>>;
 
@@ -167,13 +167,6 @@ pub fn parse_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiE
         .map_err(|_invalid| bad_request("Invalid query parameters."))
 }
 
-#[cfg(test)]
-pub fn validate_reason(raw: Option<&str>, default: &'static str) -> Result<String, ServiceError> {
-    myctx_types::AuditReason::parse_or_default(raw, default)
-        .map(myctx_types::AuditReason::into_inner)
-        .map_err(ServiceError::from)
-}
-
 pub fn parse_document_id(raw: &str) -> Result<RecordUuid, ApiErr> {
     parse_uuid(raw, "document")
 }
@@ -194,9 +187,10 @@ pub fn no_cache_json<T: Serialize>(body: &T) -> Response {
     resp
 }
 
-// ============================================================================
-// Response helpers
-// ============================================================================
+/// Strict HTML entity escaper for all DB-sourced and dynamic strings interpolated into HTML.
+pub fn escape_html(input: &str) -> String {
+    html_escape::encode_quoted_attribute(input).into_owned()
+}
 
 pub fn api_json<T: Serialize>(status: StatusCode, body: &T) -> Response {
     let mut resp = (status, Json(body)).into_response();
@@ -284,6 +278,21 @@ pub fn app_error_response(err: ServiceError) -> Response {
             code,
         },
     )
+}
+
+fn redirect_with_status(status: StatusCode, location: &str) -> Response {
+    let Ok(location) = HeaderValue::from_str(location) else {
+        // The address stays out of the log, it can have a code of a sign-in.
+        tracing::error!("a redirect has an address that cannot be a header");
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Invalid redirect target.",
+        );
+    };
+    let mut resp = status.into_response();
+    resp.headers_mut().insert(header::LOCATION, location);
+    add_no_store_headers(&mut resp);
+    resp
 }
 
 pub fn redirect_found(location: &str) -> Response {
@@ -461,5 +470,29 @@ mod tests {
         assert_eq!(first.await?.status(), StatusCode::OK);
         assert_eq!(second.await?.status(), StatusCode::OK);
         Ok(())
+    }
+
+    #[test]
+    fn escape_html_escapes_all_five_metacharacters() {
+        assert_eq!(
+            escape_html(r#"<script>alert("x" & 'y')</script>"#),
+            "&lt;script&gt;alert(&quot;x&quot; &amp; &#x27;y&#x27;)&lt;/script&gt;"
+        );
+    }
+
+    #[test]
+    fn redirect_with_status_sets_location_and_security_headers() {
+        let resp = redirect_with_status(StatusCode::SEE_OTHER, "/?tab=connected-accounts");
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("/?tab=connected-accounts")
+        );
+        assert_no_store_headers(resp.headers());
+
+        let broken = redirect_with_status(StatusCode::FOUND, "/a\nb");
+        assert_eq!(broken.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

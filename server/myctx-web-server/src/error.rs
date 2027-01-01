@@ -10,7 +10,7 @@ use myctx_types::BlobError;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::http_util::apply_json_security_headers;
+use crate::headers::apply_json_security_headers;
 
 #[derive(Debug, Serialize)]
 struct HttpErrorEnvelope<'a> {
@@ -216,6 +216,11 @@ pub fn of_connected_account(err: ConnectedAccountError) -> ServiceError {
         ConnectedAccountError::PersonRequired => ServiceError::person_required(),
         ConnectedAccountError::Internal(err) => ServiceError::Internal(err),
     }
+}
+
+/// Tell someone who changed an old state what to do.
+pub fn reload_first(err: ServiceError) -> ServiceError {
+    err.advise_after_conflict("Reload and try again.")
 }
 
 /// Hides why somebody cannot open a record, because that tells them that it exists. They hear "not found" instead. A

@@ -58,7 +58,6 @@ async fn check_protected_resource_metadata(suffix: &str, valid: bool) -> anyhow:
     let mut http_options = test_options(&options);
     http_options.external_as.scopes_supported =
         scopes("openid context:read context:write vault:read vault:write offline_access");
-    http_options.external_as.required_scopes = scopes("context:read context:write");
     let state = Arc::new(OAuthState::new(options, lazy_pools(TEST_DB_URL)?)?);
     // Prime discovery as the server does at startup. Both metadata URLs must work
     // from the same validated document even if the provider goes offline.
@@ -71,15 +70,9 @@ async fn check_protected_resource_metadata(suffix: &str, valid: bool) -> anyhow:
     );
     assert_eq!(discovered.len(), 1);
     let app = router(SignInState {
-        options: Arc::new(http_options.clone()),
+        options: Arc::new(http_options),
         oauth: state.clone(),
     });
-
-    // Initial 401 WWW-Authenticate requests required_scopes (NOT vault:*!).
-    assert_eq!(
-        www_authenticate_header(&http_options),
-        r#"Bearer realm="myctx", resource_metadata="http://localhost:8090/.well-known/oauth-protected-resource/mcp", scope="context:read context:write""#
-    );
 
     for path in [
         "/.well-known/oauth-protected-resource",
@@ -158,24 +151,4 @@ async fn check_protected_resource_metadata(suffix: &str, valid: bool) -> anyhow:
         .await?;
     assert_eq!(cb.status(), StatusCode::BAD_REQUEST);
     Ok(())
-}
-
-#[tokio::test(start_paused = true)]
-async fn slow_anonymous_mcp_body_is_dropped() -> anyhow::Result<()> {
-    let body = Body::from_stream(futures_util::stream::pending::<std::io::Result<bytes::Bytes>>());
-    let started = tokio::time::Instant::now();
-    assert!(public_mcp_request(Request::new(body)).await.is_none());
-    assert_eq!(started.elapsed(), PUBLIC_MCP_BODY_TIMEOUT);
-    Ok(())
-}
-
-#[test]
-fn no_text_shows_the_tokens_of_an_invite() {
-    let form = InviteAcceptForm {
-        token: Some("secret".into()),
-        csrf: Some("secret".into()),
-        provider: None,
-    };
-    let text = format!("{form:?}");
-    assert!(!text.contains("secret"), "{text}");
 }

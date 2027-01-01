@@ -20,7 +20,6 @@ fn content_download_headers_force_attachment_and_sandbox() -> anyhow::Result<()>
         "application/pdf",
         ContentFileDisposition::Attachment,
         1234,
-        true,
         None,
     );
     let cd = headers
@@ -66,7 +65,7 @@ fn content_inline_headers_and_magic_byte_fail_closed() -> anyhow::Result<()> {
     assert_eq!(disp, ContentFileDisposition::Attachment);
     assert_eq!(mime, "application/octet-stream");
     let mut h_spoof = HeaderMap::new();
-    apply_content_file_headers(&mut h_spoof, "fake.pdf", &mime, disp, 40, false, None);
+    apply_content_file_headers(&mut h_spoof, "fake.pdf", &mime, disp, 40, None);
     assert!(
         h_spoof
             .get(header::CONTENT_DISPOSITION)
@@ -101,7 +100,7 @@ fn content_inline_headers_and_magic_byte_fail_closed() -> anyhow::Result<()> {
     assert_eq!(disp_pdf, ContentFileDisposition::InlinePdf);
     assert_eq!(mime_pdf, "application/pdf");
     let mut h_pdf = HeaderMap::new();
-    apply_content_file_headers(&mut h_pdf, "scan.pdf", &mime_pdf, disp_pdf, 100, true, None);
+    apply_content_file_headers(&mut h_pdf, "scan.pdf", &mime_pdf, disp_pdf, 100, None);
     assert!(
         h_pdf
             .get(header::CONTENT_DISPOSITION)
@@ -133,15 +132,7 @@ fn content_inline_headers_and_magic_byte_fail_closed() -> anyhow::Result<()> {
     assert_eq!(disp_png, ContentFileDisposition::InlineImage("image/png"));
     assert_eq!(mime_png, "image/png");
     let mut h_png = HeaderMap::new();
-    apply_content_file_headers(
-        &mut h_png,
-        "photo.png",
-        &mime_png,
-        disp_png,
-        100,
-        true,
-        None,
-    );
+    apply_content_file_headers(&mut h_png, "photo.png", &mime_png, disp_png, 100, None);
     assert!(
         h_png
             .get(header::CONTENT_DISPOSITION)
@@ -199,7 +190,6 @@ fn content_file_etag_revalidation_and_headers() -> anyhow::Result<()> {
         "image/jpeg",
         ContentFileDisposition::InlineImage("image/jpeg"),
         4096,
-        true,
         Some(&etag_inline),
     );
     assert_eq!(

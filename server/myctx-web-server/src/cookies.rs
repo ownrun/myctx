@@ -1,13 +1,12 @@
 use std::time::Duration;
 
-use axum::http::header::SET_COOKIE;
+use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue};
 use cookie::time::Duration as CookieDuration;
 use cookie::{Cookie, SameSite};
 use myctx_identity::{AUTH_TX_TTL, AuthTxToken, CsrfToken, SessionToken};
 use myctx_secret::SecretText;
 
-use crate::http_util::extract_cookie;
 use crate::options::HttpOptions;
 
 const INVITE_CSRF_TTL: Duration = Duration::from_secs(600);
@@ -122,10 +121,21 @@ fn is_https(options: &HttpOptions) -> bool {
     options.public_base_url.starts_with("https://")
 }
 
+/// Extract a named cookie value from the HTTP `Cookie` request header.
+fn extract_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|val| val.to_str().ok())
+        .flat_map(Cookie::split_parse)
+        .filter_map(Result::ok)
+        .find(|cookie| cookie.name() == name)
+        .and_then(|cookie| cookie.value_raw())
+}
+
 #[cfg(test)]
 mod tests {
     use anyhow::Context as _;
-    use axum::http::header::COOKIE;
 
     use super::*;
     use crate::test_support::{test_oauth_options, test_options, test_provider};
@@ -201,5 +211,15 @@ mod tests {
         AuthCookie::AuthTx.set(&options, &mut headers, &"two\nlines".into());
         assert!(headers.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn extract_cookie_finds_named_cookie_across_headers() {
+        let mut headers = HeaderMap::new();
+        headers.append(COOKIE, HeaderValue::from_static("a=1; lc_tx=tok123"));
+        headers.append(COOKIE, HeaderValue::from_static("lc_session=sess456"));
+        assert_eq!(extract_cookie(&headers, "lc_tx"), Some("tok123"));
+        assert_eq!(extract_cookie(&headers, "lc_session"), Some("sess456"));
+        assert_eq!(extract_cookie(&headers, "missing"), None);
     }
 }

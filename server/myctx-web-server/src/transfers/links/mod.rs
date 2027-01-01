@@ -23,7 +23,7 @@ use self::multipart::{
 use self::page::get_upload_page;
 use self::upload::{post_upload_file, put_upload_raw};
 use crate::error::{HttpError as _, of_transfer};
-use crate::http_util::escape_html;
+use crate::http::escape_html;
 
 /// Multipart framing & form field overhead added on top of `files.max_blob_bytes` (`1 MiB`).
 const MULTIPART_OVERHEAD_BYTES: usize = 1_048_576;
@@ -87,8 +87,7 @@ pub fn split_routers(
         )
         .with_state(state.clone());
 
-    // Raw-body size ceiling (`max_part_bytes + 64 KiB`) is enforced directly
-    // inside `transfers::parts::upload_part` (Axum 0.8 `DefaultBodyLimit` does not wrap `Body`).
+    // `DefaultBodyLimit` does not count a raw `Body`. What reads the bytes counts them.
     let uploads = Router::new()
         .route("/u/{tok}", post(upload_post))
         .route("/u/{tok}/raw", put(put_upload_raw))

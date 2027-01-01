@@ -8,26 +8,6 @@ use super::*;
 
 #[test]
 fn content_mutation_validation() -> anyhow::Result<()> {
-    use crate::http::validate_reason;
-
-    // Reason defaults, trims, enforces 500-char limit and blocks control chars
-    assert_eq!(
-        validate_reason(None, "Archived from web console")?,
-        "Archived from web console"
-    );
-    assert_eq!(
-        validate_reason(Some("   "), "Restored from web console")?,
-        "Restored from web console"
-    );
-    assert_eq!(
-        validate_reason(Some("  Superseded by 2026 scan  "), "default")?,
-        "Superseded by 2026 scan"
-    );
-    assert!(validate_reason(Some(&"a".repeat(500)), "d").is_ok());
-    assert!(validate_reason(Some(&"a".repeat(501)), "d").is_err());
-    assert!(validate_reason(Some("bad\nnewline"), "d").is_err());
-    assert!(validate_reason(Some("bad\0nul"), "d").is_err());
-
     // Between 1 and 100 records, each once, with the revisions of the page.
     let (a, b) = (RecordUuid::now_v7(), RecordUuid::now_v7());
     let some = |ids: &[RecordUuid], shown: &[(RecordUuid, i32)], all| {
