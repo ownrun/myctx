@@ -1,15 +1,17 @@
 use std::sync::LazyLock;
 
 use axum::extract::{Path, Query};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use myctx_console_api::CONSOLE_VERSION_HEADER;
 use myctx_database::connected_accounts::drafts::DraftToken;
 use myctx_types::QuestionUuid;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha384};
+use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::http::{ConsoleRouter, redirect_see_other};
 
@@ -33,6 +35,7 @@ const UI_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; 
 const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 
 struct EmbeddedAsset {
+    version: String,
     name: String,
     path: String,
     etag: String,
@@ -55,6 +58,7 @@ fn fingerprint_asset(prefix: &str, ext: &str, bytes: &[u8]) -> EmbeddedAsset {
     let etag = format!("\"{short_hex}\"");
     let sri = format!("sha384-{}", BASE64_STANDARD.encode(digest));
     EmbeddedAsset {
+        version: short_hex,
         name,
         path,
         etag,
@@ -135,6 +139,15 @@ static ASSETS: LazyLock<EmbeddedAssets> = LazyLock::new(|| {
     }
 });
 
+/// Names the version of the console in each answer. The hash in the name of `app.js` changes with the WebAssembly
+/// too, because the script has its hash in it.
+pub fn console_version() -> SetResponseHeaderLayer<Option<HeaderValue>> {
+    SetResponseHeaderLayer::overriding(
+        HeaderName::from_static(CONSOLE_VERSION_HEADER),
+        HeaderValue::from_str(&ASSETS.app_js.version).ok(),
+    )
+}
+
 #[derive(Debug, Deserialize)]
 struct LegacyConnectedAccountsQuery {
     draft: Option<DraftToken>,
@@ -154,7 +167,7 @@ async fn get_console_index() -> Response {
     );
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(
-        header::HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderName::from_static("cross-origin-opener-policy"),
         HeaderValue::from_static("same-origin"),
     );
     resp

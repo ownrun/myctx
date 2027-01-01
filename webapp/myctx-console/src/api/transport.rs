@@ -3,6 +3,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gloo_net::http::Request;
+use myctx_console_api::CONSOLE_VERSION_HEADER;
 use myctx_console_api::endpoint::Method;
 use myctx_hidden_text::{is_invisible, mark_hidden};
 use serde_json::Value;
@@ -10,6 +11,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{AbortController, AbortSignal, FormData, RequestCredentials, RequestMode};
 
+use crate::api::app_version::{UPDATED, note_version};
 use crate::api::error::{ApiClientError, End, parse_api_error_for_effect};
 use crate::api::request::{ApiRequest, RequestBody, ResponseDecoder, TimeoutPolicy};
 
@@ -358,6 +360,7 @@ pub(crate) async fn execute<T>(
     let status = resp.status();
     let ok = resp.ok();
     let retry_after = resp.headers().get("Retry-After");
+    let updated = note_version(resp.headers().get(CONSOLE_VERSION_HEADER).as_deref());
 
     if ok && let ResponseDecoder::Empty(make) = decoder {
         guard.finish();
@@ -391,7 +394,16 @@ pub(crate) async fn execute<T>(
         ));
     }
 
-    decoder.decode(effect, status, &text, retry_after)
+    decoder
+        .decode(effect, status, &text, retry_after)
+        .map_err(|err| ApiClientError {
+            message: if updated {
+                UPDATED.to_string()
+            } else {
+                err.message
+            },
+            ..err
+        })
 }
 
 /// Marks each text of the answer on its own, because the rule looks at whole lines.

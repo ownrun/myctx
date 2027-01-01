@@ -39,6 +39,7 @@
 .auth-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 24px; }
 .auth-card h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }
 .auth-card p { margin: 0 0 20px; font-size: 13px; color: var(--muted); }
+.auth-card .flash-inset { padding: 0 0 16px; }
 .auth-provider-list { display: flex; flex-direction: column; gap: 10px; }
 
 .brand-mark { width: 22px; height: 22px; flex-shrink: 0; }

@@ -90,13 +90,14 @@ fn connected_accounts_handle(
 
 /// `401` shows that the endpoint needs a session. The matched path shows that it is not another one with a value in
 /// its path, and the fallback that it is not another method of this path.
+/// Every answer, also a refusal, names the version of the console that `/` loads.
 #[tokio::test]
 async fn serves_every_endpoint_of_the_console_only_with_a_session() -> anyhow::Result<()> {
     use axum::body::Body;
     use axum::extract::MatchedPath;
     use axum::http::{Method, Request};
     use axum::middleware::{Next, from_fn};
-    use myctx_console_api::{endpoint, endpoints};
+    use myctx_console_api::{CONSOLE_VERSION_HEADER, endpoint, endpoints};
     use tower::ServiceExt as _;
 
     let mut state = test_state()?;
@@ -109,6 +110,12 @@ async fn serves_every_endpoint_of_the_console_only_with_a_session() -> anyhow::R
             response.extensions_mut().insert(matched);
             response
         }));
+    let index = app
+        .clone()
+        .oneshot(Request::get("/").body(Body::empty())?)
+        .await?;
+    let index = axum::body::to_bytes(index.into_body(), usize::MAX).await?;
+    let index = std::str::from_utf8(&index)?;
     let without_session = [
         endpoints::GET_ME.address(),
         endpoints::LIST_AUTH_PROVIDERS.address(),
@@ -134,6 +141,9 @@ async fn serves_every_endpoint_of_the_console_only_with_a_session() -> anyhow::R
         };
         let response = app.clone().oneshot(request).await?;
         assert_eq!(response.status(), expected, "{address:?}");
+        let version = &response.headers()[CONSOLE_VERSION_HEADER];
+        let script = format!("src=\"/assets/app.{}.js\"", version.to_str()?);
+        assert!(index.contains(&script), "{address:?}");
         let matched = response.extensions().get::<Option<MatchedPath>>();
         assert_eq!(
             matched.and_then(Option::as_ref).map(MatchedPath::as_str),

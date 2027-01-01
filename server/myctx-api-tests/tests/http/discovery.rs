@@ -3,6 +3,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_api_tests::with_server;
+use myctx_console_api::CONSOLE_VERSION_HEADER;
 use myctx_database::db::DbPools;
 use myctx_server::boot_self_check;
 use myctx_test_server::fixtures::header_str;
@@ -151,6 +152,8 @@ async fn protected_resource_metadata() -> Result<()> {
     .await
 }
 
+/// An open tab can also ask for an address that an update removed. So these answers name the version of the console too.
+/// That depends on the order in which the web server merges its routers.
 #[tokio::test]
 async fn legacy_routes_are_absent() -> Result<()> {
     with_server(async |env| {
@@ -160,9 +163,10 @@ async fn legacy_routes_are_absent() -> Result<()> {
             "/oauth/register",
             "/api/admin/users",
         ] {
-            assert_eq!(
-                env.get(path).await?.status(),
-                StatusCode::NOT_FOUND,
+            let absent = env.get(path).await?;
+            assert_eq!(absent.status(), StatusCode::NOT_FOUND, "{path}");
+            assert!(
+                absent.headers().contains_key(CONSOLE_VERSION_HEADER),
                 "{path}"
             );
         }
