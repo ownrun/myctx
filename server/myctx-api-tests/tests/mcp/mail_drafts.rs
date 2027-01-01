@@ -133,9 +133,15 @@ pub async fn an_answer_is_a_draft_too(env: &TestServer) -> Result<()> {
     env.tool_err(&jwt, TOOL, draft.clone(), "APPROVAL_REQUIRED")
         .await?;
     assert_eq!(saved_rows(env).await?, 1);
+    // With the address of the mail itself it is one too many.
+    let mut crowd = draft.clone();
+    crowd["cc"] = json!(vec!["bob@example.com"; 50]);
+    env.tool_err(&jwt, TOOL, crowd.clone(), "APPROVAL_REQUIRED")
+        .await?;
     let ask = json!({ "read_ids": [id], "reason": "answer the mail" });
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    env.tool_err(&jwt, TOOL, crowd, "INVALID_INPUT").await?;
     env.tool_ok(&jwt, TOOL, draft.clone()).await?;
 
     alice.set_sensitive(id, false).await?;
@@ -153,6 +159,29 @@ pub async fn an_answer_is_a_draft_too(env: &TestServer) -> Result<()> {
     assert_eq!(env.tool_err(&jwt, TOOL, moved, "NOT_FOUND").await?, missing);
     assert_eq!(saved_rows(env).await?, 2);
     assert_eq!(drafts_with(in_reply_to).await.len(), 2);
+    Ok(())
+}
+
+/// This mail names no address for answers. Only somebody who may read it learns that.
+pub async fn a_refused_answer_says_nothing_about_the_mail(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let mailbox = mail_connected_account(&alice, "manual").await?;
+    let import = json!({ "items": [mail(&mailbox, 209)], "reason": "test" });
+    let saved = env.tool_ok(&jwt, "import_connected_items", import).await?;
+    let id = json_str(&saved, "id")?;
+    let draft = answer_to(&mail(&mailbox, 209));
+    let refused = async |code: &str| env.tool_err(&jwt, TOOL, draft.clone(), code).await;
+
+    let error = refused("INVALID_INPUT").await?;
+    assert!(error.to_string().contains("names no address"), "{error}");
+    alice.set_sensitive(id, true).await?;
+    refused("APPROVAL_REQUIRED").await?;
+    alice.set_sensitive(id, false).await?;
+    delete(&alice, &record(&alice, &json!(id)).await?).await?;
+    let missing = answer_to(&mail(&mailbox, 299));
+    let missing = env.tool_err(&jwt, TOOL, missing, "NOT_FOUND").await?;
+    assert_eq!(refused("NOT_FOUND").await?, missing);
+    assert_eq!(saved_rows(env).await?, 0);
     Ok(())
 }
 

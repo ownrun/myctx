@@ -5,7 +5,7 @@ use std::fmt;
 use async_imap::error::Error as ImapError;
 use mail_builder::MessageBuilder;
 use myctx_connector_api::{ConnectorError, ReadyMail, Reason, SavedDraft, WrittenMail};
-use myctx_email::{Headers, MAX_ADDRESS_CHARS, visible};
+use myctx_email::{Headers, MAX_ADDRESS_CHARS, MAX_ADDRESSES_PER_HEADER, visible};
 use myctx_types::{
     ImapFolder, ImapMessageFetchRef, ImapUidValidity, MailAddress, MailSubject, ValidationError,
 };
@@ -82,25 +82,30 @@ async fn read<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
     let fetched = fetch(session, &[place.uid], SEARCH_FIELDS, deadline).await?;
     let mut found = fetched.iter().filter(is_it);
     let (raw_headers, size) = found
-        .find_map(|one| Some((one.header()?.to_vec(), one.size.unwrap_or(0) as usize)))
+        .find_map(|one| Some((one.header()?, one.size.unwrap_or(0) as usize)))
         .ok_or(ConnectorError::NotFound)?;
     if raw_headers.len() > MAX_HEADER_BYTES {
         return Err(too_large());
     }
     // Without an ID, its import key comes from the text.
-    let raw = match Headers::parse(&raw_headers).message_id {
+    let raw = match Headers::parse(raw_headers).message_id {
         Some(_) => None,
         None if size > max_message_bytes => return Err(too_large()),
         None => {
             let fetched = fetch(session, &[place.uid], "(UID BODY.PEEK[])", deadline).await?;
             let mut found = fetched.iter().filter(is_it);
             let text = found.find_map(|one| one.body());
-            Some(text.ok_or(ConnectorError::NotFound)?.to_vec())
+            let text = text.ok_or(ConnectorError::NotFound)?;
+            // The server can send more than it said.
+            if text.len() > max_message_bytes {
+                return Err(too_large());
+            }
+            Some(text.to_vec())
         }
     };
     Ok(FoundMail {
         place: place.clone(),
-        raw_headers,
+        raw_headers: raw_headers.to_vec(),
         raw,
     })
 }
@@ -187,7 +192,6 @@ pub(crate) fn write(
         cc: mail.cc.clone(),
         subject,
         raw,
-        answered_keys: Vec::new(),
     })
 }
 
@@ -206,7 +210,7 @@ fn addresses_for_answers(headers: &Headers) -> Result<Vec<MailAddress>, Connecto
     // With only some of them, the person would not see that others are missing.
     let addresses: Option<Vec<_>> = named.iter().map(read).collect();
     addresses
-        .filter(|addresses| !addresses.is_empty())
+        .filter(|addresses| (1..MAX_ADDRESSES_PER_HEADER).contains(&addresses.len()))
         .ok_or_else(|| {
             ConnectorError::Invalid(
                 "This mail names no address for answers that myctx can use. Say it in `to`."
@@ -224,7 +228,12 @@ fn subject_of_answer(headers: &Headers) -> Result<MailSubject, ConnectorError> {
         true => subject,
         false => format!("Re: {subject}"),
     };
-    Ok(MailSubject::try_new(subject).map_err(ValidationError::from)?)
+    MailSubject::try_new(subject).map_err(|_broken| {
+        ConnectorError::Invalid(
+            "myctx cannot use the subject of this mail for an answer. Say one in `subject`."
+                .to_owned(),
+        )
+    })
 }
 
 /// Nothing in it can end the ID or the line.

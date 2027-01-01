@@ -5,8 +5,8 @@ use anyhow::Context as _;
 use myctx_connector_api::{
     Asked, Connection, Connector, ConnectorError, Draft, Failure, FileInfo, FindsNew, Found,
     ItemRef, Items, Login, MailToFind, MailToMove, Moved, Moves, NewItem, News, Page, PlannedMove,
-    Preview, Query, ReadyMail, Reason, SavedDraft, SavesDrafts, Settings, Tested, Thread,
-    ThreadMessage, Threads, Usernames, Wish, Wording, WrittenMail,
+    PreparedDraft, Preview, Query, ReadyMail, Reason, SavedDraft, SavesDrafts, Settings, Tested,
+    Thread, ThreadMessage, Threads, Usernames, Wish, Wording, WrittenMail,
 };
 use myctx_email::{Email, Headers};
 use myctx_types::{
@@ -501,7 +501,7 @@ impl SavesDrafts for MailConnector {
         connection: &'a Connection<'a>,
         mail: &'a WrittenMail,
         time: Duration,
-    ) -> BoxFuture<'a, Result<ReadyMail, ConnectorError>> {
+    ) -> BoxFuture<'a, Result<PreparedDraft, ConnectorError>> {
         Box::pin(async move {
             let deadline = Instant::now() + time;
             let (settings, login) = open(connection)?;
@@ -534,9 +534,9 @@ impl SavesDrafts for MailConnector {
                     }
                     None => Vec::new(),
                 };
-                Ok(ReadyMail {
+                Ok(PreparedDraft {
                     answered_keys,
-                    ..write(&mail, from, &folder, headers.as_ref())?
+                    mail: write(&mail, from, &folder, headers.as_ref()),
                 })
             })
             .await

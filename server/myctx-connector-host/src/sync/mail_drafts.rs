@@ -58,8 +58,7 @@ impl ConnectedAccountSyncEngine {
         time: Duration,
     ) -> Result<DraftOutcome, ServiceError> {
         let deadline = Instant::now() + time;
-        let is_person = auth.caller.scopes().is_console_full();
-        if MailAction::Draft.asks_first() && !is_person {
+        if MailAction::Draft.asks_first() && !auth.caller.scopes().is_console_full() {
             return Err(ServiceError::person_required());
         }
         let invalid = |text: &str| ServiceError::tool(ErrorCode::InvalidInput, text);
@@ -73,9 +72,11 @@ impl ConnectedAccountSyncEngine {
                 (id, Some(item))
             }
         };
-        if draft.to.len() + draft.cc.len() > MAX_ADDRESSES {
-            return Err(invalid("`to` and `cc` take 50 addresses together."));
-        }
+        let check_count = |to: &[MailAddress], cc: &[MailAddress]| match to.len() + cc.len() {
+            0..=MAX_ADDRESSES => Ok(()),
+            _ => Err(invalid("`to` and `cc` take 50 addresses together.")),
+        };
+        check_count(&draft.to, &draft.cc)?;
         let (account, system, login) = self.open_connected_account(auth, id).await?;
         let drafts = system
             .saves_drafts()
@@ -86,7 +87,7 @@ impl ConnectedAccountSyncEngine {
             .map(|item| items_of(system)?.key(id, item).map_err(service_error))
             .transpose()?
             .flatten();
-        if let Some(key) = key.filter(|_| !is_person) {
+        if let Some(key) = key {
             // Any other reason below would say that the mail is there.
             let mut tx = self.pools.begin_read_tx(&auth.caller).await?;
             refuse_deleted_in_tx(&mut tx, &[key.to_string()]).await?;
@@ -101,14 +102,17 @@ impl ConnectedAccountSyncEngine {
             text: draft.text,
             answers,
         };
-        let mut ready = drafts
+        let prepared = drafts
             .prepare_draft(&connection, &mail, time / 2)
             .await
             .map_err(service_error)?;
         if mail.answers.is_some() {
-            let keys = std::mem::take(&mut ready.answered_keys);
-            self.require_original(auth, id, keys, false).await?;
+            self.require_original(auth, id, prepared.answered_keys, false)
+                .await?;
         }
+        // Both can say something about the other mail, so they come after the question about it.
+        let ready = prepared.mail.map_err(service_error)?;
+        check_count(&ready.to, &ready.cc)?;
 
         let change = MailChange {
             id: MailChangeUuid::now_v7(),

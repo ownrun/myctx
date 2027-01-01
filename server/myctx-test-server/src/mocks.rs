@@ -508,6 +508,16 @@ fn mock_message(message: &ImapMessageFetchRef) -> Result<FetchedSingleMessage, C
             "JVBERi0xLjQKJSBhbnN3ZXIKJSVFT0YK\r\n",
             "--REPLYFILE--\r\n"
         ),
+        // It names no address for answers.
+        209 => concat!(
+            "From: Lee <lee@law.example>\r\n",
+            "Reply-To: Lee <>\r\n",
+            "Subject: No answers\r\n",
+            "Date: Wed, 16 Dec 2026 10:00:00 +0000\r\n",
+            "Message-ID: <no-answers-209@law.example>\r\n",
+            "\r\n",
+            "Nobody reads this.\r\n"
+        ),
         _ => {
             return Err(ConnectorError::NotFound);
         }

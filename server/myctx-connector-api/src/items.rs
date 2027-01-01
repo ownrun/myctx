@@ -192,6 +192,13 @@ pub struct WrittenMail {
     pub answers: Option<ItemRef>,
 }
 
+pub struct PreparedDraft {
+    /// [`Preview::saved_keys`] of the mail that it answers.
+    pub answered_keys: Vec<String>,
+    /// An error says something about that mail. So first check if the caller may read it.
+    pub mail: Result<ReadyMail, ConnectorError>,
+}
+
 /// It has everything that the other system gets.
 pub struct ReadyMail {
     pub folder: SyncPart,
@@ -201,8 +208,6 @@ pub struct ReadyMail {
     pub cc: Vec<MailAddress>,
     pub subject: Option<MailSubject>,
     pub raw: Vec<u8>,
-    /// [`Preview::saved_keys`] of the mail that it answers.
-    pub answered_keys: Vec<String>,
 }
 
 #[derive(Debug)]

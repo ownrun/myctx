@@ -25,12 +25,15 @@ enum Append {
 struct FakeServer {
     drafts: &'static str,
     mail: &'static str,
+    /// What it says about the size of the mail, if that is wrong.
+    said: Option<usize>,
     append: Append,
 }
 
 const MARKED: FakeServer = FakeServer {
     drafts: r"\Drafts",
     mail: "From: Bob <bob@example.com>\r\nMessage-ID: <one@example.com>\r\n\r\n",
+    said: None,
     append: Append::Saves,
 };
 
@@ -66,8 +69,9 @@ impl FakeServer {
                             false => "BODY[]",
                         };
                         let (mail, size) = (self.mail, self.mail.len());
+                        let said = self.said.unwrap_or(size);
                         format!(
-                            "* 1 FETCH (UID 7 RFC822.SIZE {size} {name} {{{size}}}\r\n{mail})\r\n"
+                            "* 1 FETCH (UID 7 RFC822.SIZE {said} {name} {{{size}}}\r\n{mail})\r\n"
                         )
                     }
                     _ if command.starts_with("APPEND") => {
@@ -176,18 +180,18 @@ async fn it_reads_the_mail_that_a_draft_answers() -> Result<()> {
     assert_eq!(text(found)?.as_deref(), Some(mail));
 
     let long: &'static str = format!("{mail}{}", "o".repeat(1_000)).leak();
-    let (found, _) = find(
-        FakeServer {
+    for said in [None, Some(10)] {
+        let server = FakeServer {
             mail: long,
+            said,
             ..MARKED
-        },
-        Some((7, 42)),
-    )
-    .await?;
-    assert!(
-        matches!(found, Err(ConnectorError::TooLarge(_))),
-        "{found:?}"
-    );
+        };
+        let (found, _) = find(server, Some((7, 42))).await?;
+        assert!(
+            matches!(found, Err(ConnectorError::TooLarge(_))),
+            "{said:?}: {found:?}"
+        );
+    }
     let (found, _) = find(MARKED, Some((8, 42))).await?;
     assert!(matches!(found, Err(ConnectorError::NotFound)), "{found:?}");
     // The server numbered its mails anew, so this is another mail.
@@ -374,6 +378,34 @@ fn an_address_that_it_cannot_use(#[case] headers: &str) {
         error
             .as_deref()
             .is_some_and(|text| text.contains("names no address")),
+        "{error:?}"
+    );
+}
+
+/// The rest of a longer list is not read, so the person would not see that others are missing.
+#[test]
+fn a_list_that_is_too_long() {
+    let from = |count: usize| {
+        format!(
+            "From: \" \" <>, {}",
+            vec!["bob@example.com"; count].join(", ")
+        )
+    };
+    assert!(answer(&from(49)).is_ok());
+    assert!(answer(&from(50)).is_err());
+}
+
+/// The mail program would read it once more and show something else.
+#[test]
+fn a_subject_that_is_encoded_twice() {
+    let error =
+        answer("From: bob@example.com\r\nSubject: =?utf-8?q?=3D=3Futf-8=3Fq=3FHello=3F=3D?=")
+            .err()
+            .map(|error| error.to_string());
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|text| text.contains("`subject`")),
         "{error:?}"
     );
 }

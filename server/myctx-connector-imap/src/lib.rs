@@ -4,7 +4,7 @@
 //!
 //! The system is a mailbox. The caller gives the settings and the login of one mailbox, the private hosts that it may
 //! call and the last message it saw. It gets messages, and the documents that they become.
-//! `moves` also moves messages to the archive and back. Everything else only reads.
+//! `moves` also moves messages to the archive and back, and `drafts` saves drafts. Everything else only reads.
 
 mod client;
 mod connector;

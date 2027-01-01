@@ -15,7 +15,9 @@ mod html;
 mod message;
 mod visible;
 
-pub use headers::{Address, Headers, MAX_ADDRESS_CHARS, MessageId, MessageIdError};
+pub use headers::{
+    Address, Headers, MAX_ADDRESS_CHARS, MAX_ADDRESSES_PER_HEADER, MessageId, MessageIdError,
+};
 pub use html::clean_single_line;
 pub use message::{Attachment, Email};
 pub use visible::visible;

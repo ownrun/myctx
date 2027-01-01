@@ -400,6 +400,12 @@ async fn a_draft_ends_without_its_caller() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_refused_answer_says_nothing_about_the_mail() -> Result<()> {
+    with_server(async |env| mail_drafts::a_refused_answer_says_nothing_about_the_mail(env).await)
+        .await
+}
+
+#[tokio::test]
 async fn who_may_save_a_draft() -> Result<()> {
     with_server(async |env| mail_drafts::who_may_save_a_draft(env).await).await
 }

@@ -7,7 +7,8 @@ use nutype::nutype;
 use crate::html::{clean_single_line, normalize_single_line};
 use crate::visible::{marked, visible};
 
-const MAX_ADDRESSES_PER_HEADER: usize = 50;
+/// A list that is this long can be a part of a longer one.
+pub const MAX_ADDRESSES_PER_HEADER: usize = 50;
 const MAX_NAME_CHARS: usize = 100;
 /// An address that is this long can be a part of a longer one.
 pub const MAX_ADDRESS_CHARS: usize = 180;
@@ -106,12 +107,12 @@ fn addresses(list: Option<AddressList<'_>>) -> Vec<Address> {
     };
     list.into_iter()
         .flat_map(|list| list.mailboxes())
-        .take(MAX_ADDRESSES_PER_HEADER)
         .map(|mailbox| Address {
             name: on_one_line(mailbox.name(), MAX_NAME_CHARS),
             address: on_one_line(mailbox.address(), MAX_ADDRESS_CHARS),
         })
         .filter(|one| one.name.is_some() || one.address.is_some())
+        .take(MAX_ADDRESSES_PER_HEADER)
         .collect()
 }
 

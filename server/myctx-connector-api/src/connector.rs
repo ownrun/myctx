@@ -11,7 +11,8 @@ use serde_json::{Map, Value};
 
 use crate::{
     ConnectorError, Draft, ItemRef, Login, MailToFind, MailToMove, Moved, News, Page, Passwords,
-    PlannedMove, Preview, Query, ReadyMail, SavedDraft, Settings, Thread, WrittenMail,
+    PlannedMove, PreparedDraft, Preview, Query, ReadyMail, SavedDraft, Settings, Thread,
+    WrittenMail,
 };
 
 /// A sync gives up on a connector that needs longer for one part.
@@ -153,7 +154,7 @@ pub trait SavesDrafts: Send + Sync {
         connection: &'a Connection<'a>,
         mail: &'a WrittenMail,
         time: Duration,
-    ) -> BoxFuture<'a, Result<ReadyMail, ConnectorError>>;
+    ) -> BoxFuture<'a, Result<PreparedDraft, ConnectorError>>;
 
     /// Saves it once, and sends nothing.
     fn save_draft<'a>(
