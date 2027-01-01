@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Cursor;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -12,24 +12,21 @@ use myctx_blobs::options::{KeyLocation, LocalEncryptedOptions, RecipientPolicy};
 use myctx_blobs::{
     BlobListEntry, BlobStore, BlobStoreGc, EncryptedStore, LocalEncryptedBlobStore,
     LocalEncryptedGcStore, LocalStoreError, OpenStoreError, StoreRegistry, TmpSweepStats,
-    lcb2_ciphertext_len,
 };
 use myctx_file_encryption::LCB2_CHUNK_BYTES;
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{TestLocalEncFixture, init_test_keys};
 use myctx_types::blob::{BlobError, BlobRef};
-use myctx_types::{BlobId, Sha256Hex, StoreId, StoreName};
-use rstest::rstest;
-use tokio::io::AsyncReadExt as _;
+use myctx_types::{BlobId, StoreId, StoreName};
 
 use crate::assert_refused;
 
 #[tokio::test]
-async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
+async fn the_file_and_its_key_file_are_enough_to_recover_it() -> Result<()> {
     let fx =
         TestLocalEncFixture::open_new("local-enc-crud", "local_enc", RecipientPolicy::PqRequired)
             .await?;
-    let (root, store_name, store_id, store) = (&fx.root, &fx.store_name, fx.store_id, &fx.store);
+    let (root, store_id, store) = (&fx.root, fx.store_id, &fx.store);
     let recovered_dir = TestTempDir::new("local-enc-recovered")?;
 
     // Test 0-byte, small, and multi-chunk (> 2 MiB) blobs
@@ -47,77 +44,15 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
                 (payload.len() as u64).max(1024),
             )
             .await?;
-        assert_eq!(put.size_bytes, payload.len() as u64);
-        let BlobRef::StoreV1 { store: s, blob_id } = &put.blob_ref else {
+        let BlobRef::StoreV1 { blob_id, .. } = &put.blob_ref else {
             anyhow::bail!("expected StoreV1 BlobRef");
         };
-        assert_eq!(s, store_name);
-
-        assert_eq!(store.size(&put.blob_ref).await?, Some(payload.len() as u64));
-
-        // Full read
-        let mut full = store
-            .open_range(
-                &put.blob_ref,
-                0,
-                None,
-                Some(put.size_bytes),
-                &put.sha256_hex,
-            )
-            .await?;
-        let mut got = Vec::new();
-        full.reader.read_to_end(&mut got).await?;
-        assert_eq!(got, payload);
-
-        // Interior / cross-chunk range read when non-empty
-        if payload.len() > 20 {
-            let start = if payload.len() > chunk {
-                (chunk - 17) as u64
-            } else {
-                5
-            };
-            let end = if payload.len() > chunk {
-                (chunk + 31) as u64
-            } else {
-                14
-            };
-            let mut range = store
-                .open_range(
-                    &put.blob_ref,
-                    start,
-                    Some(end),
-                    Some(put.size_bytes),
-                    &put.sha256_hex,
-                )
-                .await?;
-            let mut slice = Vec::new();
-            range.reader.read_to_end(&mut slice).await?;
-            assert_eq!(slice, payload[start as usize..=end as usize]);
-        }
-
-        // verify_blob headers-only and full
-        let hdr = store
-            .verify_blob(*blob_id, Some(put.size_bytes), Some(&put.sha256_hex), true)
-            .await?;
-        assert_eq!(hdr.store_id, store_id);
-        assert_eq!(hdr.gen_id.get(), 1);
-
-        let full_rep = store
-            .verify_blob(*blob_id, Some(put.size_bytes), Some(&put.sha256_hex), false)
-            .await?;
-        assert_eq!(full_rep.plaintext_sha256_hex, put.sha256_hex);
-
-        // The file of the blob and the key file are enough to read it.
         let (hh, jj) = blob_id.shard_components();
         let blob_file = root
             .join("blobs")
             .join(hh)
             .join(jj)
             .join(blob_id.to_string());
-        assert_eq!(
-            Some(fs::metadata(&blob_file)?.len()),
-            lcb2_ciphertext_len(put.size_bytes)
-        );
         let output_path = recovered_dir.join(blob_id.to_string());
         let info = recover_blob_from_file(
             &RecoverBlobFromFileOptions {
@@ -256,7 +191,7 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
 }
 
 #[tokio::test]
-async fn gc_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
+async fn cleanup_skips_links_and_sweeps_old_unfinished_files() -> Result<()> {
     let fx = TestLocalEncFixture::open_new(
         "local-enc-gc-page",
         "local_enc",
@@ -264,16 +199,7 @@ async fn gc_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
     )
     .await?;
 
-    let mut expected_refs = HashSet::new();
-    for i in 0..7u8 {
-        let put = fx
-            .store
-            .put(Box::pin(Cursor::new(vec![i; 64])), 1024)
-            .await?;
-        assert!(expected_refs.insert(put.blob_ref));
-    }
-
-    // Plant a symlink inside blobs/00/00 and verify pagination skips it
+    // A link in the place of a file
     let fake_id = BlobId::now_v7();
     let (fhh, fjj) = fake_id.shard_components();
     let shard = fx.root.join("blobs").join(&fhh).join(&fjj);
@@ -284,29 +210,8 @@ async fn gc_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
         shard.join(fake_id.to_string()),
     )?;
 
-    // Open identity-free GcStore and paginate with page size 2
     let gc_store = LocalEncryptedGcStore::open(fx.store_name.clone(), &fx.root, fx.store_id)?;
-    let mut cursor: Option<String> = None;
-    let mut places = Vec::new();
-    loop {
-        let page = gc_store.list_page(cursor.as_deref(), 2).await?;
-        page.entries.into_iter().for_each(|e| {
-            assert!(
-                expected_refs.remove(&e.blob_ref),
-                "unexpected or duplicate blob"
-            );
-            places.push(place_of(&e));
-        });
-        match page.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => break,
-        }
-    }
-    assert!(expected_refs.is_empty(), "pagination skipped a blob");
-    assert!(
-        places.is_sorted_by(|a, b| a < b),
-        "places must be strictly sorted"
-    );
+    assert!(gc_store.list_page(None, 2).await?.entries.is_empty());
 
     // .tmp/*.part orphan sweep with dry_run, future cutoff, and zero grace
     let part_path = fx.root.join(".tmp").join("orphan.part");
@@ -368,60 +273,6 @@ async fn gc_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn cleanup_lists_only_files_in_their_own_folder() -> Result<()> {
-    let fx = TestLocalEncFixture::open_new(
-        "local-enc-gc-folders",
-        "local_enc",
-        RecipientPolicy::PqRequired,
-    )
-    .await?;
-    let put = fx
-        .store
-        .put(Box::pin(Cursor::new(b"scan".to_vec())), 1024)
-        .await?;
-    // The right folder of this ID is `aa/bb`.
-    let id = "01890000-0000-7000-8000-00000000aabb";
-    BlobId::parse_canonical(id)?;
-    [
-        format!("aa/cc/{id}"),
-        format!("cc/bb/{id}"),
-        format!("aa/{id}"),
-        id.to_owned(),
-        "aa/bb/notes.txt".to_owned(),
-    ]
-    .into_iter()
-    .try_for_each(|name| {
-        let path = fx.root.join("blobs").join(name);
-        fs::create_dir_all(path.parent().context("folder")?)?;
-        anyhow::Ok(fs::write(path, b"x")?)
-    })?;
-
-    let cleanup = LocalEncryptedGcStore::open(fx.store_name, &fx.root, fx.store_id)?;
-    let page = cleanup.list_page(None, 1).await?;
-    assert!(
-        matches!(&page.entries[..], [entry] if entry.blob_ref == put.blob_ref),
-        "{page:?}"
-    );
-    assert_eq!(page.next_cursor, None);
-    Ok(())
-}
-
-#[tokio::test]
-async fn deleting_says_whether_the_file_was_there() -> Result<()> {
-    let fx =
-        TestLocalEncFixture::open_new("local-enc-delete", "local_enc", RecipientPolicy::PqRequired)
-            .await?;
-    let put = fx
-        .store
-        .put(Box::pin(Cursor::new(b"scan".to_vec())), 1024)
-        .await?;
-    assert!(fx.store.delete(&put.blob_ref).await?);
-    assert_eq!(fx.store.size(&put.blob_ref).await?, None);
-    assert!(!fx.store.delete(&put.blob_ref).await?);
-    Ok(())
-}
-
 /// `<hh>/<jj>/<id>`.
 fn place_of(entry: &BlobListEntry) -> String {
     let BlobRef::StoreV1 { ref blob_id, .. } = entry.blob_ref else {
@@ -466,39 +317,8 @@ async fn cleanup_names_what_it_cannot_delete() -> Result<()> {
     Ok(())
 }
 
-#[rstest]
-#[case::starts_after_the_file(10, None, None)]
-#[case::ends_before_it_starts(5, Some(4), None)]
-#[case::last_byte(9, None, Some("9"))]
-#[case::ends_after_the_file(0, Some(99), Some("0123456789"))]
 #[tokio::test]
-async fn a_range_must_start_in_the_file_and_may_end_after_it(
-    #[case] start: u64,
-    #[case] end: Option<u64>,
-    #[case] expected: Option<&str>,
-) -> Result<()> {
-    let fx =
-        TestLocalEncFixture::open_new("local-enc-range", "local_enc", RecipientPolicy::PqRequired)
-            .await?;
-    let put = fx.store.put(Box::pin(&b"0123456789"[..]), 1024).await?;
-    let opened = fx
-        .store
-        .open_range(&put.blob_ref, start, end, None, &put.sha256_hex)
-        .await;
-    let Some(expected) = expected else {
-        assert!(matches!(opened, Err(BlobError::BadRequest(_))));
-        return Ok(());
-    };
-    let mut range = opened?;
-    let mut contents = String::new();
-    range.reader.read_to_string(&mut contents).await?;
-    assert_eq!(contents, expected);
-    Ok(())
-}
-
-#[tokio::test]
-async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_rejected()
--> Result<()> {
+async fn fifo_oversize_mount_replacement_and_readonly_rejected() -> Result<()> {
     let fx = TestLocalEncFixture::open_new(
         "local-enc-hardening",
         "local_enc",
@@ -507,11 +327,6 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     .await?;
 
     // 1. Oversize put fails with PayloadTooLarge and cleans .tmp/
-    let largest = fx
-        .store
-        .put(Box::pin(Cursor::new(vec![b'X'; 100])), 100)
-        .await?;
-    assert_eq!(largest.size_bytes, 100);
     let err = fx
         .store
         .put(Box::pin(Cursor::new(vec![b'X'; 101])), 100)
@@ -521,13 +336,8 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     assert!(matches!(err, BlobError::PayloadTooLarge(_)));
     assert!(fs::read_dir(fx.root.join(".tmp"))?.next().is_none());
 
-    // 2. Store a valid blob, then test tamper / truncation / extension / metadata mismatch
-    let payload = b"sensitive local encrypted payload bytes 0123456789".to_vec();
-    let put = fx
-        .store
-        .put(Box::pin(Cursor::new(payload.clone())), 4096)
-        .await?;
-    assert_eq!(put.size_bytes, 50);
+    // 2. Store a valid blob
+    let put = fx.store.put(Box::pin(&b"scan"[..]), 1024).await?;
     let BlobRef::StoreV1 { blob_id, .. } = put.blob_ref else {
         anyhow::bail!("expected StoreV1");
     };
@@ -538,57 +348,6 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
         .join(&hh)
         .join(&jj)
         .join(blob_id.to_string());
-    let orig_ct = fs::read(&blob_path)?;
-
-    // Another size or checksum than recorded
-    let other_sha256 = Sha256Hex::try_new("0".repeat(64))?;
-    for (size, sha256, reason) in [
-        (51, &put.sha256_hex, "footer has 50, expected 51"),
-        (50, &other_sha256, "does not match the expected checksum"),
-    ] {
-        let opened = fx
-            .store
-            .open_range(&put.blob_ref, 0, None, Some(size), sha256)
-            .await;
-        assert_refused(opened, reason);
-    }
-
-    // The footer ends with its tag and then 4 bytes of magic.
-    for (damaged, footer_only, reason) in [
-        (0, false, "LCB2 record authentication failed"),
-        (
-            orig_ct.len() - 5,
-            true,
-            "LCB2 EOF footer authentication failed",
-        ),
-        (orig_ct.len() - 1, true, "invalid LCB2 footer magic"),
-    ] {
-        let mut tampered = orig_ct.clone();
-        tampered[damaged] ^= 0xFF;
-        fs::write(&blob_path, &tampered)?;
-        let verified = fx
-            .store
-            .verify_blob(blob_id, Some(50), Some(&put.sha256_hex), footer_only)
-            .await;
-        assert_refused(verified, reason);
-    }
-
-    // Truncated and extended files fail closed
-    let extended = [&orig_ct[..], &[0x42]].concat();
-    for contents in [&orig_ct[..orig_ct.len() - 10], &extended] {
-        fs::write(&blob_path, contents)?;
-        let size = fx.store.size(&put.blob_ref).await;
-        assert_refused(size, "invalid LCB2 footer magic");
-    }
-
-    // Restore valid ciphertext
-    fs::write(&blob_path, &orig_ct)?;
-    assert!(
-        fx.store
-            .verify_blob(blob_id, None, None, false)
-            .await
-            .is_ok()
-    );
 
     // 3. Planted FIFO at blob path MUST be rejected immediately without hanging (O_NONBLOCK + fstat)
     let fifo_id = BlobId::now_v7();

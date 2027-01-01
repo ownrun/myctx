@@ -39,7 +39,7 @@ async fn setup_s3_store(
 }
 
 #[tokio::test]
-async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_gc() -> Result<()> {
+async fn a_small_file_is_read_with_one_request_and_verified_with_two() -> Result<()> {
     let (mock, store) = setup_s3_store(8 * 1024 * 1024, 5, 5 * 1024 * 1024).await?;
 
     let payload = b"%PDF-1.7 encrypted S3 single-shot test payload 0123456789".to_vec();
@@ -67,22 +67,6 @@ async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_gc() -> Result
     full.reader.read_to_end(&mut got).await?;
     assert_eq!(got, payload);
 
-    // Interior range read (bytes 5..=14)
-    let mut range = store
-        .open_range(
-            &put.blob_ref,
-            5,
-            Some(14),
-            Some(put.size_bytes),
-            &put.sha256_hex,
-        )
-        .await?;
-    let mut slice = Vec::new();
-    range.reader.read_to_end(&mut slice).await?;
-    assert_eq!(&slice, &payload[5..=14]);
-
-    assert_eq!(store.size(&put.blob_ref).await?, Some(payload.len() as u64));
-
     // verify_blob headers-only (1 request) and full (exactly 2 requests: 1 footer + 1 payload, no redundant 2nd footer fetch)
     mock.reset_request_count();
     let hdr_rep = store
@@ -99,32 +83,6 @@ async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_gc() -> Result
         mock.request_count(),
         2,
         "verify_blob full must make exactly 2 GETs (footer + payload), never a redundant second footer fetch"
-    );
-
-    // list_page strictly scoped to blobs/ (never includes keys/gen-1.age!)
-    let page = store.gc_store().list_page(None, 100).await?;
-    assert_eq!(page.entries.len(), 1);
-    assert_eq!(page.entries[0].blob_ref, put.blob_ref);
-    assert_eq!(
-        Some(page.entries[0].stored_size_bytes),
-        lcb2_ciphertext_len(put.size_bytes)
-    );
-    assert!(page.next_cursor.is_none());
-
-    // delete_batch deletes blob and never touches keys/gen-1.age
-    let del = store.gc_store().delete_batch(&page.entries).await?;
-    assert_eq!(del.deleted, vec![put.blob_ref.clone()]);
-    assert!(del.failed.is_empty());
-    assert!(store.size(&put.blob_ref).await?.is_none());
-    assert!(
-        mock.get_raw_object(
-            &store
-                .options()
-                .location
-                .gen_key_object_key(GenerationId::FIRST)
-        )
-        .is_some(),
-        "keys/gen-1.age MUST remain untouched"
     );
     Ok(())
 }
@@ -617,52 +575,6 @@ async fn a_large_file_with_another_length_or_without_an_etag_is_not_read() -> Re
     assert!(mock.mutate_object_bytes(&key, true, |bytes| bytes.push(0)));
     let shown = why_refused().await?;
     assert!(shown.contains("Content-Range mismatch"), "{shown}");
-    Ok(())
-}
-
-#[tokio::test]
-async fn deleting_says_whether_the_file_was_there() -> Result<()> {
-    let (_mock, store) = setup_s3_store(MIB, 5, 5 * 1024 * 1024).await?;
-    let put = store.put(Box::pin(Cursor::new(b"file")), 100).await?;
-    assert!(store.delete(&put.blob_ref).await?);
-    assert_eq!(store.size(&put.blob_ref).await?, None);
-    assert!(!store.delete(&put.blob_ref).await?);
-    Ok(())
-}
-
-#[tokio::test]
-async fn cleanup_lists_only_files_in_their_own_folder() -> Result<()> {
-    let (mock, store) = setup_s3_store(MIB, 5, 5 * 1024 * 1024).await?;
-    let put = store.put(Box::pin(Cursor::new(b"file")), 100).await?;
-    let BlobRef::StoreV1 { blob_id, .. } = &put.blob_ref else {
-        anyhow::bail!("expected StoreV1");
-    };
-    let (outer, inner) = blob_id.shard_components();
-    let others = [
-        format!("prod/blobs/xx/{inner}/{blob_id}"),
-        format!("prod/blobs/{outer}/xx/{blob_id}"),
-        format!("prod/blobs/{outer}/{blob_id}"),
-        format!("prod/blobs/{outer}/{inner}/{blob_id}/{blob_id}"),
-        format!(
-            "prod/blobs/{outer}/{inner}/{}",
-            blob_id.to_string().to_uppercase()
-        ),
-        format!("prod/blobs/{outer}/{inner}/notes.txt"),
-    ];
-    others.iter().for_each(|key| {
-        mock.put_raw_object(key, b"other".to_vec());
-    });
-
-    let cleanup = store.gc_store();
-    let mut listed = Vec::new();
-    let mut cursor = None;
-    for _one_file in 0..=others.len() {
-        let page = cleanup.list_page(cursor.as_deref(), 1).await?;
-        listed.extend(page.entries.into_iter().map(|file| file.blob_ref));
-        cursor = page.next_cursor;
-    }
-    assert_eq!(listed, [put.blob_ref]);
-    assert_eq!(cursor, None);
     Ok(())
 }
 

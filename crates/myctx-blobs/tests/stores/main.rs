@@ -1,5 +1,6 @@
 //! Whole stores with their keys, on this machine and on a fake S3 server, through the public interface.
 
+mod both_encrypted;
 mod local_encrypted;
 mod maintenance;
 mod multipart_uploads;
