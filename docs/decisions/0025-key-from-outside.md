@@ -69,6 +69,8 @@ flowchart LR
 | Database key | Sensitive records and logins of accounts | myctx, while it runs. Only with such data | **They are lost** |
 | Store key, the private key of a store | The files of that store. Their own keys stay sealed in the store | myctx, while it runs. Only with such a store | **They are lost** |
 
+<a name="config"></a>
+
 ### 2.2 The config
 
 ```toml
@@ -80,10 +82,36 @@ database_key = { encrypted = true }
 [embeddings.profiles.default]
 provider = "bge-m3"
 host = "deepinfra"
-token = "made-up-token"        # plain text stays allowed
+token = "made-up-token"              # plain text stays allowed
+
+[files.stores.photos]
+type = "s3"
+bucket = "photos"
+access_key_id = { encrypted = true }
+secret_access_key = { encrypted = true }
+# endpoint, region and prefix as today
+
+[files.stores.photos.encryption]
+mode = "encrypted"
+recipient_policy = "pq-required"     # only keys that are safe against quantum computers
+recipients = ["age1pq1..."]          # public part of the key of this store
+store_key = { encrypted = true }     # private part, another one for each store
+
+[files.stores.archive]
+type = "s3"
+bucket = "archive"
+access_key_id = { encrypted = true }
+secret_access_key = { encrypted = true }
+
+[files.stores.archive.encryption]
+mode = "encrypted"
+recipient_policy = "pq-required"
+recipients = ["age1pq1..."]          # not the same as for photos
+store_key = { encrypted = true }
 
 [secrets]
 main_key_from = { unlock = "/run/myctx" }
+# For the main key, a post-quantum age key (age1pq1...)
 encrypted = """
 -----BEGIN AGE ENCRYPTED FILE-----
 ...
@@ -96,9 +124,15 @@ encrypted = """
 ```toml
 server.db_url = "postgresql://myctx_mcp:made-up-password@db.example.com/context"
 server.database_key = "made-up-database-key"
+files.stores.photos.access_key_id = "made-up-id"
+files.stores.photos.secret_access_key = "made-up-secret"
+files.stores.photos.encryption.store_key = "AGE-SECRET-KEY-PQ-1...first"
+files.stores.archive.access_key_id = "made-up-id"
+files.stores.archive.secret_access_key = "made-up-secret"
+files.stores.archive.encryption.store_key = "AGE-SECRET-KEY-PQ-1...second"
 ```
 
-So the server works as if the config said this, and the file on the disk does not change:
+So the server works as if each mark was the value from the list, and the file on the disk does not change. For example:
 
 ```toml
 [server]
@@ -131,7 +165,7 @@ sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 - **For sensitive values in plain text, myctx logs one warning at each start,** with or without a main key. It names the settings and never a value.
 - **The database key and the store keys are never plain text in `config.toml`.** That is an error, because a backup has this file beside the data.
 - **The marks and the list must match exactly.** An entry in a list of settings has its `id` in the name, such as `auth.providers.login.client_secret`.
-- **The main key is an [age](https://age-encryption.org/v1) key, safe against quantum computers,** like all new keys of myctx. To encrypt, its public part is enough.
+- **The main key and the store keys are post-quantum [age](https://age-encryption.org/v1) keys** (ML-KEM-768 with X25519). myctx refuses older kinds. As today, only an old store with `recipient_policy = "legacy-read-only"` may still have one. The database key is 32 random bytes, which a quantum computer does not break either.
 - **A second key is possible, but not needed.** `age -a -R main.pub -R recovery.pub list.toml` makes a list that each of the two keys opens. Then the spare stays the same if the main key is replaced.
 
 **`main_key_from` says where the main key comes from.** Beside an encrypted part, it must be there.
@@ -275,12 +309,7 @@ flowchart LR
 
 This is as today. Only the store key is now in the config.
 
-**Each encrypted store has a key of its own.** A store is an S3 bucket with a prefix, or a local folder. So whoever gets one store key opens only the files of that store. The list has one line for each:
-
-```toml
-files.stores.photos.store_key = "AGE-SECRET-KEY-PQ-1..."
-files.stores.archive.store_key = "AGE-SECRET-KEY-PQ-1..."
-```
+**Each encrypted store has a key of its own.** A store is an S3 bucket with a prefix, or a local folder. So whoever gets one store key opens only the files of that store. The [config](#config) shows two of them.
 
 A store that shares its key with another one today keeps it, and the key is then in both lines. With a plain config, the variables for store keys stay as they are.
 
