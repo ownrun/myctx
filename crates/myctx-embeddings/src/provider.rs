@@ -190,7 +190,8 @@ impl EmbeddingProvider {
         }
     }
 
-    pub fn accepts_protected_inputs(&self) -> bool {
+    /// Whether the administrator says that it runs on this machine and keeps all texts here.
+    pub fn is_trusted_local(&self) -> bool {
         matches!(self, Self::OpenAiCompatible { endpoint, .. } if endpoint.trusted)
     }
 }
@@ -293,12 +294,12 @@ pub(crate) mod tests {
     #[test]
     fn only_a_provider_that_was_designated_is_trusted() -> Result<()> {
         let mut provider = own("http://localhost/v1")?;
-        assert!(!provider.accepts_protected_inputs());
-        assert!(!cloudflare()?.accepts_protected_inputs());
+        assert!(!provider.is_trusted_local());
+        assert!(!cloudflare()?.is_trusted_local());
         if let EmbeddingProvider::OpenAiCompatible { endpoint, .. } = &mut provider {
             *endpoint = Endpoint::trusted_local(endpoint.url.clone())?;
         }
-        assert!(provider.accepts_protected_inputs());
+        assert!(provider.is_trusted_local());
         Ok(())
     }
 
