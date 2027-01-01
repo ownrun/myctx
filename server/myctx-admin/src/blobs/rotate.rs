@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
 use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::options::RecipientPolicy;
-use myctx_blobs::{BlobStore as _, EncryptedStore};
+use myctx_blobs::{EncryptedStore, copy_file};
 use myctx_types::{BlobRef, GenerationId, Sha256Hex, StoreId, StoreName};
 use serde::Serialize;
 use sqlx::PgPool;
@@ -296,36 +296,14 @@ async fn rotate_gen_one_row_inner(
         return Ok(RotateGenRowOutcome::DryRunMatched);
     }
 
-    let stream = store
-        .open_range(&old_ref, 0, None, expected_size, &expected_sha256)
+    let put = copy_file(store, &old_ref, store, expected_size, &expected_sha256)
         .await
-        .with_context(|| format!("failed opening source blob {}", cand.uri))?;
-    let max_bytes = stream.total_size;
-    let put = store.put(stream.reader, max_bytes).await.with_context(|| {
-        format!("failed re-encrypting blob under generation {to_gen} for store {store_name:?}")
-    })?;
-
-    if put.size_bytes != max_bytes {
-        anyhow::bail!(
-            "re-encrypted blob size {} != source plaintext length {max_bytes}",
-            put.size_bytes
-        );
-    }
-    if let Some(exp_size) = expected_size
-        && put.size_bytes != exp_size
-    {
-        anyhow::bail!(
-            "re-encrypted blob size {} != context.blobs.size_bytes {exp_size}",
-            put.size_bytes
-        );
-    }
-    if put.sha256_hex != expected_sha256 {
-        anyhow::bail!(
-            "re-encrypted blob SHA-256 ({}) != context.blobs.sha256 ({})",
-            put.sha256_hex,
-            cand.sha256
-        );
-    }
+        .with_context(|| {
+            format!(
+                "failed re-encrypting {} under generation {to_gen}",
+                cand.uri
+            )
+        })?;
 
     let new_uri = put.blob_ref.to_uri();
     let new_size_i64 = i64::try_from(put.size_bytes)
