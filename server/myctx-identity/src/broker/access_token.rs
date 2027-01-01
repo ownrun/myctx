@@ -62,6 +62,7 @@ pub async fn verify_access_token_detailed(
         .client
         .verify_access_token(token, &state.mcp_resource)
         .await
+        // On purpose the same answer for both, as before. An assistant also gets it while the provider is down.
         .map_err(
             |(VerifyError::Invalid(err) | VerifyError::Unavailable(err))| {
                 AccessTokenVerifyError::InvalidToken(err)

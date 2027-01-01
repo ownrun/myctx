@@ -2,9 +2,11 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_database::auth::backchannel_logout::{BackchannelLogout, apply_backchannel_logout};
 use myctx_oidc::CLOCK_SKEW;
+use myctx_types::OidcSubject;
 
 use crate::broker::{OAuthState, SignInProvider};
 
+/// For a token without `exp`. `myctx-oidc` accepts such a token only for a few minutes.
 const BCL_JTI_RETENTION: SignedDuration = SignedDuration::from_hours(24);
 
 #[derive(Debug, thiserror::Error)]
@@ -70,7 +72,7 @@ impl Backchannel<'_> {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty()),
-            subject: claims.sub.as_deref(),
+            subject: claims.sub.as_ref().map(OidcSubject::as_str),
         };
         if apply_backchannel_logout(&state.pools, &request).await? {
             Ok(())

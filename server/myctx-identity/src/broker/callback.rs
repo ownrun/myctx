@@ -518,21 +518,12 @@ async fn mint_callback_web_session(
                 CallbackRedirectError::SessionCreateFailed,
             )
         })?;
-    let identity_subject =
-        myctx_types::OidcSubject::try_new(&verified.claims.sub).map_err(|err| {
-            tracing::error!(error = %err, "invalid OIDC subject while minting web session");
-            retry(
-                &ctx.tx.return_to,
-                CallbackRedirectError::SessionCreateFailed,
-            )
-        })?;
-
     let new_session = NewWebSession {
         id: session_id,
         token_hash: session_token.hash(),
         user_id,
         identity_issuer,
-        identity_subject,
+        identity_subject: verified.claims.sub.clone(),
         upstream_sid: verified.claims.sid.clone(),
         csrf_secret: CsrfSecret::generate(),
         authenticated_at: verified.authenticated_at,

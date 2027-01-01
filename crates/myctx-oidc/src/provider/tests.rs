@@ -9,8 +9,15 @@ use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use super::*;
+use crate::options::{IntrospectionOptions, IntrospectionSecret};
 use crate::request::MAX_RESPONSE_BYTES;
 use crate::test_support::{discovery, es256_jwk, es256_key, not_found, options, serve};
+
+fn signed(kid: &str, claims: &serde_json::Value) -> Result<String> {
+    let mut header = Header::new(Algorithm::ES256);
+    header.kid = Some(kid.to_owned());
+    Ok(encode(&header, claims, &es256_key()?)?)
+}
 
 /// As if the provider had been asked this much earlier.
 async fn age_refreshes(provider: &Provider, by: StdDuration) {
@@ -92,16 +99,13 @@ async fn slow_refresh_for_an_unknown_key_does_not_block_known_keys() -> Result<(
         }
     });
     let provider = Provider::new(options(&issuer)?)?;
-    let signing_key = es256_key()?;
     let now = Timestamp::now().as_second();
     let claims = serde_json::json!({
         "iss": issuer, "sub": "sub-alice", "aud": "http://localhost:8090/mcp",
         "exp": now + 300, "iat": now
     });
     let verify = async |kid: &str| {
-        let mut header = Header::new(Algorithm::ES256);
-        header.kid = Some(kid.to_owned());
-        let token = encode(&header, &claims, &signing_key)?;
+        let token = signed(kid, &claims)?;
         match provider
             .verify_access_token(&token, "http://localhost:8090/mcp")
             .await
@@ -185,9 +189,7 @@ async fn sign_in_works_soon_after_a_late_start_of_the_provider() -> Result<()> {
 async fn a_provider_without_an_answer_makes_no_token_wrong() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let issuer = format!("http://{}", listener.local_addr()?);
-    let mut header = Header::new(Algorithm::ES256);
-    header.kid = Some("key".into());
-    let token = encode(&header, &serde_json::json!({}), &es256_key()?)?;
+    let token = signed("key", &serde_json::json!({}))?;
     let provider = Provider::new(options(&issuer)?)?;
     serve(listener, {
         let issuer = issuer.clone();
@@ -215,5 +217,102 @@ async fn a_provider_without_an_answer_makes_no_token_wrong() -> Result<()> {
         nobody.verify_access_token("no token", "any").await,
         Err(VerifyError::Invalid(_))
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unknown_key_is_not_wrong_while_the_provider_gives_no_keys() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let issuer = format!("http://{}", listener.local_addr()?);
+    let keys = serde_json::json!({ "keys": [es256_jwk("old", PublicKeyUse::Signature)?] });
+    let calls = Arc::new(AtomicUsize::new(0));
+    serve(listener, {
+        let (issuer, calls) = (issuer.clone(), calls.clone());
+        move |request| {
+            let (discovery, keys, calls) = (
+                discovery(&issuer).to_string(),
+                keys.to_string(),
+                calls.clone(),
+            );
+            async move {
+                match request.as_str() {
+                    "GET /.well-known/openid-configuration" => ("200 OK", discovery),
+                    "GET /oidc/certs" if calls.fetch_add(1, Ordering::SeqCst) == 0 => {
+                        ("200 OK", keys)
+                    }
+                    _ => ("502 Bad Gateway", String::new()),
+                }
+            }
+        }
+    });
+    let provider = Provider::new(options(&issuer)?)?;
+    let token = signed("new", &serde_json::json!({}))?;
+    let verify = async || provider.verify_access_token(&token, "any").await;
+
+    // The provider has just said that it has no such key.
+    assert!(matches!(verify().await, Err(VerifyError::Invalid(_))));
+    assert!(matches!(verify().await, Err(VerifyError::Invalid(_))));
+    age_refreshes(&provider, JWKS_REFRESH_COOLDOWN).await;
+    // Now it may have one, but does not answer. The second time nobody asks it again.
+    assert!(matches!(verify().await, Err(VerifyError::Unavailable(_))));
+    assert!(matches!(verify().await, Err(VerifyError::Unavailable(_))));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn no_token_counts_while_introspection_fails() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let issuer = format!("http://{}", listener.local_addr()?);
+    let keys = serde_json::json!({ "keys": [es256_jwk("key", PublicKeyUse::Signature)?] });
+    serve(listener, {
+        let issuer = issuer.clone();
+        move |request| {
+            let (discovery, keys) = (discovery(&issuer).to_string(), keys.to_string());
+            async move {
+                match request.as_str() {
+                    "GET /.well-known/openid-configuration" => ("200 OK", discovery),
+                    "GET /oidc/certs" => ("200 OK", keys),
+                    _ => ("502 Bad Gateway", String::new()),
+                }
+            }
+        }
+    });
+    let now = Timestamp::now().as_second();
+    let claims = serde_json::json!({
+        "iss": issuer, "sub": "alice", "aud": "any", "exp": now + 300, "iat": now
+    });
+    let token = signed("key", &claims)?;
+    let verify = async |introspection| {
+        let options = ClientOptions {
+            introspection,
+            ..options(&issuer)?
+        };
+        anyhow::Ok(
+            Provider::new(options)?
+                .verify_access_token(&token, "any")
+                .await,
+        )
+    };
+    assert!(verify(None).await?.is_ok());
+    let complete = IntrospectionOptions {
+        url: Some(format!("{issuer}/introspect").parse()?),
+        client_id: Some("server".into()),
+        client_secret: Some(IntrospectionSecret::new("test".into())),
+    };
+    let without_address = IntrospectionOptions {
+        url: None,
+        ..complete.clone()
+    };
+    let without_login = IntrospectionOptions {
+        client_id: None,
+        ..complete.clone()
+    };
+    for introspection in [complete, without_address, without_login] {
+        assert!(matches!(
+            verify(Some(introspection)).await?,
+            Err(VerifyError::Unavailable(_))
+        ));
+    }
     Ok(())
 }
