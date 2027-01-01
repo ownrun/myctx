@@ -111,6 +111,22 @@ async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
         let old = ("MYCTX_S3_ACCESS_KEY_ID_FILE", "/key");
         let moved = Some("MYCTX_S3_ACCESS_KEY_ID_FILE is no longer read");
         cli_with(db, &[from_file, old], &["gc-blobs"], moved)?;
+        // A wrong setting stops before anything is deleted. As a service too, it ends and does not try again for ever.
+        let no_folder = config(&dir.join("elsewhere"));
+        [
+            (&toml, &["--store", "elsewhere"][..], "\"elsewhere\" is not configured"),
+            (&toml, &["--store", "Not A Name"], "invalid --store"),
+            (&toml, &["--grace-hours", "1"], "below the minimum safe grace floor"),
+            (&toml, &["--only", "trash", "--store", "elsewhere"], "cannot be used with --only trash"),
+            (&no_folder, &[], "failed opening unencrypted local store"),
+        ]
+        .into_iter()
+        .try_for_each(|(toml, wrong, reason)| {
+            let settings = [("MYCTX_CONFIG_TOML", toml.as_str())];
+            cli_with(db, &settings, &[&["gc"], wrong].concat(), Some(reason))?;
+            assert_eq!(run(&[&["gc", "--dry-run"][..], &at_once].concat())?, dry);
+            cli_with(db, &settings, &[&["gc", "--daily"], wrong].concat(), Some(reason)).map(drop)
+        })?;
         // The old command leaves the trash alone.
         run(&[&["gc-blobs"][..], &at_once].concat())?;
         run(&[&["gc", "--only", "contents"][..], &at_once].concat())?;

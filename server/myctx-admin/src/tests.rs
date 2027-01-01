@@ -26,10 +26,12 @@ fn plan_revert_calculates_target_and_validates_inputs() -> Result<()> {
         (0, vec![103, 102, 101])
     );
     assert_eq!(plan_revert(&[], None, None)?, (0, Vec::new()));
+    assert_eq!(plan_revert(&[], None, Some(0))?, (0, Vec::new()));
 
     assert!(plan_revert(&applied, Some(0), None).is_err());
     assert!(plan_revert(&applied, None, Some(-1)).is_err());
     assert!(plan_revert(&applied, None, Some(999)).is_err());
+    assert!(plan_revert(&[], None, Some(999)).is_err());
     assert!(plan_revert(&applied, Some(1), Some(101)).is_err());
     Ok(())
 }

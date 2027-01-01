@@ -22,7 +22,7 @@ pub enum ModelAction {
     Add { name: EmbeddingProfile },
     /// Switch to a fully indexed model and keep the previous one warm.
     Activate { name: EmbeddingProfile },
-    /// Set how far a semantic match may be, from 0 (identical) to 2. Applies to new searches.
+    /// Set how far a semantic match may be, above 0 (identical) and at most 2. Applies to new searches.
     Cutoff {
         name: EmbeddingProfile,
         distance: f64,

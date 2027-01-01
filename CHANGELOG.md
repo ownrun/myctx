@@ -28,6 +28,9 @@
 - **`myctx db revert` undoes only the migrations that it showed.** If an upgrade ends while it waits, it now refuses and changes nothing. Before, it undid the new ones too.
 - **`myctx ownership transfer-circle` and `transfer-document` now wait while another command changes accounts.** Before, PostgreSQL could stop one of them during a merge or a new user name.
 - If you invite, link or transfer something to an account that was merged, `myctx` now says into which one. Before, it said that the account is disabled. `myctx users disable` and `merge` no longer mark invites as revoked that had already expired.
+- **If a setting for `myctx gc` is wrong, such as `--store`, or a store cannot be opened, it stops before it deletes anything.** Before, it first emptied the trash. If this happens when `myctx gc --daily` starts, it now ends with the error. Before, it tried again every hour, as it still does after a later failure. `--only trash` refuses flags for the stored contents, such as `--store`. Before, it ignored them.
+- `myctx db status` also shows migrations that this version does not know, for example after you went back to an older one. `myctx db revert --to` refuses an unknown version on an empty database too.
+- `myctx embeddings check` no longer needs the database.
 - **If the server cannot read the answer of a mail server, no text of a mail gets into its log or the last error of the account any more.** They only say which command failed.
 - **If a mail server breaks the connection or gives no usable answer during the sign-in, you are no longer asked to check the login.** The console and assistants now say that the server could not be reached.
 - **"Load more" no longer tries an account again that just refused its login.** Before, each click sent the wrong password again, and some providers lock an account after a few.

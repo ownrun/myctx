@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 
 use anyhow::{Context, Result};
@@ -45,7 +45,7 @@ pub enum DbCommand {
     Status(DatabaseUrlArg),
     /// Make, show, test, reseal or replace the key for sensitive records and logins
     Key(KeyArgs),
-    /// Check database setup and exit nonzero on missing roles, missing users table or identity issues
+    /// Check the version, the roles, their rights and the access rules. Exits nonzero if something is wrong
     Check(DatabaseUrlArg),
 }
 
@@ -274,19 +274,22 @@ pub async fn cmd_search_languages(pool: &PgPool, args: &SearchLanguagesArgs) -> 
 }
 
 async fn cmd_status(pool: &PgPool) -> Result<()> {
-    let applied: HashMap<i64, bool> = applied_migrations(pool)
+    let mut applied: BTreeMap<i64, bool> = applied_migrations(pool)
         .await?
         .into_iter()
         .map(|m| (m.version, m.success))
         .collect();
+    let state = |success| if success { "applied" } else { "FAILED" };
 
     up_migrations().for_each(|m| {
-        let state = match applied.get(&m.version) {
-            Some(true) => "applied",
-            Some(false) => "FAILED",
-            None => "pending",
-        };
-        println!("{:<8} {}  {}", state, m.version, m.description);
+        let state = applied.remove(&m.version).map_or("pending", state);
+        println!("{state:<8} {}  {}", m.version, m.description);
+    });
+    applied.into_iter().for_each(|(version, success)| {
+        println!(
+            "{:<8} {version}  (this version of myctx does not know it)",
+            state(success)
+        );
     });
     Ok(())
 }
@@ -308,10 +311,6 @@ pub(super) fn plan_revert(
     {
         anyhow::bail!("--to must be >= 0");
     }
-    if applied_versions_asc.is_empty() {
-        return Ok((0, Vec::new()));
-    }
-
     if let Some(target) = to {
         if target > 0 && !applied_versions_asc.contains(&target) {
             anyhow::bail!(
