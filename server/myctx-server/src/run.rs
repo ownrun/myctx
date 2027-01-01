@@ -71,21 +71,13 @@ pub(crate) async fn connect_database(
     main_key: Option<&AgeIdentities>,
 ) -> Result<ConnectedDatabase> {
     let pools = DbPools::connect(options).await?;
-    // An upgrade saves the version and a new key together. Reading the key first could miss it.
-    myctx_schema::check_version(pools.system()).await?;
-    let keys = open_keys(&pools, main_key).await?;
+    let keys = myctx_schema::check_and_open_keys(options.url.as_ref(), main_key).await?;
     let enabled_users = boot_self_check(&pools).await?;
     Ok(ConnectedDatabase {
         pools,
         keys,
         enabled_users,
     })
-}
-
-pub(crate) async fn open_keys(pools: &DbPools, main_key: Option<&AgeIdentities>) -> Result<Keys> {
-    myctx_schema::open_data_key(pools.system(), main_key)
-        .await
-        .context("failed to open the data key")
 }
 
 /// What the server and the worker both need.

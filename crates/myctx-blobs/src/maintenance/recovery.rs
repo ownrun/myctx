@@ -8,7 +8,7 @@ use myctx_age_keys::AgeIdentities;
 use myctx_file_encryption::{
     MAX_KEY_FILE_BYTES, RecoveredBlobInfo, RecoveryKey, decrypt_lcb2_reader_to_writer,
 };
-use myctx_pinned_dir::{NewFile, PinnedDir};
+use myctx_pinned_dir::{NewFile, OtherModes, PinnedDir};
 use myctx_types::{BlobId, BlobRef, GenerationCommitment, StoreId};
 use tokio::io::AsyncWriteExt as _;
 use uuid::Uuid;
@@ -55,7 +55,7 @@ impl NewOutputFile {
         // `PinnedDir` refuses a link, but the folder of the output may be one.
         let parent = fs::canonicalize(parent)
             .with_context(|| format!("failed finding output folder {}", parent.display()))?;
-        let dir = PinnedDir::open_root(&parent, false)?;
+        let dir = PinnedDir::open(&parent, OtherModes::Allowed)?;
 
         let new_file = dir.create_new_file(format!(".{name}.partial-{}", Uuid::now_v7()))?;
         Ok(Self {

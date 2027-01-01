@@ -7,7 +7,7 @@ use myctx_config::{
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
     GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
 };
-use myctx_test_stores::local_enc_store_toml_block;
+use myctx_test_stores::{local_enc_store_toml_block, test_s3_credentials};
 use myctx_types::{GenerationCommitment, GenerationId, S3Bucket, S3Prefix, S3Region, StoreId};
 use uuid::Uuid;
 
@@ -23,6 +23,7 @@ pub(super) fn test_s3_store_cfg(
 ) -> Result<S3StoreConfig> {
     Ok(S3StoreConfig {
         endpoint: endpoint.parse()?,
+        credentials: test_s3_credentials("AKIA_TEST", "SECRET_TEST"),
         region: S3Region::try_new("auto")?,
         bucket: S3Bucket::try_new(bucket)?,
         prefix: S3Prefix::try_new(prefix)?,

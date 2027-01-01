@@ -4,7 +4,7 @@ use myctx_console_api::search::{
     SpaceSummary, TagSummary,
 };
 use myctx_database::access::MyCircleRow;
-use myctx_search::documents::{catalog, relations};
+use myctx_database::search::{catalog, relations};
 
 use crate::access::views::access_summary;
 

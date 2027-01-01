@@ -125,29 +125,6 @@ pub(crate) fn resolve_raw_embeddings(raw: RawEmbeddingsConfig) -> Result<Embeddi
     })
 }
 
-/// Until v0.2.0 these were variables. Ignoring one would turn off the search by meaning without a word.
-pub(crate) fn refuse_old_variables(lookup_var: impl Fn(&str) -> Option<String>) -> Result<()> {
-    let found = [
-        "MYCTX_EMBEDDING_PROVIDER",
-        "MYCTX_EMBEDDING_TOKEN_FILE",
-        "MYCTX_EMBEDDING_URL",
-        "MYCTX_LOCAL_EMBEDDING_URL",
-        "MYCTX_EMBEDDING_MODEL",
-        "MYCTX_EMBEDDING_DIMENSIONS",
-        "MYCTX_CLOUDFLARE_ACCOUNT_ID",
-        "MYCTX_WORKERS_AI_TOKEN_FILE",
-        "MYCTX_EMBEDDING_PROFILES",
-    ]
-    .into_iter()
-    .find(|name| lookup_var(name).is_some_and(|value| !value.trim().is_empty()));
-    if let Some(name) = found {
-        anyhow::bail!(
-            "{name} is no longer read. Move the provider and its token to [embeddings.profiles.<name>] in config.toml and remove the variable. The changelog has an example"
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
@@ -190,7 +167,7 @@ mod tests {
 
     #[rstest]
     #[case::no_provider("token='DEMO-token'", "missing field `provider`")]
-    #[case::no_token("provider='bge-m3'\nhost='novita'", "missing field `token`")]
+    #[case::no_token("provider='bge-m3'\nhost='novita'", "invalid token: it is missing")]
     #[case::other_field(
         "provider='bge-m3'\nhost='novita'\ntoken='DEMO-token'\nmodel='other'",
         "unknown field `model`"
@@ -293,16 +270,5 @@ mod tests {
             .into_iter()
             .for_each(|input| assert!(load(input).is_err(), "{input}"));
         Ok(())
-    }
-
-    #[rstest]
-    #[case("MYCTX_EMBEDDING_TOKEN_FILE", "/token", true)]
-    #[case("MYCTX_EMBEDDING_PROFILES", "green", true)]
-    // Compose sets a variable without a value to an empty one.
-    #[case("MYCTX_EMBEDDING_URL", "", false)]
-    #[case("MYCTX_MAIN_KEY_FILE", "/key", false)]
-    fn an_old_variable_is_refused(#[case] name: &str, #[case] value: &str, #[case] refused: bool) {
-        let checked = refuse_old_variables(|asked| (asked == name).then(|| value.to_owned()));
-        assert_eq!(checked.is_err(), refused);
     }
 }

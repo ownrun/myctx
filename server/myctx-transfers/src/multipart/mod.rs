@@ -147,9 +147,10 @@ impl FileTransfers {
     ) -> (FinishUploadOutcome, Result<u64, sqlx::Error>) {
         let outcome = upload.finish(parts).await;
         let (status, etag) = match &outcome {
-            FinishUploadOutcome::Stored { etag } => {
-                (MultipartUploadStatus::ObjectCommitted, etag.as_deref())
-            }
+            FinishUploadOutcome::Stored { etag } => (
+                MultipartUploadStatus::ObjectCommitted,
+                etag.as_ref().map(AsRef::as_ref),
+            ),
             FinishUploadOutcome::Absent | FinishUploadOutcome::Rejected(_) => {
                 (MultipartUploadStatus::AbortRequested, None)
             }
