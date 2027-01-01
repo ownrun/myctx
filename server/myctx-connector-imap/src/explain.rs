@@ -1,7 +1,7 @@
 use myctx_connector_api::{ConnectorError, Reason};
 
 /// Words for a person that never repeat a login, an address or an answer of the server.
-pub fn explain(err: &ConnectorError) -> &'static str {
+pub(crate) fn explain(err: &ConnectorError) -> &'static str {
     match err {
         ConnectorError::Unavailable(failure) => match failure.reason {
             Reason::TimedOut => "Connection timed out.",

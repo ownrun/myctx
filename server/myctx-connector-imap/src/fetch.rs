@@ -424,7 +424,7 @@ mod tests {
         };
         assert!(
             matches!(mismatch, ConnectorError::Changed(ref msg) if msg.contains("expected 42, got 99")),
-            "expected Conflict on UIDVALIDITY mismatch, got {mismatch:?}"
+            "expected Changed on UIDVALIDITY mismatch, got {mismatch:?}"
         );
 
         let Err(missing_actual) = verify_uidvalidity(&inbox, uv42, None) else {
@@ -463,7 +463,7 @@ mod tests {
         server_task.abort();
 
         // 2. fetch_messages_by_uid_on_session: same tarpit across 25 UIDs must return
-        // BadGateway when the session deadline expires.
+        // a timeout when the session deadline expires.
         let (mut session2, server_task2) =
             spawn_mock_imap_session(25, Duration::from_millis(60), None, None, false).await?;
         let started2 = TokioInstant::now();
@@ -488,7 +488,7 @@ mod tests {
         };
         assert!(
             matches!(err2, ConnectorError::Unavailable(ref err) if err.reason == Reason::TimedOut),
-            "expected BadGateway deadline error, got: {err2:?}"
+            "expected a timeout, got: {err2:?}"
         );
         assert!(
             started2.elapsed() < Duration::from_secs(2),

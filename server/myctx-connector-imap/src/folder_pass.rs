@@ -72,9 +72,7 @@ pub(crate) async fn fetch_folder_on_session<
             });
         }
 
-        let search_query = if same_validity
-            && let Some(prev) = prev_last_uid
-        {
+        let search_query = if let Some(prev) = prev_last_uid {
             let start = prev.get().saturating_add(1);
             format!("UID {start}:*")
         } else {
