@@ -9,6 +9,7 @@ use myctx_transfers::{
 use myctx_types::{UploadUuid, format_bytes};
 
 use crate::error::HttpError as _;
+use crate::transfers::is_body_limit;
 
 pub fn completion_status(completion: UploadCompletion) -> StatusCode {
     match completion {
@@ -17,8 +18,8 @@ pub fn completion_status(completion: UploadCompletion) -> StatusCode {
     }
 }
 
-/// Additional framing slack above `max_part_bytes` for the hard raw-body cap.
-pub const PART_BODY_LIMIT_SLACK_BYTES: u64 = 64 * 1024;
+/// A body may say that it is this much larger than `max_part_bytes`.
+const PART_BODY_LIMIT_SLACK_BYTES: u64 = 64 * 1024;
 
 /// Convert a `TransferError` or `UploadError` into an HTTP `Response` for multipart endpoints,
 /// appending `Retry-After: 5` on `503 Service Unavailable` responses so clients back off cleanly.
@@ -33,8 +34,8 @@ pub fn multipart_error_response(err: impl Into<UploadError>) -> Response {
 
 /// `PUT .../multipart/{upload_id}/parts/{part_number}` accepting an Axum `Body`.
 ///
-/// Enforces a hard raw-body cap of `max_part_bytes + 64 KiB` on the
-/// incoming stream (since Axum 0.8 `DefaultBodyLimit` does not wrap raw `Body` extractors).
+/// A body that says that it is too large is refused before it is read. `myctx-transfers` counts the bytes of the others and
+/// stops at the size that the part must have.
 pub async fn upload_part(
     transfers: &FileTransfers,
     caller: &MultipartCaller,
@@ -63,7 +64,7 @@ pub async fn upload_part(
 }
 
 fn map_part_body_error(err: axum::Error, max_part_bytes: u64) -> TransferError {
-    if super::is_body_limit(&err) {
+    if is_body_limit(&err) {
         return TransferError::TooLarge(format!(
             "Part exceeds maximum allowed size of {}.",
             format_bytes(max_part_bytes)

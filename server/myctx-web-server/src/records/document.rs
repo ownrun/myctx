@@ -25,6 +25,7 @@ use serde::{Deserialize, Deserializer};
 
 use crate::ConsoleState;
 use crate::access::views::{document_circle_view, document_member_view};
+use crate::error::reload_first;
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
 use crate::http::{
@@ -308,11 +309,6 @@ fn unprocessable_entity(msg: ServiceError) -> ApiErr {
         "invalid_input",
         msg.to_string(),
     ))
-}
-
-/// Tell someone who changed an old state what to do.
-pub(crate) fn reload_first(err: ServiceError) -> ServiceError {
-    err.advise_after_conflict("Reload and try again.")
 }
 
 async fn patch_api_content_document(

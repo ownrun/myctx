@@ -5,8 +5,10 @@
 //! Only this crate answers over HTTP: handlers, browser pages, headers and status codes. It turns the rows of the services
 //! into the types of `myctx-console-api`, which the console reads.
 //!
-//! It logs the cause of an internal error, because the browser or app hears only that something failed. It also logs a
-//! file that broke off while it was sent, because then no error can be sent any more.
+//! It logs each request, and who downloads or uploads which file, because nobody else sees both the person and the
+//! transfer. It logs the cause of an internal error and of a failed connected account, because the browser or app hears only
+//! that something failed. It also logs a file that broke off or stood still while it was sent, because then no error can
+//! be sent any more.
 
 mod access;
 mod app;
@@ -19,7 +21,6 @@ mod error;
 mod headers;
 mod health;
 mod http;
-mod http_util;
 mod icons;
 mod log;
 mod mcp;

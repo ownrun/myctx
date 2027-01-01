@@ -20,9 +20,9 @@ use serde::Deserialize;
 use tokio_util::io::StreamReader;
 
 use crate::error::HttpError;
+use crate::headers::apply_json_security_headers;
 use crate::headers::{decode_header_filename, verify_same_origin};
-use crate::http_util::apply_json_security_headers;
-use crate::http_util::escape_html;
+use crate::http::escape_html;
 use crate::transfers::form::{
     MAX_DESCRIPTION_BYTES, MultipartUploadOpts, ParsedUpload, UploadMimePolicy,
     map_multipart_rejection, parse_and_stage_multipart_upload,

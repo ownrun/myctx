@@ -26,10 +26,10 @@ use myctx_types::{RecordPrefix, RecordText, RecordUuid, SpaceName, UploadUuid};
 use serde::Deserialize;
 
 use crate::ConsoleState;
+use crate::headers::apply_json_security_headers;
 use crate::http::EndpointRouter as _;
 use crate::http::{ApiErr, ApiResult, api_json, parse_json, parse_query};
 use crate::http::{ConsoleRouter, api_error_with_code};
-use crate::http_util::apply_json_security_headers;
 use crate::session::Session;
 use crate::transfers::form::{
     MAX_DESCRIPTION_BYTES, MultipartUploadOpts, UploadMimePolicy, map_multipart_rejection,

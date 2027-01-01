@@ -32,7 +32,7 @@ pub fn map_multipart_rejection(rej: MultipartRejection, max_bytes: u64) -> Trans
 
 /// Map an Axum `MultipartError` into a bounded `TransferError` (preserving `413 Payload Too Large`
 /// including nested `http_body_util::LengthLimitError` causes).
-pub fn map_multipart_error(err: MultipartError, max_bytes: u64) -> TransferError {
+fn map_multipart_error(err: MultipartError, max_bytes: u64) -> TransferError {
     if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
         return TransferError::TooLarge(format!(
             "File exceeds maximum allowed size of {}.",

@@ -1,4 +1,5 @@
-use axum::http::{HeaderMap, header};
+use axum::http::{HeaderMap, HeaderValue, header};
+use axum::response::Response;
 use http_range_header::{RangeInvalid, RangeRejected, RangeUnsatisfiableError};
 use myctx_types::UploadFilename;
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
@@ -147,13 +148,33 @@ pub fn parse_byte_range(headers: &HeaderMap, total_size: u64) -> ParsedRange {
     }
 }
 
+/// Apply standard no-store, nosniff, and no-referrer security headers to JSON/API/redirect responses.
+pub fn apply_json_security_headers(headers: &mut HeaderMap) {
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+}
+
+/// Apply strict no-store, no-cache, nosniff, and no-referrer headers to a response.
+pub fn add_no_store_headers(resp: &mut Response) {
+    let headers = resp.headers_mut();
+    apply_json_security_headers(headers);
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+}
+
 #[cfg(test)]
 mod tests {
-    use axum::http::HeaderValue;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse as _;
     use rstest::rstest;
 
     use super::*;
-    use crate::http_util::escape_html;
 
     #[test]
     fn content_disposition_encodes_rfc5987_and_blocks_header_injection() {
@@ -174,14 +195,6 @@ mod tests {
                 "attachment; filename=\"{0}.pdf\"; filename*=UTF-8''{0}.pdf",
                 "a".repeat(251)
             )
-        );
-    }
-
-    #[test]
-    fn escape_html_escapes_all_five_metacharacters() {
-        assert_eq!(
-            escape_html(r#"<script>alert("x" & 'y')</script>"#),
-            "&lt;script&gt;alert(&quot;x&quot; &amp; &#x27;y&#x27;)&lt;/script&gt;"
         );
     }
 
@@ -267,5 +280,60 @@ mod tests {
             "паспорт 2026.pdf"
         );
         assert_eq!(decode_header_filename("100% done.pdf"), "100% done.pdf");
+    }
+
+    #[test]
+    fn apply_json_security_headers_sets_expected_values() {
+        let mut headers = HeaderMap::new();
+        apply_json_security_headers(&mut headers);
+        assert_eq!(
+            headers
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            headers
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            headers
+                .get(header::REFERRER_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
+        );
+        assert!(headers.get(header::PRAGMA).is_none());
+    }
+
+    #[test]
+    fn add_no_store_headers_includes_pragma() {
+        let mut resp = StatusCode::OK.into_response();
+        add_no_store_headers(&mut resp);
+        assert_eq!(
+            resp.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::PRAGMA)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache")
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::REFERRER_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
+        );
     }
 }

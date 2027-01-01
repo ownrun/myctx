@@ -64,6 +64,7 @@ use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
 use crate::http::{ApiErr, ApiResult, api_error, api_json, parse_json, parse_uuid};
 use crate::session::Session;
+use crate::session::web_session_auth_user;
 
 /// Less than the limit of the route, so that the person gets an answer for each mail.
 const MOVE_BACK_TIME: Duration = Duration::from_secs(90);
@@ -769,15 +770,6 @@ async fn delete_api_connected_account(
     }
     invalidate_feed_cache(&state, session.user_id);
     Ok(api_json(StatusCode::OK, &DeletedResponse { deleted: true }))
-}
-
-pub(crate) fn web_session_auth_user(session: &WebSessionUser) -> AuthUser {
-    AuthUser {
-        caller: session
-            .caller()
-            .with_credential_id(Some(session.session_id.to_string())),
-        db_role: session.db_role.clone(),
-    }
 }
 
 #[cfg(test)]

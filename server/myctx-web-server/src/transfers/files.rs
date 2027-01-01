@@ -224,7 +224,6 @@ fn apply_content_file_headers(
     mime_type: &str,
     disposition: ContentFileDisposition,
     content_length: u64,
-    accept_ranges: bool,
     etag: Option<&str>,
 ) {
     let (inline, effective_mime) = match disposition {
@@ -244,9 +243,7 @@ fn apply_content_file_headers(
 
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(content_length));
 
-    if accept_ranges {
-        headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    }
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 
     apply_file_cache_headers(headers, etag);
     disposition.apply_framing(headers);
@@ -339,7 +336,6 @@ async fn get_api_content_file(
                 &mime,
                 disposition,
                 len,
-                true,
                 etag.as_deref(),
             );
         })
