@@ -294,7 +294,7 @@ pub async fn who_may_change_a_mailbox(env: &TestServer) -> Result<()> {
     let told = refused(&jwt, &one, "ACCOUNT_NOT_ALLOWED")
         .await?
         .to_string();
-    assert!(told.contains("orient.console_pages"), "{told}");
+    assert!(told.contains("open the page of this account"), "{told}");
     let explained = async || -> Result<Value> {
         let list = alice.get_json("/api/connected-accounts").await?;
         Ok(list["connected_accounts"][0]["changes_explained"].clone())

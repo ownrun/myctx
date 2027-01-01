@@ -1,6 +1,5 @@
 //! Invites that let somebody sign in to an account that an administrator made.
 
-use anyhow::Context as _;
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
 use myctx_types::{OidcEmail, TokenHash, UserId};
@@ -19,7 +18,7 @@ pub struct InviteSummary {
 pub async fn find_pending_invite(
     pools: &DbPools,
     token_hash: &TokenHash,
-) -> anyhow::Result<Option<InviteSummary>> {
+) -> Result<Option<InviteSummary>, ServiceError> {
     let row = sqlx::query(
         "SELECT u.username, u.display_name, i.allowed_issuer, i.expires_at
          FROM mcp.user_invites i
@@ -33,7 +32,7 @@ pub async fn find_pending_invite(
     .bind(token_hash.to_bytes())
     .fetch_optional(pools.system())
     .await
-    .context("failed querying mcp.user_invites")?;
+    .map_err(from_sqlx)?;
 
     Ok(row.map(|r| InviteSummary {
         username: r.get("username"),

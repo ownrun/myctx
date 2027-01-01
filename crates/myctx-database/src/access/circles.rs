@@ -96,7 +96,7 @@ impl MemberScope<'_> {
     fn not_found_msg(self) -> &'static str {
         match self {
             Self::Circle(_) => "Member not found in circle.",
-            Self::Document(_) => "Member does not have direct access to this document.",
+            Self::Document(_) => "It is not shared with this person directly.",
         }
     }
 }
@@ -984,7 +984,7 @@ async fn fetch_document_access_meta(
     .fetch_optional(&mut **tx)
     .await
     .map_err(from_sqlx)?
-    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Document not found."))?;
+    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Not found."))?;
     Ok((row.opt_timestamp("archived_at"), row.get("my_access")))
 }
 
@@ -1129,21 +1129,15 @@ pub(super) async fn shared_with_member(
     .transpose()
 }
 
+/// The caller has checked that the person owns the record.
 pub(super) async fn add_member(
     tx: &mut UserTx,
     document_id: RecordUuid,
     member: &Username,
     role: AclRole,
 ) -> Result<(), ServiceError> {
-    require_document_owner(
-        tx,
-        document_id,
-        "Only a document owner can share a document with another user.",
-        Some("Archived documents cannot be shared; restore the document first."),
-    )
-    .await?;
     let target_user_id =
-        resolve_enabled_user_id(tx, member, "Target member does not exist or is disabled.").await?;
+        resolve_enabled_user_id(tx, member, "The person does not exist or is disabled.").await?;
 
     sqlx::query(
         "INSERT INTO context.record_members (record_id, user_id, role) VALUES ($1::uuid, $2, $3)",
@@ -1155,7 +1149,7 @@ pub(super) async fn add_member(
     .await
     .map_err(taken(
         "record_members_pkey",
-        "Member already has direct access on this document.",
+        "It is already shared with this person.",
     ))?;
 
     Ok(())
@@ -1172,7 +1166,7 @@ pub(super) async fn change_member_role(
     require_document_owner(
         tx,
         document_id,
-        "Only a document owner can change document member roles.",
+        "Only an owner can change what a person can do with it.",
         None,
     )
     .await?;
@@ -1182,32 +1176,24 @@ pub(super) async fn change_member_role(
         caller_user_id,
         member,
         new_role,
-        "Cannot demote another document owner; owners can only self-demote.",
-        "Only a document owner can change document member roles.",
+        "Nobody can demote another owner. Owners can only demote themselves.",
+        "Only an owner can change what a person can do with it.",
     )
     .await
 }
 
-/// The caller has called [`lock_approvals`].
+/// The caller has called [`lock_approvals`], and checked that the person owns the record.
 pub(super) async fn remove_member(
     tx: &mut UserTx,
     document_id: RecordUuid,
     member: &Username,
 ) -> Result<(), ServiceError> {
-    require_document_owner(
-        tx,
-        document_id,
-        "Only a document owner can remove document members.",
-        None,
-    )
-    .await?;
-
     let scope = MemberScope::Document(document_id);
     let (target_user_id, current_role) = load_scoped_member(tx, scope, member).await?;
     if current_role.is_owner() {
         return Err(ServiceError::tool(
             ErrorCode::CannotModifyCoOwner,
-            "Cannot remove another document owner; owners can only leave voluntarily.",
+            "Nobody can remove another owner. Owners can only leave it themselves.",
         ));
     }
 
@@ -1225,8 +1211,8 @@ pub(super) async fn remove_member(
             scope,
             target_user_id,
             None,
-            "Cannot remove another document owner; owners can only leave voluntarily.",
-            "Only a document owner can remove document members.",
+            "Nobody can remove another owner. Owners can only leave it themselves.",
+            "Only an owner can stop sharing it.",
         )
         .await);
     }
@@ -1249,7 +1235,7 @@ pub(super) async fn leave(tx: &mut UserTx, document_id: RecordUuid) -> Result<()
     if del.rows_affected() == 0 {
         return Err(ServiceError::tool(
             ErrorCode::NotFound,
-            "You do not have a direct membership row on this document.",
+            "It is not shared with you directly.",
         ));
     }
 
@@ -1279,32 +1265,29 @@ pub(super) async fn require_circle_to_share(
     if circle_row.opt_timestamp("archived_at").is_some() {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            format!("Cannot link document to archived circle `{circle}`."),
+            format!(
+                "Circle `{circle}` is archived. Restore it before you share something with it."
+            ),
         ));
     }
     if circle_row.get::<i16, _>("circle_access") < 2 {
         return Err(ServiceError::tool(
             ErrorCode::WriteAccessDenied,
-            format!("You need write or owner access in circle `{circle}` to link documents to it."),
+            format!(
+                "You need write or owner access in circle `{circle}` to share something with it."
+            ),
         ));
     }
     Ok(())
 }
 
+/// The caller has checked that the person owns the record.
 pub(super) async fn link_circle(
     tx: &mut UserTx,
     document_id: RecordUuid,
     circle: &CircleName,
     access: CircleAccess,
 ) -> Result<(), ServiceError> {
-    require_document_owner(
-        tx,
-        document_id,
-        "Only a document owner can link a document to a circle.",
-        Some("Archived documents cannot be linked to circles; restore the document first."),
-    )
-    .await?;
-
     require_circle_to_share(tx, circle).await?;
 
     sqlx::query(
@@ -1317,7 +1300,7 @@ pub(super) async fn link_circle(
     .await
     .map_err(taken(
         "record_circles_pkey",
-        "Document is already linked to this circle.",
+        "It is already shared with this circle.",
     ))?;
 
     Ok(())
@@ -1333,7 +1316,7 @@ pub(super) async fn change_circle_access(
     require_document_owner(
         tx,
         document_id,
-        "Only a document owner can update a circle link's access level.",
+        "Only an owner can change what a circle can do with it.",
         None,
     )
     .await?;
@@ -1353,12 +1336,12 @@ pub(super) async fn change_circle_access(
         return if shared_with_circle(tx, document_id, circle).await?.is_some() {
             Err(ServiceError::tool(
                 ErrorCode::OwnerAccessRequired,
-                "Only a document owner can update a circle link's access level.",
+                "Only an owner can change what a circle can do with it.",
             ))
         } else {
             Err(ServiceError::tool(
                 ErrorCode::NotFound,
-                format!("Document is not linked to circle `{circle}`."),
+                format!("It is not shared with circle `{circle}`."),
             ))
         };
     };
@@ -1387,24 +1370,20 @@ pub(super) async fn require_owner_of_either(
 fn not_yours_to_unlink(circle: &CircleName) -> ServiceError {
     ServiceError::tool(
         ErrorCode::OwnerAccessRequired,
-        format!(
-            "Only a document owner or an owner of circle `{circle}` can unlink this document from `{circle}`."
-        ),
+        format!("Only an owner of it or of circle `{circle}` can take it out of the circle."),
     )
 }
 
-/// The caller has called [`lock_approvals`].
+/// The caller has called [`lock_approvals`] and [`require_owner_of_either`].
 pub(super) async fn unlink_circle(
     tx: &mut UserTx,
     document_id: RecordUuid,
     circle: &CircleName,
 ) -> Result<(), ServiceError> {
-    require_owner_of_either(tx, document_id, circle).await?;
-
     if shared_with_circle(tx, document_id, circle).await?.is_none() {
         return Err(ServiceError::tool(
             ErrorCode::NotFound,
-            format!("Document is not linked to circle `{circle}`."),
+            format!("It is not shared with circle `{circle}`."),
         ));
     }
 
@@ -1422,7 +1401,7 @@ pub(super) async fn unlink_circle(
         } else {
             Err(ServiceError::tool(
                 ErrorCode::NotFound,
-                format!("Document is not linked to circle `{circle}`."),
+                format!("It is not shared with circle `{circle}`."),
             ))
         };
     }

@@ -498,6 +498,23 @@ async fn invite_for_one_provider_and_email(env: &TestServer) -> Result<()> {
             .send()
             .await
     };
+    // An invite that cannot be looked up may well be valid.
+    env.ephemeral_admin_pool
+        .execute("ALTER TABLE mcp.user_invites RENAME TO away")
+        .await?;
+    let open = srv
+        .http
+        .get(format!("{}/invite/{invite}", srv.server_url))
+        .send()
+        .await?;
+    assert_eq!(open.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        accept("second").await?.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    env.ephemeral_admin_pool
+        .execute("ALTER TABLE mcp.away RENAME TO user_invites")
+        .await?;
 
     // Wrong provider rejected with 403.
     assert_eq!(accept("rauthy").await?.status(), StatusCode::FORBIDDEN);

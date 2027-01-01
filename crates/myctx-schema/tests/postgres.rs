@@ -13,7 +13,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use myctx_admin::database::{DatabaseUrl, RevertArgs, cmd_revert, connect};
 use myctx_test_database::{
-    TestDatabase, begin_role_tx, describe, exclusive, irreversible, isolated,
+    TestDatabase, begin_role_tx, describe, exclusive, irreversible, isolated, until_blocked,
 };
 use percent_encoding::percent_decode_str;
 use rstest::rstest;
@@ -104,18 +104,6 @@ async fn sql(#[files("sql/*/*.tests/*.sql")] file: PathBuf) -> Result<()> {
         Ok(())
     })
     .await
-}
-
-async fn until_blocked(admin: &sqlx::PgPool) -> sqlx::Result<()> {
-    while !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT FROM pg_stat_activity
-         WHERE datname = current_database()
-           AND (cardinality(pg_blocking_pids(pid)) > 0 OR wait_event = 'PgSleep'))",
-    )
-    .fetch_one(admin)
-    .await?
-    {}
-    Ok(())
 }
 
 async fn commit_once_blocked(

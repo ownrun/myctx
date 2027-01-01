@@ -8,7 +8,9 @@ use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid as _, RowValidated as _};
 use myctx_test_database::isolated;
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, SpaceName, UserId};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use tokio::io::copy_bidirectional;
+use tokio::net::{TcpListener, TcpStream};
 
 use crate::{caller, connect, in_console};
 
@@ -165,6 +167,45 @@ async fn a_transaction_has_the_rights_of_who_asks_and_no_others() -> Result<()> 
         assert!(refused(pools.begin_old_contents_read_tx(&worker).await));
         assert!(refused(pools.begin_old_contents_write_tx(&worker).await));
         pools.close().await;
+        Ok(())
+    })
+    .await
+}
+
+/// PostgreSQL may have saved it, so nobody may hear "Please retry", or a new document is there twice.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_lost_commit_does_not_ask_to_repeat_it() -> Result<()> {
+    isolated(async |db| {
+        let server: PgConnectOptions = db.prepare().await?.parse()?;
+        let proxy = TcpListener::bind("127.0.0.1:0").await?;
+        let through = server
+            .clone()
+            .host("127.0.0.1")
+            .port(proxy.local_addr()?.port());
+        let connection = tokio::spawn(async move {
+            let (mut client, _) = proxy.accept().await?;
+            let mut server = TcpStream::connect((server.get_host(), server.get_port())).await?;
+            copy_bidirectional(&mut client, &mut server).await
+        });
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(through)
+            .await?;
+        let time = Duration::from_secs(5);
+        let pools = DbPools::from_pools(pool.clone(), pool, time, time);
+        let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
+        let tx = pools.begin_write_tx(&in_console(alice)).await?;
+        connection.abort();
+        assert!(connection.await.is_err_and(|err| err.is_cancelled()));
+        let lost = tx
+            .commit()
+            .await
+            .err()
+            .context("saved without a connection")?;
+        assert_eq!(lost.code(), ErrorCode::QueryTimeout);
+        let text = lost.public_message();
+        assert!(text.contains("not known if this was saved"), "{text}");
         Ok(())
     })
     .await

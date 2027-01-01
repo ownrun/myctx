@@ -140,6 +140,20 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
     }
 }
 
+/// If PostgreSQL itself refuses a commit, nothing was saved. If the connection breaks, nobody knows.
+pub(crate) fn from_commit(err: sqlx::Error) -> ServiceError {
+    match err {
+        sqlx::Error::Io(err) => {
+            tracing::error!(error = %err, "the connection to the database broke during a commit");
+            ServiceError::Unavailable(
+                "The connection to the database broke at the end, so it is not known if this was saved. Look first, before you do it again."
+                    .into(),
+            )
+        }
+        err => from_sqlx(err),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Read as _;

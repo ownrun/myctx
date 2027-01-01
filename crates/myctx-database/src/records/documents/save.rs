@@ -392,7 +392,7 @@ pub async fn upsert_document(
                     if sensitive && !before.get::<bool, _>("sensitive") {
                         return Err(ServiceError::tool_with_details(
                             ErrorCode::InvalidInput,
-                            "Nothing was saved. This external_key names a document that is not sensitive. Mark it first with `manage_record` (`mark_sensitive`).",
+                            "Nothing was saved. This external_key names a document that is not sensitive. Mark it as sensitive first.",
                             json!({ "document_id": id, "revision": before.get::<i32, _>("revision") }),
                         ));
                     }

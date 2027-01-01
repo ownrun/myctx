@@ -542,6 +542,20 @@ pub async fn on_demand_email(
             .contains("123 Main St")
     );
 
+    // To attach something needs the right for files, and the assistant hears that it is missing.
+    let no_files =
+        env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read context:write vault:read")?;
+    let attach = json!({
+        "items": [scan], "link_to_id": dossier_id, "link_relation": "attachment", "reason": "test"
+    });
+    env.tool_err(
+        &no_files,
+        "import_connected_items",
+        attach,
+        "INSUFFICIENT_SCOPE",
+    )
+    .await?;
+
     let pl_imp = env
         .tool_ok(
             alice_jwt,

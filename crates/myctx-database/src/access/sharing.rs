@@ -321,14 +321,13 @@ async fn share(
             access.level(),
         ),
     };
-    if let Some(now) = now {
-        let raises = now < wanted;
-        // Changing something archived needs a restore first, but repeating what is so already does not.
-        let archived = raises.then_some(ARCHIVED);
-        circles::require_document_owner(tx, document_id, ONLY_OWNERS_SHARE, archived).await?;
-        if !raises {
-            return Ok(if now > wanted { Done::Kept } else { Done::Same });
-        }
+    // Changing something archived needs a restore first, but repeating what is so already does not.
+    let archived = now.is_none_or(|now| now < wanted).then_some(ARCHIVED);
+    circles::require_document_owner(tx, document_id, ONLY_OWNERS_SHARE, archived).await?;
+    match now {
+        Some(now) if now > wanted => return Ok(Done::Kept),
+        Some(now) if now == wanted => return Ok(Done::Same),
+        _ => {}
     }
     match with {
         // Raising a role needs the same as sharing.

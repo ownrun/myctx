@@ -486,6 +486,11 @@ async fn sharing_at_once() -> Result<()> {
 }
 
 #[tokio::test]
+async fn only_an_owner_can_share() -> Result<()> {
+    with_server(sharing::only_an_owner_can_share).await
+}
+
+#[tokio::test]
 async fn asking_for_a_change() -> Result<()> {
     with_server(async |env| sharing::asking_for_a_change(env).await).await
 }

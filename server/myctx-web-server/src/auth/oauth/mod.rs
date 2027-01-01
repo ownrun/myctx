@@ -374,6 +374,15 @@ async fn backchannel_logout(
 // Self-Service Invite Redemption (`/invite/{token}`, `POST /invite/accept`)
 // ============================================================================
 
+/// The invite may well be valid.
+fn invite_unavailable() -> Response {
+    error_html_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Try again",
+        "Could not open the invite. Please open its link again in a moment.",
+    )
+}
+
 async fn invite_get(
     State(SignInState { options, oauth }): State<SignInState>,
     Path(token): Path<SecretText>,
@@ -396,11 +405,7 @@ async fn invite_get(
         }
         Err(err) => {
             tracing::error!(error = %err, "failed checking invite status");
-            return error_html_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Server error",
-                "Unable to load invite details.",
-            );
+            return invite_unavailable();
         }
     };
 
@@ -513,11 +518,7 @@ async fn invite_accept(
         }
         Err(err) => {
             tracing::error!(error = %err, "failed checking invite on accept");
-            return attach_clear(error_html_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Server error",
-                "Unable to process invite.",
-            ));
+            return attach_clear(invite_unavailable());
         }
     };
 
