@@ -120,7 +120,7 @@ pub async fn run_models(pool: &PgPool, action: &ModelAction, profiles: &Profiles
             let provider = profiles.get(name).context("unknown deployment profile")?;
             let key = provider.model_key()?;
             let dimensions = i32::try_from(provider.dimensions())?;
-            let trusted = provider.accepts_protected_inputs();
+            let trusted = provider.is_trusted_local();
             anyhow::ensure!(
                 sqlx::query_scalar::<_, bool>("SELECT to_regtype('public.vector') IS NOT NULL")
                     .fetch_one(&mut *tx)

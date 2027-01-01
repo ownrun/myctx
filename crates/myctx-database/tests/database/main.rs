@@ -4,6 +4,7 @@ mod auth;
 mod connected_accounts;
 mod errors;
 mod files;
+mod search;
 mod self_check;
 mod transactions;
 
