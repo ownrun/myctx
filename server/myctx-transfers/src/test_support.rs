@@ -8,11 +8,11 @@ use myctx_sealing::Keys;
 use myctx_test_basics::TestTempDir;
 use sqlx::postgres::PgPoolOptions;
 
-use crate::FilesState;
 use crate::options::FileOptions;
+use crate::{FileStore, FileTransfers};
 
 pub struct LocalFiles {
-    pub state: Arc<FilesState>,
+    pub transfers: Arc<FileTransfers>,
     _root: TestTempDir,
 }
 
@@ -46,12 +46,15 @@ pub fn local_files() -> anyhow::Result<LocalFiles> {
         Duration::from_secs(30),
     );
     let blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
-    let state = Arc::new(FilesState::new(
+    let transfers = Arc::new(FileTransfers::new(
         Arc::new(test_options()),
         Database::new(pools.clone(), Keys::default(), 3),
         pools,
         Keys::default(),
-        blobs,
+        FileStore::new(blobs),
     ));
-    Ok(LocalFiles { state, _root: root })
+    Ok(LocalFiles {
+        transfers,
+        _root: root,
+    })
 }

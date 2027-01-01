@@ -10,8 +10,8 @@ use myctx_types::{MultipartUploadStatus, UploadFilename, UploadUuid};
 
 use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};
+use crate::file_type::enforce_upload_mime_policy;
 use crate::multipart::types::{MultipartCaller, MultipartPartResponse};
-use crate::security::enforce_upload_mime_policy;
 
 /// How much of a part may arrive before its lease is extended again.
 const LEASE_HEARTBEAT_INTERVAL_BYTES: u64 = 4 * 1024 * 1024;

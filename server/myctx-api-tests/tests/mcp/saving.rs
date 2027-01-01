@@ -1474,7 +1474,7 @@ async fn verify_successive_edits(
 ) -> Result<()> {
     use myctx_database::db::DbPools;
     use myctx_server::{ServerComponents, build_app};
-    use myctx_transfers::FilesState;
+    use myctx_transfers::{FileStore, FileTransfers};
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::{Notify, Semaphore};
 
@@ -1514,12 +1514,12 @@ async fn verify_successive_edits(
         pools: pools.clone(),
         keys: env.keys.clone(),
         oauth: env.oauth.clone(),
-        files: Arc::new(FilesState::new(
-            env.files.transfers.options().clone(),
+        transfers: Arc::new(FileTransfers::new(
+            env.transfers.options().clone(),
             database,
             pools,
             env.keys.clone(),
-            env.blobs.clone(),
+            FileStore::new(env.blobs.clone()),
         )),
         connected_accounts: None,
     })?;

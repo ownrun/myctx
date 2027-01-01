@@ -85,13 +85,13 @@ pub fn place_notice(replaces: bool, readers: &UploadReaders) -> String {
 /// `GET /u/{tok}`: HTML-escaped 1-file mobile upload page with per-request nonce-CSP JS.
 pub async fn get_upload_page(
     State(LinksState {
-        files: state,
+        transfers,
         database,
         ..
     }): State<LinksState>,
     Path(tok): Path<UploadToken>,
 ) -> Response {
-    let Some(cap) = (match state.links().get_upload(&tok).await {
+    let Some(cap) = (match transfers.links().get_upload(&tok).await {
         Ok(cap) => cap,
         Err(e) => return e.into_response(),
     }) else {
@@ -146,12 +146,12 @@ pub async fn get_upload_page(
 
     let script_nonce = SecretText::generate();
     let script_nonce = script_nonce.expose();
-    let max_bytes = state.transfers.options().max_blob_bytes;
+    let max_bytes = transfers.options().max_blob_bytes;
     let max_label = format_bytes(max_bytes);
     let remaining = cap.expires_at.duration_since(Timestamp::now());
-    let multipart_enabled = state.transfers.is_s3_default_store();
-    let upload_cutoff_bytes = state.transfers.default_upload_cutoff_bytes();
-    let strict_mime = state.transfers.options().multipart_strict_mime_allowlist;
+    let multipart_enabled = transfers.is_s3_default_store();
+    let upload_cutoff_bytes = transfers.default_upload_cutoff_bytes();
+    let strict_mime = transfers.options().multipart_strict_mime_allowlist;
 
     let escaped_tok = escape_html(tok.as_ref().expose());
 

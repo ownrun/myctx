@@ -32,13 +32,13 @@ use tracing::Instrument as _;
 
 use crate::capability::UploadToken;
 use crate::error::{UploadError, UploadErrorCode};
+use crate::file_type::extract_and_validate_filename;
 use crate::multipart::FileTransfers;
 use crate::multipart::UploadCompletion;
 use crate::multipart::types::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartStatusResponse,
     completed_parts, is_definite_business_rejection, plan_multipart_upload,
 };
-use crate::security::extract_and_validate_filename;
 
 /// The answer to the person does not depend on it, and the sweeper looks at the upload again.
 fn log_unsaved(upload_id: UploadUuid, saved: Result<bool, ServiceError>) {
@@ -106,7 +106,6 @@ impl FileTransfers {
         .with_secret_client(link.and_then(|link| link.caller.secret_client().cloned()));
         Ok(MultipartCaller {
             caller,
-            username: user.username,
             capability_token_hash: Some(provided_hash),
         })
     }

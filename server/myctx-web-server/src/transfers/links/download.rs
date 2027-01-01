@@ -4,10 +4,9 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::response::Response;
 use myctx_caller::ServiceError;
-use myctx_transfers::{DownloadCap, DownloadToken};
+use myctx_transfers::{DownloadCap, DownloadToken, FileTransfers};
 use myctx_types::VersionUuid;
 
-use super::FilesState;
 use crate::error::{HttpError, hide_reason};
 use crate::headers::build_content_disposition;
 use crate::transfers::download::{Download, ManagedBlob};
@@ -15,7 +14,7 @@ use crate::transfers::download::{Download, ManagedBlob};
 /// `GET`/`HEAD /f/raw`: programs send the link token in `Authorization`, so it never
 /// enters a URL. A person opens `/f/{id}` in the console router instead.
 pub async fn program_download(
-    State(state): State<Arc<FilesState>>,
+    State(transfers): State<Arc<FileTransfers>>,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
@@ -31,14 +30,17 @@ pub async fn program_download(
         )
         .into_response();
     };
-    match link(&state, &token).await {
-        Ok(cap) => serve_link(&state, cap, &headers, method == Method::HEAD).await,
+    match link(&transfers, &token).await {
+        Ok(cap) => serve_link(&transfers, cap, &headers, method == Method::HEAD).await,
         Err(err) => err.into_response(),
     }
 }
 
-async fn link(state: &FilesState, token: &DownloadToken) -> Result<DownloadCap, ServiceError> {
-    state
+async fn link(
+    transfers: &FileTransfers,
+    token: &DownloadToken,
+) -> Result<DownloadCap, ServiceError> {
+    transfers
         .links()
         .get_download(token)
         .await?
@@ -47,14 +49,14 @@ async fn link(state: &FilesState, token: &DownloadToken) -> Result<DownloadCap, 
 
 /// Recheck access and send the file. Callers must authenticate the request first.
 async fn serve_link(
-    state: &FilesState,
+    transfers: &FileTransfers,
     cap: DownloadCap,
     req_headers: &HeaderMap,
     is_head: bool,
 ) -> Response {
     // The link gives no right of its own. PostgreSQL decides again, also whether an approval is still in force.
     let file_id = cap.file_id;
-    let found = state.transfers.find_contents(&cap.caller, file_id).await;
+    let found = transfers.find_contents(&cap.caller, file_id).await;
     let contents = match hide_reason(found) {
         Ok(Some(contents)) => contents,
         Ok(None) => {
@@ -63,10 +65,7 @@ async fn serve_link(
         Err(err) => return err.into_response(),
     };
     let blob = ManagedBlob::of(&contents);
-    let request = match blob
-        .request(&state.transfers, req_headers, is_head, false)
-        .await
-    {
+    let request = match blob.request(transfers, req_headers, is_head, false).await {
         Ok(req) => req,
         Err(err) => return err.into_response(),
     };

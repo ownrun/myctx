@@ -31,7 +31,7 @@ use myctx_test_server::fixtures::{
 use myctx_test_server::fixtures::{shown, with_fixture};
 use myctx_test_stores::{MockS3Server, test_s3_credentials};
 use myctx_transfers::{
-    FileTransfers, FilesState, MultipartCaller, MultipartInitInput, UploadError, UploadErrorCode,
+    FileTransfers, MultipartCaller, MultipartInitInput, UploadError, UploadErrorCode,
 };
 use myctx_types::{
     BlobPutResult, BlobRef, EffectiveScopes, RecordPrefix, RecordUuid, StoreName, TokenHash,
@@ -194,21 +194,20 @@ recipients = ["{pub1}", "{pub_recovery}"]
         env.keys.clone(),
         config.server.trash_days,
     );
-    let files = Arc::new(FilesState::with_registry(
+    let transfers = Arc::new(FileTransfers::with_registry(
         Arc::new(file_options(&config)),
         database.clone(),
         env.pools.clone(),
         env.keys.clone(),
         registry.clone(),
     ));
-    let transfers = files.transfers.clone();
     let app = build_app(ServerComponents {
         config: config.clone(),
         database,
         pools: env.pools.clone(),
         keys: env.keys.clone(),
         oauth,
-        files,
+        transfers: transfers.clone(),
         connected_accounts: None,
     })?;
 
@@ -2661,7 +2660,6 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     let alice_caller = MultipartCaller {
         caller: Caller::new(env.alice_id, EffectiveScopes::console_full(), "console"),
-        username: myctx_types::Username::parse(&env.alice_role)?,
         capability_token_hash: None,
     };
     let up_r2_typed = myctx_types::UploadUuid::from_non_nil(up_r2)?;
@@ -3207,7 +3205,7 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         .await?;
     let timeout = Duration::from_secs(10);
     let pools = DbPools::from_pools(one.clone(), one, timeout, timeout);
-    let files = FilesState::with_registry(
+    let transfers = Arc::new(FileTransfers::with_registry(
         srv.transfers.options().clone(),
         Database::new(
             pools.clone(),
@@ -3217,17 +3215,13 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         pools,
         env.keys.clone(),
         srv.registry.clone(),
-    );
+    ));
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     let caller = MultipartCaller {
         caller: Caller::new(env.alice_id, EffectiveScopes::console_full(), "claude-mcp"),
-        username: myctx_types::Username::parse(&env.alice_role)?,
         capability_token_hash: None,
     };
-    files
-        .transfers
-        .complete_upload(&caller, upload.parse()?)
-        .await?;
+    transfers.complete_upload(&caller, upload.parse()?).await?;
     Ok(())
 }
 
@@ -3237,7 +3231,7 @@ async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<
     options.multipart_session_ttl = Duration::from_hours(3);
     options.max_open_uploads_per_user = 2;
     options.multipart_strict_mime_allowlist = true;
-    let files = FilesState::with_registry(
+    let transfers = FileTransfers::with_registry(
         Arc::new(options),
         Database::new(
             env.pools.clone(),
@@ -3251,11 +3245,10 @@ async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     let caller = MultipartCaller {
         caller: Caller::new(env.alice_id, EffectiveScopes::console_full(), "console"),
-        username: myctx_types::Username::parse(&env.alice_role)?,
         capability_token_hash: None,
     };
     let start = || {
-        files.transfers.init_upload(
+        transfers.init_upload(
             &caller,
             MultipartInitInput {
                 place: UploadPlace::New {
@@ -3288,8 +3281,7 @@ async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<
 
     let text = futures_util::stream::iter([Ok(b"not a type of the list".as_slice().into())]);
     assert!(matches!(
-        files
-            .transfers
+        transfers
             .upload_part_stream(&caller, first.upload_id, 1, text)
             .await,
         Err(UploadError::App(ServiceError::WrongFileType(_)))

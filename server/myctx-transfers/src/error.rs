@@ -1,9 +1,6 @@
 use myctx_caller::ServiceError;
 use myctx_types::blob::BlobError;
-use myctx_types::{
-    AuditReasonError, MimeTypeError, RecordTextError, Sha256HexError, UploadFilenameError,
-    ValidationError,
-};
+use myctx_types::{AuditReasonError, RecordTextError};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -108,37 +105,17 @@ impl From<BlobError> for UploadError {
     }
 }
 
-impl From<std::io::Error> for UploadError {
-    fn from(err: std::io::Error) -> Self {
-        Self::App(ServiceError::Io(err))
+impl From<AuditReasonError> for UploadError {
+    fn from(err: AuditReasonError) -> Self {
+        Self::App(ServiceError::from(err))
     }
 }
 
-impl From<ValidationError> for UploadError {
-    fn from(err: ValidationError) -> Self {
-        Self::App(ServiceError::Validation(err))
+impl From<RecordTextError> for UploadError {
+    fn from(err: RecordTextError) -> Self {
+        Self::App(ServiceError::from(err))
     }
 }
-
-macro_rules! impl_from_validation_error {
-    ($($err:ty),* $(,)?) => {
-        $(
-            impl From<$err> for UploadError {
-                fn from(err: $err) -> Self {
-                    Self::App(ServiceError::from(err))
-                }
-            }
-        )*
-    };
-}
-
-impl_from_validation_error!(
-    AuditReasonError,
-    RecordTextError,
-    MimeTypeError,
-    Sha256HexError,
-    UploadFilenameError,
-);
 
 #[cfg(test)]
 mod tests {

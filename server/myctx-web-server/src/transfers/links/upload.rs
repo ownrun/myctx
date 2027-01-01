@@ -13,16 +13,14 @@ use myctx_database::Database;
 use myctx_database::records::files::contents::UploadedFileResult;
 use myctx_database::records::quotas::{UploadBudget, upload_budget};
 use myctx_transfers::{
-    FileStore, ReservedUpload, Staged, UploadToken, extract_and_validate_filename, format_bytes,
-    resolve_upload_mime,
+    FileStore, FileTransfers, ReservedUpload, Staged, UploadToken, extract_and_validate_filename,
+    format_bytes, resolve_upload_mime,
 };
 use myctx_types::{MimeType, RecordText, UploadFilename};
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 
-use super::{
-    FilesState, LinksState, apply_interstitial_headers, html_error_page, upload_error_response,
-};
+use super::{LinksState, apply_interstitial_headers, html_error_page, upload_error_response};
 use crate::error::HttpError;
 use crate::headers::{decode_header_filename, verify_same_origin};
 use crate::http_util::apply_json_security_headers;
@@ -77,7 +75,7 @@ fn track_progress(body: Body) -> (Body, impl FnMut() -> bool) {
 /// `POST /u/{tok}`: 2-phase locked streaming multipart upload (1 file max, O(1) RAM for `blob_dir`).
 pub async fn post_upload_file(
     State(LinksState {
-        files: state,
+        transfers,
         database,
         public_base_url,
     }): State<LinksState>,
@@ -94,13 +92,14 @@ pub async fn post_upload_file(
 
     let (parts, body) = request.into_parts();
     let (body, progress) = track_progress(body);
-    let multipart = match Multipart::from_request(Request::from_parts(parts, body), &state).await {
-        Ok(form) => form,
-        Err(err) => return err.into_response(),
-    };
+    let multipart =
+        match Multipart::from_request(Request::from_parts(parts, body), &transfers).await {
+            Ok(form) => form,
+            Err(err) => return err.into_response(),
+        };
     // Validate and atomically lock the upload token BEFORE acquiring `transfer_semaphore`
     // so unauthenticated bogus-token floods can never starve legitimate transfers.
-    let reservation = match state.reserve_upload(&tok).await {
+    let reservation = match transfers.reserve_upload(&tok).await {
         Ok(c) => c,
         Err(ServiceError::NotFound(msg)) => {
             return html_error_page(StatusCode::NOT_FOUND, "Link expired", &msg);
@@ -114,8 +113,14 @@ pub async fn post_upload_file(
     let result = match reservation
         .run_with_progress(
             async {
-                let _permit = state.transfers.acquire().await?;
-                upload_from_link(&state, &database, &reservation, LinkBody::Form(multipart)).await
+                let _permit = transfers.acquire().await?;
+                upload_from_link(
+                    &transfers,
+                    &database,
+                    &reservation,
+                    LinkBody::Form(multipart),
+                )
+                .await
             },
             progress,
         )
@@ -187,7 +192,7 @@ code{{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}}
 /// `201 Created` JSON metadata.
 pub async fn put_upload_raw(
     State(LinksState {
-        files: state,
+        transfers,
         database,
         ..
     }): State<LinksState>,
@@ -196,13 +201,13 @@ pub async fn put_upload_raw(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    raw_upload(&state, &database, &tok, query, headers, body)
+    raw_upload(&transfers, &database, &tok, query, headers, body)
         .await
         .unwrap_or_else(HttpError::into_response)
 }
 
 async fn raw_upload(
-    state: &FilesState,
+    transfers: &FileTransfers,
     database: &Database,
     tok: &UploadToken,
     query: RawUploadQuery,
@@ -217,12 +222,12 @@ async fn raw_upload(
 
     let (body, progress) = track_progress(body);
     let input = LinkBody::raw(&headers, query, body)?;
-    let _permit = state.transfers.acquire().await?;
-    let reservation = state.reserve_upload(tok).await?;
+    let _permit = transfers.acquire().await?;
+    let reservation = transfers.reserve_upload(tok).await?;
 
     let result = reservation
         .run_with_progress(
-            upload_from_link(state, database, &reservation, input),
+            upload_from_link(transfers, database, &reservation, input),
             progress,
         )
         .await?;
@@ -300,7 +305,7 @@ impl LinkBody {
 /// Both single-use link formats authorize before reading bytes and keep the
 /// storage lock through publication. Only a committed upload consumes the link.
 async fn upload_from_link(
-    state: &FilesState,
+    transfers: &FileTransfers,
     database: &Database,
     reservation: &ReservedUpload<'_>,
     input: LinkBody,
@@ -308,11 +313,11 @@ async fn upload_from_link(
     let cap = reservation.cap();
     cap.place.preflight(database, &cap.caller).await?;
     let budget = upload_budget(database, &cap.caller, (&cap.place).into()).await?;
-    let maximum = state.transfers.options().max_blob_bytes;
+    let maximum = transfers.options().max_blob_bytes;
     let limit = budget.file_limit(maximum);
     let (file, default_reason) = match input {
         LinkBody::Form(multipart) => (
-            parse_and_stage_gateway_multipart(state.transfers.store(), multipart, budget, maximum)
+            parse_and_stage_gateway_multipart(transfers.store(), multipart, budget, maximum)
                 .await?,
             "Mobile file upload",
         ),
@@ -323,7 +328,7 @@ async fn upload_from_link(
             description,
         } => {
             let (filename, mime_type, staged) = stage_raw_body_stream(
-                state.transfers.store(),
+                transfers.store(),
                 body,
                 filename.as_str(),
                 mime_type.as_deref(),

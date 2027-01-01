@@ -34,7 +34,7 @@ use myctx_connector_host::{ConnectedAccountsHandle, Connections};
 use myctx_database::Database;
 use myctx_identity::OAuthState;
 use myctx_search::Search;
-use myctx_transfers::{FileTransfers, FilesState};
+use myctx_transfers::FileTransfers;
 
 pub use self::app::router;
 pub use self::health::{Readiness, ReadyCheck};
@@ -47,7 +47,7 @@ pub struct WebServer<M> {
     pub database: Database,
     pub connections: Connections,
     pub oauth: Arc<OAuthState>,
-    pub files: Arc<FilesState>,
+    pub transfers: Arc<FileTransfers>,
     /// Without it, connected accounts are off.
     pub connected_accounts: Option<ConnectedAccountsHandle>,
     /// Answers assistants at `/mcp`. Requests without a token only get this far if the list of tools is public.

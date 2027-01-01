@@ -31,7 +31,7 @@ use myctx_test_basics::TestTempDir;
 use myctx_test_database::{
     TestDatabase, begin_role_tx, enroll_embeddings, isolated, new_data_key, store_blob,
 };
-use myctx_transfers::FilesState;
+use myctx_transfers::{FileStore, FileTransfers};
 use myctx_types::{
     BlobPutResult, BlobRef, EmbeddingProfile, FILE_EXTRACTOR_VERSION, RecordUuid, Sha256Hex,
     StoreId, UserId,
@@ -260,7 +260,7 @@ pub struct TestServer {
     pub oauth: Arc<OAuthState>,
     pub rauthy: MockRauthy,
     pub paperless_url: String,
-    pub files: Arc<FilesState>,
+    pub transfers: Arc<FileTransfers>,
     pub blobs: Arc<dyn BlobStore>,
     pub http: Client,
 }
@@ -395,7 +395,7 @@ allowed_private_hosts = ["127.0.0.1"]
         let blobs: Arc<dyn BlobStore> = registry.clone();
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let database = Database::new(pools.clone(), keys.clone(), config.server.trash_days);
-        let files = Arc::new(FilesState::with_registry(
+        let transfers = Arc::new(FileTransfers::with_registry(
             Arc::new(file_options(&config)),
             database.clone(),
             pools.clone(),
@@ -407,7 +407,7 @@ allowed_private_hosts = ["127.0.0.1"]
             database,
             pools.clone(),
             keys.clone(),
-            files.transfers.store().clone(),
+            transfers.store().clone(),
             mock_connectors(),
         ));
         let http = Client::builder()
@@ -437,7 +437,7 @@ allowed_private_hosts = ["127.0.0.1"]
                 oauth,
                 rauthy,
                 paperless_url,
-                files,
+                transfers,
                 blobs,
                 http,
             },
@@ -700,12 +700,12 @@ allowed_private_hosts = ["127.0.0.1"]
             config.server.trash_days,
         );
         build_app(ServerComponents {
-            files: Arc::new(FilesState::new(
+            transfers: Arc::new(FileTransfers::new(
                 Arc::new(file_options(&config)),
                 database.clone(),
                 self.pools.clone(),
                 self.keys.clone(),
-                self.blobs.clone(),
+                FileStore::new(self.blobs.clone()),
             )),
             config,
             database,

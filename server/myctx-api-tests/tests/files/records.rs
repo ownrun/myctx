@@ -11,8 +11,7 @@ use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, build_multipart_body, count_disk_blobs,
     json_str, protect, shown,
 };
-use myctx_transfers::upload::commit_direct_upload;
-use myctx_transfers::{UploadState, UploadToken};
+use myctx_transfers::{UploadState, UploadToken, publish_staged};
 use myctx_types::{
     ApprovalTime, EffectiveScopes, RecordPrefix, RecordUuid, SpaceName, VersionUuid,
 };
@@ -557,7 +556,7 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
     assert!(!missing.to_string().contains("scan"));
 
     // The worker never reads the text of a sensitive file. It acts for the person, not the assistant.
-    let store = env.files.transfers.store();
+    let store = env.transfers.store();
     for (sensitive, pages) in [(true, None), (false, Some("by a person"))] {
         if !sensitive {
             alice.set_sensitive(&file.to_string(), false).await?;
@@ -922,8 +921,7 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
         })
     };
     let store = async |text: &'static str| {
-        env.files
-            .transfers
+        env.transfers
             .store()
             .stage(Box::pin(text.as_bytes()), text.len() as u64)
             .await
@@ -973,8 +971,7 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
     let expected_in_store = in_store + refusals.len();
     for (caller, place, code, text) in refusals {
         let stored = store(text).await?;
-        let refused =
-            commit_direct_upload(&env.files.transfers, caller, contents(place), stored).await;
+        let refused = publish_staged(&env.transfers, caller, contents(place), stored).await;
         assert_eq!(refused.err().map(|err| err.code()), Some(code), "{text}");
         assert_eq!(saved().await?, in_database, "{text}");
     }
@@ -988,7 +985,7 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
         .next()
         .context("token")?;
     let token = UploadToken::new(token.into());
-    let link = env.files.reserve_upload(&token).await?;
+    let link = env.transfers.reserve_upload(&token).await?;
     let stored = store("by a link").await?;
     let publish = link.publish(
         "late.txt".into(),
@@ -1001,7 +998,7 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
     assert_eq!(refused, Some(ErrorCode::VersionConflict));
     assert_eq!(saved().await?, in_database);
     let state = env
-        .files
+        .transfers
         .links()
         .get_upload(&token)
         .await?

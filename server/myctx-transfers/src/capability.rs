@@ -44,8 +44,6 @@ pub struct DownloadCap {
     pub file_id: VersionUuid,
     pub caller: Caller,
     pub db_role: DbRole,
-    pub issued_at: Timestamp,
-    pub expires_at: Timestamp,
 }
 
 /// 2-phase upload lock state preventing double-tap races while bounding retries.
@@ -74,7 +72,6 @@ pub struct UploadCap {
     pub place: UploadPlace,
     pub caller: Caller,
     pub db_role: DbRole,
-    pub issued_at: Timestamp,
     pub description: RecordText,
     pub reason: Option<AuditReason>,
     pub state: UploadState,
@@ -314,8 +311,6 @@ impl<'a> FileLinks<'a> {
             db_role: link.payload.role.clone(),
             caller: link.payload.into_caller(link.owner)?,
             file_id,
-            issued_at: link.issued_at,
-            expires_at: link.expires_at,
         }))
     }
 
@@ -338,7 +333,6 @@ impl<'a> FileLinks<'a> {
             place: payload.place,
             description,
             reason: payload.reason,
-            issued_at: link.issued_at,
             expires_at: link.expires_at,
             state: match link.outcome {
                 Some(UploadOutcome::Published) => UploadState::Consumed,

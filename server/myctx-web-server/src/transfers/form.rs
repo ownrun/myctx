@@ -6,10 +6,11 @@ use myctx_caller::ServiceError;
 use myctx_console_api::transfers::NewFileDetails;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::records::quotas::UploadBudget;
-use myctx_transfers::security::{
-    extract_and_validate_filename, format_bytes, resolve_and_enforce_upload_policy, sniff_mime,
+use myctx_transfers::{
+    FileStore, Staged, extract_and_validate_filename, format_bytes,
+    resolve_and_enforce_upload_policy,
 };
-use myctx_transfers::{FileStore, Staged};
+use myctx_types::mime::sniff_mime;
 use myctx_types::{AuditReason, RecordText, UploadFilename};
 use tokio_util::io::StreamReader;
 
@@ -230,7 +231,7 @@ pub struct MultipartUploadOpts<'a> {
     pub duplicate_file_message: &'static str,
 }
 
-/// Parsed and staged upload, ready for [`commit_direct_upload`].
+/// Parsed and staged upload, ready for [`publish_staged`].
 pub struct ParsedUpload {
     pub filename: String,
     pub mime_type: String,

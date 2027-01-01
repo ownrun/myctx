@@ -1,5 +1,5 @@
-use myctx_transfers::security::is_inline_preview_allowed;
 use myctx_types::PreviewKind;
+use myctx_types::mime::is_inline_preview_allowed;
 
 /// Files that the console shows as text.
 const TEXT_PREVIEW_MIMES: &[&str] = &[

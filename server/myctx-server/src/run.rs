@@ -14,7 +14,7 @@ use myctx_database::{Database, connected_accounts};
 use myctx_identity::OAuthState;
 use myctx_sealing::Keys;
 use myctx_search::options::EmbeddingMode;
-use myctx_transfers::{FileTransfers, FilesState};
+use myctx_transfers::FileTransfers;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
@@ -88,7 +88,7 @@ struct Runtime {
     keys: Keys,
     enabled_users: Vec<EnabledUser>,
     oauth: Arc<OAuthState>,
-    files: Arc<FilesState>,
+    transfers: Arc<FileTransfers>,
     sync: Option<Arc<ConnectedAccountSyncEngine>>,
 }
 
@@ -120,7 +120,7 @@ impl Runtime {
         let config = Arc::new(config);
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let database = Database::new(pools.clone(), keys.clone(), config.server.trash_days);
-        let files = Arc::new(FilesState::with_registry(
+        let transfers = Arc::new(FileTransfers::with_registry(
             Arc::new(file_options(&config)),
             database.clone(),
             pools.clone(),
@@ -133,7 +133,7 @@ impl Runtime {
                 database.clone(),
                 pools.clone(),
                 keys.clone(),
-                files.transfers.store().clone(),
+                transfers.store().clone(),
                 connectors(),
             )))
         } else {
@@ -146,7 +146,7 @@ impl Runtime {
             keys,
             enabled_users,
             oauth,
-            files,
+            transfers,
             sync,
         })
     }
@@ -163,7 +163,7 @@ impl Runtime {
         };
         jobs.spawn(extractor.run(
             pools.clone(),
-            self.files.transfers.store().clone(),
+            self.transfers.store().clone(),
             poll_interval,
             shutdown.clone(),
         ));
@@ -177,14 +177,13 @@ impl Runtime {
         }
         jobs.spawn(run_prune_loop(
             self.oauth.clone(),
-            self.files.transfers.clone(),
+            self.transfers.clone(),
             pools.clone(),
             Duration::from_secs(60),
             shutdown.clone(),
         ));
         jobs.spawn(
-            self.files
-                .transfers
+            self.transfers
                 .clone()
                 .run_background_sweeper(Duration::from_secs(3600), shutdown.clone()),
         );
@@ -271,7 +270,7 @@ pub async fn serve(
         keys,
         enabled_users,
         oauth,
-        files,
+        transfers,
         sync,
     } = runtime;
 
@@ -282,7 +281,7 @@ pub async fn serve(
         pools: pools.clone(),
         keys,
         oauth,
-        files,
+        transfers,
         connected_accounts: sync.clone().map(|sync| ConnectedAccountsHandle { sync }),
     })?;
 

@@ -12,7 +12,7 @@ use myctx_test_server::fixtures::{
     NewFile, TestServer, WebClient, assert_no_store_headers, header_str, json_arr, json_str,
     json_uuid,
 };
-use myctx_transfers::FilesState;
+use myctx_transfers::{FileStore, FileTransfers};
 use myctx_types::RecordUuid;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -1566,8 +1566,8 @@ async fn verify_preview_disabled_connected_accounts_and_triage_check(
     alice_cookie: &str,
 ) -> Result<()> {
     let blobs = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
-    let files = Arc::new(FilesState::new(
-        env.files.transfers.options().clone(),
+    let transfers = Arc::new(FileTransfers::new(
+        env.transfers.options().clone(),
         Database::new(
             env.pools.clone(),
             env.keys.clone(),
@@ -1575,7 +1575,7 @@ async fn verify_preview_disabled_connected_accounts_and_triage_check(
         ),
         env.pools.clone(),
         env.keys.clone(),
-        blobs,
+        FileStore::new(blobs),
     ));
     // Session verification uses the normal OAuth pool. A lazy console pool lets
     // us detect any additional profile lookup without relying on request timing.
@@ -1596,7 +1596,7 @@ async fn verify_preview_disabled_connected_accounts_and_triage_check(
         pools,
         keys: env.keys.clone(),
         oauth: env.oauth.clone(),
-        files,
+        transfers,
         connected_accounts: None,
     })?;
 
