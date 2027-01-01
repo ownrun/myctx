@@ -257,7 +257,7 @@ pub async fn run_gc_blobs_with_options(
                     let gc_store = S3EncryptedGcStore::open(
                         store_name.clone(),
                         s3_location(s3_cfg),
-                        &s3_cfg.credentials,
+                        s3_cfg.credentials()?,
                     )
                     .with_context(|| {
                         format!("gc-blobs failed initializing S3 GC handle for {store_name:?}")

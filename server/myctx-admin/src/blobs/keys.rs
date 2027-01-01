@@ -161,7 +161,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                     .context("--identity <path> is required with --recover-existing")?;
                 let bundle = Config::load_encrypted_store_for_inspect(&store_name)?;
                 let identities = read_identities("--identity", id_path, ClassicalKeys::Refused)?;
-                let outcome = finish_init(&stores::key_setup(&bundle), &identities).await?;
+                let outcome = finish_init(&stores::key_setup(&bundle)?, &identities).await?;
                 drop(identities);
                 if outcome.marker_created {
                     writeln!(
@@ -199,7 +199,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 None => load_store_identities(&store_name)?,
             };
             let outcome =
-                init_keys(&stores::key_setup(&bundle), verify_identities.as_ref()).await?;
+                init_keys(&stores::key_setup(&bundle)?, verify_identities.as_ref()).await?;
             let verified = verify_identities.is_some();
             drop(verify_identities);
             let verify_note = if verified {
@@ -227,7 +227,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             let bundle = Config::load_encrypted_store_for_inspect(&store_name)?;
             let classical_keys = bundle.target.encryption().recipient_policy.classical_keys();
             let identities = read_identities("--identity", &identity, classical_keys)?;
-            let outcome = inspect_key(&stores::key_setup(&bundle), gen_id, &identities).await?;
+            let outcome = inspect_key(&stores::key_setup(&bundle)?, gen_id, &identities).await?;
             drop(identities);
             let marker_note = match outcome.marker_initial_store_name {
                 Some(ref init_name) => {

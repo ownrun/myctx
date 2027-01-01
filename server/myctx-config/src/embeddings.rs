@@ -187,7 +187,7 @@ mod tests {
     )]
     #[case::token_is_a_number(
         "provider='bge-m3'\nhost='novita'\ntoken=7341",
-        "invalid token: must be a text in quotes"
+        r#"invalid token: must be a text in quotes or { secret = "name" }"#
     )]
     #[case::account(
         "provider='cloudflare'\naccount_id='DEMO boat'\ntoken='DEMO-token'",

@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
-use std::io::{ErrorKind, Read as _, Write as _};
-use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::fs::{self, File, TryLockError};
+use std::io::{self, ErrorKind, Read as _, Write as _};
+use std::path::{Path, PathBuf};
 
 use age::armor::ArmoredReader;
 use age::{DecryptError, Decryptor};
@@ -40,23 +39,20 @@ impl RawSecrets {
         crate::parse_toml(text).context("failed to parse what [secrets] has in it")
     }
 
-    pub(crate) fn key_wait(self, bind_addr: SocketAddr) -> Result<Option<KeyWait>> {
-        let Some(folder) = self.wait_for_key_in else {
+    pub(crate) fn key_folder(&self) -> Result<Option<KeyFolder>> {
+        let Some(path) = &self.wait_for_key_in else {
             return Ok(None);
         };
-        let encrypted = self
-            .encrypted
-            .context("[secrets] has wait_for_key_in, but nothing encrypted")?;
         anyhow::ensure!(
-            folder.is_dir(),
-            "the folder that wait_for_key_in in [secrets] names is missing: {}",
-            folder.display()
+            self.encrypted.is_some(),
+            "[secrets] has wait_for_key_in, but nothing encrypted"
         );
-        Ok(Some(KeyWait {
-            folder,
-            encrypted,
-            bind_addr,
-        }))
+        anyhow::ensure!(
+            path.is_dir(),
+            "the folder that wait_for_key_in in [secrets] names is missing: {}",
+            path.display()
+        );
+        Ok(Some(KeyFolder(path.clone())))
     }
 }
 
@@ -81,6 +77,10 @@ pub enum KeyUser {
     Worker,
 }
 
+impl KeyUser {
+    pub const ALL: [Self; 2] = [Self::Server, Self::Worker];
+}
+
 impl fmt::Display for KeyUser {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -90,74 +90,104 @@ impl fmt::Display for KeyUser {
     }
 }
 
-/// What a look for the key found. A file that was there is gone after it.
+/// The folder in which the key appears. Each program that waits has its own files there:
+///
+/// - `server.waiting` is locked while the server waits. The lock ends with the program, also after `kill -9`.
+/// - `server.key` is the key. When it is gone, the server has looked at it.
+/// - `server.refused` says why the server did not accept the last key.
 #[derive(Debug)]
-pub enum Delivered {
-    Nothing,
-    Refused(anyhow::Error),
-    Key(AgeIdentities),
-}
+pub struct KeyFolder(PathBuf);
 
-/// The program has the open part of the settings and waits until somebody brings the key.
-#[derive(Debug)]
-pub struct KeyWait {
-    folder: PathBuf,
-    encrypted: String,
-    pub bind_addr: SocketAddr,
-}
-
-impl KeyWait {
-    fn file(&self, user: KeyUser) -> PathBuf {
-        self.folder.join(format!("{user}.key"))
+impl KeyFolder {
+    fn file(&self, user: KeyUser, kind: &str) -> PathBuf {
+        self.0.join(format!("{user}.{kind}"))
     }
 
-    fn checked(&self, text: &SecretText) -> Result<AgeIdentities> {
-        let key = AgeIdentities::parse(text, ClassicalKeys::Refused)?;
-        decrypt(&self.encrypted, &key)?;
-        Ok(key)
+    /// Say that the program waits, until the answer is dropped.
+    pub fn start_waiting(&self, user: KeyUser) -> Result<File> {
+        let path = self.file(user, "waiting");
+        let wait = || {
+            let file = File::create(&path)?;
+            // Shared, so that only `is_waiting` is in the way, and that for a moment.
+            file.lock_shared()?;
+            io::Result::Ok(file)
+        };
+        wait().with_context(|| format!("cannot lock {}", path.display()))
     }
 
-    /// Take the key and delete its file. That tells whoever brought it that it arrived.
-    pub fn take(&self, user: KeyUser) -> Result<Delivered> {
-        let read = read_secret_file(&self.file(user));
-        if matches!(&read, Err(SecretFileError::Io(error)) if error.kind() == ErrorKind::NotFound) {
-            return Ok(Delivered::Nothing);
+    pub fn is_waiting(&self, user: KeyUser) -> Result<bool> {
+        let path = self.file(user, "waiting");
+        let file = match File::open(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            file => file.with_context(|| format!("cannot open {}", path.display()))?,
+        };
+        match file.try_lock() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(error)) => {
+                Err(error).with_context(|| format!("cannot lock {}", path.display()))
+            }
         }
-        // First of all, so that a wrong key does not stay there either.
-        self.withdraw(user)?;
-        Ok(read
+    }
+
+    /// If there is a key, use it and delete it, also a wrong one. Nothing if there is none.
+    pub fn take<T>(
+        &self,
+        user: KeyUser,
+        open: impl FnOnce(AgeIdentities) -> Result<T>,
+    ) -> Result<Option<Result<T>>> {
+        let read = read_secret_file(&self.file(user, "key"));
+        if matches!(&read, Err(SecretFileError::Io(error)) if error.kind() == ErrorKind::NotFound) {
+            return Ok(None);
+        }
+        let opened = read
             .map_err(anyhow::Error::from)
-            .and_then(|text| self.checked(&text))
-            .map_or_else(Delivered::Refused, Delivered::Key))
+            .and_then(|text| Ok(AgeIdentities::parse(&text, ClassicalKeys::Refused)?))
+            .and_then(open);
+        // Before the key is gone, because then `answer` looks for it.
+        let told = opened.as_ref().err().map_or(Ok(()), |error| {
+            fs::write(self.file(user, "refused"), format!("{error:#}"))
+        });
+        self.withdraw(user)?;
+        told.context("cannot say why the key was refused")?;
+        Ok(Some(opened))
     }
 
     /// Put the key where the program looks for it. It never sees half a key, because the file gets its name last.
     pub fn bring(&self, user: KeyUser, text: &SecretText) -> Result<()> {
-        self.checked(text)?;
+        delete(&self.file(user, "refused"))?;
         let mut file = tempfile::Builder::new()
             .prefix(".key")
-            .tempfile_in(&self.folder)
-            .with_context(|| format!("cannot write to {}", self.folder.display()))?;
+            .tempfile_in(&self.0)
+            .with_context(|| format!("cannot write to {}", self.0.display()))?;
         file.write_all(text.expose().as_bytes())?;
-        file.persist(self.file(user))?;
+        file.persist(self.file(user, "key"))?;
         Ok(())
     }
 
-    /// Whether the key is still there.
-    pub fn is_waiting_to_be_taken(&self, user: KeyUser) -> Result<bool> {
-        Ok(self.file(user).try_exists()?)
+    /// Whether the program accepted the key. Nothing while it has not looked at it.
+    pub fn answer(&self, user: KeyUser) -> Result<Option<Result<()>>> {
+        if self.file(user, "key").try_exists()? {
+            return Ok(None);
+        }
+        match fs::read_to_string(self.file(user, "refused")) {
+            Ok(reason) => Ok(Some(Err(anyhow::anyhow!(reason)))),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Some(Ok(()))),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Delete the key. Returns whether it was still there.
     pub fn withdraw(&self, user: KeyUser) -> Result<bool> {
-        let file = self.file(user);
-        match fs::remove_file(&file) {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-            Err(error) => {
-                Err(error).with_context(|| format!("cannot delete the key in {}", file.display()))
-            }
-        }
+        delete(&self.file(user, "key"))
+    }
+}
+
+fn delete(file: &Path) -> Result<bool> {
+    match fs::remove_file(file) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("cannot delete {}", file.display())),
     }
 }
 
@@ -219,8 +249,14 @@ encrypted = """
         assert_eq!(client_secret, Some("DEMO-login".into()));
 
         let missing = resolve(&settings(&encrypted, "{ secret = \"other\" }"), &key);
-        let shown = format!("{:#}", missing.err().context("a missing name was accepted")?);
-        assert!(shown.contains("client_secret") && !shown.contains("DEMO"), "{shown}");
+        let shown = format!(
+            "{:#}",
+            missing.err().context("a missing name was accepted")?
+        );
+        assert!(
+            shown.contains("client_secret") && !shown.contains("DEMO"),
+            "{shown}"
+        );
 
         let (other, _) = encrypted_for(SECRETS)?;
         let wrong = resolve(&settings(&encrypted, "{ secret = \"login\" }"), &other);
@@ -234,29 +270,59 @@ encrypted = """
         let (key, encrypted) = encrypted_for(SECRETS)?;
         let (other, _) = encrypted_for(SECRETS)?;
         let dir = tempfile::tempdir()?;
-        let wait = KeyWait {
-            folder: dir.path().into(),
-            encrypted,
-            bind_addr: ([127, 0, 0, 1], 0).into(),
-        };
+        let folder = KeyFolder(dir.path().into());
         let user = KeyUser::Server;
-        let file = wait.file(user);
-        assert!(matches!(wait.take(user)?, Delivered::Nothing));
+        let file = folder.file(user, "key");
+        let open = |key| decrypt(&encrypted, &key);
+        assert!(folder.take(user, open)?.is_none());
 
-        wait.bring(user, &key)?;
+        folder.bring(user, &key)?;
         assert_eq!(fs::metadata(&file)?.permissions().mode() & 0o777, 0o600);
-        assert!(matches!(wait.take(KeyUser::Worker)?, Delivered::Nothing));
-        assert!(matches!(wait.take(user)?, Delivered::Key(_)));
-        assert!(matches!(wait.take(user)?, Delivered::Nothing));
+        assert!(folder.take(KeyUser::Worker, open)?.is_none());
+        assert!(folder.answer(user)?.is_none());
+        assert!(
+            folder
+                .take(user, open)?
+                .is_some_and(|opened| opened.is_ok())
+        );
+        assert!(folder.answer(user)?.is_some_and(|answer| answer.is_ok()));
+        assert!(folder.take(user, open)?.is_none());
 
-        assert!(wait.bring(user, &other).is_err());
-        assert!(!file.try_exists()?);
-        ["DEMO", other.expose()].into_iter().try_for_each(|wrong| {
-            fs::write(&file, wrong)?;
-            fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
-            assert!(matches!(wait.take(user)?, Delivered::Refused(_)));
+        ["DEMO".into(), other].iter().try_for_each(|wrong| {
+            folder.bring(user, wrong)?;
+            assert!(
+                folder
+                    .take(user, open)?
+                    .is_some_and(|opened| opened.is_err())
+            );
             assert!(!file.try_exists()?);
+            let answer = folder.answer(user)?.context("no answer")?;
+            let shown = format!("{:#}", answer.err().context("a wrong key was accepted")?);
+            assert!(
+                !shown.contains("DEMO") && !shown.contains(wrong.expose()),
+                "{shown}"
+            );
             anyhow::Ok(())
-        })
+        })?;
+        folder.bring(user, &key)?;
+        assert!(folder.take(user, open)?.is_some());
+        assert!(
+            folder.answer(user)?.is_some_and(|answer| answer.is_ok()),
+            "the answer to an earlier key is still there"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_program_that_runs_waits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = KeyFolder(dir.path().into());
+        assert!(!folder.is_waiting(KeyUser::Server)?);
+        let waiting = folder.start_waiting(KeyUser::Server)?;
+        assert!(folder.is_waiting(KeyUser::Server)?);
+        assert!(!folder.is_waiting(KeyUser::Worker)?);
+        drop(waiting);
+        assert!(!folder.is_waiting(KeyUser::Server)?);
+        Ok(())
     }
 }

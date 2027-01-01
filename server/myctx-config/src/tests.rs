@@ -282,11 +282,11 @@ fn each_client_has_its_own_secret() -> Result<()> {
 )]
 #[case::number(
     "client_auth = \"client_secret_basic\"\nclient_secret = 7341",
-    "invalid auth.provider.client_secret: must be a text in quotes"
+    r#"invalid auth.provider.client_secret: must be a text in quotes or { secret = "name" }"#
 )]
 #[case::number_above_64_bits(
     "client_auth = \"client_secret_basic\"\nclient_secret = 73417341734173417341734",
-    "invalid auth.provider.client_secret: must be a text in quotes"
+    r#"invalid auth.provider.client_secret: must be a text in quotes or { secret = "name" }"#
 )]
 #[case::old_setting(
     "client_auth = \"client_secret_basic\"\nclient_secret_env = \"DEMO_VARIABLE\"",
@@ -300,7 +300,7 @@ fn a_wrong_client_secret_is_refused(#[case] client: &str, #[case] reason: &str) 
 #[case::missing("", "introspection_client_secret is required when introspect = true")]
 #[case::number(
     "introspection_client_secret = 7341",
-    "invalid auth.external_as.introspection_client_secret: must be a text in quotes"
+    r#"invalid auth.external_as.introspection_client_secret: must be a text in quotes or { secret = "name" }"#
 )]
 #[case::old_setting(
     "introspection_client_secret_env = \"DEMO_VARIABLE\"",
@@ -1244,11 +1244,15 @@ recipients = ["{pq}"]
     assert!(boot.store.encryption.store_id.is_none());
     assert!(boot.store.encryption.generations.is_empty());
     assert_eq!(
-        boot.store.credentials.access_key_id.as_ref().expose(),
+        boot.store.credentials()?.access_key_id.as_ref().expose(),
         "AKIAEXAMPLE"
     );
     assert_eq!(
-        boot.store.credentials.secret_access_key.as_ref().expose(),
+        boot.store
+            .credentials()?
+            .secret_access_key
+            .as_ref()
+            .expose(),
         "SECRETEXAMPLE"
     );
 
@@ -1293,7 +1297,10 @@ fn a_store_has_its_own_private_keys_before_the_shared_ones() -> anyhow::Result<(
 }
 
 #[rstest]
-#[case::number("7341", "invalid server.db_url: must be a text in quotes")]
+#[case::number(
+    "7341",
+    r#"invalid server.db_url: must be a text in quotes or { secret = "name" }"#
+)]
 #[case::empty("\"\"", "invalid server.db_url: it is empty")]
 fn a_wrong_address_of_the_database_is_refused(
     #[case] entered: &str,
@@ -1316,7 +1323,7 @@ fn the_login_of_an_s3_store_is_read_and_not_shown() -> Result<()> {
         "secret_access_key = \"DEMO-secret\"\nsession_token = \"DEMO-session\"",
     )?;
     let store = config.files.s3_store(&StoreName::try_new("myb2")?);
-    let login = &store.context("no store")?.credentials;
+    let login = store.context("no store")?.credentials()?;
     assert_eq!(login.access_key_id.as_ref().expose(), "AKIAEXAMPLE");
     assert_eq!(login.secret_access_key.as_ref().expose(), "DEMO-secret");
     let session = login.session_token.as_ref().context("no session")?;
@@ -1340,7 +1347,7 @@ fn the_login_of_an_s3_store_is_read_and_not_shown() -> Result<()> {
 #[case::number(
     "\"SECRETEXAMPLE\"",
     "7341",
-    "invalid files.stores.myb2.secret_access_key: must be a text in quotes"
+    r#"invalid files.stores.myb2.secret_access_key: must be a text in quotes or { secret = "name" }"#
 )]
 #[case::white_space(
     "\"SECRETEXAMPLE\"",

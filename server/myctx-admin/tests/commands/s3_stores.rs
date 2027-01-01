@@ -343,7 +343,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let probe_prefix = b2_boot_store.prefix.join_key("_qualify");
         qualify_s3_store(
             &stores::s3_location(&b2_boot_store).connection,
-            &b2_boot_store.credentials,
+            b2_boot_store.credentials()?,
             &probe_prefix,
         )
         .await?;
@@ -353,7 +353,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         );
 
         // Initialize gen 1 on myb2 and gen 1 on my_r2.
-        let b2_gen1 = init_keys(&stores::key_setup(&b2_boot), Some(&parsed_srv)).await?;
+        let b2_gen1 = init_keys(&stores::key_setup(&b2_boot)?, Some(&parsed_srv)).await?;
         assert_eq!(b2_gen1.gen_id.get(), 1);
 
         let r2_boot_toml = format!(
@@ -381,7 +381,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             bkt = mock_r2.bucket(),
         );
         let r2_boot = Config::from_toml_for_encrypted_keys_init(&r2_boot_toml, &myr2_name)?;
-        let r2_gen1 = init_keys(&stores::key_setup(&r2_boot), Some(&parsed_srv)).await?;
+        let r2_gen1 = init_keys(&stores::key_setup(&r2_boot)?, Some(&parsed_srv)).await?;
         assert_eq!(r2_gen1.gen_id.get(), 1);
 
         // Mint healthy gen 2 on myb2 right away so we have an unrelated healthy gen 2 during Playbook B!
@@ -441,7 +441,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let s3_b2_g12 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
             stores::s3_store(&b2_g12_store_cfg, &b2_cli_g12_enc.files)?,
-            &b2_g12_store_cfg.credentials,
+            b2_g12_store_cfg.credentials()?,
             &parsed_srv,
         )
         .await?;
@@ -449,7 +449,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let mut options = s3_b2_g12.options().clone();
         options.encryption.active_gen = b2_gen2.gen_id;
         let with_gen2 =
-            S3EncryptedBlobStore::open(myb2_name.clone(), options, &b2_g12_store_cfg.credentials, &parsed_srv)
+            S3EncryptedBlobStore::open(myb2_name.clone(), options, b2_g12_store_cfg.credentials()?, &parsed_srv)
                 .await?;
 
         // Seed:
@@ -700,7 +700,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let s3_b2_g123 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
             stores::s3_store(&b2_cli_g123.store, &b2_cli_g123.files)?,
-            &b2_cli_g123.store.credentials,
+            b2_cli_g123.store.credentials()?,
             &parsed_srv,
         )
         .await?;
@@ -931,7 +931,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let s3_b2_g23 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
             stores::s3_store(&b2_g23_store_cfg, &b2_cli_g23.files)?,
-            &b2_g23_store_cfg.credentials,
+            b2_g23_store_cfg.credentials()?,
             &parsed_srv,
         )
         .await?;
@@ -1384,7 +1384,7 @@ recipients = ["{pub_srv}"]
             bkt = mock_gc.bucket(),
         );
         let gc_boot = Config::from_toml_for_encrypted_keys_init(&gc_boot_toml, &gc_name)?;
-        let gc_gen1 = init_keys(&stores::key_setup(&gc_boot), Some(&parsed_srv)).await?;
+        let gc_gen1 = init_keys(&stores::key_setup(&gc_boot)?, Some(&parsed_srv)).await?;
         let gc_store_block = TestStore {
             name: "my_gc",
             mock: &mock_gc,

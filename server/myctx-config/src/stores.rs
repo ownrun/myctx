@@ -91,7 +91,7 @@ pub fn store_options(
         },
         StoreConfig::S3Encrypted(s3) => StoreOptions::Encrypted {
             store: EncryptedStoreOptions::S3 {
-                credentials: s3.credentials.clone(),
+                credentials: s3.credentials()?.clone(),
                 store: Box::new(s3_store(s3, &config.files)?),
             },
             identities: secrets
@@ -113,9 +113,9 @@ pub fn maintenance(bundle: &EncryptedStoreCliConfig) -> Result<MaintenanceOption
 }
 
 /// For the commands that make or inspect the keys of a store, which may have none yet.
-pub fn key_setup(bundle: &EncryptedStoreBootstrapConfig) -> KeySetupOptions {
+pub fn key_setup(bundle: &EncryptedStoreBootstrapConfig) -> Result<KeySetupOptions> {
     let encryption = bundle.target.encryption();
-    KeySetupOptions {
+    Ok(KeySetupOptions {
         store_name: bundle.store_name.clone(),
         location: match &bundle.target {
             EncryptedStoreCliTarget::Local(local) => KeyLocation::Local {
@@ -123,7 +123,7 @@ pub fn key_setup(bundle: &EncryptedStoreBootstrapConfig) -> KeySetupOptions {
             },
             EncryptedStoreCliTarget::S3(store) => KeyLocation::S3 {
                 location: Box::new(s3_location(store)),
-                credentials: store.credentials.clone(),
+                credentials: store.credentials()?.clone(),
             },
         },
         recipient_policy: recipient_policy(encryption.recipient_policy),
@@ -133,7 +133,7 @@ pub fn key_setup(bundle: &EncryptedStoreBootstrapConfig) -> KeySetupOptions {
             .local_stores()
             .map(|(name, path, _)| (name.clone(), path.to_path_buf()))
             .collect(),
-    }
+    })
 }
 
 fn encrypted_store(
@@ -146,7 +146,7 @@ fn encrypted_store(
         }
         EncryptedStoreCliTarget::S3(store) => EncryptedStoreOptions::S3 {
             store: Box::new(s3_store(store, files)?),
-            credentials: store.credentials.clone(),
+            credentials: store.credentials()?.clone(),
         },
     })
 }
@@ -449,7 +449,7 @@ recipients = ["{recipient}"]
             store_name: name.clone(),
             files: config.files.clone(),
             target: EncryptedStoreCliTarget::Local(Box::new(settings.clone())),
-        });
+        })?;
         let roots: Vec<&str> = setup
             .local_roots
             .iter()

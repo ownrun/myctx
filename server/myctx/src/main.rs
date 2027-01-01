@@ -76,12 +76,9 @@ enum Command {
     LocalQualify(LocalQualifyArgs),
     /// Validate local store roots/markers/keys and emit read-only backup paths (JSON or --null)
     BackupManifest(BackupManifestArgs),
-    /// Bring the key to a server that waits for it: read it from stdin and say whether the server took it
-    Unlock {
-        /// Bring it to `myctx worker`
-        #[arg(long)]
-        worker: bool,
-    },
+    /// Bring the key from stdin to a server that waits for it, and say whether it accepted the key. Without a key, say
+    /// whether it waits
+    Unlock,
     /// Probe local /healthz endpoint (for distroless container healthchecks)
     Healthcheck {
         /// Local server bind address to probe (defaults to MYCTX_BIND_ADDR or config bind_addr)
@@ -190,7 +187,7 @@ async fn main() -> Result<()> {
         Command::SearchLanguages(args) => run_search_languages_cmd(args).await,
         Command::Users(args) => run_users_cmd(args, &myctx_server::connectors()).await,
         Command::Ownership(args) => run_ownership_cmd(args).await,
-        Command::Unlock { worker } => myctx_server::unlock(worker).await,
+        Command::Unlock => myctx_server::unlock().await,
         Command::Gc(args) => cmd_gc(&args, shutdown_signal()).await,
         Command::GcBlobs(args) => cmd_gc_blobs(&args).await,
         Command::MigrateBlobs(args) => cmd_migrate_blobs(args).await,

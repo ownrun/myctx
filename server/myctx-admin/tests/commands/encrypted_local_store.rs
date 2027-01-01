@@ -192,7 +192,7 @@ recipients = ["{pub1}"]
         enc_root.display(),
     );
     let enc_boot = Config::from_toml_for_encrypted_keys_init(&enc_boot_toml, local_enc_name)?;
-    let enc_g1 = Box::pin(init_keys(&stores::key_setup(&enc_boot), Some(parsed_id1))).await?;
+    let enc_g1 = Box::pin(init_keys(&stores::key_setup(&enc_boot)?, Some(parsed_id1))).await?;
 
     let s3_boot_toml = format!(
         r#"
@@ -219,7 +219,7 @@ recipients = ["{pub1}"]
         bkt = mock_s3.bucket(),
     );
     let s3_boot = Config::from_toml_for_encrypted_keys_init(&s3_boot_toml, s3_name)?;
-    let s3_g1 = Box::pin(init_keys(&stores::key_setup(&s3_boot), Some(parsed_id1))).await?;
+    let s3_g1 = Box::pin(init_keys(&stores::key_setup(&s3_boot)?, Some(parsed_id1))).await?;
 
     // Mint generation 2 on `local_enc` via `rotate-gen --init-only`
     let enc_g1_toml = build_local_enc_toml(
@@ -971,7 +971,7 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                     root.display()
                 );
                 let boot = Config::from_toml_for_encrypted_keys_init(&boot_toml, &store_name)?;
-                let g1 = Box::pin(init_keys(&stores::key_setup(&boot), Some(&parsed_id1))).await?;
+                let g1 = Box::pin(init_keys(&stores::key_setup(&boot)?, Some(&parsed_id1))).await?;
                 let g1_toml = build_local_enc_toml(
                     "local_enc",
                     &root,

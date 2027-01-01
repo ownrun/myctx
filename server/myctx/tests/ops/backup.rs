@@ -57,7 +57,7 @@ async fn a_restored_backup_opens_all_files() -> Result<()> {
              recipient_policy = \"pq-required\"\nrecipients = [\"{recipient}\"]\n"
         );
         let new_store = Config::from_toml_for_encrypted_keys_init(&new_store, &name)?;
-        let first = init_keys(&stores::key_setup(&new_store), Some(&parsed)).await?;
+        let first = init_keys(&stores::key_setup(&new_store)?, Some(&parsed)).await?;
         let generations = |active, all: &[(u32, &str)]| {
             encryption_toml_block(
                 "local_enc",

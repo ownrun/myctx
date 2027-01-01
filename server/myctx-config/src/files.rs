@@ -169,7 +169,8 @@ impl StoreEncryptionConfig {
 pub struct S3StoreConfig {
     /// Validated endpoint URL (canonicalized scheme/host/path without default port or trailing `/`).
     pub endpoint: Url,
-    pub credentials: S3Credentials,
+    /// Nothing if they are encrypted and the command works without them, such as `backup-manifest`.
+    pub credentials: Option<S3Credentials>,
     pub region: S3Region,
     pub bucket: S3Bucket,
     pub prefix: S3Prefix,
@@ -188,6 +189,12 @@ pub struct S3StoreConfig {
 }
 
 impl S3StoreConfig {
+    pub fn credentials(&self) -> Result<&S3Credentials> {
+        self.credentials
+            .as_ref()
+            .context("the keys of this S3 store are encrypted, and nobody has opened them")
+    }
+
     /// Canonicalized endpoint URL used for transport requests and namespace overlap checks.
     pub fn canonical_endpoint(&self) -> &str {
         self.endpoint.as_str().trim_end_matches('/')
@@ -1115,7 +1122,11 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                             secret(setting, entered)?
                                 .with_context(|| format!("{label}.{setting} is missing"))
                         };
-                        let credentials = S3Credentials {
+                        let closed = [&access_key_id, &secret_access_key, &session_token]
+                            .into_iter()
+                            .any(|secret| matches!(secret, Some(SecretSetting::Closed)));
+                        let open_credentials = || {
+                            anyhow::Ok(S3Credentials {
                             access_key_id: S3AccessKeyId::new(needed(
                                 "access_key_id",
                                 access_key_id,
@@ -1126,7 +1137,9 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                             )?),
                             session_token: secret("session_token", session_token)?
                                 .map(S3SessionToken::new),
+                            })
                         };
+                        let credentials = if closed { None } else { Some(open_credentials()?) };
                         let request_timeout = request_timeout
                             .map_or(Ok(DEFAULT_S3_REQUEST_TIMEOUT), |entered| -> Result<_> {
                                 Ok(S3RequestTimeout::try_new(parse_config_duration(&entered)?)?)

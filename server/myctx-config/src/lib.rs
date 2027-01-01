@@ -34,7 +34,7 @@ pub use auth::{
 };
 pub use duration::parse_config_duration;
 pub use embeddings::EmbeddingsConfig;
-pub use encrypted::{Delivered, KeyUser, KeyWait};
+pub use encrypted::{KeyFolder, KeyUser};
 pub use files::{
     DEFAULT_LOCAL_STORE_NAME, DEFAULT_MAX_OPEN_UPLOADS_PER_USER,
     DEFAULT_MAX_PROXIED_CHUNKS_PER_PART, DEFAULT_MULTIPART_CHUNKS_PER_PART,
@@ -364,19 +364,18 @@ impl Config {
         Ok(raw)
     }
 
-    /// Whether the server and the worker have to wait for the key before they can start.
-    pub fn key_wait() -> Result<Option<KeyWait>> {
+    /// Where the server and the worker have to wait for the key before they can start.
+    pub fn key_folder() -> Result<Option<KeyFolder>> {
         refuse_old_variables()?;
-        let raw = Self::read_closed()?;
-        let wait = raw.secrets.key_wait(raw.server.bind_addr())?;
+        let folder = Self::read_closed()?.secrets.key_folder()?;
         anyhow::ensure!(
-            wait.is_none() || load_main_key()?.is_none(),
+            folder.is_none() || load_main_key()?.is_none(),
             "[secrets] has wait_for_key_in, but MYCTX_MAIN_KEY or MYCTX_MAIN_KEY_FILE gives the key already. Remove one of them"
         );
-        Ok(wait)
+        Ok(folder)
     }
 
-    /// The settings with the key that somebody brought. It is the main key too.
+    /// The settings as they are now, with the key that somebody brought. It is the main key too.
     pub fn load_with_key(key: AgeIdentities) -> Result<Self> {
         let mut raw = Self::read_closed()?;
         raw.open_names(Some(&key))?;

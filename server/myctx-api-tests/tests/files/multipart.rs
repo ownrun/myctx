@@ -372,7 +372,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         &id1.to_string().expose_secret().into(),
         ClassicalKeys::Refused,
     )?;
-    let init_outcome = init_keys(&stores::key_setup(&bootstrap_bundle), Some(&parsed_id1)).await?;
+    let init_outcome = init_keys(&stores::key_setup(&bootstrap_bundle)?, Some(&parsed_id1)).await?;
 
     let server_opts = S3ServerOpts {
         store_name,

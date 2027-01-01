@@ -48,7 +48,7 @@ pub async fn run_keys_drain_uploads(
     let cleanup = S3EncryptedGcStore::open(
         bundle.store_name.clone(),
         stores::s3_location(&bundle.store),
-        &bundle.store.credentials,
+        bundle.store.credentials()?,
     )
     .with_context(|| format!("failed opening store {:?}", bundle.store_name))?;
 

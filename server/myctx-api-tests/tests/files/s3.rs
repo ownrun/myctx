@@ -107,7 +107,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         &id1.to_string().expose_secret().into(),
         ClassicalKeys::Refused,
     )?;
-    let setup = stores::key_setup(&bootstrap_bundle);
+    let setup = stores::key_setup(&bootstrap_bundle)?;
     let init_outcome = init_keys(&setup, Some(&parsed_id1)).await?;
     assert_eq!(init_outcome.gen_id.get(), 1);
     assert_eq!(
@@ -915,7 +915,7 @@ recipients = [{recipients_toml}]
         .s3_store(&store_name)
         .context("missing myb2 s3 store")?;
     let options_v2 = stores::s3_store(settings_v2, &s3_cfg_v2.files)?;
-    let creds_v2 = &settings_v2.credentials;
+    let creds_v2 = settings_v2.credentials()?;
     let s3_store_v2 =
         S3EncryptedBlobStore::open(store_name.clone(), options_v2.clone(), creds_v2, &keys2)
             .await?;

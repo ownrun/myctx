@@ -23,7 +23,7 @@ pub(super) fn test_s3_store_cfg(
 ) -> Result<S3StoreConfig> {
     Ok(S3StoreConfig {
         endpoint: endpoint.parse()?,
-        credentials: test_s3_credentials("AKIA_TEST", "SECRET_TEST"),
+        credentials: Some(test_s3_credentials("AKIA_TEST", "SECRET_TEST")),
         region: S3Region::try_new("auto")?,
         bucket: S3Bucket::try_new(bucket)?,
         prefix: S3Prefix::try_new(prefix)?,

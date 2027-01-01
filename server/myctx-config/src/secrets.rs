@@ -21,6 +21,8 @@ pub(crate) enum SecretSetting {
     Text(SecretText),
     /// `{ secret = "name" }`: the value is in `[secrets]`.
     Named(String),
+    /// In `[secrets]`, and this command works without it.
+    Closed,
     /// Says why.
     Wrong(&'static str),
 }
@@ -45,7 +47,7 @@ impl<'de> Deserialize<'de> for SecretSetting {
             Ok(Some(Entered::Text(text))) => Self::Text(text),
             Ok(Some(Entered::Named(name))) => Self::Named(name.secret),
             Ok(None) => Self::Wrong("it is missing"),
-            Err(_) => Self::Wrong("must be a text in quotes"),
+            Err(_) => Self::Wrong(r#"must be a text in quotes or { secret = "name" }"#),
         })
     }
 }
@@ -53,7 +55,7 @@ impl<'de> Deserialize<'de> for SecretSetting {
 impl SecretSetting {
     /// Whether whoever reads the file has the secret.
     pub(crate) fn is_readable(&self) -> bool {
-        !matches!(self, Self::Named(_))
+        !matches!(self, Self::Named(_) | Self::Closed)
     }
 
     /// Put the value in the place of the name.
@@ -68,7 +70,7 @@ impl SecretSetting {
     /// For what needs the other settings and not this secret.
     pub(crate) fn leave_closed(&mut self) {
         if let Self::Named(_) = self {
-            *self = Self::Text("closed".into());
+            *self = Self::Closed;
         }
     }
 
@@ -77,6 +79,7 @@ impl SecretSetting {
             Self::Text(text) => text,
             // Without the name, because somebody may have put the secret itself there.
             Self::Named(_) => anyhow::bail!("[secrets] has no secret with this name"),
+            Self::Closed => anyhow::bail!("it is encrypted, and nobody has opened it"),
             Self::Wrong(reason) => anyhow::bail!(reason),
         };
         anyhow::ensure!(!text.expose().is_empty(), "it is empty");
