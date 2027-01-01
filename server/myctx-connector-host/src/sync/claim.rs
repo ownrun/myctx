@@ -2,12 +2,13 @@ use std::time::Duration;
 
 use myctx_caller::ServiceError;
 use myctx_connector_api::FIND_NEW_TIMEOUT;
-use myctx_database::connected_accounts::syncs::{AccountRevision, claim_sync, release_sync};
+use myctx_database::connected_accounts::syncs::{
+    AccountRevision, SyncTicket, claim_sync, release_sync,
+};
 use myctx_database::db::DbPools;
 use myctx_types::{ConnectedAccountUuid, UserId};
 use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
-use uuid::Uuid;
 
 /// Longer than a connector has for one part, so that what it found until then still gets saved.
 pub(super) const SYNC_TIMEOUT: Duration = Duration::from_secs(FIND_NEW_TIMEOUT.as_secs() + 120);
@@ -27,7 +28,7 @@ pub(super) struct SyncClaims {
 pub(super) struct SyncClaim {
     claims: SyncClaims,
     /// `None` once it is given back.
-    ticket: Option<Uuid>,
+    ticket: Option<SyncTicket>,
     /// Right after the claim.
     pub(super) account: AccountRevision,
     pub(super) owner: UserId,
@@ -82,7 +83,7 @@ impl SyncClaims {
         }
     }
 
-    async fn give_back(&self, ticket: Uuid, again_in: Option<Duration>) {
+    async fn give_back(&self, ticket: &SyncTicket, again_in: Option<Duration>) {
         if let Err(error) = release_sync(&self.pools, ticket, again_in).await {
             tracing::warn!(%error, "could not release the claim of a sync, so it will run out");
         }
@@ -101,7 +102,7 @@ impl SyncClaim {
     }
 
     async fn release_until(mut self, again_in: Option<Duration>) {
-        if let Some(ticket) = self.ticket {
+        if let Some(ticket) = &self.ticket {
             self.claims.give_back(ticket, again_in).await;
             // Only now, so that `drop` does it if the caller goes away meanwhile.
             self.ticket = None;
@@ -116,7 +117,7 @@ impl Drop for SyncClaim {
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
             let claims = self.claims.clone();
-            let giving_back = async move { claims.give_back(ticket, None).await };
+            let giving_back = async move { claims.give_back(&ticket, None).await };
             self.claims.open.spawn_on(giving_back, &runtime);
         }
     }
@@ -126,6 +127,7 @@ impl Drop for SyncClaim {
 mod tests {
     use anyhow::Context as _;
     use myctx_test_database::isolated;
+    use uuid::Uuid;
 
     use super::*;
 

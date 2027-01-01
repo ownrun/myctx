@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
-use myctx_caller::Caller;
+use myctx_caller::{Caller, ServiceError};
 use myctx_connector_host::Connections;
 use myctx_connector_host::store::get_user_connected_account;
 use myctx_test_server::fixtures::{
@@ -1143,7 +1143,9 @@ fn alice(env: &TestServer) -> Caller {
 }
 
 async fn check_cursor_conflicts(env: &TestServer, connected_account_id: Uuid) -> Result<()> {
-    use myctx_database::connected_accounts::syncs::{get_place, save_place};
+    use myctx_database::connected_accounts::syncs::{
+        get_place, record_sync_error, record_sync_success, save_place,
+    };
     use myctx_types::SyncPart;
     let connected_account_uuid =
         myctx_types::ConnectedAccountUuid::from_non_nil(connected_account_id)?;
@@ -1197,5 +1199,12 @@ async fn check_cursor_conflicts(env: &TestServer, connected_account_id: Uuid) ->
             .await?
             .is_none()
     );
+    // A server that lost its claim must not overwrite the result of the next one.
+    let sync_every = Duration::from_secs(300);
+    let succeeded = record_sync_success(pools, ctx, connected_account, sync_every, 1).await;
+    let failed = record_sync_error(pools, ctx, connected_account, sync_every, 0, "late").await;
+    [succeeded, failed].iter().for_each(|saved| {
+        assert!(matches!(saved, Err(ServiceError::Conflict(_))), "{saved:?}");
+    });
     Ok(())
 }

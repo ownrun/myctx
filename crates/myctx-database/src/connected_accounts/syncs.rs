@@ -15,8 +15,8 @@ use crate::{RowEntityUuid as _, RowTimestamp as _, from_sqlx};
 
 const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
 
-/// A connected account as the sync has read it. Each change gives it another revision, and then nothing of this sync is
-/// saved any more.
+/// A connected account as the sync has read it. A new claim and each change, except of what assistants may do, give it
+/// another revision. Then the sync can save no mail, place or result any more.
 #[derive(Debug, Clone, Copy)]
 pub struct AccountRevision {
     pub id: ConnectedAccountUuid,
@@ -50,10 +50,14 @@ pub async fn list_connected_accounts_to_sync(
         .collect()
 }
 
-/// The right to sync one connected account, which nobody else has at the same time.
+/// Names one claim, for [`release_sync`].
+#[derive(Debug)]
+pub struct SyncTicket(Uuid);
+
+/// The right to sync one connected account, which nobody else has at the same time. [`release_sync`] gives it back.
 #[derive(Debug)]
 pub struct ClaimedAccount {
-    pub ticket: Uuid,
+    pub ticket: SyncTicket,
     /// Right after the claim.
     pub account: AccountRevision,
     pub owner_user_id: UserId,
@@ -76,7 +80,7 @@ pub async fn claim_sync(
     .map_err(from_sqlx)?
     .map(|row| {
         Ok(ClaimedAccount {
-            ticket: row.get("ticket"),
+            ticket: SyncTicket(row.get("ticket")),
             account: AccountRevision {
                 id: row.entity_uuid("connected_account_id")?,
                 updated_at: row.timestamp("revision"),
@@ -90,11 +94,11 @@ pub async fn claim_sync(
 /// With `again_in`, the next turn of the connected account is only after that time.
 pub async fn release_sync(
     pools: &DbPools,
-    ticket: Uuid,
+    ticket: &SyncTicket,
     again_in: Option<Duration>,
 ) -> Result<(), ServiceError> {
     sqlx::query("SELECT ingest.release_sync($1, $2)")
-        .bind(ticket)
+        .bind(ticket.0)
         .bind(again_in.map(seconds).transpose()?)
         .execute(pools.system())
         .await
