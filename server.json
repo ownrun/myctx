@@ -11,7 +11,7 @@
   },
   "icons": [
     {
-      "src": "https://raw.githubusercontent.com/ownrun/myctx/main/server/myctx/assets/icon.svg",
+      "src": "https://raw.githubusercontent.com/ownrun/myctx/main/crates/myctx-web-server/assets/icon.svg",
       "mimeType": "image/svg+xml",
       "sizes": [
         "any"

@@ -10,9 +10,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 
 // They stay with the program, because the MCP Registry links to them there.
-const ICON_PNG: &[u8] = include_bytes!("../../../server/myctx/assets/icon.png");
-const ICON_SVG: &[u8] = include_bytes!("../../../server/myctx/assets/icon.svg");
-const FAVICON_ICO: &[u8] = include_bytes!("../../../server/myctx/assets/favicon.ico");
+const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+const ICON_SVG: &[u8] = include_bytes!("../assets/icon.svg");
+const FAVICON_ICO: &[u8] = include_bytes!("../assets/favicon.ico");
 
 pub fn router() -> Router {
     Router::new()

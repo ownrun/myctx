@@ -1,4 +1,4 @@
-# <img src="server/myctx/assets/icon.svg" width="32" height="32" align="absmiddle" alt="" /> myctx
+# <img src="crates/myctx-web-server/assets/icon.svg" width="32" height="32" align="absmiddle" alt="" /> myctx
 
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-ownrun-myctx-92e1145a/badge.svg)](https://www.tensorblock.co/mcp/servers/github-ownrun-myctx-92e1145a)
 

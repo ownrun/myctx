@@ -105,7 +105,7 @@ class Installer(unittest.TestCase):
         tomllib.loads((STACK / "providers/railway/inline.toml").read_text())
 
     def test_export_catalogs(self):
-        icon = (STACK.parents[1] / "server/myctx/assets/icon.svg").read_bytes()
+        icon = (STACK.parents[1] / "crates/myctx-web-server/assets/icon.svg").read_bytes()
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "catalogs"
             command = [sys.executable, str(STACK / "templates/render.py"), "--export", str(output)]
