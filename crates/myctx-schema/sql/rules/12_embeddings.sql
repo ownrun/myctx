@@ -261,8 +261,8 @@ BEGIN
     -- A save locks the record before its pages and its jobs. In another order, the two could deadlock.
     PERFORM FROM context.records WHERE id=context.embedding_work_record(ticket) FOR SHARE;
     PERFORM 1 FROM context.record_pages p
-    JOIN context.record_versions f ON f.id=p.version_id JOIN context.records d ON d.id=p.record_id
-    WHERE d.id=context.embedding_work_record(ticket) AND f.replaced_at IS NULL
+    JOIN context.record_versions f ON f.id=p.version_id
+    WHERE p.record_id=context.embedding_work_record(ticket) AND f.replaced_at IS NULL
       AND f.id=attachment AND p.extractor=ver AND p.page_no=page
     FOR SHARE OF p;
     RETURN FOUND;

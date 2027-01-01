@@ -106,36 +106,50 @@ async fn an_edit_during_a_request_replaces_its_vectors() -> Result<()> {
 }
 
 #[rstest]
-#[case::person_opted_out(RecordKind::Document, "DELETE FROM context.embedding_users")]
-#[case::circle_opted_out(RecordKind::Document, "DELETE FROM context.embedding_circles")]
+#[case::person_opted_out(RecordKind::Document, "family", "DELETE FROM context.embedding_users")]
+#[case::circle_opted_out(
+    RecordKind::Document,
+    "family",
+    "DELETE FROM context.embedding_circles"
+)]
 #[case::access_lost(
     RecordKind::Document,
+    "family",
     "UPDATE context.circle_members SET role = 'read' WHERE circle = 'family'"
 )]
 #[case::deleted(
     RecordKind::Document,
+    "family",
     "UPDATE context.records SET deleted_at = now(), purge_at = now() + interval '1 day' WHERE title = 'Long'"
 )]
-#[case::moved(
-    RecordKind::Document,
-    "UPDATE context.records SET space = 'club' WHERE title = 'Long'"
+#[case::person_opted_out_with_files(
+    RecordKind::File,
+    "alice",
+    "DELETE FROM context.embedding_users"
 )]
-#[case::person_opted_out_with_files(RecordKind::File, "DELETE FROM context.embedding_users")]
 #[case::files_opted_out(
     RecordKind::File,
+    "alice",
     "UPDATE context.embedding_users SET include_files = false"
 )]
 #[case::file_moved(
     RecordKind::File,
+    "alice",
     "UPDATE context.records SET space = 'club' WHERE title = 'long.pdf'"
+)]
+#[case::circle_files_opted_out(
+    RecordKind::File,
+    "family",
+    "UPDATE context.embedding_circles SET include_files = false"
 )]
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn the_rest_of_a_text_is_not_sent_after(
     #[case] kind: RecordKind,
+    #[case] space: &str,
     #[case] change: &'static str,
 ) -> Result<()> {
-    with_store(async |env| publication::no_longer_allowed(env, kind, change).await).await
+    with_store(async |env| publication::no_longer_allowed(env, kind, space, change).await).await
 }
 
 #[rstest]

@@ -440,11 +440,11 @@ pub async fn edited_text(env: &StoreFixture) -> Result<()> {
     Ok(())
 }
 
-/// Nobody may have the text indexed any more after `change`, which happens during its first request of two. A document
-/// is in a circle, and a file in the space of Alice.
+/// Nobody may have the text in `space` indexed any more after `change`, which happens during its first request of two.
 pub async fn no_longer_allowed(
     env: &StoreFixture,
     kind: RecordKind,
+    space: &str,
     change: &'static str,
 ) -> Result<()> {
     let db = &env.ephemeral_admin_pool;
@@ -463,7 +463,8 @@ pub async fn no_longer_allowed(
     let allowed: &[usize] = match kind {
         RecordKind::Document => {
             let mut tx = begin_role_tx(db, "myctx_user", env.alice_id).await?;
-            sqlx::query("SELECT context.add_record('document', 'family', 'Long', $1)")
+            sqlx::query("SELECT context.add_record('document', $1, 'Long', $2)")
+                .bind(space)
                 .bind(&text)
                 .execute(&mut *tx)
                 .await?;
@@ -471,7 +472,12 @@ pub async fn no_longer_allowed(
             &[8]
         }
         RecordKind::File => {
-            env.add_file("long.pdf", &[&text]).await?;
+            let file = env.add_file("long.pdf", &[&text]).await?;
+            sqlx::query("UPDATE context.records SET space = $2 WHERE id = $1")
+                .bind(file)
+                .bind(space)
+                .execute(db)
+                .await?;
             // First its name.
             &[1, 8]
         }
