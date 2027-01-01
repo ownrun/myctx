@@ -8,7 +8,6 @@
 
 mod connectors;
 pub mod crypto;
-pub mod draft;
 mod error;
 pub mod options;
 pub mod store;
@@ -16,7 +15,6 @@ pub mod sync;
 
 pub use connectors::Connectors;
 pub use crypto::LoginBinding;
-pub use draft::ConnectedAccountDraft;
 pub use error::service_error;
 use myctx_caller::ServiceError;
 use myctx_connector_api::{Connector, Items};

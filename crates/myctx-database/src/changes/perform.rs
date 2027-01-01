@@ -5,12 +5,12 @@ use myctx_types::{
     AccountAccess, AssistantAction, RecordUuid, ShareWith, ShortDescription, UnshareWith, UserId,
 };
 
-use crate::access::accounts::set_assistant_account_in_tx;
 use crate::access::agents;
 use crate::access::agents::limits::{assistant_now, merged};
 use crate::access::circles::{self, InviteCircleMemberParams};
 use crate::access::rights::{RecordsToChange, lock_owned};
 use crate::access::sharing::{AccessChange, FileLeftOut, change_access_in_tx, move_records_in_tx};
+use crate::connected_accounts::assistants::set_assistant_account_in_tx;
 use crate::records::trash::{attached_in_tx, delete_in_tx, delete_version_in_tx};
 use crate::tx::UserTx;
 

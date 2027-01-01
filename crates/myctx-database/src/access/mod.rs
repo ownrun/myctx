@@ -8,7 +8,6 @@
 //!
 //! It also keeps what assistants ask the person for, and the answers. `changes` makes the change.
 
-pub mod accounts;
 pub mod actions;
 pub mod agents;
 pub mod approvals;

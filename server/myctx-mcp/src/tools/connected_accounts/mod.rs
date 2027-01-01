@@ -11,10 +11,11 @@ use myctx_connector_host::sync::{
     account_of_item,
 };
 use myctx_connector_host::{
-    ConnectedAccountDraft, ConnectedAccountRecord, ConnectedAccountsHandle, EmailFeedHit,
-    EmailFeedOutcome, EmailFeedRequest, SyncAuditContext,
+    ConnectedAccountRecord, ConnectedAccountsHandle, EmailFeedHit, EmailFeedOutcome,
+    EmailFeedRequest, SyncAuditContext,
 };
-use myctx_database::access::accounts::{MyAccount, SeesNoAccounts, my_accounts};
+use myctx_database::connected_accounts::assistants::{MyAccount, SeesNoAccounts, my_accounts};
+use myctx_database::connected_accounts::drafts::ConnectedAccountDraft;
 use myctx_database::records::imports::ImportLink;
 use myctx_types::{
     AccountAccess, AuditReason, AuthScope, ConnectedAccountItem, ConnectedAccountName,
@@ -613,7 +614,7 @@ async fn manage_connected_account_setup_link(
         enabled: input.enabled,
     };
 
-    let (token, expires_at) = draft.mint(&deps.connections, auth.caller.user_id()).await?;
+    let (token, expires_at) = draft.mint(&deps.database, &auth.caller).await?;
     insert_audit_event(
         &deps.connections,
         &auth
