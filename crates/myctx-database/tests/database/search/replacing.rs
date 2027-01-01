@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_database::tx::UserTx;
-use myctx_test_database::enroll_embeddings;
+use myctx_test_database::{add_file, enroll_embeddings};
 use myctx_types::FILE_EXTRACTOR_VERSION;
 use sqlx::{Executor as _, PgPool};
 use uuid::Uuid;
@@ -53,7 +53,7 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
         (REPLACE, REPLACE),
         (TRASH, REPLACE),
     ] {
-        let file = env.add_file("plan.pdf", &["old page"]).await?;
+        let file = add_file(db, env.alice_id.as_uuid(), "plan.pdf", &["old page"]).await?;
         let mut saving = env.begin_vault_tx().await?;
         act(&mut saving, first, file, 1).await?;
         let mut late = env.begin_vault_tx().await?;
@@ -79,7 +79,7 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
     }
 
     // The text of the old contents comes too late.
-    let file = env.add_file("text.pdf", &[]).await?;
+    let file = add_file(db, env.alice_id.as_uuid(), "text.pdf", &[]).await?;
     let version =
         "SELECT id FROM context.record_versions WHERE record_id = $1 AND replaced_at IS NULL";
     let old: Uuid = sqlx::query_scalar(version).bind(file).fetch_one(db).await?;
