@@ -92,7 +92,7 @@ revision when it loads the account and in each save, which also covers changes b
 - **Write a temporary file, then rename it.** Nobody sees half a file, and every
   upload has a new date.
 - **The clean-up goes by age.** `gc-blobs` deletes only contents that no file uses and
-  that are older than the [grace period](../../server/myctx-admin/src/blobs/gc.rs). That is
+  that are older than the [grace period](../../crates/myctx-admin/src/blobs/gc.rs). That is
   at least a day, much longer than the time from the rename until the database has
   saved the upload.
 - **All kinds of stores follow the same rule**, so code outside a store does not

@@ -27,7 +27,7 @@ One Rust binary serves:
 - **MCP endpoint** ([`crates/myctx-mcp/`](../crates/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
 - **File services** ([`crates/myctx-transfers/`](../crates/myctx-transfers/)): file storage, transfer limits and uploads and downloads through short-lived links.
 
-Background work runs in [its own process](operations.md#background-jobs), the worker, from the same program, or inside the server if you ask for it. [What a save does itself and what the worker does later](#save-and-worker) is a fixed line: nobody waits for the worker to save, open or find something by its words. A daily clean-up deletes for good what people put in the trash. It is the only one of these that works as the database owner. The code for this and all other owner commands is in [`server/myctx-admin/`](../server/myctx-admin/), separate from the code that answers requests.
+Background work runs in [its own process](operations.md#background-jobs), the worker, from the same program, or inside the server if you ask for it. [What a save does itself and what the worker does later](#save-and-worker) is a fixed line: nobody waits for the worker to save, open or find something by its words. A daily clean-up deletes for good what people put in the trash. It is the only one of these that works as the database owner. The code for this and all other owner commands is in [`crates/myctx-admin/`](../crates/myctx-admin/), separate from the code that answers requests.
 
 PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the server:
 
