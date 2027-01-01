@@ -204,8 +204,8 @@ impl LocalEncryptedBlobStore {
             };
 
             let blob_name = blob_id.to_string();
-            let mut file = match jj_dir.open_regular_file_readonly(&blob_name) {
-                Ok(Some(file)) => file,
+            let (mut file, metadata) = match jj_dir.open_regular_file_readonly(&blob_name) {
+                Ok(Some(found)) => found,
                 Ok(None) => return Err(BlobError::NotFound("Blob not found.".to_string())),
                 Err(DirError::NotRegularFile(_)) => {
                     return Err(BlobError::Forbidden(
@@ -219,7 +219,7 @@ impl LocalEncryptedBlobStore {
                 }
             };
 
-            let total_ct_len = file.metadata().map_err(BlobError::Io)?.len();
+            let total_ct_len = metadata.len();
             if total_ct_len < LCB2_FOOTER_BYTES {
                 return Err(BlobError::Internal(anyhow::anyhow!(
                     "local encrypted blob {blob_id} truncated ({total_ct_len} < {LCB2_FOOTER_BYTES} bytes)"

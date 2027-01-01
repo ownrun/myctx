@@ -124,12 +124,7 @@ fn probe_publish_between(
         second.file().write_all(b"immutable-2")?;
         let collision = second.publish(dst_dir, &dst);
 
-        dst_dir.unlink_child(&dst).with_context(|| {
-            format!(
-                "failed cleaning up qualification destination file {}",
-                dst_dir.path().join(&dst).display()
-            )
-        })?;
+        dst_dir.unlink_child(&dst)?;
         dst_dir.sync()?;
 
         match collision {
@@ -171,20 +166,8 @@ fn probe_publish_into_temp_shard(
 
     if let Err(err) = blobs_parent
         .rmdir_child(&shard_name)
-        .with_context(|| {
-            format!(
-                "failed removing temporary qualification shard {}",
-                blobs_parent.path().join(&shard_name).display()
-            )
-        })
-        .and_then(|_| {
-            blobs_parent.sync().with_context(|| {
-                format!(
-                    "failed syncing {} after removing temporary qualification shard",
-                    blobs_parent.path().display()
-                )
-            })
-        })
+        .and_then(|_| blobs_parent.sync())
+        .map_err(anyhow::Error::from)
     {
         check.passed = false;
         check.detail = format!("{}; cleanup error: {err:#}", check.detail);
@@ -308,20 +291,8 @@ pub fn qualify_local_store(root: &Path, is_encrypted: bool) -> Result<LocalQuali
     drop(probe_dir);
     let cleanup_res = pinned_root
         .rmdir_child(&probe_dir_name)
-        .with_context(|| {
-            format!(
-                "failed removing qualification probe directory {}",
-                pinned_root.path().join(&probe_dir_name).display()
-            )
-        })
-        .and_then(|_| {
-            pinned_root.sync().with_context(|| {
-                format!(
-                    "failed syncing root {} after removing qualification probe directory",
-                    pinned_root.path().display()
-                )
-            })
-        });
+        .and_then(|_| pinned_root.sync())
+        .map_err(anyhow::Error::from);
     if let Err(err) = cleanup_res {
         checks.push(LocalQualifyCheck {
             name: "probe_cleanup".to_string(),

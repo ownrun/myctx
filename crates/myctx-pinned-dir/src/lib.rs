@@ -170,7 +170,7 @@ fn sync_fd<Fd: AsFd>(fd: Fd) -> io::Result<()> {
     }
 }
 
-/// What happens to a folder that has another mode than `0700`, so that others may have access to it.
+/// What happens to a folder that has another mode than `0700`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OtherModes {
     Refused,
@@ -403,7 +403,10 @@ impl PinnedDir {
     /// rejecting symlinks (`ELOOP`) and non-regular files ([`DirError::NotRegularFile`]) via `fstat`.
     ///
     /// Returns `Ok(None)` when the file does not exist (`ENOENT`).
-    pub fn open_regular_file_readonly(&self, name: &str) -> Result<Option<File>, DirError> {
+    pub fn open_regular_file_readonly(
+        &self,
+        name: &str,
+    ) -> Result<Option<(File, fs::Metadata)>, DirError> {
         let opening = |err| DirError::io("opening", self.path.join(name), err);
         validate_single_component(name).map_err(opening)?;
         let file = match openat(
@@ -416,10 +419,11 @@ impl PinnedDir {
             Err(Errno::NOENT) => return Ok(None),
             Err(err) => return Err(opening(err.into())),
         };
-        if !file.metadata().map_err(opening)?.is_file() {
+        let metadata = file.metadata().map_err(opening)?;
+        if !metadata.is_file() {
             return Err(DirError::NotRegularFile(self.path.join(name)));
         }
-        Ok(Some(file))
+        Ok(Some((file, metadata)))
     }
 
     /// Open a direct child regular file read-only (`O_NOFOLLOW | O_NONBLOCK`), enforce owner-only
@@ -430,11 +434,10 @@ impl PinnedDir {
         name: &str,
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, DirError> {
-        let Some(mut file) = self.open_regular_file_readonly(name)? else {
+        let Some((mut file, metadata)) = self.open_regular_file_readonly(name)? else {
             return Ok(None);
         };
-        let reading = |err| DirError::io("reading", self.path.join(name), err);
-        let mode = file.metadata().map_err(reading)?.mode() & 0o777;
+        let mode = metadata.mode() & 0o777;
         if mode & 0o077 != 0 {
             return Err(DirError::FileMode {
                 path: self.path.join(name),
@@ -445,7 +448,7 @@ impl PinnedDir {
         (&mut file)
             .take((max_bytes as u64) + 1)
             .read_to_end(&mut bytes)
-            .map_err(reading)?;
+            .map_err(|err| DirError::io("reading", self.path.join(name), err))?;
         if bytes.len() > max_bytes {
             return Err(DirError::FileTooLong {
                 path: self.path.join(name),
@@ -988,6 +991,21 @@ mod tests {
         fs::write(dir.path().join("file"), b"")?;
         let below = PinnedDir::open_or_create(&dir.path().join("file/store"));
         assert!(below.is_err_and(|err| !err.is_missing()));
+        Ok(())
+    }
+
+    #[test]
+    fn an_error_names_the_entry_and_not_only_its_folder() -> Result<()> {
+        let base = TestTempDir::new("pinned-dir-errors")?;
+        let dir = PinnedDir::open_or_create(&base.join("root"))?;
+        dir.ensure_child_dir_0700("full")?
+            .write_and_publish_no_replace_0600(".new", "file", b"")?;
+        let full = dir.path().join("full");
+        assert!(matches!(dir.rmdir_child("full"), Err(DirError::Io { path, .. }) if path == full));
+        assert!(matches!(
+            dir.open_regular_file_readonly("full"),
+            Err(DirError::NotRegularFile(path)) if path == full
+        ));
         Ok(())
     }
 

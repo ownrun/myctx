@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use myctx_file_encryption::MAX_KEY_FILE_BYTES;
-use myctx_pinned_dir::{DirError, OtherModes, PinnedDir};
+use myctx_pinned_dir::{OtherModes, PinnedDir};
 use myctx_types::StoreName;
 
 use crate::encrypted_store::local::read_and_validate_marker;
@@ -33,17 +33,13 @@ pub fn local_store_backup_paths(
     encryption.generations.iter().try_for_each(|generation| {
         let file = generation.id.file_name();
         let path = keys.path().join(&file);
-        let Some(key) = keys.open_regular_file_readonly(&file)? else {
+        let Some((_, metadata)) = keys.open_regular_file_readonly(&file)? else {
             return Err(LocalStoreError::NoKey(path));
         };
-        let bytes = key
-            .metadata()
-            .map_err(|err| DirError::io("reading the size of key", &path, err))?
-            .len();
-        if bytes == 0 {
+        if metadata.len() == 0 {
             return Err(LocalStoreError::EmptyKey(path));
         }
-        if bytes > MAX_KEY_FILE_BYTES as u64 {
+        if metadata.len() > MAX_KEY_FILE_BYTES as u64 {
             return Err(LocalStoreError::KeyTooLong(path));
         }
         Ok(())
