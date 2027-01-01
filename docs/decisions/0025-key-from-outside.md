@@ -16,7 +16,7 @@ A person keeps a copy of the main key offline.
 
 ### 2.1 Which key opens what
 
-**With an encrypted config,** the main key comes from outside after each start:
+**With an encrypted config,** the main key comes from outside at each start:
 
 ```mermaid
 flowchart LR
@@ -164,13 +164,16 @@ sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 - **Each setting is sensitive or not, by its type in the code.** A sensitive one has its value or `{ encrypted = true }`.
 - **For sensitive values in plain text, myctx logs one warning at each start,** with or without a main key. It names the settings and never a value.
 - **The database key and the store keys are never plain text in `config.toml`.** That is an error, because a backup has this file beside the data.
+- **Everybody on the machine may read a `config.toml` without secrets in plain text,** for example in the Nix store. With such a secret, myctx refuses that, as today.
 - **The marks and the list must match exactly.** An entry in a list of settings has its `id` in the name, such as `auth.providers.login.client_secret`.
 - **The main key and the store keys are post-quantum [age](https://age-encryption.org/v1) keys** (ML-KEM-768 with X25519). myctx refuses older kinds. As today, only an old store with `recipient_policy = "legacy-read-only"` may still have one. The database key is 32 random bytes, which a quantum computer does not break either.
 - **A second key is possible, but not needed.** `age -a -R main.pub -R recovery.pub list.toml` makes a list that each of the two keys opens. Then the spare stays the same if the main key is replaced.
 
-**`main_key_file` names the file with the main key.** Beside an encrypted part, it must be there. myctx reads the file once at the start and never writes or deletes it. Commands such as `myctx doctor` do the same, or take the key from `--main-key-file /dev/stdin`.
+**`main_key_file` names the file with the main key.** The server, the worker and all commands also have the option `--main-key-file`, which wins over the setting. Beside an encrypted part, one of them must be there. myctx reads the file once at the start and never writes or deletes it.
 
-**myctx knows nothing about systemd, Docker or a TPM.** Anything can put the file there, such as a script, or systemd in `/run/credentials`, also from a TPM. The file must not be on the disk beside the config. `/run` of the host is only in memory. myctx cannot check that, so the guide says it.
+**The health check and `backup-manifest` need no main key.** They run long after the script deleted it, and use only settings that are not encrypted.
+
+**myctx knows nothing about systemd, Docker or a TPM.** Anything can put the file there, such as a script, or systemd in `/run/credentials`, also from a TPM. systemd gives each unit a folder of its own there, so each unit uses the option. The file must not be on the disk beside the config. `/run` of the host is only in memory. myctx cannot check that, so the guide says it.
 
 **With Docker, the folder `/run/myctx` of the host is mounted into the containers.** It has to be the folder, because the file comes and goes. A Compose secret does not fit, because its file is on the disk of the host.
 
@@ -226,7 +229,7 @@ sequenceDiagram
 
 - **The script deletes the key, not myctx.** The server, the worker and the commands of a start all read the same file. If the first one deleted it, the others would find nothing. A folder of systemd credentials is read-only too.
 - **The script deletes the key also if the start fails or the connection breaks.** Only if somebody kills the script, the key stays until the next run or reboot. After a power cut it is gone, because `/run` is only in memory.
-- **Only the user of myctx can read the key file.** The script sets that before it writes the key into it.
+- **Only the user of myctx can read the key file.** The script sets that before it writes the key into it. It also makes the folder `/run/myctx`, which is gone after a reboot. Otherwise Docker makes it, for root.
 - **The script looks at the server and at the worker.** A health check of the server alone would not show that the worker is stopped.
 - **The SSH login of the other machine can only run this script.** So it cannot read `config.toml` or reach the database.
 - **The other machine gives no key to a server that was away for too long,** until a person agrees. Somebody may have taken it.
@@ -304,7 +307,7 @@ A store that shares its key with another one today keeps it, and the key is then
 | Key | How |
 | --- | --- |
 | Main key | Encrypt the list for the new one, and keep a new copy. The data does not change |
-| Store key | Seal the files key again, as today |
+| Store key | Seal the files key again, as today. After a leak this is not enough: the store needs [a new files key](../operations/storage.md#respond-to-a-key-compromise) |
 | Database key | Encrypt all sensitive data again, as below |
 
 ```mermaid
@@ -366,26 +369,26 @@ With a plain config, the disk also opens everything that is on it.
 | You restore | What you need |
 | --- | --- |
 | An encrypted config is lost | Nothing helps. Sensitive records, logins and encrypted files are lost, also with the main key |
-| A newer database with an older config | Works, unless a key was replaced in between. Then what it encrypted is lost |
-| An older database with a newer config | The config of its time, if a key was replaced since |
+| A newer database with an older config | Works, if the keys and the stores are still the same. What a newer key encrypted is lost |
+| An older database with a newer config | The config of its time, if a key or a store changed since |
 | A plain config | Your copies of the database key and the store keys |
 
 A new main key does not open older backups. So keep the old one as long as you keep them.
 
 - **Sensitive records are off until a person proves that they can recover them.** They run one command with their copy of the main key, or with their copy of the database key if the config is plain. It opens the config, compares the ID and turns them on. This checks more than today. A database that already has such records keeps them on.
-- **If the main key leaks together with a copy of the config,** all in the list has to change.
+- **If the main key leaks together with a copy of the config,** all in the list has to change, and each encrypted store needs a new files key.
 - **Without the other machine, myctx stays down after a restart** until a person brings the main key. Also after a crash.
 - **The daily clean-up and updates need a key or the login of the owner too.** 0019 refused to let the worker clean up, so this needs a decision of its own.
 - **The key keeper and the page for the restore key,** which 0019 proposes, wait for a new proposal.
 
 ## 6. Building it
 
-1. The encrypted part, with `main_key_file`, `--main-key-file` and the exit code.
+1. The encrypted part, with `main_key_file`, `--main-key-file` and the exit code. myctx has to accept the rights that systemd gives its key files.
 2. The script for the key, for systemd and for Docker.
 3. The database key, which is the data key of today. [Below](#move) is how it moves.
-4. The store keys, which is step 5 of 0024. Each store seals the keys of its files again, without the old main key and the restore key.
+4. The store keys, which is step 5 of 0024. Each store seals its files key again, without the old main key and the restore key. A `legacy-read-only` store cannot do that. It keeps its old key until `myctx migrate-blobs` has moved its files.
 5. The clean-up and updates, after their own decision.
-6. The guide, with the other machine, containers, restoring, swap and the TPM. myctx may refuse the key file of systemd or Docker today, because of its mode.
+6. The guide, with the other machine, containers, restoring, swap and the TPM.
 
 <a name="move"></a>
 
@@ -394,9 +397,9 @@ A new main key does not open older backups. So keep the old one as long as you k
 ```mermaid
 flowchart LR
     accTitle: How the key of today moves
-    accDescr: The old main key or the restore key opens the key that is sealed in the database. With containers and a plain config, the setup writes it into the volume for keys by itself. Elsewhere a command shows it, and a person puts it into the encrypted part or a variable. Then the setup reads it again, compares the ID and saves the ID in the database.
+    accDescr: The old main key or the restore key opens the key that is sealed in the database. If MYCTX_MAIN_KEY_FILE names the old main key, the setup writes the key beside it by itself. Elsewhere a command shows it, and a person puts it into the encrypted part or a variable. Then the setup reads it again, compares the ID and saves the ID in the database.
     O["Old main key<br/>or restore key"] --> S["Key of today,<br/>sealed in the database"]
-    S -- "containers with a plain config:<br/>db bootstrap does it alone" --> V["File in the<br/>volume for keys"]
+    S -- "MYCTX_MAIN_KEY_FILE:<br/>the setup does it alone" --> V["File beside the<br/>old main key"]
     S -- "elsewhere: a command<br/>shows it to a person" --> C["Encrypted part,<br/>file or variable"]
     V --> I["Read it again,<br/>save its ID"]
     C --> I
@@ -407,10 +410,12 @@ flowchart LR
     class I data
 ```
 
-- **The sealed key stays in the database** until a later command removes it. So a crash or the way back to the old version loses nothing.
-- **An old Compose file still sets `MYCTX_MAIN_KEY_FILE`.** The server then takes the new file beside it and logs a warning. In all other cases the old variables are an error that says the next step.
+- **It moves alone if the config is plain and `MYCTX_MAIN_KEY_FILE` names the old main key,** as in all our Compose files. `myctx db bootstrap` or `myctx db migrate` writes the file `database_key` beside it, with the same owner and rights. The server finds it there and logs a warning about the old variable.
+- **In all other cases it stops, changes nothing and says the next step.** This is so with an encrypted part, if it cannot write the file, and on Railway, where the key is in the variable `MYCTX_MAIN_KEY`.
+- **After it moved alone, nobody has a copy of the key yet,** and the backup leaves out the volume for keys. So the server logs a warning at each start until a person proves their copy, with the same command as for sensitive records.
+- **The sealed key stays in the database, and the old restore key opens it,** until a person removes it with a command. The command refuses without a proved copy, also if sensitive records are already on.
 - **Without an encrypted part, the key comes from** `MYCTX_DATABASE_KEY` or `MYCTX_DATABASE_KEY_FILE`. `backup-manifest` refuses such a file inside a store, as it does for the main key today.
 
-**Backups from before step 3** open with the main key and the restore key of their time. So keep both as long as you keep such backups.
+**Keep the old main key and the restore key** until the last backup is gone that has a database or a store sealed for them. This can be later than step 3, because the stores change in step 4.
 
 A prototype ran with a real database and a second machine, also after `kill -9` and with a separate worker. It opens an encrypted part with names, and has the keys of today. It waits for the key, so the script of this page is not tried yet. Also not tried: myctx in containers, a real reboot, a TPM and an S3 store.
