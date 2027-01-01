@@ -167,11 +167,11 @@ fn gc_blobs_report_has_failures(report: &GcBlobsReport) -> bool {
 mod tests {
     use std::sync::Arc;
 
-    use myctx_blobs::TmpSweepStats;
+    use myctx_blobs::{SweepStats, TmpSweepStats};
     use tokio::sync::Notify;
 
     use super::*;
-    use crate::blobs::gc::{GcStats, StoreGcReport};
+    use crate::blobs::gc::StoreGcReport;
 
     /// A signal in the middle of a pass must not cut it off.
     #[tokio::test]
@@ -198,7 +198,7 @@ mod tests {
                 store: StoreName::parse_strict("local_enc")?,
                 store_type: myctx_types::StoreKind::LocalEncrypted,
                 dry_run: false,
-                stats: GcStats::default(),
+                stats: SweepStats::default(),
                 tmp_orphans: Some(TmpSweepStats {
                     scanned: 1,
                     skipped_grace: 0,
@@ -210,7 +210,7 @@ mod tests {
                     failed: 0,
                 }),
             }],
-            totals: GcStats::default(),
+            totals: SweepStats::default(),
         };
         assert!(!gc_blobs_report_has_failures(&clean));
 
