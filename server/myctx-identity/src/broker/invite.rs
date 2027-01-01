@@ -56,8 +56,8 @@ impl PendingInvite<'_> {
         self.state
             .providers
             .iter()
-            .filter(|p| self.allows(p.options.issuer.as_str()))
-            .map(|p| (p.options.id.as_str(), p.options.display_name.as_str()))
+            .filter(|p| self.allows(p.issuer()))
+            .map(|p| (p.id().as_str(), p.display_name.as_str()))
     }
 
     pub async fn begin(self, requested: Option<&str>) -> Result<SignInStart, InviteError> {
@@ -74,7 +74,7 @@ impl PendingInvite<'_> {
                 None => self.state.default_provider(),
             },
         };
-        if !self.allows(provider.options.issuer.as_str()) {
+        if !self.allows(provider.issuer()) {
             return Err(InviteError::IssuerMismatch);
         }
 

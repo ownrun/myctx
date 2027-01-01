@@ -55,6 +55,7 @@ flowchart TB
         SCH["myctx-schema<br>upgrades as the owner"]
         BLOBS["myctx-blobs"] --> S3["myctx-s3"] & DIR["myctx-pinned-dir"]
         EMB["myctx-embeddings"]
+        OIDC["myctx-oidc"] --> GUARD
         PIM["myctx-connector-imap"] & PPA["myctx-connector-paperless"] & PBW["myctx-connector-bitwarden"] --> PAPI["myctx-connector-api"]
         PIM & PPA & PBW & PAPI --> GUARD["myctx-net-guard"]
     end
@@ -95,7 +96,7 @@ flowchart TB
     class ADM danger
     class ROU,MCP,WEB,MD surface
     class PLG,TRA,SEA,IDN workflow
-    class DB,SCH,BLOBS,S3,DIR,EMB,PIM,PPA,PBW,PAPI,GUARD system
+    class DB,SCH,BLOBS,S3,DIR,EMB,OIDC,PIM,PPA,PBW,PAPI,GUARD system
     class EML,FILEENC,AGE,SEAL pure
     class API,TYPES,SECRET,HID shared
 ```
@@ -113,7 +114,7 @@ and talks to it over HTTP. The server contains its finished files and sends them
 | The disk and S3, for files that people store | `myctx-blobs`, with `myctx-s3` and `myctx-pinned-dir` |
 | The provider of embeddings | `myctx-embeddings` |
 | A mailbox, Paperless or a password manager | The connector of that system |
-| The sign-in provider | Its client is still a part of `myctx-identity` |
+| The sign-in provider | `myctx-oidc` |
 
 - **A workflow** does work that needs two of these systems, such as an upload, and says in which order. It has no
   query, no HTTP client and no file of its own.
@@ -142,6 +143,7 @@ Some pairs are easy to confuse:
 | `myctx-transfers` and `myctx-database` | The steps of an upload: what the file store and the database do, in which order, and what happens if one of them fails | What is saved about it, who may do it, and the file once it exists: name, space, versions |
 | `myctx-database` and `myctx-schema` | What the server reads and changes at work, with the rights of a person or the few rights of the server | Which tables and access rules there are, and how an upgrade changes them, with the rights of the owner. The server only asks it at the start if the version and the rights are right, and lets it open the data key, on a connection that ends with it |
 | `myctx-search` and `myctx-embeddings` | When a search also goes by meaning, and which texts get vectors | Asks the provider for the vectors of these texts |
+| `myctx-identity` and `myctx-oidc` | Which person here signed in, what they may do, and how long their session lasts | Asks the provider, and checks that it signed a token and for whom |
 | `myctx-transfers` and `myctx-blobs` | Knows which upload or file of which person the bytes are | Encrypts and stores bytes |
 | `myctx-blobs` and `myctx-file-encryption` | Keeps files and their keys on a disk or in S3 | What the bytes of an encrypted file and a key file mean. It uses neither files nor the network |
 | `myctx-file-encryption` and `myctx-sealing` | Encrypts whole files, in chunks, so that a part can be read | Encrypts single values in the database, such as a password |
@@ -166,6 +168,7 @@ Each promise needs only the crates in the last column, not the whole code.
 | No request and no job of the server waits for another system while a transaction is open | No transaction leaves the crate, and the crate itself uses no other system: `deny.toml` keeps HTTP clients, connectors and file stores out, and Clippy the rest | `myctx-database`, `deny.toml` |
 | An address that a person enters cannot reach our own network | Connectors open every connection through one crate | `myctx-net-guard` |
 | Texts go to an embedding provider in one place | Only one crate talks to it, and of the workflows only `myctx-search` may use that crate. Its errors have no text, answer or token | `myctx-embeddings`, `myctx-search`, `deny.toml` |
+| Only a token that the provider signed for this server counts | One crate checks the signature, the issuer and for whom each token was made. It gives out what a token says only after that | `myctx-oidc` |
 | All tools for assistants are in one place | One crate, without SQL | `myctx-mcp` |
 | Routes and tools cannot open a stored file without a check of who asks | They have no access to the file stores. They save new bytes and get files through one workflow, which asks PostgreSQL first. Only a workflow can tell the database which bytes a file has | `myctx-transfers`, `crates/myctx-schema/sql/rules/` |
 | The code for documents cannot touch stored bytes | It has no access to the file store | `myctx-database` |
@@ -373,6 +376,7 @@ This is the place after the move. [Section 5](#5-what-is-not-built-yet) says wha
 | Let an assistant ask for one more change with a click | `changes` in `myctx-database` tries it and makes it. `access` keeps the question and the answer, and says who can do more or less then |
 | Merge two people, clean up old files | `myctx-admin` |
 | Change how people sign in | `myctx-identity`, and its queries in `auth` of `myctx-database` |
+| Use another feature of the sign-in provider | `myctx-oidc`, and what it means for a person in `myctx-identity` |
 | Do something in the background | The loop is in the workflow of its topic, and `myctx-server` starts it |
 | Give assistants a new tool | `myctx-mcp`, and one function of `myctx-database` or of a workflow |
 | Use another provider of embeddings | `myctx-embeddings` and its settings in `myctx-config` |
@@ -418,19 +422,17 @@ This is the place after the move. [Section 5](#5-what-is-not-built-yet) says wha
 
 ## 5. What is not built yet
 
-The topics `auth`, `access`, `records`, `changes` and `search` have moved, and of `connected_accounts` the settings of
-assistants for each account, the setup links, the log, the hidden items and the state of its sync. `records` and
-`changes` moved in one step, because their modules use each other: in several steps, private functions would have been
-public for a while. `myctx-caller` and the queries in the other workflows still are as before. Until a topic moves, new
-code for it goes to the crate that has it now. Each step is a pull request of its own:
+The topics `auth`, `access`, `records`, `transfers`, `changes` and `search` have moved, and of `connected_accounts` the
+settings of assistants for each account, the setup links, the log, the hidden items and the state of its sync. `records`
+and `changes` moved in one step, because their modules use each other: in several steps, private functions would have
+been public for a while. `myctx-caller` and the other queries in the workflows still are as before. Until a topic moves,
+new code for it goes to the crate that has it now. Each step is a pull request of its own:
 
-1. The queries of uploads and connected accounts move. `records` gets the function that notes where the bytes of a file
-   are.
+1. The queries of connected accounts move.
 2. Each workflow gets an error of its own, and `ServiceError` loses what only they need. Then `Caller` and the errors
    move, and in the same pull request the lists of Clippy get the new path of `Caller`. Before that, `myctx-database`
    would know errors of the file store and of connectors.
-3. The client of the sign-in provider gets a crate of its own.
-4. The transactions become private, `deny.toml` allows `sqlx` only in `myctx-database`, `myctx-admin`, `myctx-schema`
+3. The transactions become private, `deny.toml` allows `sqlx` only in `myctx-database`, `myctx-admin`, `myctx-schema`
    and for tests, and the old crates are gone.
 
 Until the last step, `myctx-database` still lends transactions to the crates that have queries of their own.

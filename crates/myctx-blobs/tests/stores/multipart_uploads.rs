@@ -10,7 +10,7 @@ use http::StatusCode;
 use myctx_age_keys::AgeIdentities;
 use myctx_blobs::multipart_uploads::{
     CompletedPart, FinishUploadOutcome, MultipartUploadPlan, MultipartUploadStore,
-    ResumeUploadError, RunningHash, S3Error, SavedUpload, StorePartError,
+    ResumeUploadError, RunningHash, S3Error, StorePartError,
 };
 use myctx_blobs::options::{RecipientPolicy, S3Credentials, S3Limits, S3StoreOptions};
 use myctx_blobs::{BlobStore as _, S3EncryptedBlobStore, UploadCleanupError, lcb2_ciphertext_len};
@@ -18,7 +18,7 @@ use myctx_test_stores::{
     MockS3Server, TestS3Fixture, test_encryption_options, test_s3_location, test_s3_store_options,
 };
 use myctx_types::blob::BlobError;
-use myctx_types::{BlobRef, GenerationCommitment, GenerationId, Sha256Hex, StoreId};
+use myctx_types::{BlobRef, GenerationCommitment, GenerationId, SavedUpload, Sha256Hex, StoreId};
 use rstest::rstest;
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
