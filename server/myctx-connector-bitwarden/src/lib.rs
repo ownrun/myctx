@@ -27,6 +27,7 @@ mod error;
 #[cfg(test)]
 mod fake_server;
 mod items;
+mod login;
 mod phrase;
 mod reveal;
 mod sign_in;

@@ -6,9 +6,10 @@ use myctx_net_guard::Host;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::client::{Login, MAX_ANSWER_BYTES, MAX_TEXT, Session};
+use crate::client::{MAX_ANSWER_BYTES, Session};
 use crate::error::Error;
 use crate::items::{Keys, RawItem, RawProfile};
+use crate::login::{Login, MAX_TEXT};
 use crate::sign_in::{SignIn, run_blocking};
 use crate::totp::code_at;
 

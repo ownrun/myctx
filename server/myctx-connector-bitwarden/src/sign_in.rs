@@ -14,9 +14,10 @@ use tokio::task::spawn_blocking;
 use uuid::Uuid;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
-use crate::client::{Connection, Login, MAX_ANSWER_BYTES, Session, fetch};
+use crate::client::{Connection, MAX_ANSWER_BYTES, Session, fetch};
 use crate::crypto::{NewKeyPair, RequestKey, SymmetricKey};
 use crate::error::Error;
+use crate::login::Login;
 use crate::phrase::fingerprint;
 use crate::reveal::Target;
 

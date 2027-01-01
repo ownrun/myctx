@@ -18,8 +18,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
 
-use crate::client::{ApiKey, Login};
 use crate::error::Error;
+use crate::login::{ApiKey, Login};
 use crate::reveal::{Target, reveal};
 use crate::sign_in::{SignIn, start};
 
