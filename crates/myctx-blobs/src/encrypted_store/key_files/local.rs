@@ -2,7 +2,6 @@ use myctx_file_encryption::MAX_KEY_FILE_BYTES;
 use myctx_pinned_dir::{DirError, PinnedDir};
 use myctx_types::GenerationId;
 use myctx_types::blob::BoxFuture;
-use rustix::fs::FileType;
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
@@ -57,20 +56,15 @@ impl KeyFiles for LocalKeyFiles {
         Box::pin(async move {
             let location = keys_dir.path().display().to_string();
             blocking(location, move || {
-                let names = keys_dir
-                    .read_dir_names()
-                    .map_err(|err| DirError::io("listing the keys in", keys_dir.path(), err))?;
+                let names = keys_dir.read_dir_names()?;
                 let mut canonical = Vec::new();
                 let mut non_canonical = Vec::new();
                 names.into_iter().try_for_each(|name| {
                     if let Some(gen_id) = GenerationId::from_file_name(&name) {
-                        let Some(st) = keys_dir.lstat_child(&name).map_err(|err| {
-                            DirError::io("finding", keys_dir.path().join(&name), err)
-                        })?
-                        else {
+                        let Some(entry) = keys_dir.lstat_child(&name)? else {
                             return Ok(());
                         };
-                        if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+                        if !entry.is_file() {
                             non_canonical.push(format!("{name} (non-regular)"));
                             return Ok(());
                         }

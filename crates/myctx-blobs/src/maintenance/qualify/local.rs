@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
-use myctx_pinned_dir::{DirError, PinnedDir};
+use myctx_pinned_dir::{DirError, OtherModes, PinnedDir};
 use rustix::io::Errno;
 use serde::Serialize;
 use uuid::Uuid;
@@ -76,7 +76,7 @@ impl Drop for RemoveOnDrop {
             self.dir.unlink_child(&self.name)
         };
         if let Err(err) = removed {
-            tracing::warn!(path = %self.dir.path().join(&self.name).display(), error = %err, "failed to clean up temporary entry");
+            tracing::warn!(error = %format!("{:#}", anyhow::Error::from(err)), "failed to clean up temporary entry");
         }
     }
 }
@@ -124,12 +124,7 @@ fn probe_publish_between(
         second.file().write_all(b"immutable-2")?;
         let collision = second.publish(dst_dir, &dst);
 
-        dst_dir.unlink_child(&dst).with_context(|| {
-            format!(
-                "failed cleaning up qualification destination file {}",
-                dst_dir.path().join(&dst).display()
-            )
-        })?;
+        dst_dir.unlink_child(&dst)?;
         dst_dir.sync()?;
 
         match collision {
@@ -171,20 +166,8 @@ fn probe_publish_into_temp_shard(
 
     if let Err(err) = blobs_parent
         .rmdir_child(&shard_name)
-        .with_context(|| {
-            format!(
-                "failed removing temporary qualification shard {}",
-                blobs_parent.path().join(&shard_name).display()
-            )
-        })
-        .and_then(|_| {
-            blobs_parent.sync().with_context(|| {
-                format!(
-                    "failed syncing {} after removing temporary qualification shard",
-                    blobs_parent.path().display()
-                )
-            })
-        })
+        .and_then(|_| blobs_parent.sync())
+        .map_err(anyhow::Error::from)
     {
         check.passed = false;
         check.detail = format!("{}; cleanup error: {err:#}", check.detail);
@@ -210,9 +193,9 @@ pub fn qualify_local_store(root: &Path, is_encrypted: bool) -> Result<LocalQuali
 
     // 1. Root 0700 dir creation/permissions
     let pinned_root = match if root_existed {
-        PinnedDir::open_root(root, true)
+        PinnedDir::open(root, OtherModes::Refused)
     } else {
-        PinnedDir::open_or_create_root(root).and_then(|dir| dir.ensure_mode_0700().map(|()| dir))
+        PinnedDir::open_or_create(root).and_then(|dir| dir.ensure_mode_0700().map(|()| dir))
     } {
         Ok(dir) => {
             checks.push(LocalQualifyCheck::from_result(
@@ -266,8 +249,8 @@ pub fn qualify_local_store(root: &Path, is_encrypted: bool) -> Result<LocalQuali
     if is_encrypted {
         // For initialized encrypted stores, probe staging-to-blobs publication from actual `.tmp/`
         // into a temporary probe shard beneath actual `blobs/` so cross-mount `EXDEV` is caught!
-        let blobs_target = pinned_root.open_child_dir_optional("blobs", false)?;
-        let tmp_target = pinned_root.open_child_dir_optional(".tmp", false)?;
+        let blobs_target = pinned_root.open_child_dir_optional("blobs", OtherModes::Allowed)?;
+        let tmp_target = pinned_root.open_child_dir_optional(".tmp", OtherModes::Allowed)?;
         let (staging_src, blobs_parent) = match (&tmp_target, &blobs_target) {
             (Some(tmp_dir), Some(blobs_dir)) => (tmp_dir, blobs_dir),
             (None, Some(blobs_dir)) => (&probe_dir, blobs_dir),
@@ -281,7 +264,9 @@ pub fn qualify_local_store(root: &Path, is_encrypted: bool) -> Result<LocalQuali
         ));
 
         // Probe inside `keys/` separately (catches separate read-only or incompatible `keys/` mount).
-        if let Some(keys_target) = pinned_root.open_child_dir_optional("keys", false)? {
+        if let Some(keys_target) =
+            pinned_root.open_child_dir_optional("keys", OtherModes::Allowed)?
+        {
             checks.push(probe_publish_between(
                 &keys_target,
                 &keys_target,
@@ -306,20 +291,8 @@ pub fn qualify_local_store(root: &Path, is_encrypted: bool) -> Result<LocalQuali
     drop(probe_dir);
     let cleanup_res = pinned_root
         .rmdir_child(&probe_dir_name)
-        .with_context(|| {
-            format!(
-                "failed removing qualification probe directory {}",
-                pinned_root.path().join(&probe_dir_name).display()
-            )
-        })
-        .and_then(|_| {
-            pinned_root.sync().with_context(|| {
-                format!(
-                    "failed syncing root {} after removing qualification probe directory",
-                    pinned_root.path().display()
-                )
-            })
-        });
+        .and_then(|_| pinned_root.sync())
+        .map_err(anyhow::Error::from);
     if let Err(err) = cleanup_res {
         checks.push(LocalQualifyCheck {
             name: "probe_cleanup".to_string(),
