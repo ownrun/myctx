@@ -35,7 +35,7 @@ fn to_ask(input: &ManageRecordInput) -> Option<AssistantAction> {
 
 /// What the person must hear when records become sensitive.
 const MARKED_SENSITIVE: [&str; 3] = [
-    "The search aliases are gone, and so is the text that Paperless read from a scan. The PDF stays, and so does the document in Paperless.",
+    "The search aliases are gone. If Paperless read the text from a scan, that text is gone too. A saved PDF stays, and so does the document in Paperless.",
     "The approvals of all assistants for it ended.",
     "Whoever runs the server can still read it.",
 ];
@@ -81,7 +81,10 @@ async fn change_record(
                 "`restore_version` needs `id`, `expected_revision` and `version`. `get_record` with `include_versions` lists the versions.",
             ));
         };
-        reject_if(expected_revision < 1, "`expected_revision` must be >= 1.")?;
+        reject_if(
+            expected_revision < 1,
+            format!("`expected_revision` must be >= 1, not {expected_revision}."),
+        )?;
         let id = parse_uuid(&id, "id")?;
         let restored = restore_version(&deps.database, &caller, id, expected_revision, version)
             .await
@@ -99,7 +102,7 @@ async fn change_record(
     let ids = require_field(input.ids, "`ids` is required.")?;
     reject_if(
         input.version.is_some() && ids.len() != 1,
-        "To delete a `version`, name one record.",
+        format!("To delete a `version`, name one record, not {}.", ids.len()),
     )?;
     // The assistant names no revision, because these actions change no content.
     let records: RecordsToChange = parse_ids(&ids, "ids")?

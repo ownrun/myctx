@@ -312,7 +312,9 @@ pub async fn get_connected_item(
     if !(100..=MAX_GET_TEXT_CHARS).contains(&max_text_chars) {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            format!("`max_text_chars` must be between 100 and {MAX_GET_TEXT_CHARS}."),
+            format!(
+                "`max_text_chars` must be between 100 and {MAX_GET_TEXT_CHARS}, not {max_text_chars}."
+            ),
         ));
     }
 

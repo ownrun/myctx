@@ -1393,6 +1393,11 @@ pub async fn many_at_once(env: &TestServer) -> Result<()> {
             json!({ "shared_with": env.bob_role, "query": "House" }),
             "INVALID_INPUT",
         ),
+        // The mailbox would answer as if nobody had limited the search.
+        (
+            json!({ "shared_with": env.bob_role, "in": ["myctx", "mail"] }),
+            "INVALID_INPUT",
+        ),
     ] {
         env.tool_err(&jwt, "search", args, code).await?;
     }

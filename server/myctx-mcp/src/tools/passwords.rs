@@ -25,13 +25,15 @@ pub async fn search_passwords(
     input: SearchPasswordsInput,
 ) -> Result<CallToolResult, ServiceError> {
     let (enabled, closed) = may_use(deps, auth, &[AuthScope::ContextRead]).await?;
+    let query = input.query.trim();
+    let chars = query.chars().count();
     reject_if(
-        input.query.trim().is_empty() || input.query.chars().count() > MAX_QUERY_CHARS,
-        format!("`query` must have between 1 and {MAX_QUERY_CHARS} characters."),
+        !(1..=MAX_QUERY_CHARS).contains(&chars),
+        format!("`query` must have between 1 and {MAX_QUERY_CHARS} characters, not {chars}."),
     )?;
     let found = enabled
         .sync
-        .search_passwords(auth, &input.query)
+        .search_passwords(auth, query)
         .await
         .map_err(service_error)?;
     json_success(&SearchPasswordsOutput {

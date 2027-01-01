@@ -1291,8 +1291,11 @@ pub async fn asking_needs_a_scope(env: &TestServer) -> Result<()> {
     };
     for count in [0, 21] {
         let args = json!({ "read_ids": ids(count), "reason": "test" });
-        env.tool_err(&jwt, "create_approval_link", args, "INVALID_INPUT")
+        let refused = env
+            .tool_err(&jwt, "create_approval_link", args, "INVALID_INPUT")
             .await?;
+        let says = json_str(&refused["error"], "message")?;
+        assert!(says.ends_with(&format!("not {count}.")), "{says}");
     }
     let asked = ask(env, &jwt, &ids(10), &ids(10)).await?;
     assert_eq!(json_arr(&asked, "records")?.len(), 20);

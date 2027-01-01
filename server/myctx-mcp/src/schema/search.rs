@@ -71,7 +71,7 @@ pub struct SearchInput {
     pub document_id: Option<String>,
     /// Files on any document (true) or on none that you can find.
     pub attached: Option<bool>,
-    /// Person or circle: what they can open. Your own name: what others share with you. Only with `limit`, `cursor`, `archived`.
+    /// Person or circle: what they can open. Your own name: what others share with you. Only in `myctx`, with `limit`, `cursor`, `archived`.
     pub shared_with: Option<String>,
 }
 

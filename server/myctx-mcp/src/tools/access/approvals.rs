@@ -16,6 +16,15 @@ pub async fn create_approval_link(
     input: CreateApprovalLinkInput,
 ) -> Result<CallToolResult, ServiceError> {
     require_read(auth)?;
+    let count = [&input.read_ids, &input.edit_ids]
+        .into_iter()
+        .flatten()
+        .map(Vec::len)
+        .sum::<usize>();
+    reject_if(
+        !(1..=20).contains(&count),
+        format!("Name 1 to 20 records in `read_ids` and `edit_ids`, not {count}."),
+    )?;
     let parse = |ids: Option<Vec<String>>, name: &str| {
         ids.unwrap_or_default()
             .iter()
@@ -24,10 +33,6 @@ pub async fn create_approval_link(
     };
     let read = parse(input.read_ids, "read_ids")?;
     let edit = parse(input.edit_ids, "edit_ids")?;
-    reject_if(
-        !(1..=20).contains(&(read.len() + edit.len())),
-        "Name 1 to 20 records in `read_ids` and `edit_ids`.",
-    )?;
     let why = AuditReason::try_new(&input.reason)?;
     let caller = auth.caller.with_reason(why.as_str().to_string());
     let asked = ask_access(&deps.database, &caller, &read, &edit, Some(why)).await?;

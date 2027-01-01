@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::schema::access::sharing::CannotSeeOutput;
 
-#[derive(Debug, Deserialize, JsonSchema)]
+/// Without `Debug`, because the description can be sensitive.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateUploadLinkInput {
     /// Attach to it. Sensitive if it is.
@@ -193,7 +194,8 @@ pub fn decode_upload_content(
                 return Err(ServiceError::tool(
                     ErrorCode::InvalidInput,
                     format!(
-                        "Encoded `content_base64` exceeds direct upload limit of {max_bytes} bytes; call `create_upload_link` and stream to `raw_upload_url` instead."
+                        "`content_base64` ({} encoded bytes) exceeds direct upload limit of {max_bytes} bytes; call `create_upload_link` and stream to `raw_upload_url` instead.",
+                        cleaned.len()
                     ),
                 ));
             }
