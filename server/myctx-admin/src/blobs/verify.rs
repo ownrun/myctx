@@ -7,7 +7,7 @@ use myctx_config::stores;
 use myctx_config::{Config, FilesConfig};
 use myctx_types::{BlobError, BlobRef, GenerationId, Sha256Hex, StoreName};
 use serde::Serialize;
-use sqlx::{PgPool, Row as _};
+use sqlx::{PgExecutor, PgPool, Row as _};
 
 use crate::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
 use crate::owner::{assert_owner, begin_owner_tx};
@@ -52,15 +52,20 @@ pub async fn validate_all_referenced_encrypted_stores(
         .await
         .context("verify-blobs --all-stores MUST connect as PostgreSQL owner role `context`")?;
 
-    let all_store_uris: Vec<String> =
-        sqlx::query_scalar("SELECT uri FROM context.blobs WHERE starts_with(uri, 'store:')")
-            .fetch_all(pool)
-            .await
-            .context(
-                "verify-blobs --all-stores failed querying store:* uri rows in context.blobs",
-            )?;
+    refuse_unknown_stores(pool, files).await
+}
 
-    validate_referenced_store_uris(files, &all_store_uris)
+/// Refuse a wrong `store:` address of stored contents, and one that names no encrypted store of the settings.
+pub(crate) async fn refuse_unknown_stores<'e>(
+    executor: impl PgExecutor<'e>,
+    files: &FilesConfig,
+) -> Result<()> {
+    let uris: Vec<String> =
+        sqlx::query_scalar("SELECT uri FROM context.blobs WHERE starts_with(uri, 'store:')")
+            .fetch_all(executor)
+            .await
+            .context("failed querying store:* uri rows in context.blobs")?;
+    validate_referenced_store_uris(files, &uris)
 }
 
 /// Pure validation helper checking that every `store:*` URI references a configured encrypted store.
