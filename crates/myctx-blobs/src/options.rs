@@ -3,10 +3,11 @@
 use std::path::PathBuf;
 
 use myctx_age_keys::{AgeIdentities, AgeRecipient};
+pub use myctx_file_encryption::MAX_STORE_RECIPIENTS;
 use myctx_file_encryption::{
-    LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_chunks, lcb2_ciphertext_len,
+    LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, StoreKeys, VerifiedKey, lcb2_chunks,
+    lcb2_ciphertext_len,
 };
-pub use myctx_file_encryption::{MAX_STORE_RECIPIENTS, RecipientPolicy};
 pub use myctx_s3::{
     S3AccessKeyId, S3Connection, S3Credentials, S3Limits, S3SecretAccessKey, S3SessionToken,
     S3SseMode,
@@ -19,6 +20,15 @@ use myctx_types::{BlobId, GenerationCommitment, GenerationId, S3Prefix, StoreId,
 pub struct PinnedGeneration {
     pub id: GenerationId,
     pub commitment: GenerationCommitment,
+}
+
+/// Which keys may open an encrypted store, and whether it takes new files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecipientPolicy {
+    /// Only hybrid post-quantum `age` keys.
+    PqRequired,
+    /// Classical `age` keys can still open old files. Nothing new is written.
+    LegacyReadOnly,
 }
 
 /// The keys of an encrypted store.
@@ -38,6 +48,24 @@ pub struct EncryptionOptions {
 impl EncryptionOptions {
     pub fn generation(&self, id: GenerationId) -> Option<&PinnedGeneration> {
         self.generations.iter().find(|g| g.id == id)
+    }
+
+    pub(crate) fn accepts_writes(&self) -> bool {
+        self.recipient_policy != RecipientPolicy::LegacyReadOnly
+    }
+
+    /// The active key, for a new file. Refused in a read-only store.
+    pub(crate) fn key_for_writing(
+        &self,
+        store_name: &StoreName,
+        keys: &StoreKeys,
+    ) -> Result<VerifiedKey, BlobError> {
+        if !self.accepts_writes() {
+            return Err(BlobError::Forbidden(format!(
+                "Encrypted store {store_name:?} has recipient_policy = \"legacy-read-only\" and cannot accept writes."
+            )));
+        }
+        Ok(keys.active_key().clone())
     }
 }
 

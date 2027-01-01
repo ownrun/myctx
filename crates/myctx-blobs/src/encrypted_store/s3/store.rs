@@ -212,8 +212,9 @@ impl S3EncryptedBlobStore {
         max_bytes: u64,
     ) -> Result<BlobPutResult, BlobError> {
         let encryption_key = self
-            .keys
-            .key_for_writing(&self.store_name, self.options.encryption.recipient_policy)?;
+            .options
+            .encryption
+            .key_for_writing(&self.store_name, &self.keys)?;
         let blob_id = BlobId::now_v7();
         let cutoff_usize = usize::try_from(self.options.upload_cutoff_bytes).unwrap_or(usize::MAX);
         let mut buf = Vec::new();

@@ -225,9 +225,9 @@ pub async fn run_gc_blobs_with_options(
             let gc_store = match store_cfg {
                 StoreConfig::LocalPlaintext(local_cfg) => {
                     let local = if opts.dry_run {
-                        LocalPlaintextBlobStore::open_readonly(local_cfg.blob_dir.clone())
+                        LocalPlaintextBlobStore::open_read_only(local_cfg.blob_dir.clone())
                     } else {
-                        LocalPlaintextBlobStore::open_existing_for_gc(local_cfg.blob_dir.clone())
+                        LocalPlaintextBlobStore::open_existing(local_cfg.blob_dir.clone())
                     }
                     .with_context(|| {
                         format!(
