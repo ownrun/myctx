@@ -252,9 +252,9 @@ No migration is needed. Steps 1 and 3 are implemented. Steps 2 and 4 are not.
 3. **MCP clients.** Add `GET` and `HEAD` for `/f/raw`. Read the token
    from `Authorization` and refuse any `Origin` header, as
    [raw uploads](../../server/myctx-web-server/src/transfers/links/upload.rs) do. Add the fields to
-   [`GetFileOutput`](../../server/myctx-mcp/src/schema/records/files.rs) for files the
+   [`GetFileOutput`](../../crates/myctx-mcp/src/schema/records/files.rs) for files the
    server stores. The tool list and server instructions are close to their
-   [size limits](../../server/myctx-mcp/src/lib.rs), so the tool description
+   [size limits](../../crates/myctx-mcp/src/lib.rs), so the tool description
    only names `raw_download_url`. The
    [stateless server decision](0007-stateless-server.md#22-which-links-can-i-reuse)
    names this route.

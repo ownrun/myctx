@@ -14,6 +14,7 @@ members = [
   "crates/myctx-hidden-text",
   "crates/myctx-identity",
   "crates/myctx-markdown",
+  "crates/myctx-mcp",
   "crates/myctx-net-guard",
   "crates/myctx-oidc",
   "crates/myctx-pinned-dir",
@@ -31,7 +32,6 @@ members = [
   "server/myctx-admin",
   "server/myctx-api-tests",
   "server/myctx-config",
-  "server/myctx-mcp",
   "server/myctx-server",
   "server/myctx-test-basics",
   "server/myctx-test-server",
@@ -106,7 +106,7 @@ myctx-file-encryption = { path = "crates/myctx-file-encryption" }
 myctx-hidden-text = { path = "crates/myctx-hidden-text" }
 myctx-identity = { path = "crates/myctx-identity" }
 myctx-markdown = { path = "crates/myctx-markdown" }
-myctx-mcp = { path = "server/myctx-mcp" }
+myctx-mcp = { path = "crates/myctx-mcp" }
 myctx-net-guard = { path = "crates/myctx-net-guard" }
 myctx-oidc = { path = "crates/myctx-oidc" }
 myctx-pinned-dir = { path = "crates/myctx-pinned-dir" }
