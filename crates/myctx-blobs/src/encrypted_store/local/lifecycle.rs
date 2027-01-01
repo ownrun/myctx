@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use jiff::Timestamp;
 use myctx_age_keys::AgeIdentities;
 use myctx_file_encryption::inspect_key_file;
 use myctx_pinned_dir::{OtherModes, PinnedDir};
@@ -15,14 +14,13 @@ use crate::encrypted_store::local::marker::{
     write_marker_exclusive,
 };
 use crate::local_folder::layout::{
-    LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LOCAL_STORE_MARKER_FILE, LocalStoreError,
-    refuse_plaintext_store,
+    LOCAL_STORE_MARKER_FILE, LocalStoreError, refuse_plaintext_store,
 };
 use crate::local_folder::overlap::refuse_overlap_of_opened;
 
-/// Result of [`recover_existing_local_encrypted_store`] (`keys init --recover-existing`).
+/// Result of [`finish_local_encrypted_store_init`] (`keys init --recover-existing`).
 #[derive(Debug)]
-pub struct LocalRecoverResult {
+pub struct FinishedLocalInit {
     pub marker: LocalStoreMarker,
     pub commitment: GenerationCommitment,
     /// `true` when `.myctx-store` was missing (interrupted init) and newly committed;
@@ -46,8 +44,8 @@ pub struct LocalInspectResult {
 ///    syncing parents), then validate the pinned [`PinnedDir`] and its ancestor `(st_dev, st_ino)`
 ///    identities against `sibling_local_roots` BEFORE creating subdirectories or publishing artifacts.
 /// 3. Enforce `0700` on the validated `PinnedDir`, create `keys/`, `blobs/` and `.tmp/` (`0700`).
-/// 4. Recheck preconditions: fail closed if `sha256`, `.myctx-store`, or `keys/gen-1.age` already
-///    exists (NEVER overwrites or regenerates, even with `--force`).
+/// 4. Fail closed if `.myctx-store` or `keys/gen-1.age` already exists (NEVER overwrites or
+///    regenerates, even with `--force`).
 /// 5. Commit step A: publish `keys/gen-1.age` atomically (`EEXIST` fails closed).
 /// 6. Commit step B: publish `.myctx-store` atomically LAST (commit point).
 ///
@@ -82,13 +80,6 @@ pub async fn init_local_encrypted_store(
     root_dir.sync()?;
 
     // For a clear message. Of two commands at once, only one can publish the files below.
-    if root_dir.child_exists_lstat("sha256")? {
-        anyhow::bail!(
-            "refusing to initialize encrypted local store {:?} at {}: plaintext sha256 entry exists",
-            store_name,
-            root.display()
-        );
-    }
     if root_dir.child_exists_lstat(LOCAL_STORE_MARKER_FILE)? {
         anyhow::bail!(
             "encrypted local store {:?} at {} is already initialized ({} exists); \
@@ -125,13 +116,7 @@ pub async fn init_local_encrypted_store(
         })?;
 
     // Commit step B: `.myctx-store` last (initialization commit point).
-    let marker = LocalStoreMarker {
-        marker_version: LOCAL_MARKER_VERSION,
-        format: LOCAL_MARKER_FORMAT.to_string(),
-        store_id,
-        initial_store_name: store_name.clone(),
-        created_at: Timestamp::now(),
-    };
+    let marker = LocalStoreMarker::new(store_id, store_name);
     write_marker_exclusive(&root_dir, &marker)?;
 
     Ok((key_files.location(GenerationId::FIRST), version))
@@ -141,12 +126,12 @@ pub async fn init_local_encrypted_store(
 /// writes `.myctx-store` if that is missing, and refuses one with the ID of another store.
 ///
 /// A folder that overlaps with one of `sibling_local_roots` is refused before anything is written.
-pub async fn recover_existing_local_encrypted_store(
+pub async fn finish_local_encrypted_store_init(
     root: &Path,
     store_name: &StoreName,
     identities: &AgeIdentities,
     sibling_local_roots: &[(StoreName, PathBuf)],
-) -> Result<LocalRecoverResult> {
+) -> Result<FinishedLocalInit> {
     refuse_plaintext_store(root)?;
 
     let root_dir = PinnedDir::open(root, OtherModes::Refused).with_context(|| {
@@ -178,14 +163,6 @@ pub async fn recover_existing_local_encrypted_store(
     let _blobs_dir = root_dir.ensure_child_dir_0700("blobs")?;
     let _tmp_dir = root_dir.ensure_child_dir_0700(".tmp")?;
 
-    if root_dir.child_exists_lstat("sha256")? {
-        anyhow::bail!(
-            "refusing to recover encrypted local store {:?} at {}: plaintext sha256 entry exists",
-            store_name,
-            root.display()
-        );
-    }
-
     let key_files = LocalKeyFiles::new(keys_dir);
     let versioned = key_files.read(GenerationId::FIRST).await.with_context(|| {
         format!(
@@ -207,23 +184,17 @@ pub async fn recover_existing_local_encrypted_store(
                 store_id
             );
         }
-        return Ok(LocalRecoverResult {
+        return Ok(FinishedLocalInit {
             marker: existing_marker,
             commitment,
             marker_created: false,
         });
     }
 
-    let marker = LocalStoreMarker {
-        marker_version: LOCAL_MARKER_VERSION,
-        format: LOCAL_MARKER_FORMAT.to_string(),
-        store_id,
-        initial_store_name: store_name.clone(),
-        created_at: Timestamp::now(),
-    };
+    let marker = LocalStoreMarker::new(store_id, store_name);
     write_marker_exclusive(&root_dir, &marker)?;
 
-    Ok(LocalRecoverResult {
+    Ok(FinishedLocalInit {
         marker,
         commitment,
         marker_created: true,
@@ -382,7 +353,7 @@ mod tests {
             0o700
         );
 
-        // 4. `recover_existing_local_encrypted_store` rejects a root with only a key
+        // 4. `finish_local_encrypted_store_init` rejects a root with only a key
         //    root that overlaps a sibling (including via symlinked parent) BEFORE creating
         //    blobs/, .tmp/, or .myctx-store.
         let key_only = base.join("key_only");
@@ -397,7 +368,7 @@ mod tests {
         let parent_alias = base.join("parent_alias");
         symlink(base.path(), &parent_alias)?;
 
-        let err_recover = recover_existing_local_encrypted_store(
+        let err_recover = finish_local_encrypted_store_init(
             &parent_alias.join("key_only"),
             &enc_name,
             &parsed_ids,
@@ -415,7 +386,7 @@ mod tests {
         assert!(!key_only.join(".tmp").exists());
 
         // 5. Recovery succeeds when sibling roots are disjoint.
-        let rec_ok = recover_existing_local_encrypted_store(
+        let rec_ok = finish_local_encrypted_store_init(
             &key_only,
             &enc_name,
             &parsed_ids,

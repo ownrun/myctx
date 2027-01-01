@@ -3,6 +3,7 @@
 mod local;
 mod s3;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -50,10 +51,21 @@ pub struct VersionedKeyFile {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ListedGenerations {
     /// Canonical `gen-<N>.age` generation IDs (`N >= 1`, no leading zeros), sorted ascending.
-    pub canonical: Vec<GenerationId>,
+    pub canonical: BTreeSet<GenerationId>,
     /// Non-canonical `gen-*.age` filenames observed in `keys/` (e.g. `gen-07.age`, `gen-0.age`,
     /// `gen-abc.age`), sorted ascending.
-    pub non_canonical: Vec<String>,
+    pub non_canonical: BTreeSet<String>,
+}
+
+impl ListedGenerations {
+    /// Adds the name of a file in `keys/`. Names that do not look like those of a key are left out.
+    fn add(&mut self, name: &str) {
+        if let Some(gen_id) = GenerationId::from_file_name(name) {
+            self.canonical.insert(gen_id);
+        } else if name.starts_with("gen-") && name.ends_with(".age") {
+            self.non_canonical.insert(name.to_owned());
+        }
+    }
 }
 
 /// Why the key files of a store cannot be listed, read or written. The text is the location of the key,
@@ -144,21 +156,6 @@ pub trait KeyFiles: Send + Sync {
 
     /// For messages, such as `s3://bucket/prefix/keys/gen-1.age`.
     fn location(&self, gen_id: GenerationId) -> String;
-}
-
-/// Classify a `keys/` entry name into canonical vs non-canonical `gen-*.age` lists.
-pub(crate) fn classify_key_file_name(
-    name: &str,
-    canonical: &mut Vec<GenerationId>,
-    non_canonical: &mut Vec<String>,
-) {
-    if name.starts_with("gen-") && name.ends_with(".age") {
-        if let Some(gen_id) = GenerationId::from_file_name(name) {
-            canonical.push(gen_id);
-        } else {
-            non_canonical.push(name.to_string());
-        }
-    }
 }
 
 /// Reads and checks the keys of all generations in the settings. The caller drops the private `age` keys.

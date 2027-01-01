@@ -8,7 +8,6 @@ use uuid::Uuid;
 
 use crate::encrypted_store::key_files::{
     KeyFileVersion, KeyFiles, KeyStoreError, ListedGenerations, VersionedKeyFile,
-    classify_key_file_name,
 };
 
 /// [`KeyFiles`] implementation backed by `<blob_dir>/keys/` via [`PinnedDir`].
@@ -57,31 +56,21 @@ impl KeyFiles for LocalKeyFiles {
             let location = keys_dir.path().display().to_string();
             blocking(location, move || {
                 let names = keys_dir.read_dir_names()?;
-                let mut canonical = Vec::new();
-                let mut non_canonical = Vec::new();
+                let mut listed = ListedGenerations::default();
                 names.into_iter().try_for_each(|name| {
-                    if let Some(gen_id) = GenerationId::from_file_name(&name) {
+                    if GenerationId::from_file_name(&name).is_some() {
                         let Some(entry) = keys_dir.lstat_child(&name)? else {
                             return Ok(());
                         };
                         if !entry.is_file() {
-                            non_canonical.push(format!("{name} (non-regular)"));
+                            listed.non_canonical.insert(format!("{name} (non-regular)"));
                             return Ok(());
                         }
-                        canonical.push(gen_id);
-                    } else {
-                        classify_key_file_name(&name, &mut canonical, &mut non_canonical);
                     }
+                    listed.add(&name);
                     Ok::<_, DirError>(())
                 })?;
-                canonical.sort_unstable();
-                canonical.dedup();
-                non_canonical.sort();
-                non_canonical.dedup();
-                Ok(ListedGenerations {
-                    canonical,
-                    non_canonical,
-                })
+                Ok(listed)
             })
             .await
         })
@@ -207,12 +196,13 @@ mod tests {
         assert_eq!(
             key_files.list_generations().await?,
             ListedGenerations {
-                canonical: vec![GenerationId::FIRST, GenerationId::try_from(2)?],
-                non_canonical: vec![
+                canonical: [GenerationId::FIRST, GenerationId::try_from(2)?].into(),
+                non_canonical: [
                     "gen-07.age".to_string(),
                     "gen-12.age (non-regular)".to_string(),
                     "gen-9.age (non-regular)".to_string(),
-                ],
+                ]
+                .into(),
             }
         );
         Ok(())

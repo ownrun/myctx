@@ -1,7 +1,5 @@
 //! Makes, checks and replaces the keys of a store.
 
-use std::path::Path;
-
 use anyhow::{Context, Result};
 use myctx_age_keys::{AgeIdentities, AgeRecipient};
 use myctx_file_encryption::{KeyFileContents, VerifiedKey, inspect_key_file};
@@ -11,8 +9,8 @@ use serde::Serialize;
 
 use crate::encrypted_store::key_files::{KeyFiles, S3KeyFiles};
 use crate::encrypted_store::local::{
-    init_local_encrypted_store, inspect_local_encrypted_store, open_local_key_files,
-    recover_existing_local_encrypted_store,
+    finish_local_encrypted_store_init, init_local_encrypted_store, inspect_local_encrypted_store,
+    open_local_key_files,
 };
 use crate::local_folder::overlap::refuse_overlap_before_create;
 use crate::options::{
@@ -43,30 +41,16 @@ fn open_s3_key_files(
     Ok(S3KeyFiles::new(client, location.clone()))
 }
 
-/// Refuses to make a store inside another one, or around it.
-fn refuse_overlap(options: &KeySetupOptions, target_root: &Path) -> Result<()> {
-    refuse_overlap_before_create(&options.store_name, target_root, &options.local_roots)
-        .with_context(|| {
-            format!(
-                "refusing to initialize local encrypted store {:?}",
-                options.store_name
-            )
-        })
-}
-
 /// Public metadata for an initialized generation, including rotation.
 #[derive(Debug, Clone)]
 pub struct NewGeneration {
     pub store_name: StoreName,
     pub store_id: StoreId,
     pub gen_id: GenerationId,
-    pub min_next_gen: u32,
     pub commitment: GenerationCommitment,
     pub location: String,
     pub version: String,
     pub key_file_bytes: usize,
-    pub recipient_count: usize,
-    pub roundtrip_verified: bool,
 }
 
 /// Makes the key of a generation, and its key file for `recipients`. With `identities`, they must open the file, so
@@ -110,14 +94,19 @@ pub async fn init_keys(
     }
     let store_id = StoreId::now_v7();
     let gen_id = GenerationId::FIRST;
-    let min_next_gen = 2u32;
 
     let (ciphertext, commitment) =
         new_key_file(store_id, gen_id, &options.recipients, verify_identities)?;
     let key_file_bytes = ciphertext.len();
     let (location, version) = match &options.location {
         KeyLocation::Local { blob_dir } => {
-            refuse_overlap(options, blob_dir)?;
+            refuse_overlap_before_create(&options.store_name, blob_dir, &options.local_roots)
+                .with_context(|| {
+                    format!(
+                        "refusing to initialize local encrypted store {:?}",
+                        options.store_name
+                    )
+                })?;
             let (location, version) = init_local_encrypted_store(
                 blob_dir,
                 &options.store_name,
@@ -151,13 +140,10 @@ pub async fn init_keys(
         store_name: options.store_name.clone(),
         store_id,
         gen_id,
-        min_next_gen,
         commitment,
         location,
         version,
         key_file_bytes,
-        recipient_count: options.recipients.len(),
-        roundtrip_verified: verify_identities.is_some(),
     })
 }
 
@@ -167,7 +153,6 @@ pub struct FinishedInit {
     pub store_name: StoreName,
     pub store_id: StoreId,
     pub gen_id: GenerationId,
-    pub min_next_gen: u32,
     pub commitment: GenerationCommitment,
     pub initial_store_name: StoreName,
     pub marker_created: bool,
@@ -189,8 +174,7 @@ pub async fn finish_init(
         );
     };
 
-    refuse_overlap(options, blob_dir)?;
-    let recovered = recover_existing_local_encrypted_store(
+    let finished = finish_local_encrypted_store_init(
         blob_dir,
         &options.store_name,
         identities,
@@ -200,12 +184,11 @@ pub async fn finish_init(
 
     Ok(FinishedInit {
         store_name: options.store_name.clone(),
-        store_id: recovered.marker.store_id,
+        store_id: finished.marker.store_id,
         gen_id: GenerationId::FIRST,
-        min_next_gen: GenerationId::FIRST.get().saturating_add(1),
-        commitment: recovered.commitment,
-        initial_store_name: recovered.marker.initial_store_name,
-        marker_created: recovered.marker_created,
+        commitment: finished.commitment,
+        initial_store_name: finished.marker.initial_store_name,
+        marker_created: finished.marker_created,
     })
 }
 
@@ -215,7 +198,6 @@ pub struct InspectedKey {
     pub store_name: StoreName,
     pub store_id: StoreId,
     pub gen_id: GenerationId,
-    pub min_next_gen: u32,
     pub commitment: GenerationCommitment,
     pub location: String,
     pub marker_initial_store_name: Option<StoreName>,
@@ -236,7 +218,6 @@ pub async fn inspect_key(
                 store_name: options.store_name.clone(),
                 store_id: res.store_id,
                 gen_id,
-                min_next_gen: gen_id.get().saturating_add(1),
                 commitment: res.commitment,
                 location: res.location,
                 marker_initial_store_name: res.marker.map(|m| m.initial_store_name),
@@ -259,7 +240,6 @@ pub async fn inspect_key(
                 store_name: options.store_name.clone(),
                 store_id,
                 gen_id,
-                min_next_gen: gen_id.get().saturating_add(1),
                 commitment,
                 location: key_files.location(gen_id),
                 marker_initial_store_name: None,
@@ -273,10 +253,10 @@ pub async fn inspect_key(
 #[derive(Debug, Clone, Serialize)]
 pub struct RewrappedKey {
     pub gen_id: GenerationId,
-    pub object_key: String,
-    pub old_etag: String,
-    pub new_etag: String,
-    pub envelope_bytes: usize,
+    pub location: String,
+    pub old_version: String,
+    pub new_version: String,
+    pub key_file_bytes: usize,
 }
 
 /// Outcome of `myctx keys --store <name> rewrap`.
@@ -340,15 +320,11 @@ pub async fn rewrap_keys(
 
     let mut rewrapped = Vec::with_capacity(targets.len());
     for g in &targets {
-        let loc = match &options.store {
-            EncryptedStoreOptions::S3 { store, .. } => store.location.gen_key_object_key(g.id),
-            EncryptedStoreOptions::Local(_) => key_files.location(g.id),
-        };
+        let location = key_files.location(g.id);
         let current = key_files
             .read(g.id)
             .await
-            .with_context(|| format!("failed reading generation key {loc:?}"))?;
-        let old_etag = current.version.as_str().to_string();
+            .with_context(|| format!("failed reading generation key {location:?}"))?;
 
         let generation_key = VerifiedKey::open(
             &current.bytes,
@@ -359,7 +335,7 @@ pub async fn rewrap_keys(
         )
         .with_context(|| {
             format!(
-                "failed decrypting/verifying generation {} ({loc:?}) against pinned commitment",
+                "failed decrypting/verifying generation {} ({location:?}) against pinned commitment",
                 g.id
             )
         })?;
@@ -397,23 +373,22 @@ pub async fn rewrap_keys(
                 .context(failed)?;
         }
 
-        let envelope_bytes = new_ct.len();
         let new_version = key_files
             .replace_if_unchanged(g.id, &current.version, &new_ct)
             .await
             .with_context(|| {
                 format!(
-                    "failed CAS-replacing rewrapped generation {} ({loc:?})",
+                    "failed CAS-replacing rewrapped generation {} ({location:?})",
                     g.id
                 )
             })?;
 
         rewrapped.push(RewrappedKey {
             gen_id: g.id,
-            object_key: loc,
-            old_etag,
-            new_etag: new_version.as_str().to_string(),
-            envelope_bytes,
+            location,
+            old_version: current.version.as_str().to_string(),
+            new_version: new_version.as_str().to_string(),
+            key_file_bytes: new_ct.len(),
         });
     }
 
@@ -449,9 +424,7 @@ pub async fn add_generation(
             options.store_name
         );
     }
-    let max_existing_gen = listed.canonical.iter().copied().max();
-
-    let next_in_store = match max_existing_gen {
+    let next_in_store = match listed.canonical.last() {
         Some(m) => m
             .next()
             .context("generation ID overflow: u32::MAX exhausted")?,
@@ -466,7 +439,8 @@ pub async fn add_generation(
             options.store_name
         );
     }
-    let new_min_next_gen = next_id
+    // `min_next_gen` of the settings has to be higher than this number.
+    next_id
         .next()
         .context("min_next_gen overflow: u32::MAX exhausted")?;
 
@@ -487,12 +461,9 @@ pub async fn add_generation(
         store_name: options.store_name.clone(),
         store_id,
         gen_id: next_id,
-        min_next_gen: new_min_next_gen.get(),
         commitment,
         location,
         version: version.as_str().to_string(),
         key_file_bytes,
-        recipient_count: enc.recipients.len(),
-        roundtrip_verified: verify_identities.is_some(),
     })
 }

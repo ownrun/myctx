@@ -365,7 +365,7 @@ async fn a_new_file_gets_the_active_key() -> Result<()> {
     };
     let second = add_generation(&with_first, None).await?;
     let mut options = fx.options;
-    options.encryption.min_next_gen = second.min_next_gen;
+    options.encryption.min_next_gen = second.gen_id.get() + 1;
     options.encryption.generations.push(PinnedGeneration {
         id: second.gen_id,
         commitment: second.commitment,
