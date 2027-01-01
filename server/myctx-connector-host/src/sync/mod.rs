@@ -1,5 +1,6 @@
 mod cache;
 mod claim;
+mod dismiss;
 mod feed;
 mod feed_request;
 mod feed_types;
@@ -9,9 +10,11 @@ mod item;
 mod mail_changes;
 mod mail_drafts;
 mod management;
+mod password_requests;
 mod passwords;
 mod preview;
 mod scheduler;
+mod stage;
 mod sync_account;
 mod thread;
 
@@ -34,19 +37,14 @@ use myctx_connector_api::{Connection, Connector, ConnectorError, Items, Limits, 
 use myctx_database::connected_accounts::audit::{
     AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditActor, insert_audit_event,
 };
-use myctx_database::connected_accounts::imports::link_document;
-use myctx_database::connected_accounts::triage::undismiss_triage_key;
 use myctx_database::db::DbPools;
-use myctx_database::records::imports::ImportLink;
-use myctx_database::{AuthUser, Caller, Database, ServiceError};
+use myctx_database::{AuthUser, Caller, Database};
 use myctx_sealing::Keys;
 use myctx_transfers::FileStore;
-use myctx_types::{ConnectedAccountUuid, ConnectorKind, ExternalKey, RecordUuid, UserId};
+use myctx_types::{ConnectedAccountUuid, ConnectorKind, UserId};
 pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
-pub use passwords::{
-    ITEM_CHANGED, ListedSecret, PasswordAnswer, PasswordForAssistant, PasswordRequest,
-    SavedPasswordList,
-};
+pub use password_requests::{ITEM_CHANGED, PasswordAnswer, PasswordForAssistant, PasswordRequest};
+pub use passwords::{ListedSecret, SavedPasswordList};
 pub use preview::PreviewOutcome;
 pub use sync_account::SyncOutcome;
 pub use thread::{ThreadMail, ThreadOutcome};
@@ -59,9 +57,6 @@ use crate::sync::cache::{
 };
 use crate::sync::claim::SyncClaims;
 use crate::{Connections, Connectors};
-
-/// The app that the history shows for a sync.
-const SYNC_ACTOR: &str = "email-sync";
 
 /// Only some systems have mails or documents.
 fn items_of(system: &dyn Connector) -> Result<&dyn Items, ConnectedAccountError> {
@@ -184,47 +179,6 @@ impl ConnectedAccountSyncEngine {
             },
         )
         .await;
-    }
-
-    async fn upsert_document_link_if_requested(
-        &self,
-        auth: &AuthUser,
-        document_id: RecordUuid,
-        link: Option<ImportLink>,
-        reason: String,
-    ) -> Result<bool, ServiceError> {
-        let Some(link) = link else {
-            return Ok(false);
-        };
-        link_document(
-            &self.database,
-            &auth.caller.with_reason(reason),
-            document_id,
-            &link,
-        )
-        .await
-    }
-
-    /// What is saved now needs no place in the list of hidden items.
-    async fn clear_dismissed_triage_keys(
-        &self,
-        caller: &Caller,
-        connected_account_id: ConnectedAccountUuid,
-        keys: &[ExternalKey],
-        label: &str,
-    ) {
-        for key in keys {
-            if let Err(err) =
-                undismiss_triage_key(&self.pools, caller, connected_account_id, key).await
-            {
-                tracing::warn!(
-                    connected_account_id = %connected_account_id,
-                    owner_user_id = %caller.user_id(),
-                    error = %err,
-                    "failed auto-clearing dismissed triage row after {label} import"
-                );
-            }
-        }
     }
 
     /// Anybody can write the text of an item, so the connected account in it can belong to somebody else.
