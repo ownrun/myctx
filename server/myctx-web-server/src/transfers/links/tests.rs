@@ -545,3 +545,31 @@ fn render_upload_page_interpolates_all_placeholders_without_leftovers() {
     assert!(html.contains("var multipartEnabled = true;"));
     assert!(html.contains("var uploadCutoffBytes = 5242880;"));
 }
+
+/// A browser sends the form, so each error has to be a page.
+#[tokio::test]
+async fn a_broken_form_gets_a_page() -> anyhow::Result<()> {
+    let files = local_files()?;
+    let base = "https://ctx.example.com";
+    let database = Database::new(
+        crate::test_support::lazy_pools("postgres://myctx_mcp:pw@127.0.0.1:1/context")?,
+        myctx_sealing::Keys::default(),
+        3,
+    );
+    let (_, uploads) = split_routers(Arc::new(files.transfers), database, base);
+    let request = Request::builder()
+        .method("POST")
+        .uri("/u/tok")
+        .header(header::ORIGIN, base)
+        .body(Body::from("no form"))?;
+    let answer = tower::ServiceExt::oneshot(uploads, request).await?;
+    assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+    let kind = answer.headers().get(header::CONTENT_TYPE).context("type")?;
+    assert!(kind.to_str()?.starts_with("text/html"), "{kind:?}");
+    assert!(
+        answer
+            .headers()
+            .contains_key(header::CONTENT_SECURITY_POLICY)
+    );
+    Ok(())
+}

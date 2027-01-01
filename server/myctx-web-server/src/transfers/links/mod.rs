@@ -13,7 +13,7 @@ use axum::handler::Handler;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use myctx_database::{Database, ServiceError};
+use myctx_database::Database;
 use myctx_transfers::{FileTransfers, TransferError};
 
 use self::multipart::{
@@ -51,7 +51,7 @@ impl FromRef<LinksState> for Arc<FileTransfers> {
 /// - `PUT /u/{tok}/raw`: programmatic upload capped by the streaming reader (no `Origin`)
 /// - `/u/{tok}/multipart/*`: 5 resumable S3 multipart upload endpoints (init, parts, status, complete, abort)
 ///
-/// The second router has only the part of a large upload, because it can take longer than the others.
+/// The second router has the addresses that take the bytes of a file, because they can take longer than the others.
 pub fn split_routers(
     transfers: Arc<FileTransfers>,
     database: Database,
@@ -65,14 +65,13 @@ pub fn split_routers(
         database,
         public_base_url: public_base_url.into(),
     };
-    let upload_post = post_upload_file.layer(DefaultBodyLimit::max(max_body_bytes));
-
     // Raw Body streams enforce file limits as they read. Only the multipart
     // extractor needs a separate allowance for framing and text fields.
+    let upload_post = post_upload_file.layer(DefaultBodyLimit::max(max_body_bytes));
+
     let standard = Router::new()
         .route("/f/raw", get(download::program_download))
-        .route("/u/{tok}", get(get_upload_page).post(upload_post))
-        .route("/u/{tok}/raw", put(put_upload_raw))
+        .route("/u/{tok}", get(get_upload_page))
         .route("/u/{tok}/multipart/init", post(post_link_multipart_init))
         .route(
             "/u/{tok}/multipart/{upload_id}/status",
@@ -90,14 +89,16 @@ pub fn split_routers(
 
     // Raw-body size ceiling (`max_part_bytes + 64 KiB`) is enforced directly
     // inside `transfers::parts::upload_part` (Axum 0.8 `DefaultBodyLimit` does not wrap `Body`).
-    let multipart_part = Router::new()
+    let uploads = Router::new()
+        .route("/u/{tok}", post(upload_post))
+        .route("/u/{tok}/raw", put(put_upload_raw))
         .route(
             "/u/{tok}/multipart/{upload_id}/parts/{part_number}",
             put(put_link_multipart_part),
         )
         .with_state(state);
 
-    (standard, multipart_part)
+    (standard, uploads)
 }
 
 fn apply_interstitial_headers(headers: &mut HeaderMap, csp: &str) {
@@ -167,11 +168,5 @@ fn upload_error_response(err: TransferError) -> Response {
         StatusCode::BAD_REQUEST => "Invalid upload",
         _ => "Upload failed",
     };
-    let msg = match &err {
-        ServiceError::Database(_) | ServiceError::Internal(_) => {
-            "An internal error occurred while saving your file. Please retry.".to_string()
-        }
-        other => other.to_string(),
-    };
-    html_error_page(status, title, &msg)
+    html_error_page(status, title, &err.public_message())
 }

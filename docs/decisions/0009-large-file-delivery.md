@@ -207,7 +207,8 @@ chunked read calls `get_file` again instead.
 ## 4. Consequences
 
 Every byte uses server bandwidth and a transfer slot. Slots are shared by all
-users of a process, including for uploads. A slow reader can hold one for the
+users of a process, including for uploads. Uploads through links get at most half of
+them, so slow ones cannot stop all downloads unless there is only one slot. A slow reader can hold one for the
 whole transfer. The
 [idle timeout](../../server/myctx-web-server/src/transfers/download.rs) releases only a
 reader that stops completely. If slots run out, raise

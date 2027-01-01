@@ -25,7 +25,7 @@ use crate::http_util::apply_json_security_headers;
 use crate::http_util::escape_html;
 use crate::transfers::form::{
     MAX_DESCRIPTION_BYTES, MultipartUploadOpts, ParsedUpload, UploadMimePolicy,
-    parse_and_stage_multipart_upload,
+    map_multipart_rejection, parse_and_stage_multipart_upload,
 };
 use crate::transfers::links::{
     LinksState, apply_interstitial_headers, html_error_page, upload_error_response,
@@ -96,7 +96,10 @@ pub async fn post_upload_file(
     let multipart =
         match Multipart::from_request(Request::from_parts(parts, body), &transfers).await {
             Ok(form) => form,
-            Err(err) => return err.into_response(),
+            Err(err) => {
+                let maximum = transfers.options().max_blob_bytes;
+                return upload_error_response(map_multipart_rejection(err, maximum));
+            }
         };
     // Validate and atomically lock the upload token BEFORE acquiring `transfer_semaphore`
     // so unauthenticated bogus-token floods can never starve legitimate transfers.
@@ -108,7 +111,7 @@ pub async fn post_upload_file(
         Err(TransferError::Conflict(msg)) => {
             return html_error_page(StatusCode::CONFLICT, "Upload unavailable", &msg);
         }
-        Err(err) => return err.into_response(),
+        Err(err) => return upload_error_response(err),
     };
 
     let result = match reservation
