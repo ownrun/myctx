@@ -2,8 +2,8 @@ use anyhow::{Context as _, Result};
 use myctx_blobs::S3EncryptedGcStore;
 use myctx_config::S3StoreCliConfig;
 use myctx_config::stores;
+use myctx_database::transfers::publish::upload_lock;
 use myctx_database::{RowEntityUuid, RowValidated};
-use myctx_transfers::multipart::upload_lock;
 use myctx_types::{
     GenerationId, MultipartUploadStatus, StoreId, StoreName, UploadUuid, VersionUuid,
 };

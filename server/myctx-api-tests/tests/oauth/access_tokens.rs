@@ -17,7 +17,8 @@ use myctx_connector_host::Connections;
 use myctx_database::Database;
 use myctx_database::auth::audit::AuthAuditAction;
 use myctx_identity::OAuthState;
-use myctx_identity::options::{IntrospectionClientSecret, OAuthOptions};
+use myctx_identity::options::OAuthOptions;
+use myctx_oidc::{IntrospectionOptions, IntrospectionSecret};
 use myctx_search::Search;
 use myctx_server::options::{http_options, oauth_options};
 use myctx_test_server::fixtures::TestServer;
@@ -88,7 +89,7 @@ pub async fn a_broken_lookup_disconnects_no_assistant(env: &TestServer) -> Resul
 /// The settings of the server, with this provider behind another address.
 fn options(env: &TestServer, issuer: &str, addr: SocketAddr) -> Result<OAuthOptions> {
     let mut options = oauth_options(&env.config);
-    let provider = &mut options.providers[0];
+    let provider = &mut options.providers[0].client;
     provider.issuer = OidcIssuer::try_new(issuer)?;
     provider.internal_url = Some(format!("http://{addr}").parse()?);
     provider.forward_public_host = true;
@@ -164,7 +165,7 @@ async fn serve(app: Router) -> Result<SocketAddr> {
 fn protected(env: &TestServer, options: OAuthOptions) -> Result<Router> {
     // The addresses get the same settings as the sign-in.
     let mut web = http_options(&env.config);
-    web.external_as.issuer = options.providers[0].issuer.clone();
+    web.external_as.issuer = options.providers[0].client.issuer.clone();
     web.external_as.required_scopes = options.external_as.required_scopes.clone();
     let who = |Extension(user): Extension<AuthUser>| async move {
         Json(json!({
@@ -272,10 +273,11 @@ async fn algorithms_introspection_and_guards(env: &TestServer) -> Result<()> {
 
     let provider = start_provider(vec![ed_jwk, es_jwk, rs_jwk]).await?;
     let mut options = options(env, ISSUER, provider.addr)?;
-    options.external_as.introspect = true;
-    options.external_as.introspection_client_id = Some("lc-rs".to_owned());
-    options.external_as.introspection_client_secret =
-        Some(IntrospectionClientSecret::new("introspect-sec".into()));
+    options.providers[0].client.introspection = Some(IntrospectionOptions {
+        url: None,
+        client_id: Some("lc-rs".to_owned()),
+        client_secret: Some(IntrospectionSecret::new("introspect-sec".into())),
+    });
     let (base, resource) = (
         options.public_base_url.clone(),
         options.mcp_resource.clone(),
@@ -442,12 +444,12 @@ async fn private_introspection_url(env: &TestServer) -> Result<()> {
         .await?;
 
     let mut options = options(env, issuer, addr)?;
-    options.providers[0].forward_public_host = false;
-    options.external_as.introspect = true;
-    options.external_as.introspection_url = Some(format!("http://{addr}/introspect").parse()?);
-    options.external_as.introspection_client_id = Some("myctx-rs".to_owned());
-    options.external_as.introspection_client_secret =
-        Some(IntrospectionClientSecret::new("introspect-sec".into()));
+    options.providers[0].client.forward_public_host = false;
+    options.providers[0].client.introspection = Some(IntrospectionOptions {
+        url: Some(format!("http://{addr}/introspect").parse()?),
+        client_id: Some("myctx-rs".to_owned()),
+        client_secret: Some(IntrospectionSecret::new("introspect-sec".into())),
+    });
     let resource = options.mcp_resource.clone();
     let app = protected(env, options)?;
     add_person(env, "alice", issuer, "alice").await?;
@@ -470,6 +472,21 @@ async fn private_introspection_url(env: &TestServer) -> Result<()> {
     assert_eq!(call(&app, &token).await?.status, StatusCode::OK);
     active.store(false, Ordering::SeqCst);
     assert_eq!(call(&app, &token).await?.status, StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+/// It may only be down, but so far an assistant gets the same answer as for a wrong token.
+async fn provider_down(env: &TestServer) -> Result<()> {
+    let options = options(env, ISSUER, "127.0.0.1:1".parse()?)?;
+    let now = Timestamp::now().as_second();
+    let claims = json!({
+        "iss": ISSUER, "sub": "alice", "aud": options.mcp_resource,
+        "exp": now + 300, "iat": now, "scope": "context:read"
+    });
+    let (key, _) = ed25519_test_key([57; 32], "key-1")?;
+    let app = protected(env, options)?;
+    let answer = call(&app, &sign_jwt("key-1", Some("at+jwt"), &key, &claims)?).await?;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
     Ok(())
 }
 
@@ -634,6 +651,11 @@ async fn external_as_jwt_eddsa_es256_rs256_introspection_and_guards() -> Result<
 #[tokio::test]
 async fn configured_introspection_url_may_be_private() -> Result<()> {
     with_database(private_introspection_url).await
+}
+
+#[tokio::test]
+async fn a_token_is_refused_while_the_provider_is_down() -> Result<()> {
+    with_database(provider_down).await
 }
 
 #[tokio::test]
