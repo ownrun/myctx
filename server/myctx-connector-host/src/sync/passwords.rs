@@ -8,8 +8,9 @@ use myctx_connector_api::{
 };
 use myctx_database::connected_accounts::audit::ConnectedAccountAuditMeta;
 use myctx_database::connected_accounts::passwords::{
-    AssistantPoll, Poll, SealedList, SealedSignIn, accounts_with_lists, end_for_assistant,
-    end_request, next_poll, poll_for_assistant, save_list, save_sign_in, saved_list,
+    AssistantPoll, PhoneAnswer, Poll, SealedList, SealedSignIn, accounts_with_lists,
+    end_for_assistant, end_request, next_poll, poll_for_assistant, save_list, save_sign_in,
+    saved_list,
 };
 use myctx_types::{AskedSecret, ConnectedAccountName, ConnectedAccountUuid, QuestionUuid};
 use serde_json::json;
@@ -393,11 +394,13 @@ impl ConnectedAccountSyncEngine {
         let end = async |answer| end_for_assistant(&self.pools, &auth.caller, &saved, answer).await;
         let approval = match answer {
             Answer::Waiting => return Ok(PasswordForAssistant::Waiting),
-            Answer::Approved(approval) if end("approved").await? => approval,
-            Answer::Denied if end("denied").await? => return Ok(PasswordForAssistant::Denied),
+            Answer::Approved(approval) if end(PhoneAnswer::Approved).await? => approval,
+            Answer::Denied if end(PhoneAnswer::Denied).await? => {
+                return Ok(PasswordForAssistant::Denied);
+            }
             // The next look says if the person can ask the phone again, or if the item changed.
             Answer::Gone => {
-                end("gone").await?;
+                end(PhoneAnswer::Gone).await?;
                 return Ok(PasswordForAssistant::LookAgain);
             }
             // The answer came too late, or was for a request to the phone that something else replaced or ended.
