@@ -245,6 +245,7 @@ async fn protected_resource_metadata(
 ) -> Response {
     let issuer = match oauth.authorization_server_issuer().await {
         Ok(issuer) => issuer,
+        // `myctx-oidc` has logged why, once for each time that it asked the provider.
         Err(_) => {
             let mut resp = StatusCode::SERVICE_UNAVAILABLE.into_response();
             add_no_store_headers(&mut resp);
@@ -699,6 +700,8 @@ fn provider_chooser_html_response(
 
 fn redirect_with_status(status: StatusCode, location: &str) -> Response {
     let Ok(loc) = HeaderValue::from_str(location) else {
+        // The address stays out of the log, it can have a code of a sign-in.
+        tracing::error!("a redirect has an address that cannot be a header");
         return json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "server_error",

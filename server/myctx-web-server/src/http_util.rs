@@ -44,6 +44,9 @@ pub fn redirect_with_status(status: StatusCode, location: &str) -> Response {
     let mut resp = status.into_response();
     if let Ok(val) = HeaderValue::from_str(location) {
         resp.headers_mut().insert(header::LOCATION, val);
+    } else {
+        // The address stays out of the log, it can have a code of a sign-in.
+        tracing::error!("a redirect has an address that cannot be a header");
     }
     apply_json_security_headers(resp.headers_mut());
     resp
