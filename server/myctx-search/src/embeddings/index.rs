@@ -130,11 +130,15 @@ async fn index_one(
         EffectiveScopes::console_full().for_background(),
         "embedding-worker",
     );
-    let Some(text) = next_text(pools, &caller, job, &worker.model).await? else {
+    let Some(text) = next_text(pools, &caller, job).await? else {
         return Ok(Progress::Complete);
     };
-    let parts = chunks(&text.title, &text.body, usize::try_from(text.indexed_to)?);
-    let vectors = match encode_parts(worker, pools, &caller, job, text.record, &parts).await? {
+    let parts = chunks(
+        text.title(),
+        text.body(),
+        usize::try_from(text.indexed_to())?,
+    );
+    let vectors = match encode_parts(worker, pools, &caller, job, text.record(), &parts).await? {
         ControlFlow::Continue(vectors) => vectors,
         ControlFlow::Break(progress) => return Ok(progress),
     };
@@ -147,7 +151,7 @@ async fn index_one(
             vector: vector.into_inner(),
         })
         .collect();
-    save_passages(pools, &caller, job, &worker.model, text, passages).await?;
+    save_passages(pools, &caller, job, text, passages).await?;
     Ok(Progress::Indexed)
 }
 
@@ -230,7 +234,8 @@ async fn run_profile(
                 "embedding worker pass failed, retrying in a minute"
             );
             if let Err(err) = count_failure(&pools, &worker.model).await {
-                tracing::warn!(profile = %worker.model.profile, error = %err, "could not record embedding worker failure");
+                let err = anyhow::Error::from(err);
+                tracing::warn!(profile = %worker.model.profile, error = %format_args!("{err:#}"), "could not record embedding worker failure");
             }
         }
         tokio::select! {

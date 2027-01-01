@@ -2,7 +2,7 @@
 //!
 //! Only for the worker of a model. It claims a job, and then reads, sends and saves one step of a text. It asks the model
 //! between two of these functions, so no transaction waits for it. What reads or saves a text checks again that the job
-//! is still its own and that the model may have the text.
+//! is still its own and that the text may go to a model.
 
 use std::time::Duration;
 
@@ -19,30 +19,50 @@ use crate::{RowEntityUuid, collect_entity_uuids, from_sqlx};
 pub struct WorkerModel {
     pub profile: EmbeddingProfile,
     pub key: EmbeddingModelKey,
-    /// Whether it may have sensitive texts.
+    /// Whether its profile is `trusted_local`. Not even such a model gets a sensitive text.
     pub trusted: bool,
 }
 
-/// A record that one worker may index for some minutes.
+/// A record that one worker may index for some minutes, with the model that it claimed the record for.
 pub struct VectorJob {
     ticket: Uuid,
+    model: EmbeddingModelKey,
     /// Whose rights the worker takes. Without one, nobody can have the record indexed any more.
     pub writer: Option<UserId>,
 }
 
-/// A text with parts that have no vectors yet.
+/// A text with parts that have no vectors yet. It stays as it was read, because [`save_passages`] compares it with the
+/// text that the record has then.
 pub struct TextToIndex {
-    pub record: RecordUuid,
+    record: RecordUuid,
     version: VersionUuid,
     extractor: i32,
     /// 0 is the title and text of a document, or the name and description of a file. The others are pages.
     page: i32,
-    /// Empty for a page.
-    pub title: String,
-    pub body: String,
+    title: String,
+    body: String,
     next_chunk: i32,
+    indexed_to: i32,
+}
+
+impl TextToIndex {
+    pub fn record(&self) -> RecordUuid {
+        self.record
+    }
+
+    /// Empty for a page.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+
     /// The character up to which there are vectors.
-    pub indexed_to: i32,
+    pub fn indexed_to(&self) -> i32 {
+        self.indexed_to
+    }
 }
 
 /// A part of a text with its vector. The positions count characters.
@@ -63,17 +83,21 @@ pub async fn is_enabled(pools: &DbPools, model: &WorkerModel) -> Result<bool, Se
         .map_err(from_sqlx)
 }
 
-/// Count a failure of the worker, which `myctx embeddings` shows.
-pub async fn count_failure(pools: &DbPools, model: &WorkerModel) -> anyhow::Result<()> {
+/// Count a failure of the worker, for the owner of the server to see.
+pub async fn count_failure(pools: &DbPools, model: &WorkerModel) -> Result<(), ServiceError> {
     sqlx::query("SELECT mcp.embedding_worker_failed($1)")
         .bind(model.key.as_str())
         .execute(pools.system())
-        .await?;
+        .await
+        .map_err(from_sqlx)?;
     Ok(())
 }
 
 /// Take the next job. Give it back with [`finish_job`]. Otherwise another worker gets it after its time.
-pub async fn claim_job(pools: &DbPools, model: &WorkerModel) -> anyhow::Result<Option<VectorJob>> {
+pub async fn claim_job(
+    pools: &DbPools,
+    model: &WorkerModel,
+) -> Result<Option<VectorJob>, ServiceError> {
     let job = sqlx::query("SELECT ticket,writers FROM mcp.claim_embedding_work($1,$2,$3,$4,$5)")
         .bind(model.profile.as_str())
         .bind(model.key.as_str())
@@ -84,15 +108,18 @@ pub async fn claim_job(pools: &DbPools, model: &WorkerModel) -> anyhow::Result<O
             myctx_types::IMPORTED_OCR_VERSION,
         ])
         .fetch_optional(pools.system())
-        .await?;
+        .await
+        .map_err(from_sqlx)?;
     let Some(job) = job else {
         return Ok(None);
     };
     // PostgreSQL chooses the widest eligible writer and checks again
     // when acknowledging the lease. A second writer has the same quota.
-    let writers: Vec<UserId> = collect_entity_uuids(job.try_get::<Vec<Uuid>, _>("writers")?)?;
+    let writers = job.try_get::<Vec<Uuid>, _>("writers").map_err(from_sqlx)?;
+    let writers: Vec<UserId> = collect_entity_uuids(writers)?;
     Ok(Some(VectorJob {
-        ticket: job.try_get("ticket")?,
+        ticket: job.try_get("ticket").map_err(from_sqlx)?,
+        model: model.key.clone(),
         writer: writers.first().copied(),
     }))
 }
@@ -103,28 +130,29 @@ pub async fn finish_job(
     pools: &DbPools,
     job: VectorJob,
     retry: Option<Duration>,
-) -> anyhow::Result<()> {
+) -> Result<(), ServiceError> {
     let retry = retry
         .map(|time| i32::try_from(time.as_secs()))
-        .transpose()?;
+        .transpose()
+        .map_err(|err| ServiceError::Internal(err.into()))?;
     sqlx::query("SELECT mcp.finish_embedding_work($1,$2)")
         .bind(job.ticket)
         .bind(retry)
         .execute(pools.system())
-        .await?;
+        .await
+        .map_err(from_sqlx)?;
     Ok(())
 }
 
-/// The next text of the job. PostgreSQL decides whether this person can read it for indexing, and whether the model
-/// may have a sensitive text.
+/// The next text of the job. PostgreSQL decides whether this person can read it for indexing. It never gives a sensitive
+/// one.
 pub async fn next_text(
     pools: &DbPools,
     caller: &Caller,
     job: &VectorJob,
-    model: &WorkerModel,
 ) -> Result<Option<TextToIndex>, ServiceError> {
     let ticket = job.ticket;
-    let model = model.key.clone();
+    let model = job.model.clone();
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
@@ -154,7 +182,7 @@ pub async fn next_text(
         .await
 }
 
-/// Whether the claim still holds and the model may still have the text. Ask before each request.
+/// Whether the claim still holds and the text may still go to a model. Ask before each request.
 pub async fn may_send(
     pools: &DbPools,
     caller: &Caller,
@@ -174,17 +202,17 @@ pub async fn may_send(
         .await
 }
 
-/// Save the passages that follow the ones in `text`, if nobody changed it while the model worked.
+/// Save the passages that follow the ones in `text`. Nothing is saved, and that is no error, if somebody changed the text
+/// while the model worked, if the worker may no longer index it, if the claim is over, or if the model was retired.
 pub async fn save_passages(
     pools: &DbPools,
     caller: &Caller,
     job: &VectorJob,
-    model: &WorkerModel,
     text: TextToIndex,
     passages: Vec<Passage>,
 ) -> Result<(), ServiceError> {
     let ticket = job.ticket;
-    let model = model.key.clone();
+    let model = job.model.clone();
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move { save_in_tx(tx, ticket, &model, &text, passages).await })
