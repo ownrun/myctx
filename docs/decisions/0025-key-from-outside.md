@@ -1,4 +1,4 @@
-# Encrypt the config, and let the server wait for its key
+# Encrypt the config, and bring its key at each start
 
 **Proposed.** It replaces [the two keys of 0019](0019-standalone-files.md#keys).
 
@@ -40,7 +40,7 @@ flowchart LR
     class D,F,L data
 ```
 
-**With a plain config,** there is no main key, and myctx never waits:
+**With a plain config,** there is no main key:
 
 ```mermaid
 flowchart LR
@@ -110,7 +110,7 @@ recipients = ["age1pq1..."]          # not the same as for photos
 store_key = { encrypted = true }
 
 [secrets]
-main_key_from = { unlock = "/run/myctx" }
+main_key_file = "/run/myctx/main_key"
 # For the main key, a post-quantum age key (age1pq1...)
 encrypted = """
 -----BEGIN AGE ENCRYPTED FILE-----
@@ -168,33 +168,21 @@ sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 - **The main key and the store keys are post-quantum [age](https://age-encryption.org/v1) keys** (ML-KEM-768 with X25519). myctx refuses older kinds. As today, only an old store with `recipient_policy = "legacy-read-only"` may still have one. The database key is 32 random bytes, which a quantum computer does not break either.
 - **A second key is possible, but not needed.** `age -a -R main.pub -R recovery.pub list.toml` makes a list that each of the two keys opens. Then the spare stays the same if the main key is replaced.
 
-**`main_key_from` says where the main key comes from.** Beside an encrypted part, it must be there.
+**`main_key_file` names the file with the main key.** Beside an encrypted part, it must be there. myctx reads the file once at the start and never writes or deletes it. Commands such as `myctx doctor` do the same, or take the key from `--main-key-file /dev/stdin`.
 
-| `main_key_from` | Who brings the key | If it is not there |
-| --- | --- | --- |
-| `{ unlock = "/run/myctx" }` | A person or another machine, with `myctx unlock`. The folder is for its socket | myctx waits |
-| `{ file = "/run/secrets/main_key" }` | Something else puts the file there before the start | myctx stops |
-
-**myctx knows nothing about systemd, Docker or a TPM.** It only reads a file, and each of them can provide one: Docker in `/run/secrets`, systemd in `/run/credentials`, also from a TPM. The file must not be on the disk beside the config. myctx cannot check that, so the guide says it.
-
-Commands such as `myctx doctor` never wait. They take the key from `--main-key-file`, which can be `/dev/stdin`.
+**myctx knows nothing about systemd, Docker or a TPM.** Anything can put the file there: a script, Docker in `/run/secrets`, or systemd in `/run/credentials`, also from a TPM. The file must not be on the disk beside the config. `/run` is only in memory. myctx cannot check that, so the guide says it.
 
 ### 2.3 What happens at the start
 
 ```mermaid
 flowchart TD
     accTitle: The start of the server or the worker
-    accDescr: myctx reads the config and warns about sensitive values in plain text. With an encrypted part, main_key_from decides if it waits for the key or reads it from a file. It opens the encrypted part and forgets the main key. Then it connects to the database and compares the ID of the database key. It runs only if both are the same.
+    accDescr: myctx reads the config and warns about sensitive values in plain text. With an encrypted part, it reads the main key from the file, opens the encrypted part and forgets the main key. Without the file, or with a wrong key, it stops. Then it connects to the database and compares the ID of the database key. It runs only if both are the same.
     A["Read config.toml.<br/>Warn about secrets in plain text"] --> B{"Encrypted?"}
     B -- "no" --> K["Wait for<br/>the database"]
-    B -- "yes" --> M{"main_key_from"}
-    M -- "unlock" --> U["Wait for<br/>the main key"]
-    M -- "file" --> T["Read the main key"]
-    M -- "missing" --> X["Stop and<br/>say why"]
-    U -- "right key" --> O["Open the config,<br/>forget the main key"]
-    U -- "wrong key" --> U
-    T -- "right key" --> O
-    T -- "wrong or missing" --> X
+    B -- "yes" --> T["Read<br/>main_key_file"]
+    T -- "right key" --> O["Open the config,<br/>forget the main key"]
+    T -- "wrong or missing" --> X["Stop and<br/>say why"]
     O --> K
     K --> I{"Same key ID?"}
     I -- "yes, or there<br/>is no key at all" --> R["Run"]
@@ -202,69 +190,53 @@ flowchart TD
     classDef key fill:#dbeafe,stroke:#1d4ed8,color:#111827
     classDef stop fill:#fee2e2,stroke:#b91c1c,color:#111827
     classDef data fill:#dcfce7,stroke:#15803d,color:#111827
-    class U,T,O key
+    class T,O key
     class X stop
     class R data
 ```
 
 A key is right if it opens the encrypted part, and the list in it fits the settings. [Below](#key-id) is how the key ID works.
 
-### 2.4 How `myctx unlock` brings the key
+### 2.4 Who brings the key
 
-**`myctx unlock` is a short command that runs beside the server.** It gives the main key to the server that already runs and waits, and ends. It does not start, stop or restart anything, and does not open the config itself.
+**A script from outside puts the key there, starts myctx and deletes the key.** myctx has no part in this. The guide has such a script.
 
 ```mermaid
 sequenceDiagram
-    accTitle: myctx unlock and the life of the server process
-    accDescr: systemd or Docker starts the server process. It finds an encrypted config, opens a socket and waits. A person or another machine runs myctx unlock with the main key. The command sends the key over the socket. The server opens the config, forgets the key and closes the socket. The command reports the answer and ends. The same server process goes on and runs. After a crash or a restart there is a new process, which waits again.
-    participant B as systemd, Docker
-    participant S as Server
-    participant U as myctx unlock
-    participant P as Person or<br/>other machine
-    B->>+S: Start the process
-    S->>S: Config is encrypted,<br/>open the socket
-    Note over S: Waiting
-    P->>+U: Run it, with the main key
-    U->>S: Main key, over the socket
-    S->>S: Open the config, forget<br/>the key, close the socket
-    S-->>U: Accepted, or why not
-    U-->>-P: The answer. The command ends
-    Note over S: Starting, then running.<br/>Still the same process
-    S--x-B: Crash, restart or reboot
-    B->>+S: Start a new process
-    Note over S: Waiting again
-    deactivate S
+    accTitle: How the main key comes to the server and goes away again
+    accDescr: Another machine looks if myctx is healthy. If not, it sends the main key over SSH to a script on the server. The script writes the key to a file in memory and starts the server and the worker. Both read the key and open the config. When both are healthy, or after a time limit, the script deletes the key and reports.
+    participant O as Person or<br/>other machine
+    participant H as Script on<br/>the server
+    participant F as /run/myctx/<br/>main_key
+    participant M as Server<br/>and worker
+    O->>M: Healthy?
+    M--xO: No answer
+    O->>+H: SSH, with the main key
+    H->>F: Write the key
+    H->>M: Start
+    F-->>M: Read the key
+    M->>M: Open the config,<br/>forget the key
+    H->>M: Healthy?
+    M-->>H: Yes
+    H->>F: Delete the key
+    H-->>-O: Done, or why not
 ```
 
-- **From another machine:** `ssh server myctx unlock < main.key`. Without a key, the command only says who waits.
-- **A worker that is a process of its own** waits in the same way, with its own socket. One `myctx unlock` gives the key to both, and reports both answers.
-- **If nobody waits,** the command says so and changes nothing.
-- **`myctx unlock` writes no file.** It sends the key to a Unix socket in the folder of `main_key_from`. myctx listens there only while it waits. `myctx unlock` does not read the config. It uses `/run/myctx`, or the folder in its option, for example for a second installation on the same machine.
-- **The SSH login of the other machine can only run `myctx unlock`.** So it cannot read `config.toml` or reach the database.
-- **The script on the other machine gives no key to a server that was away for too long,** until a person agrees. Somebody may have taken it.
+- **The script deletes the key, not myctx.** The server, the worker and the commands of a start all read the same file. If the first one deleted it, the others would find nothing. A folder of systemd credentials is read-only too.
+- **The script deletes the key also if the start fails or the connection breaks.** Only if somebody kills the script, the key stays until the next run or reboot. After a power cut it is gone, because `/run` is only in memory.
+- **The SSH login of the other machine can only run this script.** So it cannot read `config.toml` or reach the database.
+- **The other machine gives no key to a server that was away for too long,** until a person agrees. Somebody may have taken it.
 
-### 2.5 The states of the server and the worker
+### 2.5 After a crash or a restart
 
-```mermaid
-stateDiagram-v2
-    accTitle: The states of a server or a worker
-    accDescr: With an encrypted part, a program first waits for the key. A wrong key changes nothing. The right key lets it start, and it runs when the database is ready. After a crash or a restart it waits again.
-    [*] --> Waiting: Start
-    Waiting --> Waiting: Wrong key or wrong list
-    Waiting --> Starting: Right key
-    Starting --> Running: Database is ready
-    Running --> Waiting: Crash or restart
-```
+**A new process needs the key again.** Without it, myctx stops with an exit code of its own and says in the log that the main key is missing. So a script can tell this from a broken start.
 
-| State | Server | Worker |
-| --- | --- | --- |
-| Waiting | `/healthz` works, `/readyz` says `waiting_for_key`, all else gets 503 | Runs no jobs |
-| Starting | Has forgotten the main key. Waits for the database, without a limit | The same |
-| Running | Works as usual | Works as usual |
+| What runs myctx | What it does without the key |
+| --- | --- |
+| systemd | Leaves it stopped. The unit has the exit code in `RestartPreventExitStatus=` |
+| Docker with `restart: unless-stopped` | Tries again and again. So the script only has to put the key there and wait |
 
-With the key in a file or a plain config, there is no waiting for a key.
-
-**In one process,** `myctx serve --with-worker`, both have the same state and need one key. **As two processes, each has its own state,** and `myctx unlock` gives the key to all that wait. If only the worker waits, people can work, but syncs and semantic search are behind. If only the server waits, nobody can use myctx.
+While myctx is stopped, the reverse proxy shows its own error page.
 
 <a name="key-id"></a>
 
@@ -376,7 +348,9 @@ With a plain config, the disk also opens everything that is on it.
 - **Names for the secrets,** such as `{ secret_name = "database" }`. Somebody can mistype a name, mix up two or take it for the secret.
 - **A name inside a text,** such as `"{{ database }}"`. With a typo it is a normal text, and [Vector](https://github.com/vectordotdev/vector/issues/25849) used such a text as the password.
 - **Encrypt the whole file.** Then the health check and the backup need the key too.
-- **Fail without the key until somebody brings it.** Then nobody can tell a missing key from a broken start.
+- **The server waits for the key, and a command `myctx unlock` gives it over a socket.** Then the key is never in a file, and the health check can say what is missing. But it needs a socket, a command and one more state in the server and in the worker, for something that a short script does too.
+- **An HTTP call to the public web server brings the key.** Then the reverse proxy sees the key, and whoever takes over the domain can collect it.
+- **myctx deletes the key after it read it.** Then the worker finds nothing.
 
 ## 5. Consequences
 
@@ -396,18 +370,18 @@ A new main key does not open older backups. So keep the old one as long as you k
 
 - **Sensitive records are off until a person proves that they can recover them.** They run one command with their copy of the main key, or with their copy of the database key if the config is plain. It opens the config, compares the ID and turns them on. This checks more than today. A database that already has such records keeps them on.
 - **If the main key leaks together with a copy of the config,** all in the list has to change.
-- **Without the other machine, myctx stays down after a restart** until a person brings the main key.
+- **Without the other machine, myctx stays down after a restart** until a person brings the main key. Also after a crash.
 - **The daily clean-up and updates need a key or the login of the owner too.** 0019 refused to let the worker clean up, so this needs a decision of its own.
 - **The key keeper and the page for the restore key,** which 0019 proposes, wait for a new proposal.
 
 ## 6. Building it
 
-1. The encrypted part. It has `--main-key-file` for commands.
-2. Waiting and `myctx unlock`.
+1. The encrypted part, with `main_key_file`, `--main-key-file` and the exit code.
+2. The script for the key, for systemd and for Docker.
 3. The database key, which is the data key of today. [Below](#move) is how it moves.
 4. The store keys, which is step 5 of 0024. Each store seals the keys of its files again, without the old main key and the restore key.
 5. The clean-up and updates, after their own decision.
-6. The guide, with a script for the other machine, containers, restoring, swap and the TPM. myctx may refuse the key file of systemd or Docker today, because of its mode.
+6. The guide, with the other machine, containers, restoring, swap and the TPM. myctx may refuse the key file of systemd or Docker today, because of its mode.
 
 <a name="move"></a>
 
@@ -435,4 +409,4 @@ flowchart LR
 
 **Backups from before step 3** open with the main key and the restore key of their time. So keep both as long as you keep such backups.
 
-A prototype ran with a real database and a second machine, also after `kill -9` and with a separate worker. It has steps 1 and 2 with names and a key file, and the keys of today. Not tried: myctx in containers, a real reboot, a TPM and an S3 store.
+A prototype ran with a real database and a second machine, also after `kill -9` and with a separate worker. It opens an encrypted part with names, and has the keys of today. It waits for the key, so the script of this page is not tried yet. Also not tried: myctx in containers, a real reboot, a TPM and an S3 store.
