@@ -227,6 +227,7 @@ ssh -T server docker compose run --rm -T myctx users list --key-file /dev/stdin 
 ```
 
 - **The option names a file, never the key itself,** because other users can see the options of a running program.
+- **`--key-file` means the main key everywhere.** `myctx recover-blob` has this name today for the key file of a store. There only `--gen-file` stays, which it knows already. The old use fails and names the new one, because people need this command in an emergency.
 - **The command forgets the key when it ends.**
 - **A command uses `server.db_url`, like the server.** So there is no second password for the database. That needs one login for both, which is a decision of its own.
 - **Updates need the key too.** In the third way, `myctx db migrate` waits for somebody who brings it.
@@ -349,7 +350,8 @@ sequenceDiagram
     S-->>P: Sensitive text
 ```
 
-- **The server saves the ID itself,** so `myctx db migrate` needs no database key. PostgreSQL takes an ID only if it has none yet and nothing is encrypted.
+- **For a new key, the server saves the ID itself.** PostgreSQL takes it only if it has none yet and nothing is encrypted. So `myctx db migrate` normally needs no database key. Only an upgrade that has to encrypt older data needs it, as today.
+- **For a database that has a key today,** [the move](#move) saves the ID, with the rights of the owner.
 - **So an old config cannot write texts with a wrong key** beside the old ones.
 
 ### 2.7 How a store key is used
