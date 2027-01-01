@@ -25,9 +25,8 @@ use myctx_types::{
 use sha2::{Digest as _, Sha256};
 use url::Url;
 
-use crate::broker::OAuthState;
-use crate::broker::oidc::{OidcProviderRuntime, discover_oidc_provider};
-use crate::options::ProviderOptions;
+use crate::broker::{OAuthState, SignInProvider};
+use crate::oidc::ClientOptions;
 use crate::tokens::{AuthTxToken, CsrfToken, OidcState, SessionToken};
 
 pub const AUTH_TX_TTL: Duration = Duration::from_secs(300);
@@ -147,14 +146,14 @@ pub enum ConsoleSessionError {
 
 pub async fn begin_oidc_browser_tx(
     state: &OAuthState,
-    provider: &OidcProviderRuntime,
+    provider: &SignInProvider,
     purpose: AuthTransactionPurpose,
     return_to: ReturnTo,
     invite_token_hash: Option<TokenHash>,
     link_user_id: Option<UserId>,
     require_fresh_auth: bool,
 ) -> Result<SignInStart> {
-    let doc = discover_oidc_provider(state, provider).await?;
+    let doc = provider.client.discover().await?;
 
     let tx_token = AuthTxToken::generate();
     let upstream_state = OidcState::generate();
@@ -165,7 +164,7 @@ pub async fn begin_oidc_browser_tx(
         id: AuthTxUuid::now_v7(),
         tx_hash: tx_token.hash(),
         purpose,
-        provider_id: provider.options.id.clone(),
+        provider_id: provider.options.client.id.clone(),
         state_hash: upstream_state.hash(),
         nonce: SignInNonce::generate(),
         pkce_verifier: PkceVerifier::generate(),
@@ -182,7 +181,7 @@ pub async fn begin_oidc_browser_tx(
     let max_age = require_fresh_auth.then_some(state.sessions.fresh_auth_ttl);
     let url = build_oidc_authorize_url(
         state,
-        &provider.options,
+        &provider.options.client,
         &doc.authorization_endpoint,
         upstream_state.as_ref().expose(),
         new_tx.nonce.as_ref().expose(),
@@ -202,7 +201,7 @@ fn pkce_challenge(verifier: &SecretText) -> String {
 
 fn build_oidc_authorize_url(
     state: &OAuthState,
-    provider: &ProviderOptions,
+    provider: &ClientOptions,
     authorization_endpoint: &str,
     upstream_state: &str,
     upstream_nonce: &str,
@@ -331,7 +330,7 @@ impl OAuthState {
             user_id: identity.user.user_id,
             db_role: identity.user.username,
             display_name: identity.user.display_name,
-            provider_id: provider.as_ref().map(|p| p.options.id.clone()),
+            provider_id: provider.as_ref().map(|p| p.options.client.id.clone()),
             oidc_issuer: session.identity_issuer,
             csrf_token: CsrfToken::of(&session.csrf_secret),
             authenticated_at: session.authenticated_at,
@@ -346,7 +345,7 @@ impl OAuthState {
             if now.duration_since(session.eligibility_checked_at) > recheck_ttl {
                 return Err(ConsoleSessionError::EligibilityRecheckRequired {
                     session: user.into(),
-                    reauth_url: format!("/login?provider={}", prov.options.id.as_str()),
+                    reauth_url: format!("/login?provider={}", prov.options.client.id.as_str()),
                 });
             }
         }
@@ -379,7 +378,7 @@ impl OAuthState {
             user_id: Some(session.user_id),
             action: AuthAuditAction::SessionLogout,
             actor: AUTH_ACTOR_UI,
-            provider_id: provider.map(|p| p.options.id.as_str()),
+            provider_id: provider.map(|p| p.options.client.id.as_str()),
             session_id: Some(session.session_id),
             details: serde_json::json!({}),
         };
@@ -390,13 +389,13 @@ impl OAuthState {
 
         if let Some(prov) = provider
             && prov.options.rp_initiated_logout
-            && let Ok(doc) = discover_oidc_provider(self, prov).await
+            && let Ok(doc) = prov.client.discover().await
             && let Some(ref end_session) = doc.end_session_endpoint
             && let Ok(mut url) = Url::parse(end_session)
         {
             let post_logout = format!("{}/", self.public_base_url);
             url.query_pairs_mut()
-                .append_pair("client_id", &prov.options.client_id)
+                .append_pair("client_id", &prov.options.client.client_id)
                 .append_pair("post_logout_redirect_uri", &post_logout);
             return Ok(Some(url.into()));
         }
@@ -452,7 +451,7 @@ impl OAuthState {
         unlink_my_oidc_identity(&self.pools, &session.caller(), &issuer, &subject).await?;
         let provider_id = self
             .resolve_provider_by_issuer(&issuer)
-            .map(|p| p.options.id.as_str().to_string());
+            .map(|p| p.options.client.id.as_str().to_string());
         self.record_auth_audit(
             Some(session.user_id),
             AuthAuditAction::IdentityUnlinked,

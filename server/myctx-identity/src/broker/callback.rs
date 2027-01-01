@@ -17,12 +17,13 @@ use reqwest::header;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use crate::broker::OAuthState;
-use crate::broker::oidc::{
-    JWT_CLOCK_SKEW, OidcDiscoveryDoc, OidcIdTokenClaims, OidcProviderRuntime, OidcTokenResponse,
-    apply_oidc_token_client_auth, build_oidc_request, derive_jit_username_and_display,
-    discover_oidc_provider, extract_groups_from_claims, read_bounded_json, verified_email,
-    verify_oidc_id_token,
+use crate::broker::person::{
+    derive_jit_username_and_display, extract_groups_from_claims, verified_email,
+};
+use crate::broker::{OAuthState, SignInProvider};
+use crate::oidc::{
+    CLOCK_SKEW, Discovery, IdTokenClaims, TokenResponse, apply_client_auth, build_request,
+    read_bounded_json,
 };
 use crate::tokens::{AuthTxToken, OidcCode, OidcState, SessionToken};
 
@@ -84,13 +85,13 @@ pub struct CallbackQuery {
 
 struct VerifiedCallbackTx<'a> {
     tx: StartedSignIn,
-    provider: &'a OidcProviderRuntime,
-    discovery: OidcDiscoveryDoc,
+    provider: &'a SignInProvider,
+    discovery: Discovery,
     upstream_code: OidcCode,
 }
 
 struct VerifiedCallbackId {
-    claims: OidcIdTokenClaims,
+    claims: IdTokenClaims,
     oidc_kid: String,
     authenticated_at: Timestamp,
     now: Timestamp,
@@ -115,7 +116,7 @@ pub async fn complete_callback(
 ) -> Result<SignIn, CallbackError> {
     let ctx = consume_and_validate_callback_tx(state, cookie, q).await?;
     let verified = exchange_callback_code_for_claims(state, &ctx).await?;
-    let canonical_issuer = ctx.provider.options.issuer.as_str();
+    let canonical_issuer = ctx.provider.options.client.issuer.as_str();
 
     if ctx.tx.purpose == AuthTransactionPurpose::Link {
         return complete_identity_link_callback(
@@ -185,10 +186,10 @@ async fn consume_and_validate_callback_tx<'a>(
     };
 
     if let Some(raw_iss) = q.iss.as_deref()
-        && raw_iss.trim().trim_end_matches('/') != provider.options.issuer.as_str()
+        && raw_iss.trim().trim_end_matches('/') != provider.options.client.issuer.as_str()
     {
         tracing::warn!(
-            provider_id = %provider.options.id,
+            provider_id = %provider.options.client.id,
             "rejected /oauth/callback: RFC 9207 iss mismatch"
         );
         return Err(CallbackError::Denied(
@@ -210,10 +211,10 @@ async fn consume_and_validate_callback_tx<'a>(
         return Err(retry(&tx.return_to, CallbackRedirectError::MissingAuthCode));
     };
 
-    let discovery = match discover_oidc_provider(state, provider).await {
+    let discovery = match provider.client.discover().await {
         Ok(doc) => doc,
         Err(err) => {
-            tracing::error!(provider_id = %provider.options.id, error = %err, "OIDC discovery failed");
+            tracing::error!(provider_id = %provider.options.client.id, error = %err, "OIDC discovery failed");
             return Err(retry(
                 &tx.return_to,
                 CallbackRedirectError::ProviderUnreachable,
@@ -223,7 +224,7 @@ async fn consume_and_validate_callback_tx<'a>(
 
     if discovery.authorization_response_iss_parameter_supported == Some(true) && q.iss.is_none() {
         tracing::warn!(
-            provider_id = %provider.options.id,
+            provider_id = %provider.options.client.id,
             "rejected /oauth/callback: RFC 9207 iss missing despite provider advertising support"
         );
         return Err(CallbackError::Denied(
@@ -245,15 +246,15 @@ async fn exchange_callback_code_for_claims(
     ctx: &VerifiedCallbackTx<'_>,
 ) -> Result<VerifiedCallbackId, CallbackError> {
     let callback_uri = format!("{}/oauth/callback", state.public_base_url);
-    let token_req = match build_oidc_request(
-        &state.http_client,
-        &ctx.provider.options,
+    let token_req = match build_request(
+        ctx.provider.client.http_client(),
+        &ctx.provider.options.client,
         reqwest::Method::POST,
         &ctx.discovery.token_endpoint,
     ) {
         Ok(r) => r,
         Err(err) => {
-            tracing::error!(provider_id = %ctx.provider.options.id, error = %err, "token request build failed");
+            tracing::error!(provider_id = %ctx.provider.options.client.id, error = %err, "token request build failed");
             return Err(retry(
                 &ctx.tx.return_to,
                 CallbackRedirectError::ProviderConfigError,
@@ -268,10 +269,10 @@ async fn exchange_callback_code_for_claims(
             .append_pair("code", ctx.upstream_code.as_ref().expose())
             .append_pair("redirect_uri", &callback_uri)
             .append_pair("code_verifier", ctx.tx.pkce_verifier.as_ref().expose());
-        match apply_oidc_token_client_auth(token_req, &mut form_ser, &ctx.provider.options) {
+        match apply_client_auth(token_req, &mut form_ser, &ctx.provider.options.client) {
             Ok(req) => (req, Zeroizing::new(form_ser.finish())),
             Err(err) => {
-                tracing::error!(provider_id = %ctx.provider.options.id, error = %err, "token client auth failed");
+                tracing::error!(provider_id = %ctx.provider.options.client.id, error = %err, "token client auth failed");
                 return Err(retry(
                     &ctx.tx.return_to,
                     CallbackRedirectError::ProviderAuthError,
@@ -288,7 +289,7 @@ async fn exchange_callback_code_for_claims(
     {
         Ok(r) => r,
         Err(err) => {
-            tracing::error!(provider_id = %ctx.provider.options.id, error = %err, "token endpoint unreachable");
+            tracing::error!(provider_id = %ctx.provider.options.client.id, error = %err, "token endpoint unreachable");
             return Err(retry(
                 &ctx.tx.return_to,
                 CallbackRedirectError::ProviderUnreachable,
@@ -296,15 +297,12 @@ async fn exchange_callback_code_for_claims(
         }
     };
 
-    let token_body: OidcTokenResponse = match read_bounded_json(
-        upstream_resp,
-        "OIDC token response",
-    )
-    .await
+    let token_body: TokenResponse = match read_bounded_json(upstream_resp, "OIDC token response")
+        .await
     {
         Ok(b) => b,
         Err(err) => {
-            tracing::warn!(provider_id = %ctx.provider.options.id, error = %err, "OIDC token exchange failed");
+            tracing::warn!(provider_id = %ctx.provider.options.client.id, error = %err, "OIDC token exchange failed");
             return Err(retry(
                 &ctx.tx.return_to,
                 CallbackRedirectError::TokenExchangeFailed,
@@ -319,18 +317,15 @@ async fn exchange_callback_code_for_claims(
         ));
     };
 
-    let (id_claims, oidc_kid) = match verify_oidc_id_token(
-        state,
-        ctx.provider,
-        &ctx.discovery.jwks_uri,
-        id_token,
-        &ctx.tx.nonce,
-    )
-    .await
+    let (id_claims, oidc_kid) = match ctx
+        .provider
+        .client
+        .verify_id_token(&ctx.discovery.jwks_uri, id_token, ctx.tx.nonce.as_ref())
+        .await
     {
         Ok(c) => c,
         Err(err) => {
-            tracing::warn!(provider_id = %ctx.provider.options.id, error = %err, "OIDC id_token verification failed");
+            tracing::warn!(provider_id = %ctx.provider.options.client.id, error = %err, "OIDC id_token verification failed");
             return Err(retry(
                 &ctx.tx.return_to,
                 CallbackRedirectError::IdTokenInvalid,
@@ -344,7 +339,7 @@ async fn exchange_callback_code_for_claims(
     let authenticated_at = if ctx.tx.require_fresh_auth {
         let Some(auth_time_ts) = id_claims.auth_time else {
             tracing::warn!(
-                provider_id = %ctx.provider.options.id,
+                provider_id = %ctx.provider.options.client.id,
                 "rejected fresh re-auth callback: id_token missing auth_time claim"
             );
             return Err(CallbackError::Denied(
@@ -353,7 +348,7 @@ async fn exchange_callback_code_for_claims(
             ));
         };
         let max_age =
-            SignedDuration::try_from(state.sessions.fresh_auth_ttl.saturating_add(JWT_CLOCK_SKEW))
+            SignedDuration::try_from(state.sessions.fresh_auth_ttl.saturating_add(CLOCK_SKEW))
                 .unwrap_or(SignedDuration::MAX);
         let Ok(auth_time) = Timestamp::from_second(auth_time_ts) else {
             return Err(CallbackError::Denied(
@@ -387,7 +382,7 @@ async fn exchange_callback_code_for_claims(
 async fn complete_identity_link_callback(
     state: &OAuthState,
     tx: &StartedSignIn,
-    provider: &OidcProviderRuntime,
+    provider: &SignInProvider,
     canonical_issuer: &str,
     verified: &VerifiedCallbackId,
 ) -> Result<SignIn, CallbackError> {
@@ -414,7 +409,7 @@ async fn complete_identity_link_callback(
             Some(link_user_id),
             AuthAuditAction::IdentityLinked,
             AUTH_ACTOR_UI,
-            Some(provider.options.id.as_str()),
+            Some(provider.options.client.id.as_str()),
             None,
             serde_json::json!({ "issuer": canonical_issuer, "oidc_kid": verified.oidc_kid }),
         )
@@ -426,15 +421,15 @@ async fn complete_identity_link_callback(
 }
 
 fn enforce_callback_group_gate(
-    provider: &OidcProviderRuntime,
-    id_claims: &OidcIdTokenClaims,
+    provider: &SignInProvider,
+    id_claims: &IdTokenClaims,
 ) -> Result<(), CallbackError> {
     if provider.options.registration == ProviderRegistrationMode::Group {
         let token_groups =
             extract_groups_from_claims(&id_claims.extra, &provider.options.groups_claim);
         if !provider.options.matches_allowed_groups(&token_groups) {
             tracing::warn!(
-                provider_id = %provider.options.id,
+                provider_id = %provider.options.client.id,
                 groups_claim = %provider.options.groups_claim,
                 "OIDC login denied: account is not in an allowed group"
             );
@@ -450,7 +445,7 @@ fn enforce_callback_group_gate(
 async fn resolve_callback_user(
     state: &OAuthState,
     tx: &StartedSignIn,
-    provider: &OidcProviderRuntime,
+    provider: &SignInProvider,
     canonical_issuer: &str,
     verified: &VerifiedCallbackId,
 ) -> Result<(UserId, &'static str), CallbackError> {
@@ -481,7 +476,7 @@ async fn resolve_callback_user(
                 Some(user_id),
                 AuthAuditAction::InviteRedeemed,
                 AUTH_ACTOR_UI,
-                Some(provider.options.id.as_str()),
+                Some(provider.options.client.id.as_str()),
                 None,
                 serde_json::json!({ "oidc_kid": verified.oidc_kid }),
             )
@@ -546,7 +541,7 @@ async fn resolve_callback_user(
                                 Some(provisioned.identity.user.user_id),
                                 AuthAuditAction::UserProvisioned,
                                 AUTH_ACTOR_UI,
-                                Some(provider.options.id.as_str()),
+                                Some(provider.options.client.id.as_str()),
                                 None,
                                 serde_json::json!({ "via": "console", "oidc_kid": verified.oidc_kid }),
                             )
@@ -590,16 +585,15 @@ async fn mint_callback_web_session(
         .take(MAX_USER_AGENT_CHARS)
         .collect();
 
-    let identity_issuer = myctx_types::StoredOidcIssuer::try_new(
-        ctx.provider.options.issuer.as_str(),
-    )
-    .map_err(|err| {
-        tracing::error!(error = %err, "invalid provider issuer while minting web session");
-        retry(
-            &ctx.tx.return_to,
-            CallbackRedirectError::SessionCreateFailed,
-        )
-    })?;
+    let identity_issuer =
+        myctx_types::StoredOidcIssuer::try_new(ctx.provider.options.client.issuer.as_str())
+            .map_err(|err| {
+                tracing::error!(error = %err, "invalid provider issuer while minting web session");
+                retry(
+                    &ctx.tx.return_to,
+                    CallbackRedirectError::SessionCreateFailed,
+                )
+            })?;
     let identity_subject =
         myctx_types::OidcSubject::try_new(&verified.claims.sub).map_err(|err| {
             tracing::error!(error = %err, "invalid OIDC subject while minting web session");
@@ -628,7 +622,7 @@ async fn mint_callback_web_session(
         user_id: Some(user_id),
         action: AuthAuditAction::SessionLogin,
         actor: AUTH_ACTOR_UI,
-        provider_id: Some(ctx.provider.options.id.as_str()),
+        provider_id: Some(ctx.provider.options.client.id.as_str()),
         session_id: Some(session_id),
         details: serde_json::json!({
             "via": via_label,

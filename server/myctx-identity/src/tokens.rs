@@ -113,13 +113,9 @@ impl OidcState {
     }
 }
 
-/// What the browser brings back from the provider. We redeem it there for an [`OidcIdToken`].
+/// What the browser brings back from the provider. We redeem it there for an [`IdToken`](crate::oidc::IdToken).
 #[nutype(constructor(visibility = private), derive(Debug, AsRef, Deserialize))]
 pub struct OidcCode(SecretText);
-
-/// Says who signed in, with the signature of the provider.
-#[nutype(constructor(visibility = private), derive(Debug, AsRef, Deserialize))]
-pub struct OidcIdToken(SecretText);
 
 #[cfg(test)]
 mod tests {

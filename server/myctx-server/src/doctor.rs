@@ -6,7 +6,7 @@ use myctx_blobs::{EncryptedStore, LocalPlaintextBlobStore, refuse_overlapping_st
 use myctx_config::stores;
 use myctx_config::{Config, LocalPlaintextConfig, ProviderRegistrationMode, StoreConfig};
 use myctx_database::db::DbPools;
-use myctx_identity::probe_oidc_provider_discovery_and_jwks;
+use myctx_identity::oidc::probe;
 use myctx_types::StoreName;
 
 use crate::options::oauth_options;
@@ -342,10 +342,10 @@ pub async fn check_oidc_discovery_and_jwks(config: &Config) -> DoctorCheck {
     let mut details = Vec::with_capacity(providers.len());
     let mut failures = Vec::new();
     for provider in &providers {
-        match probe_oidc_provider_discovery_and_jwks(provider).await {
+        match probe(&provider.client).await {
             Ok(summary) => {
                 let prefix = if providers.len() > 1 {
-                    format!("[{}] ", provider.id)
+                    format!("[{}] ", provider.client.id)
                 } else {
                     String::new()
                 };
@@ -358,7 +358,7 @@ pub async fn check_oidc_discovery_and_jwks(config: &Config) -> DoctorCheck {
                 ));
             }
             Err(err) => {
-                failures.push(format!("[{}] {err:#}", provider.id));
+                failures.push(format!("[{}] {err:#}", provider.client.id));
             }
         }
     }
@@ -573,7 +573,7 @@ blob_dir = "{}"
             "",
         )?;
         let summary =
-            probe_oidc_provider_discovery_and_jwks(&oauth_options(&cfg).providers[0]).await?;
+            probe(&oauth_options(&cfg).providers[0].client).await?;
         assert_eq!(summary.total_keys, 3);
         assert_eq!(summary.supported_sig_keys, 2);
         assert_eq!(summary.algorithms, vec!["EdDSA"]);
@@ -627,7 +627,7 @@ blob_dir = "{}"
             "",
         )?;
         assert!(
-            probe_oidc_provider_discovery_and_jwks(&oauth_options(&cfg).providers[0])
+            probe(&oauth_options(&cfg).providers[0].client)
                 .await
                 .is_err()
         );

@@ -2,10 +2,8 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_database::auth::backchannel_logout::{BackchannelLogout, apply_backchannel_logout};
 
-use crate::broker::OAuthState;
-use crate::broker::oidc::{
-    JWT_CLOCK_SKEW, OidcProviderRuntime, discover_oidc_provider, verify_backchannel_logout_token,
-};
+use crate::broker::{OAuthState, SignInProvider};
+use crate::oidc::CLOCK_SKEW;
 
 const BCL_JTI_RETENTION: SignedDuration = SignedDuration::from_hours(24);
 
@@ -19,7 +17,7 @@ pub enum LogoutError {
 
 pub struct Backchannel<'a> {
     state: &'a OAuthState,
-    provider: &'a OidcProviderRuntime,
+    provider: &'a SignInProvider,
 }
 
 impl OAuthState {
@@ -37,33 +35,30 @@ impl OAuthState {
 impl Backchannel<'_> {
     pub async fn logout(self, logout_token: &str) -> Result<(), LogoutError> {
         let Self { state, provider } = self;
-        let discovery = match discover_oidc_provider(state, provider).await {
+        let discovery = match provider.client.discover().await {
             Ok(doc) => doc,
             Err(err) => {
-                tracing::warn!(provider_id = %provider.options.id, error = %err, "BCL discovery failed");
+                tracing::warn!(provider_id = %provider.options.client.id, error = %err, "BCL discovery failed");
                 return Err(LogoutError::Invalid(
                     "Unable to verify logout token issuer.",
                 ));
             }
         };
 
-        let claims = match verify_backchannel_logout_token(
-            state,
-            provider,
-            &discovery.jwks_uri,
-            logout_token,
-        )
-        .await
+        let claims = match provider
+            .client
+            .verify_logout_token(&discovery.jwks_uri, logout_token)
+            .await
         {
             Ok(c) => c,
             Err(err) => {
-                tracing::warn!(provider_id = %provider.options.id, error = %err, "rejected BCL logout_token");
+                tracing::warn!(provider_id = %provider.options.client.id, error = %err, "rejected BCL logout_token");
                 return Err(LogoutError::Invalid("Invalid logout_token."));
             }
         };
 
-        let canonical_issuer = provider.options.issuer.as_str();
-        let skew = SignedDuration::try_from(JWT_CLOCK_SKEW).unwrap_or(SignedDuration::ZERO);
+        let canonical_issuer = provider.options.client.issuer.as_str();
+        let skew = SignedDuration::try_from(CLOCK_SKEW).unwrap_or(SignedDuration::ZERO);
         let jti_expires_at = claims
             .exp
             .and_then(|ts| Timestamp::from_second(ts).ok()?.checked_add(skew).ok())
@@ -73,7 +68,7 @@ impl Backchannel<'_> {
             return Err(LogoutError::Invalid("Invalid logout_token."));
         };
         let request = BackchannelLogout {
-            provider_id: provider.options.id.as_str(),
+            provider_id: provider.options.client.id.as_str(),
             issuer: canonical_issuer,
             jti: claims.jti.trim(),
             issued_at,
