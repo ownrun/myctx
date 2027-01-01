@@ -11,8 +11,8 @@ use myctx_console_api::endpoints;
 use myctx_console_api::search::{
     ContentDocumentSummary, OverviewQuery, RecordsQuery, RecordsResponse, SnippetSegment,
 };
+use myctx_database::search::documents::DocumentListRow;
 use myctx_database::search::{catalog, relations};
-use myctx_search::documents::DocumentListRow;
 use myctx_search::lists::list_with_tags;
 use myctx_types::{AclRole, SpaceName};
 

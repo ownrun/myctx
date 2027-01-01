@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_database::records::files::text::{FileText, save_text};
+use myctx_database::records::files::text::{FileToRead, save_text};
 use myctx_test_database::{begin_role_tx, isolated, until_blocked};
 use myctx_types::{RecordUuid, UserId, VersionUuid};
 use sqlx::types::Uuid;
@@ -27,11 +27,10 @@ async fn the_text_of_a_replaced_file_is_not_saved() -> Result<()> {
             sqlx::query_as("SELECT id, record_id FROM context.record_versions")
                 .fetch_one(&db.admin)
                 .await?;
-        let text = FileText {
+        let read = FileToRead {
             version: VersionUuid::from_non_nil(version)?,
             file: RecordUuid::from_non_nil(file)?,
             mime_type: "text/plain".into(),
-            text: "Sheds".into(),
         };
 
         let mut replace = begin_role_tx(&db.admin, "myctx_user", ana).await?;
@@ -40,9 +39,7 @@ async fn the_text_of_a_replaced_file_is_not_saved() -> Result<()> {
             .execute(&mut *replace)
             .await?;
         let person = in_console(UserId::from_non_nil(ana)?);
-        let save = pools.with_write_tx(&person, move |tx| {
-            Box::pin(async move { save_text(tx, false, &text).await })
-        });
+        let save = save_text(&pools, &person, false, read, "Sheds".into());
         let (replaced, saved) = tokio::time::timeout(Duration::from_secs(10), async {
             tokio::join!(
                 async {
