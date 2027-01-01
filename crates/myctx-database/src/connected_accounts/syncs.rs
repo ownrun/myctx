@@ -14,6 +14,7 @@ use crate::db::DbPools;
 use crate::{Database, RowEntityUuid as _, RowTimestamp as _, from_sqlx};
 
 const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
+
 /// A connected account as the sync has read it. Each change gives it another revision, and then nothing of this sync is
 /// saved any more.
 #[derive(Debug, Clone, Copy)]
