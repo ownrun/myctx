@@ -59,8 +59,8 @@ jobs:
               - .dockerignore
               - server.json
               - .github/workflows/package.yml
+              - crates/myctx-e2e-tests/**
               - crates/myctx-schema/sql/migrations/**
-              - e2e/**
               - demo/**
               - self-hosting/**
 

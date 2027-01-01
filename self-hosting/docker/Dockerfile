@@ -50,8 +50,8 @@ RUN set -eu; \
 FROM base AS web
 ARG TARGETARCH
 COPY Cargo.toml Cargo.lock ./
-COPY --parents crates/*/Cargo.toml e2e/Cargo.toml server/*/Cargo.toml ./
-RUN for crate in crates/* e2e server/*; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
+COPY --parents crates/*/Cargo.toml server/*/Cargo.toml ./
+RUN for crate in crates/* server/*; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
     rm crates/myctx-console/src/lib.rs && \
     mkdir -p crates/myctx-api-tests/benches/search && touch crates/myctx-api-tests/benches/search/main.rs
 COPY crates/myctx-console-api ./crates/myctx-console-api
@@ -81,7 +81,6 @@ ARG TARGETARCH
 # Copy workspace manifests and crates required to build the unified myctx binary.
 COPY Cargo.toml Cargo.lock ./
 COPY --exclude=**/dist crates ./crates
-COPY --parents e2e/Cargo.toml e2e/src/lib.rs ./
 COPY server ./server
 COPY --from=web-dist / ./crates/myctx-console/dist
 

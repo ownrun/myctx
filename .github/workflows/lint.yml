@@ -31,7 +31,7 @@ jobs:
         uses: kjanat/actionlint@1a9278318c43b72cdf644214128fb0786d210147 # v1.17
 
       - name: Check shell scripts
-        run: shellcheck .github/release/*.sh demo/preview/*.sh e2e/*.sh
+        run: shellcheck .github/release/*.sh crates/myctx-e2e-tests/*.sh demo/preview/*.sh
 
       - name: Install Biome
         uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
