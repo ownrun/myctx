@@ -116,7 +116,7 @@ pub async fn open_request(
     else {
         return Ok(None);
     };
-    let Json(action): Json<AssistantAction> = row.get("action");
+    let Json(action): Json<AssistantAction> = row.try_get("action").map_err(from_sqlx)?;
     let (change, problem) =
         match run_if_possible(database, &mut tx, caller.user_id(), id, &action).await? {
             Ok((change, _)) => (Some(change), None),
