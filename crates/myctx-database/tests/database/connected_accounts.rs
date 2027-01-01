@@ -3,17 +3,18 @@ use myctx_caller::{ErrorCode, ServiceError};
 use myctx_database::Database;
 use myctx_database::connected_accounts::drafts::ConnectedAccountDraft;
 use myctx_database::connected_accounts::imports::{
-    ImportPreflight, ImportToSave, SyncStep, SyncedItem, WantedImport, add_synced_item,
-    preflight_import,
+    AddedImport, ImportPreflight, ImportToSave, SyncStep, SyncedItem, WantedImport, add_document,
+    add_synced_item, preflight_import, update_conversation,
 };
 use myctx_database::connected_accounts::originals::OriginalError;
 use myctx_database::connected_accounts::prune_expired;
 use myctx_database::connected_accounts::syncs::AccountRevision;
 use myctx_database::records::imports::ImportedMessage;
 use myctx_sealing::Keys;
-use myctx_test_database::isolated;
+use myctx_test_database::{TestDatabase, isolated};
 use myctx_types::{
-    ConnectedAccountUuid, EffectiveScopes, ExternalKey, RecordText, SpaceName, SyncPart, UserId,
+    ConnectedAccountUuid, EffectiveScopes, ExternalKey, RecordPrefix, RecordText, SpaceName,
+    SyncPart, UserId,
 };
 use serde_json::json;
 use sqlx::Executor as _;
@@ -96,6 +97,17 @@ async fn only_an_expired_draft_is_removed() -> Result<()> {
     .await
 }
 
+async fn add_mailbox(db: &TestDatabase, owner: Uuid) -> Result<Uuid> {
+    let id = sqlx::query_scalar(
+        "INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
+         VALUES ($1, 'Mail', 'imap', '{}', '\\x02' || decode(repeat('00', 48), 'hex')) RETURNING id",
+    )
+    .bind(owner)
+    .fetch_one(&db.admin)
+    .await?;
+    Ok(id)
+}
+
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
 async fn a_sync_saves_an_item_once_and_only_for_the_account_that_it_read() -> Result<()> {
@@ -103,13 +115,7 @@ async fn a_sync_saves_an_item_once_and_only_for_the_account_that_it_read() -> Re
         let pools = connect(db).await?;
         let (keys, alice) = (Keys::default(), db.create_user("alice").await?);
         db.create_user("bob").await?;
-        let account: Uuid = sqlx::query_scalar(
-            "INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login)
-             VALUES ($1, 'Mail', 'imap', '{}', '\\x02' || decode(repeat('00', 48), 'hex')) RETURNING id",
-        )
-        .bind(alice)
-        .fetch_one(&db.admin)
-        .await?;
+        let account = add_mailbox(db, alice).await?;
         let updated_at: jiff_sqlx::Timestamp =
             sqlx::query_scalar("SELECT updated_at FROM ingest.connected_accounts")
                 .fetch_one(&db.admin)
@@ -127,31 +133,32 @@ async fn a_sync_saves_an_item_once_and_only_for_the_account_that_it_read() -> Re
         let key = |mail: &str| {
             ExternalKey::try_new(format!("email:{}:{}", account.simple(), mail.repeat(24)))
         };
-        let save = async |account: AccountRevision, place, key: &ExternalKey, saved: &ExternalKey| {
-            let step = SyncStep {
-                account,
-                part: &part,
-                place,
+        let save =
+            async |account: AccountRevision, place, key: &ExternalKey, saved: &ExternalKey| {
+                let step = SyncStep {
+                    account,
+                    part: &part,
+                    place,
+                };
+                let mail = ImportToSave {
+                    title: "Invoice",
+                    body: &body,
+                    tags: &[],
+                    starts_on: None,
+                    external_key: key,
+                    external_uri: None,
+                    label: "email",
+                    messages: vec![ImportedMessage {
+                        key,
+                        sender: None,
+                        sent_at: None,
+                    }],
+                    is_conversation: false,
+                    files: Vec::new(),
+                };
+                let saved_keys = [saved.to_string()];
+                add_synced_item(&pools, &keys, &sync, &step, &space, &saved_keys, &mail).await
             };
-            let mail = ImportToSave {
-                title: "Invoice",
-                body: &body,
-                tags: &[],
-                starts_on: None,
-                external_key: key,
-                external_uri: None,
-                label: "email",
-                messages: vec![ImportedMessage {
-                    key,
-                    sender: None,
-                    sent_at: None,
-                }],
-                is_conversation: false,
-                files: Vec::new(),
-            };
-            let saved_keys = [saved.to_string()];
-            add_synced_item(&pools, &keys, &sync, &step, &space, &saved_keys, &mail).await
-        };
         let (first, other) = (key("a")?, key("b")?);
 
         let old = AccountRevision {
@@ -161,7 +168,10 @@ async fn a_sync_saves_an_item_once_and_only_for_the_account_that_it_read() -> Re
         let changed = save(old, None, &first, &first).await?;
         assert!(matches!(changed, SyncedItem::AccountChanged), "{changed:?}");
         let moved_on = save(account_now, Some(&place), &first, &first).await?;
-        assert!(matches!(moved_on, SyncedItem::AccountChanged), "{moved_on:?}");
+        assert!(
+            matches!(moved_on, SyncedItem::AccountChanged),
+            "{moved_on:?}"
+        );
         let added = save(account_now, None, &first, &first).await?;
         assert!(matches!(added, SyncedItem::Added { files: 0 }), "{added:?}");
         // The same mail under another key, such as one of a conversation.
@@ -201,6 +211,73 @@ async fn a_sync_saves_an_item_once_and_only_for_the_account_that_it_read() -> Re
                 can_add_files: true
             }
         ));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn new_replies_are_saved_only_if_all_readers_can_read_the_destination() -> Result<()> {
+    isolated(async |db| {
+        let pools = connect(db).await?;
+        let (keys, alice) = (Keys::default(), db.create_user("alice").await?);
+        let bob = db.create_user("bob").await?;
+        let account = add_mailbox(db, alice).await?;
+        let alice = in_console(UserId::from_non_nil(alice)?);
+        let space = SpaceName::try_new("alice")?;
+        let thread = ExternalKey::try_new(format!("thread:{}:picnic", account.simple()))?;
+        let [first, reply]: [RecordText; 2] = ["Who brings tea?".parse()?, "I do".parse()?];
+        let conversation = |body| ImportToSave {
+            title: "Picnic",
+            body,
+            tags: &[],
+            starts_on: None,
+            external_key: &thread,
+            external_uri: None,
+            label: "email",
+            messages: vec![ImportedMessage {
+                key: &thread,
+                sender: None,
+                sent_at: None,
+            }],
+            is_conversation: true,
+            files: Vec::new(),
+        };
+        let place = (&space, &RecordPrefix::try_new("email")?);
+        let added = add_document(&pools, &keys, &alice, place, &conversation(&first), None).await?;
+        let AddedImport::Created(document) = added else {
+            anyhow::bail!("the conversation was there before");
+        };
+        let update = async || {
+            let saved = (document.id, 1);
+            let new = conversation(&reply);
+            update_conversation(&pools, &keys, &alice, saved, &space, &new, None).await
+        };
+        let revision = async || {
+            sqlx::query_scalar::<_, i32>("SELECT revision FROM context.records")
+                .fetch_one(&db.admin)
+                .await
+        };
+
+        sqlx::query("INSERT INTO context.record_members (record_id, user_id, role) VALUES ($1, $2, 'read')")
+            .bind(document.id.as_uuid())
+            .bind(bob)
+            .execute(&db.admin)
+            .await?;
+        let refused = update().await;
+        assert!(
+            matches!(&refused, Err(ServiceError::Conflict(why)) if why.contains("people who cannot read")),
+            "{refused:?}"
+        );
+        assert_eq!(revision().await?, 1);
+
+        sqlx::query("DELETE FROM context.record_members WHERE user_id = $1")
+            .bind(bob)
+            .execute(&db.admin)
+            .await?;
+        update().await?;
+        assert_eq!(revision().await?, 2);
         Ok(())
     })
     .await
