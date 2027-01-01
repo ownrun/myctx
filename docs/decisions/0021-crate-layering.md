@@ -402,7 +402,7 @@ refuses a public field or function that hands the connection, a transaction or a
 | Merge two people, clean up old files | `myctx-admin` |
 | Change how people sign in | `myctx-identity`, and its queries in `auth` of `myctx-database` |
 | Use another feature of the sign-in provider | `myctx-oidc`, and what it means for a person in `myctx-identity` |
-| Do something in the background | The loop is in the workflow of its topic, and `myctx-server` starts it |
+| Do something in the background | The loop is in the workflow of its topic, and `myctx-server` starts it. Only the clean-up of expired rows is one loop in `myctx-server`, which calls a function of each topic |
 | Give assistants a new tool | `myctx-mcp`, and one function of `myctx-database` or of a workflow |
 | Use another provider of embeddings | `myctx-embeddings` and its settings in `myctx-config` |
 | Change a limit in the settings | `myctx-config`, and the options of one crate |
