@@ -21,7 +21,6 @@ use crate::sync::{ConnectedAccountSyncEngine, items_of};
 
 /// The others wait until one of these is done.
 pub const MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS: usize = 4;
-const MAX_FEED_PER_CONNECTED_ACCOUNT_LIMIT: usize = 50;
 
 enum FeedConnectedAccountSelection {
     EarlyReturn(EmailFeedOutcome),
@@ -246,7 +245,7 @@ impl ConnectedAccountSyncEngine {
         // Every item that a connected account lists is on the page, or the next page would miss it. So each gets a part of the
         // page, and a quiet mailbox is not hidden behind a busy one.
         let per_connected_account_limit =
-            (filters.limit / places.len().max(1)).clamp(1, MAX_FEED_PER_CONNECTED_ACCOUNT_LIMIT);
+            (filters.limit / places.len().max(1)).clamp(1, Query::MAX_LIMIT);
         let per_connected_account_results: Vec<(Place, _)> = futures_util::stream::iter(places)
             .map(|(src, after)| async move {
                 let asked = (src.id, after.clone());
@@ -316,12 +315,8 @@ impl ConnectedAccountSyncEngine {
         };
         match self.list_items(&src, &query).await {
             Ok(page) => {
-                let status = EmailFeedConnectedAccountStatus::ok(
-                    src.id,
-                    src.name.clone(),
-                    src.kind,
-                    page.folder,
-                );
+                let status =
+                    EmailFeedConnectedAccountStatus::ok(src.id, src.name.clone(), src.kind, folder);
                 let items = page
                     .items
                     .into_iter()

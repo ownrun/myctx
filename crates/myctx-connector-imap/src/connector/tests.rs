@@ -329,9 +329,13 @@ async fn a_list_goes_on_below_the_oldest_mail_of_the_page() -> Result<()> {
     with_folder(async |connected_account, connection| {
         let page = async |after| {
             let query = Query {
+                folder: None,
+                text: None,
+                from: None,
+                since: None,
+                before: None,
                 after,
                 limit: 2,
-                ..Query::default()
             };
             connected_account.list(connection, &query).await
         };

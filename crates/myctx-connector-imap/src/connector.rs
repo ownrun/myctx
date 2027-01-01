@@ -88,10 +88,7 @@ impl Connector for MailConnector {
     }
 
     fn read_settings(&self, saved: Value) -> Result<Settings, ConnectorError> {
-        let settings = serde_json::from_value(saved).map_err(|err| {
-            anyhow::anyhow!("invalid ingest.connected_accounts.config IMAP JSON: {err}")
-        })?;
-        settings_of(&settings)
+        settings_of(&Settings::read(&saved)?)
     }
 
     fn check_login(&self, entered: &Login) -> Result<Login, ConnectorError> {
@@ -231,7 +228,6 @@ impl Items for MailConnector {
             Ok(Page {
                 items: group_into_conversations(connection.id, listed, searched),
                 next,
-                folder: Some(found.folder.as_part().map_err(ValidationError::from)?),
             })
         })
     }

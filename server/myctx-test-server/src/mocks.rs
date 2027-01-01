@@ -98,7 +98,7 @@ fn secrets(item: u128) -> Vec<SecretInfo> {
 
 /// The item and the key of the secret that somebody asked for.
 fn wanted(sign_in: &SignIn) -> Result<Option<(u128, String)>> {
-    let saved = std::str::from_utf8(sign_in.as_bytes())?;
+    let saved = std::str::from_utf8(sign_in.as_ref().expose())?;
     let (_, target) = saved
         .strip_prefix("KEY-FOR-THE-ANSWER-")
         .and_then(|rest| rest.split_once('/'))

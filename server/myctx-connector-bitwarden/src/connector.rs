@@ -8,7 +8,7 @@ use myctx_net_guard::{ConnectError, Host};
 use myctx_types::{
     BitwardenSettings, BoxFuture, ConnectedAccountEndpoint, ConnectorKind, SyncMode,
 };
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::client::normalize;
 use crate::{ApiKey, Error, Login, SignIn, Target, check_login, list_items, reveal, start};
@@ -24,19 +24,18 @@ static WORDING: Wording = Wording {
 /// Bitwarden and Vaultwarden.
 pub struct BitwardenConnector;
 
-fn settings_of(settings: &BitwardenSettings) -> Result<Settings, ConnectorError> {
-    let mut found = Settings {
-        saved: Settings::json(settings)?,
-        endpoint: ConnectedAccountEndpoint::of(ConnectorKind::Bitwarden, &settings.base_url),
+fn settings_of(settings: &BitwardenSettings) -> Settings {
+    let BitwardenSettings { base_url } = settings;
+    Settings {
+        saved: json!({ "base_url": base_url, "sync_mode": SyncMode::Manual }),
+        endpoint: ConnectedAccountEndpoint::of(ConnectorKind::Bitwarden, base_url),
         sync_mode: SyncMode::Manual,
         // It never syncs on its own.
         sync_every: Duration::from_secs(300),
         parts: Vec::new(),
         saves_files: false,
-        noted: Map::from_iter([("base_url".to_owned(), settings.base_url.as_str().into())]),
-    };
-    found.set_sync_mode(SyncMode::Manual);
-    Ok(found)
+        noted: Map::from_iter([("base_url".to_owned(), base_url.as_str().into())]),
+    }
 }
 
 fn login(connection: &Connection<'_>) -> Result<Login, ConnectorError> {
@@ -61,16 +60,13 @@ impl Connector for BitwardenConnector {
         let entered: BitwardenSettings = serde_json::from_value(entered).map_err(|err| {
             ConnectorError::Invalid(format!("Invalid Bitwarden settings: {err}."))
         })?;
-        settings_of(&BitwardenSettings {
+        Ok(settings_of(&BitwardenSettings {
             base_url: normalize(&entered.base_url)?,
-        })
+        }))
     }
 
     fn read_settings(&self, saved: Value) -> Result<Settings, ConnectorError> {
-        let saved = serde_json::from_value(saved).map_err(|err| {
-            anyhow::anyhow!("invalid ingest.connected_accounts.config Bitwarden JSON: {err}")
-        })?;
-        settings_of(&saved)
+        Ok(settings_of(&Settings::read(&saved)?))
     }
 
     fn check_login(&self, entered: &SavedLogin) -> Result<SavedLogin, ConnectorError> {
@@ -229,17 +225,15 @@ impl From<Error> for ConnectorError {
             | Error::Status(_)
             | Error::UnexpectedAnswer => Reason::Other,
         };
-        Self::Unavailable(Failure {
+        Self::Unavailable(Failure::new(
             reason,
-            error: anyhow::Error::new(error).context(text),
-        })
+            anyhow::Error::new(error).context(text),
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     #[test]

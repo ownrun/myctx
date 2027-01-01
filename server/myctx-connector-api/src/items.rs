@@ -69,7 +69,6 @@ impl ItemRef {
 }
 
 /// What to list. The folder, the sender and the dates are only for a connector with [`crate::Items::can_filter`].
-#[derive(Clone, Default)]
 pub struct Query {
     pub folder: Option<SyncPart>,
     pub text: Option<String>,
@@ -78,16 +77,21 @@ pub struct Query {
     pub before: Option<Date>,
     /// Go on after a page. This is its [`Page::next`], but anybody can change it on the way.
     pub after: Option<Value>,
+    /// From 1 to [`Self::MAX_LIMIT`].
     pub limit: usize,
 }
 
-#[derive(Debug, Clone, Default)]
+impl Query {
+    /// The longest page of one connection.
+    pub const MAX_LIMIT: usize = 50;
+}
+
+#[derive(Debug)]
 pub struct Page {
     /// Newest first.
     pub items: Vec<ListedItem>,
     /// Where the next page starts. `None` at the end.
     pub next: Option<Value>,
-    pub folder: Option<SyncPart>,
 }
 
 /// One row of a list: a message, a conversation, or a scan. It has no text of the item.

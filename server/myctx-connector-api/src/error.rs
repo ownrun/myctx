@@ -37,10 +37,7 @@ pub enum ConnectorError {
 
 impl ConnectorError {
     pub fn unavailable(reason: Reason, message: impl Into<String>) -> Self {
-        Self::Unavailable(Failure {
-            reason,
-            error: anyhow::Error::msg(message.into()),
-        })
+        Self::Unavailable(Failure::new(reason, anyhow::Error::msg(message.into())))
     }
 }
 
@@ -60,6 +57,15 @@ pub enum Reason {
 pub struct Failure {
     pub reason: Reason,
     pub error: anyhow::Error,
+}
+
+impl Failure {
+    pub fn new(reason: Reason, error: impl Into<anyhow::Error>) -> Self {
+        Self {
+            reason,
+            error: error.into(),
+        }
+    }
 }
 
 impl fmt::Display for Failure {

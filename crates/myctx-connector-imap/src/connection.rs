@@ -65,12 +65,12 @@ pub(crate) async fn connect_and_login(
     let host: Host = cfg
         .host
         .parse()
-        .map_err(|error| failure(Reason::Other, error))?;
-    let port = Port::try_new(cfg.port).map_err(|error| failure(Reason::Other, error))?;
-    let tls_connector = build_tls_connector().map_err(|error| failure(Reason::Tls, error))?;
+        .map_err(|error| Failure::new(Reason::Other, error))?;
+    let port = Port::try_new(cfg.port).map_err(|error| Failure::new(Reason::Other, error))?;
+    let tls_connector = build_tls_connector().map_err(|error| Failure::new(Reason::Tls, error))?;
     let server_name = ServerName::try_from(host.to_string())
         .with_context(|| format!("invalid TLS server name {host}"))
-        .map_err(|error| failure(Reason::Tls, error))?;
+        .map_err(|error| Failure::new(Reason::Tls, error))?;
 
     let tcp = connect_tcp(&host, port, allowed_private_hosts, IMAP_CONNECT_TIMEOUT)
         .await
@@ -79,7 +79,7 @@ pub(crate) async fn connect_and_login(
                 ConnectError::TimedOut(_) => Reason::TimedOut,
                 _ => Reason::Other,
             };
-            failure(reason, error)
+            Failure::new(reason, error)
         })?;
 
     let client = match cfg.tls_mode {
@@ -108,7 +108,7 @@ pub(crate) async fn connect_and_login(
             )
             .await?;
             check_imap_greeting(greeting.as_ref().map(|r| r.parsed()), name)
-                .map_err(|error| failure(Reason::Other, error))?;
+                .map_err(|error| Failure::new(Reason::Other, error))?;
             client
         }
         ImapTlsMode::StartTls => {
@@ -125,7 +125,7 @@ pub(crate) async fn connect_and_login(
             )
             .await?;
             check_imap_greeting(greeting.as_ref().map(|r| r.parsed()), name)
-                .map_err(|error| failure(Reason::Tls, error))?;
+                .map_err(|error| Failure::new(Reason::Tls, error))?;
 
             step(
                 deadline,
@@ -165,7 +165,7 @@ async fn sign_in<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
     timeout_at(deadline, client.login(&creds.username, password))
         .await
         .context("IMAP LOGIN timed out")
-        .map_err(|error| failure(Reason::TimedOut, error))?
+        .map_err(|error| Failure::new(Reason::TimedOut, error))?
         .map_err(|(err, _client)| {
             let err = without_answer("LOGIN")(err);
             let reason = match err {
@@ -175,15 +175,8 @@ async fn sign_in<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
                 // The server did not say no, so the login can be right.
                 _ => Reason::Other,
             };
-            failure(reason, login_refused(&err.to_string(), password))
+            Failure::new(reason, login_refused(&err.to_string(), password))
         })
-}
-
-pub(crate) fn failure(reason: Reason, error: impl Into<anyhow::Error>) -> Failure {
-    Failure {
-        reason,
-        error: error.into(),
-    }
 }
 
 /// One step on the way to a session. `deadline` is the same for all of them. `reason` is for a server that answers in
@@ -198,12 +191,12 @@ async fn step<T, E: Into<anyhow::Error>>(
     timeout_at(deadline, work)
         .await
         .map_err(|elapsed| {
-            failure(
+            Failure::new(
                 Reason::TimedOut,
                 anyhow::Error::from(elapsed).context(format!("{name} timed out")),
             )
         })?
-        .map_err(|error| failure(reason, error.into().context(failed)))
+        .map_err(|error| Failure::new(reason, error.into().context(failed)))
 }
 
 pub(crate) fn check_imap_greeting(

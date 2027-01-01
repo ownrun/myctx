@@ -3,6 +3,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use myctx_types::{ConnectedAccountEndpoint, SyncMode, SyncPart};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::error::ConnectorError;
@@ -39,10 +40,8 @@ impl Settings {
         Ok(serde_json::to_value(settings).context("the settings have no JSON")?)
     }
 
-    pub fn set_sync_mode(&mut self, mode: SyncMode) {
-        self.sync_mode = mode;
-        if let Some(saved) = self.saved.as_object_mut() {
-            saved.insert("sync_mode".to_owned(), mode.as_str().into());
-        }
+    /// Read [`Self::saved`] again.
+    pub fn read<T: DeserializeOwned>(saved: &Value) -> Result<T, ConnectorError> {
+        Ok(T::deserialize(saved).context("the saved settings are damaged")?)
     }
 }

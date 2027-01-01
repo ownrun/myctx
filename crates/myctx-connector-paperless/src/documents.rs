@@ -5,7 +5,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use myctx_connector_api::{ConnectorError, DocumentDetails, Reason};
+use myctx_connector_api::{ConnectorError, DocumentDetails, Query, Reason};
 use myctx_types::PaperlessDocId;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,6 @@ use tokio::time::timeout;
 
 use crate::server::{MAX_JSON_BYTES, Server, TIMEOUT, size};
 
-const MAX_LIST_SIZE: usize = 50;
 const NAMES_PER_PAGE: usize = 100;
 /// An assistant waits only 30 seconds for everything.
 const EXTRA_NAMES_TIMEOUT: Duration = Duration::from_secs(5);
@@ -79,7 +78,10 @@ impl Server {
         let mut query = vec![
             // Many documents have the same day, and pages need one order.
             ("ordering", "-created,-id".to_owned()),
-            ("page_size", place.size.clamp(1, MAX_LIST_SIZE).to_string()),
+            (
+                "page_size",
+                place.size.clamp(1, Query::MAX_LIMIT).to_string(),
+            ),
             ("page", place.page.to_string()),
             short_texts(),
         ];
