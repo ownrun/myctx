@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_blobs::options::{S3AccessKeyId, S3Credentials, S3SecretAccessKey};
-use myctx_search::options::EmbeddingMode;
 use myctx_secret::SecretText;
 use myctx_types::{AuthScope, StoreId, StoreName};
 use rstest::rstest;
@@ -57,7 +56,6 @@ fn minimal_secrets() -> RuntimeSecrets {
         oidc_client_secrets: HashMap::new(),
         introspection_client_secret: None,
         main_key: None,
-        embedding_profiles: Default::default(),
         store_secrets: HashMap::new(),
     }
 }
@@ -291,11 +289,9 @@ client_secret_env = "MYCTX_RAUTHY_SECRET"
     let cfg = Config::from_toml_and_secrets(basic_ok, minimal_secrets())?;
     // Missing secret must fail in load_for_auth_with AND verify_runtime_prereqs.
     let without_secret = |auth: &AuthConfig| {
-        let loaded =
-            load_runtime_secrets_with(auth, &[], &BTreeMap::new(), EmbeddingMode::Off, |k| {
-                (k == "MYCTX_DB_URL")
-                    .then(|| "postgres://myctx_mcp:pw@127.0.0.1/context".to_string())
-            });
+        let loaded = load_runtime_secrets_with(auth, &[], &BTreeMap::new(), |k| {
+            (k == "MYCTX_DB_URL").then(|| "postgres://myctx_mcp:pw@127.0.0.1/context".to_string())
+        });
         loaded.err().map(|err| format!("{err:#}"))
     };
     // The name of the variable can be the secret itself, entered in the wrong place.
@@ -309,17 +305,11 @@ client_secret_env = "MYCTX_RAUTHY_SECRET"
     ));
     assert!(cfg.verify_runtime_prereqs().is_err());
 
-    let loaded = load_runtime_secrets_with(
-        &cfg.auth,
-        &[],
-        &BTreeMap::new(),
-        EmbeddingMode::Off,
-        |k| match k {
-            "MYCTX_DB_URL" => Some("postgres://myctx_mcp:pw@127.0.0.1/context".to_string()),
-            "MYCTX_RAUTHY_SECRET" => Some("super-secret".to_string()),
-            _ => None,
-        },
-    )?;
+    let loaded = load_runtime_secrets_with(&cfg.auth, &[], &BTreeMap::new(), |k| match k {
+        "MYCTX_DB_URL" => Some("postgres://myctx_mcp:pw@127.0.0.1/context".to_string()),
+        "MYCTX_RAUTHY_SECRET" => Some("super-secret".to_string()),
+        _ => None,
+    })?;
     assert_eq!(
         loaded.oidc_client_secret("rauthy").map(SecretText::expose),
         Some("super-secret")
@@ -2777,7 +2767,7 @@ fn a_secret_that_others_can_read_is_refused_at_the_start(
     let path = secret_file(&dir, "secret", secret)?;
     let encrypted = encrypted_stores(&[&stores[0]]);
     let load = || {
-        load_runtime_secrets_with(&auth, &stores, &encrypted, EmbeddingMode::Off, |name| {
+        load_runtime_secrets_with(&auth, &stores, &encrypted, |name| {
             match name {
                 name if name == variable => Some(path.clone()),
                 "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".to_owned()),
@@ -2833,7 +2823,7 @@ fn the_old_name_of_the_main_key_is_refused(#[case] old: &str, #[case] new: &str)
     let old_value = value("old", old_key.as_ref().expose())?;
     let new_value = value("new", new_key.as_ref().expose())?;
     let load = |settings: &[(&str, &str)]| {
-        load_runtime_secrets_with(&auth, &[], &BTreeMap::new(), EmbeddingMode::Off, |asked| {
+        load_runtime_secrets_with(&auth, &[], &BTreeMap::new(), |asked| {
             [("MYCTX_DB_URL", "postgres://127.0.0.1/context")]
                 .iter()
                 .chain(settings)
@@ -2949,7 +2939,6 @@ fn a_wrong_private_key_is_refused_at_the_start(
             &config.auth,
             &[],
             &config.files.encrypted_stores(),
-            EmbeddingMode::Off,
             |asked| match asked {
                 "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".to_owned()),
                 asked => (asked == name).then(|| value.to_owned()),
@@ -2981,59 +2970,29 @@ fn a_wrong_private_key_is_refused_at_the_start(
 
 #[cfg(unix)]
 #[rstest]
-#[case("DEMO-token\n", 0o600, None)]
-#[case("DEMO-token\n", 0o644, Some("0644"))]
-#[case(" \n", 0o600, Some(": it is empty"))]
-#[case("DEMO-token\nDEMO-other\n", 0o600, Some("such as a line break"))]
-fn a_wrong_token_is_refused_only_with_embeddings_on(
-    #[case] token: &str,
+#[case::only_the_owner(0o600, "token='DEMO-token'", true)]
+#[case::the_group(0o640, "token='DEMO-token'", true)]
+#[case::everybody(0o644, "token='DEMO-token'", false)]
+#[case::everybody_can_write(0o602, "token='DEMO-token'", false)]
+#[case::no_token(0o644, "", true)]
+fn a_config_with_a_token_is_not_open_to_everybody(
     #[case] mode: u32,
-    #[case] refused: Option<&str>,
+    #[case] token: &str,
+    #[case] allowed: bool,
 ) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
 
     let dir = tempfile::tempdir()?;
-    let path = secret_file(&dir, "token", token)?;
+    let own = "[embeddings.profiles.default]\nprovider='compatible'\nurl='http://127.0.0.1/v1'\nmodel='local'\ndimensions=3\n";
+    let path = secret_file(&dir, "config.toml", &base_toml(&format!("{own}{token}")))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
-    let load = |mode| {
-        let mut config = Config::from_toml_and_secrets(&base_toml(""), minimal_secrets())?;
-        config.embeddings.mode = mode;
-        config.secrets = load_runtime_secrets_with(
-            &config.auth,
-            &[],
-            &BTreeMap::new(),
-            mode,
-            |key| match key {
-                "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".into()),
-                "MYCTX_EMBEDDING_PROVIDER" => Some("novita".into()),
-                "MYCTX_EMBEDDING_TOKEN_FILE" => Some(path.clone()),
-                _ => None,
-            },
-        )?;
-        config.verify_runtime_prereqs()?;
-        anyhow::Ok(config)
-    };
-    load(EmbeddingMode::Off)?;
-    let started = load(EmbeddingMode::Hybrid);
-    let Some(reason) = refused else {
-        let config = started?;
-        let shown = format!("{config:?} {:?}", crate::search::search_options(&config));
-        assert_eq!(
-            shown.matches("EmbeddingToken([REDACTED])").count(),
-            2,
-            "{shown}"
-        );
-        assert!(!shown.contains("DEMO"), "{shown}");
-        return Ok(());
-    };
-    let shown = format!("{:#}", started.err().context("the token was accepted")?);
-    assert!(
-        shown.contains(
-            "embedding profile default: failed to read the file with the embedding token"
-        ) && !shown.contains(&path),
-        "{shown}"
-    );
-    assert!(shown.contains(reason), "{shown}");
-    assert!(!shown.contains("DEMO"), "{shown}");
+    let config = Config::read_config_from(Err(std::env::VarError::NotPresent), path.clone())?;
+    let raw: RawConfig = parse_toml(&config.contents)?;
+    let checked = config.refuse_open_secret(raw.embeddings.has_token());
+    assert_eq!(checked.is_ok(), allowed);
+    if let Err(error) = checked {
+        let shown = format!("{error:#}");
+        assert!(shown.contains(&path) && !shown.contains("DEMO"), "{shown}");
+    }
     Ok(())
 }

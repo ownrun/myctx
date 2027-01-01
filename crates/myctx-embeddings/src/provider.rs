@@ -123,11 +123,11 @@ fn check_dimensions(entered: &usize) -> Result<(), DimensionsOutsideLimit> {
 pub enum EmbeddingProvider {
     Cloudflare {
         account_id: CloudflareAccountId,
-        token: Option<EmbeddingToken>,
+        token: EmbeddingToken,
     },
     BgeM3 {
         provider: BgeM3Provider,
-        token: Option<EmbeddingToken>,
+        token: EmbeddingToken,
     },
     OpenAiCompatible {
         endpoint: Endpoint,
@@ -193,15 +193,6 @@ impl EmbeddingProvider {
     pub fn accepts_protected_inputs(&self) -> bool {
         matches!(self, Self::OpenAiCompatible { endpoint, .. } if endpoint.trusted)
     }
-
-    /// Only a provider of one's own can work without a token.
-    pub fn with_token(mut self, new: EmbeddingToken) -> Self {
-        let (Self::Cloudflare { token, .. }
-        | Self::BgeM3 { token, .. }
-        | Self::OpenAiCompatible { token, .. }) = &mut self;
-        *token = Some(new);
-        self
-    }
 }
 
 #[cfg(test)]
@@ -211,10 +202,14 @@ pub(crate) mod tests {
 
     use super::*;
 
+    pub(crate) fn demo_token() -> Result<EmbeddingToken> {
+        Ok(EmbeddingToken::try_new("DEMO-token".into())?)
+    }
+
     pub(crate) fn cloudflare() -> Result<EmbeddingProvider> {
         Ok(EmbeddingProvider::Cloudflare {
             account_id: CloudflareAccountId::try_new("0".repeat(32).into())?,
-            token: None,
+            token: demo_token()?,
         })
     }
 
@@ -225,6 +220,14 @@ pub(crate) mod tests {
             dimensions: EmbeddingDimensions::try_new(2)?,
             token: None,
         })
+    }
+
+    pub(crate) fn own_with_token(url: &str) -> Result<EmbeddingProvider> {
+        let mut provider = own(url)?;
+        if let EmbeddingProvider::OpenAiCompatible { token, .. } = &mut provider {
+            *token = Some(demo_token()?);
+        }
+        Ok(provider)
     }
 
     // Change the keys in these two tests only together with the texts that the model gets. Everything is indexed again

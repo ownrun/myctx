@@ -31,7 +31,7 @@ A backup holds ordinary notes in [readable form](secrets.md#what-is-encrypted), 
 
 2. Back up `$backup/context.dump` and the paths from `myctx backup-manifest`. Honor its exclusions. For file-based Compose, run `docker compose exec -T myctx myctx backup-manifest` and copy the listed paths from the container mounts.
 
-   For the [standalone stack](../../self-hosting/installer/README.md), save the resolved public configuration in the private backup directory first. The manifest requires a real file. Keep the full Compose output private because it contains credentials.
+   For the [standalone stack](../../self-hosting/installer/README.md), save the resolved configuration in the private backup directory first. It can have a token in it. The manifest requires a real file. Keep the full Compose output private because it contains credentials.
 
    ```sh
    docker compose config --format json | python3 -c '

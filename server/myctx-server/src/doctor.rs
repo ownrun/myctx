@@ -536,7 +536,6 @@ blob_dir = "{}"
             oidc_client_secrets: Default::default(),
             introspection_client_secret: None,
             main_key: None,
-            embedding_profiles: Default::default(),
             store_secrets: Default::default(),
         };
         Config::from_toml_and_secrets(&toml, secrets)
@@ -857,7 +856,6 @@ enabled = {enabled}
                 oidc_client_secrets: Default::default(),
                 introspection_client_secret: None,
                 main_key,
-                embedding_profiles: Default::default(),
                 store_secrets: Default::default(),
             };
             Config::from_toml_and_secrets(&toml, secrets)

@@ -7,7 +7,7 @@ use crate::Config;
 pub fn search_options(config: &Config) -> SearchOptions {
     SearchOptions {
         mode: config.embeddings.mode,
-        profiles: config.secrets.embedding_profiles.clone(),
+        profiles: config.embeddings.profiles.clone(),
         limits_embeddings: config.quotas.limits_embeddings(),
     }
 }

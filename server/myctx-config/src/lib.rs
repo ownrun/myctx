@@ -23,6 +23,7 @@ pub mod stores;
 mod tests;
 
 use std::fs;
+use std::io::Read as _;
 
 use anyhow::{Context, Result};
 pub use auth::{
@@ -30,7 +31,7 @@ pub use auth::{
     ProviderRegistrationMode, SessionsConfig,
 };
 pub use duration::parse_config_duration;
-pub use embeddings::{EmbeddingSettings, EmbeddingsConfig, embedding_settings_from_env};
+pub use embeddings::EmbeddingsConfig;
 pub use files::{
     DEFAULT_LOCAL_STORE_NAME, DEFAULT_MAX_OPEN_UPLOADS_PER_USER,
     DEFAULT_MAX_PROXIED_CHUNKS_PER_PART, DEFAULT_MULTIPART_CHUNKS_PER_PART,
@@ -62,6 +63,7 @@ use crate::defaults::{
     default_connectors_max_message_bytes, default_connectors_poll_interval,
     default_worker_poll_interval,
 };
+use crate::embeddings::{RawEmbeddingsConfig, refuse_old_variables, resolve_raw_embeddings};
 use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
 use crate::limits::{ConnectedAccountsPerUser, MessageBytes, WorkerPollInterval};
 use crate::secrets::missing_s3_creds_message;
@@ -115,7 +117,7 @@ struct RawConfig {
     #[serde(default)]
     worker: WorkerConfig,
     #[serde(default)]
-    embeddings: EmbeddingsConfig,
+    embeddings: RawEmbeddingsConfig,
     #[serde(default)]
     quotas: QuotasConfig,
 }
@@ -212,6 +214,39 @@ fn one_table(
 struct ConfigToml {
     source: String,
     contents: String,
+    /// The rights of the file, if everybody on this machine can read it.
+    open_mode: Option<u32>,
+}
+
+impl ConfigToml {
+    fn read(path: &str) -> std::io::Result<Self> {
+        let mut file = fs::File::open(path)?;
+        #[cfg(unix)]
+        let open_mode = {
+            use std::os::unix::fs::PermissionsExt as _;
+            Some(file.metadata()?.permissions().mode() & 0o777).filter(|mode| mode & 0o007 != 0)
+        };
+        #[cfg(not(unix))]
+        let open_mode = None;
+        let mut contents = String::new();
+        file.read_to_string(&mut contents)?;
+        Ok(Self {
+            source: path.to_owned(),
+            contents,
+            open_mode,
+        })
+    }
+
+    /// A group may read it, so that the server does not have to own its settings.
+    fn refuse_open_secret(&self, has_secret: bool) -> Result<()> {
+        if let Some(mode) = self.open_mode.filter(|_| has_secret) {
+            anyhow::bail!(
+                "{} has a token, but everybody on this machine can use the file (mode {mode:04o}). Allow only the user or the group of myctx, for example with mode 0640",
+                self.source
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -228,7 +263,8 @@ pub enum ConfigReadError {
     },
 }
 
-/// The error says where it is, but not what the line has: that can be a secret in the wrong place.
+/// The error says where it is and leaves out the line, which can have a secret. `serde` can still repeat a single wrong
+/// value, so a secret in the field of another setting is shown.
 fn parse_toml<T: DeserializeOwned>(text: &str) -> Result<T> {
     toml::from_str(text).map_err(|mut err| {
         let place = err
@@ -262,25 +298,24 @@ impl Config {
             Ok(contents) => Ok(ConfigToml {
                 source: "MYCTX_CONFIG_TOML".to_string(),
                 contents,
+                open_mode: None,
             }),
             Err(std::env::VarError::NotUnicode(_)) => Err(ConfigReadError::NonUnicodeInline),
-            Err(std::env::VarError::NotPresent) => match fs::read_to_string(&config_path) {
-                Ok(contents) => Ok(ConfigToml {
-                    source: config_path,
-                    contents,
-                }),
-                Err(source) => Err(ConfigReadError::File {
+            Err(std::env::VarError::NotPresent) => {
+                ConfigToml::read(&config_path).map_err(|source| ConfigReadError::File {
                     path: config_path,
                     source,
-                }),
-            },
+                })
+            }
         }
     }
 
     fn read_raw() -> Result<RawConfig> {
-        let ConfigToml { source, contents } = Self::read_config_toml()?;
-        parse_toml(&contents)
-            .with_context(|| format!("failed to parse configuration from {source}"))
+        let config = Self::read_config_toml()?;
+        let raw: RawConfig = parse_toml(&config.contents)
+            .with_context(|| format!("failed to parse configuration from {}", config.source))?;
+        config.refuse_open_secret(raw.embeddings.has_token())?;
+        Ok(raw)
     }
 
     /// Resolve the health check address without loading runtime credentials.
@@ -289,14 +324,13 @@ impl Config {
     }
 
     pub fn load_from_env() -> Result<Self> {
+        refuse_old_variables(|name| std::env::var(name).ok())?;
         let raw = Self::read_raw()?;
-        let mode = raw.embeddings.mode;
         Self::resolve(raw, FilesValidationMode::Strict, |auth, files| {
             RuntimeSecrets::load_from_env_for_auth_and_stores(
                 auth,
                 &files.s3_store_names(),
                 &files.encrypted_stores(),
-                mode,
             )
         })
     }
@@ -330,7 +364,7 @@ impl Config {
             files,
             connectors: one_table(raw.connectors, raw.plugins, raw.sources)?,
             worker: raw.worker,
-            embeddings: raw.embeddings,
+            embeddings: resolve_raw_embeddings(raw.embeddings)?,
             quotas: raw.quotas,
             secrets,
         };

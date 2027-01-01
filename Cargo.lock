@@ -2832,6 +2832,7 @@ dependencies = [
  "myctx-test-server",
  "myctx-test-stores",
  "myctx-types",
+ "rstest",
  "rustix",
  "serde_json",
  "sqlx",

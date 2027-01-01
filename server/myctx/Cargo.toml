@@ -32,6 +32,7 @@ myctx-test-basics = { workspace = true }
 myctx-test-database = { workspace = true }
 myctx-test-server = { workspace = true }
 myctx-test-stores = { workspace = true }
+rstest = { workspace = true }
 sqlx = { workspace = true, features = ["uuid"] }
 tokio = { workspace = true, features = ["process", "time"] }
 uuid = { workspace = true }
