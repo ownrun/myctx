@@ -137,6 +137,39 @@ jobs:
         working-directory: demo
         run: docker compose logs --tail 60
 
+  compose:
+    needs: linux
+    name: Start the Compose setup
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-amd64
+          path: dist
+      - name: Load the image
+        run: |
+          docker load --input dist/myctx-image-linux-amd64.tar.gz
+          echo "MYCTX_IMAGE=myctx:$(python3 .github/release/release.py version)" >> "$GITHUB_ENV"
+      # The only check that reads config.toml from a file in a container. It needs no sign-in provider.
+      - name: Follow section 3 of docs/server-installation.md
+        working-directory: self-hosting/docker
+        run: |
+          python3 prepare.py ctx.example.com https://id.example.com myctx-console
+          sudo chgrp 65532 config.toml && sudo chmod 640 config.toml
+          docker compose config -q
+          docker compose up -d --wait postgres
+          docker compose run --rm admin db migrate
+          docker compose run --rm admin db check
+          docker compose up -d --wait myctx worker gc
+          curl -fsS http://127.0.0.1:8090/readyz
+      - name: Show the logs
+        if: failure()
+        working-directory: self-hosting/docker
+        run: docker compose logs --tail 60
+
   bundle:
     needs: linux
     name: Bundle

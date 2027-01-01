@@ -18,15 +18,15 @@ use myctx_admin::users::{
     MergePersonalDocumentsPolicy, UsersAddArgs, UsersMergeArgs, add_user, merge_users,
 };
 use myctx_blobs::LocalPlaintextBlobStore;
-use myctx_config::Config;
+use myctx_config::{Config, RuntimeSecrets};
 use myctx_database::Database;
 use myctx_database::RowTimestamp;
 use myctx_identity::{OAuthState, encode_identity_id};
 use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_server::fixtures::{
-    TestServer, default_test_runtime_secrets, extract_html_input_value, extract_location_url,
-    extract_query_params, extract_set_cookie_pair, header_str, with_fixture,
+    TestServer, extract_html_input_value, extract_location_url, extract_query_params,
+    extract_set_cookie_pair, header_str, with_fixture,
 };
 use myctx_test_server::mocks::{ed25519_test_key, mock_connectors};
 use myctx_transfers::FilesState;
@@ -330,7 +330,7 @@ blob_dir = "{blob_dir}"
             iss2 = idp.issuer2,
             blob_dir = env.blob_dir.display(),
         );
-        let secrets = default_test_runtime_secrets(env.proxy_url.clone(), HashMap::new());
+        let secrets = RuntimeSecrets::default();
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
 
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), env.pools.clone())?);

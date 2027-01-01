@@ -18,12 +18,12 @@ use myctx_blobs::maintenance::{
     NewGeneration, RecoverBlobFromStoreOptions, add_generation, init_keys, recover_blob_from_store,
 };
 use myctx_blobs::{BlobStore as _, EncryptedStore, LocalEncryptedBlobStore, StoreRegistry};
-use myctx_config::Config;
 use myctx_config::stores;
+use myctx_config::{Config, RuntimeSecrets};
 use myctx_test_basics::TestTempDir;
 use myctx_test_server::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, check_attachment,
-    default_test_runtime_secrets, encryption_toml_block, sha256_hex,
+    encryption_toml_block, sha256_hex,
 };
 use myctx_test_stores::MockS3Server;
 use myctx_types::{BlobRef, GenerationId, StoreId, StoreName};
@@ -150,10 +150,10 @@ fn build_full_config(
     store_identities: BTreeMap<StoreName, AgeIdentities>,
 ) -> Result<Config> {
     let toml = build_full_toml(env, default_store, extra_stores_toml);
-    let secrets = default_test_runtime_secrets(
-        env.proxy_url.clone(),
-        store_identities.into_iter().collect(),
-    );
+    let secrets = RuntimeSecrets {
+        main_key: None,
+        store_identities: store_identities.into_iter().collect(),
+    };
     Config::from_toml_and_secrets(&toml, secrets)
 }
 
@@ -673,7 +673,6 @@ async fn phase_identity_free_gc_local_enc(
     let gc_toml = build_full_toml(env, "local_enc", &ctx.stores_toml);
     let gc_cfg = Config::from_toml_for_blobs_cli_with_env(
         &gc_toml,
-        env.context_url.as_ref().clone(),
         false,
         Some(&ctx.local_enc_name),
         |_| None,
@@ -744,7 +743,6 @@ async fn phase_gc_goes_on_after_a_store_that_fails(
     );
     let config = Config::from_toml_for_blobs_cli_with_env(
         &build_full_toml(env, "local_enc", &stores_toml),
-        env.context_url.as_ref().clone(),
         false,
         None,
         |_| None,
@@ -838,7 +836,6 @@ async fn phase_gc_marker_name_mismatch_guard(
     let mismatch_toml = build_full_toml(env, "local_enc_renamed", &mismatch_stores_toml);
     let mismatch_cfg = Config::from_toml_for_blobs_cli_with_env(
         &mismatch_toml,
-        env.context_url.as_ref().clone(),
         false,
         Some(&renamed_name),
         |_| None,

@@ -31,7 +31,7 @@ test("generate credentials inside Railway and isolate the runtime login", () => 
   }
   assert.equal(bootstrap.variables.POSTGRES_PASSWORD.resource, "service.postgres");
   assert.equal(bootstrap.variables.POSTGRES_PASSWORD.output, "POSTGRES_PASSWORD");
-  assert.match(myctx.variables.MYCTX_DB_URL.value, /myctx_mcp:.*bootstrap\.MYCTX_MCP_PASSWORD/);
+  assert.match(myctx.variables.MYCTX_CONFIG_TOML.value, /db_url = .*myctx_mcp:.*bootstrap\.MYCTX_MCP_PASSWORD/);
   assert.doesNotMatch(JSON.stringify(myctx), /OWNER_PASSWORD|POSTGRES_PASSWORD|PGPASSWORD/);
   assert.equal(myctx.source.image, bootstrap.source.image);
   assert.match(myctx.variables.MYCTX_CONFIG_TOML.value, /RAILWAY_PUBLIC_DOMAIN/);
