@@ -2,30 +2,20 @@
 
 use std::time::SystemTime;
 
-/// Output of `PutObject`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PutObjectOutput {
-    pub etag: String,
-}
+use crate::etag::ETag;
 
 /// Output of `HeadObject`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeadObjectOutput {
     pub content_length: u64,
-    pub etag: Option<String>,
+    pub etag: Option<ETag>,
 }
 
 /// Completed part descriptor `(PartNumber, ETag)` for `CompleteMultipartUpload`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletedPart {
     pub part_number: u32,
-    pub etag: String,
-}
-
-/// Output of `CompleteMultipartUpload`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompleteMultipartOutput {
-    pub etag: String,
+    pub etag: ETag,
 }
 
 /// Single object entry returned by `ListObjectsV2`.
