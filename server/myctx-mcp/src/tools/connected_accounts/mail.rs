@@ -1,20 +1,110 @@
-use myctx_connector_host::sync::{ThreadMail, ThreadOutcome};
+use myctx_connector_host::sync::{DraftFor, NewDraft, ThreadMail, ThreadOutcome, account_of_item};
 use myctx_connector_host::{
     ConnectedAccountError, Connections, EmailFeedHit, EmailThreadMember, Preview,
 };
-use myctx_database::ServiceError;
-use myctx_types::{ConnectorKind, SpaceName};
+use myctx_database::{AuthUser, ErrorCode, ServiceError};
+use myctx_types::{
+    ConnectedAccountItem, ConnectorKind, MailAddress, MailSubject, RecordText, SpaceName,
+};
+use rmcp::model::CallToolResult;
 use serde_json::json;
 
 use crate::schema::connected_accounts::{
     EmailAttachmentSummary, EmailSearchThreadMember, GetThreadOutput, MailHit, MailItem,
+    ManageMailInput, ManageMailOutput, ManageMailResult, SaveMailDraftInput, SaveMailDraftOutput,
     ThreadMessage, ThreadMessageWithoutText,
 };
-use crate::tools::connected_accounts::{CheckedAddress, Entered, service_error};
-use crate::tools::{invalid_input, reject_if};
+use crate::schema::parse_opt_uuid;
+use crate::tools::connected_accounts::access::{WRITE, for_reason, may_use};
+use crate::tools::connected_accounts::errors::{service_error, text_of_one};
+use crate::tools::connected_accounts::items::parse_items;
+use crate::tools::connected_accounts::setup::{CheckedAddress, Entered};
+use crate::tools::{ToolDeps, invalid_input, json_success, reject_if};
 
 pub(super) const SECRET: &str = "password";
+
 const MAX_USERNAME_BYTES: usize = 254;
+
+pub(crate) async fn manage_mail(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    input: ManageMailInput,
+) -> Result<CallToolResult, ServiceError> {
+    let (enabled, closed) = may_use(deps, auth, &WRITE).await?;
+    let items = parse_items(input.items)?;
+    closed.check_items(&items)?;
+    let auth = for_reason(auth, input.reason)?;
+    let changed = enabled
+        .sync
+        .change_mails(&auth, input.action, &items, deps.options.slow_search_time)
+        .await
+        .map_err(service_error)?;
+    json_success(&ManageMailOutput {
+        results: items
+            .into_iter()
+            .zip(changed)
+            .map(|(item, one)| ManageMailResult {
+                item,
+                result: one.state,
+                new_item: one.new_item,
+                error: one.error.map(text_of_one),
+            })
+            .collect(),
+    })
+}
+
+pub(crate) async fn save_mail_draft(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    input: SaveMailDraftInput,
+) -> Result<CallToolResult, ServiceError> {
+    let (enabled, closed) = may_use(deps, auth, &WRITE).await?;
+    let account_id = parse_opt_uuid(input.account_id.as_deref(), "account_id")?;
+    let item = input.reply_to_item.map(ConnectedAccountItem::try_new);
+    let is_for = match (account_id, item.transpose()?) {
+        (Some(id), None) => {
+            closed.check(id)?;
+            DraftFor::Account(id)
+        }
+        (None, Some(item)) => {
+            closed.check(account_of_item(&item).map_err(service_error)?)?;
+            DraftFor::AnswerTo(item)
+        }
+        _ => {
+            return Err(ServiceError::tool(
+                ErrorCode::InvalidInput,
+                "Pass either `account_id` or `reply_to_item`.",
+            ));
+        }
+    };
+    let addresses = |list: Option<Vec<String>>| {
+        let list = list.unwrap_or_default().into_iter();
+        list.map(MailAddress::try_new).collect::<Result<_, _>>()
+    };
+    let draft = NewDraft {
+        is_for,
+        to: addresses(input.to)?,
+        cc: addresses(input.cc)?,
+        subject: input.subject.map(MailSubject::try_new).transpose()?,
+        text: RecordText::try_entered(input.text)?,
+    };
+    let auth = for_reason(auth, input.reason)?;
+    let saved = enabled
+        .sync
+        .save_draft(&auth, draft, deps.options.slow_search_time)
+        .await
+        .map_err(service_error)?;
+    json_success(&SaveMailDraftOutput {
+        account_name: saved.account_name,
+        folder: saved.folder,
+        from: saved.from,
+        to: saved.to,
+        cc: saved.cc,
+        subject: saved.subject,
+        result: saved.state,
+        error: saved.error.map(text_of_one),
+    })
+}
 
 pub(super) fn hit(h: EmailFeedHit) -> MailHit {
     MailHit {
