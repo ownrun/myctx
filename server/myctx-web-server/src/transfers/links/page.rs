@@ -8,7 +8,6 @@ use myctx_secret::SecretText;
 use myctx_transfers::{UploadState, UploadToken};
 use myctx_types::format_bytes;
 
-use crate::error::HttpError as _;
 use crate::http_util::escape_html;
 use crate::transfers::links::{
     LinksState, apply_interstitial_headers, html_error_page, upload_error_response,
@@ -94,7 +93,7 @@ pub async fn get_upload_page(
 ) -> Response {
     let Some(link) = (match transfers.links().get_upload(&tok).await {
         Ok(link) => link,
-        Err(e) => return e.into_response(),
+        Err(err) => return upload_error_response(err.into()),
     }) else {
         return html_error_page(
             StatusCode::NOT_FOUND,

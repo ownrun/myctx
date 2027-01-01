@@ -19,6 +19,8 @@
 - **If the server is busy while you open a file, its versions or its links, it says so, and you can try again.** Before, it said that the document or file does not exist. Somebody without access still hears that it does not exist. The download link for programs works the same way.
 - The page of an upload link no longer names a tool for assistants if the person has to allow the upload first. Over MCP, assistants still hear which tool to use.
 - **A connection that breaks no longer uses up an upload link.** Before, the link stopped after five of them, for example on a phone with bad reception. Now only an upload that is wrong counts, such as a file that is too large.
+- **An upload through a link now has as much time as one in the console.** That is at least 6 minutes. Before, it ended after `file_request_timeout`, which is 2 minutes by default. The parts of a large upload had this time already. All uploads through links together now use at most half of `files.max_concurrent_transfers`, so slow ones do not stop downloads. Only with a limit of 1 they still can.
+- If the form of an upload link is broken, or the link cannot be checked, a person now sees a page. Before, it was plain text or JSON.
 - **An upload through a link goes on if the database does not answer for a moment.** Before, it could stop, and the link then refused a new try for up to a minute.
 - If the sign-in provider sends an empty user name and no name, a new person gets the email address as the display name. Before, the display name stayed empty.
 - **If an account is disabled while a request or an upload runs, the code is now `user_disabled`.** Before, it was `space_access_denied`. If your app looks for that code, look for the new one.
