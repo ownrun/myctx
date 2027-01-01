@@ -25,7 +25,7 @@ pub(super) fn FileContents(
     home: SpaceName,
     /// Where the person can add records.
     spaces: Signal<Vec<SpaceName>>,
-    on_upload_busy: Callback<bool>,
+    on_upload_open: Callback<bool>,
     on_preview: Callback<PreviewTarget>,
     on_reload_doc: Callback<()>,
     /// Lists show something else now.
@@ -57,7 +57,7 @@ pub(super) fn FileContents(
             })
         }),
         uploads,
-        on_upload_busy,
+        on_upload_open,
         on_reload_doc: Callback::new(move |()| {
             on_changed.run(());
             on_reload_doc.run(());

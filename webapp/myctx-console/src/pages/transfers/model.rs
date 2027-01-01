@@ -88,4 +88,9 @@ impl UploadUiState {
             saved_sessions,
         }
     }
+
+    /// An upload runs, or it was paused before the server knew it, so nothing of it is saved yet.
+    pub(crate) fn would_be_lost(&self) -> bool {
+        self.phase.is_busy() || self.phase == UploadPhase::Paused && self.active_session.is_none()
+    }
 }

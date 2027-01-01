@@ -522,7 +522,7 @@ pub fn RecordsView(
         user_id,
         can_write: Signal::stored(true),
         uploads,
-        on_upload_busy: on_unsaved,
+        on_upload_open: on_unsaved,
         on_reload_doc: on_changed,
         on_flash,
         on_auth_err,

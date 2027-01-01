@@ -81,6 +81,17 @@ impl ActivePage {
     }
 }
 
+const LEAVING_LOSES: &str =
+    "Finish or cancel your changes or your upload before leaving this page.";
+
+/// Another filter of the list keeps the page, with an upload there and its form.
+fn stays_in_list(now: &ConsoleRoute, next: &ConsoleRoute) -> bool {
+    matches!(
+        (now, next),
+        (ConsoleRoute::Records(_), ConsoleRoute::Records(_))
+    )
+}
+
 #[derive(Clone)]
 pub(super) struct SignedInSession {
     pub user_id: UserId,
@@ -550,7 +561,7 @@ impl AppState {
         if self.editor_unsaved.get_untracked() {
             self.show_flash(
                 FlashKind::Err,
-                "Finish or resolve unsaved edits before switching views.".to_string(),
+                "Finish or cancel your changes or your upload before switching views.".to_string(),
             );
             return;
         }
@@ -609,12 +620,15 @@ impl AppState {
         connected_accounts
     }
 
+    /// Going to `next` would lose what the person typed or chose, or stop an upload.
+    fn would_lose(self, next: &ConsoleRoute) -> bool {
+        self.editor_unsaved.get_untracked()
+            && !self.route.with_untracked(|now| stays_in_list(now, next))
+    }
+
     pub(super) fn navigate_checked(self, next: ConsoleRoute) -> bool {
-        if self.editor_unsaved.get_untracked() {
-            self.show_flash(
-                FlashKind::Err,
-                "Finish or resolve unsaved edits before leaving this page.".to_string(),
-            );
+        if self.would_lose(&next) {
+            self.show_flash(FlashKind::Err, LEAVING_LOSES.to_string());
             return false;
         }
         self.go_to(next);
@@ -688,10 +702,7 @@ impl AppState {
 
     pub(super) fn open_record(self, (id, kind): (RecordUuid, RecordKind)) {
         if self.editor_unsaved.get_untracked() {
-            self.show_flash(
-                FlashKind::Err,
-                "Finish or resolve unsaved edits before leaving this document.".to_string(),
-            );
+            self.show_flash(FlashKind::Err, LEAVING_LOSES.to_string());
             return;
         }
         let _ = self.navigate_checked(ConsoleRoute::record(id, kind));
@@ -706,7 +717,7 @@ impl AppState {
         let prev = self.route.get_untracked();
         let observed_idx = read_history_idx();
         let prev_idx = self.history_idx.get_value();
-        if self.editor_unsaved.get_untracked() && next != prev {
+        if next != prev && self.would_lose(&next) {
             // Reverse the traversal with `history.go(delta)` so the Forward stack stays intact.
             let delta = observed_idx.map_or(1, |target_idx| {
                 let d = prev_idx.saturating_sub(target_idx);
@@ -721,10 +732,7 @@ impl AppState {
                     "update browser history",
                 );
             }
-            self.show_flash(
-                FlashKind::Err,
-                "Finish or resolve unsaved edits before leaving this document.".to_string(),
-            );
+            self.show_flash(FlashKind::Err, LEAVING_LOSES.to_string());
             return;
         }
         if let Some(idx) = observed_idx {
@@ -918,6 +926,23 @@ mod tests {
         CircleRouteTarget, ConnectedAccountRouteTarget, DocPanel, FeedStatusFilter, HistoryMode,
         ListFilter,
     };
+
+    #[test]
+    fn only_a_change_within_the_list_keeps_its_page() -> anyhow::Result<()> {
+        let list = ConsoleRoute::all_records();
+        let space = ConsoleRoute::records_in(Some(SpaceName::try_new("family")?), None);
+        assert!(stays_in_list(&list, &space));
+        assert!(stays_in_list(&space, &list));
+        let circle = |name| {
+            anyhow::Ok(ConsoleRoute::Circles {
+                circle: Some(CircleRouteTarget::Detail(CircleName::try_new(name)?)),
+            })
+        };
+        assert!(!stays_in_list(&list, &ConsoleRoute::Trash));
+        // The form of a circle is gone in the next one.
+        assert!(!stays_in_list(&circle("home")?, &circle("school")?));
+        Ok(())
+    }
 
     #[test]
     fn maps_every_console_route_variant_to_active_page() -> anyhow::Result<()> {

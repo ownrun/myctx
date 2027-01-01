@@ -44,7 +44,7 @@ pub fn AttachmentsPanel(
     #[prop(into)]
     sensitive: Signal<bool>,
     uploads: UploadCapabilitiesView,
-    on_upload_busy: Callback<bool>,
+    on_upload_open: Callback<bool>,
     on_preview: Callback<PreviewTarget>,
     on_reload_doc: Callback<()>,
     /// Lists show something else now.
@@ -67,7 +67,7 @@ pub fn AttachmentsPanel(
         user_id,
         can_write,
         uploads,
-        on_upload_busy,
+        on_upload_open,
         on_reload_doc: Callback::new(move |()| {
             on_changed.run(());
             on_reload_doc.run(());

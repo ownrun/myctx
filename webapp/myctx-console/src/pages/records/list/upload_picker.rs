@@ -67,6 +67,12 @@ impl UploadPickerState {
         let (attach_doc_results, set_attach_doc_results) =
             signal(Vec::<ContentDocumentSummary>::new());
         let (attach_doc_loading, set_attach_doc_loading) = signal(false);
+        // A sent file stays here, so that the form can open again after a refusal.
+        Effect::new(move || {
+            upload
+                .chosen_in_list
+                .set(picking_upload.get() && pending_meta.with(Option::is_some));
+        });
 
         Self {
             upload,

@@ -87,17 +87,17 @@ pub fn RecordPageView(
     let (history_cmp_state, set_history_cmp_state) = signal(initial_subview.compare_from);
     let (collapsed_sections, set_collapsed_sections) = signal(BTreeSet::<String>::new());
     let (preview_target, set_preview_target) = signal(Option::<PreviewTarget>::None);
-    let (upload_busy, set_upload_busy) = signal(false);
+    let (upload_open, set_upload_open) = signal(false);
     let on_preview = Callback::new(move |target| set_preview_target.set(Some(target)));
-    let on_upload_busy = Callback::new(move |busy| {
-        let _ = set_upload_busy.try_set(busy);
+    let on_upload_open = Callback::new(move |open| {
+        let _ = set_upload_open.try_set(open);
     });
     let change = RwSignal::new(Option::<RecordChange>::None);
     let drop_tracker = FileDropTracker::new();
     let dragging_files = drop_tracker.signal();
     let body_copy = CopyFeedback::new();
 
-    // An upload would stop if the person left the panel where it runs.
+    // An upload would stop, and its form would be lost, if the person left the panel where it is.
     let upload_panel = match kind {
         RecordKind::Document => DocPanel::Files,
         RecordKind::File => DocPanel::Reader,
@@ -165,7 +165,7 @@ pub fn RecordPageView(
         set_doc_state,
         active_panel,
         set_active_panel,
-        upload_busy,
+        upload_open,
         on_sync_url,
         on_flash: on_flash_cb,
         on_auth_err: on_auth_err_cb,
@@ -179,7 +179,7 @@ pub fn RecordPageView(
         let next_panel = sub.view;
         let next_hmode = sub.hmode;
         let blocked = (next_panel != DocPanel::Reader && edit.is_editing.get_untracked())
-            || (next_panel != upload_panel && upload_busy.get_untracked());
+            || (next_panel != upload_panel && upload_open.get_untracked());
         if blocked {
             return;
         }
@@ -210,7 +210,7 @@ pub fn RecordPageView(
             .editor
             .get()
             .is_some_and(|ed| ed.editing && (ed.is_dirty() || ed.is_busy()))
-            || upload_busy.get();
+            || upload_open.get();
         on_unsaved(dirty_or_busy);
     });
 
@@ -355,9 +355,9 @@ pub fn RecordPageView(
                 on_flash_cb.try_run(FlashMessage::err("Finish editing before switching panels."));
             return false;
         }
-        if panel != upload_panel && upload_busy.get_untracked() {
+        if panel != upload_panel && upload_open.get_untracked() {
             let _ = on_flash_cb.try_run(FlashMessage::err(
-                "Wait for or cancel the active upload before switching panels.",
+                "Finish or cancel the upload before switching panels.",
             ));
             return false;
         }
@@ -562,7 +562,7 @@ pub fn RecordPageView(
                 inspector_open=inspector.inspector_open
                 inspector_links=inspector.inspector_links
                 blocked=Signal::derive(move || {
-                    edit.is_editing.get() || edit.loading_full.get() || upload_busy.get() || questions.any()
+                    edit.is_editing.get() || edit.loading_full.get() || upload_open.get() || questions.any()
                 })
                 change=change
                 on_open_panel=on_open_panel
@@ -788,7 +788,7 @@ pub fn RecordPageView(
                                                                 uploads=uploads_store.get_value()
                                                                 home=home.get_value()
                                                                 spaces=allowed_spaces
-                                                                on_upload_busy=on_upload_busy
+                                                                on_upload_open=on_upload_open
                                                                 on_preview=on_preview
                                                                 on_reload_doc=on_reload_doc
                                                                 on_changed=on_changed
@@ -866,7 +866,7 @@ pub fn RecordPageView(
                                                         can_write=can_write_sig
                                                         sensitive=sensitive_sig
                                                         uploads=uploads_store.get_value()
-                                                        on_upload_busy=on_upload_busy
+                                                        on_upload_open=on_upload_open
                                                         on_preview=on_preview
                                                         on_reload_doc=on_reload_doc
                                                         on_changed=on_changed

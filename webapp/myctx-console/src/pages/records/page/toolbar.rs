@@ -22,7 +22,7 @@ pub(super) fn ReaderTopbar(
     history_cmp_state: ReadSignal<Option<i32>>,
     inspector_open: ReadSignal<bool>,
     inspector_links: ReadSignal<Vec<(RecordUuid, String, String)>>,
-    /// The text is being edited or loaded for that, or a file is on its way.
+    /// The text is being edited or loaded for that, an upload runs, or a file is chosen for one.
     blocked: Signal<bool>,
     change: RwSignal<Option<RecordChange>>,
     on_open_panel: Callback<DocPanel>,
