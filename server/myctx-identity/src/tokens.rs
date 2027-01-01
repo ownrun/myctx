@@ -113,10 +113,6 @@ impl OidcState {
     }
 }
 
-/// What the browser brings back from the provider. We redeem it there for an [`IdToken`](myctx_oidc::IdToken).
-#[nutype(constructor(visibility = private), derive(Debug, AsRef, Deserialize))]
-pub struct OidcCode(SecretText);
-
 #[cfg(test)]
 mod tests {
     use anyhow::{Context as _, Result};

@@ -120,7 +120,7 @@ fn rewrite_backend_url(target_url: Url, provider: &ClientOptions) -> Result<(Url
     Ok((target_url, false))
 }
 
-pub fn build_request(
+pub(crate) fn build_request(
     client: &reqwest::Client,
     provider: &ClientOptions,
     method: reqwest::Method,
@@ -175,7 +175,7 @@ fn build_trusted_request(
     Ok(req)
 }
 
-pub async fn read_bounded_json<T: serde::de::DeserializeOwned>(
+pub(crate) async fn read_bounded_json<T: serde::de::DeserializeOwned>(
     mut resp: reqwest::Response,
     label: &str,
 ) -> Result<T> {
@@ -210,7 +210,7 @@ pub async fn read_bounded_json<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(&buf).with_context(|| format!("failed to parse {label} JSON"))
 }
 
-pub fn apply_client_auth(
+pub(crate) fn apply_client_auth(
     mut req: reqwest::RequestBuilder,
     form: &mut url::form_urlencoded::Serializer<'_, String>,
     provider: &ClientOptions,

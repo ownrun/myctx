@@ -3378,7 +3378,6 @@ dependencies = [
  "myctx-secret",
  "myctx-types",
  "nutype",
- "reqwest",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -3386,7 +3385,6 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
- "zeroize",
 ]
 
 [[package]]
@@ -3462,6 +3460,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "thiserror 2.0.24",
  "tokio",
  "tracing",

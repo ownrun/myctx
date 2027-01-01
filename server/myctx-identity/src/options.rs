@@ -34,12 +34,6 @@ pub struct ProviderOptions {
     pub rp_initiated_logout: bool,
 }
 
-impl ProviderOptions {
-    pub(crate) fn matches_allowed_groups(&self, groups: &[String]) -> bool {
-        groups.iter().any(|g| self.allowed_groups.contains(g))
-    }
-}
-
 /// The provider that issues the tokens of assistants.
 #[derive(Debug, Clone)]
 pub struct ExternalAsOptions {

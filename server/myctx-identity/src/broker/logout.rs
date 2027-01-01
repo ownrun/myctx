@@ -22,9 +22,7 @@ pub struct Backchannel<'a> {
 
 impl OAuthState {
     pub fn backchannel(&self, id: &str) -> Option<Backchannel<'_>> {
-        let provider = self
-            .resolve_provider(id)
-            .filter(|p| p.options.backchannel_logout)?;
+        let provider = self.resolve_provider(id).filter(|p| p.backchannel_logout)?;
         Some(Backchannel {
             state: self,
             provider,
@@ -35,29 +33,23 @@ impl OAuthState {
 impl Backchannel<'_> {
     pub async fn logout(self, logout_token: &str) -> Result<(), LogoutError> {
         let Self { state, provider } = self;
-        let discovery = match provider.client.discover().await {
-            Ok(doc) => doc,
-            Err(err) => {
-                tracing::warn!(provider_id = %provider.options.client.id, error = %err, "BCL discovery failed");
-                return Err(LogoutError::Invalid(
-                    "Unable to verify logout token issuer.",
-                ));
-            }
-        };
+        // The check of the token does this too, but here it has an answer of its own.
+        if let Err(err) = provider.client.discover().await {
+            tracing::warn!(provider_id = %provider.id(), error = %err, "BCL discovery failed");
+            return Err(LogoutError::Invalid(
+                "Unable to verify logout token issuer.",
+            ));
+        }
 
-        let claims = match provider
-            .client
-            .verify_logout_token(&discovery.jwks_uri, logout_token)
-            .await
-        {
+        let claims = match provider.client.verify_logout_token(logout_token).await {
             Ok(c) => c,
             Err(err) => {
-                tracing::warn!(provider_id = %provider.options.client.id, error = %err, "rejected BCL logout_token");
+                tracing::warn!(provider_id = %provider.id(), error = %err, "rejected BCL logout_token");
                 return Err(LogoutError::Invalid("Invalid logout_token."));
             }
         };
 
-        let canonical_issuer = provider.options.client.issuer.as_str();
+        let canonical_issuer = provider.issuer();
         let skew = SignedDuration::try_from(CLOCK_SKEW).unwrap_or(SignedDuration::ZERO);
         let jti_expires_at = claims
             .exp
@@ -68,7 +60,7 @@ impl Backchannel<'_> {
             return Err(LogoutError::Invalid("Invalid logout_token."));
         };
         let request = BackchannelLogout {
-            provider_id: provider.options.client.id.as_str(),
+            provider_id: provider.id().as_str(),
             issuer: canonical_issuer,
             jti: claims.jti.trim(),
             issued_at,

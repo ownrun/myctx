@@ -15,6 +15,7 @@ mod jwk;
 mod options;
 mod provider;
 mod request;
+mod sign_in;
 #[cfg(test)]
 mod test_support;
 mod token;
@@ -23,7 +24,5 @@ pub use options::{
     ClientAuthMethod, ClientOptions, ClientSecret, IntrospectionOptions, IntrospectionSecret,
 };
 pub use provider::{Discovery, ProbeSummary, Provider, probe};
-pub use request::{apply_client_auth, build_request, read_bounded_json};
-pub use token::{
-    AccessTokenClaims, CLOCK_SKEW, IdToken, IdTokenClaims, LogoutClaims, TokenResponse, VerifyError,
-};
+pub use sign_in::{AuthorizeRequest, CodeToRedeem, RedeemError, SignInCode};
+pub use token::{AccessTokenClaims, CLOCK_SKEW, IdTokenClaims, LogoutClaims, VerifyError};
