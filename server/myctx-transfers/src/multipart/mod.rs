@@ -29,6 +29,11 @@ pub use crate::multipart::status::MultipartStatusResponse;
 /// such upload.
 const UPLOAD_LOST: &str = "The storage no longer has this upload. Start a new one. If you used a link, ask for a new link.";
 
+/// The same answer if it never existed and if it belongs to somebody else.
+fn no_such_upload() -> ServiceError {
+    ServiceError::NotFound("Upload session not found.".to_string())
+}
+
 /// The SHA-256 that a client expects, from the text that it sent. A blank text is none.
 pub fn parse_expected_sha256(raw: Option<&str>) -> Result<Option<Sha256Hex>, ServiceError> {
     raw.map(str::trim)

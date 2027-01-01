@@ -36,7 +36,6 @@ pub struct UploadSession {
     pub store_name: StoreName,
     /// What the store needs to go on with the upload.
     pub upload: SavedUpload,
-    pub s3_etag: Option<String>,
     pub filename: String,
     pub description: StoredText,
     pub declared_mime_type: Option<String>,
@@ -54,9 +53,14 @@ pub struct UploadSession {
 }
 
 impl UploadSession {
+    /// Only then S3 can join them.
+    pub fn all_parts_sent(&self) -> bool {
+        self.next_part_number > self.upload.total_parts
+    }
+
     pub fn uploaded_bytes(&self) -> u64 {
         let total_size = self.upload.total_size_bytes;
-        if self.next_part_number > self.upload.total_parts {
+        if self.all_parts_sent() {
             total_size
         } else {
             u64::from(self.next_part_number.saturating_sub(1))
@@ -87,7 +91,6 @@ macro_rules! session_select_sql {
                blob_id,
                s3_key,
                s3_upload_id,
-               s3_etag,
                chunks_per_part,
                gen_id,
                gen_commitment,
@@ -151,7 +154,6 @@ impl UploadSession {
                 sha256_checkpoint: row.get("sha256_checkpoint"),
                 computed_sha256: row.opt_validated("computed_sha256")?,
             },
-            s3_etag: row.get("s3_etag"),
             filename: row.get("filename"),
             description: StoredText::from_row(row, "description")?,
             declared_mime_type: row.get("declared_mime_type"),

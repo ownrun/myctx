@@ -6,7 +6,7 @@ use myctx_types::{MimeType, UploadFilename};
 
 /// Resolve the stored `mime_type` for programmatic raw/direct uploads:
 /// - If `explicit_mime` is provided (and non-blank), normalize and validate it against the
-///   rules of [`MimeType`] (rejecting malformed values with `400 Bad Request`).
+///   rules of [`MimeType`] (a malformed value is `Invalid`).
 ///   When a generic transport MIME (`application/octet-stream` or `application/x-www-form-urlencoded`,
 ///   e.g. `curl --data-binary`) is sent for bytes whose magic header matches a known binary format
 ///   (PDF/JPEG/PNG/GIF/WebP/HEIC), upgrade to the sniffed MIME type.
@@ -49,7 +49,7 @@ pub fn resolve_upload_mime(
 }
 
 /// Sanitize a required caller-supplied filename (`X-Filename`, `?filename=`, or `upload_file`),
-/// rejecting empty or traversal/control-only inputs with `400 Bad Request` instead of silently
+/// rejecting empty or traversal/control-only inputs instead of silently
 /// fabricating `upload.<ext>`.
 pub fn extract_and_validate_filename(raw: &str) -> Result<UploadFilename, ServiceError> {
     Ok(UploadFilename::try_from_path(raw)?)

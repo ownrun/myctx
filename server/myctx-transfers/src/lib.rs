@@ -157,8 +157,8 @@ impl FileTransfers {
             .verify_local_stores_health()
     }
 
-    /// Acquire a bounded transfer concurrency semaphore permit, mapping shutdown and timeout
-    /// deterministically to `503 Service Unavailable`.
+    /// Waits up to 5 seconds until another file may be sent or received. Fails with `Unavailable` after that, and if the
+    /// server stops.
     pub async fn acquire(&self) -> Result<TransferSlot, ServiceError> {
         match tokio::time::timeout(
             Duration::from_secs(5),

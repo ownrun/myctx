@@ -1,6 +1,5 @@
 //! Cancel an upload in parts.
 
-use myctx_caller::ServiceError;
 use myctx_database::transfers::multipart::complete::cancel_session;
 use myctx_database::transfers::multipart::note_session_aborted;
 use myctx_types::{MultipartUploadStatus, UploadUuid};
@@ -8,12 +7,12 @@ use myctx_types::{MultipartUploadStatus, UploadUuid};
 use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};
 use crate::multipart::caller::MultipartCaller;
+use crate::multipart::no_such_upload;
 
 impl FileTransfers {
-    /// 5. `DELETE .../multipart/{upload_id}`: abort an `initializing` or `open` session.
+    /// Cancels an upload that is not being completed. Does nothing if it was canceled before.
     ///
-    /// Returns `409 COMPLETION_IN_PROGRESS` on `completing`, `409 ALREADY_COMMITTED` on
-    /// `object_committed`/`published`, and idempotent `204 No Content` on `abort_requested`/`aborted`.
+    /// Fails with `CompletionInProgress` while the parts are joined, and with `AlreadyCommitted` after that.
     pub async fn abort_upload(
         &self,
         caller: &MultipartCaller,
@@ -46,7 +45,7 @@ impl FileTransfers {
             }
         })
         .await?
-        .ok_or_else(|| ServiceError::NotFound("Upload session not found.".to_string()))?;
+        .ok_or_else(no_such_upload)?;
         if matches!(
             session.status,
             MultipartUploadStatus::AbortRequested | MultipartUploadStatus::Aborted
@@ -57,7 +56,6 @@ impl FileTransfers {
         // Best-effort immediate S3 AbortMultipartUpload; on failure, `abort_requested` stays
         // durable for the background sweeper to finish cleanup. So it does with all parts uploaded: S3 may
         // have joined them before it answered with an error, and only the sweeper deletes the object.
-        let may_have_assembled = session.next_part_number > session.upload.total_parts;
         let s3_cleaned = match session.upload.s3_upload_id {
             None => true,
             Some(ref uid) => {
@@ -77,7 +75,7 @@ impl FileTransfers {
             }
         };
         if s3_cleaned
-            && !may_have_assembled
+            && !session.all_parts_sent()
             && let Err(err) = note_session_aborted(&self.pools, upload_id).await
         {
             tracing::warn!(upload_id = %upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed to record upload state; sweeper will reconcile");

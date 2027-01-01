@@ -25,7 +25,7 @@ use crate::file_type::extract_and_validate_filename;
 use crate::multipart::caller::MultipartCaller;
 use crate::options::FileOptions;
 
-/// Input parameters for initiating a resumable S3 multipart upload session (`POST .../multipart/init`).
+/// What a client says about the file before it sends the first part.
 #[derive(Debug, Clone)]
 pub struct MultipartInitInput {
     pub place: UploadPlace,
@@ -108,8 +108,9 @@ impl FileTransfers {
         })
     }
 
-    /// 1. `POST .../multipart/init`: validate framing, preflight RLS, enforce open-upload quota,
-    ///    persist `initializing` row with 72B wrapped DEK, initiate S3 MPU, and open the session.
+    /// Saves the upload as `initializing` with its key, starts it in S3, and opens it for the parts.
+    ///
+    /// Fails if the person may not write to the place, or has too many open uploads.
     pub async fn init_upload(
         &self,
         caller: &MultipartCaller,

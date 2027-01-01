@@ -10,11 +10,9 @@ use myctx_types::{AuthScope, EffectiveScopes, TokenHash, UploadUuid, UserId};
 
 use crate::FileTransfers;
 use crate::capability::UploadToken;
+use crate::multipart::no_such_upload;
 
 /// Authenticated caller identity for resumable multipart upload operations.
-///
-/// Reused by both `/u/{tok}/multipart/*` (`myctx-transfers`) and
-/// `/api/content/files/multipart/*` (`myctx-web-server`).
 #[derive(Debug, Clone)]
 pub struct MultipartCaller {
     pub caller: Caller,
@@ -38,9 +36,7 @@ impl MultipartCaller {
         if user_id != self.caller.user_id()
             || (self.is_capability_link() && link != self.capability_token_hash)
         {
-            return Err(ServiceError::NotFound(
-                "Upload session not found.".to_string(),
-            ));
+            return Err(no_such_upload());
         }
         if self.is_capability_link() && is_expired {
             return Err(ServiceError::Ended(
@@ -52,9 +48,8 @@ impl MultipartCaller {
 }
 
 impl FileTransfers {
-    /// Authenticate a `/u/{tok}/multipart/{upload_id}/*` request after `init`:
-    /// hashes `tok` with SHA-256, compares constant-time against `capability_token_hash`,
-    /// enforces `expires_at > now()`, and verifies the user is still enabled in `mcp.users_ro`.
+    /// Who made the link that started this upload. Fails if the upload belongs to another link or has expired, and if the
+    /// person was disabled or signed out everywhere since then.
     pub async fn authenticate_capability_session(
         &self,
         tok: &UploadToken,
@@ -62,14 +57,10 @@ impl FileTransfers {
     ) -> Result<MultipartCaller, ServiceError> {
         let provided_hash = tok.hash();
         let Some(starter) = find_session_starter(&self.pools, upload_id).await? else {
-            return Err(ServiceError::NotFound(
-                "Upload session not found.".to_string(),
-            ));
+            return Err(no_such_upload());
         };
         if starter.capability_token_hash != Some(provided_hash) {
-            return Err(ServiceError::NotFound(
-                "Upload session not found.".to_string(),
-            ));
+            return Err(no_such_upload());
         }
         if starter.is_expired {
             return Err(ServiceError::Ended(
@@ -120,9 +111,7 @@ impl FileTransfers {
         upload_id: UploadUuid,
     ) -> Result<SessionAccess, ServiceError> {
         let Some(access) = find_session_access(&self.pools, upload_id).await? else {
-            return Err(ServiceError::NotFound(
-                "Upload session not found.".to_string(),
-            ));
+            return Err(no_such_upload());
         };
         caller.check_owns(
             access.user_id,

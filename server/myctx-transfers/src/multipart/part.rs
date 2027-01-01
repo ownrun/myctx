@@ -16,8 +16,8 @@ use tokio::sync::OwnedMutexGuard;
 use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};
 use crate::file_type::enforce_upload_mime_policy;
-use crate::multipart::UPLOAD_LOST;
 use crate::multipart::caller::MultipartCaller;
+use crate::multipart::{UPLOAD_LOST, no_such_upload};
 
 /// How much of a part may arrive before its lease is extended again.
 const LEASE_HEARTBEAT_INTERVAL_BYTES: u64 = 4 * 1024 * 1024;
@@ -185,7 +185,7 @@ impl FileTransfers {
             self.check_next_part(caller, session, part_number)
         })
         .await?
-        .ok_or_else(|| ServiceError::NotFound("Upload session not found.".to_string()))?;
+        .ok_or_else(no_such_upload)?;
         Ok((ClaimedPartUpload { session, upload }, claim))
     }
 

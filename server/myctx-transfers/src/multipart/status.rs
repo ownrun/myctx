@@ -7,6 +7,7 @@ use myctx_types::{MultipartUploadStatus, RecordUuid, Sha256Hex, UploadUuid, Vers
 
 use crate::FileTransfers;
 use crate::multipart::caller::MultipartCaller;
+use crate::multipart::no_such_upload;
 
 /// Progress and state of a multipart upload.
 #[derive(Debug, Clone)]
@@ -30,7 +31,7 @@ pub struct MultipartStatusResponse {
 }
 
 impl FileTransfers {
-    /// 3. `GET .../multipart/{upload_id}/status`: live authz + current session state and cursor.
+    /// Which parts are there, and what is the state of the upload?
     pub async fn get_status(
         &self,
         caller: &MultipartCaller,
@@ -46,9 +47,7 @@ impl FileTransfers {
         }
 
         let Some(session) = find_session(&self.pools, upload_id).await? else {
-            return Err(ServiceError::NotFound(
-                "Upload session not found.".to_string(),
-            ));
+            return Err(no_such_upload());
         };
         caller.check_owns(
             session.user_id,
@@ -67,6 +66,10 @@ impl FileTransfers {
             None
         };
 
+        let complete_ready = session.status == MultipartUploadStatus::Open
+            && session.all_parts_sent()
+            && active_in_flight.is_none();
+
         Ok(MultipartStatusResponse {
             upload_id: session.id,
             version_id: session.version_id,
@@ -79,9 +82,7 @@ impl FileTransfers {
             next_part_number,
             uploaded_bytes,
             in_flight_part: active_in_flight,
-            complete_ready: session.status == MultipartUploadStatus::Open
-                && next_part_number > total_parts
-                && active_in_flight.is_none(),
+            complete_ready,
             resolved_mime_type: session.resolved_mime_type,
             computed_sha256: session.upload.computed_sha256,
             expires_at: session.expires_at,

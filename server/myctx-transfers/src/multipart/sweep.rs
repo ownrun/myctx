@@ -50,7 +50,8 @@ fn count_or_warn(upload_id: UploadUuid, saved: Result<bool, ServiceError>) -> u6
 }
 
 impl FileTransfers {
-    /// 6. Run one complete pass of the 6-state multipart upload sweeper / reconciler.
+    /// Looks once at the uploads that nobody works on any more, and finishes them or cleans them up. One pass takes only
+    /// some of those that need S3, and the next pass takes more.
     pub async fn run_sweeper_once(&self) -> Result<MultipartSweepStats, ServiceError> {
         let mut stats = MultipartSweepStats {
             // 1. Stale `initializing` (> 15m): no s3_upload_id stored -> `aborted`, clear encrypted_dek.
@@ -254,12 +255,9 @@ impl FileTransfers {
             return;
         }
 
-        // Step 5b: If an object may have been assembled (`s3_etag IS NOT NULL` or all parts
-        // were uploaded), confirm `status = 'abort_requested'` is durably committed and
-        // `mcp.check_file_published == false` under `pg_advisory_xact_lock` BEFORE DeleteObject.
-        let may_have_assembled =
-            session.s3_etag.is_some() || session.next_part_number > session.upload.total_parts;
-        if may_have_assembled {
+        // Step 5b: If all parts were sent, S3 may have joined them. So check under the lock of the upload that it is still
+        // `abort_requested` and that nobody published the file, BEFORE the object is deleted.
+        if session.all_parts_sent() {
             let settled = settle_session(&self.pools, session, Unpublished::Keep).await;
             match settled {
                 Ok(Some(Settled {

@@ -302,8 +302,8 @@ impl LinkBody {
     }
 }
 
-/// Both single-use link formats authorize before reading bytes and keep the
-/// storage lock through publication. Only a committed upload consumes the link.
+/// Both single-use link formats authorize before reading bytes and keep the link reserved until the file is published.
+/// Only a committed upload consumes the link.
 async fn upload_from_link(
     transfers: &FileTransfers,
     database: &Database,

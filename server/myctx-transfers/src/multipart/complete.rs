@@ -19,7 +19,7 @@ use tracing::Instrument as _;
 use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};
 use crate::multipart::caller::MultipartCaller;
-use crate::multipart::{UPLOAD_LOST, completed_parts};
+use crate::multipart::{UPLOAD_LOST, completed_parts, no_such_upload};
 
 /// Whether completion published this file or found an earlier successful commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,12 +102,11 @@ fn is_final(code: ErrorCode) -> bool {
 }
 
 impl FileTransfers {
-    /// 4. `POST .../multipart/{upload_id}/complete`: durable completion state machine
-    ///    (`open -> completing -> object_committed -> published`), returning `201 Created` on
-    ///    publication or idempotent `200 OK` if already `published`.
+    /// Joins the parts and publishes the file. The upload goes from `open` over `completing` and `object_committed` to
+    /// `published`. If it was published before, the answer is the same file.
     ///
-    ///    After the first check of who asks, it goes on also if the caller drops the future, for example because the
-    ///    user closed the page.
+    /// After the first check of who asks, it goes on also if the caller drops the future, for example because the
+    /// user closed the page.
     pub async fn complete_upload(
         self: &Arc<Self>,
         caller: &MultipartCaller,
@@ -153,7 +152,7 @@ impl FileTransfers {
             self.next_completion_step(caller, session)
         })
         .await?
-        .ok_or_else(|| ServiceError::NotFound("Upload session not found.".to_string()))?;
+        .ok_or_else(no_such_upload)?;
         let session = match completion {
             Completion::Skipped(session) if session.status == MultipartUploadStatus::Published => {
                 return Ok((
@@ -179,7 +178,6 @@ impl FileTransfers {
                 session
             }
         };
-        // Phase B: Authoritative publication (`object_committed -> published`).
         self.publish_object_committed_session(caller, &session)
             .await
     }
@@ -234,7 +232,7 @@ impl FileTransfers {
                 }
                 let total_parts = session.upload.total_parts;
                 let next_part = session.next_part_number;
-                if next_part != total_parts + 1 {
+                if !session.all_parts_sent() {
                     return Err(UploadError::coded_with_details(
                         UploadErrorCode::IncompleteUpload,
                         format!(
