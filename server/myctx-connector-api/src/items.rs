@@ -39,7 +39,7 @@ pub trait Items: Send + Sync {
         wish: &'a Wish,
     ) -> BoxFuture<'a, Result<Draft<'a>, ConnectorError>>;
 
-    /// The import key of something that a person wants to hide or see again. `None` if only a preview can say it.
+    /// The import key of an item, without asking the other system. `None` if only a preview can say it.
     fn key(
         &self,
         connected_account: ConnectedAccountUuid,
@@ -143,7 +143,7 @@ pub struct DocumentDetails {
     pub archive_serial_number: Option<i64>,
 }
 
-/// One item with its text, before anybody imports it.
+/// What somebody sees of one item without importing it.
 #[derive(Debug, Clone)]
 pub struct Preview {
     pub key: ExternalKey,
@@ -187,7 +187,8 @@ pub struct Wish {
     pub title: Option<DocumentTitle>,
     /// Besides the tags of the settings.
     pub tags: Vec<String>,
-    /// Whether to save files, instead of what the connection does.
+    /// Whether to save files. Without it, the connector decides: it can use
+    /// [`Settings::saves_files`](crate::Settings::saves_files) or save all of them.
     pub files: Option<bool>,
     /// Save only these files, by their place in [`Preview::files`].
     pub only_files: Option<Vec<usize>>,

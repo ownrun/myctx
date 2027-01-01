@@ -81,7 +81,7 @@ pub struct Tested {
     pub noted: Map<String, Value>,
 }
 
-/// Sentences that name the system.
+/// Words of this system, for people and for the log.
 #[derive(Debug)]
 pub struct Wording {
     pub paused: &'static str,

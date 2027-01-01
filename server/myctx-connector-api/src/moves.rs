@@ -6,7 +6,7 @@ use crate::connection::Connection;
 use crate::error::ConnectorError;
 use crate::items::{ItemRef, Preview};
 
-/// Only this and [`SavesDrafts`] change something in the other system.
+/// Only this and [`SavesDrafts`](crate::SavesDrafts) change something in the other system.
 pub trait Moves: Send + Sync {
     /// Looks for mails that somebody wants to move, and changes nothing. Returns one result for each, in the same order.
     /// Fails if nothing can be moved there.

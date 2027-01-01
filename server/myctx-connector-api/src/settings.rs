@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 
 use crate::error::ConnectorError;
 
-/// Tags that the settings of one connection can add to a document.
+/// The most tags in one list of the settings.
 pub const MAX_TAGS: usize = 20;
 
 /// The checked settings of one connection. The connector reads `saved`, and the rest is what everybody else needs of it.
@@ -21,7 +21,7 @@ pub struct Settings {
     pub sync_every: Duration,
     /// What syncs on its own, such as folders. Empty if there are no parts.
     pub parts: Vec<SyncPart>,
-    /// Whether an import also saves files, if nobody says otherwise.
+    /// Whether a sync also saves files. A connector can use it for an import too, if nobody says otherwise.
     pub saves_files: bool,
     /// What the log of a change shows besides the name.
     pub noted: Map<String, Value>,

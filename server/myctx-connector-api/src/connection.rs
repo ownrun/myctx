@@ -12,7 +12,7 @@ use crate::login::Login;
 pub struct Connection<'a> {
     pub id: ConnectedAccountUuid,
     pub name: &'a ConnectedAccountName,
-    /// [`Settings::saved`].
+    /// [`Settings::saved`](crate::Settings::saved).
     pub settings: &'a Value,
     pub login: &'a Login,
     pub limits: &'a Limits,

@@ -7,11 +7,13 @@ use crate::connection::Connection;
 use crate::draft::Draft;
 use crate::error::ConnectorError;
 
-/// A sync gives up on a connector that needs longer for one part.
+/// How long a connector may look for new items in one part. It has to stop by itself, because a sync has a limit only
+/// for all parts together.
 pub const FIND_NEW_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub trait FindsNew: Send + Sync {
-    /// Look for items after the saved place. `None` means that this part never synced.
+    /// Look for items after the saved place, for at most [`FIND_NEW_TIMEOUT`]. `None` means that this part never
+    /// synced.
     fn find_new<'a>(
         &'a self,
         connection: &'a Connection<'a>,

@@ -37,7 +37,7 @@ pub struct WrittenMail {
 }
 
 pub struct PreparedDraft {
-    /// [`Preview::saved_keys`] of the mail that it answers.
+    /// [`Preview::saved_keys`](crate::Preview::saved_keys) of the mail that it answers.
     pub answered_keys: Vec<String>,
     /// An error says something about that mail. So first check if the caller may read it.
     pub mail: Result<ReadyMail, ConnectorError>,
