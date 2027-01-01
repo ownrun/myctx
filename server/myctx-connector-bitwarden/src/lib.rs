@@ -2,13 +2,14 @@
 //!
 //! Never knows: Our database, records, settings, other connectors.
 //!
-//! [`BitwardenConnector`] reads a vault of Bitwarden or Vaultwarden. Nothing that the server saves for it opens the vault:
+//! [`BitwardenConnector`] reads a vault of Bitwarden or Vaultwarden. Nothing that the caller saves
+//! opens the vault:
 //!
 //! 1. `start` signs in with the personal API key, which opens no item, and asks the phone of the person for approval. The
 //!    person compares five words.
-//! 2. `poll` asks if the person answered. What it needs for that waits encrypted in our database in between.
-//! 3. `list` reads what the items are called, or `reveal` reads one secret. Both use up the approval, and the key of the
-//!    vault is gone when they return.
+//! 2. `poll` asks if the person answered. The caller keeps what `start` returned in between, and saves it only encrypted.
+//! 3. `list` reads what the items are called, or `reveal` reads one secret. The caller deletes what it saved before, so
+//!    nobody uses an approval twice. The key of the vault is gone when they return.
 //!
 //! What this cannot prevent: the servers do not bind an encrypted value to its item and field. So a server that was
 //! taken over can put one encrypted value in the place of another, and a password into the name of an item.
