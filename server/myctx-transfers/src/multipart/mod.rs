@@ -24,6 +24,7 @@ pub use crate::multipart::complete::UploadCompletion;
 pub use crate::multipart::part::MultipartPartResponse;
 pub use crate::multipart::start::{MultipartInitInput, MultipartInitResponse};
 pub use crate::multipart::status::MultipartStatusResponse;
+pub use crate::multipart::sweep::MultipartSweepStats;
 
 /// The bytes that the storage has of an upload in parts are gone or can never become a file. A link starts only one
 /// such upload.

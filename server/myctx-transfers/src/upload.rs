@@ -57,7 +57,7 @@ pub async fn store_direct_upload(
     let filename = UploadFilename::try_with_mime(filename.as_str(), &mime_type)?.into_inner();
     let reason = AuditReason::parse_or_default(Some(&req.reason), "MCP file upload")?;
 
-    // Pre-flight RLS & privilege check BEFORE writing to BlobStore (zero orphan blobs)
+    // Check the rights before anything is stored, so that a refused upload leaves no file behind.
     let place = req.place.resolve(&transfers.database, &auth.caller).await?;
 
     check_upload(

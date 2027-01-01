@@ -4,6 +4,15 @@
 //!
 //! Bytes come and go through the console, an assistant or a link. A link is a secret: until it expires, whoever has it
 //! acts for the person who made it, but only for that one file or upload. Every read of a file asks PostgreSQL first.
+//!
+//! A large file comes in parts, and can go on after a break or a restart. An upload in parts that began through a link
+//! has its own time limit, so it can still be completed after the link has expired.
+//!
+//! The caller runs [`FileTransfers::run_background_sweeper`]. It finishes or cancels uploads in parts that nobody
+//! completed. All transfers of one [`FileTransfers`] share a limit, so a server needs only one.
+//!
+//! It uses the database through `myctx-database`, and the stores through `myctx-blobs`. It logs what no caller hears: the
+//! sweeper, a clean-up that failed after another error, and the cause of an error whose answer does not name it.
 
 pub mod download;
 mod error;
@@ -26,10 +35,12 @@ pub use file_type::{
     extract_and_validate_filename, resolve_and_enforce_upload_policy, resolve_upload_mime,
 };
 pub use link_uploads::{LinkMultipartInput, ReservedUpload};
-pub use links::{DownloadLink, DownloadToken, FileLinks, NewUploadLink, UploadState, UploadToken};
+pub use links::{
+    DownloadLink, DownloadToken, FileLinks, NewUploadLink, UploadLink, UploadState, UploadToken,
+};
 pub use multipart::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,
-    MultipartStatusResponse, UploadCompletion, parse_expected_sha256,
+    MultipartStatusResponse, MultipartSweepStats, UploadCompletion, parse_expected_sha256,
 };
 use myctx_blobs::StoreRegistry;
 use myctx_database::db::DbPools;
