@@ -284,6 +284,9 @@ files.stores.archive.store_key = "AGE-SECRET-KEY-PQ-1..."
 
 A store that shares its key with another one today keeps it, and the key is then in both lines. With a plain config, the variables for store keys stay as they are.
 
+- **While a store key is replaced, `store_key` holds the old and the new one,** one in each line, as the key file can today.
+- **A second, offline key for each store is no longer needed,** because the copy of the main key and the config open the store key. It stays possible.
+
 <a name="replace"></a>
 
 ### 2.8 Replacing a key
