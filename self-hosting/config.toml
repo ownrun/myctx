@@ -3,10 +3,11 @@
 # It takes precedence over MYCTX_CONFIG. Omit it entirely for file-based loading.
 #
 # External MCP-capable OAuth 2.1 Authorization Server + OIDC IdP mode (RFC 9728).
-# The tokens of [embeddings] are in this file. Then only the user or the group of myctx may read it, or the server
-# does not start. The other secrets are still variables (inline or `*_FILE`):
+# The tokens of [embeddings], the secrets of sign-in and the S3 keys are in this file. Then only the user or the group
+# of myctx may read it, or the server does not start. The other secrets are still variables (inline or `*_FILE`):
 #   MYCTX_DB_URL=postgresql:///context?host=/run/postgresql   # or MYCTX_DB_URL_FILE=...
 #   MYCTX_MAIN_KEY_FILE=/etc/myctx/main_key         # for [connectors] and sensitive records
+#   MYCTX_STORE_<NAME>_IDENTITIES_FILE=/etc/myctx/blobs-pq.key   # the private keys of an encrypted store
 #   RUST_LOG=info,myctx=info,sqlx=warn
 
 [server]
@@ -95,10 +96,11 @@ fresh_auth_ttl = "10m"               # fresh-auth window for sensitive Account a
 # region = "us-west-004"
 # prefix = "prod"
 # path_style = false
-# # Pass S3 credentials & PQ age identities via env or `*_FILE` (never in TOML):
-# #   MYCTX_STORE_MYB2_ACCESS_KEY_ID_FILE=...
-# #   MYCTX_STORE_MYB2_SECRET_ACCESS_KEY_FILE=...
-# #   MYCTX_STORE_MYB2_IDENTITIES_FILE=/etc/myctx/blobs-pq.key
+# # With these in it, only the user or the group of myctx may read this file:
+# access_key_id = "..."
+# secret_access_key = "..."
+# # session_token = "..."            # only for a temporary key
+# # The private age key is not in this file: MYCTX_STORE_MYB2_IDENTITIES_FILE=/etc/myctx/blobs-pq.key
 # [files.stores.myb2.encryption]
 # mode = "encrypted"
 # recipient_policy = "pq-required"
