@@ -162,7 +162,7 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::tests::{organization_key_bytes, user_key_bytes, vault};
+    use crate::fake_server::{organization_key_bytes, user_key_bytes, vault};
 
     // "Gruesse" with umlaut and sharp s, made with Python: AES key 00..1f, MAC key 20..3f, 16 bytes a5 as IV.
     const HELLO: &str = "2.paWlpaWlpaWlpaWlpaWlpQ==|x9wkZl+tgJU5dZeLY40TMg==|TpdKdG7Ppe/0bvBU/N0m+d/e8DJrLBSxyXz4R3EYF8E=";

@@ -253,3 +253,6 @@ pub(crate) async fn run_blocking<T: Send + 'static>(
         .await
         .map_err(|_cancelled| Error::Stopped)?
 }
+
+#[cfg(test)]
+mod tests;

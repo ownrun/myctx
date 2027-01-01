@@ -365,3 +365,6 @@ impl RawVault {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

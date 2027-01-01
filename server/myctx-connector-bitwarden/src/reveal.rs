@@ -91,3 +91,6 @@ pub(crate) async fn reveal(
     })
     .await
 }
+
+#[cfg(test)]
+mod tests;
