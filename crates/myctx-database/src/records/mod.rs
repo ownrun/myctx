@@ -1,12 +1,12 @@
 //! What is there?
 //!
-//! Never knows: Stored bytes, or lists.
+//! Never knows: Stored bytes, or how records are searched and listed.
 //!
 //! A record is a document or a file. Both are equal, and an attached file is only linked to its document. PostgreSQL
 //! decides who may open and change a record.
 //!
-//! A change that can need a click of the person goes through [`changes`](crate::changes). The bytes of files are in
-//! `myctx-transfers`.
+//! A change that can need a click of the person goes through [`changes`](crate::changes). The bytes of files get in
+//! and out through `myctx-transfers`.
 
 pub mod approved;
 pub mod documents;

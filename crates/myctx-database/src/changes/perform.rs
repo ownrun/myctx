@@ -1,4 +1,4 @@
-//! Make the change: every action asks the service that has it.
+//! Make the change: every action asks the topic that has it.
 use jiff::Timestamp;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{
