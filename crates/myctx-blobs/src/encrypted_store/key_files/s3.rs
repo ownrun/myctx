@@ -8,7 +8,6 @@ use myctx_types::blob::BoxFuture;
 
 use crate::encrypted_store::key_files::{
     KeyFileVersion, KeyFiles, KeyStoreError, ListedGenerations, VersionedKeyFile,
-    classify_key_file_name,
 };
 use crate::options::S3Location;
 
@@ -54,8 +53,7 @@ impl KeyFiles for S3KeyFiles {
             let keys_dir = self.store.prefix.join_key("keys");
             let prefix = format!("{keys_dir}/");
             let location = format!("s3://{}/{prefix}", self.store.connection.bucket);
-            let mut canonical = Vec::new();
-            let mut non_canonical = Vec::new();
+            let mut listed = ListedGenerations::default();
             let mut cursor: Option<String> = None;
             let mut seen_tokens: HashSet<String> = HashSet::new();
             let mut pages = 0usize;
@@ -72,7 +70,7 @@ impl KeyFiles for S3KeyFiles {
                     .map_err(failed("listing the keys at", &location))?;
                 page.objects.into_iter().for_each(|obj| {
                     if let Some(rel) = obj.key.strip_prefix(&prefix) {
-                        classify_key_file_name(rel, &mut canonical, &mut non_canonical);
+                        listed.add(rel);
                     }
                 });
                 let Some(next) = page.next_continuation_token else {
@@ -84,14 +82,7 @@ impl KeyFiles for S3KeyFiles {
                 cursor = Some(next);
             }
 
-            canonical.sort_unstable();
-            canonical.dedup();
-            non_canonical.sort();
-            non_canonical.dedup();
-            Ok(ListedGenerations {
-                canonical,
-                non_canonical,
-            })
+            Ok(listed)
         })
     }
 
@@ -258,8 +249,8 @@ mod tests {
         assert_eq!(
             s3_keys(&mock)?.list_generations().await?,
             ListedGenerations {
-                canonical: vec![GenerationId::FIRST, GenerationId::try_from(2)?],
-                non_canonical: vec!["gen-0.age".to_string(), "gen-07.age".to_string()],
+                canonical: [GenerationId::FIRST, GenerationId::try_from(2)?].into(),
+                non_canonical: ["gen-0.age".to_string(), "gen-07.age".to_string()].into(),
             }
         );
         Ok(())

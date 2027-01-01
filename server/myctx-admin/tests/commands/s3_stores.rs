@@ -407,7 +407,6 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         )?;
         let b2_gen2 = add_generation(&stores::maintenance(&b2_cli_g1)?, Some(&parsed_srv)).await?;
         assert_eq!(b2_gen2.gen_id.get(), 2);
-        assert_eq!(b2_gen2.min_next_gen, 3);
         Ok::<_, anyhow::Error>((b2_gen1, r2_gen1, b2_gen2, b2_store))
     })
     .await?;
@@ -525,12 +524,10 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let b2_gen3 =
             add_generation(&stores::maintenance(&b2_cli_g12_enc)?, Some(&parsed_srv)).await?;
         assert_eq!(b2_gen3.gen_id.get(), 3);
-        assert_eq!(b2_gen3.min_next_gen, 4);
         assert_eq!(
             b2_gen3.location,
             format!("s3://{}/prod/keys/gen-3.age", mock_b2.bucket())
         );
-        assert!(b2_gen3.roundtrip_verified);
         let hint = render_keys_update_hint(&b2_gen3);
         assert!(hint.contains("active_gen = 3"));
         assert!(hint.contains("min_next_gen = 4"));

@@ -419,7 +419,7 @@ async fn keys_rotate_gen_init_honors_min_next_gen_and_rejects_noncanonical_key_n
     let init = init_keys(&boot, Some(&parsed_id1)).await?;
 
     // Put a higher retired key `gen-4.age` in S3 AND set `min_next_gen = 3` in config ->
-    // next_id MUST be max(3, 4 + 1) = 5, new min_next_gen = 6!
+    // next_id MUST be max(3, 4 + 1) = 5!
     mock.put_raw_object("prod/keys/gen-4.age", b"retired-placeholder".to_vec());
     let encryption = EncryptionOptions {
         min_next_gen: 3,
@@ -428,9 +428,7 @@ async fn keys_rotate_gen_init_honors_min_next_gen_and_rejects_noncanonical_key_n
     let bundle = s3_store(&mock, encryption)?;
     let out = add_generation(&bundle, Some(&parsed_id1)).await?;
     assert_eq!(out.gen_id.get(), 5);
-    assert_eq!(out.min_next_gen, 6);
     assert_eq!(out.location, "s3://rotate-init-bucket/prod/keys/gen-5.age");
-    assert!(out.roundtrip_verified);
 
     // Non-canonical leading-zero key `gen-07.age` MUST fail closed!
     mock.put_raw_object("prod/keys/gen-07.age", b"ambiguous".to_vec());
@@ -478,7 +476,6 @@ async fn local_keys_rotate_gen_init_fails_closed_on_non_regular_canonical_key_en
     // 3. Removing the bogus entry allows normal rotation to mint `gen-2.age`.
     let out = add_generation(&bundle, Some(&fx.identities)).await?;
     assert_eq!(out.gen_id.get(), 2);
-    assert_eq!(out.min_next_gen, 3);
     assert!(fx.root.join("keys/gen-2.age").is_file());
     Ok(())
 }
@@ -561,8 +558,7 @@ async fn an_interrupted_init_can_be_finished() -> Result<()> {
             fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o700))
         })?;
     let first = init().await?;
-    assert_eq!((first.gen_id.get(), first.min_next_gen), (1, 2));
-    assert!(first.roundtrip_verified);
+    assert_eq!(first.gen_id, GenerationId::FIRST);
     let check_marker = async |name: Option<&StoreName>| -> Result<()> {
         let inspected = inspect_key(&setup, GenerationId::FIRST, &identities).await?;
         assert_eq!(inspected.store_id, first.store_id);
@@ -618,8 +614,6 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
     let g1_bundle = generation_1(&fx);
     let g2 = add_generation(&g1_bundle, Some(&fx.identities)).await?;
     assert_eq!(g2.gen_id.get(), 2);
-    assert_eq!(g2.min_next_gen, 3);
-    assert!(g2.roundtrip_verified);
 
     // Non-canonical `gen-07.age` in local `keys/` MUST fail closed on `rotate-gen --init-only`!
     let bad_key = fx.root.join("keys/gen-07.age");
@@ -879,12 +873,18 @@ async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result
     )?;
     let rewrap = rewrap_keys(&bundle, None, &both, NewKeyCheck::SameIdentities).await?;
     assert_eq!(rewrap.rewrapped.len(), 1);
-    assert_ne!(rewrap.rewrapped[0].old_etag, rewrap.rewrapped[0].new_etag);
+    assert_ne!(
+        rewrap.rewrapped[0].old_version,
+        rewrap.rewrapped[0].new_version
+    );
+    assert_eq!(
+        rewrap.rewrapped[0].location,
+        "s3://b2-cli-test/prod/keys/gen-1.age"
+    );
 
     // 3. rotate-gen --init-only automatically falls back on 501 and refuses duplicates.
     let rot = add_generation(&bundle, Some(&parsed(&id2)?)).await?;
     assert_eq!(rot.gen_id.get(), 2);
-    assert_eq!(rot.min_next_gen, 3);
 
     Ok(())
 }

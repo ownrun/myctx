@@ -4,12 +4,16 @@ use myctx_blobs::maintenance::{FinishedInit, InspectedKey, NewGeneration};
 use myctx_config::{RecipientPolicy, StoreEncryptionConfig};
 use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
 
+/// One above this generation. `inspect` can show an older one, so its note says to keep the higher number.
+fn min_next_gen(gen_id: GenerationId) -> u32 {
+    gen_id.get().saturating_add(1)
+}
+
 /// Render the exact copy-paste TOML snippet for `[files.stores.<name>.encryption]`.
 fn render_encryption_toml_snippet(
     store_name: &StoreName,
     store_id: StoreId,
     gen_id: GenerationId,
-    min_next_gen: u32,
     commitment: &GenerationCommitment,
     encryption: &StoreEncryptionConfig,
 ) -> String {
@@ -23,7 +27,7 @@ fn render_encryption_toml_snippet(
     out.push_str(&format!("store_id = \"{store_id}\"\n"));
     out.push_str(&format!("recipient_policy = \"{policy}\"\n"));
     out.push_str(&format!("active_gen = {gen_id}\n"));
-    out.push_str(&format!("min_next_gen = {min_next_gen}\n"));
+    out.push_str(&format!("min_next_gen = {}\n", min_next_gen(gen_id)));
     out.push_str("generations = [\n");
     out.push_str(&format!(
         "  {{ id = {gen_id}, commitment = \"{commitment}\" }},\n"
@@ -46,7 +50,6 @@ pub fn render_keys_init_snippet(
         &outcome.store_name,
         outcome.store_id,
         outcome.gen_id,
-        outcome.min_next_gen,
         &outcome.commitment,
         encryption,
     )
@@ -65,7 +68,7 @@ pub fn render_keys_update_hint(outcome: &NewGeneration) -> String {
         outcome.gen_id,
         outcome.commitment,
         outcome.gen_id,
-        outcome.min_next_gen
+        min_next_gen(outcome.gen_id)
     )
 }
 
@@ -78,7 +81,6 @@ pub fn render_keys_recover_existing_snippet(
         &outcome.store_name,
         outcome.store_id,
         outcome.gen_id,
-        outcome.min_next_gen,
         &outcome.commitment,
         encryption,
     )
@@ -102,7 +104,6 @@ pub fn render_keys_inspect_snippet(
             &outcome.store_name,
             outcome.store_id,
             outcome.gen_id,
-            outcome.min_next_gen,
             &outcome.commitment,
             encryption,
         )
@@ -139,7 +140,6 @@ mod tests {
             store_name: StoreName::parse_strict("local_enc")?,
             store_id: StoreId::now_v7(),
             gen_id: GenerationId::try_from(2)?,
-            min_next_gen: 3,
             commitment: GenerationCommitment::try_new("b".repeat(64))?,
             location: "/srv/enc/keys/gen-2.age".to_string(),
             marker_initial_store_name: Some(StoreName::parse_strict("local_enc")?),
@@ -173,7 +173,6 @@ mod tests {
             store_name: name.clone(),
             store_id: StoreId::now_v7(),
             gen_id: GenerationId::FIRST,
-            min_next_gen: 2,
             commitment: GenerationCommitment::try_new("b".repeat(64))?,
             location: "/srv/old/keys/gen-1.age".to_owned(),
             marker_initial_store_name: None,
@@ -203,13 +202,10 @@ mod tests {
             store_name: StoreName::parse_strict("myb2")?,
             store_id: StoreId::now_v7(),
             gen_id: GenerationId::try_from(5)?,
-            min_next_gen: 6,
             commitment: GenerationCommitment::try_new("c".repeat(64))?,
             location: "prod/keys/gen-5.age".to_string(),
             version: "etag".to_string(),
             key_file_bytes: 1,
-            recipient_count: 1,
-            roundtrip_verified: true,
         };
         let hint = render_keys_update_hint(&out);
         assert!(hint.contains("active_gen = 5"));

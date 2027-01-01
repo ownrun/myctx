@@ -200,8 +200,9 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             };
             let outcome =
                 init_keys(&stores::key_setup(&bundle), verify_identities.as_ref()).await?;
+            let verified = verify_identities.is_some();
             drop(verify_identities);
-            let verify_note = if outcome.roundtrip_verified {
+            let verify_note = if verified {
                 "round-trip decryption verified"
             } else {
                 "round-trip decryption skipped (no identity configured yet)"
@@ -213,7 +214,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 outcome.location,
                 outcome.key_file_bytes,
                 outcome.version,
-                outcome.recipient_count
+                encryption.recipients.len()
             )?;
             writeln!(notes, "Add the following block to config.toml:\n")?;
             print!(
@@ -294,8 +295,9 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 let outcome =
                     add_generation(&stores::maintenance(&bundle)?, verify_identities.as_ref())
                         .await?;
+                let verified = verify_identities.is_some();
                 drop(verify_identities);
-                let verify_note = if outcome.roundtrip_verified {
+                let verify_note = if verified {
                     "round-trip decryption verified"
                 } else {
                     "round-trip decryption skipped (no identity configured)"
@@ -308,7 +310,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                     outcome.location,
                     outcome.key_file_bytes,
                     outcome.version,
-                    outcome.recipient_count
+                    bundle.target.encryption().recipients.len()
                 )?;
                 print!("{}", render_keys_update_hint(&outcome));
                 return Ok(());

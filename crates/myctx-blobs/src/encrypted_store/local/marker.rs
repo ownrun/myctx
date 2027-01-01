@@ -28,6 +28,18 @@ pub struct LocalStoreMarker {
     pub created_at: Timestamp,
 }
 
+impl LocalStoreMarker {
+    pub fn new(store_id: StoreId, store_name: &StoreName) -> Self {
+        Self {
+            marker_version: LOCAL_MARKER_VERSION,
+            format: LOCAL_MARKER_FORMAT.to_owned(),
+            store_id,
+            initial_store_name: store_name.clone(),
+            created_at: Timestamp::now(),
+        }
+    }
+}
+
 /// Read and parse `<root>/.myctx-store` without mutating disk (`Ok(None)` if absent).
 pub fn read_marker_from_dir(root: &PinnedDir) -> Result<Option<LocalStoreMarker>, LocalStoreError> {
     let Some(raw) =
@@ -151,12 +163,10 @@ mod tests {
         let dir = TestTempDir::new("marker")?;
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
         let root = PinnedDir::open(dir.path(), OtherModes::Refused)?;
+        let store_id = StoreId::parse("01950a1b-0000-7000-8000-000000000001")?;
         let marker = LocalStoreMarker {
-            marker_version: LOCAL_MARKER_VERSION,
-            format: LOCAL_MARKER_FORMAT.to_owned(),
-            store_id: StoreId::parse("01950a1b-0000-7000-8000-000000000001")?,
-            initial_store_name: StoreName::try_new("photos")?,
             created_at: "2026-12-10T09:00:00.123456789Z".parse()?,
+            ..LocalStoreMarker::new(store_id, &StoreName::try_new("photos")?)
         };
         write_marker_exclusive(&root, &marker)?;
         assert_eq!(

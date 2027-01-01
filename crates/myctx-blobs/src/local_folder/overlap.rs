@@ -1,6 +1,6 @@
 //! No store may lie in the folder of another one.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -116,34 +116,41 @@ fn canonical_ancestor_identities(path: &Path) -> Result<HashSet<DirIdentity>, Di
         .collect()
 }
 
-fn refuse_overlap_of_pair(
-    a_name: &StoreName,
-    a_dir: &PinnedDir,
-    a_ancestors: &HashSet<DirIdentity>,
-    b_name: &StoreName,
-    b_dir: &PinnedDir,
-    b_ancestors: &HashSet<DirIdentity>,
-) -> Result<(), OverlapError> {
-    let a = || StoreFolder::new(a_name, a_dir.path());
-    let b = || StoreFolder::new(b_name, b_dir.path());
-    let a_id = a_dir.identity();
-    let b_id = b_dir.identity();
-    if b_id == a_id {
-        return Err(OverlapError::Same(b(), a()));
+struct OpenedStore<'a> {
+    name: &'a StoreName,
+    dir: &'a PinnedDir,
+    above: HashSet<DirIdentity>,
+}
+
+impl<'a> OpenedStore<'a> {
+    fn new(name: &'a StoreName, dir: &'a PinnedDir) -> Result<Self, OverlapError> {
+        let above = identities_above(dir).map_err(check_failed(name, dir.path()))?;
+        Ok(Self { name, dir, above })
     }
-    if a_ancestors.contains(&b_id) {
-        return Err(OverlapError::Nested {
-            inner: a(),
-            outer: b(),
-        });
+
+    fn folder(&self) -> StoreFolder {
+        StoreFolder::new(self.name, self.dir.path())
     }
-    if b_ancestors.contains(&a_id) {
-        return Err(OverlapError::Nested {
-            inner: b(),
-            outer: a(),
-        });
+
+    fn lies_in(&self, other: &Self) -> bool {
+        self.above.contains(&other.dir.identity())
     }
-    Ok(())
+
+    fn refuse_overlap_with(&self, other: &Self) -> Result<(), OverlapError> {
+        let nested = |inner: &Self, outer: &Self| OverlapError::Nested {
+            inner: inner.folder(),
+            outer: outer.folder(),
+        };
+        if self.dir.identity() == other.dir.identity() {
+            Err(OverlapError::Same(other.folder(), self.folder()))
+        } else if self.lies_in(other) {
+            Err(nested(self, other))
+        } else if other.lies_in(self) {
+            Err(nested(other, self))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// Namespace overlap check: inspect `(st_dev, st_ino)` on each
@@ -155,42 +162,22 @@ pub fn refuse_overlapping_stores(stores: &[(StoreName, PathBuf)]) -> Result<(), 
         return Ok(());
     }
 
-    let mut opened: Vec<(&StoreName, PinnedDir, HashSet<DirIdentity>)> =
-        Vec::with_capacity(stores.len());
-    stores.iter().try_for_each(|(name, path)| {
-        let Some(dir) = open_dir_for_overlap(name, path)? else {
-            return Ok(());
-        };
-        let ancestors = identities_above(&dir).map_err(check_failed(name, path))?;
-        opened.push((name, dir, ancestors));
-        Ok(())
-    })?;
-
-    let mut root_ids: HashMap<DirIdentity, (&StoreName, &Path)> = HashMap::new();
-    opened.iter().try_for_each(|(name, dir, _)| {
-        if let Some((other_name, other_path)) = root_ids.insert(dir.identity(), (*name, dir.path()))
-        {
-            return Err(OverlapError::Same(
-                StoreFolder::new(other_name, other_path),
-                StoreFolder::new(name, dir.path()),
-            ));
-        }
-        Ok(())
-    })?;
-
-    opened.iter().try_for_each(|(name, dir, ancestors)| {
-        ancestors.iter().try_for_each(|anc| {
-            if let Some((parent_name, parent_path)) = root_ids.get(anc) {
-                return Err(OverlapError::Nested {
-                    inner: StoreFolder::new(name, dir.path()),
-                    outer: StoreFolder::new(parent_name, parent_path),
-                });
-            }
-            Ok(())
+    let dirs: Vec<_> = stores
+        .iter()
+        .filter_map(|(name, path)| {
+            let dir = open_dir_for_overlap(name, path).transpose()?;
+            Some(dir.map(|dir| (name, dir)))
         })
-    })?;
-
-    Ok(())
+        .collect::<Result<_, _>>()?;
+    let opened: Vec<_> = dirs
+        .iter()
+        .map(|(name, dir)| OpenedStore::new(name, dir))
+        .collect::<Result<_, _>>()?;
+    opened.iter().enumerate().try_for_each(|(i, store)| {
+        opened[..i]
+            .iter()
+            .try_for_each(|earlier| store.refuse_overlap_with(earlier))
+    })
 }
 
 /// Pre-create namespace overlap check before `keys init` creates
@@ -260,9 +247,7 @@ pub fn refuse_overlap_of_opened(
     target_dir: &PinnedDir,
     sibling_roots: &[(StoreName, PathBuf)],
 ) -> Result<(), OverlapError> {
-    let target_id = target_dir.identity();
-    let target_ancestors =
-        identities_above(target_dir).map_err(check_failed(target_store, target_dir.path()))?;
+    let target = OpenedStore::new(target_store, target_dir)?;
 
     sibling_roots
         .iter()
@@ -272,16 +257,7 @@ pub fn refuse_overlap_of_opened(
             }
             match open_dir_for_overlap(other_name, other_path)? {
                 Some(other_dir) => {
-                    let other_ancestors = identities_above(&other_dir)
-                        .map_err(check_failed(other_name, other_path))?;
-                    refuse_overlap_of_pair(
-                        target_store,
-                        target_dir,
-                        &target_ancestors,
-                        other_name,
-                        &other_dir,
-                        &other_ancestors,
-                    )?;
+                    target.refuse_overlap_with(&OpenedStore::new(other_name, &other_dir)?)?;
                 }
                 None => {
                     if let Some(nearest) = nearest_existing_ancestor(other_path)
@@ -289,11 +265,11 @@ pub fn refuse_overlap_of_opened(
                     {
                         let anc_ids = canonical_ancestor_identities(nearest)
                             .map_err(check_failed(other_name, other_path))?;
-                        if anc_ids.contains(&target_id) {
+                        if anc_ids.contains(&target_dir.identity()) {
                             return Err(OverlapError::AncestorInside {
                                 inner: StoreFolder::new(other_name, other_path),
                                 ancestor: nearest.into(),
-                                outer: StoreFolder::new(target_store, target_dir.path()),
+                                outer: target.folder(),
                             });
                         }
                     }
