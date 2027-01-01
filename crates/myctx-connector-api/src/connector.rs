@@ -6,7 +6,6 @@ use crate::error::ConnectorError;
 use crate::items::Items;
 use crate::login::Login;
 use crate::mail_drafts::SavesDrafts;
-use crate::moves::Moves;
 use crate::news::FindsNew;
 use crate::passwords::Passwords;
 use crate::settings::Settings;
@@ -59,11 +58,6 @@ pub trait Connector: Send + Sync {
 
     /// If it is a password manager.
     fn passwords(&self) -> Option<&dyn Passwords> {
-        None
-    }
-
-    /// If myctx can move its mails to an archive.
-    fn moves(&self) -> Option<&dyn Moves> {
         None
     }
 
