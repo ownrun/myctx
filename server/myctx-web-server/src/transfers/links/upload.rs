@@ -13,7 +13,7 @@ use myctx_database::records::quotas::{UploadBudget, upload_budget};
 use myctx_database::{Database, ServiceError};
 use myctx_transfers::{
     FileStore, FileTransfers, ReservedUpload, Staged, TransferError, UploadToken,
-    extract_and_validate_filename, resolve_upload_mime,
+    resolve_upload_mime,
 };
 use myctx_types::{MimeType, RecordText, UploadFilename, format_bytes};
 use serde::Deserialize;
@@ -264,7 +264,7 @@ impl LinkBody {
                 )
             })?,
         };
-        let filename = extract_and_validate_filename(&name)?;
+        let filename = UploadFilename::try_from_path(&name)?;
         let description = if let Some(value) = headers.get("x-description") {
             if value.as_bytes().len() > MAX_DESCRIPTION_BYTES {
                 return Err(TransferError::TooLarge(format!(

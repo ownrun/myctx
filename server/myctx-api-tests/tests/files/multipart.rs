@@ -3411,7 +3411,7 @@ async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<
         transfers
             .upload_part_stream(&caller, first.upload_id, 1, text)
             .await,
-        Err(UploadError::App(TransferError::WrongFileType(_)))
+        Err(UploadError::Transfer(TransferError::WrongFileType(_)))
     ));
     let status: String = sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id=$1")
         .bind(first.upload_id.as_uuid())

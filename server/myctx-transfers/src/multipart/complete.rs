@@ -19,20 +19,13 @@ use tracing::Instrument as _;
 use crate::FileTransfers;
 use crate::error::{TransferError, UploadError, UploadErrorCode};
 use crate::multipart::caller::MultipartCaller;
-use crate::multipart::{UPLOAD_LOST, completed_parts, no_such_upload};
+use crate::multipart::{UPLOAD_LOST, completed_parts, log_unsaved, no_such_upload};
 
 /// Whether completion published this file or found an earlier successful commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadCompletion {
     Created,
     AlreadyPublished,
-}
-
-/// The answer to the person does not depend on it, and the sweeper looks at the upload again.
-fn log_unsaved(upload_id: UploadUuid, saved: Result<bool, ServiceError>) {
-    if let Err(err) = saved {
-        tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed to record upload state; sweeper will reconcile");
-    }
 }
 
 /// Whether an error while publishing is final, so that trying again cannot help. The stored contents of the upload are
@@ -355,7 +348,7 @@ impl FileTransfers {
         caller: &MultipartCaller,
         session: &UploadSession,
     ) -> Result<(UploadCompletion, UploadedFileResult), UploadError> {
-        // Check under advisory lock whether a prior attempt already committed `context.record_versions`.
+        // Check under advisory lock whether a prior attempt already saved the file.
         match settle_session(&self.pools, session, Unpublished::Keep).await? {
             Some(Settled {
                 before,
@@ -456,13 +449,12 @@ impl FileTransfers {
         match published {
             Ok(uploaded) => {
                 if let Err(err) = settle_session(&self.pools, session, Unpublished::Keep).await {
-                    // `context.record_versions` is already committed; sweeper / next retry will reconcile via
-                    // `mcp.check_file_published == true` and never delete the blob.
+                    // The file is already saved. The sweeper or the next try finds it, so its contents stay.
                     tracing::warn!(
                         upload_id = %session.id,
                         file_id = %session.file_id,
                         error = %format!("{:#}", anyhow::Error::from(err)),
-                        "failed marking published after context.record_versions commit; sweeper will reconcile"
+                        "failed marking published after the file was saved; sweeper will reconcile"
                     );
                 }
                 tracing::info!(

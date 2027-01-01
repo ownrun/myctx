@@ -59,7 +59,7 @@ pub enum UploadState {
     Exhausted,
 }
 
-/// What a new upload link (`/u/<tok>`) lets its holder do.
+/// What a new upload link lets its holder do.
 #[derive(Debug, Clone)]
 pub struct NewUploadLink {
     pub place: UploadPlace,
@@ -69,7 +69,7 @@ pub struct NewUploadLink {
     pub reason: Option<AuditReason>,
 }
 
-/// An upload link as PostgreSQL keeps it (`/u/<tok>`).
+/// An upload link as PostgreSQL keeps it.
 #[derive(Debug, Clone)]
 pub struct UploadLink {
     pub place: UploadPlace,

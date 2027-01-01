@@ -6,9 +6,10 @@ use myctx_database::ServiceError;
 use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
 use myctx_database::transfers::links::{LinkAttempt, claim_link, release_attempt, renew_attempt};
 use myctx_database::transfers::multipart::start::LinkClaim;
+use myctx_database::transfers::multipart::{SessionOfLink, find_session_of_link};
 use myctx_database::transfers::publish::publish_upload;
 use myctx_secret::SecretText;
-use myctx_types::{BlobError, RecordText};
+use myctx_types::{BlobError, MultipartUploadStatus, RecordText};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -142,9 +143,45 @@ impl FileTransfers {
             })
             .await
     }
+
+    /// A lost init response leaves the holder with only their original link.
+    /// Recover the open session by digest, then repeat normal session authorization.
+    async fn resume_link_init(
+        &self,
+        token: &UploadToken,
+        declaration: [u8; 32],
+    ) -> Result<MultipartInitResponse, UploadError> {
+        let SessionOfLink {
+            id,
+            declaration: declared,
+        } = find_session_of_link(&self.pools, token.hash())
+            .await?
+            .ok_or_else(|| TransferError::NotFound("Upload link is invalid or expired.".into()))?;
+        let caller = self.caller_of_link(token, id).await?;
+        let status = self.get_status(&caller, id).await?;
+        if declared.as_deref() != Some(declaration.as_slice())
+            || status.status != MultipartUploadStatus::Open
+        {
+            return Err(TransferError::Conflict(
+                "The link already opened a different upload.".into(),
+            )
+            .into());
+        }
+        Ok(MultipartInitResponse {
+            upload_id: id,
+            version_id: status.version_id,
+            document_id: status.document_id,
+            filename: status.filename,
+            total_size_bytes: status.total_size_bytes,
+            part_size_bytes: status.part_size_bytes,
+            total_parts: status.total_parts,
+            next_part_number: status.next_part_number,
+            expires_at: status.expires_at,
+        })
+    }
 }
 
-fn is_chargeable_app_error(err: &TransferError) -> bool {
+fn is_chargeable_transfer_error(err: &TransferError) -> bool {
     match err {
         TransferError::Invalid(_)
         | TransferError::TooLarge(_)
@@ -176,7 +213,7 @@ fn is_chargeable_app_error(err: &TransferError) -> bool {
 fn is_chargeable_upload_error(err: &UploadError) -> bool {
     match err {
         UploadError::Coded { .. } => false,
-        UploadError::App(app_err) => is_chargeable_app_error(app_err),
+        UploadError::Transfer(err) => is_chargeable_transfer_error(err),
     }
 }
 
@@ -235,7 +272,7 @@ impl ReservedUpload<'_> {
         action: impl Future<Output = Result<T, TransferError>>,
         made_progress: impl FnMut() -> bool,
     ) -> impl Future<Output = Result<T, TransferError>> {
-        self.run_with_progress_inner(action, made_progress, is_chargeable_app_error)
+        self.run_with_progress_inner(action, made_progress, is_chargeable_transfer_error)
     }
 
     fn run_multipart<T>(

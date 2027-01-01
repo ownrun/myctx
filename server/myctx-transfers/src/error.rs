@@ -116,7 +116,7 @@ pub enum UploadError {
     },
 
     #[error(transparent)]
-    App(#[from] TransferError),
+    Transfer(#[from] TransferError),
 }
 
 impl UploadError {
@@ -141,24 +141,25 @@ impl UploadError {
     }
 }
 
-macro_rules! app_from {
+macro_rules! transfer_from {
     ($($err:ty),* $(,)?) => {
         $(
             impl From<$err> for UploadError {
                 fn from(err: $err) -> Self {
-                    Self::App(err.into())
+                    Self::Transfer(err.into())
                 }
             }
         )*
     };
 }
 
-app_from!(
+transfer_from!(
     ServiceError,
     BlobError,
     anyhow::Error,
     AuditReasonError,
-    RecordTextError
+    RecordTextError,
+    UploadFilenameError,
 );
 
 #[cfg(test)]
@@ -291,7 +292,7 @@ mod tests {
         assert_eq!(wrapped.to_string(), "Missing upload.");
         assert!(matches!(
             wrapped,
-            UploadError::App(TransferError::Database(ServiceError::NotFound(_)))
+            UploadError::Transfer(TransferError::Database(ServiceError::NotFound(_)))
         ));
     }
 }

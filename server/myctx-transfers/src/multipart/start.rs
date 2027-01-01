@@ -4,23 +4,20 @@ use jiff::Timestamp;
 use myctx_blobs::multipart_uploads::{MultipartUploadPlan, MultipartUploadStore};
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::records::quotas::check_upload;
+use myctx_database::transfers::multipart::note_session_aborted;
 use myctx_database::transfers::multipart::start::{
     LinkClaim, NewSession, OpenSessionError, UnopenedSession, abort_reserved_session,
     give_up_session, open_session, reserve_session,
 };
-use myctx_database::transfers::multipart::{
-    SessionOfLink, find_session_of_link, note_session_aborted,
-};
 use myctx_secret::SecretText;
 use myctx_types::{
-    AuditReason, MimeType, MultipartUploadStatus, RecordText, RecordUuid, Sha256Hex, UploadUuid,
+    AuditReason, MimeType, RecordText, RecordUuid, Sha256Hex, UploadFilename, UploadUuid,
     VersionUuid, format_bytes,
 };
 
 use crate::FileTransfers;
 use crate::error::{TransferError, UploadError, UploadErrorCode};
-use crate::file_type::extract_and_validate_filename;
-use crate::links::UploadToken;
+use crate::file_type::parse_declared_mime;
 use crate::multipart::caller::MultipartCaller;
 use crate::options::FileOptions;
 
@@ -71,42 +68,6 @@ fn plan_multipart_upload(
 }
 
 impl FileTransfers {
-    /// A lost init response leaves the holder with only their original link.
-    /// Recover the open session by digest, then repeat normal session authorization.
-    pub(crate) async fn resume_link_init(
-        &self,
-        token: &UploadToken,
-        declaration: [u8; 32],
-    ) -> Result<MultipartInitResponse, UploadError> {
-        let SessionOfLink {
-            id,
-            declaration: declared,
-        } = find_session_of_link(&self.pools, token.hash())
-            .await?
-            .ok_or_else(|| TransferError::NotFound("Upload link is invalid or expired.".into()))?;
-        let caller = self.caller_of_link(token, id).await?;
-        let status = self.get_status(&caller, id).await?;
-        if declared.as_deref() != Some(declaration.as_slice())
-            || status.status != MultipartUploadStatus::Open
-        {
-            return Err(TransferError::Conflict(
-                "The link already opened a different upload.".into(),
-            )
-            .into());
-        }
-        Ok(MultipartInitResponse {
-            upload_id: id,
-            version_id: status.version_id,
-            document_id: status.document_id,
-            filename: status.filename,
-            total_size_bytes: status.total_size_bytes,
-            part_size_bytes: status.part_size_bytes,
-            total_parts: status.total_parts,
-            next_part_number: status.next_part_number,
-            expires_at: status.expires_at,
-        })
-    }
-
     /// Saves the upload as `initializing` with its key, starts it in S3, and opens it for the parts.
     ///
     /// Fails if the person may not write to the place, or has too many open uploads.
@@ -136,20 +97,9 @@ impl FileTransfers {
             ));
         };
 
-        let filename = extract_and_validate_filename(&input.filename)?;
+        let filename = UploadFilename::try_from_path(&input.filename)?;
         let description = RecordText::try_entered(input.description.expose().trim())?;
-        let declared_mime_type = match input.declared_mime_type.as_deref() {
-            Some(raw) if !raw.trim().is_empty() => {
-                let norm = MimeType::from_header(raw).map_err(|_invalid| {
-                    TransferError::Invalid(
-                        "Invalid mime_type format (expected lowercase type/subtype such as application/pdf)."
-                            .to_string(),
-                    )
-                })?;
-                Some(norm)
-            }
-            _ => None,
-        };
+        let declared_mime_type = parse_declared_mime(input.declared_mime_type.as_deref())?;
         let expected_sha256 = input.expected_sha256;
         let actor = if caller.caller.actor().trim().is_empty() {
             "myctx-upload".to_string()

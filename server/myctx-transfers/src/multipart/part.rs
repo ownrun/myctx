@@ -16,7 +16,7 @@ use crate::FileTransfers;
 use crate::error::{TransferError, UploadError, UploadErrorCode};
 use crate::file_type::enforce_upload_mime_policy;
 use crate::multipart::caller::MultipartCaller;
-use crate::multipart::{UPLOAD_LOST, no_such_upload};
+use crate::multipart::{UPLOAD_LOST, log_unsaved, no_such_upload};
 
 /// How much of a part may arrive before its lease is extended again.
 const LEASE_HEARTBEAT_INTERVAL_BYTES: u64 = 4 * 1024 * 1024;
@@ -60,9 +60,7 @@ impl PartError {
         match self {
             Self::Refused(err) => {
                 // If this cannot be saved, it gives the claim back, and the upload stays open.
-                if let Err(err) = claim.refuse_upload().await {
-                    tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed to record upload state; sweeper will reconcile");
-                }
+                log_unsaved(upload_id, claim.refuse_upload().await);
                 err
             }
             Self::Failed(err) => {

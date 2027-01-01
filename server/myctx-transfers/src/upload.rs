@@ -6,10 +6,10 @@ use myctx_database::{AuthUser, Caller, ServiceError};
 use myctx_types::{AuditReason, RecordText, UploadFilename, format_bytes};
 
 use crate::error::TransferError;
-use crate::file_type::{extract_and_validate_filename, resolve_upload_mime};
+use crate::file_type::resolve_upload_mime;
 use crate::{FileTransfers, Staged};
 
-/// A file for the MCP `upload_file` tool, with its contents in memory. No `Debug`, because they can be private.
+/// A file that came in one request, with its contents in memory. No `Debug`, because they can be private.
 pub struct DirectUploadRequest {
     pub place: PlaceRequest,
     pub filename: String,
@@ -18,7 +18,7 @@ pub struct DirectUploadRequest {
     pub is_text: bool,
     /// Replacing a file keeps its description.
     pub description: RecordText,
-    pub reason: String,
+    pub reason: AuditReason,
 }
 
 /// Save stored contents as a file.
@@ -31,7 +31,7 @@ pub async fn publish_staged(
     publish_upload(pools, keys, caller, new, blob, None).await
 }
 
-/// Store a direct (in-memory) file upload for the MCP `upload_file` tool.
+/// Store a file that came in one request.
 pub async fn store_direct_upload(
     transfers: &FileTransfers,
     auth: &AuthUser,
@@ -52,10 +52,9 @@ pub async fn store_direct_upload(
         )));
     }
 
-    let filename = extract_and_validate_filename(&req.filename)?;
+    let filename = UploadFilename::try_from_path(&req.filename)?;
     let mime_type = resolve_upload_mime(req.mime_type.as_deref(), &req.bytes, req.is_text)?;
     let filename = UploadFilename::try_with_mime(filename.as_str(), &mime_type)?.into_inner();
-    let reason = AuditReason::parse_or_default(Some(&req.reason), "MCP file upload")?;
 
     // Check the rights before anything is stored, so that a refused upload leaves no file behind.
     let place = req.place.resolve(&transfers.database, &auth.caller).await?;
@@ -76,7 +75,7 @@ pub async fn store_direct_upload(
 
     let result = publish_staged(
         transfers,
-        &auth.caller.with_reason(reason.into_inner()),
+        &auth.caller.with_reason(req.reason.into_inner()),
         NewContents {
             place,
             filename,
@@ -93,7 +92,7 @@ pub async fn store_direct_upload(
         db_role = %auth.db_role,
         mime_type = %result.mime_type,
         size_bytes = result.size_bytes,
-        "uploaded file via direct mcp helper"
+        "uploaded a file in one request"
     );
 
     Ok(result)
@@ -176,7 +175,7 @@ mod tests {
                 mime_type: None,
                 is_text: true,
                 description: RecordText::default(),
-                reason: "test".to_string(),
+                reason: AuditReason::try_new("test")?,
             },
         )
         .await
@@ -195,7 +194,7 @@ mod tests {
                 mime_type: None,
                 is_text: false,
                 description: RecordText::default(),
-                reason: "test".to_string(),
+                reason: AuditReason::try_new("test")?,
             },
         )
         .await
@@ -214,7 +213,7 @@ mod tests {
                 mime_type: None,
                 is_text: true,
                 description: RecordText::default(),
-                reason: "test".to_string(),
+                reason: AuditReason::try_new("test")?,
             },
         )
         .await
@@ -233,29 +232,13 @@ mod tests {
                 mime_type: Some("bad mime".to_string()),
                 is_text: true,
                 description: RecordText::default(),
-                reason: "test".to_string(),
+                reason: AuditReason::try_new("test")?,
             },
         )
         .await
         .err()
         .context("invalid mime_type must fail")?;
         assert!(matches!(err, TransferError::Invalid(_)));
-
-        let result = store_direct_upload(
-            &transfers,
-            &auth,
-            DirectUploadRequest {
-                place: PlaceRequest::default(),
-                filename: "note.txt".into(),
-                bytes: b"hello".to_vec(),
-                mime_type: None,
-                is_text: true,
-                description: RecordText::default(),
-                reason: "two\nlines".into(),
-            },
-        )
-        .await;
-        assert!(matches!(result, Err(TransferError::Invalid(_))));
 
         // Confirm zero blobs were written to disk
         assert!(local_blobs.list_page(None, 1).await?.entries.is_empty());

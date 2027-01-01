@@ -163,7 +163,7 @@ pub async fn find_contents(
 }
 
 /// Older versions kept small files in the database. Read them like any other store, under the
-/// access rules of the caller. `migrate-blobs --from database` moves them out.
+/// access rules of the caller. The administrator can move them out.
 struct DatabaseContents {
     pools: DbPools,
     caller: Caller,
