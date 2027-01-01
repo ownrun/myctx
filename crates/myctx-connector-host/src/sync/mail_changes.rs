@@ -4,7 +4,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use myctx_connector_api::{ConnectorError, ItemRef, MailToFind, MailToMove, Moved, PlannedMove};
+use myctx_connector_api::{ConnectorError, ItemRef, Items as _};
+use myctx_connector_imap::{MailToFind, MailToMove, Moved, PlannedMove};
 use myctx_database::AuthUser;
 use myctx_database::connected_accounts::mail_changes::{
     ArchivedMail, MailChange, MovedMail, archived_mails, begin_mail_changes, check_mail_change,
@@ -19,8 +20,8 @@ use tokio::time::Instant;
 use tracing::Instrument as _;
 
 use crate::error::ConnectedAccountError;
+use crate::sync::ConnectedAccountSyncEngine;
 use crate::sync::item::{name_item, open_items_of_one_account};
-use crate::sync::{ConnectedAccountSyncEngine, items_of};
 
 const MAX_CHANGED_MAILS: usize = 100;
 
@@ -79,16 +80,15 @@ impl ConnectedAccountSyncEngine {
                 "An item is in `items` twice.",
             ));
         }
-        let (account, system, login) = self.open_connected_account(auth, id).await?;
-        let moves = system.moves().ok_or_else(|| {
+        let (account, _, login) = self.open_connected_account(auth, id).await?;
+        let mailbox = self.connections.systems.mail(account.kind).ok_or_else(|| {
             ConnectedAccountError::invalid("Only mails can move to the archive and back.")
         })?;
         check_mail_change(&self.database, &auth.caller, id).await?;
 
-        let system = items_of(system)?;
         let keys = places
             .iter()
-            .map(|item| system.key(id, item))
+            .map(|item| mailbox.key(id, item))
             .collect::<Result<Vec<_>, _>>()?;
         let mut archived = match action {
             MoveAction::Archive => Vec::new(),
@@ -106,7 +106,7 @@ impl ConnectedAccountSyncEngine {
         let connection = self.connection(&account, &login);
         let find = async |mails: &[MailToFind]| {
             let left = deadline.saturating_duration_since(Instant::now());
-            let found = moves.find_to_move(&connection, action, mails, left / 2);
+            let found = mailbox.find_to_move(&connection, action, mails, left / 2);
             found.await.map_err(ConnectedAccountError::from)
         };
         let mut found = find(&mails).await?;
@@ -177,7 +177,7 @@ impl ConnectedAccountSyncEngine {
         let mut changed = self
             .run_changes(auth, id, action, to_do, deadline, async |plans| {
                 let left = deadline.saturating_duration_since(Instant::now());
-                moves.move_mails(&connection, plans, left).await
+                mailbox.move_mails(&connection, plans, left).await
             })
             .await?
             .into_iter();
