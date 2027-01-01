@@ -7,14 +7,13 @@ use futures_util::{Stream, StreamExt as _};
 use myctx_blobs::multipart_uploads::{
     PartSizes, ResumedUpload, RunningHash, S3Error, StorePartError, StoredPart, UploadPart,
 };
-use myctx_caller::ServiceError;
 use myctx_database::transfers::multipart::UploadSession;
 use myctx_database::transfers::multipart::part::{ClaimedPart, NewPart, PartClaim, claim_part};
 use myctx_types::{MultipartUploadStatus, UploadFilename, UploadUuid};
 use tokio::sync::OwnedMutexGuard;
 
 use crate::FileTransfers;
-use crate::error::{UploadError, UploadErrorCode};
+use crate::error::{TransferError, UploadError, UploadErrorCode};
 use crate::file_type::enforce_upload_mime_policy;
 use crate::multipart::caller::MultipartCaller;
 use crate::multipart::{UPLOAD_LOST, no_such_upload};
@@ -49,7 +48,7 @@ struct Part1HeadResult {
 
 enum HeadError {
     /// The server never takes a file of this type.
-    Refused(ServiceError),
+    Refused(TransferError),
     /// The client can send the part again.
     Failed(UploadError),
 }
@@ -70,7 +69,7 @@ impl FileTransfers {
         mut body_stream: S,
     ) -> Result<MultipartPartResponse, UploadError>
     where
-        S: Stream<Item = Result<Bytes, ServiceError>> + Send + Unpin,
+        S: Stream<Item = Result<Bytes, TransferError>> + Send + Unpin,
     {
         // Step 1a: Live ownership + live authz BEFORE reading request body or claiming lease.
         let access = self.load_session_access(caller, upload_id).await?;
@@ -230,7 +229,7 @@ impl FileTransfers {
             }
         }
         if session.is_expired {
-            return Err(ServiceError::Ended("Upload session has expired.".to_string()).into());
+            return Err(TransferError::Ended("Upload session has expired.".to_string()).into());
         }
 
         let total_parts = session.upload.total_parts;
@@ -274,7 +273,7 @@ impl FileTransfers {
         body_stream: &mut S,
     ) -> Result<Part1HeadResult, HeadError>
     where
-        S: Stream<Item = Result<Bytes, ServiceError>> + Send + Unpin,
+        S: Stream<Item = Result<Bytes, TransferError>> + Send + Unpin,
     {
         let mut prefix = Vec::new();
         let mut hit_eof = false;
@@ -318,7 +317,7 @@ impl FileTransfers {
             strict,
         )
         .map_err(|err| {
-            if strict && matches!(err, ServiceError::WrongFileType(_)) {
+            if strict && matches!(err, TransferError::WrongFileType(_)) {
                 HeadError::Refused(err)
             } else {
                 HeadError::Failed(err.into())
@@ -342,7 +341,7 @@ impl FileTransfers {
         claim: &PartClaim,
     ) -> Result<UploadedPart, UploadError>
     where
-        S: Stream<Item = Result<Bytes, ServiceError>> + Send + Unpin,
+        S: Stream<Item = Result<Bytes, TransferError>> + Send + Unpin,
     {
         let upload_id = claimed.session.id;
         let part_number = part.number();
@@ -401,11 +400,11 @@ impl FileTransfers {
                 StorePartError::TooLong { .. } | StorePartError::TooShort { .. } => {
                     UploadError::coded(UploadErrorCode::InvalidPartLength, err.to_string())
                 }
-                StorePartError::Internal(err) => ServiceError::Internal(err.context(format!(
+                StorePartError::Internal(err) => TransferError::Internal(err.context(format!(
                     "failed storing part {part_number} of upload {upload_id}"
                 )))
                 .into(),
-                StorePartError::StorageStopped => ServiceError::Unavailable(
+                StorePartError::StorageStopped => TransferError::Unavailable(
                     "Object storage closed connection during part upload; please retry."
                         .to_string(),
                 )
@@ -416,7 +415,7 @@ impl FileTransfers {
                 }
                 StorePartError::Storage(err) => {
                     log(err);
-                    ServiceError::Unavailable(
+                    TransferError::Unavailable(
                         "Object storage error while uploading part; please retry this part."
                             .to_string(),
                     )

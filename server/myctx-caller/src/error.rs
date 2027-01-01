@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 
-use myctx_types::blob::BlobError;
 use myctx_types::{
     AgentNameError, AllowedEmailError, AuditReasonError, AuthScope, AuthTxUuidError, BlobIdError,
     CircleNameError, ConnectedAccountItemError, ConnectedAccountNameError,
@@ -100,18 +99,11 @@ pub enum ServiceError {
     #[error("{0}")]
     NotFound(String),
 
-    /// It was there, but it expired or was revoked.
-    #[error("{0}")]
-    Ended(String),
-
     #[error("{0}")]
     Conflict(String),
 
     #[error("{0}")]
     TooLarge(String),
-
-    #[error("{0}")]
-    WrongFileType(String),
 
     /// The request or its file cannot be processed.
     #[error("{0}")]
@@ -127,9 +119,6 @@ pub enum ServiceError {
 
     #[error("database error")]
     Database(#[source] Box<dyn std::error::Error + Send + Sync>),
-
-    #[error("i/o error")]
-    Io(#[from] std::io::Error),
 
     #[error("internal error")]
     Internal(#[from] anyhow::Error),
@@ -193,16 +182,8 @@ impl ServiceError {
 
     /// Log the cause that the generic client message hides. The database layer logs its errors itself.
     pub fn log_hidden_cause(&self) {
-        match self {
-            Self::Io(err) => {
-                let causes: Vec<String> =
-                    anyhow::Chain::new(err).map(ToString::to_string).collect();
-                tracing::error!(error = causes.join(": "), "request failed on file I/O");
-            }
-            Self::Internal(err) => {
-                tracing::error!(error = %format!("{err:#}"), "request failed internally");
-            }
-            _ => {}
+        if let Self::Internal(err) = self {
+            tracing::error!(error = %format!("{err:#}"), "request failed internally");
         }
     }
 
@@ -210,17 +191,15 @@ impl ServiceError {
     pub fn code(&self) -> ErrorCode {
         match self {
             Self::Tool { code, .. } => *code,
-            Self::Validation(_)
-            | Self::Invalid(_)
-            | Self::Unusable(_)
-            | Self::TooLarge(_)
-            | Self::WrongFileType(_) => ErrorCode::InvalidInput,
+            Self::Validation(_) | Self::Invalid(_) | Self::Unusable(_) | Self::TooLarge(_) => {
+                ErrorCode::InvalidInput
+            }
             Self::NotAllowed(_) => ErrorCode::SpaceAccessDenied,
-            Self::NotFound(_) | Self::Ended(_) => ErrorCode::NotFound,
+            Self::NotFound(_) => ErrorCode::NotFound,
             Self::Conflict(_) => ErrorCode::Conflict,
             Self::LimitReached(_) => ErrorCode::TooManyRequests,
             Self::Unavailable(_) => ErrorCode::Unavailable,
-            Self::Database(_) | Self::Io(_) | Self::Internal(_) => ErrorCode::InternalError,
+            Self::Database(_) | Self::Internal(_) => ErrorCode::InternalError,
         }
     }
 
@@ -231,15 +210,13 @@ impl ServiceError {
             | Self::Invalid(message)
             | Self::NotAllowed(message)
             | Self::NotFound(message)
-            | Self::Ended(message)
             | Self::Conflict(message)
             | Self::TooLarge(message)
-            | Self::WrongFileType(message)
             | Self::Unusable(message)
             | Self::LimitReached(message)
             | Self::Unavailable(message) => Cow::Borrowed(message),
             Self::Validation(err) => Cow::Owned(err.to_string()),
-            Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
+            Self::Database(_) | Self::Internal(_) => {
                 Cow::Borrowed("An internal server error occurred.")
             }
         }
@@ -250,19 +227,6 @@ impl ServiceError {
         match self {
             Self::Tool { details, .. } => details.as_ref(),
             _ => None,
-        }
-    }
-}
-
-impl From<BlobError> for ServiceError {
-    fn from(err: BlobError) -> Self {
-        match err {
-            BlobError::BadRequest(msg) => Self::Invalid(msg),
-            BlobError::Forbidden(msg) => Self::NotAllowed(msg),
-            BlobError::NotFound(msg) => Self::NotFound(msg),
-            BlobError::PayloadTooLarge(msg) => Self::TooLarge(msg),
-            BlobError::Io(io_err) => Self::Io(io_err),
-            BlobError::Internal(inner) => Self::Internal(inner),
         }
     }
 }
@@ -381,12 +345,6 @@ mod tests {
                 None,
             ),
             (
-                ServiceError::Ended("expired".into()),
-                ErrorCode::NotFound,
-                "expired",
-                None,
-            ),
-            (
                 ServiceError::Conflict("duplicate".into()),
                 ErrorCode::Conflict,
                 "duplicate",
@@ -396,12 +354,6 @@ mod tests {
                 ServiceError::TooLarge("too big".into()),
                 ErrorCode::InvalidInput,
                 "too big",
-                None,
-            ),
-            (
-                ServiceError::WrongFileType("wrong mime".into()),
-                ErrorCode::InvalidInput,
-                "wrong mime",
                 None,
             ),
             (
@@ -429,12 +381,6 @@ mod tests {
                 None,
             ),
             (
-                ServiceError::Io(std::io::Error::other("secret disk path")),
-                ErrorCode::InternalError,
-                "An internal server error occurred.",
-                None,
-            ),
-            (
                 ServiceError::Internal(anyhow::anyhow!("secret internal trace")),
                 ErrorCode::InternalError,
                 "An internal server error occurred.",
@@ -449,19 +395,16 @@ mod tests {
             | ServiceError::Invalid(_)
             | ServiceError::NotAllowed(_)
             | ServiceError::NotFound(_)
-            | ServiceError::Ended(_)
             | ServiceError::Conflict(_)
             | ServiceError::TooLarge(_)
-            | ServiceError::WrongFileType(_)
             | ServiceError::Unusable(_)
             | ServiceError::LimitReached(_)
             | ServiceError::Unavailable(_)
             | ServiceError::Database(_)
-            | ServiceError::Io(_)
             | ServiceError::Internal(_) => {}
         };
 
-        assert_eq!(cases.len(), 15);
+        assert_eq!(cases.len(), 12);
         cases
             .into_iter()
             .for_each(|(err, expected_code, expected_msg, expected_details)| {

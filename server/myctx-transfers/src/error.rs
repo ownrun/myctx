@@ -1,6 +1,6 @@
 use myctx_caller::ServiceError;
 use myctx_types::blob::BlobError;
-use myctx_types::{AuditReasonError, RecordTextError};
+use myctx_types::{AuditReasonError, RecordTextError, UploadFilenameError};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -57,6 +57,51 @@ impl UploadErrorCode {
     }
 }
 
+/// Why a file did not get in or out.
+#[derive(Debug, thiserror::Error)]
+pub enum TransferError {
+    #[error(transparent)]
+    Database(#[from] ServiceError),
+    /// The store of the contents.
+    #[error(transparent)]
+    Store(#[from] BlobError),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{0}")]
+    NotFound(String),
+    /// It was there, but its time is over.
+    #[error("{0}")]
+    Ended(String),
+    #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
+    TooLarge(String),
+    #[error("{0}")]
+    WrongFileType(String),
+    /// Too many at once. It works again after a while.
+    #[error("{0}")]
+    LimitReached(String),
+    /// The server or the store is busy or stops.
+    #[error("{0}")]
+    Unavailable(String),
+    #[error("internal error")]
+    Internal(#[from] anyhow::Error),
+}
+
+macro_rules! invalid_from {
+    ($($err:ty),* $(,)?) => {
+        $(
+            impl From<$err> for TransferError {
+                fn from(err: $err) -> Self {
+                    Self::Invalid(err.to_string())
+                }
+            }
+        )*
+    };
+}
+
+invalid_from!(AuditReasonError, RecordTextError, UploadFilenameError);
+
 /// Error returned by resumable multipart upload operations.
 #[derive(Debug, thiserror::Error)]
 pub enum UploadError {
@@ -68,7 +113,7 @@ pub enum UploadError {
     },
 
     #[error(transparent)]
-    App(#[from] ServiceError),
+    App(#[from] TransferError),
 }
 
 impl UploadError {
@@ -93,35 +138,31 @@ impl UploadError {
     }
 }
 
-impl From<anyhow::Error> for UploadError {
-    fn from(err: anyhow::Error) -> Self {
-        Self::App(ServiceError::Internal(err))
-    }
+macro_rules! app_from {
+    ($($err:ty),* $(,)?) => {
+        $(
+            impl From<$err> for UploadError {
+                fn from(err: $err) -> Self {
+                    Self::App(err.into())
+                }
+            }
+        )*
+    };
 }
 
-impl From<BlobError> for UploadError {
-    fn from(err: BlobError) -> Self {
-        Self::App(ServiceError::from(err))
-    }
-}
-
-impl From<AuditReasonError> for UploadError {
-    fn from(err: AuditReasonError) -> Self {
-        Self::App(ServiceError::from(err))
-    }
-}
-
-impl From<RecordTextError> for UploadError {
-    fn from(err: RecordTextError) -> Self {
-        Self::App(ServiceError::from(err))
-    }
-}
+app_from!(
+    ServiceError,
+    BlobError,
+    anyhow::Error,
+    AuditReasonError,
+    RecordTextError
+);
 
 #[cfg(test)]
 mod tests {
     use myctx_caller::ServiceError;
 
-    use super::{UploadError, UploadErrorCode, UploadErrorKind};
+    use super::{TransferError, UploadError, UploadErrorCode, UploadErrorKind};
 
     #[test]
     fn upload_error_codes_map_to_expected_kinds_and_wire_names() -> anyhow::Result<()> {
@@ -247,7 +288,7 @@ mod tests {
         assert_eq!(wrapped.to_string(), "Missing upload.");
         assert!(matches!(
             wrapped,
-            UploadError::App(ServiceError::NotFound(_))
+            UploadError::App(TransferError::Database(ServiceError::NotFound(_)))
         ));
     }
 }

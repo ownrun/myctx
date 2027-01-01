@@ -2,7 +2,6 @@
 
 use jiff::Timestamp;
 use myctx_blobs::multipart_uploads::{MultipartUploadPlan, MultipartUploadStore};
-use myctx_caller::ServiceError;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::records::quotas::check_upload;
 use myctx_database::transfers::multipart::start::{
@@ -19,7 +18,7 @@ use myctx_types::{
 };
 
 use crate::FileTransfers;
-use crate::error::{UploadError, UploadErrorCode};
+use crate::error::{TransferError, UploadError, UploadErrorCode};
 use crate::file_type::extract_and_validate_filename;
 use crate::links::UploadToken;
 use crate::multipart::caller::MultipartCaller;
@@ -61,9 +60,9 @@ fn plan_multipart_upload(
     total_size_bytes: u64,
     options: &FileOptions,
     upload_store: &MultipartUploadStore,
-) -> Result<MultipartUploadPlan, ServiceError> {
+) -> Result<MultipartUploadPlan, TransferError> {
     if total_size_bytes > options.max_blob_bytes {
-        return Err(ServiceError::TooLarge(format!(
+        return Err(TransferError::TooLarge(format!(
             "File exceeds maximum allowed size of {}.",
             format_bytes(options.max_blob_bytes)
         )));
@@ -84,13 +83,13 @@ impl FileTransfers {
             declaration: declared,
         } = find_session_of_link(&self.pools, token.hash())
             .await?
-            .ok_or_else(|| ServiceError::NotFound("Upload link is invalid or expired.".into()))?;
+            .ok_or_else(|| TransferError::NotFound("Upload link is invalid or expired.".into()))?;
         let caller = self.caller_of_link(token, id).await?;
         let status = self.get_status(&caller, id).await?;
         if declared.as_deref() != Some(declaration.as_slice())
             || status.status != MultipartUploadStatus::Open
         {
-            return Err(ServiceError::Conflict(
+            return Err(TransferError::Conflict(
                 "The link already opened a different upload.".into(),
             )
             .into());
@@ -127,7 +126,7 @@ impl FileTransfers {
     ) -> Result<MultipartInitResponse, UploadError> {
         if caller.uses_link() != claim.is_some() {
             return Err(
-                ServiceError::Conflict("Multipart link requires a current claim.".into()).into(),
+                TransferError::Conflict("Multipart link requires a current claim.".into()).into(),
             );
         }
         let Some(upload_store) = self.default_multipart_upload_store() else {
@@ -142,7 +141,7 @@ impl FileTransfers {
         let declared_mime_type = match input.declared_mime_type.as_deref() {
             Some(raw) if !raw.trim().is_empty() => {
                 let norm = MimeType::from_header(raw).map_err(|_invalid| {
-                    ServiceError::Invalid(
+                    TransferError::Invalid(
                         "Invalid mime_type format (expected lowercase type/subtype such as application/pdf)."
                             .to_string(),
                     )
@@ -230,7 +229,7 @@ impl FileTransfers {
                         "failed marking initializing upload aborted after S3 CreateMultipartUpload failure"
                     );
                 }
-                return Err(ServiceError::Unavailable(
+                return Err(TransferError::Unavailable(
                     "Object storage failed to initiate multipart upload; please retry.".to_string(),
                 )
                 .into());
@@ -309,7 +308,7 @@ impl FileTransfers {
         upload_store: &MultipartUploadStore,
         key: &str,
         s3_id: &str,
-    ) -> Result<bool, ServiceError> {
+    ) -> Result<bool, TransferError> {
         let waits = match give_up_session(&self.pools, upload_id, s3_id).await? {
             UnopenedSession::Open => return Ok(true),
             UnopenedSession::Continued => return Ok(false),
@@ -331,7 +330,7 @@ mod tests {
     use anyhow::{Context as _, Result};
     use myctx_caller::Caller;
     use myctx_test_stores::TestS3Fixture;
-    use myctx_types::{EffectiveScopes, UserId};
+    use myctx_types::{BlobError, EffectiveScopes, UserId};
     use uuid::Uuid;
 
     use super::*;
@@ -343,17 +342,23 @@ mod tests {
         let s3 = TestS3Fixture::open_new("test-bucket", "my_s3", "prod", 1024, 5, 0).await?;
         let upload_store = MultipartUploadStore::new(Arc::new(s3.store));
         let empty_file = plan_multipart_upload(0, &options, &upload_store);
-        assert!(matches!(empty_file, Err(ServiceError::Invalid(_))));
+        assert!(matches!(
+            empty_file,
+            Err(TransferError::Store(BlobError::BadRequest(_)))
+        ));
         plan_multipart_upload(options.max_blob_bytes, &options, &upload_store)?;
         let large_file = plan_multipart_upload(options.max_blob_bytes + 1, &options, &upload_store);
-        assert!(matches!(large_file, Err(ServiceError::TooLarge(_))));
+        assert!(matches!(large_file, Err(TransferError::TooLarge(_))));
 
         let options = FileOptions {
             max_part_bytes: 4 << 20,
             ..options
         };
         let large_part = plan_multipart_upload(options.max_blob_bytes, &options, &upload_store);
-        assert!(matches!(large_part, Err(ServiceError::TooLarge(_))));
+        assert!(matches!(
+            large_part,
+            Err(TransferError::Store(BlobError::PayloadTooLarge(_)))
+        ));
         Ok(())
     }
 

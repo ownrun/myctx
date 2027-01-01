@@ -8,11 +8,11 @@ use myctx_database::transfers::links::{LinkAttempt, claim_link, release_attempt,
 use myctx_database::transfers::multipart::start::LinkClaim;
 use myctx_database::transfers::publish::publish_upload;
 use myctx_secret::SecretText;
-use myctx_types::RecordText;
+use myctx_types::{BlobError, RecordText};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::error::UploadError;
+use crate::error::{TransferError, UploadError};
 use crate::links::UploadLink;
 use crate::{
     FileTransfers, MultipartCaller, MultipartInitInput, MultipartInitResponse, Staged, UploadState,
@@ -44,10 +44,10 @@ impl FileTransfers {
     pub async fn reserve_upload(
         &self,
         token: &UploadToken,
-    ) -> Result<ReservedUpload<'_>, ServiceError> {
+    ) -> Result<ReservedUpload<'_>, TransferError> {
         let link =
             self.links().get_upload(token).await?.ok_or_else(|| {
-                ServiceError::NotFound("Upload link is invalid or expired.".into())
+                TransferError::NotFound("Upload link is invalid or expired.".into())
             })?;
         self.claim_upload(token, link).await
     }
@@ -56,20 +56,20 @@ impl FileTransfers {
         &self,
         token: &UploadToken,
         link: UploadLink,
-    ) -> Result<ReservedUpload<'_>, ServiceError> {
+    ) -> Result<ReservedUpload<'_>, TransferError> {
         match link.state {
             UploadState::Consumed => {
-                return Err(ServiceError::Conflict(
+                return Err(TransferError::Conflict(
                     "This upload was already published.".into(),
                 ));
             }
             UploadState::Multipart => {
-                return Err(ServiceError::Conflict(
+                return Err(TransferError::Conflict(
                     "This link already started a multipart upload.".into(),
                 ));
             }
             UploadState::Exhausted => {
-                return Err(ServiceError::Conflict(
+                return Err(TransferError::Conflict(
                     "Upload retry limit reached. Request a new link.".into(),
                 ));
             }
@@ -79,7 +79,7 @@ impl FileTransfers {
         Ok(ReservedUpload {
             transfers: self,
             attempt: attempt.ok_or_else(|| {
-                ServiceError::Conflict("Upload link is in use or already spent.".into())
+                TransferError::Conflict("Upload link is in use or already spent.".into())
             })?,
             link,
         })
@@ -93,7 +93,7 @@ impl FileTransfers {
         // PostgreSQL keeps this. The token, which it does not know, keeps others from guessing a short description.
         let declaration: [u8; 32] = Sha256::new()
             .chain_update(token.as_ref().expose())
-            .chain_update(serde_json::to_vec(&req).map_err(|e| ServiceError::Internal(e.into()))?)
+            .chain_update(serde_json::to_vec(&req).map_err(|e| TransferError::Internal(e.into()))?)
             .finalize()
             .into();
         let reservation = match self.links().get_upload(token).await? {
@@ -144,15 +144,32 @@ impl FileTransfers {
     }
 }
 
-fn is_chargeable_app_error(err: &ServiceError) -> bool {
-    matches!(
-        err,
-        ServiceError::Invalid(_)
-            | ServiceError::Validation(_)
-            | ServiceError::TooLarge(_)
-            | ServiceError::WrongFileType(_)
-            | ServiceError::Unusable(_)
-    )
+fn is_chargeable_app_error(err: &TransferError) -> bool {
+    match err {
+        TransferError::Invalid(_)
+        | TransferError::TooLarge(_)
+        | TransferError::WrongFileType(_) => true,
+        TransferError::Database(err) => matches!(
+            err,
+            ServiceError::Invalid(_)
+                | ServiceError::Validation(_)
+                | ServiceError::TooLarge(_)
+                | ServiceError::Unusable(_)
+        ),
+        TransferError::Store(err) => match err {
+            BlobError::BadRequest(_) | BlobError::PayloadTooLarge(_) => true,
+            BlobError::Forbidden(_)
+            | BlobError::NotFound(_)
+            | BlobError::Io(_)
+            | BlobError::Internal(_) => false,
+        },
+        TransferError::NotFound(_)
+        | TransferError::Ended(_)
+        | TransferError::Conflict(_)
+        | TransferError::LimitReached(_)
+        | TransferError::Unavailable(_)
+        | TransferError::Internal(_) => false,
+    }
 }
 
 fn is_chargeable_upload_error(err: &UploadError) -> bool {
@@ -166,16 +183,16 @@ impl ReservedUpload<'_> {
     /// Cancellation leaves a bounded database lease. No asynchronous work in Drop.
     pub fn run<T>(
         &self,
-        action: impl Future<Output = Result<T, ServiceError>>,
-    ) -> impl Future<Output = Result<T, ServiceError>> {
+        action: impl Future<Output = Result<T, TransferError>>,
+    ) -> impl Future<Output = Result<T, TransferError>> {
         self.run_with_progress(action, || false)
     }
 
     pub fn run_with_progress<T>(
         &self,
-        action: impl Future<Output = Result<T, ServiceError>>,
+        action: impl Future<Output = Result<T, TransferError>>,
         made_progress: impl FnMut() -> bool,
-    ) -> impl Future<Output = Result<T, ServiceError>> {
+    ) -> impl Future<Output = Result<T, TransferError>> {
         self.run_with_progress_inner(action, made_progress, is_chargeable_app_error)
     }
 
@@ -244,7 +261,7 @@ impl ReservedUpload<'_> {
         mime_type: String,
         Staged(blob): Staged,
         default_reason: &'static str,
-    ) -> Result<UploadedFileResult, ServiceError> {
+    ) -> Result<UploadedFileResult, TransferError> {
         let link = &self.link;
         let result = publish_upload(
             &self.transfers.pools,
@@ -276,40 +293,56 @@ impl ReservedUpload<'_> {
 
 #[cfg(test)]
 mod tests {
-    use myctx_caller::{ErrorCode, ServiceError};
+    use myctx_caller::ErrorCode;
     use myctx_types::UsernameError;
 
-    use crate::error::{UploadError, UploadErrorCode};
-    use crate::link_uploads::is_chargeable_upload_error;
+    use super::*;
+    use crate::error::UploadErrorCode;
 
     #[test]
-    fn multipart_link_charging_excludes_coded_errors_and_charges_client_app_errors() {
-        let non_chargeable = [
-            UploadError::coded(UploadErrorCode::MultipartUnsupportedStore, "local"),
-            UploadError::coded(UploadErrorCode::TooManyOpenUploads, "limit"),
-            UploadError::coded(UploadErrorCode::UploadAborted, "aborted"),
-            UploadError::coded(UploadErrorCode::ChecksumMismatch, "mismatch"),
-            UploadError::App(ServiceError::Conflict("conflict".into())),
-            UploadError::App(ServiceError::NotAllowed("forbidden".into())),
-            UploadError::App(ServiceError::NotFound("missing".into())),
-            UploadError::App(ServiceError::Ended("expired".into())),
-            UploadError::App(ServiceError::Unavailable("busy".into())),
-            UploadError::App(ServiceError::Internal(anyhow::anyhow!("boom"))),
-            UploadError::App(ServiceError::tool(ErrorCode::QuotaExceeded, "quota")),
+    fn only_what_the_client_sent_wrong_uses_up_an_attempt_of_the_link() {
+        let text = || "test".to_owned();
+        let cause = || anyhow::anyhow!("test");
+        let stays = [
+            UploadError::coded(UploadErrorCode::MultipartUnsupportedStore, "test"),
+            UploadError::coded(UploadErrorCode::TooManyOpenUploads, "test"),
+            UploadError::coded(UploadErrorCode::UploadAborted, "test"),
+            UploadError::coded(UploadErrorCode::ChecksumMismatch, "test"),
+            TransferError::NotFound(text()).into(),
+            TransferError::Ended(text()).into(),
+            TransferError::Conflict(text()).into(),
+            TransferError::LimitReached(text()).into(),
+            TransferError::Unavailable(text()).into(),
+            TransferError::Internal(cause()).into(),
+            BlobError::Forbidden(text()).into(),
+            BlobError::NotFound(text()).into(),
+            BlobError::Io(std::io::Error::other("test")).into(),
+            BlobError::Internal(cause()).into(),
+            ServiceError::NotAllowed(text()).into(),
+            ServiceError::NotFound(text()).into(),
+            ServiceError::Conflict(text()).into(),
+            ServiceError::LimitReached(text()).into(),
+            ServiceError::Unavailable(text()).into(),
+            ServiceError::Internal(cause()).into(),
+            ServiceError::tool(ErrorCode::QuotaExceeded, "test").into(),
+            ServiceError::tool(ErrorCode::InvalidInput, "test").into(),
         ];
-        non_chargeable.into_iter().for_each(|err| {
-            assert!(!is_chargeable_upload_error(&err), "{err:?}");
-        });
-
-        let chargeable = [
-            UploadError::App(ServiceError::Invalid("bad".into())),
-            UploadError::App(ServiceError::from(UsernameError::InvalidCharacters)),
-            UploadError::App(ServiceError::TooLarge("big".into())),
-            UploadError::App(ServiceError::WrongFileType("mime".into())),
-            UploadError::App(ServiceError::Unusable("invalid".into())),
+        let counts = [
+            TransferError::Invalid(text()).into(),
+            TransferError::TooLarge(text()).into(),
+            TransferError::WrongFileType(text()).into(),
+            BlobError::BadRequest(text()).into(),
+            BlobError::PayloadTooLarge(text()).into(),
+            ServiceError::Invalid(text()).into(),
+            ServiceError::from(UsernameError::InvalidCharacters).into(),
+            ServiceError::TooLarge(text()).into(),
+            ServiceError::Unusable(text()).into(),
         ];
-        chargeable.into_iter().for_each(|err| {
-            assert!(is_chargeable_upload_error(&err), "{err:?}");
-        });
+        stays
+            .iter()
+            .for_each(|err| assert!(!is_chargeable_upload_error(err), "{err:?}"));
+        counts
+            .iter()
+            .for_each(|err| assert!(is_chargeable_upload_error(err), "{err:?}"));
     }
 }

@@ -15,7 +15,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use myctx_caller::ServiceError;
 use myctx_database::Database;
-use myctx_transfers::FileTransfers;
+use myctx_transfers::{FileTransfers, TransferError};
 
 use self::multipart::{
     delete_link_multipart_abort, get_link_multipart_status, post_link_multipart_complete,
@@ -23,7 +23,7 @@ use self::multipart::{
 };
 use self::page::get_upload_page;
 use self::upload::{post_upload_file, put_upload_raw};
-use crate::error::HttpError as _;
+use crate::error::{HttpError as _, of_transfer};
 use crate::http_util::escape_html;
 
 /// Multipart framing & form field overhead added on top of `files.max_blob_bytes` (`1 MiB`).
@@ -155,9 +155,10 @@ p{{color:#4b5563;font-size:.95rem;line-height:1.45;margin:0}}
     resp
 }
 
-fn upload_error_response(err: ServiceError) -> Response {
-    err.log_hidden_cause();
+fn upload_error_response(err: TransferError) -> Response {
     let status = err.status_code();
+    let err = of_transfer(err);
+    err.log_hidden_cause();
     let title = match status {
         StatusCode::PAYLOAD_TOO_LARGE => "File too large",
         StatusCode::UNSUPPORTED_MEDIA_TYPE => "Unsupported file type",
@@ -168,7 +169,7 @@ fn upload_error_response(err: ServiceError) -> Response {
         _ => "Upload failed",
     };
     let msg = match &err {
-        ServiceError::Database(_) | ServiceError::Io(_) | ServiceError::Internal(_) => {
+        ServiceError::Database(_) | ServiceError::Internal(_) => {
             "An internal error occurred while saving your file. Please retry.".to_string()
         }
         other => other.to_string(),

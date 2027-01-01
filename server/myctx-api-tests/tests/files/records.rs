@@ -11,7 +11,7 @@ use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, build_multipart_body, count_disk_blobs,
     json_str, protect, shown,
 };
-use myctx_transfers::{UploadState, UploadToken, publish_staged};
+use myctx_transfers::{TransferError, UploadState, UploadToken, publish_staged};
 use myctx_types::{
     ApprovalTime, EffectiveScopes, RecordPrefix, RecordUuid, SpaceName, VersionUuid,
 };
@@ -994,8 +994,11 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
         stored,
         "Upload",
     );
-    let refused = link.run(publish).await.err().map(|err| err.code());
-    assert_eq!(refused, Some(ErrorCode::VersionConflict));
+    let refused = link.run(publish).await;
+    assert!(matches!(
+        refused,
+        Err(TransferError::Database(err)) if err.code() == ErrorCode::VersionConflict
+    ));
     assert_eq!(saved().await?, in_database);
     let state = env
         .transfers

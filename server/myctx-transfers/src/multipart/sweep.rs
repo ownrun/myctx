@@ -17,7 +17,7 @@ use myctx_database::transfers::multipart::{
 use myctx_types::{MultipartUploadStatus, UploadUuid};
 
 use crate::FileTransfers;
-use crate::error::UploadError;
+use crate::error::{TransferError, UploadError};
 use crate::multipart::completed_parts;
 
 /// How many uploads of each kind one pass looks at.
@@ -127,6 +127,7 @@ impl FileTransfers {
         };
         let parts = match load_session_parts(&self.pools, session.id)
             .await
+            .map_err(TransferError::from)
             .and_then(completed_parts)
         {
             Ok(p) => p,

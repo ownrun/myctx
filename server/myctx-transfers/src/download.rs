@@ -11,6 +11,7 @@ use myctx_types::{BlobError, BlobPutResult, BlobRef, BoxFuture, Sha256Hex, Versi
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 use crate::FileStore;
+use crate::error::TransferError;
 
 /// The contents of one file, wherever they are.
 pub struct StoredFile {
@@ -47,7 +48,7 @@ impl StoredFile {
     }
 
     /// `None` if the contents are gone. It asks the store only if the database does not know the size.
-    pub async fn total_size(&self) -> Result<Option<u64>, ServiceError> {
+    pub async fn total_size(&self) -> Result<Option<u64>, TransferError> {
         match self.known_size() {
             Some(size) => Ok(Some(size)),
             None => Ok(self.store.size(&self.blob).await?),
@@ -55,7 +56,11 @@ impl StoredFile {
     }
 
     /// The bytes from the first to the last, both included.
-    pub async fn open_range(&self, first: u64, last: u64) -> Result<BlobRangeStream, ServiceError> {
+    pub async fn open_range(
+        &self,
+        first: u64,
+        last: u64,
+    ) -> Result<BlobRangeStream, TransferError> {
         Ok(self
             .store
             .open_range(
@@ -69,7 +74,7 @@ impl StoredFile {
     }
 
     /// All of it, checked against its size and checksum. What older versions kept in the database is not checked.
-    pub async fn open_all(&self) -> Result<BlobRangeStream, ServiceError> {
+    pub async fn open_all(&self) -> Result<BlobRangeStream, TransferError> {
         Ok(self
             .store
             .open_range(&self.blob, 0, None, self.known_size(), &self.checksum)
@@ -77,7 +82,7 @@ impl StoredFile {
     }
 
     /// Read all of it, or `None` if it is larger than `max_bytes`.
-    pub async fn read_all(&self, max_bytes: u64) -> Result<Option<Vec<u8>>, ServiceError> {
+    pub async fn read_all(&self, max_bytes: u64) -> Result<Option<Vec<u8>>, TransferError> {
         if self.known_size().is_some_and(|size| size > max_bytes) {
             return Ok(None);
         }
@@ -90,9 +95,10 @@ impl StoredFile {
             .reader
             .take(source.total_size + 1)
             .read_to_end(&mut bytes)
-            .await?;
+            .await
+            .map_err(BlobError::from)?;
         if bytes.len() as u64 != source.total_size {
-            return Err(ServiceError::Internal(anyhow::anyhow!("incomplete file")));
+            return Err(TransferError::Internal(anyhow::anyhow!("incomplete file")));
         }
         Ok(Some(bytes))
     }
@@ -100,12 +106,14 @@ impl StoredFile {
 
 /// Log that the store is down or lost the contents, for an answer that can do without them.
 /// An error of the database stays an error.
-pub fn log_unreadable(version: VersionUuid, err: ServiceError) -> Result<(), ServiceError> {
-    // `DatabaseContents` wraps its errors.
-    if let ServiceError::Internal(cause) = &err
-        && cause.is::<ServiceError>()
-    {
-        return Err(err);
+pub fn log_unreadable(version: VersionUuid, err: TransferError) -> Result<(), TransferError> {
+    match &err {
+        TransferError::Database(_) => return Err(err),
+        // `DatabaseContents` wraps its errors.
+        TransferError::Store(BlobError::Internal(cause)) if cause.is::<ServiceError>() => {
+            return Err(err);
+        }
+        _ => {}
     }
     let error = format!("{:#}", anyhow::Error::from(err));
     tracing::error!(%version, error, "cannot read the contents of a file");
@@ -220,5 +228,30 @@ impl BlobStore for DatabaseContents {
 
     fn delete(&self, _blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>> {
         read_only()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_of_the_database_stays_an_error() {
+        let version = VersionUuid::now_v7();
+        let of_database = || ServiceError::Unavailable("test".into());
+        [
+            BlobError::NotFound("test".into()).into(),
+            BlobError::Io(std::io::Error::other("test")).into(),
+            BlobError::Internal(anyhow::anyhow!("test")).into(),
+            TransferError::Internal(anyhow::anyhow!("incomplete file")),
+        ]
+        .into_iter()
+        .for_each(|err| assert!(log_unreadable(version, err).is_ok()));
+        [
+            of_database().into(),
+            BlobError::Internal(of_database().into()).into(),
+        ]
+        .into_iter()
+        .for_each(|err| assert!(log_unreadable(version, err).is_err()));
     }
 }

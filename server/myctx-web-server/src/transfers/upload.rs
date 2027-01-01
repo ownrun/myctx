@@ -19,8 +19,8 @@ use myctx_database::records::files::place::{self, FileToReplace, PlaceRequest, U
 use myctx_database::records::quotas::{UploadBudget, upload_budget};
 use myctx_identity::WebSessionUser;
 use myctx_transfers::{
-    FileStore, FileTransfers, MultipartCaller, MultipartInitInput, Staged, UploadError,
-    parse_expected_sha256, publish_staged,
+    FileStore, FileTransfers, MultipartCaller, MultipartInitInput, Staged, TransferError,
+    UploadError, parse_expected_sha256, publish_staged,
 };
 use myctx_types::{RecordPrefix, RecordText, RecordUuid, SpaceName, UploadUuid};
 use serde::Deserialize;
@@ -376,7 +376,7 @@ async fn parse_and_stage_single_shot_multipart(
     multipart: Multipart,
     budget: UploadBudget,
     max_bytes: u64,
-) -> Result<ParsedSingleShotUpload, ServiceError> {
+) -> Result<ParsedSingleShotUpload, TransferError> {
     let opts = MultipartUploadOpts {
         store,
         budget,

@@ -6,9 +6,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::StreamExt as _;
-use myctx_caller::ServiceError;
 use myctx_transfers::download::StoredFile;
-use myctx_transfers::{FileTransfers, TransferSlot};
+use myctx_transfers::{FileTransfers, TransferError, TransferSlot};
+use myctx_types::BlobError;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio_util::io::ReaderStream;
 use tracing::Instrument as _;
@@ -42,7 +42,7 @@ impl<'a> Download<'a> {
         transfers: &FileTransfers,
         headers: &'a HeaderMap,
         sniff: bool,
-    ) -> Result<Self, ServiceError> {
+    ) -> Result<Self, TransferError> {
         Ok(Self::reserved(transfers.acquire().await?, headers, sniff))
     }
 
@@ -67,7 +67,7 @@ impl<'a> ManagedBlob<'a> {
         headers: &'h HeaderMap,
         is_head: bool,
         sniff: bool,
-    ) -> Result<Download<'h>, ServiceError> {
+    ) -> Result<Download<'h>, TransferError> {
         if is_head {
             let permit = if self.0.known_size().is_none() {
                 Some(transfers.acquire().await?)
@@ -81,21 +81,26 @@ impl<'a> ManagedBlob<'a> {
     }
 
     /// Read at most the requested prefix for a text preview, with the full length for truncation.
-    pub async fn preview(&self, limit: usize) -> Result<Option<Vec<u8>>, ServiceError> {
+    pub async fn preview(&self, limit: usize) -> Result<Option<Vec<u8>>, TransferError> {
         let Some(total) = self.0.total_size().await? else {
             return Ok(None);
         };
         self.prefix(total, limit).await.map(Some)
     }
 
-    async fn prefix(&self, total: u64, limit: usize) -> Result<Vec<u8>, ServiceError> {
+    async fn prefix(&self, total: u64, limit: usize) -> Result<Vec<u8>, TransferError> {
         let len = total.min(limit as u64);
         if len == 0 {
             return Ok(Vec::new());
         }
         let stream = self.0.open_range(0, len - 1).await?;
         let mut bytes = Vec::with_capacity(len as usize);
-        stream.reader.take(len).read_to_end(&mut bytes).await?;
+        stream
+            .reader
+            .take(len)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(BlobError::from)?;
         Ok(bytes)
     }
 
@@ -105,7 +110,7 @@ impl<'a> ManagedBlob<'a> {
         &self,
         request: Download<'_>,
         apply: impl FnOnce(&mut HeaderMap, u64, Option<&[u8]>),
-    ) -> Result<Option<Response>, ServiceError> {
+    ) -> Result<Option<Response>, TransferError> {
         let Some(total) = self.0.total_size().await? else {
             return Ok(None);
         };
@@ -144,7 +149,11 @@ impl<'a> ManagedBlob<'a> {
             None => self.0.open_all().await?,
         };
         if sniff && !separate {
-            prefix = Some(read_sniff_prefix(&mut stream.reader).await?);
+            prefix = Some(
+                read_sniff_prefix(&mut stream.reader)
+                    .await
+                    .map_err(BlobError::from)?,
+            );
         }
         let mut response_headers = HeaderMap::new();
         apply(&mut response_headers, len, prefix.as_deref());

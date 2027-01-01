@@ -17,7 +17,7 @@ use subtle::ConstantTimeEq as _;
 use tracing::Instrument as _;
 
 use crate::FileTransfers;
-use crate::error::{UploadError, UploadErrorCode};
+use crate::error::{TransferError, UploadError, UploadErrorCode};
 use crate::multipart::caller::MultipartCaller;
 use crate::multipart::{UPLOAD_LOST, completed_parts, no_such_upload};
 
@@ -35,38 +35,11 @@ fn log_unsaved(upload_id: UploadUuid, saved: Result<bool, ServiceError>) {
     }
 }
 
-/// Classify whether an error while publishing is a definite business rejection
-/// (safe to transition `object_committed -> abort_requested` under advisory lock after verifying
-/// `mcp.check_file_published == false`) vs an uncertain/transient DB error (MUST preserve
-/// `object_committed` and NEVER delete the S3 object!). An approval that ended is not definite: the person can give
-/// another one before the session expires.
-fn is_definite_business_rejection(err: &UploadError) -> bool {
-    match err {
-        UploadError::Coded { .. } => true,
-        UploadError::App(app_err) => match app_err {
-            ServiceError::Validation(_)
-            | ServiceError::Invalid(_)
-            | ServiceError::NotAllowed(_)
-            | ServiceError::NotFound(_)
-            | ServiceError::Ended(_)
-            | ServiceError::Conflict(_)
-            | ServiceError::TooLarge(_)
-            | ServiceError::WrongFileType(_)
-            | ServiceError::Unusable(_) => true,
-            ServiceError::Tool { code, .. } => is_final(*code),
-            ServiceError::LimitReached(_)
-            | ServiceError::Unavailable(_)
-            | ServiceError::Database(_)
-            | ServiceError::Io(_)
-            | ServiceError::Internal(_) => false,
-        },
-    }
-}
-
-/// Whether trying again cannot help. The stored contents of the upload are deleted then, so a new code needs a decision
-/// here.
-fn is_final(code: ErrorCode) -> bool {
-    match code {
+/// Whether an error while publishing is final, so that trying again cannot help. The stored contents of the upload are
+/// deleted then, so a new code needs a decision here. An approval that ended is not final: the person can give another
+/// one before the upload expires.
+fn is_final(err: &ServiceError) -> bool {
+    match err.code() {
         ErrorCode::NotFound
         | ErrorCode::SpaceAccessDenied
         | ErrorCode::VaultAccessDenied
@@ -89,11 +62,11 @@ fn is_final(code: ErrorCode) -> bool {
         | ErrorCode::Conflict
         | ErrorCode::AccountNotAllowed
         | ErrorCode::RequestDenied
-        | ErrorCode::TooManyRequests
         | ErrorCode::InvalidInput => true,
         ErrorCode::QueryTimeout
         | ErrorCode::LockTimeout
         | ErrorCode::Unavailable
+        | ErrorCode::TooManyRequests
         | ErrorCode::ConnectedAccountFailed
         | ErrorCode::InternalError
         | ErrorCode::ApprovalRequired
@@ -140,7 +113,7 @@ impl FileTransfers {
         finished
             .await
             .context("the task that finishes the upload stopped")
-            .map_err(ServiceError::Internal)?
+            .map_err(TransferError::Internal)?
     }
 
     async fn finish_upload(
@@ -221,7 +194,7 @@ impl FileTransfers {
             MultipartUploadStatus::Open => {
                 if session.is_expired {
                     return Err(
-                        ServiceError::Ended("Upload session has expired.".to_string()).into(),
+                        TransferError::Ended("Upload session has expired.".to_string()).into(),
                     );
                 }
                 if session.in_flight_part.is_some() && session.lease_active {
@@ -248,7 +221,7 @@ impl FileTransfers {
                 let upload = self.resume_session_upload(session, true)?;
 
                 let Some(ref computed_sha) = session.upload.computed_sha256 else {
-                    return Err(ServiceError::Internal(anyhow::anyhow!(
+                    return Err(TransferError::Internal(anyhow::anyhow!(
                         "complete upload missing computed_sha256"
                     ))
                     .into());
@@ -289,7 +262,7 @@ impl FileTransfers {
             }
             FinishUploadOutcome::Damaged(_) => {
                 log_unsaved(session.id, saved);
-                Err(ServiceError::Internal(anyhow::anyhow!(
+                Err(TransferError::Internal(anyhow::anyhow!(
                     "authenticated LCB2 EOF footer verification failed during completion reconciliation"
                 ))
                 .into())
@@ -301,7 +274,7 @@ impl FileTransfers {
                     "transient S3 failure during completing footer check"
                 );
                 self.reopen_completing_session(session).await;
-                Err(ServiceError::Unavailable(
+                Err(TransferError::Unavailable(
                     "Object storage temporarily unavailable during completion verification; please retry."
                         .to_string(),
                 )
@@ -314,7 +287,7 @@ impl FileTransfers {
                     "S3 did not complete the upload"
                 );
                 self.reopen_completing_session(session).await;
-                Err(ServiceError::Unavailable(
+                Err(TransferError::Unavailable(
                     "Object storage could not complete the upload; please retry.".to_string(),
                 )
                 .into())
@@ -337,7 +310,7 @@ impl FileTransfers {
                     error = %format!("{:#}", anyhow::Error::from(s3_err)),
                     "ambiguous/transient S3 error on CompleteMultipartUpload; preserving completing status"
                 );
-                Err(ServiceError::Unavailable(
+                Err(TransferError::Unavailable(
                     "Object storage completion status is uncertain; please retry.".to_string(),
                 )
                 .into())
@@ -370,7 +343,7 @@ impl FileTransfers {
                     "Upload session was aborted during completion.",
                 ))
             }
-            _ => Err(ServiceError::Unavailable(
+            _ => Err(TransferError::Unavailable(
                 "Upload completion state changed concurrently; please retry.".to_string(),
             )
             .into()),
@@ -414,13 +387,13 @@ impl FileTransfers {
         let blob_id = session.upload.blob_id;
         let total_size_bytes = session.upload.total_size_bytes;
         let Some(ref computed_sha) = session.upload.computed_sha256 else {
-            return Err(ServiceError::Internal(anyhow::anyhow!(
+            return Err(TransferError::Internal(anyhow::anyhow!(
                 "object_committed session missing computed_sha256"
             ))
             .into());
         };
         let Some(ref resolved_mime) = session.resolved_mime_type else {
-            return Err(ServiceError::Internal(anyhow::anyhow!(
+            return Err(TransferError::Internal(anyhow::anyhow!(
                 "object_committed session missing resolved_mime_type"
             ))
             .into());
@@ -467,11 +440,17 @@ impl FileTransfers {
         .await;
         let published = match published {
             Ok(Some(uploaded)) => Ok(uploaded),
-            Ok(None) => Err(UploadError::coded(
-                UploadErrorCode::UploadAborted,
-                "Upload session is no longer publishable.",
-            )),
-            Err(err) => Err(UploadError::App(err)),
+            Ok(None) => {
+                let err = UploadError::coded(
+                    UploadErrorCode::UploadAborted,
+                    "Upload session is no longer publishable.",
+                );
+                Err((err, true))
+            }
+            Err(err) => {
+                let is_final = is_final(&err);
+                Err((err.into(), is_final))
+            }
         };
 
         match published {
@@ -496,8 +475,8 @@ impl FileTransfers {
                 );
                 Ok((UploadCompletion::Created, uploaded))
             }
-            Err(pub_err) => {
-                if is_definite_business_rejection(&pub_err) {
+            Err((pub_err, is_final)) => {
+                if is_final {
                     // Definite business rejection (e.g. document archived, write access revoked,
                     // replace target missing, duplicate file). Under advisory lock, verify
                     // `mcp.check_file_published == false` before durably committing
@@ -550,7 +529,6 @@ mod tests {
             ServiceError::LimitReached(text()),
             ServiceError::Unavailable(text()),
             ServiceError::Database("test".into()),
-            ServiceError::Io(std::io::Error::other("test")),
             ServiceError::Internal(cause()),
             // The person can give another approval while the contents wait.
             ServiceError::approval_required(&[RecordUuid::now_v7()], RecordLevel::Edit),
@@ -561,23 +539,19 @@ mod tests {
             ServiceError::Invalid(text()),
             ServiceError::NotAllowed(text()),
             ServiceError::NotFound(text()),
-            ServiceError::Ended(text()),
             ServiceError::Conflict(text()),
             ServiceError::TooLarge(text()),
-            ServiceError::WrongFileType(text()),
             ServiceError::Unusable(text()),
         ];
-        let is_final = |err| is_definite_business_rejection(&UploadError::App(err));
-        waits.into_iter().for_each(|err| assert!(!is_final(err)));
-        ends.into_iter().for_each(|err| assert!(is_final(err)));
-        assert!(is_definite_business_rejection(&UploadError::coded(
-            UploadErrorCode::UploadAborted,
-            "test"
-        )));
+        waits
+            .iter()
+            .for_each(|err| assert!(!is_final(err), "{err:?}"));
+        ends.iter()
+            .for_each(|err| assert!(is_final(err), "{err:?}"));
 
         let waiting: Vec<_> = ErrorCode::VARIANTS
             .iter()
-            .filter(|code| !is_final(ServiceError::tool(**code, "test")))
+            .filter(|code| !is_final(&ServiceError::tool(**code, "test")))
             .map(|code| code.slug())
             .collect();
         assert_eq!(
@@ -585,6 +559,7 @@ mod tests {
             [
                 "approval_required",
                 "person_required",
+                "too_many_requests",
                 "query_timeout",
                 "lock_timeout",
                 "unavailable",

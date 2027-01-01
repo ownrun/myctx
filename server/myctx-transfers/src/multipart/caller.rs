@@ -1,6 +1,6 @@
 //! Who sends or asks about an upload in parts?
 
-use myctx_caller::{Caller, ServiceError};
+use myctx_caller::Caller;
 use myctx_database::BrokenRule;
 use myctx_database::auth::users::find_enabled_user;
 use myctx_database::transfers::multipart::{
@@ -9,6 +9,7 @@ use myctx_database::transfers::multipart::{
 use myctx_types::{AuthScope, EffectiveScopes, TokenHash, UploadUuid, UserId};
 
 use crate::FileTransfers;
+use crate::error::TransferError;
 use crate::links::UploadToken;
 use crate::multipart::no_such_upload;
 
@@ -32,14 +33,14 @@ impl MultipartCaller {
         user_id: UserId,
         link: Option<TokenHash>,
         is_expired: bool,
-    ) -> Result<(), ServiceError> {
+    ) -> Result<(), TransferError> {
         if user_id != self.caller.user_id()
             || (self.uses_link() && link != self.capability_token_hash)
         {
             return Err(no_such_upload());
         }
         if self.uses_link() && is_expired {
-            return Err(ServiceError::Ended(
+            return Err(TransferError::Ended(
                 "Upload session has expired.".to_string(),
             ));
         }
@@ -54,7 +55,7 @@ impl FileTransfers {
         &self,
         tok: &UploadToken,
         upload_id: UploadUuid,
-    ) -> Result<MultipartCaller, ServiceError> {
+    ) -> Result<MultipartCaller, TransferError> {
         let provided_hash = tok.hash();
         let Some(starter) = find_session_starter(&self.pools, upload_id).await? else {
             return Err(no_such_upload());
@@ -63,18 +64,18 @@ impl FileTransfers {
             return Err(no_such_upload());
         }
         if starter.is_expired {
-            return Err(ServiceError::Ended(
+            return Err(TransferError::Ended(
                 "Upload session has expired.".to_string(),
             ));
         }
 
         let Some(user) = find_enabled_user(&self.pools, starter.user_id).await? else {
-            return Err(BrokenRule::UserDisabled.answer());
+            return Err(BrokenRule::UserDisabled.answer().into());
         };
         if let Some(cutoff) = user.tokens_valid_after
             && starter.created_at < cutoff
         {
-            return Err(ServiceError::Ended(
+            return Err(TransferError::Ended(
                 "Upload session has been revoked.".to_string(),
             ));
         }
@@ -84,7 +85,7 @@ impl FileTransfers {
             scopes.extend([AuthScope::ContextRead, AuthScope::ContextWrite]);
         }
         let scopes =
-            EffectiveScopes::from_scopes(scopes).map_err(|e| ServiceError::Internal(e.into()))?;
+            EffectiveScopes::from_scopes(scopes).map_err(|e| TransferError::Internal(e.into()))?;
 
         // An approval for an app that cannot be identified holds for one sign-in, and only the link knows which.
         // It lasts no longer than a link does by default.
@@ -109,7 +110,7 @@ impl FileTransfers {
         &self,
         caller: &MultipartCaller,
         upload_id: UploadUuid,
-    ) -> Result<SessionAccess, ServiceError> {
+    ) -> Result<SessionAccess, TransferError> {
         let Some(access) = find_session_access(&self.pools, upload_id).await? else {
             return Err(no_such_upload());
         };
@@ -142,14 +143,14 @@ mod tests {
             })
         };
         let (person, by_link) = (of(None)?, of(Some(link))?);
-        let not_found = |answer| matches!(answer, Err(ServiceError::NotFound(_)));
+        let not_found = |answer| matches!(answer, Err(TransferError::NotFound(_)));
 
         // Also an upload that a link started, and one that has expired.
         person.check_owns(owner, Some(link), true)?;
         by_link.check_owns(owner, Some(link), false)?;
         assert!(matches!(
             by_link.check_owns(owner, Some(link), true),
-            Err(ServiceError::Ended(_))
+            Err(TransferError::Ended(_))
         ));
         assert!(not_found(by_link.check_owns(
             owner,

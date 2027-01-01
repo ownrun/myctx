@@ -18,6 +18,7 @@ use crate::schema::records::read::{
     Versions, validate_text_offset,
 };
 use crate::tools::transfers::downloads::{download_links, image};
+use crate::tools::transfers::of_transfer;
 use crate::tools::{ToolDeps, console_url, json_success, require_read, require_scopes};
 
 /// The database calls the text `body`.
@@ -122,7 +123,10 @@ pub async fn get_record(
     if let (Some(file), Some(text)) = (&file, &mut rec.text) {
         text_of = Some(TextOf::Description);
         if input.text_of != text_of {
-            match read_text(&deps.search, &deps.transfers, caller, file).await? {
+            match read_text(&deps.search, &deps.transfers, caller, file)
+                .await
+                .map_err(of_transfer)?
+            {
                 Ok(contents) => {
                     text.show(&contents, page);
                     text_of = Some(TextOf::Contents);

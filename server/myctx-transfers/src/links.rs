@@ -22,6 +22,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::error::TransferError;
 use crate::options::FileOptions;
 
 /// What a program sends to get one version of a file. Any text can be one, only [`FileLinks::get_download`] knows if
@@ -190,7 +191,7 @@ impl<'a> FileLinks<'a> {
         target: Option<Uuid>,
         payload: T,
         lifetime: Duration,
-    ) -> Result<(SecretText, Timestamp), ServiceError> {
+    ) -> Result<(SecretText, Timestamp), TransferError> {
         let token = SecretText::generate();
         let link = NewLink {
             token: TokenHash::of(token.expose()),
@@ -203,7 +204,7 @@ impl<'a> FileLinks<'a> {
         let expires_at = issue_link(self.pools, link, self.options.max_capabilities)
             .await?
             .ok_or_else(|| {
-                ServiceError::LimitReached(
+                TransferError::LimitReached(
                     "Too many file links at once. Try again in a minute.".into(),
                 )
             })?;
@@ -215,7 +216,7 @@ impl<'a> FileLinks<'a> {
         file_id: VersionUuid,
         role: DbRole,
         caller: &Caller,
-    ) -> Result<(DownloadToken, Timestamp), ServiceError> {
+    ) -> Result<(DownloadToken, Timestamp), TransferError> {
         let (token, expires_at) = self
             .issue(
                 caller.user_id(),
@@ -231,7 +232,7 @@ impl<'a> FileLinks<'a> {
     pub async fn mint_upload(
         &self,
         req: NewUploadLink,
-    ) -> Result<(UploadToken, Timestamp), ServiceError> {
+    ) -> Result<(UploadToken, Timestamp), TransferError> {
         // Attaching also changes the document.
         let allowed: &[AuthScope] = if req.place.attach_to().is_some() {
             &[

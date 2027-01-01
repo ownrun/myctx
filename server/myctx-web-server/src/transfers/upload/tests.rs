@@ -882,31 +882,31 @@ async fn single_shot_error_payload_contracts() -> anyhow::Result<()> {
     // and carry strict security headers (plus Retry-After on 503).
     for (err, expected_status) in [
         (
-            ServiceError::Invalid("bad field".into()),
+            TransferError::Invalid("bad field".into()),
             StatusCode::BAD_REQUEST,
         ),
         (
-            ServiceError::NotAllowed("no write".into()),
+            ServiceError::NotAllowed("no write".into()).into(),
             StatusCode::FORBIDDEN,
         ),
         (
-            ServiceError::NotFound("no document".into()),
+            TransferError::NotFound("no document".into()),
             StatusCode::NOT_FOUND,
         ),
         (
-            ServiceError::Conflict("replace gone".into()),
+            TransferError::Conflict("replace gone".into()),
             StatusCode::CONFLICT,
         ),
         (
-            ServiceError::TooLarge("too big".into()),
+            TransferError::TooLarge("too big".into()),
             StatusCode::PAYLOAD_TOO_LARGE,
         ),
         (
-            ServiceError::WrongFileType("bad mime".into()),
+            TransferError::WrongFileType("bad mime".into()),
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
         ),
         (
-            ServiceError::Unavailable("busy".into()),
+            TransferError::Unavailable("busy".into()),
             StatusCode::SERVICE_UNAVAILABLE,
         ),
     ] {

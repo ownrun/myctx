@@ -1,11 +1,11 @@
 //! How far is an upload in parts?
 
 use jiff::Timestamp;
-use myctx_caller::ServiceError;
 use myctx_database::transfers::multipart::find_session;
 use myctx_types::{MultipartUploadStatus, RecordUuid, Sha256Hex, UploadUuid, VersionUuid};
 
 use crate::FileTransfers;
+use crate::error::TransferError;
 use crate::multipart::caller::MultipartCaller;
 use crate::multipart::no_such_upload;
 
@@ -36,7 +36,7 @@ impl FileTransfers {
         &self,
         caller: &MultipartCaller,
         upload_id: UploadUuid,
-    ) -> Result<MultipartStatusResponse, ServiceError> {
+    ) -> Result<MultipartStatusResponse, TransferError> {
         let access = self.load_session_access(caller, upload_id).await?;
         // The person who made the upload sees how it ended, whatever happened to the place.
         if !access.status.is_terminal() && !access.is_published {
