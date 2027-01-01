@@ -50,7 +50,7 @@ def render():
 
 def export_catalogs(output):
     """Stage only the submission files, never a working directory or its secrets."""
-    icon = ROOT / "server/myctx/assets/icon.svg"
+    icon = ROOT / "crates/myctx-web-server/assets/icon.svg"
     output.mkdir(parents=True)
     blueprint = output / DOKPLOY
     blueprint.mkdir(parents=True)

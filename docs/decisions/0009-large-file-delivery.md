@@ -210,7 +210,7 @@ Every byte uses server bandwidth and a transfer slot. Slots are shared by all
 users of a process, including for uploads. Uploads through links get at most half of
 them, so slow ones cannot stop all downloads unless there is only one slot. A slow reader can hold one for the
 whole transfer. The
-[idle timeout](../../server/myctx-web-server/src/transfers/download.rs) releases only a
+[idle timeout](../../crates/myctx-web-server/src/transfers/download.rs) releases only a
 reader that stops completely. If slots run out, raise
 [`max_concurrent_transfers`](../../server/myctx-config/src/files.rs) or limit
 connections per client at the proxy.
@@ -238,7 +238,7 @@ No migration is needed. Steps 1 and 3 are implemented. Steps 2 and 4 are not.
 
 1. **Page link.** `/f/{id}` checks the session and the person's access to the
    file, then redirects to the
-   [console handler](../../server/myctx-web-server/src/transfers/files.rs), which checks
+   [console handler](../../crates/myctx-web-server/src/transfers/files.rs), which checks
    both again. Without a session it redirects to the sign-in page and comes
    back. This replaces the confirmation page, its cookie and `/f/{tok}/raw`.
 2. **Resume.** Give `ManagedBlob` an optional `ETag`. On `/f/raw`, derive it
@@ -252,7 +252,7 @@ No migration is needed. Steps 1 and 3 are implemented. Steps 2 and 4 are not.
    copy of them today.
 3. **MCP clients.** Add `GET` and `HEAD` for `/f/raw`. Read the token
    from `Authorization` and refuse any `Origin` header, as
-   [raw uploads](../../server/myctx-web-server/src/transfers/links/upload.rs) do. Add the fields to
+   [raw uploads](../../crates/myctx-web-server/src/transfers/links/upload.rs) do. Add the fields to
    [`GetFileOutput`](../../crates/myctx-mcp/src/schema/records/files.rs) for files the
    server stores. The tool list and server instructions are close to their
    [size limits](../../crates/myctx-mcp/src/lib.rs), so the tool description
@@ -262,8 +262,8 @@ No migration is needed. Steps 1 and 3 are implemented. Steps 2 and 4 are not.
    Chunks need no further code, because the shared response already handles
    `Range`.
 4. **Preview limit.** Apply the constant in
-   [`classify_preview_kind`](../../server/myctx-web-server/src/transfers/preview.rs),
-   and the [console handler](../../server/myctx-web-server/src/transfers/files.rs), which
+   [`classify_preview_kind`](../../crates/myctx-web-server/src/transfers/preview.rs),
+   and the [console handler](../../crates/myctx-web-server/src/transfers/files.rs), which
    page links also use. Exempt text. Compare the whole file's size, because `serve`
    passes only the requested range's length to its callback. In the console,
    decide before choosing the `ETag` and content type. If a list has no size

@@ -128,7 +128,7 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
 fn missing_in_the_list(tools: &[Value]) -> Result<Vec<String>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let list = fs::read_to_string(root.join("docs/actions.md"))?;
-    let code = sources(&root.join("server/myctx-web-server/src"))?;
+    let code = sources(&root.join("crates/myctx-web-server/src"))?;
     let routes: BTreeSet<&str> = code
         .iter()
         .flat_map(|text| text.split(".route(").skip(1))

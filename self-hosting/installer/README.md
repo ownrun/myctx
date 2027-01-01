@@ -106,7 +106,7 @@ python3 -B -m unittest discover -s self-hosting/installer/tests
 
 For Railway, follow the [local checks](providers/railway/README.md#2-verify-locally).
 
-To prepare a catalog submission, export to a new directory outside the checkout. The export verifies the generated files and copies the [shared icon](../../server/myctx/assets/icon.svg) into each catalog. It runs locally and publishes nothing.
+To prepare a catalog submission, export to a new directory outside the checkout. The export verifies the generated files and copies the [shared icon](../../crates/myctx-web-server/assets/icon.svg) into each catalog. It runs locally and publishes nothing.
 
 ```sh
 python3 self-hosting/installer/templates/render.py --export ../myctx-catalogs
