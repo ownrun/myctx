@@ -11,7 +11,7 @@ use myctx_embeddings::{EmbeddingDimensions, EmbeddingProvider, Endpoint, ModelNa
 use myctx_search::embeddings::run_indexer;
 use myctx_search::options::SearchOptions;
 use myctx_test_database::{begin_role_tx, enroll_embeddings};
-use myctx_types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, UserId};
+use myctx_types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, RecordKind, UserId};
 use serde_json::{Value, json};
 use sqlx::{Connection as _, Executor as _, PgConnection, PgPool};
 use tokio::net::TcpListener;
@@ -437,6 +437,78 @@ pub async fn edited_text(env: &StoreFixture) -> Result<()> {
     .fetch_all(db)
     .await?;
     assert_eq!(chunks, [(0, 0, 3)]);
+    Ok(())
+}
+
+/// Nobody may have the text indexed any more after `change`, which happens during its first request of two. A document
+/// is in a circle, and a file in the space of Alice.
+pub async fn no_longer_allowed(
+    env: &StoreFixture,
+    kind: RecordKind,
+    change: &'static str,
+) -> Result<()> {
+    let db = &env.ephemeral_admin_pool;
+    enroll_embeddings(db, env.alice_id.as_uuid()).await?;
+    sqlx::raw_sql(
+        "INSERT INTO context.circles (name) VALUES ('family'), ('club');
+         INSERT INTO context.circle_members (circle, user_id, role)
+           SELECT c.name, u.id, 'write' FROM context.circles c, context.users u;
+         INSERT INTO context.embedding_circles (circle, include_files) VALUES ('family', true)",
+    )
+    .execute(db)
+    .await?;
+    let model = registered_model(env).await?;
+    // Ten parts.
+    let text = "x".repeat(14_000);
+    let allowed: &[usize] = match kind {
+        RecordKind::Document => {
+            let mut tx = begin_role_tx(db, "myctx_user", env.alice_id).await?;
+            sqlx::query("SELECT context.add_record('document', 'family', 'Long', $1)")
+                .bind(&text)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            &[8]
+        }
+        RecordKind::File => {
+            env.add_file("long.pdf", &[&text]).await?;
+            // First its name.
+            &[1, 8]
+        }
+    };
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let requests = sent.clone();
+    let app = Router::new().route(
+        "/embeddings",
+        post({
+            let db = db.clone();
+            move |Json(body): Json<Value>| async move {
+                let texts = body["input"].as_array().map_or(0, Vec::len);
+                requests.lock().await.push(texts);
+                if texts == 8 {
+                    sqlx::raw_sql(change)
+                        .execute(&db)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+                let data: Vec<_> = (0..texts)
+                    .map(|index| json!({"index": index, "embedding": [1, 0, 0]}))
+                    .collect();
+                Ok::<_, String>(Json(json!({ "data": data })))
+            }
+        }),
+    );
+    let done = "SELECT NOT EXISTS (SELECT FROM context.embedding_work)";
+    index_until(env, model, app, done).await?;
+
+    assert_eq!(*sent.lock().await, allowed, "the rest was sent");
+    let (failed, saved): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT failed_passes FROM context.embedding_models),
+                (SELECT count(*) FROM context.record_chunks WHERE end_char > 100)",
+    )
+    .fetch_one(db)
+    .await?;
+    assert_eq!((failed, saved), (0, 0));
     Ok(())
 }
 

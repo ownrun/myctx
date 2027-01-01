@@ -236,13 +236,16 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION mcp.finish_embedding_work(uuid, integer) TO myctx_mcp;
 
--- The record of a lease. A sensitive one has no text and no pages to read, so it never goes to a model.
+-- The record of a lease, as long as it may go to a model. The worker asks before each request, because meanwhile the
+-- person or the circle can leave semantic search, or the record can change. A sensitive one never goes to a model.
 CREATE FUNCTION context.embedding_work_record(ticket uuid) RETURNS uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT w.record_id FROM context.embedding_work w JOIN context.records r ON r.id=w.record_id
     WHERE w.lease=ticket AND current_setting('myctx.actor',true)='embedding-worker'
       AND context.has_scope('context:read') AND context.my_record_access(w.record_id)>=2
-      AND NOT r.sensitive
+      AND NOT r.sensitive AND NOT ('no-embed'=ANY(r.tags))
+      AND CASE r.kind WHEN 'file' THEN r.archived_at IS NULL AND context.file_embedding_access(r.space)>=2
+          ELSE context.embedding_access(r.space)>=2 END
 $$;
 GRANT EXECUTE ON FUNCTION context.embedding_work_record(uuid) TO myctx_user;
 
@@ -259,8 +262,7 @@ BEGIN
     PERFORM FROM context.records WHERE id=context.embedding_work_record(ticket) FOR SHARE;
     PERFORM 1 FROM context.record_pages p
     JOIN context.record_versions f ON f.id=p.version_id JOIN context.records d ON d.id=p.record_id
-    WHERE d.id=context.embedding_work_record(ticket) AND d.archived_at IS NULL AND f.replaced_at IS NULL
-      AND context.file_embedding_access(d.space)>=2 AND NOT ('no-embed'=ANY(d.tags))
+    WHERE d.id=context.embedding_work_record(ticket) AND f.replaced_at IS NULL
       AND f.id=attachment AND p.extractor=ver AND p.page_no=page
     FOR SHARE OF p;
     RETURN FOUND;

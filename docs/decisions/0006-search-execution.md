@@ -469,8 +469,10 @@ The passages before the refused request are saved first, so they are not sent ag
 share or a move makes the job due earlier.
 
 **What if access or content changes?** A new edit cancels the old claim, and
-so does marking a record as sensitive. The worker checks its claim before each
-request to the encoder, so the rest of such a text is not sent.
+so does marking a record as sensitive. Before each request to the encoder, the
+worker asks PostgreSQL whether its claim still holds and the text may still go
+there. So the rest of a text is also not sent after the person or the circle
+leaves semantic search.
 Before publishing, recheck live permissions, the version, and the title and
 text. Lock a page of a file before the final
 claim check because extracted text can change under the same checksum.

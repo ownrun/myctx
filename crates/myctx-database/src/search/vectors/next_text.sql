@@ -5,10 +5,7 @@ WITH job AS MATERIALIZED (
     FROM context.records r
     JOIN context.record_texts t ON t.record_id=r.id
     JOIN context.record_versions v ON v.record_id=r.id AND v.replaced_at IS NULL
-    WHERE r.id=(SELECT context.embedding_work_record($1)) AND (r.kind='document' OR r.archived_at IS NULL)
-      AND CASE r.kind WHEN 'file' THEN context.file_embedding_access(r.space)
-          ELSE context.embedding_access(r.space) END >= 2
-      AND context.my_record_access(r.id)>=2 AND NOT ('no-embed'=ANY(r.tags))
+    WHERE r.id=(SELECT context.embedding_work_record($1))
       AND to_regtype('public.vector') IS NOT NULL
 ), pages AS (
     SELECT id,version_id,0 AS extractor,0 AS page_no,title,body FROM job

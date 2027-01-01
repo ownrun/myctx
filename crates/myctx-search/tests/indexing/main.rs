@@ -10,7 +10,7 @@ use myctx_database::db::DbPools;
 use myctx_database::records::sensitive::set_sensitive;
 use myctx_database::{Caller, Database};
 use myctx_test_database::{add_file, begin_role_tx, isolated, new_data_key};
-use myctx_types::{EffectiveScopes, UserId};
+use myctx_types::{EffectiveScopes, RecordKind, UserId};
 use rstest::rstest;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -103,6 +103,39 @@ async fn no_model_gets_sensitive_records(#[case] local: bool) -> Result<()> {
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn an_edit_during_a_request_replaces_its_vectors() -> Result<()> {
     with_store(publication::edited_text).await
+}
+
+#[rstest]
+#[case::person_opted_out(RecordKind::Document, "DELETE FROM context.embedding_users")]
+#[case::circle_opted_out(RecordKind::Document, "DELETE FROM context.embedding_circles")]
+#[case::access_lost(
+    RecordKind::Document,
+    "UPDATE context.circle_members SET role = 'read' WHERE circle = 'family'"
+)]
+#[case::deleted(
+    RecordKind::Document,
+    "UPDATE context.records SET deleted_at = now(), purge_at = now() + interval '1 day' WHERE title = 'Long'"
+)]
+#[case::moved(
+    RecordKind::Document,
+    "UPDATE context.records SET space = 'club' WHERE title = 'Long'"
+)]
+#[case::person_opted_out_with_files(RecordKind::File, "DELETE FROM context.embedding_users")]
+#[case::files_opted_out(
+    RecordKind::File,
+    "UPDATE context.embedding_users SET include_files = false"
+)]
+#[case::file_moved(
+    RecordKind::File,
+    "UPDATE context.records SET space = 'club' WHERE title = 'long.pdf'"
+)]
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn the_rest_of_a_text_is_not_sent_after(
+    #[case] kind: RecordKind,
+    #[case] change: &'static str,
+) -> Result<()> {
+    with_store(async |env| publication::no_longer_allowed(env, kind, change).await).await
 }
 
 #[rstest]
