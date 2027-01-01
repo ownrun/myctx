@@ -224,12 +224,15 @@ async fn raw_upload(
 
     let (body, progress) = track_progress(body);
     let input = LinkBody::raw(&headers, query, body)?;
-    let _permit = transfers.acquire().await?;
+    // The link comes first, as in `post_upload_file`. The reservation gives it back if no place becomes free.
     let reservation = transfers.reserve_upload(tok).await?;
 
     let result = reservation
         .run_with_progress(
-            upload_from_link(transfers, database, &reservation, input),
+            async {
+                let _permit = transfers.acquire().await?;
+                upload_from_link(transfers, database, &reservation, input).await
+            },
             progress,
         )
         .await?;

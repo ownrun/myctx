@@ -202,7 +202,7 @@ const HIDDEN: &str = "An internal server error occurred.";
     "Database busy; please retry shortly.",
     "pool timed out"
 )]
-#[case::no_column(sqlx::Error::ColumnNotFound("title".into()), ErrorCode::InternalError, HIDDEN, "title")]
+#[case::no_column(sqlx::Error::ColumnNotFound("title".into()), ErrorCode::InternalError, HIDDEN, "no such column")]
 #[case::column(
     sqlx::Error::ColumnDecode { index: "title".into(), source: "horse".into() },
     ErrorCode::InternalError,
@@ -229,6 +229,15 @@ fn the_log_says_what_the_answer_leaves_out(
     logs.read_to_string(&mut log)?;
     assert!(log.contains(logged), "{log}");
     assert_eq!(log.is_empty(), logged.is_empty(), "{log}");
-    assert!(!log.contains("horse"), "{log}");
+    let debug = format!("{mapped:?}");
+    let passed_on = format!("{debug} {:#}", anyhow::Error::from(mapped));
+    assert!(
+        passed_on.contains(logged) || code != ErrorCode::InternalError,
+        "{passed_on}"
+    );
+    assert!(
+        !format!("{log}{passed_on}").contains("horse"),
+        "{log}{passed_on}"
+    );
     Ok(())
 }

@@ -125,15 +125,20 @@ pub(crate) fn from_sqlx(err: sqlx::Error) -> ServiceError {
             tracing::error!("database connection pool timed out");
             ServiceError::Unavailable("Database busy; please retry shortly.".to_string())
         }
-        // Without the source of a decode error, because it can contain a value.
-        sqlx::Error::ColumnNotFound(column) | sqlx::Error::ColumnDecode { index: column, .. } => {
-            tracing::error!(%column, "cannot read a column");
-            ServiceError::Database(err.into())
+        // Our query or the schema is wrong, for each row.
+        sqlx::Error::ColumnNotFound(column) => {
+            tracing::error!(%column, "the result has no such column");
+            ServiceError::Database(format!("the result has no such column: {column}").into())
         }
-        // Also without their source.
+        // The source of the next errors can contain a value, so it is neither in the log nor in the answer.
+        sqlx::Error::ColumnDecode { index: column, .. } => {
+            tracing::error!(%column, "cannot read a column");
+            ServiceError::Database(format!("cannot read column {column}").into())
+        }
         sqlx::Error::Decode(_) | sqlx::Error::Encode(_) => {
-            tracing::error!("cannot convert a value from or for the database");
-            ServiceError::Database(err.into())
+            let problem = "cannot convert a value from or for the database";
+            tracing::error!("{problem}");
+            ServiceError::Database(problem.into())
         }
         _ => {
             tracing::error!(error = %err, "unexpected database error");
