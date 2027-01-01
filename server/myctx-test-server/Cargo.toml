@@ -17,7 +17,6 @@ jiff = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-age-keys = { workspace = true }
 myctx-blobs = { workspace = true }
-myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
 myctx-connector-api = { workspace = true }
 myctx-connector-bitwarden = { workspace = true }

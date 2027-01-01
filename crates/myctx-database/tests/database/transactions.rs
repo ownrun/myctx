@@ -270,10 +270,7 @@ async fn the_pools_use_both_time_limits_of_their_options() -> Result<()> {
                 (pools.begin_read_tx(&person).await?, expected),
                 (pools.begin_old_contents_read_tx(&person).await?, "47s"),
             ] {
-                assert_eq!(
-                    seen(&mut tx).await?.last().map(String::as_str),
-                    Some(expected)
-                );
+                assert_eq!(seen(&mut tx).await?[9..], ["on", expected]);
                 let quotas: String = sqlx::query_scalar("SELECT current_setting('myctx.quotas')")
                     .fetch_one(&mut *tx)
                     .await?;
@@ -359,9 +356,9 @@ async fn a_connection_keeps_nothing_for_its_next_user() -> Result<()> {
             quotas: None,
         })
         .await?;
-        let left = async || -> Result<(String, String)> {
+        let left = async || -> Result<(i32, String, String)> {
             Ok(sqlx::query_as(
-                "SELECT current_user::text, coalesce(current_setting('myctx.actor', true), '')",
+                "SELECT pg_backend_pid(), current_user::text, coalesce(current_setting('myctx.actor', true), '')",
             )
             .fetch_one(pools.system())
             .await?)

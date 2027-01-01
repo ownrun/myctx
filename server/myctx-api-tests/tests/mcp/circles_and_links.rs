@@ -960,27 +960,6 @@ pub async fn mcp_uploads(
     )
     .await?;
 
-    // Count distinct prepared statements on the same connection. Full read scope
-    // must not add a document title lookup to the privilege and parent checks.
-    {
-        use myctx_database::records::files::place::PlaceRequest;
-        use sqlx::Connection as _;
-
-        let mut tx = env.begin_user_tx(env.alice_id).await?;
-        tx.clear_cached_statements().await?;
-        let place = PlaceRequest {
-            attach_to: Some(myctx_types::RecordUuid::parse(&up_document_id)?),
-            ..PlaceRequest::default()
-        };
-        place.resolve_in_tx(&mut tx).await?;
-        let statements = tx.cached_statements_size();
-        assert!(
-            (1..=2).contains(&statements),
-            "unexpected upload preflight statement count: {statements}"
-        );
-        tx.rollback().await?;
-    }
-
     // 11.1 `upload_file` with `content_text`
     let text_payload = "Hello from MCP direct upload!\nLine 2 with UTF-8: привет.";
     let up_txt = env

@@ -13,7 +13,6 @@ use futures_util::FutureExt as _;
 use http::{StatusCode, header};
 use myctx_age_keys::AgeIdentities;
 use myctx_blobs::BlobStore;
-use myctx_caller::Caller;
 use myctx_config::stores::open_registry;
 use myctx_config::{Config, RuntimeSecrets};
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
@@ -22,7 +21,6 @@ use myctx_database::auth::audit::{AuthAuditAction, NewAuthAuditEvent};
 use myctx_database::auth::sessions::{CsrfSecret, NewWebSession, create_web_session};
 use myctx_database::db::DbPools;
 use myctx_database::options::DatabaseUrl;
-use myctx_database::tx::UserTx;
 use myctx_embeddings::EmbeddingProvider;
 use myctx_identity::{OAuthState, SessionToken};
 use myctx_schema::open_data_key;
@@ -35,8 +33,8 @@ use myctx_test_database::{
 };
 use myctx_transfers::FilesState;
 use myctx_types::{
-    BlobPutResult, BlobRef, EffectiveScopes, EmbeddingProfile, FILE_EXTRACTOR_VERSION, RecordUuid,
-    Sha256Hex, StoreId, UserId,
+    BlobPutResult, BlobRef, EmbeddingProfile, FILE_EXTRACTOR_VERSION, RecordUuid, Sha256Hex,
+    StoreId, UserId,
 };
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
@@ -508,14 +506,18 @@ allowed_private_hosts = ["127.0.0.1"]
     }
 
     /// Work for a person on a connection of the administrator, so that a test can go back to it with `RESET ROLE`.
-    pub async fn begin_user_tx(&self, user_id: UserId) -> Result<UserTx> {
-        let timeout = Duration::from_secs(30);
-        let admin = &self.ephemeral_admin_pool;
-        let pools = DbPools::from_pools(admin.clone(), admin.clone(), timeout, timeout);
-        let scopes = EffectiveScopes::console_full().for_background();
-        #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
-        let caller = Caller::new(user_id, scopes, "console-ui");
-        Ok(pools.begin_write_tx(&caller).await?)
+    #[expect(
+        clippy::disallowed_types,
+        reason = "a test can change its role on the way"
+    )]
+    pub async fn begin_user_tx(
+        &self,
+        user_id: UserId,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+        let mut tx = begin_role_tx(&self.ephemeral_admin_pool, "myctx_user", user_id).await?;
+        tx.execute("SET LOCAL myctx.actor = 'console-ui'; SET LOCAL lock_timeout = '2s'")
+            .await?;
+        Ok(tx)
     }
 
     /// Add a document through the function of the database, as the console does.

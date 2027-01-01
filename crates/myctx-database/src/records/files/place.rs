@@ -500,7 +500,14 @@ async fn require_edit(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use myctx_test_database::{begin_role_tx, isolated};
+    use myctx_types::{EffectiveScopes, UserId};
+    use sqlx::Connection as _;
+
     use super::*;
+    use crate::db::DbPools;
 
     #[test]
     fn the_log_gets_no_text_of_a_person() -> anyhow::Result<()> {
@@ -521,5 +528,36 @@ mod tests {
         assert!(logged.contains(&document.to_string()), "{logged}");
         assert!(!logged.to_lowercase().contains("secret"), "{logged}");
         Ok(())
+    }
+
+    /// The title of the document must not be looked up in a query of its own.
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18"]
+    async fn the_place_on_a_document_needs_two_queries() -> anyhow::Result<()> {
+        isolated(async |db| {
+            let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
+            let mut tx = begin_role_tx(&db.admin, "myctx_user", alice).await?;
+            let document: uuid::Uuid =
+                sqlx::query_scalar("SELECT context.add_record('document', 'alice', 'Trip')")
+                    .fetch_one(&mut *tx)
+                    .await?;
+            tx.commit().await?;
+            let time = Duration::from_secs(10);
+            let pools = DbPools::from_pools(db.admin.clone(), db.admin.clone(), time, time);
+            #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+            let caller = Caller::new(alice, EffectiveScopes::console_full(), "test");
+
+            let mut tx = pools.begin_read_tx(&caller).await?;
+            tx.clear_cached_statements().await?;
+            let place = PlaceRequest {
+                attach_to: Some(RecordUuid::from_non_nil(document)?),
+                ..PlaceRequest::default()
+            };
+            place.resolve_in_tx(&mut tx).await?;
+            let queries = tx.cached_statements_size();
+            assert!((1..=2).contains(&queries), "{queries} queries");
+            Ok(())
+        })
+        .await
     }
 }

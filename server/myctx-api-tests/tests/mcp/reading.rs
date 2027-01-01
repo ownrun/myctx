@@ -3,11 +3,14 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use http::StatusCode;
+use myctx_caller::Caller;
 use myctx_database::Database;
-use myctx_database::records::files::{load_document_files, load_file_in_tx};
-use myctx_database::search::catalog;
+use myctx_database::access::MemberOrder;
+use myctx_database::records::documents::{DocumentLookup, GetDocumentParams, get_document_detail};
+use myctx_database::records::files::load_file;
 use myctx_database::search::documents::SearchDocumentsQuery;
-use myctx_database::search::lists::{ListQuery, RecordFilter, browse_in_tx};
+use myctx_database::search::lists::{ListQuery, RecordFilter};
+use myctx_database::search::orientation::orientation;
 use myctx_search::Search;
 use myctx_search::documents::query_search_documents;
 use myctx_search::lists::list_records;
@@ -17,7 +20,6 @@ use myctx_types::{
     FileKind, RecordKind, RecordUuid, UserId,
 };
 use serde_json::{Value, json};
-use sqlx::Executor;
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
@@ -562,9 +564,14 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     };
     let file = add(env, env.alice_id, file).await?;
     // The server asks for `context:read` at sign-in unless it is configured otherwise.
-    let mut tx = env.begin_user_tx(env.alice_id).await?;
-    tx.execute("SET LOCAL myctx.scopes = 'vault:read'").await?;
-    let opened = load_file_in_tx(&mut tx, file.into(), None, &env.keys)
+    env.tool_ok(&env.alice_jwt()?, "orient", json!({})).await?;
+    let agents = env.alice_web().await?.get_json("/api/agents").await?;
+    let agent = AgentId::try_new(json_str(&agents[0], "id")?)?;
+    let scopes =
+        EffectiveScopes::from_scopes([AuthScope::VaultRead])?.with_agent(Some(agent.clone()));
+    let files_only = crate::alice_with(env, scopes);
+    let database = Database::new(env.pools.clone(), env.keys.clone(), 3);
+    let opened = load_file(&database, &files_only, file.into(), None)
         .await?
         .context("the file")?;
     assert_eq!(
@@ -578,25 +585,15 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
         "Bilby salary"
     );
     assert!(opened.attached_to.is_empty());
-    let (tags, _) = catalog::load_catalog(&mut tx, None, 10).await?;
+    let tags = orientation(&database, &files_only, None, 10).await?.tags;
     let tags: Vec<_> = tags
         .iter()
         .map(|row| (row.tag.as_str(), row.document_count, row.file_count))
         .collect();
     assert_eq!(tags, [("(untagged)", 0, 1)], "tags of documents");
-    tx.rollback().await?;
 
     // It finds the file, also by its text, and nothing of the document.
-    let search = Search::new(
-        Arc::default(),
-        Database::new(env.pools.clone(), env.keys.clone(), 3),
-    );
-    env.tool_ok(&env.alice_jwt()?, "orient", json!({})).await?;
-    let agents = env.alice_web().await?.get_json("/api/agents").await?;
-    let agent = AgentId::try_new(json_str(&agents[0], "id")?)?;
-    let scopes =
-        EffectiveScopes::from_scopes([AuthScope::VaultRead])?.with_agent(Some(agent.clone()));
-    let files_only = crate::alice_with(env, scopes);
+    let search = Search::new(Arc::default(), database);
     for (query, file_type, expected) in [
         (None, None, 1),
         (None, Some(FileKind::Pdf), 1),
@@ -801,39 +798,6 @@ pub async fn many_files(env: &TestServer) -> Result<()> {
     let search = json!({ "document_id": document, "limit": 1 });
     let on = env.search_records(&jwt, search).await?;
     assert_eq!(on["records"][0]["attached_to"][0]["id"], json!(document));
-    Ok(())
-}
-
-/// A list checks the access once and reads the texts of one page, however many records there are.
-pub async fn lists_read_one_page(env: &TestServer) -> Result<()> {
-    let mut tx = env.begin_user_tx(env.alice_id).await?;
-    sqlx::query(
-        "SELECT context.add_record('document', $1, 'Note ' || n) FROM generate_series(1, 300) n",
-    )
-    .bind(&env.alice_space)
-    .execute(&mut *tx)
-    .await?;
-    tx.execute("RESET ROLE; SET LOCAL track_functions = 'all'; SET LOCAL ROLE myctx_user")
-        .await?;
-    let calls = "SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_xact_user_functions
-                 WHERE funcname IN ('my_record_access', 'may_read', 'person_name', 'record_key')";
-    let before: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
-    let list = ListQuery {
-        filter: RecordFilter {
-            space: Some(env.alice_space.clone()),
-            ..RecordFilter::default()
-        },
-        limit: 10,
-        ..ListQuery::default()
-    };
-    assert_eq!(browse_in_tx(&mut tx, list).await?.rows.len(), 10);
-    let after: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
-    // Each of the four once or twice for a row that is shown.
-    assert!(
-        (1..=100).contains(&(after - before)),
-        "{} calls",
-        after - before
-    );
     Ok(())
 }
 
@@ -1107,9 +1071,18 @@ pub async fn lists_hide_sensitive_descriptions(env: &TestServer) -> Result<()> {
         );
     }
     // The console shows a hidden one like an empty one, but the server knows the difference.
-    let mut tx = env.begin_user_tx(env.bob_id).await?;
-    let (mut files, _) = load_document_files(&mut tx, trip).await?;
-    tx.rollback().await?;
+    let database = Database::new(env.pools.clone(), env.keys.clone(), 3);
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+    let caller = Caller::new(env.bob_id, EffectiveScopes::console_full(), "test");
+    let params = GetDocumentParams {
+        lookup: DocumentLookup::ById(trip),
+        body_offset: 0,
+        max_body_chars: 100,
+        requested_version: None,
+        member_order: MemberOrder::UsernameAsc,
+        include_links: false,
+    };
+    let mut files = get_document_detail(&database, &caller, params).await?.files;
     files.sort_unstable_by(|a, b| a.filename.cmp(&b.filename));
     let descriptions: Vec<_> = files
         .iter()

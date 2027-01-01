@@ -483,11 +483,6 @@ async fn pages_and_versions() -> Result<()> {
 }
 
 #[tokio::test]
-async fn lists_read_one_page() -> Result<()> {
-    with_server(async |env| reading::lists_read_one_page(env).await).await
-}
-
-#[tokio::test]
 async fn lists_hide_sensitive_descriptions() -> Result<()> {
     with_server(async |env| reading::lists_hide_sensitive_descriptions(env).await).await
 }

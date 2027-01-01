@@ -632,6 +632,35 @@ async fn lists(env: &StoreFixture) -> Result<()> {
     Ok(())
 }
 
+/// A list checks the access once and reads the texts of one page, however many records there are.
+pub async fn one_page(env: &StoreFixture) -> Result<()> {
+    let mut tx = env.begin_vault_tx().await?;
+    tx.execute("SELECT context.add_record('document', 'alice', 'Note ' || n) FROM generate_series(1, 300) n")
+        .await?;
+    tx.execute("RESET ROLE; SET LOCAL track_functions = 'all'; SET LOCAL ROLE myctx_user")
+        .await?;
+    let calls = "SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_xact_user_functions
+                 WHERE funcname IN ('my_record_access', 'may_read', 'person_name', 'record_key')";
+    let before: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
+    let list = ListQuery {
+        filter: RecordFilter {
+            space: Some("alice".into()),
+            ..RecordFilter::default()
+        },
+        limit: 10,
+        ..ListQuery::default()
+    };
+    assert_eq!(browse_in_tx(&mut tx, list).await?.rows.len(), 10);
+    let after: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
+    // Each of the four once or twice for a row that is shown.
+    assert!(
+        (1..=100).contains(&(after - before)),
+        "{} calls",
+        after - before
+    );
+    Ok(())
+}
+
 // What belongs to one document, and a document with a key, does not check the access to every other record.
 async fn one_document(env: &StoreFixture) -> Result<()> {
     let mut tx = env.begin_vault_tx().await?;

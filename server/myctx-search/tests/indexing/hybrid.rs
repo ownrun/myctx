@@ -9,9 +9,7 @@ use myctx_caller::Caller;
 use myctx_database::Database;
 use myctx_database::db::DbPools;
 use myctx_database::options::{DatabaseUrl, PoolOptions};
-use myctx_database::search::documents::{
-    DocumentListRow, SearchDocumentsQuery, load_search_previews,
-};
+use myctx_database::search::documents::{DocumentListRow, SearchDocumentsQuery, load_shown};
 use myctx_database::search::lists::RecordFilter;
 use myctx_embeddings::{EmbeddingDimensions, EmbeddingProvider, Endpoint, ModelName};
 use myctx_sealing::Keys;
@@ -19,7 +17,7 @@ use myctx_search::Search;
 use myctx_search::documents::query_search_documents;
 use myctx_search::embeddings::run_indexer;
 use myctx_search::options::{EmbeddingMode, SearchOptions};
-use myctx_test_database::enroll_embeddings;
+use myctx_test_database::{begin_role_tx, enroll_embeddings};
 use myctx_types::{
     AgentId, DocumentSortOrder, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION,
     PageNumber,
@@ -32,7 +30,7 @@ use tokio::sync::{Notify, watch};
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
-use crate::{StoreFixture, protect, with_store};
+use crate::{StoreFixture, with_store};
 
 fn search_with(options: SearchOptions, pools: &DbPools) -> Search {
     let database = Database::new(pools.clone(), Keys::default(), 3);
@@ -197,7 +195,7 @@ fn console_caller(env: &StoreFixture) -> Caller {
 /// An assistant of Alice that may read everything ordinary.
 async fn assistant(env: &StoreFixture) -> Result<(String, Caller)> {
     let scopes = "context:read vault:read";
-    let mut tx = env.begin_vault_tx().await?;
+    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_user", env.alice_id).await?;
     tx.execute("SET LOCAL myctx.scopes='context:read,vault:read'")
         .await?;
     let agent: String = sqlx::query_scalar(
@@ -226,8 +224,8 @@ async fn seed_files(env: &StoreFixture, model: &str) -> Result<[Uuid; 3]> {
     let secret = env.add_file("secret.pdf", &["hidden page"]).await?;
     let scan = env.add_file("scan.pdf", &[]).await?;
     let name = env.add_file("name.pdf", &[]).await?;
-    let mut tx = env.begin_vault_tx().await?;
-    protect(&mut tx, secret, 1).await?;
+    env.protect(secret, 1).await?;
+    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_user", env.alice_id).await?;
     // Imported text has no pages of its own.
     sqlx::query(
         "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
@@ -311,28 +309,21 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
         );
 
         let (_, reader) = assistant(env).await?;
-        let mut hits = query_search_documents(&index, &reader, search_query("nebula", 9), 0..0)
+        let hits = query_search_documents(&index, &reader, search_query("nebula", 9), 0..0)
             .await?
             .rows;
         assert_eq!(ids(&hits), [report, scan, name]);
 
         // The passage is read later than the vector. A change in between leaves it out.
-        let mut tx = env.begin_vault_tx().await?;
-        protect(&mut tx, scan, 1).await?;
+        env.protect(scan, 1).await?;
+        let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_user", env.alice_id).await?;
         sqlx::query("SELECT context.save_record($1, 1, NULL, NULL, p_title => 'other.pdf')")
             .bind(name)
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        let previews = env
-            .pools
-            .with_read_tx(&reader, |tx| {
-                Box::pin(async move {
-                    load_search_previews(tx, &mut hits, Some("nebula")).await?;
-                    Ok(hits)
-                })
-            })
-            .await?;
+        let database = Database::new(env.pools.clone(), Keys::default(), 3);
+        let previews = load_shown(&database, &reader, hits, 0..3, Some("nebula".into())).await?;
         let excerpts: Vec<_> = previews
             .iter()
             .map(|hit| (hit.excerpt.as_deref(), hit.snippet.as_deref()))
@@ -450,7 +441,7 @@ async fn check_revocation(
         [article, retained]
     );
 
-    let mut tx = env.begin_vault_tx().await?;
+    let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_user", env.alice_id).await?;
     let revoke = async {
         tokio::time::timeout(Duration::from_secs(5), gate.started.notified())
             .await

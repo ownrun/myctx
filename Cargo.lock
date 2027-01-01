@@ -3677,7 +3677,6 @@ dependencies = [
  "jsonwebtoken",
  "myctx-age-keys",
  "myctx-blobs",
- "myctx-caller",
  "myctx-config",
  "myctx-connector-api",
  "myctx-connector-bitwarden",
