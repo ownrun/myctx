@@ -1,7 +1,10 @@
 //! Sync one connected account that the caller has claimed.
 
+use std::time::Duration;
+
 use anyhow::{Context, Result};
-use myctx_connector_api::{ConnectorError, Draft, Found};
+use myctx_connector_api::{ConnectorError, Draft};
+use myctx_connector_imap::{FIND_NEW_TIMEOUT, Found};
 use myctx_database::auth::users::find_enabled_user;
 use myctx_database::connected_accounts::audit::ConnectedAccountAuditAction;
 use myctx_database::connected_accounts::imports::{
@@ -13,14 +16,14 @@ use myctx_database::connected_accounts::syncs::{
 use myctx_database::records::quotas::UploadTarget;
 use myctx_database::{Caller, ServiceError};
 use myctx_types::{
-    AuthScope, ConnectedAccountName, ConnectedAccountUuid, EffectiveScopes, SpaceName, SyncPart,
-    UserId, Username,
+    AuthScope, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, EffectiveScopes,
+    SpaceName, SyncPart, UserId, Username,
 };
 use serde_json::Value;
 
 use crate::accounts::{ConnectedAccountRecord, get_user_connected_account, open_login};
 use crate::error::ConnectedAccountError;
-use crate::sync::claim::{SYNC_TIMEOUT, SyncClaim};
+use crate::sync::claim::SyncClaim;
 use crate::sync::{ConnectedAccountSyncEngine, SyncAuditContext};
 
 /// Summary returned after syncing one connected account.
@@ -36,6 +39,9 @@ pub struct SyncOutcome {
     pub skipped_filtered: u32,
     pub skipped_oversized: u32,
 }
+
+/// For all folders together. Longer than the search in one of them, so that what it found until then still gets saved.
+pub(super) const SYNC_TIMEOUT: Duration = Duration::from_secs(FIND_NEW_TIMEOUT.as_secs() + 120);
 
 /// The app that the history shows for a sync.
 const SYNC_ACTOR: &str = "email-sync";
@@ -58,6 +64,10 @@ pub(super) fn sync_caller(owner: UserId) -> Result<Caller> {
 }
 
 impl ConnectedAccountSyncEngine {
+    pub fn can_sync(&self, kind: ConnectorKind) -> bool {
+        self.connections.systems.mail(kind).is_some()
+    }
+
     /// The connected account as it is now, because it can have changed since the caller saw it.
     pub(super) async fn load_claimed(&self, claim: &SyncClaim) -> Result<ConnectedAccountRecord> {
         let caller = sync_caller(claim.owner)?;
@@ -178,9 +188,10 @@ impl ConnectedAccountSyncEngine {
         connected_account: &ConnectedAccountRecord,
         owner_username: &Username,
     ) -> Result<SyncOutcome> {
-        let finder = self
-            .system(connected_account.kind)?
-            .finds_new()
+        let mailbox = self
+            .connections
+            .systems
+            .mail(connected_account.kind)
             .context("this connected account has no sync")?;
         let login = open_login(connected_account, &self.keys)?;
         let connection = self.connection(connected_account, &login);
@@ -201,7 +212,7 @@ impl ConnectedAccountSyncEngine {
             let mut place = get_place(&self.pools, caller, connected_account.id, part)
                 .await
                 .with_context(|| format!("failed reading cursor for folder {part:?}"))?;
-            let news = finder.find_new(&connection, part, place.as_ref()).await?;
+            let news = mailbox.find_new(&connection, part, place.as_ref()).await?;
 
             outcome.skipped_oversized = outcome
                 .skipped_oversized

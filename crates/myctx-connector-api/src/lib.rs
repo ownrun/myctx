@@ -3,9 +3,9 @@
 //! Never knows: Any single system.
 //!
 //! A [`Connector`] knows one kind of system, such as mailboxes. For each call it gets a [`Connection`]: the settings
-//! and the login of one connected account. What only some systems can do is a trait of its own, such as [`Items`],
-//! [`FindsNew`] or [`Passwords`], and the connector says which of them it has. None of them
-//! changes something in the other system.
+//! and the login of one connected account. What only some systems can do is a trait of its own: [`Items`] or
+//! [`Passwords`]. What only a mailbox can do is not here but in `myctx-connector-imap`, such as to find new mails for a
+//! sync. Nothing here changes something in the other system.
 //!
 //! A connector never gets a text that we saved, and it saves nothing in myctx itself. An item becomes a document
 //! through the [`Draft`] that it returns. Nothing of a password manager becomes one.
@@ -16,7 +16,6 @@ mod draft;
 mod error;
 mod items;
 mod login;
-mod news;
 mod passwords;
 mod settings;
 
@@ -29,7 +28,6 @@ pub use items::{
     Preview, Query, Wish,
 };
 pub use login::Login;
-pub use news::{FIND_NEW_TIMEOUT, FindsNew, Found, NewItem, News};
 pub use passwords::{
     Answer, Approval, PasswordItem, PasswordItemKind, PasswordList, Passwords, Revealed,
     RevealedSecret, SecretInfo, SignIn, Started, WantedSecret,

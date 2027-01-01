@@ -339,6 +339,16 @@ async fn sync_after_deleting() -> Result<()> {
 }
 
 #[tokio::test]
+async fn sync_goes_on_where_it_stopped() -> Result<()> {
+    with_server(async |env| imports::sync_goes_on_where_it_stopped(env).await).await
+}
+
+#[tokio::test]
+async fn a_failed_sync_points_to_the_last_error() -> Result<()> {
+    with_server(async |env| imports::a_failed_sync_points_to_the_last_error(env).await).await
+}
+
+#[tokio::test]
 async fn items_of_deleted_records() -> Result<()> {
     with_server(async |env| imports::items_of_deleted_records(env).await).await
 }

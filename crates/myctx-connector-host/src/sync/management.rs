@@ -17,11 +17,6 @@ pub struct TestFailure {
 }
 
 impl ConnectedAccountSyncEngine {
-    pub fn can_sync(&self, kind: ConnectorKind) -> bool {
-        self.system(kind)
-            .is_ok_and(|system| system.finds_new().is_some())
-    }
-
     /// Whether a sync with these settings adds files. The files of a connected account that never syncs come only with an import.
     pub fn sync_adds_files(&self, kind: ConnectorKind, settings: &Settings) -> bool {
         settings.saves_files && self.can_sync(kind)

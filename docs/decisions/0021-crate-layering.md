@@ -4,7 +4,7 @@
 
 **Changed on 2026-12-31:** each outside system, such as PostgreSQL or the file store, has one crate, and only this crate talks to it. Before, each topic had a crate with queries of its own.
 
-**Changed on 2027-01-01:** what only a mailbox can do is no longer a trait. `myctx-connector-host` calls `myctx-connector-imap` for it. [2.9](#traits) says why. This is not built yet.
+**Changed on 2027-01-01:** what only a mailbox can do is no longer a trait. `myctx-connector-host` calls `myctx-connector-imap` for it. [2.9](#traits) says why.
 
 ## 1. Goal
 
@@ -340,7 +340,7 @@ says what assistants may do with connected accounts.
 | Read a thread, archive and move back, save a draft, find new mail | A direct call to `myctx-connector-imap` | Mailboxes |
 
 - **Why:** a trait helps if several systems are behind it, or if a test has to replace one. On the server, only the mailbox
-  has `Threads`, `Moves`, `SavesDrafts` and `FindsNew`, and the tests of mail replace the connection to the mail server, not the connector.
+  had `Threads`, `Moves`, `SavesDrafts` and `FindsNew`, and the tests of mail replace the connection to the mail server, not the connector.
   `Passwords` also has only Bitwarden behind it today. It stays, because its steps are the same for every password manager, and the
   tests replace the vault.
 - **What gets simpler:** of eight traits, three stay, and `Usernames` becomes a part of `Connector`. A reader gets from the host directly

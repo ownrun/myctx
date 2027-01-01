@@ -6,7 +6,8 @@ use rstest::rstest;
 use super::*;
 use crate::place::{ImapUid, ImapUidValidity};
 use crate::{
-    FetchedMessage, FolderFetchResult, ImapSearchHit, ImapSearchResult, LiveImapTransport,
+    FetchedMessage, FolderFetchResult, ImapCursor, ImapSearchHit, ImapSearchResult,
+    LiveImapTransport,
 };
 
 fn connected_account() -> MailConnector {

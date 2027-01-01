@@ -1,14 +1,14 @@
 pub(crate) mod drafts;
 pub(crate) mod moves;
+pub(crate) mod news;
 pub(crate) mod thread;
 
 use std::sync::Arc;
 
 use anyhow::Context as _;
 use myctx_connector_api::{
-    Asked, Connection, Connector, ConnectorError, Draft, Failure, FileInfo, FindsNew, Found,
-    ItemRef, Items, Login, NewItem, News, Page, Preview, Query, Reason, Settings, Tested, Wish,
-    Wording,
+    Asked, Connection, Connector, ConnectorError, Draft, Failure, FileInfo, ItemRef, Items, Login,
+    Page, Preview, Query, Reason, Settings, Tested, Wish, Wording,
 };
 use myctx_email::Email;
 use myctx_types::{
@@ -21,14 +21,13 @@ use serde_json::{Map, Value};
 use crate::client::ImapTransport;
 use crate::email::{
     EmailSource, Files, Mail, compute_external_key, keys_of_message, list_files,
-    prepare_email_document, prepare_email_document_for_import,
-    prepare_email_thread_document_for_import, shown_id,
+    prepare_email_document_for_import, prepare_email_thread_document_for_import, shown_id,
 };
 use crate::group::{Listed, MailItem, group_into_conversations};
 use crate::login::validate;
 use crate::place::{ImapMessageFetchRef, ImapUid, ImapUidValidity};
 use crate::search::ImapSearchRequest;
-use crate::settings::{ImapCursor, settings_of, validate_and_normalize};
+use crate::settings::{settings_of, validate_and_normalize};
 
 static WORDING: Wording = Wording {
     paused: "The mailbox is paused. Turn it on in Settings before you open its mails.",
@@ -137,10 +136,6 @@ impl Connector for MailConnector {
         login.username = username.to_owned();
         validate(&login)?;
         Login::of(&login)
-    }
-
-    fn finds_new(&self) -> Option<&dyn FindsNew> {
-        Some(self)
     }
 }
 
@@ -374,100 +369,6 @@ fn unreadable() -> ConnectorError {
 
 fn folder_of(part: &SyncPart) -> Result<ImapFolder, ConnectorError> {
     Ok(ImapFolder::try_new(part.as_ref()).map_err(ValidationError::from)?)
-}
-
-impl FindsNew for MailConnector {
-    fn find_new<'a>(
-        &'a self,
-        connection: &'a Connection<'a>,
-        part: &'a SyncPart,
-        place: Option<&'a Value>,
-    ) -> BoxFuture<'a, Result<News, ConnectorError>> {
-        Box::pin(async move {
-            let (settings, login) = open(connection)?;
-            let folder = ImapFolder::try_new(part.as_str()).map_err(ValidationError::from)?;
-            let cursor: Option<ImapCursor> = place
-                .map(|place| serde_json::from_value(place.clone()))
-                .transpose()
-                .with_context(|| format!("damaged cursor for folder {folder:?}"))?;
-            let limits = connection.limits;
-            let fetched = self
-                .transport
-                .fetch_folder(
-                    &settings,
-                    &login,
-                    &folder,
-                    cursor.as_ref(),
-                    limits.max_item_bytes,
-                    &limits.allowed_private_hosts,
-                )
-                .await
-                .with_context(|| format!("IMAP fetch failed for folder {folder:?}"))?;
-
-            let uidvalidity = fetched.uidvalidity;
-            let place_after = |last_uid| {
-                serde_json::to_value(ImapCursor {
-                    uidvalidity,
-                    last_uid,
-                })
-                .context("a place has no JSON")
-            };
-            // Without a number of the mailbox nobody knows whether the old place still counts.
-            let mut last_uid = cursor
-                .filter(|cursor| uidvalidity.is_some() && cursor.uidvalidity == uidvalidity)
-                .and_then(|cursor| cursor.last_uid);
-            let settings = Arc::new(settings);
-            let username: Arc<str> = login.username.as_str().into();
-            let items = fetched
-                .messages
-                .into_iter()
-                .map(|message| {
-                    let uid = message.uid;
-                    last_uid = last_uid.max(Some(uid));
-                    let (connected_account_id, name) = (connection.id, connection.name.clone());
-                    let (settings, username) = (settings.clone(), username.clone());
-                    let (folder, max_file_bytes) = (folder.clone(), limits.max_file_bytes);
-                    Ok(NewItem {
-                        name: format!("email UID {uid} from folder {:?}", folder.as_str()),
-                        place: place_after(last_uid)?,
-                        open: Box::new(move || {
-                            let raw = message.raw_rfc822;
-                            let Some(email) = Email::parse(&raw) else {
-                                tracing::warn!(
-                                    %connected_account_id,
-                                    %folder,
-                                    %uid,
-                                    bytes = raw.len(),
-                                    "skipping unparseable RFC 5322 email message"
-                                );
-                                return Ok(Found::Unreadable);
-                            };
-                            let files = match settings.save_attachments {
-                                true => Files::All,
-                                false => Files::No,
-                            };
-                            let parsed = Mail::of(&email, &files, max_file_bytes)?;
-                            let source = EmailSource {
-                                id: connected_account_id,
-                                name: &name,
-                                account_username: &username,
-                            };
-                            let draft = prepare_email_document(source, &folder, &settings, parsed)?;
-                            Ok(
-                                draft
-                                    .map_or(Found::Unwanted, |draft| Found::Draft(Box::new(draft))),
-                            )
-                        }),
-                    })
-                })
-                .collect::<Result<_, ConnectorError>>()?;
-            Ok(News {
-                items,
-                place: place_after(fetched.highest_seen_uid.max(last_uid))?,
-                skipped_oversized: fetched.skipped_oversized,
-            })
-        })
-    }
 }
 
 /// Parsing a big message takes long, so it must not hold up other requests.

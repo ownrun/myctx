@@ -14,7 +14,9 @@ use myctx_database::records::texts::RowSealed as _;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,
 };
-use myctx_test_server::mocks::{MAIL_WAITS, SLOW_MAIL_SERVER, WAITING_MAIL, WAITING_MAIL_SERVER};
+use myctx_test_server::mocks::{
+    GROWING, GROWN, MAIL_WAITS, SLOW_MAIL_SERVER, STUCK, WAITING_MAIL, WAITING_MAIL_SERVER,
+};
 use myctx_types::{
     ApprovalTime, ConnectedAccountEndpoint, ConnectedAccountUuid, ConnectorKind, RecordUuid,
 };
@@ -215,6 +217,104 @@ pub async fn sync_after_deleting(env: &TestServer) -> Result<()> {
     let again = alice.post_json(IMPORT, again, StatusCode::OK).await?;
     assert_ne!(again["document_id"], document["id"]);
     assert_eq!(sync().await?, (0, 0));
+    Ok(())
+}
+
+/// One of the new mails cannot be saved. The next sync goes on there and takes each mail once.
+pub async fn sync_goes_on_where_it_stopped(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let mut mailbox = mail_payload("Slips", "super-secret-app-pw", "auto");
+    mailbox["system"]["imap"]["settings"]["folders"] = json!([GROWING]);
+    let created = alice
+        .post_json("/api/connected-accounts", mailbox, StatusCode::CREATED)
+        .await?;
+    let id: ConnectedAccountUuid = json_str(&created["connected_account"], "id")?.parse()?;
+    let sync = async |grown| {
+        GROWN.store(grown, Ordering::SeqCst);
+        sqlx::query("UPDATE ingest.connected_accounts SET next_sync_at = NULL")
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
+        let done = env.sync_engine.sync_due_connected_accounts().await?;
+        let counts = done.iter().map(|one| {
+            (
+                one.fetched_messages,
+                one.imported_documents,
+                one.attached_files,
+            )
+        });
+        anyhow::Ok(counts.collect::<Vec<_>>())
+    };
+    assert_eq!(sync(3).await?, [(3, 3, 3)]);
+    assert_eq!(sync(3).await?, [(0, 0, 0)]);
+    assert_eq!(sync(4).await?, [(1, 1, 1)]);
+    // From the start again. It skips what is saved already and takes the new one.
+    sqlx::query("DELETE FROM ingest.sync_places")
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(sync(5).await?, [(5, 1, 1)]);
+
+    sqlx::raw_sql(
+        "CREATE FUNCTION context.refuse_slip_7() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'slip 7 is stuck'; END $$;
+         CREATE TRIGGER refuse_slip_7 BEFORE INSERT ON context.records
+         FOR EACH ROW WHEN (NEW.title = 'Slip 7') EXECUTE FUNCTION context.refuse_slip_7();",
+    )
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(sync(8).await?, []);
+    let (place, error): (Value, Option<String>) = sqlx::query_as(
+        "SELECT s.place, a.last_error FROM ingest.sync_places s
+         JOIN ingest.connected_accounts a ON a.id = s.connected_account_id",
+    )
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(place, json!({ "uidvalidity": 9001, "last_uid": 6 }));
+    assert!(error.is_some_and(|error| error.contains("UID 7")));
+
+    sqlx::raw_sql("DROP TRIGGER refuse_slip_7 ON context.records")
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(sync(8).await?, [(2, 2, 2)]);
+    let titles: Vec<String> = sqlx::query_scalar(
+        "SELECT r.title FROM context.records r
+         JOIN context.record_texts t ON t.record_id = r.id
+         WHERE r.external_key LIKE 'email:' || $1 || ':%'
+           AND t.body LIKE '%by Friday.'
+         ORDER BY r.title",
+    )
+    .bind(id.as_uuid().simple().to_string())
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+    let each_once: Vec<_> = (1..=8).map(|number| format!("Slip {number}")).collect();
+    assert_eq!(titles, each_once);
+    Ok(())
+}
+
+/// The answer of the other system can have private text in it, so only the connected account shows it.
+pub async fn a_failed_sync_points_to_the_last_error(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let mut mailbox = mail_payload("Stuck", "super-secret-app-pw", "auto");
+    mailbox["system"]["imap"]["settings"]["folders"] = json!([STUCK]);
+    let created = alice
+        .post_json("/api/connected-accounts", mailbox, StatusCode::CREATED)
+        .await?;
+    let id = json_str(&created["connected_account"], "id")?;
+    let failed = alice
+        .expect_err(
+            Method::POST,
+            &format!("/api/connected-accounts/{id}/sync"),
+            Some(json!({})),
+            StatusCode::BAD_GATEWAY,
+            "connected_account_failed",
+        )
+        .await?
+        .to_string();
+    assert!(failed.contains("Look at the last error"), "{failed}");
+    assert!(!failed.contains("stuck"), "{failed}");
+    let saved: String = sqlx::query_scalar("SELECT last_error FROM ingest.connected_accounts")
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert!(saved.contains("the folder is stuck"), "{saved}");
     Ok(())
 }
 

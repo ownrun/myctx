@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -325,6 +325,39 @@ fn connects() {
 /// A sync of this folder never ends.
 pub const NO_ANSWER: &str = "No answer";
 
+/// The server refuses a sync of this folder.
+pub const STUCK: &str = "Stuck";
+
+/// A folder with the mails 1 to [`GROWN`]. Each has a file, and a hidden character in its text.
+pub const GROWING: &str = "Growing";
+pub static GROWN: AtomicU32 = AtomicU32::new(0);
+
+fn growing_folder(after: Option<&ImapCursor>) -> Result<FolderFetchResult, ConnectorError> {
+    let uidvalidity = Some(ImapUidValidity::try_new(9001).map_err(anyhow::Error::from)?);
+    let known = after
+        .filter(|cursor| cursor.uidvalidity == uidvalidity)
+        .and_then(|cursor| cursor.last_uid)
+        .map_or(0, ImapUid::get);
+    let messages = (known + 1..=GROWN.load(Ordering::SeqCst))
+        .map(|number| {
+            Ok(FetchedMessage {
+                uid: ImapUid::try_new(number)?,
+                raw_rfc822: MAIL_101
+                    .replace("Field Trip Permission Slip", &format!("Slip {number}"))
+                    .replace("trip-e2e-101", &format!("slip-{number}"))
+                    .replace("by Friday.", "by Friday.\u{202E}")
+                    .into_bytes(),
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(FolderFetchResult {
+        uidvalidity,
+        highest_seen_uid: messages.last().map(|message| message.uid),
+        messages,
+        skipped_oversized: 0,
+    })
+}
+
 pub struct MockImapTransport;
 
 /// A search in a mailbox on this server never ends.
@@ -572,6 +605,12 @@ impl ImapTransport for MockImapTransport {
             let uid_101 = ImapUid::try_new(101).map_err(anyhow::Error::from)?;
             let already_synced = cursor
                 .is_some_and(|c| c.uidvalidity == Some(uidvalidity) && c.last_uid >= Some(uid_101));
+            if folder.as_str() == GROWING {
+                return growing_folder(cursor);
+            }
+            if folder.as_str() == STUCK {
+                return Err(anyhow::anyhow!("the folder is stuck").into());
+            }
             if already_synced {
                 return Ok(FolderFetchResult {
                     uidvalidity: Some(uidvalidity),
