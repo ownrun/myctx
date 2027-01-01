@@ -123,7 +123,7 @@ pub async fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
         serde_json::json!({
             "store_id": info.store_id.to_string(),
             "gen_id": info.gen_id,
-            "blob_id": info.blob_id.to_string(),
+            "blob_id": blob_id.to_string(),
             "plaintext_len": info.plaintext_len,
             "plaintext_sha256": info.plaintext_sha256_hex,
         })

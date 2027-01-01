@@ -1,28 +1,26 @@
 //! An encrypted file, or a range of it, becomes its contents again, and nobody gets a chunk that was not checked.
 
-use std::future::Future;
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::pin::Pin;
 
-use anyhow::Context as _;
 use bytes::Bytes;
 use futures_util::{TryStreamExt as _, stream};
-use myctx_types::blob::BlobError;
-use myctx_types::{BlobId, GenerationId, Sha256Hex, StoreId};
+use myctx_types::{BlobId, Sha256Hex};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio_util::io::StreamReader;
 
-use crate::byte_ranges::{Lcb2RangePlan, plan_lcb2_range};
+use crate::byte_ranges::Lcb2RangePlan;
 use crate::chunk_records::{
     StreamKey, build_record_aad, decrypt_lcb2_record, derive_lcb2_stream_key,
 };
 use crate::error::Lcb2Error;
 use crate::footer::{
-    AuthenticatedLcb2Footer, Lcb2FooterHeader, open_lcb2_footer, open_lcb2_footer_with_lookup,
+    AuthenticatedLcb2Footer, EncryptedFileInfo, Lcb2FooterHeader, open_lcb2_footer,
+    open_lcb2_footer_with_lookup,
 };
-use crate::sizes::{LCB2_FOOTER_BYTES, LCB2_RECORD_OVERHEAD_BYTES, STREAM_READ_CHUNK_BYTES};
+use crate::sizes::{LCB2_FOOTER_BYTES, LCB2_RECORD_OVERHEAD_BYTES};
 use crate::store_keys::{RecoveryKey, StoreKeys};
 
 /// Decrypts the records of one file, or of a range of it, in their order.
@@ -46,23 +44,23 @@ pub struct NextRecord {
 }
 
 impl RecordOpener {
-    /// For the records of `plan`, which was made for the size in this footer.
+    /// For the records of `plan`, which [`AuthenticatedLcb2Footer::plan_range`] made.
     pub fn new(footer: &AuthenticatedLcb2Footer, plan: Lcb2RangePlan) -> Result<Self, Lcb2Error> {
         Ok(Self {
             header: footer.header,
             stream_key: derive_lcb2_stream_key(&footer.file_key, footer.header.blob_id)?,
             plan,
             next_index: plan.c_first,
-            hasher: plan.is_full_span.then(Sha256::new),
+            hasher: plan.reads_all_chunks.then(Sha256::new),
             plaintext_sha256: footer.plaintext_sha256,
         })
     }
 
     /// For all records of the file.
     pub fn whole(footer: &AuthenticatedLcb2Footer) -> Result<Self, Lcb2Error> {
-        let plaintext_len = footer.header.plaintext_len;
-        let plan = plan_lcb2_range(plaintext_len, 0, None)
-            .map_err(|_too_long| Lcb2Error::TooLong(plaintext_len))?;
+        let plan = footer
+            .plan_range(0, None)
+            .map_err(|_too_long| Lcb2Error::TooLong(footer.header.plaintext_len))?;
         Self::new(footer, plan)
     }
 
@@ -109,15 +107,14 @@ impl RecordOpener {
     }
 }
 
-/// Decrypt and completely authenticate an in-memory `LCB2` object (used by small-object single-trip
-/// `GET` fast path so every record and whole-object SHA-256 are verified before sending headers).
+/// Decrypts a whole file that is in memory. All of it was checked when this returns.
 pub fn decrypt_lcb2_bytes(
     ciphertext: &[u8],
     keys: &StoreKeys,
     expected_blob_id: BlobId,
     expected_size: Option<u64>,
     expected_sha256: Option<&Sha256Hex>,
-) -> Result<(Vec<u8>, AuthenticatedLcb2Footer), Lcb2Error> {
+) -> Result<Vec<u8>, Lcb2Error> {
     let total_ct_len = ciphertext.len() as u64;
     if total_ct_len < LCB2_RECORD_OVERHEAD_BYTES + LCB2_FOOTER_BYTES {
         return Err(Lcb2Error::TooShort(total_ct_len));
@@ -149,17 +146,7 @@ pub fn decrypt_lcb2_bytes(
         plaintext.extend_from_slice(&chunk?);
         Ok::<_, Lcb2Error>(())
     })?;
-    Ok((plaintext, footer))
-}
-
-/// Summary returned by standalone offline `decrypt_lcb2_reader_to_writer`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecoveredBlobInfo {
-    pub store_id: StoreId,
-    pub gen_id: GenerationId,
-    pub blob_id: BlobId,
-    pub plaintext_len: u64,
-    pub plaintext_sha256_hex: String,
+    Ok(plaintext)
 }
 
 /// Standalone O(1)-RAM offline `LCB2` decryptor for `recover-blob`.
@@ -173,7 +160,7 @@ pub fn decrypt_lcb2_reader_to_writer(
     writer: &mut impl Write,
     recovery_key: RecoveryKey,
     expected_blob_id: BlobId,
-) -> Result<RecoveredBlobInfo, Lcb2Error> {
+) -> Result<EncryptedFileInfo, Lcb2Error> {
     let total_ct_len = reader.seek(SeekFrom::End(0)).map_err(Lcb2Error::Read)?;
     if total_ct_len < LCB2_RECORD_OVERHEAD_BYTES + LCB2_FOOTER_BYTES {
         return Err(Lcb2Error::TooShort(total_ct_len));
@@ -227,22 +214,7 @@ pub fn decrypt_lcb2_reader_to_writer(
     .try_for_each(|chunk| writer.write_all(&chunk?).map_err(Lcb2Error::Write))?;
     writer.flush().map_err(Lcb2Error::Write)?;
 
-    Ok(RecoveredBlobInfo {
-        store_id: footer.header.store_id,
-        gen_id: footer.header.gen_id,
-        blob_id: footer.header.blob_id,
-        plaintext_len: footer.header.plaintext_len,
-        plaintext_sha256_hex: footer.plaintext_sha256_hex(),
-    })
-}
-
-/// What the footer of a checked file says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedBlobReport {
-    pub store_id: StoreId,
-    pub gen_id: GenerationId,
-    pub plaintext_len: u64,
-    pub plaintext_sha256_hex: Sha256Hex,
+    footer.info()
 }
 
 /// Reads the records of a file and opens them.
@@ -254,28 +226,23 @@ struct RecordReader {
 
 impl RecordReader {
     /// The next chunk and its index, or `None` after the last one. Nothing may follow the last record.
-    async fn next_chunk(&mut self) -> std::io::Result<Option<(u64, Vec<u8>)>> {
+    async fn next_chunk(&mut self) -> Result<Option<(u64, Vec<u8>)>, Lcb2Error> {
         let Some(NextRecord { index, len }) = self.opener.next_record() else {
             return Ok(None);
         };
         self.upstream
             .read_exact(&mut self.buffer[..len])
             .await
-            .map_err(|err| {
-                std::io::Error::new(
-                    err.kind(),
-                    anyhow::Error::from(err).context(format!("failed reading LCB2 record {index}")),
-                )
+            .map_err(|err| Lcb2Error::Record {
+                index,
+                source: Box::new(Lcb2Error::Read(err)),
             })?;
-        let chunk = self
-            .opener
-            .open(&self.buffer[..len])
-            .map_err(|err| std::io::Error::new(ErrorKind::InvalidData, err))?;
-        if self.opener.next_record().is_none() && self.upstream.read(&mut [0u8; 1]).await? != 0 {
-            return Err(std::io::Error::new(
-                ErrorKind::InvalidData,
-                "LCB2 upstream payload contained unexpected trailing bytes",
-            ));
+        let chunk = self.opener.open(&self.buffer[..len])?;
+        if self.opener.next_record().is_none() {
+            let more = self.upstream.read(&mut [0u8; 1]).await;
+            if more.map_err(Lcb2Error::Read)? != 0 {
+                return Err(Lcb2Error::RecordsEnd);
+            }
         }
         Ok(Some((index, chunk)))
     }
@@ -291,9 +258,9 @@ pub async fn build_lcb2_decrypt_stream(
     upstream: Pin<Box<dyn AsyncRead + Send>>,
     footer: &AuthenticatedLcb2Footer,
     plan: Lcb2RangePlan,
-) -> Result<Pin<Box<dyn AsyncRead + Send>>, BlobError> {
+) -> Result<Pin<Box<dyn AsyncRead + Send>>, Lcb2Error> {
     let blob_id = footer.header().blob_id;
-    let opener = RecordOpener::new(footer, plan).map_err(anyhow::Error::from)?;
+    let opener = RecordOpener::new(footer, plan)?;
     // No record is longer than the first one.
     let buffer = vec![0u8; opener.next_record().map_or(0, |next| next.len)];
     let mut records = RecordReader {
@@ -302,10 +269,7 @@ pub async fn build_lcb2_decrypt_stream(
         buffer,
     };
     if plan.plaintext_len == 0 {
-        records
-            .next_chunk()
-            .await
-            .with_context(|| format!("failed reading blob {blob_id}"))?;
+        records.next_chunk().await?;
     }
 
     let chunks = stream::try_unfold(records, move |mut records| async move {
@@ -327,74 +291,22 @@ pub async fn build_lcb2_decrypt_stream(
     });
 
     // The caller only sees a reader that fails, so its errors name the file.
-    let chunks = chunks.map_err(move |err: std::io::Error| {
+    let chunks = chunks.map_err(move |err: Lcb2Error| {
         std::io::Error::new(
-            err.kind(),
+            err.io_kind(),
             anyhow::Error::from(err).context(format!("failed reading blob {blob_id}")),
         )
     });
     Ok(Box::pin(StreamReader::new(Box::pin(chunks))))
 }
 
-/// Checks a file whose footer was opened. Without `footer_only`, it reads all records and compares the hash of the
-/// contents. `open_payload` is called only then.
-pub async fn verify_lcb2_blob_with_footer<F, Fut>(
-    footer: AuthenticatedLcb2Footer,
-    footer_only: bool,
-    open_payload: F,
-) -> Result<VerifiedBlobReport, BlobError>
-where
-    F: FnOnce(Lcb2RangePlan) -> Fut,
-    Fut: Future<Output = Result<Pin<Box<dyn AsyncRead + Send>>, BlobError>>,
-{
-    let Lcb2FooterHeader {
-        store_id,
-        gen_id,
-        plaintext_len,
-        ..
-    } = *footer.header();
-    let report = VerifiedBlobReport {
-        store_id,
-        gen_id,
-        plaintext_len,
-        plaintext_sha256_hex: Sha256Hex::try_from_bytes(footer.plaintext_sha256)
-            .context("invalid footer sha256 hex")?,
-    };
-    if footer_only {
-        return Ok(report);
-    }
-
-    let plan = plan_lcb2_range(plaintext_len, 0, None).context("LCB2 plan error")?;
-    let upstream = open_payload(plan).await?;
-    let mut reader = build_lcb2_decrypt_stream(upstream, &footer, plan).await?;
-
-    let mut sink = vec![0u8; STREAM_READ_CHUNK_BYTES];
-    let mut total_read = 0u64;
-    loop {
-        let n = reader
-            .read(&mut sink)
-            .await
-            .context("LCB2 verify stream failed")?;
-        if n == 0 {
-            break;
-        }
-        total_read = total_read.saturating_add(n as u64);
-    }
-    if total_read != plaintext_len {
-        return Err(BlobError::Internal(anyhow::anyhow!(
-            "LCB2 verify short read: got {total_read} bytes, expected {plaintext_len}"
-        )));
-    }
-
-    Ok(report)
-}
-
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::io::{Cursor, ErrorKind};
     use std::sync::Arc;
 
     use anyhow::{Context, Result};
+    use myctx_types::{GenerationId, StoreId};
     use rstest::rstest;
 
     use super::*;
@@ -442,7 +354,7 @@ mod tests {
             assert_eq!(ct.len(), 200);
         }
 
-        let (dec, footer) = decrypt_lcb2_bytes(
+        let dec = decrypt_lcb2_bytes(
             &ct,
             &keys,
             blob_id,
@@ -450,9 +362,11 @@ mod tests {
             Some(&summary.plaintext_sha256_hex),
         )?;
         assert_eq!(dec, plaintext);
-        assert_eq!(footer.header.plaintext_len, size as u64);
 
-        let plan = plan_lcb2_range(size as u64, 0, None)?;
+        let end = ct.len() - LCB2_FOOTER_BYTES as usize;
+        let footer = open_lcb2_footer(&ct[end..], &keys, blob_id, ct.len() as u64, None, None)?;
+        assert_eq!(footer.header.plaintext_len, size as u64);
+        let plan = footer.plan_range(0, None)?;
         let records = Cursor::new(ct[plan.ct_start as usize..=plan.ct_end as usize].to_vec());
         let mut streamed = Vec::new();
         build_lcb2_decrypt_stream(Box::pin(records), &footer, plan)
@@ -472,10 +386,7 @@ mod tests {
         let info = decrypt_lcb2_reader_to_writer(&mut cursor, &mut recovered, key, blob_id)?;
         assert_eq!(recovered, plaintext);
         assert_eq!(info.plaintext_len, size as u64);
-        assert_eq!(
-            info.plaintext_sha256_hex,
-            summary.plaintext_sha256_hex.as_str()
-        );
+        assert_eq!(info.plaintext_sha256_hex, summary.plaintext_sha256_hex);
         Ok(())
     }
 
@@ -697,10 +608,10 @@ mod tests {
         let plaintext = b"hello trailing junk test".to_vec();
         let (ct, _) = encrypt_lcb2_bytes(&plaintext, &key, blob_id)?;
         let footer_bytes = &ct[ct.len() - LCB2_FOOTER_BYTES as usize..];
-        let plan = plan_lcb2_range(plaintext.len() as u64, 0, None)?;
 
         // Trailing extra byte rejected
         let footer = open_lcb2_footer(footer_bytes, &keys, blob_id, ct.len() as u64, None, None)?;
+        let plan = footer.plan_range(0, None)?;
         let mut with_junk = ct[plan.ct_start as usize..=plan.ct_end as usize].to_vec();
         with_junk.push(0xAA);
         let mut stream =
@@ -735,7 +646,7 @@ mod tests {
         let (mut ct, _) = encrypt_lcb2_bytes(&plaintext, &key, blob_id)?;
         let end = ct.len() - LCB2_FOOTER_BYTES as usize;
         let footer = open_lcb2_footer(&ct[end..], &keys, blob_id, ct.len() as u64, None, None)?;
-        let plan = plan_lcb2_range(plaintext.len() as u64, 0, None)?;
+        let plan = footer.plan_range(0, None)?;
         ct.truncate(chunks * LCB2_FULL_RECORD_BYTES as usize);
 
         let mut stream =
@@ -760,7 +671,7 @@ mod tests {
         let end = ct.len() - LCB2_FOOTER_BYTES as usize;
         let keys = store_keys(&key)?;
         let footer = open_lcb2_footer(&ct[end..], &keys, blob_id, ct.len() as u64, None, None)?;
-        let plan = plan_lcb2_range(200, 0, None)?;
+        let plan = footer.plan_range(0, None)?;
         let upstream = StreamReader::new(stream::iter([
             Ok(Bytes::from(ct).slice(..100)),
             Err(std::io::Error::from(ErrorKind::ConnectionReset)),
@@ -815,7 +726,7 @@ mod tests {
             assert_eq!(out.len(), given);
 
             let footer = open_lcb2_footer(&ct[end..], &keys, blob_id, ct.len() as u64, None, None)?;
-            let plan = plan_lcb2_range(size as u64, 0, None)?;
+            let plan = footer.plan_range(0, None)?;
             let records = Cursor::new(ct[..end].to_vec());
             let mut out = Vec::new();
             let opened = build_lcb2_decrypt_stream(Box::pin(records), &footer, plan).await;

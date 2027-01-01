@@ -27,14 +27,13 @@ mod sizes;
 mod store_keys;
 mod upload_state;
 
-pub use byte_ranges::{Lcb2RangePlan, plan_lcb2_range};
+pub use byte_ranges::Lcb2RangePlan;
 pub use chunk_records::FileKey;
 pub use decrypt_file::{
-    RecoveredBlobInfo, VerifiedBlobReport, build_lcb2_decrypt_stream, decrypt_lcb2_bytes,
-    decrypt_lcb2_reader_to_writer, verify_lcb2_blob_with_footer,
+    build_lcb2_decrypt_stream, decrypt_lcb2_bytes, decrypt_lcb2_reader_to_writer,
 };
 pub use encrypt_file::{ContentsSummary, Lcb2Encryptor, encrypt_lcb2_bytes};
-pub use footer::{AuthenticatedLcb2Footer, open_lcb2_footer};
+pub use footer::{AuthenticatedLcb2Footer, EncryptedFileInfo, open_lcb2_footer};
 pub use sizes::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_chunks, lcb2_ciphertext_len,
 };

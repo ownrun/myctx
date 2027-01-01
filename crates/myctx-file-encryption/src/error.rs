@@ -98,3 +98,14 @@ pub enum Lcb2Error {
     #[error("failed writing recovered plaintext")]
     Write(#[source] io::Error),
 }
+
+impl Lcb2Error {
+    /// For a reader that fails with this error. Only a file that is wrong has invalid data, not one that cannot be read.
+    pub(crate) fn io_kind(&self) -> io::ErrorKind {
+        match self {
+            Self::Read(err) => err.kind(),
+            Self::Record { source, .. } => source.io_kind(),
+            _ => io::ErrorKind::InvalidData,
+        }
+    }
+}

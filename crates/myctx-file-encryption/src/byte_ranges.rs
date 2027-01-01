@@ -21,22 +21,26 @@ pub enum RangeError {
 /// Computed `LCB2` record-slice plan for an HTTP `Range` or full-object read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lcb2RangePlan {
-    pub plaintext_len: u64,
+    pub(crate) plaintext_len: u64,
     pub total_ct_len: u64,
     pub(crate) num_chunks: u64,
     pub(crate) last_rec_len: usize,
-    pub start: u64,
-    pub content_length: u64,
+    pub(crate) content_length: u64,
     pub(crate) c_first: u64,
     pub(crate) c_last: u64,
     pub(crate) skip_first: usize,
     pub(crate) take_last: usize,
     pub ct_start: u64,
     pub ct_end: u64,
-    pub(crate) is_full_span: bool,
+    pub(crate) reads_all_chunks: bool,
 }
 
 impl Lcb2RangePlan {
+    /// Whether the range is the whole contents.
+    pub fn is_whole_file(&self) -> bool {
+        self.content_length == self.plaintext_len
+    }
+
     /// Expected number of ciphertext payload bytes to fetch (`ct_end - ct_start + 1`).
     pub fn expected_payload_bytes(&self) -> u64 {
         self.ct_end - self.ct_start + 1
@@ -53,7 +57,7 @@ impl Lcb2RangePlan {
 }
 
 /// Compute the exact O(1) `LCB2` ciphertext fetch range and chunk bounds for `(start, end_inclusive)`.
-pub fn plan_lcb2_range(
+pub(crate) fn plan_lcb2_range(
     plaintext_len: u64,
     start: u64,
     end_inclusive: Option<u64>,
@@ -71,9 +75,8 @@ pub fn plan_lcb2_range(
         return Ok(Lcb2RangePlan {
             plaintext_len: 0,
             total_ct_len,
-            num_chunks: 1,
-            last_rec_len: LCB2_RECORD_OVERHEAD_BYTES as usize,
-            start: 0,
+            num_chunks,
+            last_rec_len,
             content_length: 0,
             c_first: 0,
             c_last: 0,
@@ -81,7 +84,7 @@ pub fn plan_lcb2_range(
             take_last: 0,
             ct_start: 0,
             ct_end: LCB2_RECORD_OVERHEAD_BYTES - 1,
-            is_full_span: true,
+            reads_all_chunks: true,
         });
     }
 
@@ -108,14 +111,13 @@ pub fn plan_lcb2_range(
     } else {
         (c_last + 1) * LCB2_FULL_RECORD_BYTES - 1
     };
-    let is_full_span = c_first == 0 && c_last + 1 == num_chunks;
+    let reads_all_chunks = c_first == 0 && c_last + 1 == num_chunks;
 
     Ok(Lcb2RangePlan {
         plaintext_len,
         total_ct_len,
         num_chunks,
         last_rec_len,
-        start,
         content_length,
         c_first,
         c_last,
@@ -123,7 +125,7 @@ pub fn plan_lcb2_range(
         take_last,
         ct_start,
         ct_end,
-        is_full_span,
+        reads_all_chunks,
     })
 }
 
@@ -141,7 +143,7 @@ mod tests {
         assert_eq!((p1.c_first, p1.c_last), (0, 0));
         assert_eq!((p1.ct_start, p1.ct_end), (0, 1_048_615));
         assert_eq!((p1.skip_first, p1.take_last), (0, 1));
-        assert!(!p1.is_full_span);
+        assert!(!p1.reads_all_chunks);
 
         // 10 MiB cross-chunk: bytes=1048575-1048576 -> c 0..=1, ct 0..=2_097_231
         let p2 = plan_lcb2_range(10_485_760, 1_048_575, Some(1_048_576))?;
@@ -149,31 +151,36 @@ mod tests {
         assert_eq!((p2.ct_start, p2.ct_end), (0, 2_097_231));
         assert_eq!(p2.expected_payload_bytes(), 2_097_232);
         assert_eq!((p2.skip_first, p2.take_last), (1_048_575, 1));
-        assert!(!p2.is_full_span);
+        assert!(!p2.reads_all_chunks);
 
         // 2_500_000 suffix 100 bytes: 2499900..=2499999 -> c 2..=2, ct 2097232..=2500119
         let p3 = plan_lcb2_range(2_500_000, 2_499_900, Some(2_499_999))?;
         assert_eq!(p3.total_ct_len, 2_500_280);
         assert_eq!((p3.c_first, p3.c_last), (2, 2));
         assert_eq!((p3.ct_start, p3.ct_end), (2_097_232, 2_500_119));
-        assert!(!p3.is_full_span);
+        assert!(!p3.reads_all_chunks);
 
-        // Exact 1 MiB full: c 0..=0, ct 0..=1_048_615, is_full_span = true
+        // Exact 1 MiB full: c 0..=0, ct 0..=1_048_615, reads_all_chunks = true
         let p4 = plan_lcb2_range(1_048_576, 0, None)?;
         assert_eq!(p4.total_ct_len, 1_048_776);
         assert_eq!((p4.c_first, p4.c_last), (0, 0));
         assert_eq!((p4.ct_start, p4.ct_end), (0, 1_048_615));
-        assert!(p4.is_full_span);
+        assert!(p4.reads_all_chunks);
 
-        // 0-byte full: c 0..=0, ct 0..=39, is_full_span = true
+        // 0-byte full: c 0..=0, ct 0..=39, reads_all_chunks = true
         let p5 = plan_lcb2_range(0, 0, None)?;
         assert_eq!(p5.total_ct_len, 200);
         assert_eq!((p5.ct_start, p5.ct_end), (0, 39));
-        assert!(p5.is_full_span);
+        assert!(p5.reads_all_chunks);
 
         // An end after the file means its last byte
         let p6 = plan_lcb2_range(10, 3, Some(99))?;
         assert_eq!(p6.content_length, 7);
+
+        // All chunks are read for a part of a small file too
+        assert!(p6.reads_all_chunks && !p6.is_whole_file());
+        assert!(p4.is_whole_file() && p5.is_whole_file());
+        assert!(plan_lcb2_range(10, 0, Some(9))?.is_whole_file());
 
         // Past EOF rejected
         assert!(matches!(

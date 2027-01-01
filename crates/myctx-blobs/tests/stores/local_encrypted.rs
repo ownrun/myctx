@@ -131,7 +131,7 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
         )?;
         assert_eq!(fs::read(output_path)?, payload);
         assert_eq!(info.gen_id.get(), 1);
-        assert_eq!(info.plaintext_sha256_hex, put.sha256_hex.as_str());
+        assert_eq!(info.plaintext_sha256_hex, put.sha256_hex);
     }
 
     // .tmp/ must have zero leaked .part files

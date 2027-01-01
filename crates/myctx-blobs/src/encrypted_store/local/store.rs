@@ -1,6 +1,6 @@
 //! Encrypted files in a folder.
 
-use std::io::{Read as _, Seek as _, SeekFrom};
+use std::io::{Cursor, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -8,9 +8,8 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
 use myctx_file_encryption::{
-    AuthenticatedLcb2Footer, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, Lcb2Encryptor, StoreKeys,
-    VerifiedBlobReport, build_lcb2_decrypt_stream, open_lcb2_footer, plan_lcb2_range,
-    verify_lcb2_blob_with_footer,
+    AuthenticatedLcb2Footer, EncryptedFileInfo, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
+    Lcb2Encryptor, Lcb2RangePlan, StoreKeys, build_lcb2_decrypt_stream, open_lcb2_footer,
 };
 use myctx_pinned_dir::{DirError, OtherModes, PinnedDir};
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
@@ -274,22 +273,49 @@ impl LocalEncryptedBlobStore {
         expected_size: Option<u64>,
         expected_sha256: Option<&Sha256Hex>,
         footer_only: bool,
-    ) -> Result<VerifiedBlobReport, BlobError> {
+    ) -> Result<EncryptedFileInfo, BlobError> {
         let (std_file, footer) = self
             .open_pinned_blob_and_footer(blob_id, expected_size, expected_sha256)
             .await?;
 
-        verify_lcb2_blob_with_footer(footer, footer_only, |plan| async move {
-            let mut async_file = tokio::fs::File::from_std(std_file);
-            async_file
-                .seek(SeekFrom::Start(plan.ct_start))
+        let info = footer
+            .info()
+            .with_context(|| self.failed_checking(blob_id))?;
+        if !footer_only {
+            let plan = footer
+                .plan_range(0, None)
+                .with_context(|| self.failed_checking(blob_id))?;
+            let mut contents = self.open_contents(std_file, &footer, plan).await?;
+            // Reading to the end checks every record and the hash of the contents.
+            tokio::io::copy(&mut contents, &mut tokio::io::sink())
                 .await
-                .map_err(BlobError::Io)?;
-            let reader: Pin<Box<dyn AsyncRead + Send>> =
-                Box::pin(async_file.take(plan.expected_payload_bytes()));
-            Ok(reader)
-        })
-        .await
+                .with_context(|| self.failed_checking(blob_id))?;
+        }
+        Ok(info)
+    }
+
+    /// The decrypted bytes of `plan`, from the file whose footer was opened.
+    async fn open_contents(
+        &self,
+        file: std::fs::File,
+        footer: &AuthenticatedLcb2Footer,
+        plan: Lcb2RangePlan,
+    ) -> Result<Pin<Box<dyn AsyncRead + Send>>, BlobError> {
+        let mut file = tokio::fs::File::from_std(file);
+        file.seek(SeekFrom::Start(plan.ct_start))
+            .await
+            .map_err(BlobError::Io)?;
+        let records = Box::pin(file.take(plan.expected_payload_bytes()));
+        Ok(build_lcb2_decrypt_stream(records, footer, plan)
+            .await
+            .with_context(|| self.failed_checking(footer.header().blob_id))?)
+    }
+
+    fn failed_checking(&self, blob_id: BlobId) -> String {
+        format!(
+            "failed checking blob {blob_id} of store {}",
+            self.store_name
+        )
     }
 }
 
@@ -318,55 +344,22 @@ impl BlobStore for LocalEncryptedBlobStore {
                 .open_pinned_blob_and_footer(blob_id, expected_size, Some(&expected_sha256))
                 .await?;
 
-            let plan = plan_lcb2_range(footer.header().plaintext_len, start, end_inclusive)
+            let plan = footer
+                .plan_range(start, end_inclusive)
                 .map_err(|e| BlobError::BadRequest(format!("Invalid byte range: {e}")))?;
 
-            // Small full-span reads (<= max_bytes_in_memory) authenticate in memory from the
-            // exact same pinned file descriptor before returning the stream.
-            if plan.start == 0
-                && plan.content_length == footer.header().plaintext_len
-                && footer.header().plaintext_len <= self.options.max_bytes_in_memory
-                && let Ok(ct_usize) = usize::try_from(plan.total_ct_len)
-            {
-                let keys = self.keys.clone();
-                let store_name = self.store_name.clone();
-                let exp_pt = footer.header().plaintext_len;
-                return tokio::task::spawn_blocking(
-                    move || -> Result<BlobRangeStream, BlobError> {
-                        let mut file = std_file;
-                        file.seek(SeekFrom::Start(0)).map_err(BlobError::Io)?;
-                        let mut ct = vec![0u8; ct_usize];
-                        file.read_exact(&mut ct).map_err(BlobError::Io)?;
-                        let mut extra = [0u8; 1];
-                        if file.read(&mut extra).map_err(BlobError::Io)? != 0 {
-                            return Err(BlobError::Internal(anyhow::anyhow!(
-                                "local encrypted blob {blob_id} grew unexpectedly during read"
-                            )));
-                        }
-                        BlobRangeStream::decrypt_small(
-                            &ct,
-                            &keys,
-                            &store_name,
-                            blob_id,
-                            Some(exp_pt),
-                            Some(&expected_sha256),
-                        )
-                    },
-                )
-                .await
-                .context("read blob task failed")?;
+            let total_size = footer.header().plaintext_len;
+            let mut reader = self.open_contents(std_file, &footer, plan).await?;
+            // A small file is checked completely before the caller gets any of it.
+            if plan.is_whole_file() && total_size <= self.options.max_bytes_in_memory {
+                let mut contents = Vec::with_capacity(total_size as usize);
+                reader
+                    .read_to_end(&mut contents)
+                    .await
+                    .with_context(|| self.failed_checking(blob_id))?;
+                reader = Box::pin(Cursor::new(contents));
             }
-
-            let mut async_file = tokio::fs::File::from_std(std_file);
-            async_file
-                .seek(SeekFrom::Start(plan.ct_start))
-                .await
-                .map_err(BlobError::Io)?;
-            let upstream: Pin<Box<dyn AsyncRead + Send>> =
-                Box::pin(async_file.take(plan.expected_payload_bytes()));
-
-            let reader = build_lcb2_decrypt_stream(upstream, &footer, plan).await?;
-            Ok(BlobRangeStream::decrypted(plan, reader))
+            Ok(BlobRangeStream { reader, total_size })
         })
     }
 

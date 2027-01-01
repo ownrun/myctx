@@ -10,7 +10,6 @@ pub use keys::{
     FinishedInit, InspectedKey, NewGeneration, NewKeyCheck, RewrappedKey, RewrappedKeys,
     add_generation, finish_init, init_keys, inspect_key, rewrap_keys,
 };
-pub use myctx_file_encryption::RecoveredBlobInfo;
 pub use qualify::{
     LocalQualifyCheck, LocalQualifyReport, S3QualifyReport, qualify_local_store, qualify_s3_store,
 };

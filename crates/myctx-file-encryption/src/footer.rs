@@ -10,6 +10,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::byte_ranges::{Lcb2RangePlan, RangeError, plan_lcb2_range};
 use crate::chunk_records::{FileKey, LCB2_MAGIC};
 use crate::error::Lcb2Error;
 use crate::sizes::{
@@ -50,19 +51,48 @@ pub struct AuthenticatedLcb2Footer {
     pub(crate) plaintext_sha256: [u8; 32],
 }
 
+/// What the checked end of a file says. It does not have the key of the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptedFileInfo {
+    pub store_id: StoreId,
+    pub gen_id: GenerationId,
+    pub plaintext_len: u64,
+    pub plaintext_sha256_hex: Sha256Hex,
+}
+
 impl AuthenticatedLcb2Footer {
     /// Which file this is, and its size. All of it was checked.
     pub fn header(&self) -> &Lcb2FooterHeader {
         &self.header
     }
 
-    pub(crate) fn plaintext_sha256_hex(&self) -> String {
-        hex::encode(self.plaintext_sha256)
+    pub fn info(&self) -> Result<EncryptedFileInfo, Lcb2Error> {
+        let Lcb2FooterHeader {
+            store_id,
+            gen_id,
+            plaintext_len,
+            ..
+        } = self.header;
+        Ok(EncryptedFileInfo {
+            store_id,
+            gen_id,
+            plaintext_len,
+            plaintext_sha256_hex: Sha256Hex::try_from_bytes(self.plaintext_sha256)?,
+        })
+    }
+
+    /// Which records have the bytes from `start` to `end_inclusive`, or to the end of the file.
+    pub fn plan_range(
+        &self,
+        start: u64,
+        end_inclusive: Option<u64>,
+    ) -> Result<Lcb2RangePlan, RangeError> {
+        plan_lcb2_range(self.header.plaintext_len, start, end_inclusive)
     }
 
     /// Constant-time comparison with the recorded checksum.
     fn matches_sha256_hex(&self, expected_hex: &Sha256Hex) -> bool {
-        let actual_hex = self.plaintext_sha256_hex();
+        let actual_hex = hex::encode(self.plaintext_sha256);
         bool::from(actual_hex.as_bytes().ct_eq(expected_hex.as_bytes()))
     }
 
