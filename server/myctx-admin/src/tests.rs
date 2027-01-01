@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use super::database::plan_revert;
+use crate::database::plan_revert;
 
 #[test]
 fn plan_revert_calculates_target_and_validates_inputs() -> Result<()> {
