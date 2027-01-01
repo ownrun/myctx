@@ -378,7 +378,17 @@ pub async fn connected_accounts_ui_and_sync(
         .await?;
     assert_eq!(test_body["folders"], json!(["INBOX", "School"]));
 
-    // A mailbox set to manual does not sync here either.
+    // A mailbox set to manual does not sync here either, and the refusal does not change it.
+    let changed_at = async || -> Result<String> {
+        let at = sqlx::query_scalar(
+            "SELECT updated_at::text FROM ingest.connected_accounts WHERE id = $1",
+        );
+        Ok(at
+            .bind(connected_account_id)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?)
+    };
+    let before = changed_at().await?;
     let refused = alice_web
         .post_json(
             &format!("/api/connected-accounts/{connected_account_id}/sync"),
@@ -387,6 +397,7 @@ pub async fn connected_accounts_ui_and_sync(
         )
         .await?;
     assert!(refused.to_string().contains("automatic sync"), "{refused}");
+    assert_eq!(changed_at().await?, before);
     sync_by_itself(&alice_web, &connected_account_id.to_string()).await?;
     let queued = get_user_connected_account(
         &connections(env),
@@ -480,6 +491,19 @@ pub async fn connected_accounts_ui_and_sync(
     let busy = env.sync_engine.sync_connected_account_record(&queued).await;
     let busy = busy.err().context("synced twice at once")?.to_string();
     assert!(busy.contains("already in progress"), "{busy}");
+    let busy = alice_web
+        .expect_err(
+            Method::POST,
+            &format!("/api/connected-accounts/{connected_account_id}/sync"),
+            Some(json!({})),
+            StatusCode::CONFLICT,
+            "conflict",
+        )
+        .await?;
+    assert!(busy.to_string().contains("already in progress"), "{busy}");
+    let sync = json!({ "action": "sync", "account_id": connected_account_id.to_string() });
+    env.tool_err(&alice_jwt, "manage_connected_account", sync, "CONFLICT")
+        .await?;
     let claims = async || -> Result<i64> {
         let count = sqlx::query_scalar("SELECT count(*) FROM ingest.sync_claims");
         Ok(count.fetch_one(&env.ephemeral_admin_pool).await?)

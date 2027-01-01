@@ -1,7 +1,7 @@
 //! Sync one connected account that the caller has claimed.
 
 use anyhow::{Context, Result};
-use myctx_connector_api::{Draft, Found};
+use myctx_connector_api::{ConnectorError, Draft, Found};
 use myctx_database::auth::users::find_enabled_user;
 use myctx_database::connected_accounts::audit::ConnectedAccountAuditAction;
 use myctx_database::connected_accounts::imports::{
@@ -65,17 +65,25 @@ impl ConnectedAccountSyncEngine {
             get_user_connected_account(&self.connections, &caller, claim.account.id)
                 .await?
                 .filter(|s| s.enabled)
-                .context("Connected account is disabled or no longer available")?;
+                .ok_or_else(turned_off)?;
         if connected_account.updated_at != claim.account.updated_at {
             return Err(connected_account_changed().into());
         }
-        anyhow::ensure!(
-            self.can_sync(connected_account.kind),
-            "connected account {:?} ({}) finds nothing on its own, so it has no sync",
-            connected_account.name,
-            connected_account.kind.as_str()
-        );
+        self.check_can_sync(&connected_account)?;
         Ok(connected_account)
+    }
+
+    pub(super) fn check_can_sync(
+        &self,
+        connected_account: &ConnectedAccountRecord,
+    ) -> Result<(), ConnectedAccountError> {
+        if self.can_sync(connected_account.kind) {
+            return Ok(());
+        }
+        Err(ConnectedAccountError::invalid(format!(
+            "Connected account {:?} finds nothing on its own, so it has no sync.",
+            connected_account.name
+        )))
     }
 
     /// The caller has its claim. An error is saved with the connected account, which also sets when to try again.
@@ -98,10 +106,11 @@ impl ConnectedAccountSyncEngine {
         let res = tokio::time::timeout(SYNC_TIMEOUT, sync)
             .await
             .unwrap_or_else(|_| {
-                Err(anyhow::anyhow!(
+                Err(ConnectedAccountError::Failed(format!(
                     "the sync took longer than {} minutes",
                     SYNC_TIMEOUT.as_secs() / 60
                 ))
+                .into())
             });
 
         match res {
@@ -191,7 +200,7 @@ impl ConnectedAccountSyncEngine {
         for part in &connected_account.settings.parts {
             let mut place = get_place(&self.pools, caller, connected_account.id, part)
                 .await
-                .map_err(|e| anyhow::anyhow!("failed reading cursor for folder {part:?}: {e}"))?;
+                .with_context(|| format!("failed reading cursor for folder {part:?}"))?;
             let news = finder.find_new(&connection, part, place.as_ref()).await?;
 
             outcome.skipped_oversized = outcome
@@ -296,7 +305,7 @@ impl ConnectedAccountSyncEngine {
         let saved_keys = std::mem::take(&mut draft.saved_keys);
         let can_add_files = may_sync_files(&self.database, caller, &space, &saved_keys)
             .await
-            .map_err(|e| anyhow::anyhow!("database email preflight failed: {e}"))?;
+            .context("database email preflight failed")?;
         let Some(can_add_files) = can_add_files else {
             return Ok(None);
         };
@@ -311,7 +320,7 @@ impl ConnectedAccountSyncEngine {
                 can_add_files,
             )
             .await
-            .map_err(|e| anyhow::anyhow!("failed writing attachment blob: {e}"))?;
+            .context("failed writing attachment blob")?;
         let external_key = staged.external_key.clone();
 
         let step = SyncStep {
@@ -359,8 +368,39 @@ pub(super) fn is_conflict(error: &anyhow::Error) -> bool {
     matches!(of_database, Some(ServiceError::Conflict(_)))
 }
 
+pub(super) fn turned_off() -> ConnectedAccountError {
+    ConnectedAccountError::invalid("This account is turned off, or no longer there.")
+}
+
+/// For an answer, which needs the kind of an error and not where the sync was. What has no kind is an internal error.
+pub(super) fn of_sync(error: anyhow::Error) -> ConnectedAccountError {
+    error
+        .downcast::<ConnectedAccountError>()
+        .or_else(|error| error.downcast::<ConnectorError>().map(of_connector))
+        .or_else(|error| error.downcast::<ServiceError>().map(Into::into))
+        .unwrap_or_else(ConnectedAccountError::Internal)
+}
+
+/// `Other` and `Unavailable` can have an answer of the other system in them, which the account has as its last error.
+/// So this answer only points there.
+fn of_connector(error: ConnectorError) -> ConnectedAccountError {
+    match error {
+        ConnectorError::Other(causes) => causes
+            .downcast()
+            .map_or_else(|_unknown| look_at_last_error(), of_connector),
+        ConnectorError::Unavailable(_) => look_at_last_error(),
+        known => known.into(),
+    }
+}
+
+fn look_at_last_error() -> ConnectedAccountError {
+    ConnectedAccountError::Failed("The sync failed. Look at the last error of the account.".into())
+}
+
 #[cfg(test)]
 mod tests {
+    use myctx_connector_api::Reason;
+
     use super::*;
 
     #[test]
@@ -383,6 +423,44 @@ mod tests {
         .into_iter()
         .for_each(|(error, expected): (anyhow::Error, bool)| {
             assert_eq!(is_conflict(&error), expected, "{error:?}");
+        });
+    }
+
+    #[test]
+    fn an_answer_keeps_the_kind_of_a_failed_sync() {
+        let place = "failed saving email UID 7";
+        let secret = || anyhow::anyhow!("the server said: top secret");
+        let refused = || ConnectorError::Refused("no such folder".into());
+        let unavailable = || ConnectorError::unavailable(Reason::LoginRefused, "top secret");
+        [
+            (
+                anyhow::Error::from(connected_account_changed()).context(place),
+                "Changed",
+            ),
+            (
+                anyhow::Error::from(ServiceError::LimitReached("full".into())).context(place),
+                "Database(LimitReached",
+            ),
+            (refused().into(), "Invalid"),
+            (
+                // A connector adds where it was, and then it is `Other`.
+                ConnectorError::from(anyhow::Error::from(refused()).context(place)).into(),
+                "Invalid",
+            ),
+            (ConnectorError::from(secret()).into(), "Failed"),
+            (unavailable().into(), "Failed"),
+            (
+                ConnectorError::from(anyhow::Error::from(unavailable()).context(place)).into(),
+                "Failed",
+            ),
+            (anyhow::anyhow!("a task failed"), "Internal"),
+        ]
+        .into_iter()
+        .for_each(|(error, kind): (anyhow::Error, &str)| {
+            let answer = of_sync(error);
+            let shown = format!("{answer:?}");
+            assert!(shown.starts_with(kind), "{shown}");
+            assert!(!shown.contains("secret"), "{shown}");
         });
     }
 

@@ -14,6 +14,7 @@
   - Too many links at once: `too_many_requests`, before `lock_timeout`. The message says when to try again.
 
   Assistants get the same codes in capital letters.
+- **If a sync that somebody asked for fails, the answer now says what is wrong.** Before, the API of the console answered with status 502 once the sync had started, and assistants got `INTERNAL_ERROR`. For example, it is now `conflict` if another sync of the account still runs, and `connected_account_failed` if the mail server did not do it. What the mail server answered is in the last error of the account.
 - An error of the API of the console now has a `code` in more cases, such as if something is not found, not valid or in the way, or the server is busy.
 - **If the server is busy while you open a file, its versions or its links, it says so, and you can try again.** Before, it said that the document or file does not exist. Somebody without access still hears that it does not exist. The download link for programs works the same way.
 - The page of an upload link no longer names a tool for assistants if the person has to allow the upload first. Over MCP, assistants still hear which tool to use.

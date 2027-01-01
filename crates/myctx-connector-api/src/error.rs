@@ -3,8 +3,8 @@ use std::fmt;
 
 use myctx_types::ValidationError;
 
-/// Why a connector could not do its work. People and assistants see the texts. They see the one of `Other` only if a
-/// sync fails: as the answer to the person who started it, and as the last error of the connected account.
+/// Why a connector could not do its work. People and assistants see the texts. They see the one of `Other` only as the last
+/// error of the connected account, after a sync.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectorError {
     /// What somebody entered or asked for cannot work.

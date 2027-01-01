@@ -8,8 +8,9 @@ use myctx_types::{ConnectedAccountUuid, SyncMode, UserId};
 use tokio::sync::{Mutex, watch};
 
 use crate::accounts::{ConnectedAccountRecord, get_user_connected_account};
+use crate::error::ConnectedAccountError;
 use crate::sync::claim::SyncClaim;
-use crate::sync::sync_account::{SyncOutcome, is_conflict, sync_caller};
+use crate::sync::sync_account::{SyncOutcome, is_conflict, of_sync, sync_caller, turned_off};
 use crate::sync::{ConnectedAccountSyncEngine, SyncAuditContext};
 
 /// Each worker syncs one connected account at a time, so that one slow mailbox does not hold up the others.
@@ -186,7 +187,7 @@ impl ConnectedAccountSyncEngine {
         &self,
         connected_account: &ConnectedAccountRecord,
     ) -> Result<SyncOutcome> {
-        self.sync_connected_account_record_with_audit(
+        self.sync_if_free(
             connected_account,
             SyncAuditContext {
                 actor: ConnectedAccountAuditActor::Cli,
@@ -197,8 +198,37 @@ impl ConnectedAccountSyncEngine {
         .await
     }
 
-    /// Execute an incremental sync with explicit caller attribution for `ingest.audit_log`.
+    /// Sync because a person or an assistant asks for it. `audit` says who. An account that is only used on demand does
+    /// not sync.
     pub async fn sync_connected_account_record_with_audit(
+        &self,
+        connected_account: &ConnectedAccountRecord,
+        audit: SyncAuditContext<'_>,
+    ) -> Result<SyncOutcome, ConnectedAccountError> {
+        // Before the claim, because that changes the account. Then again with the account as it is after the claim.
+        if !connected_account.enabled {
+            return Err(turned_off());
+        }
+        self.check_syncs_by_itself(connected_account)?;
+        self.sync_if_free(connected_account, audit)
+            .await
+            .map_err(of_sync)
+    }
+
+    fn check_syncs_by_itself(
+        &self,
+        connected_account: &ConnectedAccountRecord,
+    ) -> Result<(), ConnectedAccountError> {
+        self.check_can_sync(connected_account)?;
+        if connected_account.settings.sync_mode == SyncMode::Manual {
+            return Err(ConnectedAccountError::invalid(
+                "This account does not sync by itself. Turn on automatic sync first, or import single items.",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn sync_if_free(
         &self,
         connected_account: &ConnectedAccountRecord,
         audit: SyncAuditContext<'_>,
@@ -208,11 +238,11 @@ impl ConnectedAccountSyncEngine {
             .take(Some(connected_account.id))
             .await
             .context("failed to claim a connected account for a sync")?
-            .with_context(|| {
-                format!(
-                    "a sync of connected account {:?} is already in progress, or was interrupted. Try again in a few minutes",
+            .ok_or_else(|| {
+                ConnectedAccountError::Changed(format!(
+                    "A sync of connected account {:?} is already in progress, or was interrupted. Try again in a few minutes.",
                     connected_account.name
-                )
+                ))
             })?;
         let synced = async {
             let ready = self.load_claimed(&claim).await?;
@@ -220,10 +250,9 @@ impl ConnectedAccountSyncEngine {
                 audit.actor,
                 ConnectedAccountAuditActor::McpClient(_) | ConnectedAccountAuditActor::Ui
             );
-            anyhow::ensure!(
-                !by_request || ready.settings.sync_mode != SyncMode::Manual,
-                "Connected account is configured for on-demand access"
-            );
+            if by_request {
+                self.check_syncs_by_itself(&ready)?;
+            }
             self.sync_loaded(&ready, audit).await
         }
         .await;
