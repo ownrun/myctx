@@ -110,7 +110,7 @@ recipients = ["age1pq1..."]          # not the same as for photos
 store_key = { encrypted = true }
 
 [secrets]
-unlock_listen = "127.0.0.1:890"
+unlock_listen = "127.0.0.1:8091"
 # For the main key, a post-quantum age key (age1pq1...)
 encrypted = """
 -----BEGIN AGE ENCRYPTED FILE-----
@@ -172,9 +172,8 @@ sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 **`unlock_listen` is the address where myctx takes the main key,** over HTTP. Beside an encrypted part it must be there, or the option `--main-key-file`.
 
 - **It is never the public address.** The reverse proxy does not know it, so nobody on the internet can reach it, and the proxy never sees the key.
-- **A separate worker has an address of its own:** `myctx worker --unlock-listen 127.0.0.1:891`.
-- **The port is below 1024,** because on Linux only root, or a service that root allows, can take such a port. The systemd unit gets the right `CAP_NET_BIND_SERVICE` for it. Any other port works too, but then [other programs](#port) can take it.
-- **In containers** it is `0.0.0.0:8091`, and Docker publishes it only as `127.0.0.1:890` of the host.
+- **A separate worker has an address of its own:** `myctx worker --unlock-listen 127.0.0.1:8092`.
+- **In containers** it is `0.0.0.0:8091`, and Docker publishes it only on `127.0.0.1` of the host.
 - **`--main-key-file` is the other way,** for example for systemd credentials, also from a TPM. Then myctx does not wait. Commands such as `myctx doctor` have only this option, also with `/dev/stdin`. myctx only reads the file and never deletes it.
 
 **The health check and `backup-manifest` need no main key.** They use only settings that are not encrypted.
@@ -227,13 +226,14 @@ sequenceDiagram
     Note over M: Waiting for the key again
 ```
 
-From another machine, this goes over SSH:
+From another machine, this goes over SSH. By hand it is one command:
 
 ```sh
-ssh server curl -sS --data-binary @- http://127.0.0.1:890/unlock < main.key
+ssh server curl -sS --data-binary @- http://127.0.0.1:8091/unlock < main.key
 ```
 
-- **The SSH login can only make these two requests,** through a small script. So it cannot read `config.toml` or reach the database.
+- **A machine uses a small script of the guide instead,** and its SSH login can only run that script. So it cannot read `config.toml` or reach the database.
+- **Before the script sends the key, it checks who has the port.** On Linux, everybody can see in `/proc/net/tcp` which user that is. If it is not the user of myctx, the key is not sent. With Docker, the script asks Docker if the container of myctx runs and has the port.
 - **myctx keeps the address as long as it runs,** so no other program can take it. After the key, it only answers `GET /status` and refuses `/unlock`.
 - **"Accepted" means that the config is open.** If myctx really runs, `/readyz` at the normal address says it, as today.
 - **A request has a time limit and a small size,** and requests from web pages are refused. The log never has the key.
@@ -361,6 +361,8 @@ With a plain config, the disk also opens everything that is on it.
 - **Encrypt the whole file.** Then the health check and the backup need the key too.
 - **A file with the key, which a script brings and myctx deletes.** A folder that is only in memory, such as `/run`, is not on every system. On a disk, a deleted key can often be read again.
 - **HTTP over a Unix socket.** Then no other program can take the place of myctx. But it needs a folder with the right owner, and in containers one more command, because our image has no `curl`.
+- **A port below 1024.** On Linux, only root or a service with an extra right can take it. But the check in the script does the same without that right.
+- **myctx gets the key itself from a key service, as in large clouds.** Then it needs no address. But a person has to run such a service, and myctx needs a login for it on its disk. This can come later as another way.
 - **The public address takes the key.** Then the reverse proxy sees the key, and whoever takes over the domain can collect it.
 - **myctx stops without the key.** Then nobody can tell a missing key from a broken start, and systemd or Docker start it again and again.
 
@@ -382,9 +384,7 @@ A new main key does not open older backups. So keep the old one as long as you k
 
 - **Sensitive records are off until a person proves that they can recover them.** They run one command with their copy of the main key, or with their copy of the database key if the config is plain. It opens the config, compares the ID and turns them on. This checks more than today. A database that already has such records keeps them on.
 - **If the main key leaks together with a copy of the config,** all in the list has to change, and each encrypted store needs a new files key.
-<a name="port"></a>
-
-- **Another program on the same machine can take the port while myctx is off,** and gets the key. If it can read the config too, for example in the Nix store, it can open it. On Linux with the usual settings, a port below 1024 prevents this for all programs without root. Elsewhere, whoever runs other programs beside myctx uses `--main-key-file`, with a file that only the user of myctx can read.
+- **Another program on the same machine can take the port while myctx is off.** If it gets the key and can read the config, for example in the Nix store, it can open it. The check in the script prevents that. On a system without such a check, whoever runs other programs beside myctx uses `--main-key-file`, with a file that only the user of myctx can read.
 - **Without the other machine, myctx stays down after a restart** until a person brings the main key. Also after a crash.
 - **The daily clean-up and updates need a key or the login of the owner too.** 0019 refused to let the worker clean up, so this needs a decision of its own.
 - **The key keeper and the page for the restore key,** which 0019 proposes, wait for a new proposal.
@@ -392,7 +392,7 @@ A new main key does not open older backups. So keep the old one as long as you k
 ## 6. Building it
 
 1. The encrypted part, with `--main-key-file`. myctx has to accept the rights that systemd gives its key files.
-2. Waiting at `unlock_listen`, with the right for the port in the systemd unit.
+2. Waiting at `unlock_listen`, and the script that checks the port and sends the key.
 3. The database key, which is the data key of today. [Below](#move) is how it moves.
 4. The store keys, which is step 5 of 0024. Each store seals its files key again, without the old main key and the restore key. A `legacy-read-only` store cannot do that. It keeps its old key until `myctx migrate-blobs` has moved its files.
 5. The clean-up and updates, after their own decision.
