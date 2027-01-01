@@ -80,7 +80,6 @@ html-escape = "0.3"
 http = "1"
 http-body-util = "0.1"
 http-range-header = "1"
-httpdate = "1"
 icu_properties = "2.1"
 ipnet = "2"
 jiff = { version = "1", default-features = false, features = ["serde", "std"] }
