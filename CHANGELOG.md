@@ -37,7 +37,8 @@
 - **If the server cannot reach the database, you stay signed in, and your assistants stay connected.** The server now answers with 503. Before, the console sent you to the sign-in, a sign-out said that it worked, and an app could ask you to connect it again.
 - **If the connection to the database breaks while something is saved, the error says that it may have been saved.** Before, it asked you to try again, and a new document could be there twice.
 - **`myctx healthcheck` without `--addr` now fails if it cannot read the settings, and says why.** Before, it asked port 8090 on this machine, also if the server listens somewhere else.
-- **If a bucket of S3 is missing, for example because its name in the settings is wrong, the server no longer takes an upload there as cleaned up.** It tries again in each pass and writes a warning to the log. If the bucket is gone for good, run `myctx keys --store STORE drain-uploads --all-gens` before you take the store out of the settings.
+- **If `MYCTX_CONFIG` has the settings themselves and not the path of their file, the error no longer shows them.** They can have secrets in them. The error names `MYCTX_CONFIG_TOML`, which takes the settings.
+- **If a bucket of S3 is missing, for example because its name in the settings is wrong, the server no longer takes an upload there as cleaned up.** It tries again in each pass and writes a warning to the log. If the bucket is gone for good, run `myctx keys --store STORE drain-uploads --all-gens` before you take the store out of the settings. It ends the uploads, and then reports an error, which is expected here because there is nothing left to clean up.
 - **If the console cannot read the answer about who is signed in, it shows an error.** Before, it showed the page for signing in, although you were signed in.
 - Some errors say better what is wrong:
   - A description that is too long for an upload is no longer reported as a full storage.

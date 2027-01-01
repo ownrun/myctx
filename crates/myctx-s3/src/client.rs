@@ -228,6 +228,18 @@ impl S3Client {
         })
     }
 
+    /// Why S3 refused to delete something. A 404 that cannot be read is no answer: it can also mean that the bucket is
+    /// missing.
+    async fn read_delete_error(&self, resp: reqwest::Response, key: &str) -> S3Error {
+        if resp.status() != StatusCode::NOT_FOUND {
+            return self.read_error(resp, Some(key)).await;
+        }
+        match self.read_text(resp).await {
+            Ok(body) => refusal(StatusCode::NOT_FOUND, None, &body, Some(key)),
+            Err(err) => err,
+        }
+    }
+
     /// Why S3 refused a request. An answer that cannot be read still has its status.
     async fn read_error(&self, resp: reqwest::Response, key: Option<&str>) -> S3Error {
         let status = resp.status();
@@ -240,15 +252,7 @@ impl S3Client {
             );
             String::new()
         });
-        let (code, message) = match read_error_xml(&body) {
-            Some(S3ErrorXml { code, message }) => (Some(code), message),
-            None if body.trim().is_empty() => {
-                let reason = status.canonical_reason().unwrap_or("HTTP error");
-                (None, reason.to_string())
-            }
-            None => (None, body.chars().take(256).collect()),
-        };
-        S3Error::of_answer(status, code, message, retry_after, key)
+        refusal(status, retry_after, &body, key)
     }
 
     /// `HeadObject`: `HEAD /<key>`, returning `Ok(None)` on `404`.
@@ -286,7 +290,7 @@ impl S3Client {
             if resp.status().is_success() {
                 return Ok(());
             }
-            match self.read_error(resp, Some(key)).await {
+            match self.read_delete_error(resp, key).await {
                 S3Error::NotFound { .. } => Ok(()),
                 err => Err(err),
             }
@@ -407,7 +411,7 @@ impl S3Client {
             if resp.status().is_success() {
                 return Ok(());
             }
-            let err = self.read_error(resp, Some(key)).await;
+            let err = self.read_delete_error(resp, key).await;
             if err.is_no_such_upload() {
                 return Ok(());
             }
@@ -557,6 +561,24 @@ impl S3Client {
     }
 }
 
+/// The error for an answer that S3 gave with this body.
+fn refusal(
+    status: StatusCode,
+    retry_after: Option<Duration>,
+    body: &str,
+    key: Option<&str>,
+) -> S3Error {
+    let (code, message) = match read_error_xml(body) {
+        Some(S3ErrorXml { code, message }) => (Some(code), message),
+        None if body.trim().is_empty() => {
+            let reason = status.canonical_reason().unwrap_or("HTTP error");
+            (None, reason.to_string())
+        }
+        None => (None, body.chars().take(256).collect()),
+    };
+    S3Error::of_answer(status, code, message, retry_after, key)
+}
+
 fn compute_retry_delay(attempt: usize, retry_after: Option<Duration>) -> Duration {
     if let Some(ra) = retry_after {
         return ra.min(MAX_BACKOFF);
@@ -671,6 +693,22 @@ pub(crate) mod tests {
         mock.inject_next_error(StatusCode::NOT_FOUND, code, "gone");
         let abort = client.abort_multipart_upload("file", "upload").await;
         assert_eq!(abort.is_ok(), aborted);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_404_without_its_reason_deletes_nothing() -> Result<()> {
+        let mock = MockS3Server::start("gone").await?;
+        let (connection, login) = test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 1)?;
+        let client = S3Client::new(&connection, &login)?;
+        mock.set_drip_bodies(true);
+        // Some time limits are tried again, and the bucket is still missing then.
+        (0..2 * MAX_RETRY_ATTEMPTS).for_each(|_| {
+            mock.inject_next_error(StatusCode::NOT_FOUND, "NoSuchBucket", "gone");
+        });
+        assert!(client.delete_object("file").await.is_err());
+        let abort = client.abort_multipart_upload("file", "upload").await;
+        assert!(abort.is_err());
         Ok(())
     }
 

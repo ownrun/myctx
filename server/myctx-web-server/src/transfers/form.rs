@@ -324,7 +324,7 @@ pub async fn parse_and_stage_multipart_upload(
             let next_field = match multipart.next_field().await {
                 Ok(Some(f)) => f,
                 Ok(None) => break,
-                Err(err) => return Err(of_file(map_multipart_error(err, max_bytes))),
+                Err(err) => return Err(map_multipart_error(err, opts.max_bytes)),
             };
 
             field_count += 1;

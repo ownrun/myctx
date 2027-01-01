@@ -159,7 +159,7 @@ fn upload_error_response(err: TransferError) -> Response {
     let err = of_transfer(err);
     err.log_hidden_cause();
     let title = match status {
-        StatusCode::PAYLOAD_TOO_LARGE => "File too large",
+        StatusCode::PAYLOAD_TOO_LARGE => "Upload too large",
         StatusCode::UNSUPPORTED_MEDIA_TYPE => "Unsupported file type",
         StatusCode::CONFLICT => "Upload conflict",
         StatusCode::FORBIDDEN => "Access denied",

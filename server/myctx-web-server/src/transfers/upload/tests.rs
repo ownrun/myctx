@@ -290,16 +290,23 @@ async fn only_a_file_is_too_large_for_the_quota() -> anyhow::Result<()> {
     let boundary = "----quota";
     let content_type = format!("multipart/form-data; boundary={boundary}");
     let long_text = vec![b'x'; MAX_DESCRIPTION_BYTES + 1];
-    for (field, contents, reason) in [
-        ("description", long_text, "Field `description` exceeds"),
-        ("file", vec![b'x'; 101], "File storage quota exceeded."),
+    let description = build_multipart_body(boundary, &[("description", None, None, &long_text)]);
+    let file = ("file", Some("notes.txt"), None, &[b'x'; 101][..]);
+    let file = build_multipart_body(boundary, &[file]);
+    let before_the_form = [vec![b'P'; single_shot_body_limit(256) + 1024], file.clone()].concat();
+    for (what, body, reason) in [
+        ("description", description, "Field `description` exceeds"),
+        ("file", file, "File storage quota exceeded."),
+        (
+            "before the form",
+            before_the_form,
+            "File exceeds maximum allowed size of 256",
+        ),
     ] {
-        let name = (field == "file").then_some("notes.txt");
-        let body = build_multipart_body(boundary, &[(field, name, None, &contents)]);
         let resp = post_multipart(&app, &content_type, Body::from(body)).await?;
         let shown = to_bytes(resp.into_body(), 4096).await?;
         let shown = String::from_utf8_lossy(&shown);
-        assert!(shown.contains(reason), "{field}: {shown}");
+        assert!(shown.contains(reason), "{what}: {shown}");
     }
     Ok(())
 }

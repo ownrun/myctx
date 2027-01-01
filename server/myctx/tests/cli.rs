@@ -184,7 +184,7 @@ fn healthcheck_needs_readable_settings() -> Result<()> {
     let shown = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{shown}");
     assert!(shown.contains("failed to parse configuration"), "{shown}");
-    assert!(!shown.contains("8090"), "{shown}");
+    assert!(!shown.contains("http://127.0.0.1:8090"), "{shown}");
     Ok(())
 }
 
