@@ -10,9 +10,9 @@ Whoever does not fear that can keep a plain `config.toml`.
 
 ## 2. Decision
 
-**The main key and the recovery key open only the encrypted part of `config.toml`. All other keys and passwords are in that part.**
+**The main key opens only the encrypted part of `config.toml`. All other keys and passwords are in that part.**
 
-The recovery key is the new one of this page. The restore key is the old one of 0019.
+A person keeps a copy of the main key offline.
 
 ### 2.1 Which key opens what
 
@@ -21,9 +21,9 @@ The recovery key is the new one of this page. The restore key is the old one of 
 ```mermaid
 flowchart LR
     accTitle: The keys with an encrypted config
-    accDescr: The main key or the recovery key opens the encrypted part of config.toml, and nothing else. That part has the database key, the store key, and passwords and tokens. The database key opens sensitive records and logins. The store key opens encrypted files. The passwords and tokens log in to other services.
+    accDescr: The main key opens the encrypted part of config.toml, and nothing else. A person has a copy of it. That part has the database key, the store key, and passwords and tokens. The database key opens sensitive records and logins. The store key opens encrypted files. The passwords and tokens log in to other services.
     MK["Main key<br/>not on the server"] --> C
-    RK["Recovery key<br/>with a person"] -. "if the main key is lost" .-> C
+    RK["Copy of the<br/>main key<br/>with a person"] -. "if it is lost" .-> MK
     subgraph C["Encrypted part of config.toml"]
         DK["Database key"]
         SK["Store key"]
@@ -40,13 +40,13 @@ flowchart LR
     class D,F,L data
 ```
 
-**With a plain config,** there is no main key and no recovery key, and myctx never waits:
+**With a plain config,** there is no main key, and myctx never waits:
 
 ```mermaid
 flowchart LR
     accTitle: The keys with a plain config
     accDescr: The database key and the store key are files or variables on the server, and the person keeps copies. They open sensitive records, logins and encrypted files. Passwords and tokens are readable in config.toml.
-    CO["Copies of both keys<br/>with a person"] -. "if they are lost" .-> S
+    CO["Copies of both<br/>keys<br/>with a person"] -. "if they are lost" .-> S
     subgraph S["Readable on the server"]
         DK["Database key<br/>file or variable"]
         SK["Store key<br/>file or variable"]
@@ -65,8 +65,7 @@ flowchart LR
 
 | Key | Opens | Who needs it, and when | If it is lost |
 | --- | --- | --- | --- |
-| Main key | The config | Whoever starts myctx, at each start | The recovery key opens the config |
-| Recovery key | The config | A person, if the main key is lost | Make a new one and encrypt the config again |
+| Main key | The config | Whoever starts myctx, at each start | Use the copy |
 | Database key | Sensitive records and logins of accounts | myctx, while it runs. Only with such data | **They are lost** |
 | Store key, the private key of a store | The files of that store. Their own keys stay sealed in the store | myctx, while it runs. Only with such a store | **They are lost** |
 
@@ -92,18 +91,42 @@ encrypted = """
 """
 ```
 
-The encrypted part is a list with the same names as the settings:
+`myctx` opens the encrypted part only in memory. Inside is a list with the same names as the settings:
 
 ```toml
 server.db_url = "postgresql://myctx_mcp:made-up-password@db.example.com/context"
-server.database_key = "made-up-key"
+server.database_key = "made-up-database-key"
+```
+
+So the server works as if the config said this, and the file on the disk does not change:
+
+```toml
+[server]
+public_base_url = "https://ctx.example.com"
+db_url = "postgresql://myctx_mcp:made-up-password@db.example.com/context"
+database_key = "made-up-database-key"
+```
+
+**A person needs only the normal `age` program,** on their own machine and not on the server:
+
+```sh
+# Once: make the main key and its public part
+age-keygen -pq -o main.key
+age-keygen -y main.key > main.pub
+
+# Encrypt the list. Put the result into config.toml
+age -a -R main.pub list.toml
+
+# Open the encrypted part again, to read or change it
+sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 ```
 
 - **Each setting is sensitive or not, by its type in the code.** A sensitive one has its value or `{ encrypted = true }`.
 - **For sensitive values in plain text, myctx logs one warning at each start,** with or without a main key. It names the settings and never a value.
 - **The database key and the store keys are never plain text in `config.toml`.** That is an error, because a backup has this file beside the data.
 - **The marks and the list must match exactly.** An entry in a list of settings has its `id` in the name, such as `auth.providers.login.client_secret`.
-- **To encrypt the list, the public parts of the two keys are enough:** `age -a -r MAIN -r RECOVERY list.toml`.
+- **The main key is an [age](https://age-encryption.org/v1) key, safe against quantum computers,** like all new keys of myctx. To encrypt, its public part is enough.
+- **A second key is possible, but not needed.** `age -a -R main.pub -R recovery.pub list.toml` makes a list that each of the two keys opens. Then the spare stays the same if the main key is replaced.
 
 **`main_key_from` says where the main key comes from.** Beside an encrypted part, it must be there.
 
@@ -252,7 +275,7 @@ This is as today. Only the store key is now in the config.
 
 | Key | How |
 | --- | --- |
-| Main key or recovery key | Encrypt the list for the new one. The data does not change |
+| Main key | Encrypt the list for the new one, and keep a new copy. The data does not change |
 | Store key | Seal the files key again, as today |
 | Database key | Encrypt all sensitive data again, as below |
 
@@ -283,8 +306,8 @@ The command is `myctx db key replace-data-key`. With a plain config, the new key
 | --- | --- |
 | A copy of the database | What is readable there, but no sensitive record |
 | The disk or a backup of the server | The same, and [what is beside the config](#beside) |
-| The main key or the recovery key | Nothing |
-| One of these keys and a backup with the config | Everything in the backup |
+| The main key | Nothing |
+| The main key and a backup with the config | Everything in the backup |
 | A way to change the disk, such as the provider of a rented server | Everything after the next start, because they can replace myctx |
 | Root on the running server | Everything |
 
@@ -309,14 +332,14 @@ With a plain config, the disk also opens everything that is on it.
 
 | You restore | What you need |
 | --- | --- |
-| An encrypted config is lost | Nothing helps. Sensitive records, logins and encrypted files are lost, also with the recovery key |
+| An encrypted config is lost | Nothing helps. Sensitive records, logins and encrypted files are lost, also with the main key |
 | A newer database with an older config | Works, unless a key was replaced in between. Then what it encrypted is lost |
 | An older database with a newer config | The config of its time, if a key was replaced since |
 | A plain config | Your copies of the database key and the store keys |
 
-A new recovery key does not open older backups.
+A new main key does not open older backups. So keep the old one as long as you keep them.
 
-- **Sensitive records are off until a person proves that they can recover them.** They run one command with the recovery key, or with their copy of the database key if the config is plain. It opens the config, compares the ID and turns them on. This checks more than today. A database that already has such records keeps them on.
+- **Sensitive records are off until a person proves that they can recover them.** They run one command with their copy of the main key, or with their copy of the database key if the config is plain. It opens the config, compares the ID and turns them on. This checks more than today. A database that already has such records keeps them on.
 - **If the main key leaks together with a copy of the config,** all in the list has to change.
 - **Without the other machine, myctx stays down after a restart** until a person brings the main key.
 - **The daily clean-up and updates need a key or the login of the owner too.** 0019 refused to let the worker clean up, so this needs a decision of its own.

@@ -885,7 +885,7 @@ The rule: **PostgreSQL never gets a readable text of a sensitive record.**
 
 ### 8.2 Who holds the keys
 
-**[0025](0025-key-from-outside.md) proposes to replace this part.** The main key and the restore key then open only the config, and the keys for the data are in it.
+**[0025](0025-key-from-outside.md) proposes to replace this part.** Then one main key opens only the config, and the keys for the data are in it. There is no restore key any more.
 
 **The server holds a key for daily work. The person who runs it holds a restore key, offline.** It is the
 method that [encrypted file stores](0003-blob-encryption.md) have today, now also for the database. The key for daily
