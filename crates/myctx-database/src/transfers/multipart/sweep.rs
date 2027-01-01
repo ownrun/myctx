@@ -1,6 +1,8 @@
 //! What the sweeper does with uploads in parts that nobody goes on with.
 use myctx_types::UploadUuid;
+use sqlx::Row as _;
 use sqlx::postgres::PgRow;
+use uuid::Uuid;
 
 use crate::ServiceError;
 use crate::db::DbPools;
@@ -58,8 +60,9 @@ pub async fn prune_ended_sessions(pools: &DbPools) -> Result<u64, ServiceError> 
 pub async fn find_stale_completing(
     pools: &DbPools,
     limit: i64,
-) -> Result<Vec<Result<UploadSession, ServiceError>>, ServiceError> {
+) -> Result<Vec<UploadSession>, ServiceError> {
     read_sessions(
+        pools,
         sqlx::query(session_select_sql!(
             "WHERE status = 'completing'
                AND updated_at < now() - interval '15 minutes'
@@ -70,14 +73,16 @@ pub async fn find_stale_completing(
         .fetch_all(pools.system())
         .await,
     )
+    .await
 }
 
 /// Uploads whose object is stored but not published, after 15 minutes or once they have expired.
 pub async fn find_stale_committed(
     pools: &DbPools,
     limit: i64,
-) -> Result<Vec<Result<UploadSession, ServiceError>>, ServiceError> {
+) -> Result<Vec<UploadSession>, ServiceError> {
     read_sessions(
+        pools,
         sqlx::query(session_select_sql!(
             "WHERE status = 'object_committed'
                AND (expires_at < now() OR updated_at < now() - interval '15 minutes')
@@ -88,14 +93,16 @@ pub async fn find_stale_committed(
         .fetch_all(pools.system())
         .await,
     )
+    .await
 }
 
 /// Uploads that the store still has to cancel.
 pub async fn find_abort_requested(
     pools: &DbPools,
     limit: i64,
-) -> Result<Vec<Result<UploadSession, ServiceError>>, ServiceError> {
+) -> Result<Vec<UploadSession>, ServiceError> {
     read_sessions(
+        pools,
         sqlx::query(session_select_sql!(
             "WHERE status = 'abort_requested'
              ORDER BY updated_at ASC
@@ -105,17 +112,41 @@ pub async fn find_abort_requested(
         .fetch_all(pools.system())
         .await,
     )
+    .await
 }
 
-/// Each row has a result of its own, so that one that cannot be read does not stop those before it.
-fn read_sessions(
+/// One that cannot be read does not stop the others. It goes to the end of the line, so that the next pass takes others.
+async fn read_sessions(
+    pools: &DbPools,
     rows: sqlx::Result<Vec<PgRow>>,
-) -> Result<Vec<Result<UploadSession, ServiceError>>, ServiceError> {
-    Ok(rows
+) -> Result<Vec<UploadSession>, ServiceError> {
+    let mut unreadable: Vec<Uuid> = Vec::new();
+    let sessions = rows
         .map_err(from_sqlx)?
         .iter()
-        .map(UploadSession::from_row)
-        .collect())
+        .filter_map(|row| match UploadSession::from_row(row) {
+            Ok(session) => Some(session),
+            Err(err) => {
+                let upload_id = row.get("id");
+                // Only the column. What is below it can contain the value.
+                let error = match err {
+                    ServiceError::Internal(cause) => cause.to_string(),
+                    other => other.to_string(),
+                };
+                tracing::error!(%upload_id, %error, "the sweeper skips an upload that it cannot read");
+                unreadable.push(upload_id);
+                None
+            }
+        })
+        .collect();
+    if !unreadable.is_empty() {
+        sqlx::query("UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = ANY($1)")
+            .bind(&unreadable)
+            .execute(pools.system())
+            .await
+            .map_err(from_sqlx)?;
+    }
+    Ok(sessions)
 }
 
 /// Claim an upload of [`find_stale_completing`], so that no other sweeper or request completes it at the same time.
