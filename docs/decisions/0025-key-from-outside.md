@@ -170,7 +170,9 @@ sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 
 **`main_key_file` names the file with the main key.** Beside an encrypted part, it must be there. myctx reads the file once at the start and never writes or deletes it. Commands such as `myctx doctor` do the same, or take the key from `--main-key-file /dev/stdin`.
 
-**myctx knows nothing about systemd, Docker or a TPM.** Anything can put the file there: a script, Docker in `/run/secrets`, or systemd in `/run/credentials`, also from a TPM. The file must not be on the disk beside the config. `/run` is only in memory. myctx cannot check that, so the guide says it.
+**myctx knows nothing about systemd, Docker or a TPM.** Anything can put the file there, such as a script, or systemd in `/run/credentials`, also from a TPM. The file must not be on the disk beside the config. `/run` of the host is only in memory. myctx cannot check that, so the guide says it.
+
+**With Docker, the folder `/run/myctx` of the host is mounted into the containers.** It has to be the folder, because the file comes and goes. A Compose secret does not fit, because its file is on the disk of the host.
 
 ### 2.3 What happens at the start
 
@@ -204,19 +206,19 @@ A key is right if it opens the encrypted part, and the list in it fits the setti
 ```mermaid
 sequenceDiagram
     accTitle: How the main key comes to the server and goes away again
-    accDescr: Another machine looks if myctx is healthy. If not, it sends the main key over SSH to a script on the server. The script writes the key to a file in memory and starts the server and the worker. Both read the key and open the config. When both are healthy, or after a time limit, the script deletes the key and reports.
+    accDescr: Another machine asks a script on the server over SSH if the server and the worker run. If one of them does not, it sends the main key to the script. The script writes the key to a file in memory and starts what does not run. Both read the key and open the config. When both are healthy, or after a time limit, the script deletes the key and reports.
     participant O as Person or<br/>other machine
     participant H as Script on<br/>the server
     participant F as /run/myctx/<br/>main_key
     participant M as Server<br/>and worker
-    O->>M: Healthy?
-    M--xO: No answer
+    O->>H: SSH, without a key
+    H-->>O: What does not run
     O->>+H: SSH, with the main key
     H->>F: Write the key
-    H->>M: Start
+    H->>M: Start what does not run
     F-->>M: Read the key
     M->>M: Open the config,<br/>forget the key
-    H->>M: Healthy?
+    H->>M: Do both run?
     M-->>H: Yes
     H->>F: Delete the key
     H-->>-O: Done, or why not
@@ -224,6 +226,8 @@ sequenceDiagram
 
 - **The script deletes the key, not myctx.** The server, the worker and the commands of a start all read the same file. If the first one deleted it, the others would find nothing. A folder of systemd credentials is read-only too.
 - **The script deletes the key also if the start fails or the connection breaks.** Only if somebody kills the script, the key stays until the next run or reboot. After a power cut it is gone, because `/run` is only in memory.
+- **Only the user of myctx can read the key file.** The script sets that before it writes the key into it.
+- **The script looks at the server and at the worker.** A health check of the server alone would not show that the worker is stopped.
 - **The SSH login of the other machine can only run this script.** So it cannot read `config.toml` or reach the database.
 - **The other machine gives no key to a server that was away for too long,** until a person agrees. Somebody may have taken it.
 
@@ -234,7 +238,7 @@ sequenceDiagram
 | What runs myctx | What it does without the key |
 | --- | --- |
 | systemd | Leaves it stopped. The unit has the exit code in `RestartPreventExitStatus=` |
-| Docker with `restart: unless-stopped` | Tries again and again. So the script only has to put the key there and wait |
+| Docker with `restart: unless-stopped` | Tries again, but waits up to a minute between two tries. So the script restarts the containers itself |
 
 While myctx is stopped, the reverse proxy shows its own error page.
 
