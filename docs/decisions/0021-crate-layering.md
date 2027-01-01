@@ -49,7 +49,7 @@ flowchart TB
     end
     subgraph P3["3 Workflows: connect outside systems"]
         PLG["myctx-connector-host"] --> TRA["myctx-transfers"]
-        SEA["myctx-search"] --> TRA
+        SEA["myctx-search"]
         IDN["myctx-identity"]
     end
     subgraph P2["2 Outside systems: one crate each"]
@@ -144,7 +144,7 @@ Some pairs are easy to confuse:
 | `myctx-connector-imap` and `myctx-email` | Gets the bytes of a message | Reads these bytes |
 | `myctx-transfers` and `myctx-database` | The steps of an upload: what the file store and the database do, in which order, and what happens if one of them fails | What is saved about it, who may do it, and the file once it exists: name, space, versions |
 | `myctx-database` and `myctx-schema` | What the server reads and changes at work, with the rights of a person or the few rights of the server | Which tables and access rules there are, and how an upgrade changes them, with the rights of the owner. The server only asks it at the start if the version and the rights are right, and lets it open the data key, on a connection that ends with it |
-| `myctx-search` and `myctx-embeddings` | When a search also goes by meaning, and which texts get vectors | Asks the provider for the vectors of these texts |
+| `myctx-search` and `myctx-embeddings` | When a search also goes by meaning, and how a text is cut and when it is sent. `myctx-database` says which texts get vectors | Asks the provider for the vectors of these texts |
 | `myctx-identity` and `myctx-oidc` | Which person here signed in, what they may do, and how long their session lasts | Asks the provider, and checks that it signed a token and for whom |
 | `myctx-transfers` and `myctx-blobs` | Knows which upload or file of which person the bytes are | Encrypts and stores bytes |
 | `myctx-blobs` and `myctx-file-encryption` | Keeps files and their keys on a disk or in S3 | What the bytes of an encrypted file and a key file mean. It uses neither files nor the network |
@@ -395,7 +395,7 @@ refuses a public field or function that hands the connection, a transaction or a
 | Rename a file, go back to an earlier version | `records` in `myctx-database`. No bytes move |
 | Upload a new version | `myctx-transfers` lets `myctx-blobs` store the bytes, and then `myctx-database` add the version |
 | Limit an assistant to three documents | `access` in `myctx-database` |
-| Read the text of a PDF for search | `myctx-search` reads it, `myctx-database` keeps it |
+| Read the text of a PDF for search | `myctx-transfers` reads it, `myctx-database` keeps it |
 | Connect a calendar | A new crate `myctx-connector-calendar`, one line in `myctx-server`, its kind, settings and login in `myctx-types`, its kind in SQL, and its form in the console. If it syncs on its own, also [a trait](#traits) in `myctx-connector-api` and its use in `myctx-connector-host` |
 | Show one password from Bitwarden | The protocol in `myctx-connector-bitwarden`, the steps in `myctx-connector-host`, the request in `access`, what the person reads and allows in `changes`, both in `myctx-database` |
 | Let an assistant ask for one more change with a click | `changes` in `myctx-database` tries it and makes it. `access` keeps the question and the answer, and says who can do more or less then |

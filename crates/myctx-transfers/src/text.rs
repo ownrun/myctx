@@ -9,12 +9,11 @@ use myctx_database::records::files::text::{save_text, saved_text};
 use myctx_database::search::file_texts::{
     Claim, TextJob, claim_job, file_of_job, finish_job, queue_missing,
 };
-use myctx_transfers::download::{find_contents, log_unreadable};
-use myctx_transfers::{FileStore, FileTransfers, TransferError};
 use myctx_types::{BlobError, EffectiveScopes, RecordText};
 use tokio::sync::watch;
 
-use crate::Search;
+use crate::download::{find_contents, log_unreadable};
+use crate::{FileStore, FileTransfers, TransferError};
 
 const MAX_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_TEXT: usize = 2 * 1024 * 1024;
@@ -52,7 +51,6 @@ pub enum NoText {
 
 /// The text of a version that the caller may read: that of a text file, or what Paperless read from a scan.
 pub async fn read_text(
-    Search { database, .. }: &Search,
     transfers: &FileTransfers,
     caller: &Caller,
     file: &FileContents,
@@ -73,7 +71,7 @@ pub async fn read_text(
                 .ok_or(NoText::NoText)
         }));
     }
-    let text = saved_text(database, caller, file.version_id).await?;
+    let text = saved_text(&transfers.database, caller, file.version_id).await?;
     Ok(text
         .filter(|text| !text.is_empty())
         .map(|text| RecordText::try_new(text.into()))

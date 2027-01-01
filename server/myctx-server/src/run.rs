@@ -158,7 +158,7 @@ impl Runtime {
         let embeddings_on = search.mode != EmbeddingMode::Off;
         let poll_interval = config.worker.poll_interval.into_inner();
         let mut jobs = JoinSet::new();
-        let extractor = myctx_search::text::Extractor {
+        let extractor = myctx_transfers::text::Extractor {
             embeddings: embeddings_on,
         };
         jobs.spawn(extractor.run(
