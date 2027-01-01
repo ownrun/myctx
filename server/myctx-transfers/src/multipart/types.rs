@@ -206,14 +206,7 @@ pub fn is_definite_business_rejection(err: &UploadError) -> bool {
             | ServiceError::TooLarge(_)
             | ServiceError::WrongFileType(_)
             | ServiceError::Unusable(_) => true,
-            ServiceError::Tool { code, .. } => !matches!(
-                code,
-                ErrorCode::QueryTimeout
-                    | ErrorCode::LockTimeout
-                    | ErrorCode::InternalError
-                    | ErrorCode::ApprovalRequired
-                    | ErrorCode::PersonRequired
-            ),
+            ServiceError::Tool { code, .. } => is_final(*code),
             ServiceError::LimitReached(_)
             | ServiceError::ConnectedAccountFailed(_)
             | ServiceError::Unavailable(_)
@@ -221,5 +214,43 @@ pub fn is_definite_business_rejection(err: &UploadError) -> bool {
             | ServiceError::Io(_)
             | ServiceError::Internal(_) => false,
         },
+    }
+}
+
+/// Whether trying again cannot help. The stored contents of the upload are deleted then, so a new code needs a decision
+/// here.
+fn is_final(code: ErrorCode) -> bool {
+    match code {
+        ErrorCode::NotFound
+        | ErrorCode::SpaceAccessDenied
+        | ErrorCode::VaultAccessDenied
+        | ErrorCode::WriteAccessDenied
+        | ErrorCode::OwnerAccessRequired
+        | ErrorCode::CannotModifyCoOwner
+        | ErrorCode::LastOwnerProtected
+        | ErrorCode::UserDisabled
+        | ErrorCode::InsufficientScope
+        | ErrorCode::FreshAuthRequired
+        | ErrorCode::EligibilityRecheckRequired
+        | ErrorCode::InviteInvalidOrExpired
+        | ErrorCode::InviteIssuerMismatch
+        | ErrorCode::InviteEmailMismatch
+        | ErrorCode::InviteLimitExceeded
+        | ErrorCode::QuotaExceeded
+        | ErrorCode::IdentityAlreadyLinked
+        | ErrorCode::VerifiedEmailExists
+        | ErrorCode::LastIdentityProtected
+        | ErrorCode::VersionConflict
+        | ErrorCode::RecordArchived
+        | ErrorCode::ExternalKeyConflict
+        | ErrorCode::AccountNotAllowed
+        | ErrorCode::RequestDenied
+        | ErrorCode::TooManyRequests
+        | ErrorCode::InvalidInput => true,
+        ErrorCode::QueryTimeout
+        | ErrorCode::LockTimeout
+        | ErrorCode::InternalError
+        | ErrorCode::ApprovalRequired
+        | ErrorCode::PersonRequired => false,
     }
 }

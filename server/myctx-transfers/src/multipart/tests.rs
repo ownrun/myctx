@@ -2,7 +2,9 @@ use anyhow::{Context as _, Result};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_database::records::files::place::UploadPlace;
 use myctx_test_stores::TestS3Fixture;
-use myctx_types::{EffectiveScopes, RecordLevel, RecordUuid, TokenHash, UserId, Username};
+use myctx_types::{
+    EffectiveScopes, RecordLevel, RecordUuid, TokenHash, UserId, Username, UsernameError,
+};
 use uuid::Uuid;
 
 use super::*;
@@ -110,37 +112,57 @@ async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Resul
     Ok(())
 }
 
+/// The stored contents are deleted after a final answer, so they must wait after every other one.
 #[test]
-fn definite_business_rejection_never_treats_transient_db_errors_as_abortable() {
+fn stored_contents_are_only_deleted_after_a_final_answer() {
+    let text = || "test".to_owned();
+    let cause = || anyhow::anyhow!("test");
+    let waits = [
+        ServiceError::LimitReached(text()),
+        ServiceError::ConnectedAccountFailed(text()),
+        ServiceError::Unavailable(text()),
+        ServiceError::Database("test".into()),
+        ServiceError::Io(std::io::Error::other("test")),
+        ServiceError::Internal(cause()),
+        // The person can give another approval while the contents wait.
+        ServiceError::approval_required(&[RecordUuid::now_v7()], RecordLevel::Edit),
+        ServiceError::person_required(),
+    ];
+    let ends = [
+        ServiceError::from(UsernameError::InvalidCharacters),
+        ServiceError::Invalid(text()),
+        ServiceError::NotSignedIn(text()),
+        ServiceError::NotAllowed(text()),
+        ServiceError::NotFound(text()),
+        ServiceError::Ended(text()),
+        ServiceError::Conflict(text()),
+        ServiceError::TooLarge(text()),
+        ServiceError::WrongFileType(text()),
+        ServiceError::Unusable(text()),
+    ];
+    let is_final = |err| is_definite_business_rejection(&UploadError::App(err));
+    waits.into_iter().for_each(|err| assert!(!is_final(err)));
+    ends.into_iter().for_each(|err| assert!(is_final(err)));
     assert!(is_definite_business_rejection(&UploadError::coded(
         UploadErrorCode::UploadAborted,
-        "aborted"
+        "test"
     )));
-    assert!(is_definite_business_rejection(&UploadError::App(
-        ServiceError::NotAllowed("no".to_string())
-    )));
-    assert!(is_definite_business_rejection(&UploadError::App(
-        ServiceError::Conflict("archived".to_string())
-    )));
-    assert!(is_definite_business_rejection(&UploadError::App(
-        ServiceError::tool(ErrorCode::RecordArchived, "archived")
-    )));
-    assert!(!is_definite_business_rejection(&UploadError::App(
-        ServiceError::Unavailable("busy".to_string())
-    )));
-    assert!(!is_definite_business_rejection(&UploadError::App(
-        ServiceError::tool(ErrorCode::QueryTimeout, "timeout")
-    )));
-    assert!(!is_definite_business_rejection(&UploadError::App(
-        ServiceError::tool(ErrorCode::LockTimeout, "lock")
-    )));
-    // The person can give another approval while the contents wait.
-    assert!(!is_definite_business_rejection(&UploadError::App(
-        ServiceError::approval_required(&[RecordUuid::now_v7()], RecordLevel::Edit)
-    )));
-    assert!(!is_definite_business_rejection(&UploadError::App(
-        ServiceError::Internal(anyhow::anyhow!("boom"))
-    )));
+
+    let waiting: Vec<_> = ErrorCode::VARIANTS
+        .iter()
+        .filter(|code| !is_final(ServiceError::tool(**code, "test")))
+        .map(|code| code.slug())
+        .collect();
+    assert_eq!(
+        waiting,
+        [
+            "approval_required",
+            "person_required",
+            "query_timeout",
+            "lock_timeout",
+            "internal_error"
+        ]
+    );
 }
 
 #[test]
