@@ -1,15 +1,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
@@ -18,7 +17,6 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use jiff::Timestamp;
 use md5::{Digest as _, Md5};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -60,14 +58,31 @@ struct MockS3Inner {
     recorded_parts: HashMap<(String, u32), Vec<Vec<u8>>>,
     next_upload_part_delay: Option<Duration>,
     next_answer_delay: Option<Duration>,
+    request_count: usize,
+    ignore_range_return_200: bool,
+    reject_conditional_put: bool,
+    ignore_if_none_match: bool,
+    omit_etags: bool,
+    drip_bodies: bool,
+    refuse_parts_unread: bool,
 }
 
 impl MockS3Inner {
-    fn next_etag(&mut self, data: &[u8]) -> String {
+    fn next_etag(&mut self) -> String {
         self.version_counter += 1;
-        let digest = Sha256::digest(data);
-        let hex = hex::encode(&digest[..12]);
-        format!("\"{hex}-v{}\"", self.version_counter)
+        format!("\"v{}\"", self.version_counter)
+    }
+
+    /// Saves an object, and returns its new ETag.
+    fn store_object(&mut self, key: &str, bytes: Vec<u8>) -> String {
+        let etag = self.next_etag();
+        let object = StoredObject {
+            bytes,
+            etag: etag.clone(),
+            last_modified: SystemTime::now(),
+        };
+        self.objects.insert(key.to_string(), object);
+        etag
     }
 }
 
@@ -76,13 +91,13 @@ struct MockS3State {
     bucket: String,
     min_part_bytes: usize,
     inner: Arc<Mutex<MockS3Inner>>,
-    request_count: Arc<AtomicUsize>,
-    ignore_range_return_200: Arc<AtomicBool>,
-    reject_conditional_put: Arc<AtomicBool>,
-    ignore_if_none_match: Arc<AtomicBool>,
-    omit_etags: Arc<AtomicBool>,
-    drip_bodies: Arc<AtomicBool>,
-    refuse_parts_unread: Arc<AtomicBool>,
+}
+
+impl MockS3State {
+    /// Never keep it while waiting for something else.
+    fn inner(&self) -> MutexGuard<'_, MockS3Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Reusable in-process Mock S3 HTTP server enforcing strict Cloudflare R2 rules.
@@ -119,14 +134,7 @@ impl MockS3Server {
         let state = MockS3State {
             bucket: bucket.into(),
             min_part_bytes,
-            inner: Arc::new(Mutex::new(MockS3Inner::default())),
-            request_count: Arc::new(AtomicUsize::new(0)),
-            ignore_range_return_200: Arc::new(AtomicBool::new(false)),
-            reject_conditional_put: Arc::new(AtomicBool::new(false)),
-            ignore_if_none_match: Arc::new(AtomicBool::new(false)),
-            omit_etags: Arc::new(AtomicBool::new(false)),
-            drip_bodies: Arc::new(AtomicBool::new(false)),
-            refuse_parts_unread: Arc::new(AtomicBool::new(false)),
+            inner: Arc::default(),
         };
 
         let app = Router::new()
@@ -163,68 +171,46 @@ impl MockS3Server {
     }
 
     pub fn request_count(&self) -> usize {
-        self.state.request_count.load(Ordering::SeqCst)
+        self.state.inner().request_count
     }
 
     pub fn reset_request_count(&self) {
-        self.state.request_count.store(0, Ordering::SeqCst);
+        self.state.inner().request_count = 0;
     }
 
     /// Queue a transient or fatal S3 XML error to be returned on the next request. Without a `code` the
     /// answer has no XML, like one of a proxy.
     pub fn inject_next_error(&self, status: StatusCode, code: &str, message: &str) {
-        if let Ok(mut guard) = self.state.inner.lock() {
-            guard.injected_errors.push_back(InjectedError {
-                status,
-                code: code.to_string(),
-                message: message.to_string(),
-            });
-        }
+        self.state.inner().injected_errors.push_back(InjectedError {
+            status,
+            code: code.to_string(),
+            message: message.to_string(),
+        });
     }
 
     /// Force the next `CompleteMultipartUpload` to return HTTP `200 OK` with an `<Error>` XML body.
     pub fn inject_complete_http200_error(&self, code: &str, message: &str) {
-        if let Ok(mut guard) = self.state.inner.lock() {
-            guard.complete_http200_error = Some((code.to_string(), message.to_string()));
-        }
+        self.state.inner().complete_http200_error = Some((code.to_string(), message.to_string()));
     }
 
     /// Force `GetObject` to ignore `Range` headers and return `200 OK` (tests client protocol guard).
     pub fn set_ignore_range_return_200(&self, enable: bool) {
-        self.state
-            .ignore_range_return_200
-            .store(enable, Ordering::SeqCst);
+        self.state.inner().ignore_range_return_200 = enable;
     }
 
     /// Configure keys that `DeleteObjects` should report as `<Error>` partial failures.
     pub fn set_delete_error_keys(&self, keys: impl IntoIterator<Item = String>) {
-        if let Ok(mut guard) = self.state.inner.lock() {
-            guard.delete_error_keys = keys.into_iter().collect();
-        }
+        self.state.inner().delete_error_keys = keys.into_iter().collect();
     }
 
     /// Read raw stored object bytes directly (bypassing HTTP/request counter).
     pub fn get_raw_object(&self, key: &str) -> Option<Vec<u8>> {
-        self.state
-            .inner
-            .lock()
-            .ok()
-            .and_then(|g| g.objects.get(key).map(|o| o.bytes.clone()))
+        Some(self.state.inner().objects.get(key)?.bytes.clone())
     }
 
     /// Write raw object bytes directly (assigning a fresh ETag).
-    pub fn put_raw_object(&self, key: &str, bytes: Vec<u8>) -> Option<String> {
-        let mut guard = self.state.inner.lock().ok()?;
-        let etag = guard.next_etag(&bytes);
-        guard.objects.insert(
-            key.to_string(),
-            StoredObject {
-                bytes,
-                etag: etag.clone(),
-                last_modified: SystemTime::now(),
-            },
-        );
-        Some(etag)
+    pub fn put_raw_object(&self, key: &str, bytes: Vec<u8>) -> String {
+        self.state.inner().store_object(key, bytes)
     }
 
     /// Mutate an existing object's bytes in place; optionally keep or bump its ETag.
@@ -234,185 +220,132 @@ impl MockS3Server {
         bump_etag: bool,
         mutator: impl FnOnce(&mut Vec<u8>),
     ) -> bool {
-        let Ok(mut guard) = self.state.inner.lock() else {
+        let mut inner = self.state.inner();
+        let new_etag = bump_etag.then(|| inner.next_etag());
+        let Some(object) = inner.objects.get_mut(key) else {
             return false;
         };
-        let Some(mut obj) = guard.objects.remove(key) else {
-            return false;
-        };
-        mutator(&mut obj.bytes);
-        if bump_etag {
-            obj.etag = guard.next_etag(&obj.bytes);
+        mutator(&mut object.bytes);
+        if let Some(etag) = new_etag {
+            object.etag = etag;
         }
-        guard.objects.insert(key.to_string(), obj);
         true
     }
 
     /// Override `last_modified` on a stored object (for testing GC grace period).
     pub fn set_object_last_modified(&self, key: &str, time: SystemTime) -> bool {
-        let Ok(mut guard) = self.state.inner.lock() else {
+        let mut inner = self.state.inner();
+        let Some(object) = inner.objects.get_mut(key) else {
             return false;
         };
-        let Some(obj) = guard.objects.get_mut(key) else {
-            return false;
-        };
-        obj.last_modified = time;
+        object.last_modified = time;
         true
     }
 
     pub fn list_keys(&self) -> Vec<String> {
-        self.state
-            .inner
-            .lock()
-            .map(|g| g.objects.keys().cloned().collect())
-            .unwrap_or_default()
+        self.state.inner().objects.keys().cloned().collect()
     }
 
     /// Simulate an S3 provider (such as Backblaze B2) that rejects conditional `PutObject`
     /// headers (`If-None-Match` / `If-Match`) with `501 NotImplemented`, while still supporting
     /// `GetObject` `Range` + `If-Match`.
     pub fn set_reject_conditional_put(&self, reject: bool) {
-        self.state
-            .reject_conditional_put
-            .store(reject, Ordering::Relaxed);
+        self.state.inner().reject_conditional_put = reject;
     }
 
     /// Store an object as if its request had no `If-None-Match`.
     pub fn set_ignore_if_none_match(&self, ignore: bool) {
-        self.state
-            .ignore_if_none_match
-            .store(ignore, Ordering::SeqCst);
+        self.state.inner().ignore_if_none_match = ignore;
     }
 
     /// Leave out the `ETag` header of every answer.
     pub fn set_omit_etags(&self, omit: bool) {
-        self.state.omit_etags.store(omit, Ordering::SeqCst);
+        self.state.inner().omit_etags = omit;
     }
 
     /// Replace the body of every answer, also of an error, with one that never ends and sends a byte every 30 ms.
     pub fn set_drip_bodies(&self, drip: bool) {
-        self.state.drip_bodies.store(drip, Ordering::SeqCst);
+        self.state.inner().drip_bodies = drip;
     }
 
     /// Refuse each `UploadPart` without reading its body.
     pub fn set_refuse_parts_unread(&self, refuse: bool) {
-        self.state
-            .refuse_parts_unread
-            .store(refuse, Ordering::SeqCst);
+        self.state.inner().refuse_parts_unread = refuse;
     }
 
     pub fn active_multipart_uploads(&self) -> usize {
-        self.state
-            .inner
-            .lock()
-            .map(|g| g.uploads.len())
-            .unwrap_or(0)
+        self.state.inner().uploads.len()
     }
 
     pub fn seen_session_tokens(&self) -> Vec<String> {
-        self.state
-            .inner
-            .lock()
-            .map(|g| g.seen_session_tokens.clone())
-            .unwrap_or_default()
+        self.state.inner().seen_session_tokens.clone()
     }
 
     pub fn seen_sse_headers(&self) -> Vec<String> {
-        self.state
-            .inner
-            .lock()
-            .map(|g| g.seen_sse_headers.clone())
-            .unwrap_or_default()
+        self.state.inner().seen_sse_headers.clone()
     }
 
     /// Enable or disable recording raw ciphertext bodies received on every `UploadPart` attempt
     /// (including attempts rejected by `inject_next_error`), for nonce-uniqueness and splicing tests.
     pub fn set_record_part_attempts(&self, enable: bool) {
-        if let Ok(mut guard) = self.state.inner.lock() {
-            guard.record_part_attempts = enable;
-            if !enable {
-                guard.recorded_parts.clear();
-            }
+        let mut inner = self.state.inner();
+        inner.record_part_attempts = enable;
+        if !enable {
+            inner.recorded_parts.clear();
         }
     }
 
     /// Store a part without a request, and return its ETag. `None` if there is no such upload.
     pub fn put_raw_part(&self, s3_upload_id: &str, number: u32, bytes: Vec<u8>) -> Option<String> {
-        let mut guard = self.state.inner.lock().ok()?;
-        let etag = guard.next_etag(&bytes);
-        let upload = guard.uploads.get_mut(s3_upload_id)?;
+        let mut inner = self.state.inner();
+        let etag = inner.next_etag();
+        let upload = inner.uploads.get_mut(s3_upload_id)?;
         upload.parts.insert(number, (bytes, etag.clone()));
         Some(etag)
     }
 
     /// Retrieve all recorded `UploadPart` ciphertext bodies for `(s3_upload_id, part_number)`.
     pub fn recorded_part_attempts(&self, s3_upload_id: &str, part_number: u32) -> Vec<Vec<u8>> {
-        self.state
-            .inner
-            .lock()
-            .ok()
-            .and_then(|g| {
-                g.recorded_parts
-                    .get(&(s3_upload_id.to_string(), part_number))
-                    .cloned()
-            })
-            .unwrap_or_default()
+        let part = (s3_upload_id.to_string(), part_number);
+        let inner = self.state.inner();
+        inner.recorded_parts.get(&part).cloned().unwrap_or_default()
     }
 
     /// Pause the next `UploadPart` request for `delay` after receiving its body (for concurrency/lease tests).
     pub fn delay_next_upload_part(&self, delay: Duration) {
-        if let Ok(mut guard) = self.state.inner.lock() {
-            guard.next_upload_part_delay = Some(delay);
-        }
+        self.state.inner().next_upload_part_delay = Some(delay);
     }
 
     /// Hold back the next answer, of any request.
     pub fn delay_next_answer(&self, delay: Duration) {
-        if let Ok(mut guard) = self.state.inner.lock() {
-            guard.next_answer_delay = Some(delay);
-        }
+        self.state.inner().next_answer_delay = Some(delay);
     }
 
     /// Assemble an in-progress multipart upload directly into `objects` and remove the upload ID,
     /// simulating an ambiguous `CompleteMultipartUpload` whose HTTP response was lost so subsequent
     /// S3 `CompleteMultipartUpload` calls return `NoSuchUpload` while the assembled object exists.
     pub fn finalize_multipart_upload_out_of_band(&self, s3_upload_id: &str) -> Option<String> {
-        let mut guard = self.state.inner.lock().ok()?;
-        let upload = guard.uploads.remove(s3_upload_id)?;
-        let mut assembled = Vec::new();
-        upload
-            .parts
-            .into_iter()
-            .for_each(|(_part_num, (bytes, _etag))| {
-                assembled.extend_from_slice(&bytes);
-            });
-        let etag = guard.next_etag(&assembled);
-        let key = upload.key;
-        guard.objects.insert(
-            key.clone(),
-            StoredObject {
-                bytes: assembled,
-                etag,
-                last_modified: SystemTime::now(),
-            },
-        );
+        let mut inner = self.state.inner();
+        let MultipartState { key, parts } = inner.uploads.remove(s3_upload_id)?;
+        let assembled = parts.into_values().flat_map(|(bytes, _etag)| bytes);
+        inner.store_object(&key, assembled.collect());
         Some(key)
     }
 }
 
 async fn change_response(State(state): State<MockS3State>, mut response: Response) -> Response {
-    let delay = state
-        .inner
-        .lock()
-        .ok()
-        .and_then(|mut guard| guard.next_answer_delay.take());
+    let delay = state.inner().next_answer_delay.take();
     if let Some(delay) = delay {
         tokio::time::sleep(delay).await;
     }
-    if state.omit_etags.load(Ordering::SeqCst) {
+    let (omit_etags, drip_bodies) = {
+        let inner = state.inner();
+        (inner.omit_etags, inner.drip_bodies)
+    };
+    if omit_etags {
         response.headers_mut().remove(header::ETAG);
     }
-    if state.drip_bodies.load(Ordering::SeqCst) {
+    if drip_bodies {
         response.headers_mut().remove(header::CONTENT_LENGTH);
         let bytes = futures_util::stream::unfold((), |()| async {
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -432,23 +365,44 @@ async fn refuse_part_unread(
         .uri()
         .query()
         .is_some_and(|query| query.contains("partNumber="));
-    if is_part && state.refuse_parts_unread.load(Ordering::SeqCst) {
+    let refused = is_part && state.inner().refuse_parts_unread;
+    if refused {
         return xml_error_response(StatusCode::SERVICE_UNAVAILABLE, "SlowDown", "later");
     }
     next.run(request).await
 }
 
-/// `raw` with one pair of quotes around it. `None` for one that is weak, empty or has quotes or control characters inside.
-fn strong_etag(raw: &str) -> Option<String> {
-    let raw = raw.trim();
-    let inner = raw
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-        .unwrap_or(raw);
-    let usable = !raw.starts_with("W/")
-        && !inner.is_empty()
-        && !inner.contains(|c: char| c == '"' || c.is_ascii_control());
-    usable.then(|| format!("\"{inner}\""))
+/// Like S3, it compares the whole ETag, with its quotes.
+fn refuse_if_changed(headers: &HeaderMap, object: &StoredObject) -> Option<Response> {
+    let wanted = headers.get(header::IF_MATCH)?;
+    (wanted.as_bytes() != object.etag.as_bytes()).then(|| {
+        xml_error_response(
+            StatusCode::PRECONDITION_FAILED,
+            "PreconditionFailed",
+            "If-Match ETag did not match",
+        )
+    })
+}
+
+fn with_etag(etag: &str, answer: impl IntoResponse) -> Response {
+    ([(header::ETAG, etag)], answer).into_response()
+}
+
+fn no_such_key() -> Response {
+    xml_error_response(
+        StatusCode::NOT_FOUND,
+        "NoSuchKey",
+        "The specified key does not exist.",
+    )
+}
+
+/// Also for an upload of another key.
+fn no_such_upload() -> Response {
+    xml_error_response(
+        StatusCode::NOT_FOUND,
+        "NoSuchUpload",
+        "The specified multipart upload does not exist.",
+    )
 }
 
 fn check_sigv4_and_injected_error(
@@ -456,7 +410,7 @@ fn check_sigv4_and_injected_error(
     bucket: &str,
     headers: &HeaderMap,
 ) -> Option<Response> {
-    state.request_count.fetch_add(1, Ordering::SeqCst);
+    state.inner().request_count += 1;
 
     if bucket != state.bucket {
         return Some(xml_error_response(
@@ -481,28 +435,20 @@ fn check_sigv4_and_injected_error(
         ));
     }
 
-    if let Ok(mut guard) = state.inner.lock() {
-        if let Some(tok) = headers
-            .get("x-amz-security-token")
-            .and_then(|v| v.to_str().ok())
-        {
-            guard.seen_session_tokens.push(tok.to_string());
-        }
-        if let Some(sse) = headers
-            .get("x-amz-server-side-encryption")
-            .and_then(|v| v.to_str().ok())
-        {
-            guard.seen_sse_headers.push(sse.to_string());
-        }
-        if let Some(err) = guard.injected_errors.pop_front() {
-            if err.code.is_empty() {
-                return Some((err.status, err.message).into_response());
-            }
-            return Some(xml_error_response(err.status, &err.code, &err.message));
-        }
-    }
-
-    None
+    let text = |name: &str| Some(headers.get(name)?.to_str().ok()?.to_string());
+    let mut inner = state.inner();
+    inner
+        .seen_session_tokens
+        .extend(text("x-amz-security-token"));
+    inner
+        .seen_sse_headers
+        .extend(text("x-amz-server-side-encryption"));
+    let err = inner.injected_errors.pop_front()?;
+    Some(if err.code.is_empty() {
+        (err.status, err.message).into_response()
+    } else {
+        xml_error_response(err.status, &err.code, &err.message)
+    })
 }
 
 async fn handle_bucket_op(
@@ -545,17 +491,14 @@ async fn handle_object_op(
         && let (Some(part_s), Some(upload_id)) = (params.get("partNumber"), params.get("uploadId"))
         && let Ok(part_num) = part_s.parse::<u32>()
     {
-        let delay = if let Ok(mut guard) = state.inner.lock() {
-            if guard.record_part_attempts {
-                guard
-                    .recorded_parts
-                    .entry((upload_id.clone(), part_num))
-                    .or_default()
-                    .push(body.to_vec());
+        let delay = {
+            let mut inner = state.inner();
+            if inner.record_part_attempts {
+                let part = (upload_id.clone(), part_num);
+                let attempts = inner.recorded_parts.entry(part).or_default();
+                attempts.push(body.to_vec());
             }
-            guard.next_upload_part_delay.take()
-        } else {
-            None
+            inner.next_upload_part_delay.take()
         };
         if let Some(d) = delay {
             tokio::time::sleep(d).await;
@@ -607,7 +550,8 @@ async fn handle_object_op(
 }
 
 fn handle_put_object(state: &MockS3State, key: &str, headers: &HeaderMap, body: Bytes) -> Response {
-    if state.reject_conditional_put.load(Ordering::Relaxed)
+    let mut inner = state.inner();
+    if inner.reject_conditional_put
         && (headers.contains_key(header::IF_NONE_MATCH) || headers.contains_key(header::IF_MATCH))
     {
         return xml_error_response(
@@ -617,16 +561,11 @@ fn handle_put_object(state: &MockS3State, key: &str, headers: &HeaderMap, body: 
         );
     }
 
-    let Ok(mut guard) = state.inner.lock() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-
-    if !state.ignore_if_none_match.load(Ordering::SeqCst)
-        && let Some(inm) = headers
+    if !inner.ignore_if_none_match
+        && headers
             .get(header::IF_NONE_MATCH)
-            .and_then(|v| v.to_str().ok())
-        && inm.trim() == "*"
-        && guard.objects.contains_key(key)
+            .is_some_and(|value| value == "*")
+        && inner.objects.contains_key(key)
     {
         return xml_error_response(
             StatusCode::PRECONDITION_FAILED,
@@ -635,163 +574,74 @@ fn handle_put_object(state: &MockS3State, key: &str, headers: &HeaderMap, body: 
         );
     }
 
-    if let Some(im) = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()) {
-        let Some(expected) = strong_etag(im) else {
-            return xml_error_response(
-                StatusCode::BAD_REQUEST,
-                "InvalidArgument",
-                "Invalid If-Match ETag",
-            );
+    if headers.contains_key(header::IF_MATCH) {
+        let Some(object) = inner.objects.get(key) else {
+            return no_such_key();
         };
-        let Some(obj) = guard.objects.get(key) else {
-            return xml_error_response(
-                StatusCode::NOT_FOUND,
-                "NoSuchKey",
-                "The specified key does not exist.",
-            );
-        };
-        if obj.etag != expected {
-            return xml_error_response(
-                StatusCode::PRECONDITION_FAILED,
-                "PreconditionFailed",
-                "If-Match ETag did not match",
-            );
+        if let Some(refused) = refuse_if_changed(headers, object) {
+            return refused;
         }
     }
 
-    let bytes = body.to_vec();
-    let etag = guard.next_etag(&bytes);
-    guard.objects.insert(
-        key.to_string(),
-        StoredObject {
-            bytes,
-            etag: etag.clone(),
-            last_modified: SystemTime::now(),
-        },
-    );
-
-    let mut resp = StatusCode::OK.into_response();
-    if let Ok(hv) = HeaderValue::from_str(&etag) {
-        resp.headers_mut().insert(header::ETAG, hv);
-    }
-    resp
+    let etag = inner.store_object(key, body.to_vec());
+    with_etag(&etag, StatusCode::OK)
 }
 
 fn handle_get_object(state: &MockS3State, key: &str, headers: &HeaderMap) -> Response {
-    let Ok(guard) = state.inner.lock() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let inner = state.inner();
+    let Some(object) = inner.objects.get(key) else {
+        return no_such_key();
     };
-    let Some(obj) = guard.objects.get(key).cloned() else {
+    if let Some(refused) = refuse_if_changed(headers, object) {
+        return refused;
+    }
+
+    let Some(range) = headers
+        .get(header::RANGE)
+        .filter(|_| !inner.ignore_range_return_200)
+    else {
+        return with_etag(&object.etag, object.bytes.clone());
+    };
+    let total = object.bytes.len() as u64;
+    let Some((start, end)) = range
+        .to_str()
+        .ok()
+        .and_then(|range| parse_s3_range(range, total))
+    else {
         return xml_error_response(
-            StatusCode::NOT_FOUND,
-            "NoSuchKey",
-            "The specified key does not exist.",
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            "InvalidRange",
+            "The requested range is not satisfiable",
         );
     };
-    drop(guard);
-
-    if let Some(im) = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()) {
-        let Some(expected) = strong_etag(im) else {
-            return xml_error_response(
-                StatusCode::BAD_REQUEST,
-                "InvalidArgument",
-                "Invalid If-Match ETag",
-            );
-        };
-        if obj.etag != expected {
-            return xml_error_response(
-                StatusCode::PRECONDITION_FAILED,
-                "PreconditionFailed",
-                "If-Match ETag did not match",
-            );
-        }
-    }
-
-    let total = obj.bytes.len() as u64;
-    if let Some(range_hv) = headers.get(header::RANGE)
-        && !state.ignore_range_return_200.load(Ordering::SeqCst)
-    {
-        let Ok(range_str) = range_hv.to_str() else {
-            return xml_error_response(
-                StatusCode::RANGE_NOT_SATISFIABLE,
-                "InvalidRange",
-                "Invalid Range header",
-            );
-        };
-        let Some((start, end)) = parse_s3_range(range_str, total) else {
-            return xml_error_response(
-                StatusCode::RANGE_NOT_SATISFIABLE,
-                "InvalidRange",
-                "The requested range is not satisfiable",
-            );
-        };
-        let slice = obj.bytes[start as usize..=end as usize].to_vec();
-        let slice_len = slice.len();
-        let mut resp = (StatusCode::PARTIAL_CONTENT, Bytes::from(slice)).into_response();
-        if let Ok(hv) = HeaderValue::from_str(&obj.etag) {
-            resp.headers_mut().insert(header::ETAG, hv);
-        }
-        if let Ok(hv) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
-            resp.headers_mut().insert(header::CONTENT_RANGE, hv);
-        }
-        if let Ok(hv) = HeaderValue::from_str(&slice_len.to_string()) {
-            resp.headers_mut().insert(header::CONTENT_LENGTH, hv);
-        }
-        let lm = httpdate::fmt_http_date(obj.last_modified);
-        if let Ok(hv) = HeaderValue::from_str(&lm) {
-            resp.headers_mut().insert(header::LAST_MODIFIED, hv);
-        }
-        return resp;
-    }
-
-    let mut resp = (StatusCode::OK, Bytes::from(obj.bytes)).into_response();
-    if let Ok(hv) = HeaderValue::from_str(&obj.etag) {
-        resp.headers_mut().insert(header::ETAG, hv);
-    }
-    if let Ok(hv) = HeaderValue::from_str(&total.to_string()) {
-        resp.headers_mut().insert(header::CONTENT_LENGTH, hv);
-    }
-    let lm = httpdate::fmt_http_date(obj.last_modified);
-    if let Ok(hv) = HeaderValue::from_str(&lm) {
-        resp.headers_mut().insert(header::LAST_MODIFIED, hv);
-    }
-    resp
+    let answer = (
+        StatusCode::PARTIAL_CONTENT,
+        [(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{end}/{total}"),
+        )],
+        object.bytes[start as usize..=end as usize].to_vec(),
+    );
+    with_etag(&object.etag, answer)
 }
 
 fn handle_head_object(state: &MockS3State, key: &str) -> Response {
-    let Ok(guard) = state.inner.lock() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let Some(obj) = guard.objects.get(key) else {
+    let inner = state.inner();
+    let Some(object) = inner.objects.get(key) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let mut resp = StatusCode::OK.into_response();
-    if let Ok(hv) = HeaderValue::from_str(&obj.bytes.len().to_string()) {
-        resp.headers_mut().insert(header::CONTENT_LENGTH, hv);
-    }
-    if let Ok(hv) = HeaderValue::from_str(&obj.etag) {
-        resp.headers_mut().insert(header::ETAG, hv);
-    }
-    let lm = httpdate::fmt_http_date(obj.last_modified);
-    if let Ok(hv) = HeaderValue::from_str(&lm) {
-        resp.headers_mut().insert(header::LAST_MODIFIED, hv);
-    }
-    resp
+    let size = object.bytes.len().to_string();
+    with_etag(&object.etag, [(header::CONTENT_LENGTH, size)])
 }
 
 fn handle_delete_object(state: &MockS3State, key: &str) -> Response {
-    if let Ok(mut guard) = state.inner.lock() {
-        guard.objects.remove(key);
-    }
+    state.inner().objects.remove(key);
     StatusCode::NO_CONTENT.into_response()
 }
 
 fn handle_create_multipart(state: &MockS3State, key: &str) -> Response {
-    let Ok(mut guard) = state.inner.lock() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
     let upload_id = format!("mpu-{}", Uuid::now_v7());
-    guard.uploads.insert(
+    state.inner().uploads.insert(
         upload_id.clone(),
         MultipartState {
             key: key.to_string(),
@@ -830,28 +680,17 @@ fn handle_upload_part(
         );
     }
 
-    let Ok(mut guard) = state.inner.lock() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let mut inner = state.inner();
+    let etag = inner.next_etag();
+    let Some(upload) = inner
+        .uploads
+        .get_mut(upload_id)
+        .filter(|upload| upload.key == key)
+    else {
+        return no_such_upload();
     };
-    let data = body.to_vec();
-    let etag = guard.next_etag(&data);
-    let Some(upload) = guard.uploads.get_mut(upload_id) else {
-        return xml_error_response(
-            StatusCode::NOT_FOUND,
-            "NoSuchUpload",
-            "The specified multipart upload does not exist.",
-        );
-    };
-    if upload.key != key {
-        return xml_error_response(StatusCode::NOT_FOUND, "NoSuchUpload", "Upload key mismatch");
-    }
-    upload.parts.insert(part_num, (data, etag.clone()));
-
-    let mut resp = StatusCode::OK.into_response();
-    if let Ok(hv) = HeaderValue::from_str(&etag) {
-        resp.headers_mut().insert(header::ETAG, hv);
-    }
-    resp
+    upload.parts.insert(part_num, (body.to_vec(), etag.clone()));
+    with_etag(&etag, StatusCode::OK)
 }
 
 fn handle_complete_multipart(
@@ -882,29 +721,18 @@ fn handle_complete_multipart(
         );
     }
 
-    let Ok(mut guard) = state.inner.lock() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    if let Some((code, msg)) = guard.complete_http200_error.take() {
-        let err_xml = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
-             <Error><Code>{}</Code><Message>{}</Message></Error>",
-            quick_xml::escape::escape(&code),
-            quick_xml::escape::escape(&msg),
-        );
-        return (StatusCode::OK, err_xml).into_response();
+    let mut inner = state.inner();
+    if let Some((code, message)) = inner.complete_http200_error.take() {
+        return xml_error_response(StatusCode::OK, &code, &message);
     }
 
-    let Some(upload) = guard.uploads.get(upload_id) else {
-        return xml_error_response(
-            StatusCode::NOT_FOUND,
-            "NoSuchUpload",
-            "The specified multipart upload does not exist.",
-        );
+    let Some(upload) = inner
+        .uploads
+        .get(upload_id)
+        .filter(|upload| upload.key == key)
+    else {
+        return no_such_upload();
     };
-    if upload.key != key {
-        return xml_error_response(StatusCode::NOT_FOUND, "NoSuchUpload", "Upload key mismatch");
-    }
 
     // Verify strictly ascending order, ETag match, and strict Cloudflare R2 equal non-final part rule
     let mut prev_part_num = 0u32;
@@ -929,8 +757,7 @@ fn handle_complete_multipart(
                 "One or more specified parts could not be found",
             ));
         };
-        let norm_req = strong_etag(req_etag).unwrap_or_default();
-        if norm_req != *stored_etag {
+        if req_etag != stored_etag {
             return ControlFlow::Break(xml_error_response(
                 StatusCode::BAD_REQUEST,
                 "InvalidPart",
@@ -967,16 +794,8 @@ fn handle_complete_multipart(
         return response;
     }
 
-    guard.uploads.remove(upload_id);
-    let final_etag = guard.next_etag(&assembled);
-    guard.objects.insert(
-        key.to_string(),
-        StoredObject {
-            bytes: assembled,
-            etag: final_etag.clone(),
-            last_modified: SystemTime::now(),
-        },
-    );
+    inner.uploads.remove(upload_id);
+    let final_etag = inner.store_object(key, assembled);
 
     let xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
@@ -989,22 +808,16 @@ fn handle_complete_multipart(
 }
 
 fn handle_abort_multipart(state: &MockS3State, key: &str, upload_id: &str) -> Response {
-    let Ok(mut guard) = state.inner.lock() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let removed = match guard.uploads.get(upload_id) {
-        Some(u) if u.key == key => guard.uploads.remove(upload_id).is_some(),
-        _ => false,
-    };
-    if removed {
-        StatusCode::NO_CONTENT.into_response()
-    } else {
-        xml_error_response(
-            StatusCode::NOT_FOUND,
-            "NoSuchUpload",
-            "The specified multipart upload does not exist.",
-        )
+    let mut inner = state.inner();
+    if inner
+        .uploads
+        .get(upload_id)
+        .is_none_or(|upload| upload.key != key)
+    {
+        return no_such_upload();
     }
+    inner.uploads.remove(upload_id);
+    StatusCode::NO_CONTENT.into_response()
 }
 
 fn handle_list_objects_v2(state: &MockS3State, params: &HashMap<String, String>) -> Response {
@@ -1016,11 +829,8 @@ fn handle_list_objects_v2(state: &MockS3State, params: &HashMap<String, String>)
         .clamp(1, 1000);
     let start_after = params.get("continuation-token").map(String::as_str);
 
-    let Ok(guard) = state.inner.lock() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-
-    let matching: Vec<(&String, &StoredObject)> = guard
+    let inner = state.inner();
+    let matching: Vec<(&String, &StoredObject)> = inner
         .objects
         .iter()
         .filter(|(k, _)| k.starts_with(prefix))
@@ -1091,21 +901,18 @@ fn handle_delete_objects(state: &MockS3State, headers: &HeaderMap, body: &Bytes)
         );
     };
 
-    let Ok(mut guard) = state.inner.lock() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-
+    let mut inner = state.inner();
     let mut deleted = Vec::new();
     let mut errors = Vec::new();
     keys.into_iter().for_each(|key| {
-        if guard.delete_error_keys.contains(&key) {
+        if inner.delete_error_keys.contains(&key) {
             errors.push(MockDeleteErrorXml {
                 key,
                 code: "AccessDenied",
                 message: "Simulated partial delete error",
             });
         } else {
-            guard.objects.remove(&key);
+            inner.objects.remove(&key);
             deleted.push(MockDeletedKeyXml { key });
         }
     });
@@ -1233,34 +1040,4 @@ fn parse_complete_request_parts(xml: &str) -> Result<Vec<(u32, String)>> {
 fn parse_delete_request_keys(xml: &str) -> Result<Vec<String>> {
     let parsed: MockDeleteRequestXml = quick_xml::de::from_str(xml).context("XML error")?;
     Ok(parsed.objects.into_iter().map(|o| o.key).collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn malformed_etags_are_refused() -> Result<()> {
-        let mock = MockS3Server::start("etags").await?;
-        mock.put_raw_object("key", b"old".to_vec());
-        [
-            ("\"other\"", StatusCode::PRECONDITION_FAILED),
-            ("", StatusCode::BAD_REQUEST),
-            ("\"\"", StatusCode::BAD_REQUEST),
-            ("W/\"other\"", StatusCode::BAD_REQUEST),
-            ("\"\"other\"\"", StatusCode::BAD_REQUEST),
-            ("\"other", StatusCode::BAD_REQUEST),
-            ("\"oth\ter\"", StatusCode::BAD_REQUEST),
-        ]
-        .into_iter()
-        .for_each(|(etag, status)| {
-            let headers =
-                HeaderMap::from_iter([(header::IF_MATCH, HeaderValue::from_static(etag))]);
-            let get = handle_get_object(&mock.state, "key", &headers);
-            let put = handle_put_object(&mock.state, "key", &headers, Bytes::from_static(b"new"));
-            assert_eq!((get.status(), put.status()), (status, status), "{etag:?}");
-        });
-        assert_eq!(mock.get_raw_object("key").as_deref(), Some(&b"old"[..]));
-        Ok(())
-    }
 }
