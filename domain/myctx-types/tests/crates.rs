@@ -458,7 +458,7 @@ fn topics_use_only_those_before_them() -> Result<()> {
 #[test]
 fn shared_connector_code_names_no_system() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let sources = ["server/myctx-connector-api", "crates/myctx-connector-host"]
+    let sources = ["crates/myctx-connector-api", "crates/myctx-connector-host"]
         .map(|folder| files_in(&root.join(folder).join("src")))
         .into_iter()
         .collect::<Result<Vec<_>>>()?
