@@ -24,7 +24,7 @@ use myctx_types::blob::BlobError;
 use myctx_types::{BlobId, SavedUpload, Sha256Hex, StoreName};
 
 use crate::encrypted_store::s3::{S3EncryptedBlobStore, UploadCleanupError};
-use crate::options::{RecipientPolicy, S3StoreOptions};
+use crate::options::S3StoreOptions;
 
 /// How a file is divided into parts. Each part has whole chunks, only the last one can end earlier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +96,7 @@ impl MultipartUploadStore {
 
     /// Whether new files can be written. A store kept only for reading old files cannot.
     pub fn accepts_uploads(&self) -> bool {
-        self.0.options().encryption.recipient_policy != RecipientPolicy::LegacyReadOnly
+        self.0.options().encryption.accepts_writes()
     }
 
     /// The largest file that need not come in parts.
@@ -120,10 +120,11 @@ impl MultipartUploadStore {
     /// Choose the blob and make its key. Save the result before [`Self::start_upload`].
     pub fn new_upload(&self, plan: &MultipartUploadPlan) -> Result<SavedUpload, BlobError> {
         let store_id = self.0.keys().store_id();
-        let encryption_key = self.0.keys().key_for_writing(
-            self.0.store_name(),
-            self.0.options().encryption.recipient_policy,
-        )?;
+        let encryption_key = self
+            .0
+            .options()
+            .encryption
+            .key_for_writing(self.0.store_name(), self.0.keys())?;
         let gen_commitment = encryption_key.commitment().map_err(anyhow::Error::from)?;
         let blob_id = BlobId::now_v7();
 

@@ -10,10 +10,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use jiff::Timestamp;
 use myctx_age_keys::{AgeIdentities, AgeRecipient, AgeRecipientError};
 use myctx_secret::{KeyLengthError, SecretKey, SecretText};
-use myctx_types::blob::BlobError;
-use myctx_types::{
-    GenerationCommitment, GenerationCommitmentError, GenerationId, StoreId, StoreName,
-};
+use myctx_types::{GenerationCommitment, GenerationCommitmentError, GenerationId, StoreId};
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -34,15 +31,6 @@ pub const MAX_KEY_FILE_BYTES: usize = 64 * 1024;
 
 /// Maximum number of `age` public recipients of one encrypted store.
 pub const MAX_STORE_RECIPIENTS: usize = 16;
-
-/// Which keys may open an encrypted store, and whether it takes new files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecipientPolicy {
-    /// Only hybrid post-quantum `age` keys.
-    PqRequired,
-    /// Classical `age` keys can still open old files. Nothing new is written.
-    LegacyReadOnly,
-}
 
 /// Why a key file cannot be written, opened or used.
 #[derive(Debug, thiserror::Error)]
@@ -283,9 +271,8 @@ impl KeyFileContents {
     }
 }
 
-/// The store and the commitment of a key file, for `keys init --recover-existing` and `keys inspect`, which show what
-/// belongs into the settings. Whoever can write the file chooses the key, so this checks neither and does not return
-/// the key.
+/// The store and the commitment of a key file, to show them. Whoever can write the file chooses the key, so this checks
+/// neither and does not return the key.
 pub fn inspect_key_file(
     ciphertext: &[u8],
     identities: &AgeIdentities,
@@ -447,18 +434,9 @@ impl StoreKeys {
         self.keys.get(&gen_id)
     }
 
-    /// The active key, for a new file. Refused in a read-only store.
-    pub fn key_for_writing(
-        &self,
-        store_name: &StoreName,
-        policy: RecipientPolicy,
-    ) -> Result<VerifiedKey, BlobError> {
-        if policy == RecipientPolicy::LegacyReadOnly {
-            return Err(BlobError::Forbidden(format!(
-                "Encrypted store {store_name:?} is legacy-read-only and cannot accept writes."
-            )));
-        }
-        Ok(self.active.clone())
+    /// The key for new files.
+    pub fn active_key(&self) -> &VerifiedKey {
+        &self.active
     }
 }
 

@@ -16,7 +16,7 @@ use crate::encrypted_store::key_files::OpenStoreError;
 use crate::encrypted_store::multipart_uploads::MultipartUploadStore;
 use crate::local_folder::overlap::{OverlapError, refuse_overlapping_stores};
 use crate::local_plaintext_store::LocalPlaintextBlobStore;
-use crate::options::{EncryptedStoreOptions, RecipientPolicy, StoreOptions};
+use crate::options::{EncryptedStoreOptions, StoreOptions};
 
 /// Concrete backend entry managed by [`StoreRegistry`].
 #[derive(Clone, Debug)]
@@ -34,11 +34,8 @@ impl ManagedStore {
         }
     }
 
-    fn as_encrypted(&self) -> Option<&EncryptedStore> {
-        match self {
-            Self::LocalPlaintext(_) => None,
-            Self::Encrypted(store) => Some(store),
-        }
+    fn is_plaintext(&self) -> bool {
+        matches!(self, Self::LocalPlaintext(_))
     }
 }
 
@@ -77,7 +74,6 @@ async fn open_encrypted(
 #[derive(Clone, Debug)]
 pub struct StoreRegistry {
     default_store: StoreName,
-    plaintext_store: Option<StoreName>,
     stores: BTreeMap<StoreName, ManagedStore>,
 }
 
@@ -136,17 +132,16 @@ impl StoreRegistry {
         read_only: impl Fn(&StoreName) -> bool,
     ) -> Result<Self, OpenRegistryError> {
         let mut stores = BTreeMap::new();
-        let mut plaintext_store = None;
         let mut local_roots: Vec<(StoreName, PathBuf)> = Vec::new();
 
         for (name, options) in options {
             match options {
                 StoreOptions::LocalPlaintext { blob_dir } => {
-                    if plaintext_store.is_some() {
+                    if stores.values().any(ManagedStore::is_plaintext) {
                         return Err(OpenRegistryError::TwoPlaintextStores);
                     }
                     let local = if read_only(&name) {
-                        LocalPlaintextBlobStore::open_readonly(blob_dir)
+                        LocalPlaintextBlobStore::open_read_only(blob_dir)
                     } else {
                         LocalPlaintextBlobStore::open(blob_dir)
                     }
@@ -154,7 +149,6 @@ impl StoreRegistry {
                         name: name.clone(),
                         source: Box::new(err.into()),
                     })?;
-                    plaintext_store = Some(name.clone());
                     local_roots.push((name.clone(), local.root().to_path_buf()));
                     stores.insert(name, ManagedStore::LocalPlaintext(Arc::new(local)));
                 }
@@ -177,7 +171,6 @@ impl StoreRegistry {
 
         Ok(Self {
             default_store,
-            plaintext_store,
             stores,
         })
     }
@@ -189,32 +182,6 @@ impl StoreRegistry {
     /// Look up any store by `StoreName` as a trait object.
     pub fn store(&self, name: &StoreName) -> Option<Arc<dyn BlobStore>> {
         self.stores.get(name).map(ManagedStore::as_blob_store)
-    }
-
-    /// Look up a named store for writing, rejecting missing stores and `legacy-read-only`
-    /// encrypted stores (both `LocalEncrypted` and `S3Encrypted`).
-    pub fn open_store_for_write(&self, name: &StoreName) -> Result<Arc<dyn BlobStore>, BlobError> {
-        let Some(managed) = self.stores.get(name) else {
-            return Err(BlobError::BadRequest(format!(
-                "Blob store {name:?} is not registered on this server."
-            )));
-        };
-        if let ManagedStore::LocalPlaintext(local) = managed
-            && local.is_read_only()
-        {
-            return Err(BlobError::Forbidden(format!(
-                "Unencrypted local store {name:?} was opened read-only and cannot accept writes."
-            )));
-        }
-        if managed
-            .as_encrypted()
-            .is_some_and(|s| s.encryption().recipient_policy == RecipientPolicy::LegacyReadOnly)
-        {
-            return Err(BlobError::Forbidden(format!(
-                "Encrypted store {name:?} has recipient_policy = \"legacy-read-only\" and cannot accept writes."
-            )));
-        }
-        Ok(managed.as_blob_store())
     }
 
     /// Mount-aware readiness check across ALL registered local stores (`LocalPlaintext` and
@@ -247,15 +214,18 @@ impl StoreRegistry {
         Ok(())
     }
 
-    /// Stream plaintext bytes into an explicitly selected target store (bypassing `default_store`),
-    /// enforcing write eligibility (rejects `legacy-read-only` encrypted stores).
+    /// Saves a file in this store. A store that is read-only refuses it.
     pub async fn put_to_store(
         &self,
         store: &StoreName,
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
     ) -> Result<BlobPutResult, BlobError> {
-        let target = self.open_store_for_write(store)?;
+        let target = self.store(store).ok_or_else(|| {
+            BlobError::BadRequest(format!(
+                "Blob store {store:?} is not registered on this server."
+            ))
+        })?;
         target.put(reader, max_bytes).await
     }
 
@@ -272,13 +242,11 @@ impl StoreRegistry {
     fn resolve_for_ref(&self, blob_ref: &BlobRef) -> Result<Arc<dyn BlobStore>, BlobError> {
         match blob_ref {
             BlobRef::LocalSha256(_) => {
-                let Some(ref local_name) = self.plaintext_store else {
-                    return Err(BlobError::Internal(anyhow::anyhow!(
+                let local = self.stores.values().find(|store| store.is_plaintext());
+                local.map(ManagedStore::as_blob_store).ok_or_else(|| {
+                    BlobError::Internal(anyhow::anyhow!(
                         "cannot access local blob:sha256 URI because no LocalPlaintext store is configured"
-                    )));
-                };
-                self.store(local_name).ok_or_else(|| {
-                    BlobError::Internal(anyhow::anyhow!("local store {local_name:?} missing"))
+                    ))
                 })
             }
             BlobRef::StoreV1 { store, .. } => self.store(store).ok_or_else(|| {
@@ -288,15 +256,6 @@ impl StoreRegistry {
             }),
         }
     }
-
-    fn resolve_default(&self) -> Result<Arc<dyn BlobStore>, BlobError> {
-        self.store(&self.default_store).ok_or_else(|| {
-            BlobError::Internal(anyhow::anyhow!(
-                "default blob store {:?} is not registered",
-                self.default_store
-            ))
-        })
-    }
 }
 
 impl BlobStore for StoreRegistry {
@@ -305,10 +264,7 @@ impl BlobStore for StoreRegistry {
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
     ) -> BoxFuture<'_, Result<BlobPutResult, BlobError>> {
-        Box::pin(async move {
-            let target = self.resolve_default()?;
-            target.put(reader, max_bytes).await
-        })
+        Box::pin(self.put_to_store(&self.default_store, reader, max_bytes))
     }
 
     fn open_range(

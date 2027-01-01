@@ -71,28 +71,22 @@ impl LocalPlaintextBlobStore {
         })
     }
 
-    /// Open an existing store only for reading, without creating directories, changing
-    /// permissions, or sweeping `.tmp/*.part`.
-    ///
-    /// Enforces `refuse_encrypted_store` before opening and rejects all write
-    /// or delete calls (`put`, `delete`, `delete_batch`).
-    pub fn open_readonly(root: PathBuf) -> Result<Self, LocalStoreError> {
-        Self::open_existing_inner(root, true)
-    }
-
-    /// Open an existing store for cleaning up, without creating directories,
-    /// changing permissions, or sweeping `.tmp/*.part` prior to PostgreSQL validation.
-    pub fn open_existing_for_gc(root: PathBuf) -> Result<Self, LocalStoreError> {
-        Self::open_existing_inner(root, false)
-    }
-
-    fn open_existing_inner(root: PathBuf, read_only: bool) -> Result<Self, LocalStoreError> {
+    /// Opens a store that exists, and changes nothing by that: no folder, no mode and no file in `.tmp`.
+    pub fn open_existing(root: PathBuf) -> Result<Self, LocalStoreError> {
         refuse_encrypted_store(&root)?;
         let root_dir = PinnedDir::open(&root, OtherModes::Allowed)?;
         Ok(Self {
             root,
             root_dir,
-            read_only,
+            read_only: false,
+        })
+    }
+
+    /// Like [`Self::open_existing`]. The store then refuses to save or delete a file.
+    pub fn open_read_only(root: PathBuf) -> Result<Self, LocalStoreError> {
+        Ok(Self {
+            read_only: true,
+            ..Self::open_existing(root)?
         })
     }
 
@@ -105,8 +99,13 @@ impl LocalPlaintextBlobStore {
         Ok(())
     }
 
-    pub(crate) fn is_read_only(&self) -> bool {
-        self.read_only
+    fn refuse_read_only(&self) -> Result<(), BlobError> {
+        if self.read_only {
+            return Err(BlobError::Forbidden(
+                "The unencrypted local store was opened read-only and cannot change.".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn root(&self) -> &Path {
@@ -124,11 +123,7 @@ impl LocalPlaintextBlobStore {
     /// Delete a blob unless [`BlobStore::put`] has replaced it since it was listed. Moving it away
     /// before looking leaves no moment in which a new copy can be deleted.
     async fn delete_unchanged(&self, blob: &BlobListEntry) -> Result<bool, BlobError> {
-        if self.read_only {
-            return Err(BlobError::Forbidden(
-                "LocalPlaintextBlobStore was opened read-only and cannot delete blobs.".to_string(),
-            ));
-        }
+        self.refuse_read_only()?;
         let Some(listed_at) = blob.modified_at else {
             return Ok(false);
         };
@@ -242,12 +237,7 @@ impl BlobStore for LocalPlaintextBlobStore {
         max_bytes: u64,
     ) -> BoxFuture<'_, Result<BlobPutResult, BlobError>> {
         Box::pin(async move {
-            if self.read_only {
-                return Err(BlobError::Forbidden(
-                    "LocalPlaintextBlobStore was opened read-only and cannot accept writes."
-                        .to_string(),
-                ));
-            }
+            self.refuse_read_only()?;
             let tmp_path = self.tmp_dir().join(format!("{}.part", Uuid::now_v7()));
 
             // Open exclusive temp file with 0600 permissions
@@ -444,12 +434,7 @@ impl BlobStore for LocalPlaintextBlobStore {
     fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
-            if self.read_only {
-                return Err(BlobError::Forbidden(
-                    "LocalPlaintextBlobStore was opened read-only and cannot delete blobs."
-                        .to_string(),
-                ));
-            }
+            self.refuse_read_only()?;
             let sha256_hex = Self::extract_local_sha256(&blob_ref)?;
             let path = self.blob_path(sha256_hex);
             match tokio::fs::remove_file(&path).await {
@@ -1297,7 +1282,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn open_readonly_never_mutates_0500_dir_and_rejects_writes_and_deletes()
+    async fn open_read_only_never_mutates_0500_dir_and_rejects_writes_and_deletes()
     -> anyhow::Result<()> {
         let root = temp_root("readonly-0500");
         let writable = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
@@ -1322,8 +1307,7 @@ mod tests {
         fs::set_permissions(&sha_dir, fs::Permissions::from_mode(0o500))?;
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o500))?;
 
-        let ro = LocalPlaintextBlobStore::open_readonly(root.path().to_path_buf())?;
-        assert!(ro.is_read_only());
+        let ro = LocalPlaintextBlobStore::open_read_only(root.path().to_path_buf())?;
 
         // Permissions and stale .tmp file MUST remain completely untouched.
         assert_eq!(
@@ -1336,7 +1320,7 @@ mod tests {
         );
         assert!(
             stale_part.exists(),
-            "open_readonly must never sweep .tmp/*.part"
+            "open_read_only must never sweep .tmp/*.part"
         );
 
         // Read-only operations succeed cleanly.
@@ -1361,24 +1345,27 @@ mod tests {
             .put(Box::pin(Cursor::new(b"nope".to_vec())), 1024)
             .await
             .err()
-            .context("open_readonly put must fail")?;
+            .context("open_read_only put must fail")?;
         assert!(matches!(put_err, BlobError::Forbidden(_)));
 
         let del_err = ro
             .delete(&put.blob_ref)
             .await
             .err()
-            .context("open_readonly delete must fail")?;
+            .context("open_read_only delete must fail")?;
         assert!(matches!(del_err, BlobError::Forbidden(_)));
+        let kept = ro.delete_batch(&page.entries).await?;
+        assert!(kept.deleted.is_empty());
+        assert_eq!(kept.failed.len(), 1);
 
         // Restore write permissions for cleanup.
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
         fs::set_permissions(&tmp_dir, fs::Permissions::from_mode(0o700))?;
         fs::set_permissions(&sha_dir, fs::Permissions::from_mode(0o700))?;
 
-        // Pre-mutation downgrade guard still rejects encrypted artifacts on open_readonly.
+        // Pre-mutation downgrade guard still rejects encrypted artifacts on open_read_only.
         fs::write(root.join(".myctx-store"), b"{}")?;
-        assert!(LocalPlaintextBlobStore::open_readonly(root.path().to_path_buf()).is_err());
+        assert!(LocalPlaintextBlobStore::open_read_only(root.path().to_path_buf()).is_err());
 
         Ok(())
     }

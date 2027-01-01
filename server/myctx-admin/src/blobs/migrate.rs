@@ -61,9 +61,7 @@ impl MigrateBlobsOptions {
     }
 }
 
-/// Open a [`StoreRegistry`] configured for [`run_migrate_blobs`], opening `LocalPlaintext`
-/// stores read-only via [`myctx_blobs::LocalPlaintextBlobStore::open_readonly`] during `--dry-run` or when
-/// `LocalPlaintext` is only read (source or unrelated store).
+/// Opens the stores for [`run_migrate_blobs`], see [`StoreRegistry::open_for_migration`].
 pub async fn open_registry_for_migrate_blobs(
     config: &Config,
     opts: &MigrateBlobsOptions,
@@ -255,19 +253,6 @@ pub async fn run_migrate_blobs(
             opts.to_store
         );
     }
-    // Verify destination handle is writable in registry when performing a live migration
-    // (dry-run registries intentionally open LocalPlaintext handles read-only to guarantee zero mutation).
-    if !opts.dry_run {
-        let _ = registry
-            .open_store_for_write(&opts.to_store)
-            .with_context(|| {
-                format!(
-                    "migrate-blobs destination store {:?} is not writable",
-                    opts.to_store
-                )
-            })?;
-    }
-
     // Strict RLS data-loss guard: must run as table owner `context`.
     assert_owner(pool).await?;
 
@@ -971,18 +956,21 @@ mod tests {
             concurrency: 2,
         };
         let dry_reg = open_registry_for_migrate_blobs(&cfg, &dry_opts).await?;
-        assert!(matches!(
-            dry_reg.open_store_for_write(&local_name),
-            Err(BlobError::Forbidden(_))
-        ));
+        let saved = dry_reg
+            .put_to_store(&local_name, Box::pin(Cursor::new(b"new")), 1024)
+            .await;
+        assert!(matches!(saved, Err(BlobError::Forbidden(_))));
 
         // Live forward migration reading source `local` CAS MUST also open it read-only.
         let fwd_opts = MigrateBlobsOptions::new(local_name.clone(), enc_name.clone());
         let fwd_reg = open_registry_for_migrate_blobs(&cfg, &fwd_opts).await?;
-        assert!(matches!(
-            fwd_reg.open_store_for_write(&local_name),
-            Err(BlobError::Forbidden(_))
-        ));
+        let saved = fwd_reg
+            .put_to_store(&local_name, Box::pin(Cursor::new(b"new")), 1024)
+            .await;
+        assert!(matches!(saved, Err(BlobError::Forbidden(_))));
+        let file = BlobRef::LocalSha256(Sha256Hex::try_new("0".repeat(64))?);
+        let deleted = fwd_reg.delete(&file).await;
+        assert!(matches!(deleted, Err(BlobError::Forbidden(_))));
 
         // Permissions and stale `.tmp` file MUST remain untouched.
         assert_eq!(

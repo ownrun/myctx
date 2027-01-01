@@ -37,7 +37,7 @@ pub use sizes::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_chunks, lcb2_ciphertext_len,
 };
 pub use store_keys::{
-    KeyFileContents, KeyFileError, MAX_KEY_FILE_BYTES, MAX_STORE_RECIPIENTS, RecipientPolicy,
-    RecoveryKey, StoreKeys, VerifiedKey, inspect_key_file,
+    KeyFileContents, KeyFileError, MAX_KEY_FILE_BYTES, MAX_STORE_RECIPIENTS, RecoveryKey,
+    StoreKeys, VerifiedKey, inspect_key_file,
 };
 pub use upload_state::{SHA256_CHECKPOINT_BYTES, new_wrapped_file_key};
