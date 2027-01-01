@@ -94,7 +94,8 @@ async fn publish_version(
     add_contents(tx, new, version, blob.sha256_hex, blob.size_bytes, keys).await
 }
 
-/// The name of the lock for publishing or removing what an upload in parts stored. `myctx-admin` takes it too.
+/// The name of the lock for publishing or removing what an upload in parts stored. Its seed is 0. `myctx-admin` takes it
+/// too.
 pub fn upload_lock(version: VersionUuid) -> String {
     format!("myctx:blob_upload:{version}")
 }

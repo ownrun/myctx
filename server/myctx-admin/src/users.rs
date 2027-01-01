@@ -26,8 +26,6 @@ use crate::database::{connect_same_version, resolve_owner_database_url};
 use crate::owner::OwnerTx;
 use crate::owner::{assert_owner, begin_owner_tx};
 
-pub const USERS_LOCK_KEY: i64 = 7104;
-
 #[derive(Debug, Clone, Args)]
 pub struct UsersArgs {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
@@ -445,10 +443,7 @@ pub async fn add_user(pool: &PgPool, args: &UsersAddArgs) -> Result<UserId> {
     };
 
     let mut tx = begin_owner_tx(pool, "CLI users add").await?;
-    sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
-        .bind(USERS_LOCK_KEY)
-        .execute(&mut *tx)
-        .await?;
+    tx.lock_users().await?;
 
     let user_id: Uuid = sqlx::query_scalar(
         "INSERT INTO context.users (username, display_name, enabled)
@@ -512,10 +507,7 @@ pub async fn update_user(pool: &PgPool, args: &UsersUpdateArgs) -> Result<()> {
     }
 
     let mut tx = begin_owner_tx(pool, "CLI users update").await?;
-    sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
-        .bind(USERS_LOCK_KEY)
-        .execute(&mut *tx)
-        .await?;
+    tx.lock_users().await?;
 
     let target = resolve_user(&mut *tx, &args.user, true).await?;
     if let Some(merged_into) = target.merged_into_user_id {
@@ -548,10 +540,7 @@ pub async fn disable_user(pool: &PgPool, raw_user: &str) -> Result<u64> {
     assert_owner(pool).await?;
 
     let mut tx = begin_owner_tx(pool, "CLI users disable").await?;
-    sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
-        .bind(USERS_LOCK_KEY)
-        .execute(&mut *tx)
-        .await?;
+    tx.lock_users().await?;
 
     let target = resolve_user(&mut *tx, raw_user, true).await?;
     if let Some(merged_into) = target.merged_into_user_id {
@@ -627,10 +616,7 @@ pub async fn enable_user(pool: &PgPool, raw_user: &str) -> Result<()> {
     assert_owner(pool).await?;
 
     let mut tx = begin_owner_tx(pool, "CLI users enable").await?;
-    sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
-        .bind(USERS_LOCK_KEY)
-        .execute(&mut *tx)
-        .await?;
+    tx.lock_users().await?;
 
     let target = resolve_user(&mut *tx, raw_user, true).await?;
     if let Some(merged_into) = target.merged_into_user_id {
@@ -688,21 +674,13 @@ async fn lock_merge_users_pair(
     }
 
     // Lock both user rows in canonical UUID ascending order to prevent deadlocks.
-    let (first_id, second_id) = if src_pre.id.as_uuid() < dst_pre.id.as_uuid() {
-        (src_pre.id.as_uuid(), dst_pre.id.as_uuid())
+    let (first_id, second_id) = if src_pre.id < dst_pre.id {
+        (src_pre.id, dst_pre.id)
     } else {
-        (dst_pre.id.as_uuid(), src_pre.id.as_uuid())
+        (dst_pre.id, src_pre.id)
     };
-    // What a person sets for assistants is changed under this lock, and needs the row of the user after it.
-    let settings = "SELECT pg_catalog.pg_advisory_xact_lock(hashtextextended($1::text, 507))";
-    sqlx::query(settings)
-        .bind(first_id)
-        .execute(&mut **tx)
-        .await?;
-    sqlx::query(settings)
-        .bind(second_id)
-        .execute(&mut **tx)
-        .await?;
+    tx.lock_assistant_settings(first_id).await?;
+    tx.lock_assistant_settings(second_id).await?;
     let locked_rows = sqlx::query(
         "SELECT id, username, display_name, enabled, merged_into_user_id
          FROM context.users
@@ -710,8 +688,8 @@ async fn lock_merge_users_pair(
          ORDER BY id ASC
          FOR UPDATE",
     )
-    .bind(first_id)
-    .bind(second_id)
+    .bind(first_id.as_uuid())
+    .bind(second_id.as_uuid())
     .fetch_all(&mut **tx)
     .await?;
     let mut locked_map = HashMap::with_capacity(2);
@@ -1433,10 +1411,7 @@ pub async fn merge_users(
     };
 
     let mut tx = begin_owner_tx(pool, "CLI users merge").await?;
-    sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
-        .bind(USERS_LOCK_KEY)
-        .execute(&mut *tx)
-        .await?;
+    tx.lock_users().await?;
 
     let (src, dst) = lock_merge_users_pair(&mut tx, &args.from, &args.into).await?;
     let connected_accounts =

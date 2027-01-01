@@ -2,7 +2,6 @@ use anyhow::{Context as _, Result};
 use myctx_blobs::S3EncryptedGcStore;
 use myctx_config::S3StoreConfig;
 use myctx_config::stores;
-use myctx_database::transfers::publish::upload_lock;
 use myctx_database::{RowEntityUuid, RowValidated};
 use myctx_types::{
     GenerationId, MultipartUploadStatus, StoreId, StoreName, UploadUuid, VersionUuid,
@@ -101,9 +100,7 @@ pub async fn run_keys_drain_uploads(
         let mut tx = OwnerTx::begin(pool)
             .await
             .context("failed starting drain-uploads transaction")?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(upload_lock(file_id))
-            .execute(&mut *tx)
+        tx.lock_upload(file_id)
             .await
             .context("failed acquiring drain-uploads advisory lock")?;
 

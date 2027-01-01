@@ -8,10 +8,9 @@ use myctx_database::connected_accounts::accounts::parse_connected_account_row;
 use myctx_database::connected_accounts::passwords::seal_list_again;
 use myctx_database::records::texts::{RowSealed as _, key_error};
 use myctx_database::{RowEntityUuid as _, RowTimestamp as _};
-use myctx_sealing::KeyId;
 use myctx_sealing::Keys;
 use myctx_types::{MailChangeUuid, RecordUuid, VersionUuid};
-use sqlx::{AssertSqlSafe, Executor as _, PgConnection};
+use sqlx::{Executor as _, PgConnection};
 use uuid::Uuid;
 
 /// What was encrypted again.
@@ -26,9 +25,9 @@ pub(super) struct Counts {
 const IN_USE: &str = "another program uses this database. Stop the server, the worker and all other commands first. Nothing was changed";
 
 /// Nobody else may read or write what this encrypts, or wait for it. This sees only programs that are connected now.
-/// What one of the others writes later with the old key, [`allow_only_key`] refuses. But PostgreSQL does not check a
-/// value that goes from one column of this type into another one, as in `context._save`. So nobody may read an old value
-/// now and save it after the end.
+/// What one of the others writes later with the old key, [`myctx_schema::allow_only_key`] refuses. But PostgreSQL does
+/// not check a value that goes from one column of this type into another one, as in `context._save`. So nobody may read
+/// an old value now and save it after the end.
 pub(super) async fn lock_alone(tx: &mut PgConnection) -> Result<()> {
     // The connection of a program that has just stopped can stay for a moment.
     for wait in [300, 700, 2000, 0] {
@@ -56,20 +55,6 @@ pub(super) async fn lock_alone(tx: &mut PgConnection) -> Result<()> {
         tokio::time::sleep(Duration::from_millis(wait)).await;
     }
     anyhow::bail!(IN_USE)
-}
-
-/// From now on PostgreSQL refuses every value of another data key, in all columns. A server that was not stopped still
-/// has the old key, and would save texts that nobody can open. This also checks all values that are there.
-pub(super) async fn allow_only_key(tx: &mut PgConnection, key: KeyId) -> Result<()> {
-    // The ID is behind the byte for the format.
-    let rule = format!(
-        "ALTER DOMAIN context.sealed_value ADD CONSTRAINT sealed_value_data_key
-         CHECK (substring(value FROM 2 FOR 8) = '\\x{key}'::bytea)"
-    );
-    tx.execute(AssertSqlSafe(rule))
-        .await
-        .context("not everything was encrypted again. Nothing was changed")?;
-    Ok(())
 }
 
 /// Encrypt all values again. If both keys are the same, this only checks that it opens all of them.
