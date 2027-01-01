@@ -831,6 +831,41 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         assert_eq!(dry_rot.skipped_other_gen, 1);
         assert_eq!(dry_rot.failed, 0);
 
+        // With damaged contents, a file still says that it matches. With a damaged end, nobody knows its generation.
+        for (damage_end, matched, failed) in [(false, 4, 4), (true, 0, 5)] {
+            let flip = || {
+                mock_b2.list_keys().iter().for_each(|key| {
+                    mock_b2.mutate_object_bytes(key, false, |bytes| {
+                        let byte = if damage_end {
+                            bytes.last_mut()
+                        } else {
+                            bytes.first_mut()
+                        };
+                        if let Some(byte) = byte {
+                            *byte ^= 1;
+                        }
+                    });
+                });
+            };
+            flip();
+            let damaged = run_keys_rotate_gen_reencrypt_encrypted(
+                &enc_b2_g123,
+                &context_pool,
+                RotateGenReencryptOptions {
+                    from_gen: GenerationId::FIRST,
+                    to_gen: GenerationId::try_from(3)?,
+                    concurrency: 4,
+                    dry_run: false,
+                },
+            )
+            .await?;
+            flip();
+            assert_eq!(damaged.matched_from_gen, matched);
+            assert_eq!(damaged.failed, failed);
+            assert_eq!(damaged.reencrypted, 0);
+            assert_eq!(damaged.skipped_other_gen, 5 - failed);
+        }
+
         // Real `rotate-gen --from 1 --to 3`: re-encrypts active + soft-archived gen-1 rows to fresh
         // `blob_id`s under gen 3, leaves healthy gen-2 row untouched, and preserves old gen-1 S3 objects!
         let rot_rep = run_keys_rotate_gen_reencrypt_encrypted(

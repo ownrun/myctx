@@ -61,9 +61,15 @@ struct RotateGenCandidate {
 enum RotateGenRowOutcome {
     SkippedOtherGen,
     DryRunMatched,
-    Reencrypted { bytes: u64 },
+    Reencrypted {
+        bytes: u64,
+    },
     SkippedConcurrentChange,
-    Failed(RotateGenFailure),
+    Failed {
+        /// The file is of the old generation, and what failed came after finding that out.
+        matched: bool,
+        failure: RotateGenFailure,
+    },
 }
 
 /// Crash-resumable leak-response re-encryption on any [`EncryptedStore`] (`LocalEncrypted` or
@@ -196,9 +202,10 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
             matched_from_gen = matched_from_gen.saturating_add(1);
             skipped_concurrent_change = skipped_concurrent_change.saturating_add(1);
         }
-        RotateGenRowOutcome::Failed(f) => {
+        RotateGenRowOutcome::Failed { matched, failure } => {
+            matched_from_gen = matched_from_gen.saturating_add(u64::from(matched));
             failed = failed.saturating_add(1);
-            failures.push(f);
+            failures.push(failure);
         }
     });
     failures.sort_by(|a, b| a.sha256.cmp(&b.sha256));
@@ -228,33 +235,45 @@ async fn rotate_gen_one_row(
     to_gen: GenerationId,
     dry_run: bool,
 ) -> RotateGenRowOutcome {
-    match rotate_gen_one_row_inner(store, pool, &cand, from_gen, to_gen, dry_run).await {
-        Ok(outcome) => outcome,
-        Err(err) => {
-            let error = format!("{err:#}");
-            tracing::warn!(
-                sha256 = %cand.sha256,
-                uri = %cand.uri,
-                %error,
-                "keys rotate-gen could not encrypt a file again"
-            );
-            RotateGenRowOutcome::Failed(RotateGenFailure {
-                sha256: cand.sha256,
-                uri: cand.uri,
-                error,
-            })
-        }
+    let (matched, err) = match find_old_file(store, &cand, from_gen).await {
+        Ok(None) => return RotateGenRowOutcome::SkippedOtherGen,
+        Ok(Some(_)) if dry_run => return RotateGenRowOutcome::DryRunMatched,
+        Ok(Some(old)) => match encrypt_again(store, pool, &cand, old, to_gen).await {
+            Ok(outcome) => return outcome,
+            Err(err) => (true, err),
+        },
+        Err(err) => (false, err),
+    };
+    let error = format!("{err:#}");
+    tracing::warn!(
+        sha256 = %cand.sha256,
+        uri = %cand.uri,
+        %error,
+        "keys rotate-gen could not encrypt a file again"
+    );
+    RotateGenRowOutcome::Failed {
+        matched,
+        failure: RotateGenFailure {
+            sha256: cand.sha256,
+            uri: cand.uri,
+            error,
+        },
     }
 }
 
-async fn rotate_gen_one_row_inner(
+/// A stored file of the old generation, and what its copy must have.
+struct OldFile {
+    blob_ref: BlobRef,
+    expected_size: Option<u64>,
+    expected_sha256: Sha256Hex,
+}
+
+/// `None` if the file is of another generation.
+async fn find_old_file(
     store: &EncryptedStore,
-    pool: &PgPool,
     cand: &RotateGenCandidate,
     from_gen: GenerationId,
-    to_gen: GenerationId,
-    dry_run: bool,
-) -> Result<RotateGenRowOutcome> {
+) -> Result<Option<OldFile>> {
     let store_name = store.store_name();
     let old_ref = BlobRef::parse_uri(&cand.uri).with_context(|| {
         format!(
@@ -281,21 +300,34 @@ async fn rotate_gen_one_row_inner(
         .verify_blob(blob_id, expected_size, Some(&expected_sha256), true)
         .await
         .with_context(|| format!("EOF footer inspection failed for {}", cand.uri))?;
-    if info.gen_id != from_gen {
-        return Ok(RotateGenRowOutcome::SkippedOtherGen);
-    }
-    if dry_run {
-        return Ok(RotateGenRowOutcome::DryRunMatched);
-    }
+    Ok((info.gen_id == from_gen).then_some(OldFile {
+        blob_ref: old_ref,
+        expected_size,
+        expected_sha256,
+    }))
+}
 
-    let put = copy_file(store, &old_ref, store, expected_size, &expected_sha256)
-        .await
-        .with_context(|| {
-            format!(
-                "failed re-encrypting {} under generation {to_gen}",
-                cand.uri
-            )
-        })?;
+async fn encrypt_again(
+    store: &EncryptedStore,
+    pool: &PgPool,
+    cand: &RotateGenCandidate,
+    old: OldFile,
+    to_gen: GenerationId,
+) -> Result<RotateGenRowOutcome> {
+    let put = copy_file(
+        store,
+        &old.blob_ref,
+        store,
+        old.expected_size,
+        &old.expected_sha256,
+    )
+    .await
+    .with_context(|| {
+        format!(
+            "failed re-encrypting {} under generation {to_gen}",
+            cand.uri
+        )
+    })?;
 
     let new_uri = put.blob_ref.to_uri();
     let new_size_i64 = i64::try_from(put.size_bytes)
