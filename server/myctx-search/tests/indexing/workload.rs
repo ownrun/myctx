@@ -5,18 +5,19 @@ use myctx_database::access::circles::{CircleDetailOptions, load_circle_detail};
 use myctx_database::access::{MemberOrder, load_my_circles};
 use myctx_database::from_sqlx;
 use myctx_database::records::sensitive::set_sensitive_in_tx;
+use myctx_database::search::documents::{
+    SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts, load_search_previews,
+    query_lexical_in_tx,
+};
+use myctx_database::search::lists::{ListQuery, RecordFilter, SharedWith, browse_in_tx};
 use myctx_database::search::relations;
 use myctx_database::tx::UserTx;
 use myctx_sealing::Keys;
-use myctx_search::documents::{
-    DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts,
-    load_search_previews, query_lexical_in_tx,
-};
-use myctx_search::lists::{ListQuery, RecordFilter, SharedWith, browse_in_tx};
 use myctx_test_database::{enroll_embeddings, store_blob};
 use myctx_types::{
-    CircleName, EffectiveScopes, FILE_EXTRACTOR_VERSION, FileKind, IMPORTED_OCR_VERSION,
-    OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid, SnippetSegment, SpaceName,
+    CircleName, DocumentSortOrder, EffectiveScopes, FILE_EXTRACTOR_VERSION, FileKind,
+    IMPORTED_OCR_VERSION, OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid,
+    SnippetSegment, SpaceName,
 };
 use serde_json::Value;
 use sqlx::Executor as _;
@@ -299,13 +300,15 @@ async fn check_target_lookup(tx: &mut UserTx, ticket: Uuid) -> Result<()> {
     let reads = "SELECT pg_stat_get_xact_tuples_returned('context.record_chunks'::regclass)
         + pg_stat_get_xact_tuples_fetched('context.record_chunks'::regclass)";
     let before: i64 = sqlx::query_scalar(reads).fetch_one(&mut **tx).await?;
-    let next = sqlx::query(include_str!("../../src/embeddings/next_target.sql"))
-        .bind(ticket)
-        .bind(MODEL)
-        .bind(FILE_EXTRACTOR_VERSION)
-        .bind(IMPORTED_OCR_VERSION)
-        .fetch_optional(&mut **tx)
-        .await?;
+    let next = sqlx::query(include_str!(
+        "../../../../crates/myctx-database/src/search/vectors/next_text.sql"
+    ))
+    .bind(ticket)
+    .bind(MODEL)
+    .bind(FILE_EXTRACTOR_VERSION)
+    .bind(IMPORTED_OCR_VERSION)
+    .fetch_optional(&mut **tx)
+    .await?;
     assert!(next.is_none(), "the leased file is already indexed");
     let after: i64 = sqlx::query_scalar(reads).fetch_one(&mut **tx).await?;
     assert!(
@@ -832,23 +835,27 @@ async fn rank(
     let initial: i64 = sqlx::query_scalar(distances).fetch_one(&mut *tx).await?;
     tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='context:read,vault:read'")
         .await?;
-    sqlx::query(include_str!("../../src/embeddings/scope.sql"))
-        .bind(MODEL)
-        .bind(false)
-        .bind(true) // resolve the model during readiness
-        .bind(space)
-        .bind(None::<&str>)
-        .bind(None::<&str>)
-        .bind(tag.map(|tag| vec![tag]))
-        .bind(false)
-        .execute(&mut *tx)
-        .await?;
-    let ready: bool = sqlx::query_scalar(include_str!("../../src/embeddings/ready.sql"))
-        .bind(MODEL)
-        .bind(FILE_EXTRACTOR_VERSION)
-        .bind(IMPORTED_OCR_VERSION)
-        .fetch_one(&mut *tx)
-        .await?;
+    sqlx::query(include_str!(
+        "../../../../crates/myctx-database/src/search/meaning/scope.sql"
+    ))
+    .bind(MODEL)
+    .bind(false)
+    .bind(true) // resolve the model during readiness
+    .bind(space)
+    .bind(None::<&str>)
+    .bind(None::<&str>)
+    .bind(tag.map(|tag| vec![tag]))
+    .bind(false)
+    .execute(&mut *tx)
+    .await?;
+    let ready: bool = sqlx::query_scalar(include_str!(
+        "../../../../crates/myctx-database/src/search/meaning/ready.sql"
+    ))
+    .bind(MODEL)
+    .bind(FILE_EXTRACTOR_VERSION)
+    .bind(IMPORTED_OCR_VERSION)
+    .fetch_one(&mut *tx)
+    .await?;
     assert!(ready);
 
     let started = std::time::Instant::now();
@@ -935,7 +942,7 @@ async fn rank(
 async fn ranked(conn: &mut sqlx::PgConnection, vector: &[f32], limit: i32) -> Result<Value> {
     Ok(sqlx::query_scalar(concat!(
         "SELECT jsonb_agg(r - 'start_char' - 'end_char' ORDER BY (r->>'score')::float8 DESC) FROM (SELECT to_jsonb(x) r FROM (",
-        include_str!("../../src/embeddings/rank.sql"),
+        include_str!("../../../../crates/myctx-database/src/search/meaning/rank.sql"),
         ") x) y"
     ))
     .bind(vector)

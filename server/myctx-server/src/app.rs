@@ -41,7 +41,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         connected_accounts,
     } = components;
 
-    let search = Search::new(Arc::new(search_options(&config)), pools.clone());
+    let search = Search::new(Arc::new(search_options(&config)), database.clone());
     let connections = Connections::new(pools.clone(), keys, crate::connectors::connectors());
     let mcp = myctx_mcp::streamable_http_service(ToolDeps {
         options: Arc::new(mcp_options(&config)?),

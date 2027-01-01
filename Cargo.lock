@@ -3547,7 +3547,6 @@ dependencies = [
  "anyhow",
  "axum",
  "jiff",
- "jiff-sqlx",
  "myctx-caller",
  "myctx-database",
  "myctx-embeddings",

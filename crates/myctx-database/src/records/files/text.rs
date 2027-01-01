@@ -1,32 +1,46 @@
 //! The text of files, which is kept for search.
-use myctx_caller::{ErrorCode, ServiceError};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_hidden_text::mark_hidden;
 use myctx_types::{FILE_EXTRACTOR_VERSION, RecordUuid, VersionUuid};
 
 use crate::access::approved_files::read_approved_pages;
-use crate::from_sqlx;
+use crate::db::DbPools;
 use crate::tx::UserTx;
+use crate::{Database, from_sqlx};
 
 /// The limit of `context.record_pages.body`.
 const MAX_PAGE: usize = 2 * 1024 * 1024;
 
-/// The text of a version that was read from it.
-#[derive(Debug)]
-pub struct FileText {
+/// The current version of a file, whose text is to be read.
+pub struct FileToRead {
     pub version: VersionUuid,
     pub file: RecordUuid,
-    /// The type that it had when it was read.
+    /// The type that it had when the worker started. The text is saved only if it still has it.
     pub mime_type: String,
-    pub text: String,
 }
 
 /// Save the text of a file, unless it changed meanwhile or may no longer be read. Returns whether it was saved.
 pub async fn save_text(
+    pools: &DbPools,
+    caller: &Caller,
+    embeddings: bool,
+    read: FileToRead,
+    text: String,
+) -> Result<bool, ServiceError> {
+    pools
+        .with_write_tx(caller, move |tx| {
+            Box::pin(async move { save_in_tx(tx, embeddings, &read, &text).await })
+        })
+        .await
+}
+
+async fn save_in_tx(
     tx: &mut UserTx,
     embeddings: bool,
-    read: &FileText,
+    read: &FileToRead,
+    text: &str,
 ) -> Result<bool, ServiceError> {
-    let mut body = mark_hidden(&read.text);
+    let mut body = mark_hidden(text);
     // A mark can be longer than what it stands for.
     body.truncate(body.floor_char_boundary(MAX_PAGE));
     // Lock the file, then the version, and check again that it is current and may be read, by the same rule as
@@ -63,8 +77,21 @@ pub async fn save_text(
     }
 }
 
-/// The saved text of a version, also with an approval. That read is logged, so the transaction must be able to write.
+/// The saved text of a version, also with an approval.
 pub async fn saved_text(
+    Database { pools, .. }: &Database,
+    caller: &Caller,
+    version: VersionUuid,
+) -> Result<Option<String>, ServiceError> {
+    pools
+        .with_write_tx(caller, move |tx| {
+            Box::pin(async move { saved_in_tx(tx, version).await })
+        })
+        .await
+}
+
+/// A read with an approval is logged, so the transaction must be able to write.
+async fn saved_in_tx(
     tx: &mut UserTx,
     version: VersionUuid,
 ) -> Result<Option<String>, ServiceError> {
