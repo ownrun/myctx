@@ -69,7 +69,7 @@ fn map_part_body_error(err: axum::Error, max_part_bytes: u64) -> TransferError {
             format_bytes(max_part_bytes)
         ));
     }
-    TransferError::Invalid(format!("Part upload stream interrupted: {err}"))
+    TransferError::Interrupted(format!("Part upload stream interrupted: {err}"))
 }
 
 #[cfg(test)]
@@ -88,7 +88,7 @@ mod tests {
         let interrupted = std::io::Error::other("length limit exceeded");
         assert!(matches!(
             map_part_body_error(axum::Error::new(interrupted), 1),
-            TransferError::Invalid(_)
+            TransferError::Interrupted(_)
         ));
         Ok(())
     }

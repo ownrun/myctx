@@ -24,9 +24,9 @@ pub(super) fn of_transfer(err: TransferError) -> ServiceError {
     match err {
         TransferError::Database(err) => err,
         TransferError::Store(err) => of_store(err),
-        TransferError::Invalid(text) | TransferError::WrongFileType(text) => {
-            ServiceError::Invalid(text)
-        }
+        TransferError::Invalid(text)
+        | TransferError::Interrupted(text)
+        | TransferError::WrongFileType(text) => ServiceError::Invalid(text),
         TransferError::NotFound(text) | TransferError::Ended(text) => ServiceError::NotFound(text),
         TransferError::Conflict(text) => ServiceError::Conflict(text),
         TransferError::TooLarge(text) => ServiceError::TooLarge(text),
@@ -44,7 +44,7 @@ mod tests {
     #[test]
     fn an_assistant_hears_why_a_file_did_not_get_in_or_out() {
         const HIDDEN: &str = "An internal server error occurred.";
-        let cases: [(TransferError, &str, &str); 16] = [
+        let cases: [(TransferError, &str, &str); 17] = [
             (
                 ServiceError::Conflict("test".into()).into(),
                 "conflict",
@@ -90,6 +90,11 @@ mod tests {
             (TransferError::Conflict("test".into()), "conflict", "test"),
             (
                 TransferError::TooLarge("test".into()),
+                "invalid_input",
+                "test",
+            ),
+            (
+                TransferError::Interrupted("test".into()),
                 "invalid_input",
                 "test",
             ),

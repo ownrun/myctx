@@ -106,7 +106,7 @@ impl HttpError for TransferError {
                 BlobError::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
                 BlobError::Io(_) | BlobError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
             },
-            Self::Invalid(_) => StatusCode::BAD_REQUEST,
+            Self::Invalid(_) | Self::Interrupted(_) => StatusCode::BAD_REQUEST,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Ended(_) => StatusCode::GONE,
             Self::Conflict(_) => StatusCode::CONFLICT,
@@ -188,9 +188,9 @@ pub fn of_transfer(err: TransferError) -> ServiceError {
     match err {
         TransferError::Database(err) => err,
         TransferError::Store(err) => of_store(err),
-        TransferError::Invalid(text) | TransferError::WrongFileType(text) => {
-            ServiceError::Invalid(text)
-        }
+        TransferError::Invalid(text)
+        | TransferError::Interrupted(text)
+        | TransferError::WrongFileType(text) => ServiceError::Invalid(text),
         TransferError::NotFound(text) | TransferError::Ended(text) => ServiceError::NotFound(text),
         TransferError::Conflict(text) => ServiceError::Conflict(text),
         TransferError::TooLarge(text) => ServiceError::TooLarge(text),
@@ -612,7 +612,7 @@ mod tests {
     async fn each_failure_of_a_transfer_has_its_status_code_and_text() -> anyhow::Result<()> {
         const HIDDEN: &str = "An internal server error occurred.";
         type Case<'a> = (fn() -> TransferError, u16, &'a str, &'a str);
-        let cases: [Case; 16] = [
+        let cases: [Case; 17] = [
             (
                 || ServiceError::Unusable("test".into()).into(),
                 422,
@@ -682,6 +682,12 @@ mod tests {
             (
                 || TransferError::TooLarge("test".into()),
                 413,
+                "invalid_input",
+                "test",
+            ),
+            (
+                || TransferError::Interrupted("test".into()),
+                400,
                 "invalid_input",
                 "test",
             ),
