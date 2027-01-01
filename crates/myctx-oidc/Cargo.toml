@@ -1,0 +1,31 @@
+[package]
+name = "myctx-oidc"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Asks the sign-in provider of myctx, and checks the tokens that it signed"
+
+[dependencies]
+anyhow = { workspace = true }
+base64 = { workspace = true }
+jiff = { workspace = true }
+jsonwebtoken = { workspace = true }
+myctx-net-guard = { workspace = true }
+myctx-secret = { workspace = true }
+myctx-types = { workspace = true }
+nutype = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+tracing = { workspace = true }
+url = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
+
+[lints]
+workspace = true
