@@ -447,6 +447,7 @@ pub(crate) const FAKE_CLOCK_INIT_JS: &str = r#"
     },
     runFor,
     fastForward,
+    hasTimerIn: (ms) => [...timers.values()].some((t) => t.due === nowMs + ms),
     restore() {
       if (!installed) return;
       installed = false;
@@ -511,6 +512,7 @@ mod tests {
             "pauseAt",
             "runFor",
             "fastForward",
+            "hasTimerIn",
             "restore",
         ]
         .iter()

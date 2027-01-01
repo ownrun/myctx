@@ -1135,6 +1135,15 @@ impl Clock {
         Ok(())
     }
 
+    /// Wait until the page has a timer that ends in exactly `ms`. The clock itself does not move.
+    pub async fn wait_for_timer(&self, ms: u64) -> Result<()> {
+        let has_timer = format!("() => window.__myctxClock.hasTimerIn({ms})");
+        self.page
+            .wait_for_function(&has_timer, Duration::from_millis(25), None)
+            .await?;
+        Ok(())
+    }
+
     pub async fn fast_forward(&self, ms: u64) -> Result<()> {
         let _ = self
             .page
