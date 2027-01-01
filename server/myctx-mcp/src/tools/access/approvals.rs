@@ -1,24 +1,21 @@
 //! `create_approval_link`: ask the person for records that the assistant may not read or change.
 use myctx_database::access::approvals::ask_access;
 use myctx_database::{AuthUser, ServiceError};
-use myctx_types::{AuditReason, AuthScope};
+use myctx_types::AuditReason;
 use rmcp::model::CallToolResult;
 
 use crate::schema::access::approvals::{
     AskedRecordOutput, CreateApprovalLinkInput, CreateApprovalLinkOutput,
 };
 use crate::schema::parse_uuid;
-use crate::tools::{ToolDeps, json_success, reject_if, require_scopes};
+use crate::tools::{ToolDeps, json_success, reject_if, require_read};
 
 pub async fn create_approval_link(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: CreateApprovalLinkInput,
 ) -> Result<CallToolResult, ServiceError> {
-    // Files need only the scope for files.
-    if !auth.caller.scopes().has(AuthScope::VaultRead) {
-        require_scopes(auth, &[AuthScope::ContextRead])?;
-    }
+    require_read(auth)?;
     let parse = |ids: Option<Vec<String>>, name: &str| {
         ids.unwrap_or_default()
             .iter()
