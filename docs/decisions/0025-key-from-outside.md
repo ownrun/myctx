@@ -121,6 +121,12 @@ age -a -R main.pub list.toml
 sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 ```
 
+- **This needs `age` 1.3.0 or newer.** Older ones do not know `-pq`.
+- **Open the new encrypted part once before it replaces the old one on the server.** Otherwise nobody knows if the key fits.
+- **Then delete `list.toml`,** and move `main.key` to the places where the key and its copy are kept. Both are readable files.
+
+**Rules for the config:**
+
 - **Each setting is sensitive or not, by its type in the code.** A sensitive one has its value or `{ encrypted = true }`.
 - **For sensitive values in plain text, myctx logs one warning at each start,** with or without a main key. It names the settings and never a value.
 - **The database key and the store keys are never plain text in `config.toml`.** That is an error, because a backup has this file beside the data.
