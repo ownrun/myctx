@@ -2,18 +2,16 @@ use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use myctx_caller::{Caller, ServiceError};
+use myctx_caller::Caller;
 use myctx_database::db::DbPools;
 use myctx_database::records::quotas;
-use myctx_database::tx::UserTx;
-use myctx_database::{RowEntityUuid, collect_entity_uuids, from_sqlx};
-use myctx_embeddings::{BATCH_SIZE, Embedding, EmbeddingProvider};
-use myctx_types::{
-    EffectiveScopes, EmbeddingModelKey, EmbeddingProfile, RecordUuid, UserId, VersionUuid,
+use myctx_database::search::vectors::{
+    Passage, VectorJob, WorkerModel, claim_job, count_failure, finish_job, is_enabled, may_send,
+    next_text, save_passages,
 };
-use sqlx::Row;
+use myctx_embeddings::{BATCH_SIZE, Embedding, EmbeddingProvider};
+use myctx_types::{EffectiveScopes, EmbeddingProfile, RecordUuid, UserId};
 use tokio::sync::watch;
-use uuid::Uuid;
 
 use crate::options::SearchOptions;
 
@@ -24,37 +22,9 @@ const OVERLAP: usize = 160;
 const STEP: usize = 8 * BATCH_SIZE;
 
 struct Worker {
-    name: EmbeddingProfile,
-    model: EmbeddingModelKey,
+    model: WorkerModel,
     provider: EmbeddingProvider,
     limits_embeddings: bool,
-}
-
-impl Worker {
-    async fn enabled(&self, pools: &DbPools) -> Result<bool, ServiceError> {
-        sqlx::query_scalar("SELECT mcp.embedding_worker_enabled($1,$2,$3)")
-            .bind(self.name.as_str())
-            .bind(self.model.as_str())
-            .bind(self.provider.accepts_protected_inputs())
-            .fetch_one(pools.system())
-            .await
-            .map_err(from_sqlx)
-    }
-}
-
-/// Whether the claim still holds and the model may still have the text.
-async fn may_send(pools: &DbPools, caller: &Caller, ticket: Uuid) -> Result<bool, ServiceError> {
-    pools
-        .with_read_tx(caller, move |tx| {
-            Box::pin(async move {
-                sqlx::query_scalar("SELECT context.embedding_work_record($1) IS NOT NULL")
-                    .bind(ticket)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)
-            })
-        })
-        .await
 }
 
 struct Chunk {
@@ -100,7 +70,7 @@ async fn encode_parts(
     worker: &Worker,
     pools: &DbPools,
     caller: &Caller,
-    ticket: Uuid,
+    job: &VectorJob,
     id: RecordUuid,
     parts: &[Chunk],
 ) -> Result<ControlFlow<Progress, Vec<Embedding>>> {
@@ -116,11 +86,11 @@ async fn encode_parts(
     for batch in parts.chunks(BATCH_SIZE) {
         // Retirement can occur between users or batches in a long pass.
         // PostgreSQL also fences publication of an already in-flight batch.
-        if !worker.enabled(pools).await? {
+        if !is_enabled(pools, &worker.model).await? {
             return Ok(ControlFlow::Break(Progress::Deferred));
         }
         // The text can become sensitive or change between two requests. Then the rest must not go out.
-        if !may_send(pools, caller, ticket).await? {
+        if !may_send(pools, caller, job).await? {
             return Ok(ControlFlow::Break(Progress::Indexed));
         }
         let texts: Vec<_> = batch.iter().map(|p| p.input.as_str()).collect();
@@ -135,7 +105,7 @@ async fn encode_parts(
     }
     tracing::debug!(
         target: "myctx::embeddings",
-        profile = %worker.name,
+        profile = %worker.model.profile,
         record_id = %id,
         passages = parts.len(),
         encode_us = waited.as_micros() as u64,
@@ -144,154 +114,45 @@ async fn encode_parts(
     Ok(ControlFlow::Continue(vectors))
 }
 
-/// Page 0 is the title and text of a document, or the name and description of a file. The others are pages.
-struct Target {
-    record: RecordUuid,
-    version: VersionUuid,
-    extractor: i32,
-    page: i32,
-    title: String,
-    body: String,
-    next_chunk: i32,
-    indexed_to: i32,
-}
-
-/// Index one step of the record of a lease. PostgreSQL decides whether this user can read it for indexing, and
-/// whether the model may have a sensitive text.
+/// Index one step of the record of a job, for the person who may have it indexed.
 async fn index_one(
     worker: &Worker,
     pools: &DbPools,
-    user: UserId,
-    ticket: Uuid,
+    writer: UserId,
+    job: &VectorJob,
 ) -> Result<Progress> {
     #[expect(
         clippy::disallowed_methods,
         reason = "a worker reads and indexes for each person"
     )]
     let caller = Caller::new(
-        user,
+        writer,
         EffectiveScopes::console_full().for_background(),
         "embedding-worker",
     );
-    let model = worker.model.clone();
-    let target = pools
-        .with_write_tx(&caller, move |tx| {
-            Box::pin(async move {
-                sqlx::query(include_str!("next_target.sql"))
-                    .bind(ticket)
-                    .bind(model.as_str())
-                    .bind(myctx_types::FILE_EXTRACTOR_VERSION)
-                    .bind(myctx_types::IMPORTED_OCR_VERSION)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)?
-                    .map(|r| {
-                        Ok(Target {
-                            record: r.entity_uuid("id")?,
-                            version: r.entity_uuid("version_id")?,
-                            extractor: r.get("extractor"),
-                            page: r.get("page_no"),
-                            title: r.get("title"),
-                            body: r.get("body"),
-                            next_chunk: r.get("next_chunk"),
-                            indexed_to: r.get("indexed_to"),
-                        })
-                    })
-                    .transpose()
-            })
-        })
-        .await?;
-    let Some(target) = target else {
+    let Some(text) = next_text(pools, &caller, job).await? else {
         return Ok(Progress::Complete);
     };
     let parts = chunks(
-        &target.title,
-        &target.body,
-        usize::try_from(target.indexed_to)?,
+        text.title(),
+        text.body(),
+        usize::try_from(text.indexed_to())?,
     );
-    let vectors = match encode_parts(worker, pools, &caller, ticket, target.record, &parts).await? {
+    let vectors = match encode_parts(worker, pools, &caller, job, text.record(), &parts).await? {
         ControlFlow::Continue(vectors) => vectors,
         ControlFlow::Break(progress) => return Ok(progress),
     };
-    let model = worker.model.clone();
-    pools
-        .with_write_tx(&caller, move |tx| {
-            Box::pin(async move { publish(tx, ticket, &model, target, parts, vectors).await })
+    let passages = parts
+        .into_iter()
+        .zip(vectors)
+        .map(|(part, vector)| Passage {
+            start: part.start,
+            end: part.end,
+            vector: vector.into_inner(),
         })
-        .await?;
+        .collect();
+    save_passages(pools, &caller, job, text, passages).await?;
     Ok(Progress::Indexed)
-}
-
-/// Save the chunks if nobody changed their source while the model worked.
-async fn publish(
-    tx: &mut UserTx,
-    ticket: Uuid,
-    model: &EmbeddingModelKey,
-    target: Target,
-    parts: Vec<Chunk>,
-    vectors: Vec<Embedding>,
-) -> Result<(), ServiceError> {
-    let current: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM context.records r
-         JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
-         JOIN context.record_texts t ON t.record_id = r.id
-         WHERE r.id = $1 AND v.id = $2 AND ($3 > 0 OR r.title = $4 AND t.body = $5) FOR SHARE OF r",
-    )
-    .bind(target.record.as_uuid())
-    .bind(target.version.as_uuid())
-    .bind(target.page)
-    .bind(&target.title)
-    .bind(&target.body)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(from_sqlx)?;
-    if current.is_none() {
-        return Ok(());
-    }
-    if target.page > 0 {
-        let live: bool = sqlx::query_scalar("SELECT context.lock_embedding_page($1, $2, $3, $4)")
-            .bind(ticket)
-            .bind(target.version.as_uuid())
-            .bind(target.extractor)
-            .bind(target.page)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(from_sqlx)?;
-        if !live {
-            return Ok(());
-        }
-    }
-    // Lock the job last, after all checks of the source, and hold it through every insert.
-    let claimed: bool = sqlx::query_scalar("SELECT context.lock_embedding_claim($1, $2, $3)")
-        .bind(ticket)
-        .bind(target.record.as_uuid())
-        .bind(model.as_str())
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-    if !claimed {
-        return Ok(());
-    }
-    for (n, (part, vector)) in (target.next_chunk..).zip(parts.into_iter().zip(vectors)) {
-        sqlx::query(
-            "INSERT INTO context.record_chunks
-             (version_id, record_id, model, extractor, page_no, chunk_no, start_char, end_char, embedding)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::real[]) ON CONFLICT DO NOTHING",
-        )
-        .bind(target.version.as_uuid())
-        .bind(target.record.as_uuid())
-        .bind(model.as_str())
-        .bind(target.extractor)
-        .bind(target.page)
-        .bind(n)
-        .bind(part.start)
-        .bind(part.end)
-        .bind(vector.as_slice())
-        .execute(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-    }
-    Ok(())
 }
 
 /// Each profile has independent leases and retry delays. Dropping the
@@ -329,34 +190,37 @@ async fn run_profile(
     poll_interval: Duration,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    let protected = provider.accepts_protected_inputs();
-    let model = match provider.model_key() {
-        Ok(model) => model,
+    let trusted = provider.accepts_protected_inputs();
+    let key = match provider.model_key() {
+        Ok(key) => key,
         Err(error) => {
             tracing::error!(profile = %name, %error, "embedding worker not started");
             return;
         }
     };
     let worker = Worker {
-        name,
-        model,
+        model: WorkerModel {
+            profile: name,
+            key,
+            trusted,
+        },
         provider,
         limits_embeddings,
     };
     let (provider, model) = (worker.provider.name(), worker.provider.model());
-    tracing::info!(profile = %worker.name, provider, model, protected, "embedding worker started");
+    tracing::info!(profile = %worker.model.profile, provider, model, protected = trusted, "embedding worker started");
     let mut paused = false;
     loop {
         let pass = tokio::select! {
             _ = shutdown.changed() => return,
-            result = process_next(&worker, &pools, protected) => result,
+            result = process_next(&worker, &pools) => result,
         };
         // A refusal repeats on every pass. Report only the change.
         if let Ok(Some(progress)) = &pass {
             let deferred = *progress == Progress::Deferred;
             if deferred && !paused {
                 tracing::warn!(
-                    profile = %worker.name,
+                    profile = %worker.model.profile,
                     "indexing paused, the embedding budget is used up or the model was retired"
                 );
             }
@@ -364,17 +228,14 @@ async fn run_profile(
         }
         if let Err(err) = &pass {
             tracing::warn!(
-                profile = %worker.name,
+                profile = %worker.model.profile,
                 provider,
                 error = %format_args!("{err:#}"),
                 "embedding worker pass failed, retrying in a minute"
             );
-            if let Err(err) = sqlx::query("SELECT mcp.embedding_worker_failed($1)")
-                .bind(worker.model.as_str())
-                .execute(pools.system())
-                .await
-            {
-                tracing::warn!(profile = %worker.name, error = %err, "could not record embedding worker failure");
+            if let Err(err) = count_failure(&pools, &worker.model).await {
+                let err = anyhow::Error::from(err);
+                tracing::warn!(profile = %worker.model.profile, error = %format_args!("{err:#}"), "could not record embedding worker failure");
             }
         }
         tokio::select! {
@@ -394,45 +255,22 @@ fn wait_after(pass: &Result<Option<Progress>>, poll_interval: Duration) -> Durat
     }
 }
 
-async fn process_next(
-    worker: &Worker,
-    pools: &DbPools,
-    protected: bool,
-) -> Result<Option<Progress>> {
-    let job = sqlx::query("SELECT ticket,writers FROM mcp.claim_embedding_work($1,$2,$3,$4,$5)")
-        .bind(worker.name.as_str())
-        .bind(worker.model.as_str())
-        .bind(worker.provider.accepts_protected_inputs())
-        .bind(protected)
-        .bind([
-            myctx_types::FILE_EXTRACTOR_VERSION,
-            myctx_types::IMPORTED_OCR_VERSION,
-        ])
-        .fetch_optional(pools.system())
-        .await?;
-    let Some(job) = job else {
+async fn process_next(worker: &Worker, pools: &DbPools) -> Result<Option<Progress>> {
+    let Some(job) = claim_job(pools, &worker.model).await? else {
         return Ok(None);
     };
-    let ticket: Uuid = job.try_get("ticket")?;
-    let writers: Vec<UserId> = collect_entity_uuids(job.try_get::<Vec<Uuid>, _>("writers")?)?;
-    // PostgreSQL chooses the widest eligible writer and checks again
-    // when acknowledging the lease. A second writer has the same quota.
-    let result = match writers.first() {
-        Some(user) => index_one(worker, pools, *user, ticket).await,
+    let result = match job.writer {
+        Some(writer) => index_one(worker, pools, writer, &job).await,
         None => Ok(Progress::Complete),
     };
     // The rest of a long text or another page may be waiting. Recheck after publishing, without
     // dropping newer edits or treating a quota refusal as completion.
-    let retry: Option<i32> = match result {
+    let retry = match result {
         Ok(Progress::Complete) => None,
-        Ok(Progress::Indexed) => Some(0),
-        Ok(Progress::Deferred) | Err(_) => Some(60),
+        Ok(Progress::Indexed) => Some(Duration::ZERO),
+        Ok(Progress::Deferred) | Err(_) => Some(Duration::from_secs(60)),
     };
-    sqlx::query("SELECT mcp.finish_embedding_work($1,$2)")
-        .bind(ticket)
-        .bind(retry)
-        .execute(pools.system())
-        .await?;
+    finish_job(pools, job, retry).await?;
     result.map(Some)
 }
 

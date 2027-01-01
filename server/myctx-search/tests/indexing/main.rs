@@ -132,6 +132,18 @@ async fn no_model_gets_sensitive_records(#[case] local: bool) -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn an_edit_during_a_request_replaces_its_vectors() -> Result<()> {
+    with_store(publication::edited_text).await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn a_failure_of_the_model_is_counted_and_tried_again_later() -> Result<()> {
+    with_store(publication::failing_model).await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn a_long_text_is_indexed_in_steps() -> Result<()> {
     with_store(publication::long_text).await
 }

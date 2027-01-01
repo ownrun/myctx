@@ -300,13 +300,15 @@ async fn check_target_lookup(tx: &mut UserTx, ticket: Uuid) -> Result<()> {
     let reads = "SELECT pg_stat_get_xact_tuples_returned('context.record_chunks'::regclass)
         + pg_stat_get_xact_tuples_fetched('context.record_chunks'::regclass)";
     let before: i64 = sqlx::query_scalar(reads).fetch_one(&mut **tx).await?;
-    let next = sqlx::query(include_str!("../../src/embeddings/next_target.sql"))
-        .bind(ticket)
-        .bind(MODEL)
-        .bind(FILE_EXTRACTOR_VERSION)
-        .bind(IMPORTED_OCR_VERSION)
-        .fetch_optional(&mut **tx)
-        .await?;
+    let next = sqlx::query(include_str!(
+        "../../../../crates/myctx-database/src/search/vectors/next_text.sql"
+    ))
+    .bind(ticket)
+    .bind(MODEL)
+    .bind(FILE_EXTRACTOR_VERSION)
+    .bind(IMPORTED_OCR_VERSION)
+    .fetch_optional(&mut **tx)
+    .await?;
     assert!(next.is_none(), "the leased file is already indexed");
     let after: i64 = sqlx::query_scalar(reads).fetch_one(&mut **tx).await?;
     assert!(

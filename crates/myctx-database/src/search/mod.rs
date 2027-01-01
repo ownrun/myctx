@@ -11,3 +11,4 @@ pub mod lists;
 pub mod meaning;
 pub mod orientation;
 pub mod relations;
+pub mod vectors;
