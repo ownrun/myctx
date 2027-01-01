@@ -244,7 +244,7 @@ pub(crate) fn seal_lcb2_footer_with_nonce(
 }
 
 /// Seal the 160-byte authenticated `LCB2` EOF footer with a fresh 192-bit OS CSPRNG nonce.
-pub fn seal_lcb2_footer(
+pub(crate) fn seal_lcb2_footer(
     key: &VerifiedKey,
     blob_id: BlobId,
     plaintext_len: u64,

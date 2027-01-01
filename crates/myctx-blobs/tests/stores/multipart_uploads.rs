@@ -570,7 +570,7 @@ async fn unusable_state_stops_a_part_before_s3() -> Result<()> {
         .part(2)?
         .store(Vec::new(), Some(chunks(&[0; 12])), go_on)
         .await;
-    assert!(matches!(corrupt, Err(StorePartError::CorruptCheckpoint(_))));
+    assert!(matches!(corrupt, Err(StorePartError::Internal(_))));
     assert_eq!(uploads.mock.request_count(), 0);
     Ok(())
 }

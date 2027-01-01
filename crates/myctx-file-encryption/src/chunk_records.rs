@@ -25,10 +25,10 @@ const LCB2_RECORD_AAD_BYTES: usize = 45;
 
 /// Each file has its own. The end of the file has it, encrypted with a key of the store.
 #[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
-pub struct FileKey(SecretKey<32>);
+pub(crate) struct FileKey(SecretKey<32>);
 
 impl FileKey {
-    pub fn generate() -> Self {
+    pub(crate) fn generate() -> Self {
         Self::new(SecretKey::generate())
     }
 }

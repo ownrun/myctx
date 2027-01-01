@@ -354,12 +354,10 @@ impl FileTransfers {
                 StorePartError::TooLong { .. } | StorePartError::TooShort { .. } => {
                     UploadError::coded(UploadErrorCode::InvalidPartLength, err.to_string())
                 }
-                StorePartError::CorruptCheckpoint(err) => ServiceError::Internal(
-                    anyhow::Error::from(err)
-                        .context(format!("corrupt sha256_checkpoint on upload {upload_id}")),
-                )
+                StorePartError::Internal(err) => ServiceError::Internal(err.context(format!(
+                    "failed storing part {part_number} of upload {upload_id}"
+                )))
                 .into(),
-                StorePartError::Internal(err) => ServiceError::Internal(err).into(),
                 StorePartError::StorageStopped(None) => ServiceError::Unavailable(
                     "Object storage closed connection during part upload; please retry."
                         .to_string(),

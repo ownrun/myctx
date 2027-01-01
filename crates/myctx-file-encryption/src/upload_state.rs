@@ -9,6 +9,7 @@ use sha2::Sha256;
 use sha2::digest::common::hazmat::{DeserializeStateError, SerializableState, SerializedState};
 
 use crate::chunk_records::FileKey;
+use crate::error::Lcb2Error;
 use crate::sizes::{LCB2_MAX_PLAINTEXT_BYTES, LCB2_NONCE_BYTES};
 use crate::store_keys::{GenerationKey, VerifiedKey};
 
@@ -48,6 +49,8 @@ pub enum WrappedFileKeyError {
 /// Why the saved hash of an unfinished upload cannot go on.
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointError {
+    #[error("the Sha256 checkpoint of the chunks before this part is missing")]
+    Missing,
     #[error("Sha256 checkpoint must be exactly {expected} bytes (got {0})", expected = SHA256_CHECKPOINT_BYTES)]
     Length(usize),
     #[error("unsupported Sha256 checkpoint version {0} (expected {expected})", expected = SHA256_CHECKPOINT_VERSION)]
@@ -106,9 +109,24 @@ fn wrap_file_key_with_nonce(
     Ok(out)
 }
 
+/// Makes the key of a file that comes in parts. It leaves this crate only encrypted with `key`, and opens only for this
+/// file with this size.
+pub fn new_wrapped_file_key(
+    key: &VerifiedKey,
+    blob_id: BlobId,
+    total_size_bytes: u64,
+) -> Result<[u8; WRAPPED_FILE_KEY_BYTES], Lcb2Error> {
+    Ok(wrap_file_key(
+        key,
+        blob_id,
+        total_size_bytes,
+        &FileKey::generate(),
+    )?)
+}
+
 /// Wrap a 32-byte `file_key` under `key` with a fresh 24-byte OS CSPRNG nonce and
 /// 58-byte `file_key_aad`, returning exact 72 bytes (`nonce[24] || ciphertext[48]`).
-pub fn wrap_file_key(
+pub(crate) fn wrap_file_key(
     key: &VerifiedKey,
     blob_id: BlobId,
     total_size_bytes: u64,
@@ -121,7 +139,7 @@ pub fn wrap_file_key(
 
 /// Unwrap and authenticate a 72-byte `wrapped_key` (`nonce[24] || ciphertext[48]`)
 /// using `key` and the 58-byte `file_key_aad`.
-pub fn unwrap_file_key(
+pub(crate) fn unwrap_file_key(
     key: &VerifiedKey,
     blob_id: BlobId,
     total_size_bytes: u64,
@@ -149,7 +167,7 @@ pub fn unwrap_file_key(
 
 /// Serialize a running `sha2::Sha256` into the versioned 106-byte checkpoint format:
 /// `[version: u16 BE = 1] || [sha2::Sha256 SerializableState: 104 B]`.
-pub fn serialize_sha256_checkpoint(hasher: &Sha256) -> [u8; SHA256_CHECKPOINT_BYTES] {
+pub(crate) fn serialize_sha256_checkpoint(hasher: &Sha256) -> [u8; SHA256_CHECKPOINT_BYTES] {
     let raw = SerializableState::serialize(hasher);
     debug_assert_eq!(raw.len(), SHA256_SERIALIZED_STATE_BYTES);
 
@@ -161,7 +179,7 @@ pub fn serialize_sha256_checkpoint(hasher: &Sha256) -> [u8; SHA256_CHECKPOINT_BY
 
 /// Restore a `sha2::Sha256` from a 106-byte versioned checkpoint, validating length (`106`),
 /// version (`1`), and internal block-buffer state.
-pub fn deserialize_sha256_checkpoint(bytes: &[u8]) -> Result<Sha256, CheckpointError> {
+pub(crate) fn deserialize_sha256_checkpoint(bytes: &[u8]) -> Result<Sha256, CheckpointError> {
     let wrong_length = CheckpointError::Length(bytes.len());
     let Some((version, state)) = bytes.split_first_chunk::<2>() else {
         return Err(wrong_length);
