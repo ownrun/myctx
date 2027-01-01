@@ -479,7 +479,8 @@ impl ConnectedAccountSyncEngine {
                 hits.extend(items);
             });
         let all_connected_accounts_ok = connected_accounts.iter().all(|one| one.ok);
-        // Failed ones come again on a later page. Without another page, or if nothing worked, that would never end.
+        // Those that failed come again on a later page, except after a refused login. Without another page, or if nothing
+        // worked, that would never end.
         if !next.is_empty() && connected_accounts.iter().any(|one| one.ok) {
             next.extend(again);
         }
