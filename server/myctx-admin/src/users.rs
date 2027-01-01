@@ -7,8 +7,8 @@ use jiff_sqlx::ToSqlx;
 use myctx_age_keys::AgeIdentities;
 use myctx_caller::ServiceError;
 use myctx_config::load_main_key;
-use myctx_connector_host::store::{ConnectedAccountRecord, parse_connected_account_row};
-use myctx_connector_host::{Connectors, LoginBinding};
+use myctx_connector_host::store::parse_connected_account_row;
+use myctx_connector_host::{ConnectedAccountRecord, Connectors, LoginBinding};
 use myctx_database::{RowTimestamp, RowValidated};
 use myctx_sealing::Keys;
 use myctx_secret::SecretText;
@@ -821,7 +821,7 @@ async fn preflight_merge_collisions(
     let connected_accounts = src_connected_account_rows
         .iter()
         .map(|row| {
-            let connected_account = parse_connected_account_row(systems, row)?;
+            let connected_account = systems.read_account(parse_connected_account_row(row)?)?;
             connected_account.open_login(keys).with_context(|| {
                 format!(
                     "the login of connected account {:?} ({}) does not open",
@@ -1293,12 +1293,9 @@ async fn apply_merge_documents_connected_accounts_and_identities(
         .execute(&mut **tx)
         .await?;
     for connected_account in connected_accounts {
+        let endpoint = &connected_account.settings.endpoint;
         let login = connected_account.open_login(keys)?;
-        let moved = LoginBinding::new(
-            connected_account.id,
-            dst.id,
-            &connected_account.settings.endpoint,
-        );
+        let moved = LoginBinding::new(connected_account.id, dst.id, endpoint);
         // Allow would now open it to the assistants of `dst` too. One with a setting of its own keeps that.
         sqlx::query(
             "UPDATE ingest.connected_accounts SET owner_user_id = $2, login = $3, updated_at = now(),

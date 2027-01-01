@@ -3,14 +3,21 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_caller::{Caller, ServiceError};
-use myctx_connector_host::Connections;
-use myctx_connector_host::store::get_user_connected_account;
+use myctx_connector_host::accounts::{
+    ConnectedAccountChange, create_connected_account_with_limit, get_user_connected_account,
+    list_user_connected_accounts, open_login, update_connected_account_tx,
+};
+use myctx_connector_host::store::delete_connected_account_with_audit;
+use myctx_connector_host::{Connections, Login, LoginChange, Settings};
+use myctx_database::connected_accounts::audit::{
+    ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
+};
 use myctx_test_server::fixtures::{
-    TestServer, assert_no_store_headers, extract_location_url, extract_query_params,
+    TestServer, WebClient, assert_no_store_headers, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
 };
 use myctx_test_server::mocks::{NO_ANSWER, mock_connectors};
-use myctx_types::EffectiveScopes;
+use myctx_types::{ConnectedAccountName, ConnectorKind, EffectiveScopes, Username};
 use reqwest::Method;
 use serde_json::{Value, json};
 use url::Url;
@@ -382,7 +389,7 @@ pub async fn connected_accounts_ui_and_sync(
     assert!(refused.to_string().contains("automatic sync"), "{refused}");
     sync_by_itself(&alice_web, &connected_account_id.to_string()).await?;
     let queued = get_user_connected_account(
-        &Connections::new(env.pools.clone(), env.keys.clone(), mock_connectors()),
+        &connections(env),
         &alice(env),
         myctx_types::ConnectedAccountUuid::from_non_nil(connected_account_id)?,
     )
@@ -714,6 +721,7 @@ pub async fn connected_accounts_ui_and_sync(
         )
         .await?;
     assert_eq!(test_after_body["folders"], json!(["INBOX", "School"]));
+    check_what_a_new_login_changes(env, &alice_web, connected_account_id).await?;
 
     // Toggle connected account enabled -> paused -> enabled
     assert_eq!(
@@ -1135,11 +1143,158 @@ pub async fn connected_accounts_ui_and_sync(
         );
     });
 
+    check_accounts_that_do_not_open(env).await?;
     Ok(())
 }
 
 fn alice(env: &TestServer) -> Caller {
     crate::alice_with(env, EffectiveScopes::console_full())
+}
+
+/// The mailbox was synced, and then saved without a new password.
+async fn check_what_a_new_login_changes(
+    env: &TestServer,
+    alice: &WebClient<'_>,
+    connected_account_id: Uuid,
+) -> Result<()> {
+    let saved = async || -> Result<(i64, Value, Value)> {
+        Ok(sqlx::query_as(
+            "SELECT (SELECT count(*) FROM ingest.sync_places WHERE connected_account_id = $1),
+                    details -> 'password_rotated', details -> 'endpoint_changed'
+             FROM ingest.audit_log
+             WHERE connected_account_id = $1 AND action = 'connected_account.updated' ORDER BY id DESC LIMIT 1",
+        )
+        .bind(connected_account_id)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?)
+    };
+    let (places, password_is_new, server_is_new) = saved().await?;
+    assert!(places > 0, "the sync starts again for the same login");
+    assert_eq!(
+        (password_is_new, server_is_new),
+        (json!(false), json!(false))
+    );
+    // The next sync starts again. The last login is the first one, for the checks that follow.
+    for (host, password, other_server) in [
+        ("imap.gmail.com", "another-app-pw", false),
+        ("imap.example.com", "another-app-pw", true),
+        ("imap.gmail.com", "super-secret-app-pw", true),
+    ] {
+        sqlx::query(
+            "INSERT INTO ingest.sync_places (connected_account_id, part, place) VALUES ($1, 'before', '1')",
+        )
+        .bind(connected_account_id)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+        let payload = imap_connected_account_payload("Alice Private Inbox Updated", host, password);
+        let path = format!("/api/connected-accounts/{connected_account_id}");
+        alice.put_json(&path, payload, StatusCode::OK).await?;
+        assert_eq!(
+            saved().await?,
+            (0, json!(true), json!(other_server)),
+            "{host}"
+        );
+    }
+    Ok(())
+}
+
+/// Settings that the connector cannot read are never saved. Somebody can still replace them, and a lost login too.
+async fn check_accounts_that_do_not_open(env: &TestServer) -> Result<()> {
+    let (caller, connections) = (alice(env), connections(env));
+    let username = Username::try_new(env.alice_role.as_str())?;
+    let owner = ConnectedAccountOwner {
+        id: env.alice_id,
+        username: &username,
+    };
+    let audit = ConnectedAccountAuditMeta {
+        actor: ConnectedAccountAuditActor::Cli,
+        auth_key_id: None,
+        session_jti: None,
+        enc_key_id: None,
+    };
+    let good = connections.check_settings(
+        ConnectorKind::Imap,
+        json!({ "host": "imap.example.com", "sync_mode": "manual" }),
+    )?;
+    let mut unreadable = good.clone();
+    unreadable.saved = json!({ "sync_mode": "manual" });
+    let new_login = || {
+        Login::of(&json!({ "username": "alice@example.com", "password": "app-password" }))
+            .map(LoginChange::New)
+    };
+    let keep = || LoginChange::Keep {
+        username: Some("alice@example.com".into()),
+    };
+    let change = |settings: &Settings, login| {
+        anyhow::Ok(ConnectedAccountChange {
+            name: ConnectedAccountName::try_new("Does not open")?,
+            kind: ConnectorKind::Imap,
+            settings: settings.clone(),
+            login,
+            enabled: true,
+            assistant_access: None,
+        })
+    };
+    let create = async |settings: &Settings| {
+        let change = change(settings, new_login()?)?;
+        anyhow::Ok(
+            create_connected_account_with_limit(&connections, &caller, owner, 100, change, audit)
+                .await,
+        )
+    };
+    let before = list_user_connected_accounts(&connections, &caller)
+        .await?
+        .len();
+    assert!(create(&unreadable).await?.is_err());
+    assert_eq!(
+        list_user_connected_accounts(&connections, &caller)
+            .await?
+            .len(),
+        before
+    );
+
+    let id = create(&good).await??.0.id;
+    let update = async |settings: &Settings, login| {
+        let change = change(settings, login)?;
+        anyhow::Ok(
+            update_connected_account_tx(&connections, &caller, owner, id, change, audit).await,
+        )
+    };
+    assert!(update(&unreadable, keep()).await?.is_err());
+    update(&good, keep())
+        .await??
+        .context("the account is as before")?;
+    for (broken, answer) in [
+        (
+            "config = '{\"sync_mode\": \"manual\"}'",
+            "Password must be re-entered",
+        ),
+        (
+            "login = '\\x02' || decode(repeat('00', 48), 'hex')",
+            "Unable to decrypt",
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE ingest.connected_accounts SET {broken} WHERE id = $1"
+        )))
+        .bind(id.as_uuid())
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+        let kept = update(&good, keep()).await?;
+        assert!(
+            matches!(&kept, Err(ServiceError::Invalid(text)) if text.starts_with(answer)),
+            "{kept:?}"
+        );
+        update(&good, new_login()?).await??.context("a new login")?;
+        let account = get_user_connected_account(&connections, &caller, id).await?;
+        open_login(&account.context("the repaired account")?, &env.keys)?;
+    }
+    assert!(delete_connected_account_with_audit(&connections, &caller, owner, id, audit).await?);
+    Ok(())
+}
+
+fn connections(env: &TestServer) -> Connections {
+    Connections::new(env.pools.clone(), env.keys.clone(), mock_connectors())
 }
 
 async fn check_cursor_conflicts(env: &TestServer, connected_account_id: Uuid) -> Result<()> {
@@ -1150,14 +1305,11 @@ async fn check_cursor_conflicts(env: &TestServer, connected_account_id: Uuid) ->
     let connected_account_uuid =
         myctx_types::ConnectedAccountUuid::from_non_nil(connected_account_id)?;
     let (pools, ctx) = (&env.pools, &alice(env));
-    let connected_account = get_user_connected_account(
-        &Connections::new(pools.clone(), env.keys.clone(), mock_connectors()),
-        ctx,
-        connected_account_uuid,
-    )
-    .await?
-    .context("new mailbox")?
-    .revision();
+    let connected_account =
+        get_user_connected_account(&connections(env), ctx, connected_account_uuid)
+            .await?
+            .context("new mailbox")?
+            .revision();
     let part = SyncPart::try_new("test-folder")?;
     let place = |validity: u32, uid: u32| json!({"uidvalidity": validity, "last_uid": uid});
     let (first, next) = (place(5, 17), place(6, 1));

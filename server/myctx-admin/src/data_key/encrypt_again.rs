@@ -5,6 +5,7 @@ use anyhow::{Context as _, Result};
 use jiff_sqlx::ToSqlx as _;
 use myctx_connector_host::Connectors;
 use myctx_connector_host::store::parse_connected_account_row;
+use myctx_connector_host::sync::seal_list_again;
 use myctx_database::records::texts::{RowSealed as _, key_error};
 use myctx_database::{RowEntityUuid as _, RowTimestamp as _};
 use myctx_sealing::KeyId;
@@ -150,19 +151,18 @@ async fn logins(
     .fetch_all(&mut *tx)
     .await?;
     for row in &rows {
-        let account = parse_connected_account_row(connectors, row)?;
+        let account = connectors.read_account(parse_connected_account_row(row)?)?;
         let closed = || {
             format!(
                 "the login of the connected account {:?} ({}) does not open",
                 account.name, account.id
             )
         };
+        let login = account.seal_login_again(from, to).with_context(closed)?;
         let binding = account.login_binding();
-        let login = account.open_login(from).with_context(closed)?;
-        let login = binding.seal(to, &login).with_context(closed)?;
         let list = row
             .opt_sealed("list")?
-            .map(|list| binding.seal_list_again(from, to, &list))
+            .map(|list| seal_list_again(&binding, from, to, &list))
             .transpose()
             .with_context(|| {
                 format!(
@@ -170,9 +170,9 @@ async fn logins(
                     account.name, account.id
                 )
             })?;
-        if login == account.login {
+        let Some(login) = login else {
             continue;
-        }
+        };
         // This also deletes the list, and the sign-ins that wait for the phone.
         sqlx::query("UPDATE ingest.connected_accounts SET login = $2 WHERE id = $1")
             .bind(account.id.as_uuid())

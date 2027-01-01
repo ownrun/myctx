@@ -6,7 +6,9 @@ use myctx_connector_api::{Connector, Settings};
 use myctx_types::ConnectorKind;
 use serde_json::Value;
 
+use crate::accounts::ConnectedAccountRecord;
 use crate::error::service_error;
+use crate::store;
 
 /// The systems that this server can connect to. The program that starts the server makes the list, because nothing
 /// here knows a single system.
@@ -25,6 +27,14 @@ impl Connectors {
         saved: Value,
     ) -> Result<Settings, ServiceError> {
         self.get(kind)?.read_settings(saved).map_err(service_error)
+    }
+
+    /// A saved connected account with the settings that its connector reads.
+    pub fn read_account(
+        &self,
+        saved: store::ConnectedAccountRecord<Value>,
+    ) -> Result<ConnectedAccountRecord, ServiceError> {
+        saved.with_settings(|kind, settings| self.read_settings(kind, settings))
     }
 
     pub(crate) fn get(&self, kind: ConnectorKind) -> Result<&dyn Connector, ServiceError> {

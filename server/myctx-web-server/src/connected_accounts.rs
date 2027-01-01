@@ -13,9 +13,11 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_connector_host::Settings;
+use myctx_connector_host::accounts::{
+    ConnectedAccountRecord, get_user_connected_account, list_user_connected_accounts,
+};
 use myctx_connector_host::store::{
-    ConnectedAccountRecord, delete_connected_account_with_audit, get_user_connected_account,
-    list_user_connected_accounts, toggle_connected_account_enabled_with_audit,
+    delete_connected_account_with_audit, toggle_connected_account_enabled_with_audit,
 };
 use myctx_connector_host::sync::{
     ChangedMail, ConnectedAccountSyncEngine, PasswordAnswer, PasswordRequest, SavedPasswordList,

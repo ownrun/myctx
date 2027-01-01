@@ -16,10 +16,10 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use sqlx::Row;
 
-use crate::error::service_error;
-use crate::store::{
-    ConnectedAccountRecord, get_user_connected_account, list_user_connected_accounts,
+use crate::accounts::{
+    ConnectedAccountRecord, get_user_connected_account, list_user_connected_accounts, open_login,
 };
+use crate::error::service_error;
 use crate::sync::cache::{CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, FeedItem, Place};
 use crate::sync::import::{refuse_deleted_in_tx, require_original_in_tx};
 use crate::sync::item::{from_text, name_item, open_item, to_text};
@@ -603,7 +603,7 @@ impl ConnectedAccountSyncEngine {
                 error,
                 short: "This server does not know this kind of connected account.",
             })?;
-        let login = src.open_login(&self.keys).map_err(|error| ListFailure {
+        let login = open_login(src, &self.keys).map_err(|error| ListFailure {
             error,
             short: system.wording().login_locked,
         })?;
@@ -1044,7 +1044,7 @@ mod tests {
                 saves_files: false,
                 noted: serde_json::Map::new(),
             },
-            login: SealedValue::try_new([&[2][..], &[0; 48]].concat())?,
+            login: SealedValue::try_new([&[2][..], &[0; 48]].concat())?.into(),
             enabled: true,
             assistant_access: myctx_types::AccountAccess::Allow,
             changes_explained: true,

@@ -25,11 +25,9 @@ use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 use uuid::Uuid;
 
-use crate::crypto::LoginBinding;
+use crate::accounts::{ConnectedAccountRecord, get_user_connected_account};
 use crate::error::service_error;
-use crate::store::{
-    ConnectedAccountRecord, get_user_connected_account, parse_connected_account_row,
-};
+use crate::store::{LoginBinding, parse_connected_account_row};
 use crate::sync::ConnectedAccountSyncEngine;
 
 /// What the console shows while the phone asks.
@@ -102,16 +100,14 @@ const SIGN_IN: &str = "password sign-in";
 pub const ITEM_CHANGED: &str =
     "The item changed since the assistant asked. The assistant has to ask again.";
 
-impl LoginBinding {
-    /// The saved list, encrypted for another data key.
-    pub fn seal_list_again(
-        &self,
-        from: &Keys,
-        to: &Keys,
-        list: &SealedValue,
-    ) -> Result<SealedValue, ServiceError> {
-        self.seal_part(to, LIST, &self.open_part(from, LIST, list)?)
-    }
+/// The saved list, encrypted for another data key.
+pub fn seal_list_again(
+    binding: &LoginBinding,
+    from: &Keys,
+    to: &Keys,
+    list: &SealedValue,
+) -> Result<SealedValue, ServiceError> {
+    binding.seal_part(to, LIST, &binding.open_part(from, LIST, list)?)
 }
 
 /// So nobody can use the answer for one request for another one, or for the list.
@@ -306,7 +302,10 @@ impl ConnectedAccountSyncEngine {
         let words: Vec<String> = query.split_whitespace().map(fold).collect();
         let (mut lists, mut found) = (Vec::new(), Vec::new());
         rows.iter().try_for_each(|row| {
-            let connected_account = parse_connected_account_row(&self.connections.systems, row)?;
+            let connected_account = self
+                .connections
+                .systems
+                .read_account(parse_connected_account_row(row)?)?;
             if self.system(connected_account.kind)?.passwords().is_none() {
                 return Ok(());
             }

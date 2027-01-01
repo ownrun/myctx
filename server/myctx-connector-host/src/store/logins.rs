@@ -1,7 +1,6 @@
 //! The logins of connected services, encrypted with the data key.
 
 use myctx_caller::ServiceError;
-use myctx_connector_api::Login;
 use myctx_database::records::texts::key_error;
 use myctx_sealing::Keys;
 use myctx_sealing::{LoginPlace, SealedValue};
@@ -30,7 +29,7 @@ impl LoginBinding {
         }
     }
 
-    pub fn place(&self) -> LoginPlace<'_> {
+    fn place(&self) -> LoginPlace<'_> {
         LoginPlace {
             connected_account: self.connected_account,
             owner: self.owner,
@@ -39,15 +38,12 @@ impl LoginBinding {
         }
     }
 
-    pub fn seal(&self, keys: &Keys, login: &Login) -> Result<SealedValue, ServiceError> {
-        keys.seal_login(&self.place(), login.as_ref())
-            .map_err(key_error)
+    pub fn seal(&self, keys: &Keys, login: &SecretBytes) -> Result<SealedValue, ServiceError> {
+        keys.seal_login(&self.place(), login).map_err(key_error)
     }
 
-    pub fn open(&self, keys: &Keys, sealed: &SealedValue) -> Result<Login, ServiceError> {
-        keys.open_login(&self.place(), sealed)
-            .map(Login::from_json)
-            .map_err(key_error)
+    pub fn open(&self, keys: &Keys, sealed: &SealedValue) -> Result<SecretBytes, ServiceError> {
+        keys.open_login(&self.place(), sealed).map_err(key_error)
     }
 
     /// Something else that belongs to the connected account. It never opens as the login or as a part with another name.

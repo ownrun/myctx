@@ -1,5 +1,5 @@
 use myctx_caller::ServiceError;
-use myctx_connector_host::store::{ConnectedAccountChange, LoginChange};
+use myctx_connector_host::accounts::{ConnectedAccountChange, LoginChange};
 use myctx_connector_host::sync::{EmailFeedRequest, ImportOptions, ImportRequest};
 use myctx_connector_host::{Connections, Login, service_error};
 pub use myctx_console_api::connected_accounts::ConnectedAccountPayload;

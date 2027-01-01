@@ -10,8 +10,8 @@ use myctx_database::connected_accounts::triage::set_triage_with_audit;
 use myctx_database::from_sqlx;
 use myctx_types::{ConnectedAccountItem, ConnectedAccountUuid, ConnectorKind, ExternalKey};
 
+use crate::accounts::{self, ConnectedAccountChange, ConnectedAccountRecord, open_login};
 use crate::error::service_error;
-use crate::store::{self, ConnectedAccountChange, ConnectedAccountRecord};
 use crate::sync::feed::{classify_email_status, resolve_email_statuses};
 use crate::sync::item::open_items_of_one_account;
 use crate::sync::{ConnectedAccountSyncEngine, EmailImportStatus, items_of};
@@ -44,7 +44,7 @@ impl ConnectedAccountSyncEngine {
         change: ConnectedAccountChange,
         audit: ConnectedAccountAuditMeta<'_>,
     ) -> Result<(ConnectedAccountRecord, Option<String>), ServiceError> {
-        let created = store::create_connected_account_with_limit(
+        let created = accounts::create_connected_account_with_limit(
             &self.connections,
             &auth.caller,
             ConnectedAccountOwner::from(auth),
@@ -67,7 +67,7 @@ impl ConnectedAccountSyncEngine {
         change: ConnectedAccountChange,
         audit: ConnectedAccountAuditMeta<'_>,
     ) -> Result<(ConnectedAccountRecord, Option<String>), ServiceError> {
-        let updated = store::update_connected_account_tx(
+        let updated = accounts::update_connected_account_tx(
             &self.connections,
             &auth.caller,
             ConnectedAccountOwner::from(auth),
@@ -112,7 +112,7 @@ impl ConnectedAccountSyncEngine {
         if system.usernames().is_none() {
             return Ok(None);
         }
-        store::username_of(system, &connected_account.open_login(&self.keys)?)
+        accounts::username_of(system, &open_login(connected_account, &self.keys)?)
     }
 
     /// A disabled connected account may still be tested before it is re-enabled.
@@ -122,7 +122,7 @@ impl ConnectedAccountSyncEngine {
         connected_account_id: ConnectedAccountUuid,
         audit: ConnectedAccountAuditMeta<'_>,
     ) -> Result<Tested, TestFailure> {
-        let connected_account = store::get_user_connected_account(
+        let connected_account = accounts::get_user_connected_account(
             &self.connections,
             &auth.caller,
             connected_account_id,
@@ -142,12 +142,10 @@ impl ConnectedAccountSyncEngine {
                 error,
                 short: "This server does not know this kind of connected account.",
             })?;
-        let login = connected_account
-            .open_login(&self.keys)
-            .map_err(|error| TestFailure {
-                error,
-                short: system.wording().login_locked,
-            })?;
+        let login = open_login(&connected_account, &self.keys).map_err(|error| TestFailure {
+            error,
+            short: system.wording().login_locked,
+        })?;
         let result = system
             .test(&self.connection(&connected_account, &login))
             .await

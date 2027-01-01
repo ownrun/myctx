@@ -11,7 +11,7 @@ use myctx_connector_api::{
     FindsNew, Found, ItemRef, Items, ListedItem, Login, NewItem, News, Page, Preview, Query,
     Settings, Tested, Wish, Wording,
 };
-use myctx_connector_host::store::{
+use myctx_connector_host::accounts::{
     ConnectedAccountChange, ConnectedAccountRecord, LoginChange, get_user_connected_account,
 };
 use myctx_connector_host::sync::{ImportOptions, ImportRequest, NoPage};

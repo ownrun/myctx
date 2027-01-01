@@ -24,6 +24,12 @@ pub struct Settings {
     pub noted: Map<String, Value>,
 }
 
+impl AsRef<ConnectedAccountEndpoint> for Settings {
+    fn as_ref(&self) -> &ConnectedAccountEndpoint {
+        &self.endpoint
+    }
+}
+
 impl Settings {
     /// The JSON of settings that the connector has checked.
     pub fn json(settings: &impl Serialize) -> Result<Value, ConnectorError> {
