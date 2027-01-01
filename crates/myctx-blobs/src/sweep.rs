@@ -36,7 +36,7 @@ pub struct SweepStats {
     pub would_free_bytes: u64,
     pub deleted: u64,
     pub freed_bytes: u64,
-    /// Files that could not be deleted, and one more if the store could not be cleaned completely.
+    /// Files that could not be deleted.
     pub failed: u64,
 }
 

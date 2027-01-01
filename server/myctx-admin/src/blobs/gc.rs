@@ -78,6 +78,7 @@ pub struct StoreGcReport {
     pub store_type: StoreKind,
     pub dry_run: bool,
     #[serde(flatten)]
+    /// `failed` is one more if the store could not be cleaned completely.
     pub stats: SweepStats,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tmp_orphans: Option<TmpSweepStats>,
