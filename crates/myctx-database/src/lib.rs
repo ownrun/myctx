@@ -2,8 +2,8 @@
 //!
 //! Never knows: Which web addresses and tools there are, or what happens in the other systems that the server talks to.
 //!
-//! Each topic is a module, so far [`auth`], [`access`], [`records`], [`changes`], [`search`] and a part of
-//! [`connected_accounts`]. Crates that still have queries of their own open a transaction with
+//! Each topic is a module, so far [`auth`], [`access`], [`records`], [`transfers`], [`changes`], [`search`] and a part
+//! of [`connected_accounts`]. Crates that still have queries of their own open a transaction with
 //! [`DbPools`](db::DbPools). Its type says whose rights it has: a [`UserTx`](tx::UserTx) has the rights of one
 //! person or assistant, and a [`SystemTx`](tx::SystemTx) has no person. The caller must commit: a transaction that
 //! is dropped is undone.
@@ -35,6 +35,7 @@ mod rule;
 pub mod search;
 pub mod self_check;
 mod time;
+pub mod transfers;
 pub mod tx;
 mod uuids;
 

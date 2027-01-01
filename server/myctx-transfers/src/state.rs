@@ -5,15 +5,16 @@ use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_caller::ServiceError;
 use myctx_database::Database;
 use myctx_database::db::DbPools;
-use myctx_database::from_sqlx;
 use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
+use myctx_database::transfers::links::{LinkAttempt, claim_link, release_link, renew_attempt};
+use myctx_database::transfers::publish::{UploadLink, publish_upload};
 use myctx_sealing::Keys;
 use myctx_secret::SecretText;
 use myctx_types::RecordText;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
+use crate::capability::link_target;
 use crate::error::UploadError;
 use crate::options::FileOptions;
 use crate::{
@@ -88,7 +89,7 @@ pub struct LinkMultipartInput {
 /// An exclusive claim. Only successful publication or multipart initialization consumes it.
 pub struct ReservedUpload<'a> {
     state: &'a FilesState,
-    attempt: Uuid,
+    attempt: LinkAttempt,
     cap: UploadCap,
 }
 
@@ -127,11 +128,7 @@ impl FilesState {
             }
             UploadState::Idle { .. } | UploadState::InFlight { .. } => {}
         }
-        let attempt: Option<Uuid> = sqlx::query_scalar("SELECT mcp.claim_upload($1)")
-            .bind(token.hash().to_bytes())
-            .fetch_one(self.pools.system())
-            .await
-            .map_err(from_sqlx)?;
+        let attempt = claim_link(&self.pools, token.hash()).await?;
         Ok(ReservedUpload {
             state: self,
             attempt: attempt.ok_or_else(|| {
@@ -265,7 +262,7 @@ impl ReservedUpload<'_> {
         E: From<ServiceError>,
     {
         tokio::pin!(action);
-        let db = self.state.pools.system();
+        let pools = &self.state.pools;
         // A renewal can wait for the publication transaction to release the
         // link row. Keep polling the action so it can actually commit.
         let renew = async {
@@ -274,12 +271,7 @@ impl ReservedUpload<'_> {
                 if !made_progress() {
                     continue;
                 }
-                let renewed: Option<bool> = sqlx::query_scalar("SELECT mcp.renew_upload($1)")
-                    .bind(self.attempt)
-                    .fetch_one(db)
-                    .await
-                    .map_err(from_sqlx)?;
-                if renewed != Some(true) {
+                if !renew_attempt(pools, self.attempt).await? {
                     return Ok::<(), E>(());
                 }
             }
@@ -296,12 +288,7 @@ impl ReservedUpload<'_> {
         if let Err(err) = &result {
             let charge = is_chargeable(err);
             // Return the upload error, not the cleanup error.
-            if let Err(release_err) = sqlx::query("SELECT mcp.release_upload($1,$2)")
-                .bind(self.attempt)
-                .bind(charge)
-                .execute(db)
-                .await
-            {
+            if let Err(release_err) = release_link(pools, self.attempt, charge).await {
                 tracing::warn!(
                     place = ?self.cap.place,
                     error = %release_err,
@@ -321,12 +308,12 @@ impl ReservedUpload<'_> {
         filename: String,
         description: Option<RecordText>,
         mime_type: String,
-        staged: Staged,
+        Staged(blob): Staged,
         default_reason: &'static str,
     ) -> Result<UploadedFileResult, ServiceError> {
         let state = self.state;
         let cap = &self.cap;
-        let result = crate::upload::commit_upload(
+        let result = publish_upload(
             &state.pools,
             &state.transfers.keys,
             &cap.caller.with_reason(cap.reason_or(default_reason)),
@@ -338,11 +325,11 @@ impl ReservedUpload<'_> {
                     .unwrap_or_else(|| cap.description.clone()),
                 mime_type,
             },
-            staged,
-            crate::upload::UploadOrigin::Link {
+            blob,
+            Some(UploadLink {
                 attempt: self.attempt,
-                target: crate::capability::link_target(&cap.place),
-            },
+                target: link_target(&cap.place),
+            }),
         )
         .await?;
         tracing::info!(

@@ -1,15 +1,14 @@
 use std::time::Duration;
 
+use anyhow::Context as _;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
 use myctx_caller::{Caller, SecretClient, ServiceError};
 use myctx_database::db::DbPools;
-use myctx_database::from_sqlx;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::records::texts::StoredText;
-use myctx_database::tx::UserTx;
-use myctx_database::{RowEntityUuid, RowValidated};
+use myctx_database::transfers::links::{Link, NewLink, find_link, issue_link, prune_links};
 use myctx_sealing::Keys;
 use myctx_secret::SecretText;
 use myctx_types::{
@@ -17,8 +16,8 @@ use myctx_types::{
     TokenHash, UploadOutcome, UserId, VersionUuid,
 };
 use nutype::nutype;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use sqlx::{Row, postgres::PgRow, types::Json};
 use uuid::Uuid;
 
 use crate::options::FileOptions;
@@ -188,46 +187,34 @@ impl<'a> FileLinks<'a> {
         }
     }
 
-    /// Remove old links, and old drafts of connected services.
-    pub async fn prune(&self) -> sqlx::Result<()> {
-        sqlx::query("SELECT mcp.prune_links()")
-            .execute(self.pools.system())
-            .await?;
-        Ok(())
+    /// Remove old links, and old drafts of connected accounts.
+    pub async fn prune(&self) -> Result<(), ServiceError> {
+        prune_links(self.pools).await
     }
 
     async fn issue<T: Serialize + Sync>(
         &self,
-        uid: UserId,
+        owner: UserId,
         kind: FileLinkKind,
         target: Option<Uuid>,
         payload: T,
         lifetime: Duration,
     ) -> Result<(SecretText, Timestamp), ServiceError> {
         let token = SecretText::generate();
-        let lifetime_secs = i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX);
-        let expiry: Option<jiff_sqlx::Timestamp> =
-            sqlx::query_scalar("SELECT mcp.issue_file_link($1,$2,$3,$4,$5,$6,$7)")
-                .bind(TokenHash::of(token.expose()).to_bytes())
-                .bind(uid.as_uuid())
-                .bind(<&str>::from(kind))
-                .bind(target)
-                .bind(Json(payload))
-                .bind(lifetime_secs)
-                .bind(self.options.max_capabilities as i64)
-                .fetch_one(self.pools.system())
-                .await
-                .map_err(from_sqlx)?;
-        Ok((
-            token,
-            expiry
-                .ok_or_else(|| {
-                    ServiceError::LimitReached(
-                        "File link limit reached. Please retry shortly.".into(),
-                    )
-                })?
-                .to_jiff(),
-        ))
+        let link = NewLink {
+            token: TokenHash::of(token.expose()),
+            owner,
+            kind,
+            target,
+            payload,
+            lifetime,
+        };
+        let expires_at = issue_link(self.pools, link, self.options.max_capabilities)
+            .await?
+            .ok_or_else(|| {
+                ServiceError::LimitReached("File link limit reached. Please retry shortly.".into())
+            })?;
+        Ok((token, expires_at))
     }
 
     pub async fn mint_download(
@@ -299,11 +286,11 @@ impl<'a> FileLinks<'a> {
         Ok((UploadToken::new(token), expires_at))
     }
 
-    async fn lookup(
+    async fn lookup<T: DeserializeOwned>(
         &self,
         token: &SecretText,
         kind: FileLinkKind,
-    ) -> Result<Option<PgRow>, ServiceError> {
+    ) -> Result<Option<Link<T>>, ServiceError> {
         let token = token.expose();
         if token.len() != 43
             || !token
@@ -312,88 +299,60 @@ impl<'a> FileLinks<'a> {
         {
             return Ok(None);
         }
-        sqlx::query("SELECT * FROM mcp.file_link($1,$2)")
-            .bind(TokenHash::of(token).to_bytes())
-            .bind(<&str>::from(kind))
-            .fetch_optional(self.pools.system())
-            .await
-            .map_err(from_sqlx)
+        find_link(self.pools, TokenHash::of(token), kind).await
     }
 
     pub async fn get_download(
         &self,
         token: &DownloadToken,
     ) -> Result<Option<DownloadCap>, ServiceError> {
-        let Some(row) = self.lookup(token.as_ref(), FileLinkKind::Download).await? else {
+        let Some(link) = self
+            .lookup::<Identity>(token.as_ref(), FileLinkKind::Download)
+            .await?
+        else {
             return Ok(None);
         };
-        let Json(identity): Json<Identity> = row.try_get("payload").map_err(from_sqlx)?;
+        let file_id = link
+            .target
+            .context("a download link without a file")
+            .and_then(|id| Ok(VersionUuid::from_non_nil(id)?))?;
         Ok(Some(DownloadCap {
-            db_role: identity.role.clone(),
-            caller: identity.into_caller(row.entity_uuid("owner_id")?)?,
-            file_id: row.entity_uuid("target_id")?,
-            issued_at: row
-                .try_get::<jiff_sqlx::Timestamp, _>("issued_at")
-                .map_err(from_sqlx)?
-                .to_jiff(),
-            expires_at: row
-                .try_get::<jiff_sqlx::Timestamp, _>("expires_at")
-                .map_err(from_sqlx)?
-                .to_jiff(),
+            db_role: link.payload.role.clone(),
+            caller: link.payload.into_caller(link.owner)?,
+            file_id,
+            issued_at: link.issued_at,
+            expires_at: link.expires_at,
         }))
     }
 
     pub async fn get_upload(&self, token: &UploadToken) -> Result<Option<UploadCap>, ServiceError> {
-        let Some(row) = self.lookup(token.as_ref(), FileLinkKind::Upload).await? else {
+        let Some(link) = self
+            .lookup::<Upload>(token.as_ref(), FileLinkKind::Upload)
+            .await?
+        else {
             return Ok(None);
         };
-        let Json(payload): Json<Upload> = row.try_get("payload").map_err(from_sqlx)?;
+        let payload = link.payload;
         let description = match payload.sealed {
             Some(sealed) => sealed.open(self.keys)?,
             None => payload.description,
         };
-        let failed_attempts = row.try_get::<i16, _>("failures").map_err(from_sqlx)? as u8;
+        let failed_attempts = link.failed_attempts;
         Ok(Some(UploadCap {
             db_role: payload.identity.role.clone(),
-            caller: payload.identity.into_caller(row.entity_uuid("owner_id")?)?,
+            caller: payload.identity.into_caller(link.owner)?,
             place: payload.place,
             description,
             reason: payload.reason,
-            issued_at: row
-                .try_get::<jiff_sqlx::Timestamp, _>("issued_at")
-                .map_err(from_sqlx)?
-                .to_jiff(),
-            expires_at: row
-                .try_get::<jiff_sqlx::Timestamp, _>("expires_at")
-                .map_err(from_sqlx)?
-                .to_jiff(),
-            state: match row.opt_validated("outcome")? {
+            issued_at: link.issued_at,
+            expires_at: link.expires_at,
+            state: match link.outcome {
                 Some(UploadOutcome::Published) => UploadState::Consumed,
                 Some(UploadOutcome::Multipart) => UploadState::Multipart,
                 Some(UploadOutcome::Exhausted) => UploadState::Exhausted,
-                None if row.try_get("busy").map_err(from_sqlx)? => {
-                    UploadState::InFlight { failed_attempts }
-                }
+                None if link.is_busy => UploadState::InFlight { failed_attempts },
                 None => UploadState::Idle { failed_attempts },
             },
         }))
     }
-}
-
-/// Use up an upload link, in the transaction that saves the file.
-pub(crate) async fn spend(
-    tx: &mut UserTx,
-    target: Option<Uuid>,
-    attempt: Uuid,
-) -> Result<(), ServiceError> {
-    let spent: Option<bool> = sqlx::query_scalar("SELECT context.spend_file_link($1, $2)")
-        .bind(target)
-        .bind(attempt)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-    if spent != Some(true) {
-        return Err(ServiceError::NotFound("File link unavailable.".into()));
-    }
-    Ok(())
 }

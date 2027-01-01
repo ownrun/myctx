@@ -21,6 +21,7 @@ use myctx_database::db::DbPools;
 use myctx_database::records::files::contents::NewContents;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::records::texts::{RowSealed as _, StoredText};
+use myctx_database::transfers::publish::publish_multipart_upload;
 use myctx_identity::OAuthState;
 use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
@@ -31,7 +32,6 @@ use myctx_test_server::fixtures::{shown, with_fixture};
 use myctx_test_stores::{MockS3Server, test_s3_credentials};
 use myctx_transfers::{
     FileTransfers, FilesState, MultipartCaller, MultipartInitInput, UploadError, UploadErrorCode,
-    commit_multipart_upload,
 };
 use myctx_types::{
     BlobPutResult, BlobRef, EffectiveScopes, RecordPrefix, RecordUuid, StoreName, TokenHash,
@@ -1693,8 +1693,8 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         .await?;
 
     // 5b. Sweeper commits `abort_requested` on expired `object_committed` -> late publisher calling
-    // `commit_multipart_upload` sees `context.assert_upload_publishable == false` -> rolls back
-    // INSERT with `409 UPLOAD_ABORTED` -> sweeper deletes S3 object cleanly!
+    // `publish_multipart_upload` sees `context.assert_upload_publishable == false` -> rolls back
+    // INSERT -> sweeper deletes S3 object cleanly!
     let payload_5b = make_pdf_payload(5 * MIB, 0x82);
     let init_5b: Value = env
         .http
@@ -1802,11 +1802,11 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
     assert_eq!(status_5b, "abort_requested");
 
     // Late publisher tries to commit `context.record_versions` with `preallocated_file_id = Some(file_5b_id)` ->
-    // `context.assert_upload_publishable` returns false -> `409 UPLOAD_ABORTED` & INSERT rolled back!
+    // `context.assert_upload_publishable` returns false -> nothing is published & INSERT rolled back!
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     let caller = Caller::new(env.bob_id, EffectiveScopes::console_full(), "console")
         .with_reason("late publisher race test");
-    let late_res = commit_multipart_upload(
+    let late = publish_multipart_upload(
         &env.pools,
         &env.keys,
         &caller,
@@ -1830,13 +1830,8 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         },
         myctx_types::VersionUuid::from_non_nil(file_5b_id)?,
     )
-    .await;
-    match late_res {
-        Err(UploadError::Coded { code, .. }) => {
-            assert_eq!(code, UploadErrorCode::UploadAborted);
-        }
-        other => anyhow::bail!("expected 409 UPLOAD_ABORTED for late publisher, got: {other:?}"),
-    }
+    .await?;
+    assert!(late.is_none(), "{late:?}");
     let vf_count_5b: i64 =
         sqlx::query_scalar("SELECT count(*) FROM context.record_versions WHERE id = $1")
             .bind(file_5b_id)

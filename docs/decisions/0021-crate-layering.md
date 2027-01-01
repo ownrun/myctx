@@ -424,8 +424,7 @@ each other: in several steps, private functions would have been public for a whi
 the other workflows still are as before. Until a topic moves, new code for it goes to the crate that has it now. Each
 step is a pull request of its own:
 
-1. The queries of uploads and connected accounts move. `records` gets the function that notes where the bytes of a file
-   are, and `connected_accounts` the clean-up of its own links.
+1. The queries of uploads in parts and connected accounts move. `connected_accounts` gets the clean-up of its own links.
 2. Each workflow gets an error of its own, and `ServiceError` loses what only they need. Then `Caller` and the errors
    move, and in the same pull request the lists of Clippy get the new path of `Caller`. Before that, `myctx-database`
    would know errors of the file store and of connectors.
