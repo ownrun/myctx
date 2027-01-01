@@ -1,5 +1,6 @@
 use myctx_admin::ownership::OwnershipCommand;
 use myctx_admin::users::{MergePersonalDocumentsPolicy, UsersCommand};
+use rstest::rstest;
 
 use super::*;
 
@@ -296,6 +297,16 @@ fn the_old_commands_for_connected_accounts_still_work() -> anyhow::Result<()> {
         })
 }
 
+#[rstest]
+#[case("--tls-mode")]
+#[case("--sync-mode")]
+fn a_wrong_mode_of_a_mailbox_names_its_option(#[case] option: &str) -> anyhow::Result<()> {
+    let refused = Cli::try_parse_from(["myctx", "upsert-connected-account", option, "x"]);
+    let error = refused.err().context("accepted")?.to_string();
+    assert!(error.contains(option), "{error}");
+    Ok(())
+}
+
 #[test]
 fn upsert_connected_account_cli_requires_password_stdin_and_defaults_to_manual()
 -> anyhow::Result<()> {
@@ -325,8 +336,8 @@ fn upsert_connected_account_cli_requires_password_stdin_and_defaults_to_manual()
         Command::UpsertConnectedAccount(args) => {
             assert_eq!(args.user, "alice");
             assert_eq!(args.port, 993);
-            assert_eq!(args.tls_mode, "implicit");
-            assert_eq!(args.sync_mode, "manual");
+            assert_eq!(args.tls_mode, ImapTlsMode::Implicit);
+            assert_eq!(args.sync_mode, SyncMode::Manual);
             assert!(args.password_stdin);
             assert!(args.save_attachments);
             assert!(!args.no_test);

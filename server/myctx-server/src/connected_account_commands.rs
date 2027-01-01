@@ -95,13 +95,9 @@ pub async fn sync_connected_accounts(
     let user_filter = match user {
         Some(raw) => {
             let db_user = if let Ok(uid) = UserId::parse(raw) {
-                find_enabled_user(&pools, uid)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                find_enabled_user(&pools, uid).await?
             } else {
-                find_enabled_user_by_name(&pools, &DbRole::parse(raw)?)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                find_enabled_user_by_name(&pools, &DbRole::parse(raw)?).await?
             };
             let Some(u) = db_user else {
                 pools.close().await;
@@ -122,11 +118,11 @@ pub struct ImapConnectedAccount {
     pub name: String,
     pub host: String,
     pub port: u16,
-    pub tls_mode: String,
+    pub tls_mode: ImapTlsMode,
     pub username: String,
     pub folders: Vec<String>,
     pub tags: Vec<String>,
-    pub sync_mode: String,
+    pub sync_mode: SyncMode,
     pub save_attachments: bool,
     /// Save it without trying the login first.
     pub no_test: bool,
@@ -151,17 +147,6 @@ pub async fn upsert_connected_account(
         None
     };
     let name = ConnectedAccountName::try_new(&args.name)?;
-    let tls_mode = args
-        .tls_mode
-        .trim()
-        .parse::<ImapTlsMode>()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let sync_mode = args
-        .sync_mode
-        .trim()
-        .parse::<SyncMode>()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-
     let mut raw_password = Zeroizing::new(String::new());
     password
         .take(4096)
@@ -215,7 +200,7 @@ pub async fn upsert_connected_account(
     let mut imap_cfg = MailSettings {
         host: args.host,
         port: args.port,
-        tls_mode,
+        tls_mode: args.tls_mode,
         folders,
         default_tags: if args.tags.is_empty() {
             vec!["email".to_string()]
@@ -227,9 +212,9 @@ pub async fn upsert_connected_account(
         save_attachments: args.save_attachments,
         max_initial_messages: config.connectors.max_initial_messages.into_inner(),
         poll_interval: config.connectors.default_poll_interval.into_inner(),
-        sync_mode,
+        sync_mode: args.sync_mode,
     };
-    validate_and_normalize(&mut imap_cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
+    validate_and_normalize(&mut imap_cfg)?;
 
     if !args.no_test {
         LiveImapTransport
@@ -259,8 +244,7 @@ pub async fn upsert_connected_account(
         connectors(),
     );
     let existing = list_user_connected_accounts(&connections, &caller)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .await?
         .into_iter()
         .find(|s| s.name.eq_ignore_ascii_case(name.as_str()));
 
@@ -313,8 +297,7 @@ pub async fn upsert_connected_account(
             },
             audit_meta,
         )
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .await?
         .context("connected account disappeared during update")?
         .0;
         (updated, false)
@@ -337,8 +320,7 @@ pub async fn upsert_connected_account(
             },
             audit_meta,
         )
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .await?
         .0;
         (inserted, true)
     };
