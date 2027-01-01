@@ -162,7 +162,7 @@ pub(crate) async fn spend_link(
 }
 
 /// Use up an upload link, in the transaction that opens an upload in parts. `false` if the attempt has ended.
-pub async fn spend_multipart_link(
+pub(crate) async fn spend_multipart_link(
     tx: &mut SystemTx,
     token: TokenHash,
     LinkAttempt(attempt): LinkAttempt,

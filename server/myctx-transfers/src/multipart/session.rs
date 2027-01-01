@@ -11,20 +11,22 @@ use myctx_database::auth::users::find_enabled_user;
 use myctx_database::records::files::contents::{
     NewContents, PublishedUpload, UploadedFileResult, uploaded_file,
 };
-use myctx_database::records::files::place::{NewFileDetails, UploadPlace};
 use myctx_database::records::quotas::check_upload;
-use myctx_database::transfers::links::{LinkAttempt, spend_multipart_link};
-use myctx_database::transfers::publish::{publish_multipart_upload, upload_lock};
-use myctx_database::{
-    BrokenRule, RowEntityUuid, RowTimestamp, RowValidated, answer_for_constraint, from_sqlx,
+use myctx_database::transfers::multipart::start::{
+    LinkClaim, NewSession, OpenSessionError, abort_reserved_session, find_session_in_store,
+    give_up_reserved_session, note_session_aborted, open_session, reserve_session,
 };
+use myctx_database::transfers::multipart::{
+    SessionAccess, SessionOfLink, UploadSession, find_session, find_session_access,
+    find_session_of_link, find_session_starter, load_parts, lock_session,
+};
+use myctx_database::transfers::publish::{publish_multipart_upload, upload_lock};
+use myctx_database::{BrokenRule, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
-    AgentId, AuditReason, AuthScope, BlobPutResult, BlobRef, EffectiveScopes, MimeType,
-    MultipartUploadStatus, RecordText, RecordUuid, SpaceName, StoreName, TokenHash, UploadUuid,
-    UserId, VersionUuid,
+    AuditReason, AuthScope, BlobPutResult, BlobRef, EffectiveScopes, MimeType,
+    MultipartUploadStatus, RecordText, StoreName, TokenHash, UploadUuid, VersionUuid,
 };
 use sqlx::Row as _;
-use sqlx::types::Json;
 use subtle::ConstantTimeEq as _;
 use tracing::Instrument as _;
 
@@ -34,8 +36,7 @@ use crate::multipart::FileTransfers;
 use crate::multipart::UploadCompletion;
 use crate::multipart::types::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartStatusResponse,
-    SessionAccessRow, UploadSessionRow, is_definite_business_rejection, load_completed_parts,
-    parse_place, parse_session_row, plan_multipart_upload,
+    completed_parts, is_definite_business_rejection, plan_multipart_upload,
 };
 use crate::security::extract_and_validate_filename;
 
@@ -56,49 +57,27 @@ impl FileTransfers {
         upload_id: UploadUuid,
     ) -> Result<MultipartCaller, ServiceError> {
         let provided_hash = tok.hash();
-        let row = sqlx::query(
-            "SELECT
-               user_id,
-               actor, agent_id, document_id IS NOT NULL AS attaches,
-               capability_token_hash,
-               created_at,
-               (expires_at <= now()) AS is_expired
-             FROM mcp.blob_uploads
-             WHERE id = $1",
-        )
-        .bind(upload_id.as_uuid())
-        .fetch_optional(self.pools.system())
-        .await
-        .map_err(from_sqlx)?;
-
-        let Some(row) = row else {
+        let Some(starter) = find_session_starter(&self.pools, upload_id).await? else {
             return Err(ServiceError::NotFound(
                 "Upload session not found.".to_string(),
             ));
         };
-        let stored_hash: Option<TokenHash> = row
-            .try_get::<Option<[u8; 32]>, _>("capability_token_hash")
-            .map_err(from_sqlx)?
-            .map(TokenHash::from);
-        if stored_hash != Some(provided_hash) {
+        if starter.capability_token_hash != Some(provided_hash) {
             return Err(ServiceError::NotFound(
                 "Upload session not found.".to_string(),
             ));
         }
-        let is_expired: bool = row.get("is_expired");
-        if is_expired {
+        if starter.is_expired {
             return Err(ServiceError::Ended(
                 "Upload session has expired.".to_string(),
             ));
         }
 
-        let created_at: Timestamp = row.timestamp("created_at");
-        let user_id: UserId = row.entity_uuid("user_id")?;
-        let Some(user) = find_enabled_user(&self.pools, user_id).await? else {
+        let Some(user) = find_enabled_user(&self.pools, starter.user_id).await? else {
             return Err(BrokenRule::UserDisabled.answer());
         };
         if let Some(cutoff) = user.tokens_valid_after
-            && created_at < cutoff
+            && starter.created_at < cutoff
         {
             return Err(ServiceError::Ended(
                 "Upload session has been revoked.".to_string(),
@@ -106,13 +85,12 @@ impl FileTransfers {
         }
 
         let mut scopes = vec![AuthScope::VaultRead, AuthScope::VaultWrite];
-        if row.get("attaches") {
+        if starter.attaches {
             scopes.extend([AuthScope::ContextRead, AuthScope::ContextWrite]);
         }
         let cap_scopes =
             EffectiveScopes::from_scopes(scopes).map_err(|e| ServiceError::Internal(e.into()))?;
 
-        let agent_id: Option<AgentId> = row.opt_validated("agent_id")?;
         // An approval for an app that cannot be identified holds for one sign-in, and only the link knows which.
         // It lasts no longer than a link does by default.
         let link = self.links().get_upload(tok).await?;
@@ -122,8 +100,8 @@ impl FileTransfers {
         )]
         let caller = Caller::new(
             user.user_id,
-            cap_scopes.with_agent(agent_id),
-            row.get::<String, _>("actor"),
+            cap_scopes.with_agent(starter.agent_id),
+            starter.actor,
         )
         .with_secret_client(link.and_then(|link| link.caller.secret_client().cloned()));
         Ok(MultipartCaller {
@@ -137,41 +115,12 @@ impl FileTransfers {
         &self,
         caller: &MultipartCaller,
         upload_id: UploadUuid,
-    ) -> Result<SessionAccessRow, ServiceError> {
-        let row = sqlx::query(
-            "SELECT
-               user_id,
-               document_id, replace_file_id, space, prefix, sensitive, details,
-               capability_token_hash,
-               status,
-               (expires_at <= now()) AS is_expired,
-               (status = 'published'
-                 OR status = 'object_committed' AND mcp.check_file_published(file_id)) AS is_published
-             FROM mcp.blob_uploads
-             WHERE id = $1",
-        )
-        .bind(upload_id.as_uuid())
-        .fetch_optional(self.pools.system())
-        .await
-        .map_err(from_sqlx)?;
-
-        let Some(row) = row else {
+    ) -> Result<SessionAccess, ServiceError> {
+        let Some(access) = find_session_access(&self.pools, upload_id).await? else {
             return Err(ServiceError::NotFound(
                 "Upload session not found.".to_string(),
             ));
         };
-        let access = SessionAccessRow {
-            user_id: row.entity_uuid("user_id")?,
-            place: parse_place(&row)?,
-            capability_token_hash: row
-                .try_get::<Option<[u8; 32]>, _>("capability_token_hash")
-                .map_err(from_sqlx)?
-                .map(TokenHash::from),
-            status: row.validated("status")?,
-            is_expired: row.get("is_expired"),
-            is_published: row.get("is_published"),
-        };
-
         caller.check_owns(
             access.user_id,
             access.capability_token_hash,
@@ -187,22 +136,16 @@ impl FileTransfers {
         token: &UploadToken,
         declaration: [u8; 32],
     ) -> Result<MultipartInitResponse, UploadError> {
-        let row = sqlx::query(
-            "SELECT id,declaration_digest,chunks_per_part FROM mcp.blob_uploads
-           WHERE capability_token_hash=$1 AND status<>'aborted'
-             ORDER BY created_at DESC LIMIT 1",
-        )
-        .bind(token.hash().to_bytes())
-        .fetch_optional(self.pools.system())
-        .await?;
-        let row =
-            row.ok_or_else(|| ServiceError::NotFound("Upload link is invalid or expired.".into()))?;
-        let id: UploadUuid = row.entity_uuid("id")?;
-        let digest: Option<Vec<u8>> = row.get("declaration_digest");
-        let chunks: i32 = row.get("chunks_per_part");
+        let SessionOfLink {
+            id,
+            declaration: declared,
+            chunks_per_part,
+        } = find_session_of_link(&self.pools, token.hash())
+            .await?
+            .ok_or_else(|| ServiceError::NotFound("Upload link is invalid or expired.".into()))?;
         let caller = self.authenticate_capability_session(token, id).await?;
         let status = self.get_status(&caller, id).await?;
-        if digest.as_deref() != Some(declaration.as_slice())
+        if declared.as_deref() != Some(declaration.as_slice())
             || status.status != MultipartUploadStatus::Open
         {
             return Err(ServiceError::Conflict(
@@ -219,7 +162,7 @@ impl FileTransfers {
             total_size_bytes: status.total_size_bytes,
             part_size_bytes: status.part_size_bytes,
             total_parts: status.total_parts,
-            chunks_per_part: chunks as u32,
+            chunks_per_part,
             next_part_number: status.next_part_number,
             expires_at: status.expires_at,
         })
@@ -239,7 +182,7 @@ impl FileTransfers {
         &self,
         caller: &MultipartCaller,
         input: MultipartInitInput,
-        claim: Option<(LinkAttempt, [u8; 32])>,
+        claim: Option<LinkClaim>,
     ) -> Result<MultipartInitResponse, UploadError> {
         if caller.is_capability_link() != claim.is_some() {
             return Err(
@@ -302,51 +245,25 @@ impl FileTransfers {
         let ttl = jiff::SignedDuration::try_from(self.options.multipart_session_ttl)
             .unwrap_or(jiff::SignedDuration::from_hours(24));
         let expires_at = Timestamp::now() + ttl;
-        let max_open = self.options.max_open_uploads_per_user as i64;
+        let max_open = self.options.max_open_uploads_per_user;
 
-        // Serialize per-user quota check + `initializing` row insert BEFORE calling S3.
-        let mut init_tx = self.pools.begin_system_tx().await?;
-        init_tx
-            .lock(
-                &format!(
-                    "myctx:blob_uploads_quota:{}",
-                    caller.caller.user_id().as_uuid()
-                ),
-                0,
-            )
-            .await?;
-
-        // Reclaim any stale `initializing` row (> 60s) holding this capability token hash so a
-        // dropped/crashed `init` never deadlocks `/u/{tok}` with 23505 until the hourly sweeper.
-        if let Some(cap_hash) = caller.capability_token_hash {
-            sqlx::query(
-                "UPDATE mcp.blob_uploads
-                 SET status = 'aborted',
-                     encrypted_dek = NULL,
-                     updated_at = now()
-                 WHERE capability_token_hash = $1
-                   AND status = 'initializing'
-                   AND updated_at < now() - interval '60 seconds'",
-            )
-            .bind(cap_hash.to_bytes())
-            .execute(&mut *init_tx)
-            .await
-            .map_err(from_sqlx)?;
-        }
-
-        let active_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*)
-             FROM mcp.blob_uploads
-             WHERE user_id = $1
-               AND status IN ('initializing', 'open', 'completing', 'object_committed')
-               AND (status <> 'open' OR expires_at > now())",
-        )
-        .bind(caller.caller.user_id().as_uuid())
-        .fetch_one(&mut *init_tx)
-        .await
-        .map_err(from_sqlx)?;
-
-        if active_count >= max_open {
+        // Reserve it BEFORE calling S3.
+        let new = NewSession {
+            id: upload_id,
+            file_id,
+            actor: &actor,
+            place: &input.place,
+            capability_token_hash: caller.capability_token_hash,
+            store_name: upload_store.store_name(),
+            upload: &saved,
+            filename: filename.as_str(),
+            description: &description,
+            declared_mime_type: declared_mime_type.as_ref().map(MimeType::as_str),
+            reason: reason.as_str(),
+            expected_sha256: expected_sha256.as_ref(),
+            expires_at,
+        };
+        if !reserve_session(&self.pools, &caller.caller, new, max_open).await? {
             return Err(UploadError::coded(
                 UploadErrorCode::TooManyOpenUploads,
                 format!(
@@ -354,81 +271,6 @@ impl FileTransfers {
                 ),
             ));
         }
-
-        let (space, prefix, sensitive, details) = match &input.place {
-            UploadPlace::New {
-                space,
-                prefix,
-                sensitive,
-                details,
-                ..
-            } => (
-                space.as_ref().map(SpaceName::as_str),
-                prefix.as_str(),
-                *sensitive,
-                (*details != NewFileDetails::default()).then_some(Json(details)),
-            ),
-            UploadPlace::Replace { .. } => (None, "", false, None),
-        };
-        sqlx::query(
-            "INSERT INTO mcp.blob_uploads (
-               id, file_id, user_id, actor, document_id, replace_file_id, capability_token_hash,
-               store_name, store_id, blob_id, s3_key, s3_upload_id,
-               chunks_per_part, gen_id, gen_commitment, encrypted_dek,
-               filename, description, sealed_description, declared_mime_type, reason,
-               total_size_bytes, part_size_bytes, total_parts,
-               next_part_number, expected_sha256, status, expires_at, agent_id, sensitive,
-               space, prefix, details
-             ) VALUES (
-               $1, $2, $3, $4, $5, $6, $7,
-               $8, $9, $10, $11, NULL,
-               $12, $13, $14, $15,
-               $16, $17, $29, $18, $19,
-               $20, $21, $22,
-               1, $23, 'initializing', $24, $25, $26,
-               $27, $28, coalesce($30, '{}'::jsonb)
-             )",
-        )
-        .bind(upload_id.as_uuid())
-        .bind(file_id.as_uuid())
-        .bind(caller.caller.user_id().as_uuid())
-        .bind(&actor)
-        .bind(input.place.attach_to().map(RecordUuid::into_uuid))
-        .bind(input.place.replaced_version().map(VersionUuid::into_uuid))
-        .bind(caller.capability_token_hash.map(TokenHash::to_bytes))
-        .bind(upload_store.store_name().as_str())
-        .bind(saved.store_id.as_uuid())
-        .bind(saved.blob_id.as_uuid())
-        .bind(&saved.s3_key)
-        .bind(i32::try_from(saved.chunks_per_part).context("chunks_per_part")?)
-        .bind(i64::from(saved.gen_id.get()))
-        .bind(saved.gen_commitment.as_hex())
-        .bind(saved.encrypted_dek.as_deref())
-        .bind(filename.as_str())
-        .bind(description.readable())
-        .bind(declared_mime_type.as_ref().map(MimeType::as_str))
-        .bind(reason.as_str())
-        .bind(i64::try_from(saved.total_size_bytes).context("total_size_bytes")?)
-        .bind(i64::try_from(saved.part_size_bytes).context("part_size_bytes")?)
-        .bind(i32::try_from(saved.total_parts).context("total_parts")?)
-        .bind(expected_sha256.as_ref().map(myctx_types::Sha256Hex::as_str))
-        .bind(expires_at.to_sqlx())
-        .bind(caller.caller.scopes().agent_id().map(AgentId::as_str))
-        .bind(sensitive)
-        .bind(space)
-        .bind(prefix)
-        .bind(description.sealed_bytes())
-        .bind(details)
-        .execute(&mut *init_tx)
-        .await
-        .map_err(answer_for_constraint(
-            "uq_mcp_blob_uploads_cap_hash",
-            ServiceError::Conflict(
-                "An active upload session already exists for this upload link.".into(),
-            ),
-        ))?;
-
-        init_tx.commit().await?;
 
         // Call S3 CreateMultipartUpload outside any DB transaction.
         let s3_upload_id = match upload_store.start_upload(&saved).await {
@@ -440,17 +282,7 @@ impl FileTransfers {
                     error = %format!("{:#}", anyhow::Error::from(s3_err)),
                     "S3 CreateMultipartUpload failed during multipart init"
                 );
-                if let Err(db_err) = sqlx::query(
-                    "UPDATE mcp.blob_uploads
-                     SET status = 'aborted',
-                         encrypted_dek = NULL,
-                         updated_at = now()
-                     WHERE id = $1 AND status = 'initializing'",
-                )
-                .bind(upload_id.as_uuid())
-                .execute(self.pools.system())
-                .await
-                {
+                if let Err(db_err) = abort_reserved_session(&self.pools, upload_id).await {
                     tracing::warn!(
                         upload_id = %upload_id,
                         error = %db_err,
@@ -466,40 +298,19 @@ impl FileTransfers {
 
         // Stage outside SQL, then spend the claim and open the session atomically.
         // A lost COMMIT response must not abort an upload that actually opened.
-        let opening = async {
-            let mut tx = self.pools.begin_system_tx().await?;
-            let owned = match (claim, caller.capability_token_hash) {
-                (Some((attempt, _)), Some(link)) => {
-                    spend_multipart_link(&mut tx, link, attempt, upload_id).await?
-                }
-                (Some(_), None) => false,
-                (None, _) => true,
+        let (result, commit_sent) =
+            match open_session(&self.pools, upload_id, &s3_upload_id, claim).await {
+                Ok(true) => (Ok(()), true),
+                Ok(false) => (
+                    Err(UploadError::coded(
+                        UploadErrorCode::UploadAborted,
+                        "Upload session was aborted during initialization.",
+                    )),
+                    false,
+                ),
+                Err(OpenSessionError::BeforeCommit(err)) => (Err(err.into()), false),
+                Err(OpenSessionError::DuringCommit(err)) => (Err(err.into()), true),
             };
-            let opened = owned
-                && sqlx::query(
-                    "UPDATE mcp.blob_uploads SET s3_upload_id=$2, status='open',
-                declaration_digest=$3,updated_at=now() WHERE id=$1 AND status='initializing'",
-                )
-                .bind(upload_id.as_uuid())
-                .bind(&s3_upload_id)
-                .bind(claim.as_ref().map(|(_, digest)| digest.as_slice()))
-                .execute(&mut *tx)
-                .await?
-                .rows_affected()
-                    == 1;
-            if !opened {
-                return Err(UploadError::coded(
-                    UploadErrorCode::UploadAborted,
-                    "Upload session was aborted during initialization.",
-                ));
-            }
-            Ok(tx)
-        }
-        .await;
-        let (result, commit_sent) = match opening {
-            Ok(tx) => (tx.commit().await.map_err(UploadError::from), true),
-            Err(err) => (Err(err), false),
-        };
         if let Err(error) = result {
             // COMMIT can fail on the wire after PostgreSQL has opened the
             // session. Never abort S3 on an unknown commit outcome.
@@ -560,46 +371,20 @@ impl FileTransfers {
         key: &str,
         s3_id: &str,
     ) -> Result<bool, ServiceError> {
-        let pending = sqlx::query(
-            "UPDATE mcp.blob_uploads
-             SET status='abort_requested',s3_upload_id=$2,capability_token_hash=NULL,updated_at=now()
-             WHERE id=$1 AND status='initializing'",
-        )
-        .bind(upload_id.as_uuid())
-        .bind(s3_id)
-        .execute(self.pools.system())
-        .await.map_err(from_sqlx)?
-        .rows_affected()
-            == 1;
-        if !pending {
-            let observed =
-                sqlx::query("SELECT status, s3_upload_id FROM mcp.blob_uploads WHERE id = $1")
-                    .bind(upload_id.as_uuid())
-                    .fetch_optional(self.pools.system())
-                    .await
-                    .map_err(from_sqlx)?;
-            if let Some(row) = observed {
-                let status: MultipartUploadStatus = row.validated("status")?;
-                let saved: Option<String> = row.get("s3_upload_id");
-                if let Some(saved) = saved {
-                    // A committed session (or its own cleanup) owns the object.
-                    return Ok(status == MultipartUploadStatus::Open && saved == s3_id);
-                }
-            }
-            // A cancellation or stale initialization cleanup may have already
-            // closed this row before S3 returned its ID.
+        let pending = give_up_reserved_session(&self.pools, upload_id, s3_id).await?;
+        if !pending
+            && let Some((status, Some(saved))) =
+                find_session_in_store(&self.pools, upload_id).await?
+        {
+            // A committed session (or its own cleanup) owns the object.
+            return Ok(status == MultipartUploadStatus::Open && saved == s3_id);
         }
+        // If it is not pending, a cancellation or stale initialization cleanup may have already
+        // closed this row before S3 returned its ID.
         if let Err(err) = upload_store.abort_upload(key, s3_id).await {
             tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed aborting unopened multipart upload");
         } else if pending {
-            sqlx::query(
-                "UPDATE mcp.blob_uploads SET status='aborted',encrypted_dek=NULL,updated_at=now()
-                 WHERE id=$1 AND status='abort_requested'",
-            )
-            .bind(upload_id.as_uuid())
-            .execute(self.pools.system())
-            .await
-            .map_err(from_sqlx)?;
+            note_session_aborted(&self.pools, upload_id).await?;
         }
         Ok(false)
     }
@@ -619,17 +404,11 @@ impl FileTransfers {
                 .await?;
         }
 
-        let row = sqlx::query(session_select_sql!("WHERE id = $1"))
-            .bind(upload_id.as_uuid())
-            .fetch_optional(self.pools.system())
-            .await
-            .map_err(from_sqlx)?;
-        let Some(row) = row else {
+        let Some(session) = find_session(&self.pools, upload_id).await? else {
             return Err(ServiceError::NotFound(
                 "Upload session not found.".to_string(),
             ));
         };
-        let session = parse_session_row(&row)?;
         caller.check_owns(
             session.user_id,
             session.capability_token_hash,
@@ -693,15 +472,9 @@ impl FileTransfers {
         // Brief FOR UPDATE transition step. `claim` makes the upload `completing` when it is committed.
         let (claim, session, upload, parts) = {
             let mut tx = self.pools.begin_system_tx().await?;
-            let row = sqlx::query(session_select_sql!("WHERE id = $1 FOR UPDATE"))
-                .bind(upload_id.as_uuid())
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(from_sqlx)?;
-            let Some(row) = row else {
+            let Some(mut session) = lock_session(&mut tx, upload_id).await? else {
                 return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
             };
-            let mut session = parse_session_row(&row)?;
             caller.check_owns(
                 session.user_id,
                 session.capability_token_hash,
@@ -752,7 +525,7 @@ impl FileTransfers {
                     .await
                     .map_err(from_sqlx)?;
                     session.updated_at = claimed.timestamp("updated_at");
-                    let parts = load_completed_parts(&mut *tx, upload_id).await?;
+                    let parts = completed_parts(load_parts(&mut *tx, upload_id).await?)?;
                     (tx, session, upload, parts)
                 }
                 MultipartUploadStatus::Open => {
@@ -813,7 +586,7 @@ impl FileTransfers {
                         ));
                     }
 
-                    let parts = load_completed_parts(&mut *tx, upload_id).await?;
+                    let parts = completed_parts(load_parts(&mut *tx, upload_id).await?)?;
                     if parts.len() != total_parts as usize {
                         return Err(ServiceError::Internal(anyhow::anyhow!(
                             "part table count {} does not match total_parts {total_parts}",
@@ -878,7 +651,7 @@ impl FileTransfers {
 
     async fn advance_completing_to_object_committed(
         &self,
-        session: &UploadSessionRow,
+        session: &UploadSession,
         upload: &ResumedUpload,
         parts: &[CompletedPart],
     ) -> Result<(), UploadError> {
@@ -962,7 +735,7 @@ impl FileTransfers {
     /// So that the user can try again or cancel at once. If it fails, or another attempt took over
     /// meanwhile, the upload stays `completing`, and is free again 15 minutes after the last attempt.
     /// `session.status` is the one before this attempt.
-    async fn reopen_completing_session(&self, session: &UploadSessionRow) {
+    async fn reopen_completing_session(&self, session: &UploadSession) {
         // The error says nothing about an earlier attempt without a clear answer, which may have stored
         // the file. A store that is read-only since then can still finish a `completing` upload.
         if session.status != MultipartUploadStatus::Open {
@@ -1014,7 +787,7 @@ impl FileTransfers {
     async fn publish_object_committed_session(
         &self,
         caller: &MultipartCaller,
-        session: &UploadSessionRow,
+        session: &UploadSession,
     ) -> Result<(UploadCompletion, UploadedFileResult), UploadError> {
         // Check under advisory lock whether a prior attempt already committed `context.record_versions`.
         {
@@ -1230,7 +1003,7 @@ impl FileTransfers {
     async fn fetch_published_file_result(
         &self,
         caller: &MultipartCaller,
-        session: &UploadSessionRow,
+        session: &UploadSession,
     ) -> Result<UploadedFileResult, ServiceError> {
         // The session was read before its version was known.
         let version: VersionUuid = sqlx::query(

@@ -5,6 +5,7 @@ use myctx_blobs::multipart_uploads::{
 };
 use myctx_caller::ServiceError;
 use myctx_database::from_sqlx;
+use myctx_database::transfers::multipart::{UploadSession, lock_session};
 use myctx_types::{MultipartUploadStatus, UploadFilename, UploadUuid};
 use sqlx::Row as _;
 use uuid::Uuid;
@@ -12,16 +13,14 @@ use uuid::Uuid;
 use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};
 use crate::multipart::lease::PartLease;
-use crate::multipart::types::{
-    MultipartCaller, MultipartPartResponse, UploadSessionRow, parse_session_row, storage_part_error,
-};
+use crate::multipart::types::{MultipartCaller, MultipartPartResponse, storage_part_error};
 use crate::security::enforce_upload_mime_policy;
 
 /// How much of a part may arrive before its lease is extended again.
 const LEASE_HEARTBEAT_INTERVAL_BYTES: u64 = 4 * 1024 * 1024;
 
 struct ClaimedPartUpload {
-    session: UploadSessionRow,
+    session: UploadSession,
     upload: ResumedUpload,
 }
 
@@ -142,15 +141,9 @@ impl FileTransfers {
         part_number: u32,
     ) -> Result<(ClaimedPartUpload, PartLease), UploadError> {
         let mut tx = self.pools.begin_system_tx().await?;
-        let row = sqlx::query(session_select_sql!("WHERE id = $1 FOR UPDATE"))
-            .bind(upload_id.as_uuid())
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(from_sqlx)?;
-        let Some(row) = row else {
+        let Some(session) = lock_session(&mut tx, upload_id).await? else {
             return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
         };
-        let session = parse_session_row(&row)?;
         caller.check_owns(
             session.user_id,
             session.capability_token_hash,
