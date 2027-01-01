@@ -15,15 +15,17 @@ pub struct FileLocation {
     pub size_bytes: Option<i64>,
     /// Missing if the database holds them.
     pub uri: Option<String>,
+    /// Whether the caller may read them only because of an approval.
+    pub approved: bool,
 }
 
 /// Find the contents. `None` also for a file that is only a link to another system.
-pub async fn find_approved_contents(
+pub(crate) async fn find_approved_contents(
     tx: &mut UserTx,
     version: VersionUuid,
 ) -> Result<Option<FileLocation>, ServiceError> {
     sqlx::query_as(
-        "SELECT title AS filename, mime_type, checksum AS sha256, size_bytes, uri
+        "SELECT title AS filename, mime_type, checksum AS sha256, size_bytes, uri, true AS approved
          FROM context.read_approved($1, p_is_version => true) WHERE checksum IS NOT NULL",
     )
     .bind(version.as_uuid())
@@ -33,7 +35,7 @@ pub async fn find_approved_contents(
 }
 
 /// Read `length` bytes after the first `skip`, and the size of all, of contents that the database holds.
-pub async fn read_approved_range(
+pub(crate) async fn read_approved_range(
     tx: &mut UserTx,
     version: VersionUuid,
     skip: i32,
