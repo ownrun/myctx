@@ -1,6 +1,5 @@
 //! Measure work in the caller's transaction. Wall time is diagnostic only.
 use anyhow::Result;
-use myctx_caller::Caller;
 use myctx_database::access::circles::{CircleDetailOptions, load_circle_detail};
 use myctx_database::access::{MemberOrder, load_my_circles};
 use myctx_database::from_sqlx;
@@ -13,7 +12,7 @@ use myctx_database::search::lists::{ListQuery, RecordFilter, SharedWith, browse_
 use myctx_database::search::relations;
 use myctx_database::tx::UserTx;
 use myctx_sealing::Keys;
-use myctx_test_database::{enroll_embeddings, store_blob};
+use myctx_test_database::{enroll_embeddings, new_data_key, store_blob};
 use myctx_types::{
     CircleName, DocumentSortOrder, EffectiveScopes, FILE_EXTRACTOR_VERSION, FileKind,
     IMPORTED_OCR_VERSION, OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid,
@@ -24,7 +23,8 @@ use sqlx::Executor as _;
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
-use super::{StoreFixture, begin_as, test_keys};
+use super::{StoreFixture, begin_as};
+use crate::caller;
 
 /// So many documents, and as many files.
 const DOCUMENTS: i32 = 2048;
@@ -102,8 +102,7 @@ fn relevance(text: &str, limit: i32) -> SearchDocumentsQuery {
 // Permission checks push cost estimates past the server's JIT threshold.
 // Compiling took most of a search, so user transactions must not do it.
 async fn compilation(env: &StoreFixture) -> Result<()> {
-    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
-    let caller = Caller::new(env.alice_id, EffectiveScopes::console_full(), "jit-test");
+    let caller = caller(env.alice_id, EffectiveScopes::console_full(), "jit-test");
     let plan: Value = env
         .pools
         .with_read_tx(&caller, |tx| {
@@ -300,15 +299,13 @@ async fn check_target_lookup(tx: &mut UserTx, ticket: Uuid) -> Result<()> {
     let reads = "SELECT pg_stat_get_xact_tuples_returned('context.record_chunks'::regclass)
         + pg_stat_get_xact_tuples_fetched('context.record_chunks'::regclass)";
     let before: i64 = sqlx::query_scalar(reads).fetch_one(&mut **tx).await?;
-    let next = sqlx::query(include_str!(
-        "../../../../crates/myctx-database/src/search/vectors/next_text.sql"
-    ))
-    .bind(ticket)
-    .bind(MODEL)
-    .bind(FILE_EXTRACTOR_VERSION)
-    .bind(IMPORTED_OCR_VERSION)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let next = sqlx::query(include_str!("../../../src/search/vectors/next_text.sql"))
+        .bind(ticket)
+        .bind(MODEL)
+        .bind(FILE_EXTRACTOR_VERSION)
+        .bind(IMPORTED_OCR_VERSION)
+        .fetch_optional(&mut **tx)
+        .await?;
     assert!(next.is_none(), "the leased file is already indexed");
     let after: i64 = sqlx::query_scalar(reads).fetch_one(&mut **tx).await?;
     assert!(
@@ -785,7 +782,7 @@ async fn circle_lists(env: &StoreFixture) -> Result<()> {
         .chain([(document, revision)])
         .map(|(id, revision)| Ok((RecordUuid::try_from(id)?, Some(revision))))
         .collect::<Result<_>>()?;
-    set_sensitive_in_tx(&mut tx, &records, true, &test_keys()?).await?;
+    set_sensitive_in_tx(&mut tx, &records, true, &Keys::from(new_data_key()?.1)).await?;
     let (marked, rebuilt): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM context.records WHERE sensitive),
                 pg_stat_get_xact_function_calls('context.rebuild_vocabulary()'::regprocedure)",
@@ -835,27 +832,23 @@ async fn rank(
     let initial: i64 = sqlx::query_scalar(distances).fetch_one(&mut *tx).await?;
     tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='context:read,vault:read'")
         .await?;
-    sqlx::query(include_str!(
-        "../../../../crates/myctx-database/src/search/meaning/scope.sql"
-    ))
-    .bind(MODEL)
-    .bind(false)
-    .bind(true) // resolve the model during readiness
-    .bind(space)
-    .bind(None::<&str>)
-    .bind(None::<&str>)
-    .bind(tag.map(|tag| vec![tag]))
-    .bind(false)
-    .execute(&mut *tx)
-    .await?;
-    let ready: bool = sqlx::query_scalar(include_str!(
-        "../../../../crates/myctx-database/src/search/meaning/ready.sql"
-    ))
-    .bind(MODEL)
-    .bind(FILE_EXTRACTOR_VERSION)
-    .bind(IMPORTED_OCR_VERSION)
-    .fetch_one(&mut *tx)
-    .await?;
+    sqlx::query(include_str!("../../../src/search/meaning/scope.sql"))
+        .bind(MODEL)
+        .bind(false)
+        .bind(true) // resolve the model during readiness
+        .bind(space)
+        .bind(None::<&str>)
+        .bind(None::<&str>)
+        .bind(tag.map(|tag| vec![tag]))
+        .bind(false)
+        .execute(&mut *tx)
+        .await?;
+    let ready: bool = sqlx::query_scalar(include_str!("../../../src/search/meaning/ready.sql"))
+        .bind(MODEL)
+        .bind(FILE_EXTRACTOR_VERSION)
+        .bind(IMPORTED_OCR_VERSION)
+        .fetch_one(&mut *tx)
+        .await?;
     assert!(ready);
 
     let started = std::time::Instant::now();
@@ -942,7 +935,7 @@ async fn rank(
 async fn ranked(conn: &mut sqlx::PgConnection, vector: &[f32], limit: i32) -> Result<Value> {
     Ok(sqlx::query_scalar(concat!(
         "SELECT jsonb_agg(r - 'start_char' - 'end_char' ORDER BY (r->>'score')::float8 DESC) FROM (SELECT to_jsonb(x) r FROM (",
-        include_str!("../../../../crates/myctx-database/src/search/meaning/rank.sql"),
+        include_str!("../../../src/search/meaning/rank.sql"),
         ") x) y"
     ))
     .bind(vector)
