@@ -42,6 +42,8 @@ use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
+use tracing::instrument::WithSubscriber as _;
+use tracing::subscriber::NoSubscriber;
 use uuid::Uuid;
 
 const MIB: usize = 1024 * 1024;
@@ -2977,7 +2979,7 @@ async fn cleanup_keeps_published_contents(env: &TestServer, fixture: UploadFixtu
     Ok(())
 }
 
-/// More of them than one pass takes, and all are older than the uploads that can be finished.
+/// As many of them as one pass takes, and all are older than the uploads that can be finished.
 async fn unreadable_uploads_do_not_stop_the_sweeper(
     env: &TestServer,
     fixture: UploadFixture,
@@ -3032,9 +3034,45 @@ async fn unreadable_uploads_do_not_stop_the_sweeper(
         .await?)
     };
 
-    // The first pass finds only the others, and puts them at the end of the line.
-    srv.transfers.run_sweeper_once().await?;
+    // The first pass finds only the others. It cannot move the first hundred, because somebody holds one of them, but it
+    // goes on with the next steps.
+    let mut holder = admin.begin().await?;
+    let held: Uuid = sqlx::query_scalar(
+        "SELECT id FROM mcp.blob_uploads
+         WHERE status = 'completing' AND details->>'tags' = 'not a list' LIMIT 1 FOR UPDATE",
+    )
+    .fetch_one(&mut *holder)
+    .await?;
+    // With a single subscriber, a parallel test that logs first can disable the log line.
+    let _second = tracing::Dispatch::new(NoSubscriber::new());
+    let (logs, writer) = std::io::pipe()?;
+    let logged = tokio::task::spawn_blocking(move || std::io::read_to_string(logs));
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(Arc::new(writer))
+        .finish();
+    srv.transfers
+        .run_sweeper_once()
+        .with_subscriber(subscriber)
+        .await?;
+    holder.rollback().await?;
+    let logged = logged.await??;
+    let line = logged
+        .lines()
+        .find(|line| line.contains(&held.to_string()))
+        .context("the upload is not in the log")?;
+    assert!(line.contains("cannot read column"), "{line}");
+    assert!(line.contains("details"), "{line}");
+    assert!(!logged.contains("not a list"));
+    assert!(logged.contains("cannot put unreadable uploads at the end"));
     assert_eq!(statuses().await?, steps);
+
+    // Now the last two steps reach theirs, and the first one moves the others away.
+    srv.transfers.run_sweeper_once().await?;
+    assert_eq!(
+        statuses().await?,
+        ["completing", "object_committed", "aborted"]
+    );
     srv.transfers.run_sweeper_once().await?;
     assert_eq!(
         statuses().await?,

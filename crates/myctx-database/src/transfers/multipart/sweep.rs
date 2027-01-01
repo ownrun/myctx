@@ -56,7 +56,8 @@ pub async fn prune_ended_sessions(pools: &DbPools) -> Result<u64, ServiceError> 
     .rows_affected())
 }
 
-/// Uploads that have been `completing` for 15 minutes, the oldest first.
+/// Uploads that have been `completing` for 15 minutes, the oldest first. One that cannot be read is logged and goes to the
+/// end of the line.
 pub async fn find_stale_completing(
     pools: &DbPools,
     limit: i64,
@@ -76,7 +77,8 @@ pub async fn find_stale_completing(
     .await
 }
 
-/// Uploads whose object is stored but not published, after 15 minutes or once they have expired.
+/// Uploads whose object is stored but not published, after 15 minutes or once they have expired. One that cannot be read
+/// is logged and goes to the end of the line.
 pub async fn find_stale_committed(
     pools: &DbPools,
     limit: i64,
@@ -96,7 +98,7 @@ pub async fn find_stale_committed(
     .await
 }
 
-/// Uploads that the store still has to cancel.
+/// Uploads that the store still has to cancel. One that cannot be read is logged and goes to the end of the line.
 pub async fn find_abort_requested(
     pools: &DbPools,
     limit: i64,
@@ -115,6 +117,18 @@ pub async fn find_abort_requested(
     .await
 }
 
+/// Which column cannot be read. What is below it in the error can contain the value.
+fn unreadable_column(err: &ServiceError) -> String {
+    match err {
+        ServiceError::Internal(cause) => cause.to_string(),
+        ServiceError::Database(cause) => match cause.downcast_ref() {
+            Some(sqlx::Error::ColumnDecode { index, .. }) => format!("cannot read column {index}"),
+            _ => err.to_string(),
+        },
+        _ => err.to_string(),
+    }
+}
+
 /// One that cannot be read does not stop the others. It goes to the end of the line, so that the next pass takes others.
 async fn read_sessions(
     pools: &DbPools,
@@ -128,23 +142,26 @@ async fn read_sessions(
             Ok(session) => Some(session),
             Err(err) => {
                 let upload_id = row.get("id");
-                // Only the column. What is below it can contain the value.
-                let error = match err {
-                    ServiceError::Internal(cause) => cause.to_string(),
-                    other => other.to_string(),
-                };
-                tracing::error!(%upload_id, %error, "the sweeper skips an upload that it cannot read");
+                tracing::error!(%upload_id, error = %unreadable_column(&err), "the sweeper skips an upload that it cannot read");
                 unreadable.push(upload_id);
                 None
             }
         })
         .collect();
-    if !unreadable.is_empty() {
-        sqlx::query("UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = ANY($1)")
-            .bind(&unreadable)
-            .execute(pools.system())
-            .await
-            .map_err(from_sqlx)?;
+    if !unreadable.is_empty()
+        && let Err(err) =
+            sqlx::query("UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = ANY($1)")
+                .bind(&unreadable)
+                .execute(pools.system())
+                .await
+                .map_err(from_sqlx)
+    {
+        // Somebody else may hold one of them. The next pass finds them again, and the others go on now.
+        tracing::warn!(
+            uploads = unreadable.len(),
+            error = %format!("{:#}", anyhow::Error::from(err)),
+            "the sweeper cannot put unreadable uploads at the end of the line"
+        );
     }
     Ok(sessions)
 }
