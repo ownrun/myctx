@@ -153,7 +153,7 @@ struct Kind {
 const ID_TOKEN: Kind = Kind {
     name: "OIDC id_token",
     types: None,
-    required_claims: &["exp", "iat", "iss", "sub", "aud"],
+    required_claims: &["exp", "iss", "sub", "aud"],
 };
 
 const LOGOUT_TOKEN: Kind = Kind {
@@ -165,13 +165,13 @@ const LOGOUT_TOKEN: Kind = Kind {
         "application/jwt",
     ]),
     // `exp` may be missing (OIDC Back-Channel Logout 1.0, section 2.4). If it is there, it counts.
-    required_claims: &["iat", "iss", "aud"],
+    required_claims: &["iss", "aud"],
 };
 
 const ACCESS_TOKEN: Kind = Kind {
     name: "external AS access token",
     types: Some(&["at+jwt", "application/at+jwt", "jwt", "application/jwt"]),
-    required_claims: &["exp", "iat", "iss", "sub", "aud"],
+    required_claims: &["exp", "iss", "sub", "aud"],
 };
 
 impl Provider {
@@ -463,7 +463,7 @@ mod tests {
     use crate::test_support::{es256_jwk, es256_key, signed};
 
     #[test]
-    fn no_token_passes_as_another_kind() -> Result<()> {
+    fn the_type_in_the_header_fits_unless_it_is_an_id_token() -> Result<()> {
         let accepts = |kind: &Kind, typ: &str| {
             let mut header = Header::new(Algorithm::ES256);
             header.kid = Some("key".into());
@@ -482,7 +482,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_logout_token_may_leave_out_when_it_ends_and_for_whom_it_is() -> Result<()> {
+    fn only_a_logout_token_may_leave_out_when_it_ends_and_whom_it_is_about() -> Result<()> {
         let issuer = OidcIssuer::try_new("https://id.example.com")?;
         let key = DecodingKey::from_jwk(&es256_jwk("key", PublicKeyUse::Signature)?)?;
         let now = Timestamp::now().as_second();

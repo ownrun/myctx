@@ -55,7 +55,7 @@ pub(crate) fn not_found() -> Answer {
     ("404 Not Found", String::new())
 }
 
-/// Answers each request by its method, its path and its body if there is one, such as `GET /certs`.
+/// Answers each request by its text, such as `GET /certs`. Behind it come the login and the body, if there are any.
 pub(crate) fn serve<F>(listener: TcpListener, answer: impl Fn(String) -> F + Send + Sync + 'static)
 where
     F: Future<Output = Answer> + Send + 'static,
@@ -78,8 +78,14 @@ where
                 let mut body = vec![0; length.unwrap_or(0)];
                 stream.read_exact(&mut body).await?;
                 let request = request.trim_end().trim_end_matches(" HTTP/1.1");
-                let request = format!("{request} {}", String::from_utf8_lossy(&body));
-                let (head, body) = answer(request.trim_end().to_owned()).await;
+                let login = headers.lines().find_map(|line| {
+                    let (name, value) = line.split_once(": ")?;
+                    name.eq_ignore_ascii_case("authorization").then_some(value)
+                });
+                let body = String::from_utf8_lossy(&body);
+                let request = [Some(request), login, Some(&*body).filter(|b| !b.is_empty())];
+                let request: Vec<_> = request.into_iter().flatten().collect();
+                let (head, body) = answer(request.join(" ")).await;
                 let length = body.len();
                 let response = format!(
                     "HTTP/1.1 {head}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"

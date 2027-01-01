@@ -229,6 +229,18 @@ async fn consume_and_validate_callback_tx<'a>(
     Ok((ctx, upstream_code))
 }
 
+/// What the person sees, and whether an administrator has to look at it.
+fn answer_for_redeem_error(err: &RedeemError) -> (CallbackRedirectError, bool) {
+    match err {
+        RedeemError::Unreachable(_) => (CallbackRedirectError::ProviderUnreachable, true),
+        RedeemError::Address(_) => (CallbackRedirectError::ProviderConfigError, true),
+        RedeemError::ClientAuth(_) => (CallbackRedirectError::ProviderAuthError, true),
+        RedeemError::Refused(_) => (CallbackRedirectError::TokenExchangeFailed, false),
+        RedeemError::NoIdToken => (CallbackRedirectError::MissingIdToken, false),
+        RedeemError::IdToken(_) => (CallbackRedirectError::IdTokenInvalid, false),
+    }
+}
+
 async fn exchange_callback_code_for_claims(
     state: &OAuthState,
     ctx: &VerifiedCallbackTx<'_>,
@@ -241,15 +253,7 @@ async fn exchange_callback_code_for_claims(
         pkce_verifier: ctx.tx.pkce_verifier.as_ref().clone(),
     };
     let id_claims = ctx.provider.client.redeem_code(code).await.map_err(|err| {
-        // An administrator has to look at the first three.
-        let (code, needs_admin) = match err {
-            RedeemError::Unreachable(_) => (CallbackRedirectError::ProviderUnreachable, true),
-            RedeemError::Address(_) => (CallbackRedirectError::ProviderConfigError, true),
-            RedeemError::ClientAuth(_) => (CallbackRedirectError::ProviderAuthError, true),
-            RedeemError::Refused(_) => (CallbackRedirectError::TokenExchangeFailed, false),
-            RedeemError::NoIdToken => (CallbackRedirectError::MissingIdToken, false),
-            RedeemError::IdToken(_) => (CallbackRedirectError::IdTokenInvalid, false),
-        };
+        let (code, needs_admin) = answer_for_redeem_error(&err);
         let provider_id = ctx.provider.id();
         let error = format!("{:#}", anyhow::Error::new(err));
         if needs_admin {
@@ -567,6 +571,47 @@ mod tests {
     use anyhow::Result;
 
     use super::*;
+
+    #[test]
+    fn a_person_sees_why_a_code_failed() {
+        let cause = || anyhow::anyhow!("cause");
+        [
+            (
+                RedeemError::Unreachable(cause()),
+                CallbackRedirectError::ProviderUnreachable,
+                true,
+            ),
+            (
+                RedeemError::Address(cause()),
+                CallbackRedirectError::ProviderConfigError,
+                true,
+            ),
+            (
+                RedeemError::ClientAuth(cause()),
+                CallbackRedirectError::ProviderAuthError,
+                true,
+            ),
+            (
+                RedeemError::Refused(cause()),
+                CallbackRedirectError::TokenExchangeFailed,
+                false,
+            ),
+            (
+                RedeemError::NoIdToken,
+                CallbackRedirectError::MissingIdToken,
+                false,
+            ),
+            (
+                RedeemError::IdToken(cause()),
+                CallbackRedirectError::IdTokenInvalid,
+                false,
+            ),
+        ]
+        .into_iter()
+        .for_each(|(err, answer, needs_admin)| {
+            assert_eq!(answer_for_redeem_error(&err), (answer, needs_admin));
+        });
+    }
 
     #[test]
     fn no_text_shows_the_code_or_the_state() -> Result<()> {

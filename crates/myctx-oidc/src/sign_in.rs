@@ -28,7 +28,7 @@ pub struct AuthorizeRequest {
     pub nonce: SecretText,
     /// The provider gets only its hash now, and the verifier itself with the code (PKCE, RFC 7636).
     pub pkce_verifier: SecretText,
-    /// A person who signed in there longer ago has to do it again.
+    /// Asks the provider to let a person sign in again who did it longer ago. It can ignore this, so check `auth_time`.
     pub max_age: Option<Duration>,
 }
 
@@ -54,12 +54,12 @@ pub enum RedeemError {
     Address(#[source] anyhow::Error),
     #[error("cannot show the provider who we are")]
     ClientAuth(#[source] anyhow::Error),
-    #[error("the provider did not take the code")]
+    #[error("the provider gave no usable answer to the code")]
     Refused(#[source] anyhow::Error),
     #[error("the provider sent no ID token")]
     NoIdToken,
     #[error("the ID token is wrong")]
-    IdToken(#[source] VerifyError),
+    IdToken(#[source] anyhow::Error),
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,7 +126,10 @@ impl Provider {
         let id_token = body.id_token.ok_or(RedeemError::NoIdToken)?;
         self.verify_id_token(&id_token, &request.nonce)
             .await
-            .map_err(RedeemError::IdToken)
+            .map_err(|err| match err {
+                VerifyError::Invalid(err) => RedeemError::IdToken(err),
+                VerifyError::Unavailable(err) => RedeemError::Unreachable(err),
+            })
     }
 
     /// Where the browser can also sign out at the provider. `None` if the provider does not offer it.
@@ -154,6 +157,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::options::{ClientAuthMethod, ClientOptions, ClientSecret};
     use crate::test_support::{discovery, es256_jwk, not_found, options, serve, signed};
 
     #[test]
@@ -248,7 +252,7 @@ mod tests {
     }
 
     async fn redeem(
-        answer: Option<(&'static str, &'static str)>,
+        answer: Option<(&'static str, &str)>,
         token_endpoint: Option<&str>,
     ) -> Result<RedeemError> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -257,13 +261,14 @@ mod tests {
         if let Some(endpoint) = token_endpoint {
             doc["token_endpoint"] = endpoint.into();
         }
+        let answer = answer.map(|(head, body)| (head, body.to_owned()));
         serve(listener, move |request| {
-            let doc = doc.to_string();
+            let (doc, answer) = (doc.to_string(), answer.clone());
             async move {
                 match (request.as_str(), answer) {
                     ("GET /.well-known/openid-configuration", Some(_)) => ("200 OK", doc),
                     (post, Some((head, body))) if post.starts_with("POST /oidc/token ") => {
-                        (head, body.to_owned())
+                        (head, body)
                     }
                     _ => ("404 Not Found", String::new()),
                 }
@@ -292,11 +297,66 @@ mod tests {
         let without = redeem(Some(("200 OK", "{}")), None).await?;
         assert!(matches!(without, RedeemError::NoIdToken));
         let wrong = redeem(Some(("200 OK", r#"{"id_token":"secret"}"#)), None).await?;
-        assert!(matches!(
-            wrong,
-            RedeemError::IdToken(VerifyError::Invalid(_))
-        ));
+        assert!(matches!(wrong, RedeemError::IdToken(_)));
         assert!(!format!("{wrong:?}").contains("secret"));
+        let bare = redeem(Some(("200 OK", r#""secret""#)), None).await?;
+        assert!(matches!(bare, RedeemError::Refused(_)));
+        assert!(!format!("{bare:?}").contains("secret"));
+        // The address for keys does not answer, so nobody knows if this token is right.
+        let token = signed("new", &serde_json::json!({}))?;
+        let answer = serde_json::json!({ "id_token": token }).to_string();
+        let unknown = redeem(Some(("200 OK", &answer)), None).await?;
+        assert!(matches!(unknown, RedeemError::Unreachable(_)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_provider_gets_the_client_secret_where_it_wants_it() -> Result<()> {
+        // The encoded secret inside of the header is `s%3Acret`.
+        for (client_auth, accepted) in [
+            (
+                ClientAuthMethod::ClientSecretBasic,
+                "POST /oidc/token Basic bXljdHg6cyUzQWNyZXQ= grant_type=authorization_code\
+                 &code=code&redirect_uri=callback&code_verifier=verifier",
+            ),
+            (
+                ClientAuthMethod::ClientSecretPost,
+                "POST /oidc/token grant_type=authorization_code\
+                 &code=code&redirect_uri=callback&code_verifier=verifier\
+                 &client_id=myctx&client_secret=s%3Acret",
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let issuer = format!("http://{}", listener.local_addr()?);
+            let doc = discovery(&issuer).to_string();
+            serve(listener, move |request| {
+                let doc = doc.clone();
+                async move {
+                    match request.as_str() {
+                        "GET /.well-known/openid-configuration" => ("200 OK", doc),
+                        post if post == accepted => ("200 OK", "{}".to_owned()),
+                        _ => not_found(),
+                    }
+                }
+            });
+            let provider = Provider::new(ClientOptions {
+                client_auth,
+                client_secret: Some(ClientSecret::new("s:cret".into())),
+                ..options(&issuer)?
+            })?;
+            let code = CodeToRedeem {
+                code: serde_json::from_value("code".into())?,
+                redirect_uri: "callback".into(),
+                nonce: "nonce".into(),
+                pkce_verifier: "verifier".into(),
+            };
+            // It took the code, and only then can the ID token be missing.
+            let result = provider.redeem_code(code).await;
+            assert!(
+                matches!(result, Err(RedeemError::NoIdToken)),
+                "{client_auth:?}: {result:?}"
+            );
+        }
         Ok(())
     }
 }

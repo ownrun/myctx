@@ -7,8 +7,13 @@
 //! only after the function of [`Provider`] for it has checked the signature, the issuer and for whom it was made. Who
 //! that person is here and what they may do is for the caller to find out.
 //!
-//! The caller must refuse a logout token with a `jti` that it has seen before, and remember each one for longer than
-//! [`Provider::verify_logout_token`] accepts the token.
+//! Some steps are left to the caller, because they need a memory or the browser:
+//!
+//! - The `state` of a sign-in belongs to one browser and counts once.
+//! - If the browser brings an `iss` back, it must be the issuer of this provider.
+//! - A provider can ignore `max_age`. Whoever needs a fresh sign-in must check `auth_time`.
+//! - A logout token with a `jti` that was seen before is refused. Each `jti` must be remembered for longer than
+//!   [`Provider::verify_logout_token`] accepts the token.
 //!
 //! It uses the network, to ask that one provider. It follows no redirect, and reads no large answer. It logs only when a
 //! provider cannot be discovered, because whoever asks next gets only a short answer until the next try. No error has a

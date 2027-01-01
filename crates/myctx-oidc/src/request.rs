@@ -208,7 +208,15 @@ pub(crate) async fn read_bounded_json<T: serde::de::DeserializeOwned>(
         buf.extend_from_slice(&chunk);
     }
 
-    serde_json::from_slice(&buf).with_context(|| format!("failed to parse {label} JSON"))
+    // Serde can quote the answer, which may have a token in it.
+    serde_json::from_slice(&buf).map_err(|err| {
+        anyhow::anyhow!(
+            "failed to parse {label} JSON ({:?} error at line {} column {})",
+            err.classify(),
+            err.line(),
+            err.column()
+        )
+    })
 }
 
 pub(crate) fn basic_auth(client_id: &str, secret: &SecretText) -> Zeroizing<String> {
