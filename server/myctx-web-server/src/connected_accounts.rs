@@ -222,7 +222,10 @@ fn connected_account_username(
     src: &ConnectedAccountRecord,
 ) -> Option<String> {
     sync.connected_account_username(src)
-        .unwrap_or_else(|_| Some("(unable to decrypt username)".to_string()))
+        .unwrap_or_else(|error| {
+            tracing::error!(connected_account_id = %src.id, error = %format!("{:#}", anyhow::Error::from(error)), "cannot read the username of a connected account");
+            Some("(unable to decrypt username)".to_string())
+        })
 }
 
 fn ui_sync_audit(auth: &AuthUser) -> SyncAuditContext<'_> {
@@ -432,6 +435,7 @@ async fn post_api_move_back(
     let errors: BTreeSet<_> = results
         .into_iter()
         .filter_map(|one| one.error.map(of_connected_account))
+        .inspect(ServiceError::log_hidden_cause)
         .map(|error| error.public_message().into_owned())
         .collect();
     Ok(api_json(
