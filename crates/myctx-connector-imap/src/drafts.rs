@@ -6,15 +6,14 @@ use async_imap::error::Error as ImapError;
 use mail_builder::MessageBuilder;
 use myctx_connector_api::{ConnectorError, ReadyMail, Reason, SavedDraft, WrittenMail};
 use myctx_email::{Headers, MAX_ADDRESS_CHARS, MAX_ADDRESSES_PER_HEADER, visible};
-use myctx_types::{
-    ImapFolder, ImapMessageFetchRef, ImapUidValidity, MailAddress, MailSubject, ValidationError,
-};
+use myctx_types::{ImapFolder, MailAddress, MailSubject, ValidationError};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 use crate::fetch::{SEARCH_FIELDS, verify_uidvalidity};
 use crate::library_error::without_answer;
+use crate::place::{ImapMessageFetchRef, ImapUidValidity};
 use crate::session::{
     Failed, FolderUse, FoundMail, MAX_HEADER_BYTES, can_name_use, fetch, list_folders, say_goodbye,
 };

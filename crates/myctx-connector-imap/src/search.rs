@@ -4,7 +4,9 @@ use std::collections::HashSet;
 
 use jiff::civil::Date;
 use myctx_connector_api::ConnectorError;
-use myctx_types::{ImapFolder, ImapUid, ImapUidValidity};
+use myctx_types::ImapFolder;
+
+use crate::place::{ImapUid, ImapUidValidity};
 
 const MAX_SEARCH_TERM_CHARS: usize = 500;
 

@@ -11,8 +11,7 @@ use myctx_connector_api::{
 use myctx_email::{Email, Headers};
 use myctx_types::{
     BoxFuture, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, ExternalKey, ImapFolder,
-    ImapMessageFetchRef, ImapUid, ImapUidValidity, MailAddress, MailLogin, MailSettings,
-    MoveAction, SyncPart, ValidationError,
+    MailAddress, MailLogin, MailSettings, MoveAction, SyncPart, ValidationError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -29,6 +28,7 @@ use crate::email::{
 use crate::group::{Listed, MailItem, group_into_conversations};
 use crate::login::validate;
 use crate::moves::{FindToMove, MailMove, MailMoved, MovableMail, WantedMail};
+use crate::place::{ImapMessageFetchRef, ImapUid, ImapUidValidity};
 use crate::search::ImapSearchRequest;
 use crate::session::FoundMail;
 use crate::settings::{ImapCursor, settings_of, validate_and_normalize};

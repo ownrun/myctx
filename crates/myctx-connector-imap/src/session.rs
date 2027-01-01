@@ -6,13 +6,13 @@ use async_imap::error::Error as ImapError;
 use async_imap::imap_proto::{MailboxDatum, NameAttribute, Response, Status as AnswerStatus};
 use async_imap::types::Capabilities;
 use myctx_connector_api::{ConnectorError, Reason};
-use myctx_types::{ImapMessageFetchRef, ImapUid, ImapUidValidity};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, timeout_at};
 
 use crate::connection::logout_best_effort;
 use crate::fetch::{format_uid_seq_set, uid_fetch_bounded};
 use crate::library_error::without_answer;
+use crate::place::{ImapMessageFetchRef, ImapUid, ImapUidValidity};
 
 /// Those of ordinary mails have a few kilobytes.
 pub(crate) const MAX_HEADER_BYTES: usize = 1024 * 1024;

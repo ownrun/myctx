@@ -6,10 +6,7 @@ use anyhow::Context as _;
 use futures_util::TryStreamExt as _;
 use myctx_connector_api::{ConnectorError, Failure, Query, Reason, SavedDraft};
 use myctx_net_guard::Host;
-use myctx_types::{
-    BoxFuture, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MailLogin, MailSettings,
-    ValidationError,
-};
+use myctx_types::{BoxFuture, ImapFolder, MailLogin, MailSettings, ValidationError};
 use tokio::time::{Instant as TokioInstant, timeout, timeout_at};
 
 use crate::connection::{
@@ -27,6 +24,7 @@ use crate::library_error::without_answer;
 use crate::moves::{
     FindToMove, MailMove, MailMoved, MovableMail, find_to_move, move_mails, not_tried,
 };
+use crate::place::{ImapMessageFetchRef, ImapUid, ImapUidValidity};
 use crate::search::{
     ImapSearchRequest, ImapSearchResult, build_imap_search_query, request_has_non_ascii_term,
     search_hits,

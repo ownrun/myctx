@@ -5,9 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use myctx_connector_api::ConnectorError;
-use myctx_types::{
-    ImapFolder, ImapMessageFetchRef, ImapTlsMode, MailLogin, MailPassword, MailSettings,
-};
+use myctx_types::{ImapFolder, ImapTlsMode, MailLogin, MailPassword, MailSettings};
 use rstest::rstest;
 use tokio::io::{
     AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader, DuplexStream,
@@ -19,6 +17,7 @@ use super::*;
 use crate::drafts::{find_drafts, save_draft};
 use crate::folder_pass::fetch_folder_on_session;
 use crate::moves::move_mails;
+use crate::place::ImapMessageFetchRef;
 use crate::{ImapTransport as _, LiveImapTransport, MailMove};
 
 /// A mail where the length of the text is missing.

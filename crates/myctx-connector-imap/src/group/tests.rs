@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
-use myctx_types::ImapUid;
 
 use super::*;
+use crate::place::ImapUid;
 
 struct ThreadHeaders<'a> {
     message_id: Option<&'a str>,

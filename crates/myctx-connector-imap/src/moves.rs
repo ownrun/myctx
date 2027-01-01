@@ -7,11 +7,12 @@ use async_imap::imap_proto::rfc4315::UidSetMember;
 use async_imap::imap_proto::{MailboxDatum, Response, ResponseCode};
 use myctx_connector_api::{ConnectorError, Reason};
 use myctx_email::Headers;
-use myctx_types::{ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MoveAction};
+use myctx_types::{ImapFolder, MoveAction};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, timeout_at};
 
 use crate::fetch::{MAX_FOLDER_PASS_BYTES, SEARCH_FIELDS};
+use crate::place::{ImapMessageFetchRef, ImapUid, ImapUidValidity};
 use crate::search::encode_imap_search_string;
 use crate::session::{
     Failed, FolderUse, FoundMail, MAX_HEADER_BYTES, can_name_use, fetch, list_folders, run,

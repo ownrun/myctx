@@ -22,14 +22,14 @@ use myctx_connector_bitwarden::BitwardenConnector;
 use myctx_connector_host::Connectors;
 use myctx_connector_imap::{
     DraftPlace, FetchedMessage, FetchedSingleMessage, FindToMove, FolderFetchResult,
-    FoundConversation, FoundMail, ImapCursor, ImapSearchHit, ImapSearchRequest, ImapSearchResult,
-    ImapTransport, MailConnector, MailMove, MailMoved, MovableMail, WantedMail,
+    FoundConversation, FoundMail, ImapCursor, ImapMessageFetchRef, ImapSearchHit,
+    ImapSearchRequest, ImapSearchResult, ImapTransport, ImapUid, ImapUidValidity, MailConnector,
+    MailMove, MailMoved, MovableMail, WantedMail,
 };
 use myctx_connector_paperless::PaperlessConnector;
 use myctx_net_guard::Host;
 use myctx_types::{
-    BoxFuture, ConnectorKind, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MailLogin,
-    MailSettings, MoveAction, ValidationError,
+    BoxFuture, ConnectorKind, ImapFolder, MailLogin, MailSettings, MoveAction, ValidationError,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -382,7 +382,7 @@ const MAIL_101: &str = concat!(
 );
 
 fn mock_message(message: &ImapMessageFetchRef) -> Result<FetchedSingleMessage, ConnectorError> {
-    let server_uidvalidity = ImapUidValidity::try_new(9001).map_err(ValidationError::from)?;
+    let server_uidvalidity = ImapUidValidity::try_new(9001).map_err(anyhow::Error::from)?;
     if message.uidvalidity != server_uidvalidity {
         return Err(ConnectorError::Changed(format!(
             "IMAP mailbox UIDVALIDITY changed (expected {}, server {server_uidvalidity}). Search again.",
@@ -560,8 +560,8 @@ impl ImapTransport for MockImapTransport {
             if folder.as_str() == NO_ANSWER {
                 std::future::pending::<()>().await;
             }
-            let uidvalidity = ImapUidValidity::try_new(9001).map_err(ValidationError::from)?;
-            let uid_101 = ImapUid::try_new(101).map_err(ValidationError::from)?;
+            let uidvalidity = ImapUidValidity::try_new(9001).map_err(anyhow::Error::from)?;
+            let uid_101 = ImapUid::try_new(101).map_err(anyhow::Error::from)?;
             let already_synced = cursor
                 .is_some_and(|c| c.uidvalidity == Some(uidvalidity) && c.last_uid >= Some(uid_101));
             if already_synced {
@@ -618,7 +618,7 @@ impl ImapTransport for MockImapTransport {
             let mut messages = Vec::new();
             if matches_query && matches_from {
                 messages.push(ImapSearchHit {
-                    uid: ImapUid::try_new(202).map_err(ValidationError::from)?,
+                    uid: ImapUid::try_new(202).map_err(anyhow::Error::from)?,
                     raw_headers: format!(
                         "From: {from}\r\n\
                          To: Alice <alice@gmail.com>\r\n\
@@ -661,7 +661,7 @@ impl ImapTransport for MockImapTransport {
             }
             Ok(ImapSearchResult {
                 folder,
-                uidvalidity: Some(ImapUidValidity::try_new(9001).map_err(ValidationError::from)?),
+                uidvalidity: Some(ImapUidValidity::try_new(9001).map_err(anyhow::Error::from)?),
                 total_matches,
                 messages,
             })
@@ -875,7 +875,7 @@ fn moved_place(
     };
     Ok(ImapMessageFetchRef {
         folder: ImapFolder::try_new(to).map_err(ValidationError::from)?,
-        uid: ImapUid::try_new(uid).map_err(ValidationError::from)?,
+        uid: ImapUid::try_new(uid).map_err(anyhow::Error::from)?,
         uidvalidity: place.uidvalidity,
     })
 }

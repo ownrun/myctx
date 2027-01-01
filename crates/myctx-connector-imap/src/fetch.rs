@@ -8,14 +8,13 @@ use anyhow::{Context as _, Result};
 use futures_util::TryStreamExt as _;
 use myctx_connector_api::{ConnectorError, FIND_NEW_TIMEOUT, Reason};
 use myctx_net_guard::Host;
-use myctx_types::{
-    ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MailLogin, MailSettings,
-};
+use myctx_types::{ImapFolder, MailLogin, MailSettings};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant as TokioInstant, timeout_at};
 
 use crate::connection::{connect_and_login_app, logout_best_effort};
 use crate::library_error::without_answer;
+use crate::place::{ImapMessageFetchRef, ImapUid, ImapUidValidity};
 
 pub(crate) const IMAP_OP_TIMEOUT: Duration = Duration::from_secs(45);
 
