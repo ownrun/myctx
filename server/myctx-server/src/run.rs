@@ -231,6 +231,9 @@ pub async fn worker(wait_for_db: Duration, stop: impl Future<Output = ()>) -> Re
     let outcome = until_stopped(stop, &mut jobs).await;
     shutdown_tx.send_replace(true);
     finish_jobs(jobs).await;
+    if let Some(sync) = &runtime.sync {
+        sync.give_back_claims().await;
+    }
     runtime.pools.close().await;
     outcome
 }
