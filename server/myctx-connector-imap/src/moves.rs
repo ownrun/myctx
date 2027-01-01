@@ -84,7 +84,7 @@ pub(crate) async fn find_to_move<S: AsyncRead + AsyncWrite + Unpin + Send + fmt:
     request: &FindToMove<'_>,
 ) -> Result<Vec<Result<MovableMail, ConnectorError>>, ConnectorError> {
     let found = timeout_at(request.deadline, async {
-        let capabilities = session.capabilities().await.map_err(Failed::from)?;
+        let capabilities = session.capabilities().await.map_err(Failed::at("CAPABILITY"))?;
         let can = Abilities {
             moves: capabilities.has_str("MOVE"),
             uid_plus: capabilities.has_str("UIDPLUS"),
@@ -379,7 +379,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
             return Ok(*uidvalidity);
         }
         self.open = None;
-        let mailbox = self.session.examine(folder.as_str()).await?;
+        let mailbox = self
+            .session
+            .examine(folder.as_str())
+            .await
+            .map_err(Failed::at("EXAMINE"))?;
         let uidvalidity = uidvalidity_of(&mailbox)?;
         self.open = Some((folder.clone(), uidvalidity));
         Ok(uidvalidity)
@@ -628,7 +632,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Mover<'_, S> {
 
     async fn open_for_writing(&mut self, folder: &ImapFolder) -> Result<OpenForWriting, Failed> {
         self.open = None;
-        let mailbox = self.session.select(folder.as_str()).await?;
+        let mailbox = self
+            .session
+            .select(folder.as_str())
+            .await
+            .map_err(Failed::at("SELECT"))?;
         let uidvalidity = uidvalidity_of(&mailbox)?;
         let places = self.moves.iter().map(|one| &one.place);
         let uids: Vec<_> = places

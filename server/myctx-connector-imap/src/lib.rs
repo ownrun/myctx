@@ -13,6 +13,7 @@ mod drafts;
 mod email;
 mod explain;
 mod group;
+mod library_error;
 mod login;
 mod moves;
 mod settings;
