@@ -1,14 +1,17 @@
 use myctx_connector_host::sync::{ThreadMail, ThreadOutcome};
-use myctx_connector_host::{EmailFeedHit, EmailThreadMember, Preview};
-use myctx_database::{ErrorCode, ServiceError};
-use myctx_types::SpaceName;
+use myctx_connector_host::{
+    ConnectedAccountError, Connections, EmailFeedHit, EmailThreadMember, Preview,
+};
+use myctx_database::ServiceError;
+use myctx_types::{ConnectorKind, SpaceName};
+use serde_json::json;
 
-use super::{CheckedAddress, Entered};
+use super::{CheckedAddress, Entered, service_error};
 use crate::schema::connected_accounts::{
     EmailAttachmentSummary, EmailSearchThreadMember, GetThreadOutput, MailHit, MailItem,
     ThreadMessage, ThreadMessageWithoutText,
 };
-use crate::tools::reject_if;
+use crate::tools::{invalid_input, reject_if};
 
 pub(super) const SECRET: &str = "password";
 
@@ -99,25 +102,26 @@ pub(super) fn thread(outcome: ThreadOutcome) -> GetThreadOutput {
 }
 
 /// The host of a mailbox for a setup link.
-pub(super) fn check(entered: &Entered<'_>) -> Result<CheckedAddress, ServiceError> {
-    let host = entered.address.map(str::to_ascii_lowercase);
-    let no_host = |host: &String| {
-        host.len() > 253
-            || host
-                .chars()
-                .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '@'))
-    };
-    reject_if(
-        host.as_ref().is_some_and(no_host),
-        "Invalid `host_or_url`: for IMAP pass a hostname without scheme or path; for Paperless pass `kind: \"paperless\"` with an `http(s)://` URL.",
-    )?;
+pub(super) fn check(
+    connections: &Connections,
+    entered: &Entered<'_>,
+) -> Result<CheckedAddress, ServiceError> {
+    let host = entered
+        .address
+        .map(|host| connections.check_settings(ConnectorKind::Imap, json!({ "host": host })))
+        .transpose()
+        .map_err(|err| match err {
+            ConnectedAccountError::Invalid(why) => invalid_input(format!(
+                "Invalid `host_or_url`: {why} Leave out the port too. For Paperless pass `kind: \"paperless\"` with an `http(s)://` URL."
+            )),
+            err => service_error(err),
+        })?
+        .and_then(|settings| settings.saved["host"].as_str().map(str::to_owned));
     let too_long = |name: &str| name.len() > 254 || name.chars().any(char::is_control);
-    if entered.username.is_some_and(too_long) {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "`username` is invalid or too long.",
-        ));
-    }
+    reject_if(
+        entered.username.is_some_and(too_long),
+        "`username` is invalid or too long.",
+    )?;
     Ok(CheckedAddress {
         host,
         ..CheckedAddress::default()

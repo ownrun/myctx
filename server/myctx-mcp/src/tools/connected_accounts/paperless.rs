@@ -42,9 +42,11 @@ pub(super) fn item(preview: Preview, default_save_files: bool) -> Result<ScanIte
 
 /// A mailbox has a host, and only a Paperless server has an address like this.
 pub(super) fn is_address(entered: &str) -> bool {
-    ["https://", "http://", "HTTPS://", "HTTP://"]
-        .iter()
-        .any(|scheme| entered.starts_with(scheme))
+    entered.split_once("://").is_some_and(|(scheme, _)| {
+        ["https", "http"]
+            .iter()
+            .any(|known| scheme.eq_ignore_ascii_case(known))
+    })
 }
 
 /// The address of a server for a setup link.

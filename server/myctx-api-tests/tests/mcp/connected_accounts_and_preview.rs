@@ -811,6 +811,41 @@ pub async fn connected_accounts_ui_and_sync(
         .tool_ok(&alice_jwt, "manage_connected_account", edit)
         .await?;
     assert_eq!(edit["mode"], "edit");
+    // The saved login can stay, so the link does not ask for it.
+    let says = json_str(&edit, "instructions")?;
+    assert!(
+        says.contains("change the settings") && !says.contains("password"),
+        "{says}"
+    );
+
+    let link = |address: &str| json!({ "action": "setup_link", "host_or_url": address });
+    for wrong in [
+        "mail.example?folder=inbox",
+        "mail.example:993",
+        "imap://mail.example",
+    ] {
+        let refused = env
+            .tool_err(
+                &alice_jwt,
+                "manage_connected_account",
+                link(wrong),
+                "INVALID_INPUT",
+            )
+            .await?;
+        let says = json_str(&refused["error"], "message")?;
+        assert!(
+            says.contains("valid hostname or IP address") && says.contains("Leave out the port"),
+            "{wrong}: {says}"
+        );
+    }
+    let paperless = env
+        .tool_ok(
+            &alice_jwt,
+            "manage_connected_account",
+            link("Https://paperless.example.com"),
+        )
+        .await?;
+    assert!(json_str(&paperless, "instructions")?.contains("API token"));
 
     // MCP `manage_connected_account(sync)` refuses `manual` (on-demand) connected accounts with clear guidance
     let manual_sync_refused = env
@@ -1071,6 +1106,21 @@ pub async fn connected_accounts_ui_and_sync(
             "expected {expected_action:?} in ingest.audit_log, got {actions:?}"
         );
     });
+
+    // A link to change an account says of which kind it is, although the assistant does not enter it.
+    let edits: Vec<Value> = audit_rows
+        .iter()
+        .filter(|row| {
+            sqlx::Row::get::<String, _>(*row, "action") == "connected_account.draft_created"
+        })
+        .map(|row| serde_json::from_str(sqlx::Row::get(row, "details_text")))
+        .collect::<Result<_, _>>()?;
+    assert!(
+        edits
+            .iter()
+            .any(|draft| draft["mode"] == "edit" && draft["kind"] == "imap"),
+        "{edits:?}"
+    );
 
     audit_rows.iter().for_each(|row| {
         let action: String = sqlx::Row::get(row, "action");
