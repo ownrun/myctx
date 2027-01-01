@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use myctx_connector_api::{SavedDraft, WrittenMail};
+use myctx_connector_api::Items as _;
+use myctx_connector_imap::{SavedDraft, WrittenMail};
 use myctx_database::AuthUser;
 use myctx_database::connected_accounts::mail_changes::{
     MailChange, ShownMail, begin_mail_changes, check_mail_change, end_mail_changes,
@@ -15,8 +16,8 @@ use myctx_types::{
 use tokio::time::Instant;
 
 use crate::error::ConnectedAccountError;
+use crate::sync::ConnectedAccountSyncEngine;
 use crate::sync::item::open_item;
-use crate::sync::{ConnectedAccountSyncEngine, items_of};
 
 const MAX_ADDRESSES: usize = 50;
 
@@ -77,14 +78,14 @@ impl ConnectedAccountSyncEngine {
             _ => Err(invalid("`to` and `cc` take 50 addresses together.")),
         };
         check_count(&draft.to, &draft.cc)?;
-        let (account, system, login) = self.open_connected_account(auth, id).await?;
-        let drafts = system
-            .saves_drafts()
-            .ok_or_else(|| invalid("This account cannot save a draft of a mail."))?;
+        let (account, _, login) = self.open_connected_account(auth, id).await?;
+        let mailbox = self.connections.systems.mail(account.kind).ok_or_else(|| {
+            ConnectedAccountError::invalid("This account cannot save a draft of a mail.")
+        })?;
         check_mail_change(&self.database, &auth.caller, id).await?;
         let key = answers
             .as_ref()
-            .map(|item| Ok::<_, ConnectedAccountError>(items_of(system)?.key(id, item)?))
+            .map(|item| mailbox.key(id, item))
             .transpose()?
             .flatten();
         if let Some(key) = key {
@@ -100,7 +101,7 @@ impl ConnectedAccountSyncEngine {
             text: draft.text,
             answers,
         };
-        let prepared = drafts.prepare_draft(&connection, &mail, time / 2).await?;
+        let prepared = mailbox.prepare_draft(&connection, &mail, time / 2).await?;
         if mail.answers.is_some() {
             self.require_original(auth, id, prepared.answered_keys, false)
                 .await?;
@@ -139,7 +140,7 @@ impl ConnectedAccountSyncEngine {
         )
         .await?;
         let left = deadline.saturating_duration_since(Instant::now());
-        let (state, error) = match drafts.save_draft(&connection, &ready, left).await {
+        let (state, error) = match mailbox.save_draft(&connection, &ready, left).await {
             SavedDraft::Done => (MailChangeState::Done, None),
             SavedDraft::Failed(error) => (MailChangeState::Failed, Some(error.into())),
             SavedDraft::Unknown => (

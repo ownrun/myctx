@@ -1,27 +1,24 @@
+pub(crate) mod drafts;
 pub(crate) mod moves;
 pub(crate) mod thread;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Context as _;
 use myctx_connector_api::{
     Asked, Connection, Connector, ConnectorError, Draft, Failure, FileInfo, FindsNew, Found,
-    ItemRef, Items, Login, NewItem, News, Page, PreparedDraft, Preview, Query, ReadyMail, Reason,
-    SavedDraft, SavesDrafts, Settings, Tested, Wish, Wording, WrittenMail,
+    ItemRef, Items, Login, NewItem, News, Page, Preview, Query, Reason, Settings, Tested, Wish,
+    Wording,
 };
-use myctx_email::{Email, Headers};
+use myctx_email::Email;
 use myctx_types::{
     BoxFuture, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, ExternalKey, ImapFolder,
-    MailAddress, MailLogin, MailSettings, SyncPart, ValidationError,
+    MailLogin, MailSettings, SyncPart, ValidationError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tokio::time::Instant;
 
 use crate::client::ImapTransport;
-use crate::connector::thread::thread_message;
-use crate::drafts::{DraftPlace, write};
 use crate::email::{
     EmailSource, Files, Mail, compute_external_key, keys_of_message, list_files,
     prepare_email_document, prepare_email_document_for_import,
@@ -140,10 +137,6 @@ impl Connector for MailConnector {
         login.username = username.to_owned();
         validate(&login)?;
         Login::of(&login)
-    }
-
-    fn saves_drafts(&self) -> Option<&dyn SavesDrafts> {
-        Some(self)
     }
 
     fn finds_new(&self) -> Option<&dyn FindsNew> {
@@ -372,75 +365,6 @@ impl Items for MailConnector {
         Ok(Some(
             ExternalKey::try_new(key).context("the import key of a mail is wrong")?,
         ))
-    }
-}
-
-impl SavesDrafts for MailConnector {
-    fn prepare_draft<'a>(
-        &'a self,
-        connection: &'a Connection<'a>,
-        mail: &'a WrittenMail,
-        time: Duration,
-    ) -> BoxFuture<'a, Result<PreparedDraft, ConnectorError>> {
-        Box::pin(async move {
-            let deadline = Instant::now() + time;
-            let (settings, login) = open(connection)?;
-            let answers = mail.answers.as_ref().map(ItemRef::read).transpose()?;
-            let place = self
-                .transport
-                .find_drafts(
-                    &settings,
-                    &login,
-                    answers.as_ref(),
-                    connection.limits.max_item_bytes,
-                    deadline,
-                    &connection.limits.allowed_private_hosts,
-                )
-                .await?;
-            let from = MailAddress::try_new(login.username.as_str()).ok();
-            let (id, max_file_bytes) = (connection.id, connection.limits.max_file_bytes);
-            let mail = mail.clone();
-            parse_apart(move || {
-                let DraftPlace { folder, answered } = place;
-                let headers = answered
-                    .as_ref()
-                    .map(|mail| Headers::parse(&mail.raw_headers));
-                let answered_keys = match answered {
-                    Some(mail) => {
-                        thread_message(id, mail, max_file_bytes)?
-                            .ok_or_else(unreadable)?
-                            .preview
-                            .saved_keys
-                    }
-                    None => Vec::new(),
-                };
-                Ok(PreparedDraft {
-                    answered_keys,
-                    mail: write(&mail, from, &folder, headers.as_ref()),
-                })
-            })
-            .await
-        })
-    }
-
-    fn save_draft<'a>(
-        &'a self,
-        connection: &'a Connection<'a>,
-        mail: &'a ReadyMail,
-        time: Duration,
-    ) -> BoxFuture<'a, SavedDraft> {
-        Box::pin(async move {
-            let deadline = Instant::now() + time;
-            let opened = open(connection).and_then(|opened| Ok((opened, folder_of(&mail.folder)?)));
-            let ((settings, login), folder) = match opened {
-                Ok(opened) => opened,
-                Err(error) => return SavedDraft::Failed(error),
-            };
-            let hosts = &connection.limits.allowed_private_hosts;
-            self.transport
-                .save_draft(&settings, &login, &folder, &mail.raw, deadline, hosts)
-                .await
-        })
     }
 }
 
