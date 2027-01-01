@@ -140,10 +140,14 @@ impl ResolvedUser {
 
     /// Refuse a person who is disabled or was merged.
     pub(crate) fn refuse_inactive(&self, action: &str) -> Result<()> {
-        if !self.enabled {
-            anyhow::bail!("cannot {action} disabled user {:?}", self.username);
-        }
-        self.refuse_merged(action)
+        // A person who was merged is disabled too.
+        self.refuse_merged(action)?;
+        anyhow::ensure!(
+            self.enabled,
+            "cannot {action} disabled user {:?}",
+            self.username
+        );
+        Ok(())
     }
 }
 
@@ -400,7 +404,7 @@ pub async fn disable_user(pool: &PgPool, raw_user: &str) -> Result<u64> {
     let revoked_invites = sqlx::query(
         "UPDATE mcp.user_invites
          SET revoked_at = now()
-         WHERE user_id = $1 AND redeemed_at IS NULL AND revoked_at IS NULL
+         WHERE user_id = $1 AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > now()
          RETURNING id, starter_circles, expires_at",
     )
     .bind(target.id.as_uuid())
@@ -450,12 +454,7 @@ pub async fn enable_user(pool: &PgPool, raw_user: &str) -> Result<()> {
     tx.lock_users().await?;
 
     let target = resolve_user(&mut *tx, raw_user, true).await?;
-    if let Some(merged_into) = target.merged_into_user_id {
-        anyhow::bail!(
-            "cannot re-enable retired user {:?}: account was merged into {merged_into}",
-            target.username
-        );
-    }
+    target.refuse_merged("enable")?;
 
     sqlx::query("UPDATE context.users SET enabled = TRUE WHERE id = $1")
         .bind(target.id.as_uuid())

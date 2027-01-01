@@ -26,6 +26,8 @@
 - **A wrong port or `sslmode` in the address of the database stops the server at once.** Before, it tried again until `--wait-for-db-secs` was over.
 - **A separate `myctx worker` finds new work within about two seconds.** Before, it took up to 30 seconds until it read a new file or looked at a new connected account. `connectors.poll_tick` has no effect any more, and the server warns about it, so remove it from `config.toml`. The new setting is `poll_interval` in `[worker]`: how often the worker looks, from `1s` to `30s`.
 - **`myctx db revert` undoes only the migrations that it showed.** If an upgrade ends while it waits, it now refuses and changes nothing. Before, it undid the new ones too.
+- **`myctx ownership transfer-circle` and `transfer-document` now wait while another command changes accounts.** Before, PostgreSQL could stop one of them during a merge or a new user name.
+- If you invite, link or transfer something to an account that was merged, `myctx` now says into which one. Before, it said that the account is disabled. `myctx users disable` and `merge` no longer mark invites as revoked that had already expired.
 - **If the server cannot read the answer of a mail server, no text of a mail gets into its log or the last error of the account any more.** They only say which command failed.
 - **If a mail server breaks the connection or gives no usable answer during the sign-in, you are no longer asked to check the login.** The console and assistants now say that the server could not be reached.
 - **"Load more" no longer tries an account again that just refused its login.** Before, each click sent the wrong password again, and some providers lock an account after a few.
