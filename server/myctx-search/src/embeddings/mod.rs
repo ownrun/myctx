@@ -8,6 +8,9 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_database::db::DbPools;
 use myctx_database::from_sqlx;
 use myctx_database::records::quotas;
+use myctx_database::search::documents::{
+    DocumentListRow, SearchDocumentsQuery, SearchPreview, map_document_list_row, shown_page,
+};
 use myctx_database::tx::UserTx;
 use myctx_embeddings::{EmbeddingError, EmbeddingProvider};
 use myctx_types::{EmbeddingModelKey, RecordKind, RecordPrefix};
@@ -15,9 +18,6 @@ use sqlx::Row;
 use tokio::sync::Semaphore;
 
 pub use self::index::run_indexer;
-use crate::documents::{
-    DocumentListRow, SearchDocumentsQuery, SearchPreview, map_document_list_row, shown_page,
-};
 use crate::options::SearchOptions;
 
 const QUERY_TIMEOUT: Duration = Duration::from_millis(900);

@@ -102,7 +102,6 @@ impl From<ApprovedRecord> for FileContents {
 }
 
 /// The columns of `FileRow` from the record `r` and its version `v`, for a query whose rows go to [`map_file`].
-#[macro_export]
 macro_rules! file_columns {
     () => {
         "r.id, r.space, r.prefix, coalesce(v.title, r.title) AS filename,
@@ -121,10 +120,11 @@ macro_rules! file_columns {
          context.person_name(v.created_by) AS created_by, v.created_at"
     };
 }
+pub(crate) use file_columns;
 
 /// A file in a list of files or of a document. A sensitive one has no description there, because nobody writes down who
 /// saw it.
-pub fn map_file(row: &PgRow) -> Result<FileRow, ServiceError> {
+pub(crate) fn map_file(row: &PgRow) -> Result<FileRow, ServiceError> {
     let version_id: Option<VersionUuid> = row.opt_entity_uuid("version_id")?;
     let sensitive: bool = row.get("sensitive");
     Ok(FileRow {
