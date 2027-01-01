@@ -1,5 +1,6 @@
 [workspace]
 members = [
+  "crates/myctx-admin",
   "crates/myctx-age-keys",
   "crates/myctx-api-tests",
   "crates/myctx-blobs",
@@ -33,7 +34,6 @@ members = [
   "crates/myctx-types",
   "e2e",
   "server/myctx",
-  "server/myctx-admin",
   "server/myctx-config",
   "server/myctx-server",
   "server/myctx-web-server",
@@ -87,7 +87,7 @@ js-sys = "0.3"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 leptos = { version = "0.8", features = ["csr"] }
 log = { version = "0.4", features = ["max_level_debug"] }
-myctx-admin = { path = "server/myctx-admin" }
+myctx-admin = { path = "crates/myctx-admin" }
 myctx-age-keys = { path = "crates/myctx-age-keys" }
 myctx-api-tests = { path = "crates/myctx-api-tests" }
 myctx-blobs = { path = "crates/myctx-blobs" }
