@@ -89,11 +89,11 @@ fn is_final(code: ErrorCode) -> bool {
         | ErrorCode::Conflict
         | ErrorCode::AccountNotAllowed
         | ErrorCode::RequestDenied
-        | ErrorCode::TooManyRequests
         | ErrorCode::InvalidInput => true,
         ErrorCode::QueryTimeout
         | ErrorCode::LockTimeout
         | ErrorCode::Unavailable
+        | ErrorCode::TooManyRequests
         | ErrorCode::ConnectedAccountFailed
         | ErrorCode::InternalError
         | ErrorCode::ApprovalRequired
@@ -585,6 +585,7 @@ mod tests {
             [
                 "approval_required",
                 "person_required",
+                "too_many_requests",
                 "query_timeout",
                 "lock_timeout",
                 "unavailable",
