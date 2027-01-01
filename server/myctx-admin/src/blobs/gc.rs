@@ -1186,8 +1186,7 @@ provider = "rauthy"
 scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
 required_scopes = ["context:read"]
 "#;
-        let secrets =
-            RuntimeSecrets::empty_for_db_url("postgres://context:pw@127.0.0.1:5432/context".into());
+        let secrets = RuntimeSecrets::default();
         let mut config = Config::from_toml_and_secrets(toml, secrets)?;
 
         // 1. Conflicting options: store = Some(...) AND all_stores = true

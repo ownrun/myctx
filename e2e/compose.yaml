@@ -68,14 +68,12 @@ services:
       interval: 1s
       retries: 60
     environment:
-      MYCTX_DB_URL: postgresql://myctx_mcp:only-for-tests-server-password@postgres:5432/context
+      MYCTX_DB_URL: # Only v0.2.0 reads it.
       MYCTX_MAIN_KEY:
       MYCTX_SERVER_KEY: # Its name in v0.2.0.
       MYCTX_BLOBS_IDENTITIES:
-      # Used instead of the file below, if the test sets it.
-      MYCTX_CONFIG_TOML:
+      MYCTX_CONFIG_TOML: ${MYCTX_CONFIG_TOML:?src/stack.rs sets it}
     volumes:
-      - ./setup/myctx.toml:/etc/myctx/config.toml:ro
       - files:/var/lib/myctx
     read_only: true
     tmpfs: [/tmp]
