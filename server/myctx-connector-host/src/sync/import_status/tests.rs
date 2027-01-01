@@ -126,7 +126,6 @@ fn a_status_counts_only_its_own_connected_account() -> Result<()> {
             ConnectedAccountName::try_new(name)?,
             ConnectorKind::Imap,
             folder,
-            0,
         ))
     };
     let connected_accounts = vec![status(work, "Work")?, status(family, "Family")?];
@@ -187,14 +186,12 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
             ConnectedAccountName::try_new("Personal Gmail")?,
             ConnectorKind::Imap,
             Some(SyncPart::try_new("INBOX")?),
-            1,
         ),
         EmailFeedConnectedAccountStatus::ok(
             pl_id,
             ConnectedAccountName::try_new("Home Paperless")?,
             ConnectorKind::Paperless,
             None,
-            1,
         ),
     ];
 

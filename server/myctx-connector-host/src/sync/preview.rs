@@ -20,7 +20,7 @@ pub struct PreviewOutcome {
     pub connected_account_id: ConnectedAccountUuid,
     pub connected_account_name: ConnectedAccountName,
     pub kind: ConnectorKind,
-    /// `text` is cut to the length that was asked for.
+    /// `text` is cut to the length that was asked for, from 100 to 50,000 characters.
     pub preview: Preview,
     pub total_chars: usize,
     pub truncated: bool,
@@ -104,7 +104,7 @@ impl ConnectedAccountSyncEngine {
     }
 }
 
-pub fn truncate_preview_body(raw: &str, max_chars: usize) -> (String, usize, bool) {
+pub(super) fn truncate_preview_body(raw: &str, max_chars: usize) -> (String, usize, bool) {
     let trimmed = raw.trim();
     let total = trimmed.chars().count();
     if total <= max_chars {

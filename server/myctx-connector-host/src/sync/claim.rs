@@ -11,7 +11,7 @@ use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use crate::error::ConnectedAccountError;
 
-/// Longer than a connector has for one part, so that what it found until then still gets saved.
+/// For all parts together. Longer than a connector has for one of them, so that what it found until then still gets saved.
 pub(super) const SYNC_TIMEOUT: Duration = Duration::from_secs(FIND_NEW_TIMEOUT.as_secs() + 120);
 /// So that a claim only runs out if its process ended without giving it back.
 const CLAIM_TIME: Duration = Duration::from_secs(SYNC_TIMEOUT.as_secs() + 60);

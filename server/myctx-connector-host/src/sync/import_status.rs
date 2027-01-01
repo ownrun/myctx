@@ -21,15 +21,15 @@ use crate::sync::item::name_item;
 
 /// What our database says about import keys.
 #[derive(Default)]
-pub struct Statuses {
-    pub existing: HashMap<String, ImportedRecord>,
-    pub dismissed: HashSet<String>,
+pub(super) struct Statuses {
+    pub(super) existing: HashMap<String, ImportedRecord>,
+    pub(super) dismissed: HashSet<String>,
     /// Of items that an assistant must not see, because their records are in the trash.
-    pub deleted: HashSet<String>,
+    pub(super) deleted: HashSet<String>,
 }
 
 /// What the caller has of these import keys: saved, dismissed or in the trash.
-pub async fn resolve_email_statuses(
+pub(super) async fn resolve_email_statuses(
     engine: &ConnectedAccountSyncEngine,
     auth: &AuthUser,
     unique_keys: &[String],
@@ -84,7 +84,7 @@ pub(super) fn lookup_keys<'a>(items: impl IntoIterator<Item = &'a ListedItem>) -
 
 /// Classify email import status with strict precedence:
 /// `context.records` active -> `Imported` > archived -> `Archived` > `ingest.email_triage` -> `Dismissed` > `New`.
-pub fn classify_email_status(
+pub(super) fn classify_email_status(
     ext_key: Option<&str>,
     existing_map: &HashMap<String, ImportedRecord>,
     dismissed_set: &HashSet<String>,
@@ -267,7 +267,7 @@ fn annotate_item(
 
 /// Annotate merged raw feed hits against live Postgres status maps and compute per-connected-account
 /// `hit_count` and `new_count` alongside overall `EmailFeedCounts`.
-pub fn annotate_feed_payload(
+pub(super) fn annotate_feed_payload(
     mut connected_accounts: Vec<EmailFeedConnectedAccountStatus>,
     hits: Vec<FeedItem>,
     existing_map: &HashMap<String, ImportedRecord>,
@@ -316,9 +316,6 @@ pub fn annotate_feed_payload(
                 .get(&src_status.connected_account_id)
                 .copied()
                 .unwrap_or(0);
-        } else {
-            src_status.hit_count = 0;
-            src_status.new_count = 0;
         }
     });
 

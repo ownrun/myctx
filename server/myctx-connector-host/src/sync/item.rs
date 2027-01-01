@@ -1,11 +1,11 @@
 //! The texts that stand for an item or a place in a list outside of the server.
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use myctx_connector_api::ItemRef;
 use myctx_types::{ConnectedAccountItem, ConnectedAccountItemError, ConnectedAccountUuid};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::ItemRef;
 use crate::error::ConnectedAccountError;
 
 pub(super) fn name_item(

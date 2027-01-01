@@ -4,9 +4,9 @@ use myctx_net_guard::Host;
 
 #[derive(Debug, Clone)]
 pub struct SyncOptions {
-    /// The limit for one email.
+    /// The limit for one mail, and for each file that a connector reads.
     pub max_message_bytes: usize,
-    /// The limit for one file.
+    /// The limit for one file that is stored.
     pub max_blob_bytes: u64,
     /// Connected accounts that one person can have.
     pub max_connected_accounts_per_user: usize,

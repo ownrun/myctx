@@ -16,7 +16,7 @@ use crate::sync::item::from_text;
 
 const DEFAULT_FEED_LIMIT: usize = 30;
 const MAX_FEED_LIMIT: usize = 100;
-/// A person has at most 100 connected accounts, and the place in each is shorter than 150 characters.
+/// A person has at most 100 connected accounts, and the place in each is shorter than 75 characters.
 const MAX_CURSOR_CHARS: usize = 16 * 1024;
 
 pub(super) struct FeedFilterParams {
@@ -166,14 +166,14 @@ pub fn account_of_cursor(cursor: &str) -> Option<ConnectedAccountUuid> {
     FeedCursor::read(cursor)?.places.first().map(|(id, _)| *id)
 }
 
-pub fn trim_non_empty(raw: Option<&str>) -> Option<String> {
+fn trim_non_empty(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
 }
 
 /// The part of a connected account that a list shows. A connected account without parts has none.
-pub fn listed_folder(requested: Option<&SyncPart>, parts: &[SyncPart]) -> Option<SyncPart> {
+pub(super) fn listed_folder(requested: Option<&SyncPart>, parts: &[SyncPart]) -> Option<SyncPart> {
     requested.or(Some(parts.first()?)).cloned()
 }
 

@@ -309,7 +309,7 @@ impl ConnectedAccountSyncEngine {
             .iter()
             .filter_map(|file| match &file.content {
                 Content::Bytes(bytes) => Some(bytes.len() as u64),
-                // Nobody knows the size before it is here. The database checks it when the file is saved.
+                // Nobody knows the size of a download before it is here. The database checks it when the file is saved.
                 Content::Download(_) | Content::Elsewhere => None,
             })
             .collect();
