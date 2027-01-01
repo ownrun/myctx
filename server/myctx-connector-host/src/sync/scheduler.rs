@@ -316,7 +316,7 @@ impl ConnectedAccountSyncEngine {
         match res {
             Ok(outcome) => {
                 record_sync_success(
-                    &self.database,
+                    &self.pools,
                     &caller,
                     connected_account.revision(),
                     connected_account.settings.sync_every,
@@ -346,7 +346,7 @@ impl ConnectedAccountSyncEngine {
             Err(err) => {
                 let full_err = format!("{err:#}");
                 if let Err(error) = record_sync_error(
-                    &self.database,
+                    &self.pools,
                     &caller,
                     connected_account.revision(),
                     connected_account.settings.sync_every,
@@ -398,7 +398,7 @@ impl ConnectedAccountSyncEngine {
         };
 
         for part in &connected_account.settings.parts {
-            let mut place = get_place(&self.database, caller, connected_account.id, part)
+            let mut place = get_place(&self.pools, caller, connected_account.id, part)
                 .await
                 .map_err(|e| anyhow::anyhow!("failed reading cursor for folder {part:?}: {e}"))?;
             let news = finder.find_new(&connection, part, place.as_ref()).await?;
@@ -470,7 +470,7 @@ impl ConnectedAccountSyncEngine {
     ) -> Result<()> {
         if place.as_ref() != Some(&next) {
             save_place(
-                &self.database,
+                &self.pools,
                 caller,
                 connected_account.revision(),
                 part,

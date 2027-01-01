@@ -11,7 +11,7 @@ use sqlx::Row as _;
 use uuid::Uuid;
 
 use crate::db::DbPools;
-use crate::{Database, RowEntityUuid as _, RowTimestamp as _, from_sqlx};
+use crate::{RowEntityUuid as _, RowTimestamp as _, from_sqlx};
 
 const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
 
@@ -108,7 +108,7 @@ fn seconds(time: Duration) -> Result<i32, ServiceError> {
 
 /// How far the sync came in one part of a connected account. Only its system reads the place.
 pub async fn get_place(
-    Database { pools, .. }: &Database,
+    pools: &DbPools,
     caller: &Caller,
     connected_account_id: ConnectedAccountUuid,
     part: &SyncPart,
@@ -129,7 +129,7 @@ pub async fn get_place(
 /// Serialize against connected account edits, including resets that delete all places. A new claim changes the revision
 /// too, so a worker that lost its claim saves nothing.
 pub async fn save_place(
-    Database { pools, .. }: &Database,
+    pools: &DbPools,
     caller: &Caller,
     account: AccountRevision,
     part: &SyncPart,
@@ -182,7 +182,7 @@ fn compute_error_backoff(base_poll: Duration, consecutive_errors: i16) -> Durati
 }
 
 pub async fn record_sync_success(
-    Database { pools, .. }: &Database,
+    pools: &DbPools,
     caller: &Caller,
     account: AccountRevision,
     sync_every: Duration,
@@ -215,7 +215,7 @@ pub async fn record_sync_success(
 }
 
 pub async fn record_sync_error(
-    Database { pools, .. }: &Database,
+    pools: &DbPools,
     caller: &Caller,
     account: AccountRevision,
     sync_every: Duration,
