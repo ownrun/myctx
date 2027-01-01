@@ -39,10 +39,6 @@ impl SignInNonce {
     pub fn generate() -> Self {
         Self::new(SecretText::generate())
     }
-
-    pub fn is(&self, sent: &str) -> bool {
-        *self == Self::new(sent.into())
-    }
 }
 
 /// Shows the provider that whoever redeems the code also started the sign-in (PKCE, RFC 7636).
@@ -196,13 +192,5 @@ mod tests {
         assert_eq!(ReturnTo::sanitize(&longest).as_ref().expose(), longest);
         let longer = format!("{longest}a");
         assert_eq!(ReturnTo::sanitize(&longer).as_ref().expose(), "/");
-    }
-
-    #[test]
-    fn a_nonce_is_only_the_same_text() {
-        let nonce = SignInNonce::new("abc".into());
-        assert!(nonce.is("abc"));
-        assert!(!nonce.is("abd"));
-        assert!(!nonce.is(""));
     }
 }

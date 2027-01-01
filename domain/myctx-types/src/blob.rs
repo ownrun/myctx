@@ -6,7 +6,9 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 
-use crate::storage::{BlobId, Sha256Hex, StoreBlobUri, StoreName};
+use crate::storage::{
+    BlobId, GenerationCommitment, GenerationId, Sha256Hex, StoreBlobUri, StoreId, StoreName,
+};
 
 /// Convenience boxed future alias for object-safe async traits across `db`, `files`, `oauth`, and `mcp`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -173,6 +175,32 @@ pub struct BlobPutResult {
     /// Backend stored/ciphertext byte size when tracked (e.g. `L_c` for `LCB2` S3 objects,
     /// or `None` for local filesystem blobs).
     pub stored_size_bytes: Option<u64>,
+}
+
+/// What an encrypted store needs to go on with an upload in parts, in the form it is saved between the requests.
+///
+/// Whoever saves it must protect it from changes. The store checks that it is its own, and that its prefix and the key
+/// are the same. The wrapped key opens only for the same store, generation, blob and size. But a checkpoint of another
+/// upload is not noticed, and gives the file a wrong hash.
+#[derive(Clone)]
+pub struct SavedUpload {
+    pub store_id: StoreId,
+    pub blob_id: BlobId,
+    pub s3_key: String,
+    /// Empty until S3 opened the upload.
+    pub s3_upload_id: Option<String>,
+    pub chunks_per_part: u32,
+    pub gen_id: GenerationId,
+    pub gen_commitment: GenerationCommitment,
+    /// The key of the file, encrypted with the key of the store. Empty once the upload ended.
+    pub encrypted_dek: Option<Vec<u8>>,
+    pub total_size_bytes: u64,
+    pub part_size_bytes: u64,
+    pub total_parts: u32,
+    /// The running hash after the last part that was stored. Empty after the final one.
+    pub sha256_checkpoint: Option<Vec<u8>>,
+    /// The hash of the whole file, once the final part was stored.
+    pub computed_sha256: Option<Sha256Hex>,
 }
 
 #[cfg(test)]
