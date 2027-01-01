@@ -5,8 +5,10 @@ use std::time::{Duration, Instant};
 use jiff::civil::Date;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_api::{ConnectorError, Conversation, ListedItem, Page, Query};
-use myctx_database::connected_accounts::triage::{KnownKeys, list_known_keys};
-use myctx_database::{RowEntityUuid as _, RowValidated as _, from_sqlx};
+use myctx_database::connected_accounts::originals::require_original;
+use myctx_database::connected_accounts::triage::{
+    ImportedRecord, KnownKeys, imported_records, list_known_keys,
+};
 use myctx_types::{
     AuthScope, ConnectedAccountItem, ConnectedAccountUuid, ExternalKey, RecordUuid, SpaceName,
     SyncPart, UserId,
@@ -14,14 +16,12 @@ use myctx_types::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use sqlx::Row;
 
 use crate::accounts::{
     ConnectedAccountRecord, get_user_connected_account, list_user_connected_accounts, open_login,
 };
-use crate::error::service_error;
-use crate::sync::cache::{CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, FeedItem, Place};
-use crate::sync::import::{refuse_deleted_in_tx, require_original_in_tx};
+use crate::error::{original_error, service_error};
+use crate::sync::cache::{CachedFeedPayload, FeedCacheKey, FeedItem, Place};
 use crate::sync::item::{from_text, name_item, open_item, to_text};
 use crate::sync::types::{
     EmailFeedConnectedAccountStatus, EmailFeedCounts, EmailFeedHit, EmailFeedOutcome,
@@ -187,7 +187,7 @@ enum FeedConnectedAccountSelection {
 /// What our database says about import keys.
 #[derive(Default)]
 pub struct Statuses {
-    pub existing: HashMap<String, ExistingDocumentInfo>,
+    pub existing: HashMap<String, ImportedRecord>,
     pub dismissed: HashSet<String>,
     /// Of items that an assistant must not see, because their records are in the trash.
     pub deleted: HashSet<String>,
@@ -204,41 +204,7 @@ pub async fn resolve_email_statuses(
     }
 
     let mut existing = if auth.caller.scopes().has(AuthScope::ContextRead) {
-        let keys_for_tx = unique_keys.to_vec();
-        let rows = engine
-            .pools
-            .with_read_tx(&auth.caller, move |tx| {
-                Box::pin(async move {
-                    // In the order of `find_import`.
-                    sqlx::query(
-                        "SELECT DISTINCT ON (i.external_key)
-                           i.external_key,
-                           r.id,
-                           r.space,
-                           r.archived_at IS NOT NULL AS archived
-                         FROM context.imported($1) i JOIN context.records r ON r.id = i.record_id
-                         ORDER BY i.external_key, r.external_key IS DISTINCT FROM i.external_key,
-                           r.archived_at NULLS FIRST, r.updated_at DESC",
-                    )
-                    .bind(&keys_for_tx)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)
-                })
-            })
-            .await?;
-        rows.iter()
-            .map(|row| {
-                Ok((
-                    row.get("external_key"),
-                    ExistingDocumentInfo {
-                        id: row.entity_uuid("id")?,
-                        space: row.validated("space")?,
-                        archived: row.get("archived"),
-                    },
-                ))
-            })
-            .collect::<Result<HashMap<String, _>, ServiceError>>()?
+        imported_records(&engine.database, &auth.caller, unique_keys).await?
     } else {
         HashMap::new()
     };
@@ -629,17 +595,9 @@ impl ConnectedAccountSyncEngine {
         saved_keys: Vec<String>,
         files: bool,
     ) -> Result<(), ServiceError> {
-        let is_assistant = !auth.caller.scopes().is_console_full();
-        self.pools
-            .with_write_tx(&auth.caller, move |tx| {
-                Box::pin(async move {
-                    if is_assistant {
-                        refuse_deleted_in_tx(tx, &saved_keys).await?;
-                    }
-                    require_original_in_tx(tx, &saved_keys, files, None).await
-                })
-            })
-            .await?;
+        require_original(&self.database, &auth.caller, &saved_keys, files)
+            .await
+            .map_err(original_error)?;
         self.require_accounts(auth, &[connected_account_id]).await
     }
 
@@ -759,7 +717,7 @@ pub fn listed_folder(requested: Option<&SyncPart>, parts: &[SyncPart]) -> Option
 /// `context.records` active -> `Imported` > archived -> `Archived` > `ingest.email_triage` -> `Dismissed` > `New`.
 pub fn classify_email_status(
     ext_key: Option<&str>,
-    existing_map: &HashMap<String, ExistingDocumentInfo>,
+    existing_map: &HashMap<String, ImportedRecord>,
     dismissed_set: &HashSet<String>,
 ) -> (EmailImportStatus, Option<RecordUuid>, Option<SpaceName>) {
     let Some(key) = ext_key else {
@@ -800,7 +758,7 @@ struct AnnotatedThread {
 fn annotate_thread_members(
     connected_account_id: ConnectedAccountUuid,
     conversation: &Conversation,
-    existing_map: &HashMap<String, ExistingDocumentInfo>,
+    existing_map: &HashMap<String, ImportedRecord>,
     dismissed_set: &HashSet<String>,
 ) -> Result<AnnotatedThread, ServiceError> {
     let thread_info = existing_map.get(&conversation.key);
@@ -887,7 +845,7 @@ fn cmp_feed_items(a: &FeedItem, b: &FeedItem) -> Ordering {
 /// Say of one row whether it is saved, in the fields that the web API and the tools have.
 fn annotate_item(
     row: FeedItem,
-    existing_map: &HashMap<String, ExistingDocumentInfo>,
+    existing_map: &HashMap<String, ImportedRecord>,
     dismissed_set: &HashSet<String>,
 ) -> Result<EmailFeedHit, ServiceError> {
     let FeedItem {
@@ -951,7 +909,7 @@ fn annotate_item(
 pub fn annotate_feed_payload(
     mut connected_accounts: Vec<EmailFeedConnectedAccountStatus>,
     hits: Vec<FeedItem>,
-    existing_map: &HashMap<String, ExistingDocumentInfo>,
+    existing_map: &HashMap<String, ImportedRecord>,
     dismissed_set: &HashSet<String>,
 ) -> Result<
     (

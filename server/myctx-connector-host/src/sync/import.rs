@@ -3,14 +3,11 @@ use std::io::Cursor;
 
 use jiff::Timestamp;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
-use myctx_connector_api::{
-    Asked, ConnectorError, Content, Draft, DraftFile, DraftMessage, ItemRef, Wish,
-};
-use myctx_database::access::approvals::use_approval;
+use myctx_connector_api::{Asked, Content, Draft, DraftFile, DraftMessage, ItemRef, Wish};
 use myctx_database::access::sharing::has_readers_outside;
 use myctx_database::connected_accounts::audit::ConnectedAccountAuditAction;
 use myctx_database::connected_accounts::import_stats::{ConnectedAccountImportStats, import_stats};
-use myctx_database::connected_accounts::triage::deleted_imports_in_tx;
+use myctx_database::connected_accounts::originals::{refuse_deleted_in_tx, require_original_in_tx};
 use myctx_database::records::files::contents::add_blob;
 use myctx_database::records::imports::{
     ImportLink, ImportUpdate, ImportedFile, ImportedMessage, NewImport, SavedImport, UpdatedImport,
@@ -19,7 +16,6 @@ use myctx_database::records::imports::{
 };
 use myctx_database::records::quotas::{UploadTarget, upload_budget};
 use myctx_database::tx::UserTx;
-use myctx_database::{RowEntityUuid, from_sqlx};
 use myctx_hidden_text::mark_hidden;
 use myctx_sealing::Keys;
 use myctx_transfers::Staged;
@@ -29,7 +25,7 @@ use myctx_types::{
 };
 
 use crate::Connections;
-use crate::error::service_error;
+use crate::error::{original_error, service_error};
 use crate::sync::item::open_item;
 use crate::sync::types::{
     ImportEmailStatus, ImportOptions, ImportOutcome, ImportRequest, Original, SyncAuditContext,
@@ -360,58 +356,6 @@ fn import_outcome(
     }
 }
 
-/// For an assistant, an item whose record is in the trash is an item that never existed.
-pub(super) async fn refuse_deleted_in_tx(
-    tx: &mut UserTx,
-    external_keys: &[String],
-) -> Result<(), ServiceError> {
-    if deleted_imports_in_tx(tx, external_keys).await?.is_empty() {
-        Ok(())
-    } else {
-        Err(service_error(ConnectorError::NotFound))
-    }
-}
-
-/// The original of a sensitive record needs the same approval as the record, and each approved read is logged.
-/// A person passes, and so does an assistant that asks for something else. `files` also asks for the sensitive files
-/// on the record, for a caller that gets their contents. `checked` is a record that the caller may read and that keeps
-/// its files, so neither counts.
-pub(super) async fn require_original_in_tx(
-    tx: &mut UserTx,
-    saved_keys: &[String],
-    files: bool,
-    checked: Option<RecordUuid>,
-) -> Result<(), ServiceError> {
-    let sensitive = sqlx::query("SELECT record_id FROM context.sensitive_imports($1, $2, $3)")
-        .bind(saved_keys)
-        .bind(files)
-        .bind(checked.map(|id| id.as_uuid()))
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-    let mut refused = Vec::new();
-    for row in &sensitive {
-        let id: RecordUuid = row.entity_uuid("record_id")?;
-        if !use_approval(tx, id).await? {
-            refused.push(id);
-        }
-    }
-    if refused.is_empty() {
-        return Ok(());
-    }
-    // An assistant cannot ask for a record that it does not find, and does not hear of it.
-    let ids: Vec<_> = refused.iter().map(|id| id.as_uuid()).collect();
-    let found: i64 = sqlx::query_scalar("SELECT count(*) FROM context.records WHERE id = ANY($1)")
-        .bind(ids)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-    if usize::try_from(found).is_ok_and(|found| found < refused.len()) {
-        return Err(service_error(ConnectorError::NotFound));
-    }
-    Err(ServiceError::approval_required(&refused, RecordLevel::Read))
-}
-
 impl ConnectedAccountSyncEngine {
     /// The future does not borrow the draft, because the downloads in it cannot be shared between threads.
     fn preflight_import<'a>(
@@ -437,13 +381,13 @@ impl ConnectedAccountSyncEngine {
         .with_write_tx(&auth.caller, move |tx| {
             Box::pin(async move {
                 if is_assistant {
-                    refuse_deleted_in_tx(tx, &saved_keys).await?;
+                    refuse_deleted_in_tx(tx, &saved_keys).await.map_err(original_error)?;
                 }
                 if let Some(existing) = find_import(tx, &external_key).await? {
                     if !existing.own_key && member_keys.is_none() {
                         // An assistant does not hear which mails a sensitive conversation has. The import of a
                         // conversation goes on as if the document still had its key.
-                        require_original_in_tx(tx, &saved_keys, true, None).await?;
+                        require_original_in_tx(tx, &saved_keys, true, None).await.map_err(original_error)?;
                     }
                     if existing.archived {
                         return Ok(ImportPreflight::Archived(existing));
@@ -481,8 +425,7 @@ impl ConnectedAccountSyncEngine {
                             )));
                         }
                         // Another record can have the same key, such as one in the trash.
-                        require_original_in_tx(tx, &saved_keys, true, Some(existing.id))
-                            .await?;
+                        require_original_in_tx(tx, &saved_keys, true, Some(existing.id)).await.map_err(original_error)?;
                         let can_add_files = may_add_files(tx, &existing.space).await?;
                         return Ok(ImportPreflight::ReadyToUpdate {
                             id: existing.id,
@@ -492,7 +435,7 @@ impl ConnectedAccountSyncEngine {
                     }
                     return Ok(ImportPreflight::Existing(existing));
                 }
-                require_original_in_tx(tx, &saved_keys, true, None).await?;
+                require_original_in_tx(tx, &saved_keys, true, None).await.map_err(original_error)?;
                 // Ask before anything is stored.
                 check_may_import(tx, &space).await?;
                 if let Some(link) = &link {

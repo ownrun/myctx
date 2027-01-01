@@ -1,9 +1,9 @@
 //! Items of other systems that a person hid, and those whose record is in the trash.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use myctx_caller::{AuthUser, Caller, ServiceError};
-use myctx_types::{ConnectedAccountUuid, ExternalKey};
+use myctx_types::{ConnectedAccountUuid, ExternalKey, RecordUuid, SpaceName};
 use sqlx::Row;
 
 use crate::connected_accounts::audit::{
@@ -11,8 +11,8 @@ use crate::connected_accounts::audit::{
     insert_connected_account_audit_in_tx,
 };
 use crate::db::DbPools;
-use crate::from_sqlx;
 use crate::tx::UserTx;
+use crate::{Database, RowEntityUuid as _, RowValidated as _, from_sqlx};
 
 const DISMISS_TRIAGE_SQL: &str =
     "INSERT INTO ingest.email_triage (connected_account_id, external_key, owner_user_id)
@@ -70,7 +70,7 @@ pub async fn set_triage_with_audit(
 }
 
 /// The keys of records that are in the trash. To an assistant, these must look as if they do not exist.
-pub async fn deleted_imports_in_tx(
+pub(super) async fn deleted_imports_in_tx(
     tx: &mut UserTx,
     external_keys: &[String],
 ) -> Result<HashSet<String>, ServiceError> {
@@ -98,6 +98,49 @@ pub async fn undismiss_triage_key(
         .map_err(from_sqlx)?;
     tx.commit().await?;
     Ok(res.rows_affected() > 0)
+}
+
+/// The record of an item that was imported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedRecord {
+    pub id: RecordUuid,
+    pub space: SpaceName,
+    pub archived: bool,
+}
+
+/// The records with these import keys that the caller finds.
+pub async fn imported_records(
+    Database { pools, .. }: &Database,
+    caller: &Caller,
+    keys: &[String],
+) -> Result<HashMap<String, ImportedRecord>, ServiceError> {
+    // In the order of `find_import`.
+    sqlx::query(
+        "SELECT DISTINCT ON (i.external_key)
+           i.external_key,
+           r.id,
+           r.space,
+           r.archived_at IS NOT NULL AS archived
+         FROM context.imported($1) i JOIN context.records r ON r.id = i.record_id
+         ORDER BY i.external_key, r.external_key IS DISTINCT FROM i.external_key,
+           r.archived_at NULLS FIRST, r.updated_at DESC",
+    )
+    .bind(keys)
+    .fetch_all(&mut *pools.begin_read_tx(caller).await?)
+    .await
+    .map_err(from_sqlx)?
+    .iter()
+    .map(|row| {
+        Ok((
+            row.get("external_key"),
+            ImportedRecord {
+                id: row.entity_uuid("id")?,
+                space: row.validated("space")?,
+                archived: row.get("archived"),
+            },
+        ))
+    })
+    .collect()
 }
 
 /// What our database knows about import keys, besides the records with them.

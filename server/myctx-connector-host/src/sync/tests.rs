@@ -5,6 +5,7 @@ use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff::civil::date;
 use myctx_connector_api::{Conversation, DocumentDetails, ListedItem, Member};
+use myctx_database::connected_accounts::triage::ImportedRecord;
 use myctx_types::{
     ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, ExternalKey, ImapMessageFetchRef,
     PaperlessDocId, PaperlessDocumentRef, RecordUuid, SpaceName, SyncPart, UserId,
@@ -12,9 +13,7 @@ use myctx_types::{
 use uuid::Uuid;
 
 use super::*;
-use crate::sync::cache::{
-    CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, FeedHeaderCache, FeedItem,
-};
+use crate::sync::cache::{CachedFeedPayload, FeedCacheKey, FeedHeaderCache, FeedItem};
 use crate::sync::feed::{
     annotate_feed_payload, classify_email_status, listed_folder, truncate_preview_body,
 };
@@ -205,7 +204,7 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() -
     let mut existing = HashMap::new();
     existing.insert(
         "k_imp".to_string(),
-        ExistingDocumentInfo {
+        ImportedRecord {
             id: document_id,
             space: SpaceName::try_new("alice")?,
             archived: false,
@@ -213,7 +212,7 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() -
     );
     existing.insert(
         "k_arch".to_string(),
-        ExistingDocumentInfo {
+        ImportedRecord {
             id: document_id,
             space: SpaceName::try_new("family")?,
             archived: true,
@@ -322,7 +321,7 @@ fn a_status_counts_only_its_own_connected_account() -> Result<()> {
     ];
     let existing = HashMap::from([(
         "work-30".to_owned(),
-        ExistingDocumentInfo {
+        ImportedRecord {
             id: RecordUuid::now_v7(),
             space: SpaceName::try_new("alice")?,
             archived: false,
@@ -501,7 +500,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
     let mut existing = HashMap::new();
     existing.insert(
         k1.clone(),
-        ExistingDocumentInfo {
+        ImportedRecord {
             id: document_id,
             space: SpaceName::try_new("family")?,
             archived: false,
@@ -528,7 +527,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
 
     // 3. Thread imported as ONE doc (`thread:<src32>:<hash24>`) from {k1, k2}:
     //    a) With [M1, M2] -> Imported!
-    let conversation_document = ExistingDocumentInfo {
+    let conversation_document = ImportedRecord {
         id: document_id,
         space: SpaceName::try_new("family")?,
         archived: false,
@@ -590,7 +589,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
     let mut archived_map = HashMap::new();
     archived_map.insert(
         k1,
-        ExistingDocumentInfo {
+        ImportedRecord {
             id: document_id,
             space: SpaceName::try_new("family")?,
             archived: true,

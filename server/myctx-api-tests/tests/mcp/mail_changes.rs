@@ -403,5 +403,17 @@ pub async fn records_count_for_a_moved_mail(env: &TestServer) -> Result<()> {
     assert_ne!(not_archived, one[2]["error"]);
     let hidden = env.tool_ok(&jwt, TOOL, in_inbox).await?;
     assert_eq!(why(&hidden), one[2]["error"]);
+
+    // One that is sensitive too does not stop the others, as an approval that nobody can give would.
+    let import = json!({ "items": [mail(&mailbox, 203)], "reason": "test" });
+    let saved = env.tool_ok(&jwt, "import_connected_items", import).await?;
+    let id = json_str(&saved, "id")?;
+    alice.set_sensitive(id, true).await?;
+    delete(&alice, &record(&alice, &json!(id)).await?).await?;
+    let answer = env
+        .tool_ok(&jwt, TOOL, archive(mails(&mailbox, &[203, 202])))
+        .await?;
+    assert_eq!(results(&answer)?, ["failed", "done"], "{answer}");
+    assert_eq!(why(&answer), one[2]["error"]);
     Ok(())
 }

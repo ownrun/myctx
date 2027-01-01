@@ -12,6 +12,7 @@ pub mod drafts;
 pub mod import_stats;
 pub mod logins;
 pub mod mail_changes;
+pub mod originals;
 pub mod passwords;
 pub mod record;
 pub mod syncs;
