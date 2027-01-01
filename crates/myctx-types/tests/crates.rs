@@ -455,10 +455,11 @@ fn topics_use_only_those_before_them() -> Result<()> {
 }
 
 /// The files that may name mailboxes, for what nothing else can do. Decision 0021 says which actions these are.
-const KNOW_MAILBOXES: [&str; 4] = [
+const KNOW_MAILBOXES: [&str; 5] = [
     "crates/myctx-connector-host/src/connectors.rs",
     "crates/myctx-connector-host/src/sync/mail_changes.rs",
     "crates/myctx-connector-host/src/sync/mail_drafts.rs",
+    "crates/myctx-connector-host/src/sync/sync_account.rs",
     "crates/myctx-connector-host/src/sync/thread.rs",
 ];
 

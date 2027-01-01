@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use myctx_connector_api::FIND_NEW_TIMEOUT;
 use myctx_database::connected_accounts::syncs::{
     AccountRevision, SyncTicket, claim_sync, release_sync,
 };
@@ -10,9 +9,8 @@ use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use crate::error::ConnectedAccountError;
+use crate::sync::sync_account::SYNC_TIMEOUT;
 
-/// For all parts together. Longer than a connector has for one of them, so that what it found until then still gets saved.
-pub(super) const SYNC_TIMEOUT: Duration = Duration::from_secs(FIND_NEW_TIMEOUT.as_secs() + 120);
 /// So that a claim only runs out if its process ended without giving it back.
 const CLAIM_TIME: Duration = Duration::from_secs(SYNC_TIMEOUT.as_secs() + 60);
 /// The next try for a connected account that cannot be loaded. Changing it makes it due at once.

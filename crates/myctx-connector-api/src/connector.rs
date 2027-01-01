@@ -5,7 +5,6 @@ use crate::connection::Connection;
 use crate::error::ConnectorError;
 use crate::items::Items;
 use crate::login::Login;
-use crate::news::FindsNew;
 use crate::passwords::Passwords;
 use crate::settings::Settings;
 
@@ -57,11 +56,6 @@ pub trait Connector: Send + Sync {
 
     /// If it is a password manager.
     fn passwords(&self) -> Option<&dyn Passwords> {
-        None
-    }
-
-    /// If a sync can look for new items on its own.
-    fn finds_new(&self) -> Option<&dyn FindsNew> {
         None
     }
 }
