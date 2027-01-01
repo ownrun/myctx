@@ -15,7 +15,7 @@ use myctx_blobs::{
 };
 use myctx_caller::{Caller, ServiceError};
 use myctx_config::stores;
-use myctx_config::{Config, RuntimeSecrets, S3StoreCliConfig};
+use myctx_config::{Config, RuntimeSecrets};
 use myctx_database::Database;
 use myctx_database::db::DbPools;
 use myctx_database::records::files::contents::NewContents;
@@ -2901,12 +2901,7 @@ async fn cleanup_keeps_published_contents(env: &TestServer, fixture: UploadFixtu
         csrf: &alice_csrf,
     };
     let name = server_opts.store_name.clone();
-    let store = S3StoreCliConfig {
-        files: srv.config.files.clone(),
-        store: srv.config.files.s3_store(&name).context("store")?.clone(),
-        store_name: name,
-        identities: None,
-    };
+    let store = srv.config.files.s3_store(&name).context("store")?;
     let owner = PgPoolOptions::new()
         .max_connections(2)
         .connect(env.context_url.as_ref().expose())
@@ -2958,7 +2953,7 @@ async fn cleanup_keeps_published_contents(env: &TestServer, fixture: UploadFixtu
         .execute(admin)
         .await?;
         if drain {
-            let report = run_keys_drain_uploads(&store, &owner, None).await?;
+            let report = run_keys_drain_uploads(&name, store, &owner, None).await?;
             assert_eq!(report.reconciled_published, 4, "{report:?}");
             // Only the `late` uploads of both rounds. All their parts were sent, so S3 could have joined them.
             assert_eq!(report.s3_deleted_objects, 2, "{report:?}");

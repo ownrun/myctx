@@ -57,7 +57,6 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         connected_accounts: connected_accounts.clone(),
     })?;
     let checked = transfers.clone();
-    let has_stores = !config.files.stores.is_empty();
     myctx_web_server::router(WebServer {
         options: Arc::new(http_options(&config)),
         search,
@@ -67,7 +66,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         transfers,
         connected_accounts,
         mcp,
-        ready: Arc::new(move || Box::pin(readiness(pools.clone(), checked.clone(), has_stores))),
+        ready: Arc::new(move || Box::pin(readiness(pools.clone(), checked.clone()))),
     })
 }
 
@@ -79,14 +78,14 @@ fn ready_or_warn<T>(component: &str, check: anyhow::Result<T>) -> bool {
     check.is_ok()
 }
 
-async fn readiness(pools: DbPools, transfers: Arc<FileTransfers>, has_stores: bool) -> Readiness {
+async fn readiness(pools: DbPools, transfers: Arc<FileTransfers>) -> Readiness {
     let db_check = tokio::time::timeout(Duration::from_secs(2), check_connection(&pools))
         .await
         .map_err(anyhow::Error::from)
         .flatten();
     let db_ok = ready_or_warn("database", db_check);
 
-    let blob_ok = has_stores && {
+    let blob_ok = {
         let blob_check = tokio::time::timeout(
             Duration::from_secs(2),
             tokio::task::spawn_blocking(move || transfers.check_local_stores()),

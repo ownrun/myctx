@@ -798,11 +798,11 @@ blob_dir = "/tmp/myctx-cfg-test-blobs"
     )?;
     assert_eq!(cfg.files.default_store.as_str(), "local");
     assert_eq!(cfg.files.stores.len(), 1);
-    let (local_name, local_cfg) = cfg
-        .files
-        .plaintext_store()
-        .context("the unencrypted store must exist")?;
-    assert_eq!(local_name.as_str(), "local");
+    let Some(StoreConfig::LocalPlaintext(local_cfg)) =
+        cfg.files.store(&StoreName::try_new("local")?)
+    else {
+        anyhow::bail!("the unencrypted store must exist");
+    };
     assert_eq!(
         local_cfg.blob_dir,
         PathBuf::from("/tmp/myctx-cfg-test-blobs")
@@ -1239,21 +1239,25 @@ recipients = ["{pq}"]
     assert!(Config::from_toml_and_secrets(&pre_init_toml, store_test_secrets(&["myb2"])?).is_err());
 
     // Bootstrap mode (`keys --store myb2 init`) succeeds without DB/OAuth/identities/store_id
-    let boot = Config::from_toml_for_keys_init(&pre_init_toml, &store_name)?;
+    let boot = Config::from_toml_for_encrypted_keys_init(&pre_init_toml, &store_name)?;
     assert_eq!(boot.store_name, store_name);
-    assert!(boot.store.encryption.store_id.is_none());
-    assert!(boot.store.encryption.generations.is_empty());
+    let boot = boot.target.into_s3(&store_name)?;
+    assert!(boot.encryption.store_id.is_none());
+    assert!(boot.encryption.generations.is_empty());
     assert_eq!(
-        boot.store.credentials.access_key_id.as_ref().expose(),
+        boot.credentials.access_key_id.as_ref().expose(),
         "AKIAEXAMPLE"
     );
     assert_eq!(
-        boot.store.credentials.secret_access_key.as_ref().expose(),
+        boot.credentials.secret_access_key.as_ref().expose(),
         "SECRETEXAMPLE"
     );
 
     // Strict CLI loader rejects pre-init config
-    assert!(Config::from_toml_for_cli_with_env(&pre_init_toml, &store_name, |_| None).is_err());
+    assert!(
+        Config::from_toml_for_encrypted_cli_with_env(&pre_init_toml, &store_name, true, |_| None)
+            .is_err()
+    );
     Ok(())
 }
 
@@ -1372,9 +1376,6 @@ fn a_wrong_s3_login_is_refused(
 #[cfg(unix)]
 #[test]
 fn remote_only_verify_runtime_prereqs_skips_local_blob_dir() -> anyhow::Result<()> {
-    let dir = tempfile::Builder::new()
-        .prefix("lc-cfg-s3prereq-")
-        .tempdir()?;
     let pq = myctx_test_basics::test_pq_age_recipient(33)?;
     let sid = StoreId::now_v7().to_string();
     let toml = base_toml(&format!(
@@ -1386,19 +1387,10 @@ default_store = "myb2"
         s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &sid, &pq)
     ));
 
-    let mut cfg = Config::from_toml_and_secrets(&toml, store_test_secrets(&["myb2"])?)?;
-    // Point unused legacy blob_dir at an impossible path to prove remote-only skips local dir creation
-    cfg.files.blob_dir = dir.path().join("never-created-local-blob-dir");
-    assert!(cfg.files.plaintext_store().is_none());
+    let cfg = Config::from_toml_and_secrets(&toml, store_test_secrets(&["myb2"])?)?;
     assert_eq!(cfg.files.local_stores().count(), 0);
 
-    cfg.verify_runtime_prereqs()?;
-    assert!(
-        !cfg.files.blob_dir.exists(),
-        "remote-only S3 deployment must not create local blob_dir"
-    );
-
-    Ok(())
+    cfg.verify_runtime_prereqs()
 }
 
 #[test]
@@ -1548,24 +1540,20 @@ client_id = "lc"
     let fresh_cfg =
         Config::from_toml_and_secrets(&fresh_local_enc, store_test_secrets(&["local"])?)?;
     assert_eq!(fresh_cfg.files.default_store.as_str(), "local");
-    assert!(fresh_cfg.files.plaintext_store().is_none());
     let local_name = StoreName::try_new("local")?;
     let default_store_cfg = fresh_cfg
         .files
         .stores
         .get(&fresh_cfg.files.default_store)
         .context("default store")?;
-    assert!(matches!(default_store_cfg, StoreConfig::LocalEncrypted(_)));
+    assert!(matches!(
+        default_store_cfg,
+        StoreConfig::LocalEncrypted(local) if local.blob_dir == Path::new("/var/lib/myctx/blobs-enc")
+    ));
     assert!(default_store_cfg.encryption().is_some());
-    assert_eq!(
-        default_store_cfg.local_root(),
-        Some(Path::new("/var/lib/myctx/blobs-enc"))
-    );
     assert!(!default_store_cfg.is_plaintext());
     assert!(default_store_cfg.encryption().is_some());
     assert!(default_store_cfg.is_writable());
-    assert!(!default_store_cfg.supports_resumable_uploads());
-    assert!(fresh_cfg.files.local_encrypted_store(&local_name).is_some());
     assert!(fresh_cfg.files.s3_store(&local_name).is_none());
     assert_eq!(
         fresh_cfg.files.encrypted_stores(),
@@ -1613,11 +1601,6 @@ blob_dir = "/tmp/lc-mixed-cas"
     assert!(local_plaintext.is_plaintext());
     assert!(!local_plaintext.encryption().is_some());
     assert!(local_plaintext.is_writable());
-    assert!(!local_plaintext.supports_resumable_uploads());
-    assert_eq!(
-        local_plaintext.local_root(),
-        Some(Path::new("/tmp/lc-mixed-cas"))
-    );
     assert!(local_plaintext.encryption().is_none());
 
     let enc_ro = cfg
@@ -1627,7 +1610,6 @@ blob_dir = "/tmp/lc-mixed-cas"
     assert!(!enc_ro.is_plaintext());
     assert!(enc_ro.encryption().is_some());
     assert!(!enc_ro.is_writable());
-    assert!(!enc_ro.supports_resumable_uploads());
 
     let s3 = cfg
         .files
@@ -1636,8 +1618,6 @@ blob_dir = "/tmp/lc-mixed-cas"
     assert!(!s3.is_plaintext());
     assert!(s3.encryption().is_some());
     assert!(s3.is_writable());
-    assert!(s3.supports_resumable_uploads());
-    assert!(s3.local_root().is_none());
 
     let local_list: Vec<(&str, &Path, bool)> = cfg
         .files
@@ -1673,7 +1653,6 @@ blob_dir = "/tmp/lc-mixed-cas"
             .count(),
         1
     );
-    assert_eq!(cfg.files.local_encrypted_store_names().len(), 2);
 
     // 3. Reject legacy-read-only LocalEncrypted as default_store
     let ro_default = format!(
@@ -1780,7 +1759,7 @@ fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> an
                 local_enc_store_block("local_enc", "/tmp/lc-overflow", &sid, &pq, "pq-required")
             )),
             store_test_secrets(&["local_enc"])?,
-            Some("LCB2 maximum"),
+            Some("at most 4503599626321920 for an encrypted store, not 9223372036854775807"),
         ),
         (
             "missing age identities in strict mode",
@@ -2039,7 +2018,7 @@ fn each_command_loads_only_the_private_keys_that_it_needs() -> anyhow::Result<()
     let s3_cli = Config::from_toml_for_encrypted_cli_with_env(&strict_toml, &myb2, true, lookup)?;
     assert!(matches!(s3_cli.target, EncryptedStoreCliTarget::S3(_)));
 
-    // Pre-init LocalEncrypted bootstrap loader for `keys init` and `keys inspect` and `local-qualify`
+    // Pre-init LocalEncrypted bootstrap loader for `keys init` and `local-qualify`
     let pre_init_toml = format!(
         "[files]\ndefault_store = \"local_enc\"\n\
          [files.stores.local_enc]\ntype = \"local\"\nblob_dir = \"/tmp/lc-pre-init-enc\"\n\
@@ -2052,12 +2031,6 @@ fn each_command_loads_only_the_private_keys_that_it_needs() -> anyhow::Result<()
         EncryptedStoreCliTarget::Local(_)
     ));
     assert!(init_bundle.target.encryption().store_id.is_none());
-
-    let inspect_bundle = Config::from_toml_for_encrypted_inspect(&pre_init_toml, &local_enc)?;
-    assert!(matches!(
-        inspect_bundle.target,
-        EncryptedStoreCliTarget::Local(_)
-    ));
 
     let qual = Config::from_toml_for_local_qualify(&pre_init_toml, &local_enc)?;
     assert!(qual.is_encrypted);

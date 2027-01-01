@@ -366,7 +366,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             Ok(())
         }
         KeysAction::DrainUploads(drain_args) => {
-            let bundle = Config::load_s3_store_for_cli_no_identities(&store_name).with_context(
+            let store = Config::load_s3_store_for_cli_no_identities(&store_name).with_context(
                 || {
                     format!(
                         "`keys drain-uploads` is only supported for S3 stores (store {store_name:?} is not type = \"s3\")"
@@ -380,7 +380,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             };
             let db_url = resolve_owner_database_url(drain_args.db.database_url.as_ref())?;
             let pool = connect_same_version(&db_url).await?;
-            let report = run_keys_drain_uploads(&bundle, &pool, gen_filter).await;
+            let report = run_keys_drain_uploads(&store_name, &store, &pool, gen_filter).await;
             pool.close().await;
 
             let report = report?;

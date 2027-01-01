@@ -689,18 +689,20 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 &recipients
             )
         );
-        let b2_cli_g123 = Config::from_toml_for_cli_with_env(
+        let b2_cli_g123 = Config::from_toml_for_encrypted_cli_with_env(
             &b2_toml_g123,
             &myb2_name,
+            true,
             |v| match v {
                 "MYCTX_STORE_MYB2_IDENTITIES" => Some(id_srv_str.clone()),
                 _ => None,
             },
         )?;
+        let b2_settings = b2_cli_g123.target.into_s3(&myb2_name)?;
         let s3_b2_g123 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
-            stores::s3_store(&b2_cli_g123.store, &b2_cli_g123.files)?,
-            &b2_cli_g123.store.credentials,
+            stores::s3_store(&b2_settings, &b2_cli_g123.files)?,
+            &b2_settings.credentials,
             &parsed_srv,
         )
         .await?;
@@ -761,7 +763,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         // - `completing` (published) -> reconciled to `published`, S3 object preserved
         // - `object_committed` (unpublished) -> `aborted`, S3 object deleted
         // - `open` -> `aborted`, S3 multipart upload aborted
-        let drain_rep = run_keys_drain_uploads(&b2_cli_g123, &context_pool, Some(GenerationId::FIRST)).await?;
+        let drain_rep = run_keys_drain_uploads(&myb2_name, &b2_settings, &context_pool, Some(GenerationId::FIRST)).await?;
         assert_eq!(drain_rep.inspected, 4);
         assert_eq!(drain_rep.reconciled_published, 2);
         assert_eq!(drain_rep.aborted, 2);

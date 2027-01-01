@@ -34,7 +34,8 @@ pub use decrypt_file::{
 pub use encrypt_file::{ContentsSummary, Lcb2Encryptor, encrypt_lcb2_bytes};
 pub use footer::{AuthenticatedLcb2Footer, EncryptedFileInfo, open_lcb2_footer};
 pub use sizes::{
-    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_chunks, lcb2_ciphertext_len,
+    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
+    lcb2_chunks, lcb2_ciphertext_len,
 };
 pub use store_keys::{
     KeyFileContents, KeyFileError, MAX_KEY_FILE_BYTES, MAX_STORE_RECIPIENTS, RecoveryKey,

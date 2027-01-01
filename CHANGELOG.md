@@ -128,6 +128,7 @@
   - If a program of yours reads these answers, they no longer have `store_name`, `chunks_per_part`, `plaintext_bytes`, `ciphertext_bytes` and `external_uri`, and the status of an upload in parts no longer has `created_at` and `updated_at`.
   - `/api/me` no longer has `single_shot_enabled`. It was always true, because the server does not start if the store for new files is read-only.
 - **If the storage lost an upload, or its settings changed during the upload, the error says to start a new one, or to ask for a new link.** Errors about a file that is too large, and the page of an upload link, show sizes from 1 GiB in GB.
+- **If `max_blob_bytes` under `[files]` is larger than the encryption allows, the error names the largest number that it allows.** An S3 provider can allow less, and then the error names its limit.
 - **The web API needs `expected_revision` with `replace_file_id`,** as assistants already did. The console always sends it.
 - **`myctx sync-connected-accounts` refuses to run when `enabled = false` turns connected accounts off.** Before, it still imported.
 - **`myctx sync-connected-accounts` no longer fails because of a Paperless server.** It now leaves out what finds nothing on its own. Before, it saved an error at each connected Paperless server.

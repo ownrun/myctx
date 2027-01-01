@@ -16,7 +16,7 @@ use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::maintenance::{add_generation, init_keys};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_config::stores;
-use myctx_config::{Config, EncryptedStoreCliConfig, EncryptedStoreCliTarget};
+use myctx_config::{Config, EncryptedStoreCliConfig, EncryptedStoreCliTarget, StoreConfig};
 use myctx_test_basics::TestTempDir;
 use myctx_test_database::{begin_role_tx, isolated, replace_db_and_creds};
 use myctx_test_server::fixtures::{
@@ -181,10 +181,10 @@ prefix = "prod"
             let readable = restored(&dir.join("readable/sha256"))?;
             let first_copy = readable.join(&hash[..2]).join(&hash[2..4]).join(&hash);
             assert_eq!(fs::read(first_copy)?, b"migrated");
-            let mut local = files
-                .local_encrypted_store(&name)
-                .context("missing restored store")?
-                .clone();
+            let Some(StoreConfig::LocalEncrypted(local)) = files.store(&name) else {
+                anyhow::bail!("missing restored store");
+            };
+            let mut local = local.clone();
             local.blob_dir = restored(&local.blob_dir)?;
             let mut tmp = fs::DirBuilder::new();
             #[cfg(unix)]
@@ -197,7 +197,7 @@ prefix = "prod"
             let bundle = EncryptedStoreCliConfig {
                 store_name: name.clone(),
                 files,
-                target: EncryptedStoreCliTarget::Local(Box::new(local)),
+                target: EncryptedStoreCliTarget::Local(local),
                 identities: None,
             };
             let store = stores::open_encrypted_store(&bundle, &identities).await?;

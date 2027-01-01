@@ -39,9 +39,8 @@ pub use files::{
     DEFAULT_MULTIPART_SESSION_TTL, DEFAULT_S3_CONNECT_TIMEOUT,
     DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES, DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
     DEFAULT_S3_REQUEST_TIMEOUT, DEFAULT_UPLOAD_CUTOFF_BYTES, EncryptedStoreBootstrapConfig,
-    EncryptedStoreCliConfig, EncryptedStoreCliTarget, EncryptionMode, FilesConfig,
-    GenerationConfig, LocalEncryptedConfig, LocalPlaintextConfig, LocalStoreQualifyConfig,
-    RecipientPolicy, S3SseMode, S3StoreBootstrapConfig, S3StoreCliConfig, S3StoreConfig,
+    EncryptedStoreCliConfig, EncryptedStoreCliTarget, FilesConfig, LocalEncryptedConfig,
+    LocalPlaintextConfig, LocalStoreQualifyConfig, RecipientPolicy, S3SseMode, S3StoreConfig,
     StoreConfig, StoreEncryptionConfig,
 };
 pub use limits::{FreshAuthTtl, InitialMessages, PollInterval, PoolConnections};
@@ -340,33 +339,23 @@ impl Config {
     pub fn load_from_env() -> Result<Self> {
         refuse_old_variables()?;
         let raw = Self::read_raw()?;
-        Self::resolve(raw, FilesValidationMode::Strict, |files| {
+        Self::resolve(raw, |files| {
             RuntimeSecrets::load_from_env_for_stores(&files.encrypted_stores())
         })
     }
 
     pub fn from_toml_and_secrets(toml_str: &str, secrets: RuntimeSecrets) -> Result<Self> {
         let raw: RawConfig = parse_toml(toml_str).context("failed to parse config.toml")?;
-        Self::resolve(raw, FilesValidationMode::Strict, |_| Ok(secrets))
-    }
-
-    /// Parse and validate `config.toml` in bootstrap mode (permitting encrypted stores without `store_id` / `generations`).
-    pub fn from_toml_and_secrets_bootstrap(
-        toml_str: &str,
-        secrets: RuntimeSecrets,
-    ) -> Result<Self> {
-        let raw: RawConfig = parse_toml(toml_str).context("failed to parse config.toml")?;
-        Self::resolve(raw, FilesValidationMode::Bootstrap, |_| Ok(secrets))
+        Self::resolve(raw, |_| Ok(secrets))
     }
 
     fn resolve(
         raw: RawConfig,
-        files_mode: FilesValidationMode,
         load_secrets: impl FnOnce(&FilesConfig) -> Result<RuntimeSecrets>,
     ) -> Result<Self> {
         let server = resolve_raw_server(raw.server)?;
         let auth = resolve_raw_auth(raw.auth)?;
-        let files = resolve_raw_files(raw.files, files_mode)?;
+        let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;
         let secrets = load_secrets(&files)?;
         let cfg = Self {
             server,
@@ -378,20 +367,12 @@ impl Config {
             quotas: raw.quotas,
             secrets,
         };
-        cfg.validate_with_store_policy(
-            files_mode,
-            files_mode == FilesValidationMode::Strict,
-            None,
-        )?;
+        cfg.validate(true, None)?;
         Ok(cfg)
     }
 
-    fn validate_with_store_policy(
-        &self,
-        files_mode: FilesValidationMode,
-        require_identities: bool,
-        target_store: Option<&StoreName>,
-    ) -> Result<()> {
+    /// `target_store` is the only store that needs its private keys. Without it, all of them do.
+    fn validate(&self, require_identities: bool, target_store: Option<&StoreName>) -> Result<()> {
         let connections = self.server.db_max_connections.into_inner();
         let file_connections = self.server.db_file_pool_connections.into_inner();
         if connections.saturating_add(file_connections) > 20 {
@@ -408,7 +389,7 @@ impl Config {
             );
         }
 
-        if files_mode == FilesValidationMode::Strict && require_identities {
+        if require_identities {
             self.files.encrypted_stores().into_keys().try_for_each(|name| {
                 if let Some(filter) = target_store
                     && &name != filter

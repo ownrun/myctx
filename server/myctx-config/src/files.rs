@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
-use myctx_blobs::lcb2_ciphertext_len;
-use myctx_blobs::options::MAX_STORE_RECIPIENTS;
 use myctx_blobs::options::{
-    S3AccessKeyId, S3Credentials, S3Limits, S3SecretAccessKey, S3SessionToken, max_chunks_per_part,
+    MAX_STORE_RECIPIENTS, PinnedGeneration, S3AccessKeyId, S3Credentials, S3Limits,
+    S3SecretAccessKey, S3SessionToken, max_chunks_per_part,
 };
+use myctx_blobs::{LCB2_MAX_PLAINTEXT_BYTES, lcb2_ciphertext_len};
 use myctx_types::{
     GenerationCommitment, GenerationId, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
 };
@@ -94,10 +94,10 @@ pub enum S3SseMode {
     Aes256,
 }
 
-/// Application encryption mode for an encrypted store (`"encrypted"` only; `"none"` remains reserved).
+/// The setting `mode` is required, so that a later version can add another one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum EncryptionMode {
+enum EncryptionMode {
     Encrypted,
 }
 
@@ -120,17 +120,9 @@ impl RecipientPolicy {
     }
 }
 
-/// Single pinned generation entry in `[files.stores.<name>.encryption].generations`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GenerationConfig {
-    pub id: GenerationId,
-    pub commitment: GenerationCommitment,
-}
-
 /// Application-layer encryption settings for an encrypted blob store (`[files.stores.<name>.encryption]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreEncryptionConfig {
-    pub mode: EncryptionMode,
     /// Immutable UUIDv7 cryptographic domain (`Some` in strict mode; optional in `keys init` bootstrap mode).
     pub store_id: Option<StoreId>,
     pub recipient_policy: RecipientPolicy,
@@ -139,7 +131,7 @@ pub struct StoreEncryptionConfig {
     /// Durable monotonic lower bound for next allocated generation (`Some` in strict mode; optional in bootstrap mode).
     pub min_next_gen: Option<u32>,
     /// The generations that are accepted, each with the commitment of its key.
-    pub generations: Vec<GenerationConfig>,
+    pub generations: Vec<PinnedGeneration>,
     /// Public `age` recipients (`1..=16` entries; never mixed classical + PQ).
     pub recipients: Vec<AgeRecipient>,
 }
@@ -231,15 +223,6 @@ impl StoreConfig {
         }
     }
 
-    /// Return the local filesystem root directory if this store is backed by local disk (`LocalPlaintext` or `LocalEncrypted`).
-    pub fn local_root(&self) -> Option<&Path> {
-        match self {
-            Self::LocalPlaintext(local) => Some(local.blob_dir.as_path()),
-            Self::LocalEncrypted(local) => Some(local.blob_dir.as_path()),
-            Self::S3Encrypted(_) => None,
-        }
-    }
-
     /// Whether this is the store that keeps files unencrypted, with references `blob:sha256/*`.
     pub fn is_plaintext(&self) -> bool {
         matches!(self, Self::LocalPlaintext(_))
@@ -250,11 +233,6 @@ impl StoreConfig {
         !self
             .encryption()
             .is_some_and(|e| e.recipient_policy == RecipientPolicy::LegacyReadOnly)
-    }
-
-    /// Return `true` iff this store supports resumable multipart uploads (`S3Encrypted` and writable in Phases 0-2).
-    pub fn supports_resumable_uploads(&self) -> bool {
-        matches!(self, Self::S3Encrypted(_)) && self.is_writable()
     }
 }
 
@@ -417,8 +395,6 @@ impl Default for RawFilesConfig {
 
 #[derive(Debug, Clone)]
 pub struct FilesConfig {
-    /// Local filesystem blob directory when a `type = "local"` store is configured (backwards-compatible field).
-    pub blob_dir: PathBuf,
     /// Target store name for all new uploads (defaults to `"local"` when omitted).
     pub default_store: StoreName,
     /// All configured named stores (`1..=N`), ordered deterministically by `StoreName`.
@@ -440,14 +416,6 @@ pub struct FilesConfig {
 }
 
 impl FilesConfig {
-    /// Return the single configured legacy `LocalPlaintext` store, if any.
-    pub fn plaintext_store(&self) -> Option<(&StoreName, &LocalPlaintextConfig)> {
-        self.stores.iter().find_map(|(name, cfg)| match cfg {
-            StoreConfig::LocalPlaintext(local) => Some((name, local)),
-            StoreConfig::LocalEncrypted(_) | StoreConfig::S3Encrypted(_) => None,
-        })
-    }
-
     /// Iterate all local filesystem stores (`LocalPlaintext` and `LocalEncrypted`) in deterministic order,
     /// yielding `(store_name, blob_dir, is_encrypted)`.
     pub fn local_stores(&self) -> impl Iterator<Item = (&StoreName, &Path, bool)> {
@@ -479,23 +447,6 @@ impl FilesConfig {
             .collect()
     }
 
-    /// Look up a configured `LocalEncrypted` store by `StoreName`.
-    pub fn local_encrypted_store(&self, name: &StoreName) -> Option<&LocalEncryptedConfig> {
-        match self.stores.get(name) {
-            Some(StoreConfig::LocalEncrypted(local)) => Some(local.as_ref()),
-            _ => None,
-        }
-    }
-
-    /// Return all configured `LocalEncrypted` store names in deterministic order.
-    pub fn local_encrypted_store_names(&self) -> Vec<StoreName> {
-        self.stores
-            .iter()
-            .filter(|(_, cfg)| matches!(cfg, StoreConfig::LocalEncrypted(_)))
-            .map(|(name, _)| name.clone())
-            .collect()
-    }
-
     /// Look up a configured `S3Encrypted` store by `StoreName`.
     pub fn s3_store(&self, name: &StoreName) -> Option<&S3StoreConfig> {
         match self.stores.get(name) {
@@ -506,7 +457,7 @@ impl FilesConfig {
 
     /// Validate that no configured stores share a `store_id` across `LocalEncrypted` + `S3Encrypted`,
     /// have overlapping S3 `(canonical_endpoint, bucket, prefix)` namespaces, or have equal/nested
-    /// local `blob_dir` paths (Stage 1).
+    /// local `blob_dir` paths.
     pub fn validate_store_namespaces(&self) -> Result<()> {
         validate_store_namespaces(&self.stores)
     }
@@ -520,24 +471,6 @@ pub enum FilesValidationMode {
     /// Bootstrap mode (`keys --store <name> init`): permits `store_id`, `active_gen`,
     /// `min_next_gen`, and `generations` to be omitted before generation 1 is initialized.
     Bootstrap,
-}
-
-/// Bootstrap bundle loaded for `myctx keys --store <name> init` on an S3 store without requiring DB/OAuth secrets.
-#[derive(Debug, Clone)]
-pub struct S3StoreBootstrapConfig {
-    pub store_name: StoreName,
-    pub files: FilesConfig,
-    pub store: S3StoreConfig,
-}
-
-/// Strictly validated S3 store bundle loaded for S3-only CLI commands (`keys drain-uploads`, etc.)
-/// without requiring DB or OAuth secrets.
-#[derive(Debug, Clone)]
-pub struct S3StoreCliConfig {
-    pub store_name: StoreName,
-    pub files: FilesConfig,
-    pub store: S3StoreConfig,
-    pub identities: Option<AgeIdentities>,
 }
 
 /// Backend-specific target for an encrypted-store CLI operation (`LocalEncrypted` or `S3Encrypted`).
@@ -594,7 +527,6 @@ pub struct EncryptedStoreCliConfig {
 #[derive(Debug, Clone)]
 pub struct LocalStoreQualifyConfig {
     pub store_name: StoreName,
-    pub files: FilesConfig,
     pub blob_dir: PathBuf,
     pub is_encrypted: bool,
 }
@@ -680,7 +612,7 @@ fn normalize_lexical_path(path: &Path) -> PathBuf {
     }
 }
 
-/// Resolve a local `blob_dir` for Stage 1 namespace overlap validation:
+/// Resolve a local `blob_dir` to see if it overlaps with another one:
 /// canonicalize directly if it exists; otherwise normalize lexical components (`.`, `..`, trailing
 /// slashes), canonicalize the deepest existing ancestor, and re-append the remaining tail.
 fn resolve_local_path_for_overlap(path: &Path) -> PathBuf {
@@ -745,7 +677,7 @@ fn local_paths_overlap(a: &Path, b: &Path) -> bool {
 fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Result<()> {
     // 1. Global store_id uniqueness across ALL encrypted stores (LocalEncrypted + S3Encrypted).
     let mut seen_store_ids: HashMap<StoreId, &StoreName> = HashMap::new();
-    let mut s3_entries: Vec<(&StoreName, &S3StoreConfig, String)> = Vec::new();
+    let mut s3_entries: Vec<(&StoreName, &S3StoreConfig, &str)> = Vec::new();
     let mut local_entries: Vec<(&StoreName, &Path, PathBuf)> = Vec::new();
 
     stores.iter().try_for_each(|(name, cfg)| {
@@ -760,17 +692,7 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
 
         match cfg {
             StoreConfig::S3Encrypted(s3) => {
-                let label = format!("files.stores.{name}");
-                let canonical = canonicalize_s3_endpoint(
-                    s3.canonical_endpoint(),
-                    s3.allow_insecure_http,
-                    &label,
-                )?;
-                s3_entries.push((
-                    name,
-                    s3.as_ref(),
-                    canonical.as_str().trim_end_matches('/').to_string(),
-                ));
+                s3_entries.push((name, s3.as_ref(), s3.canonical_endpoint()));
             }
             StoreConfig::LocalPlaintext(local) => {
                 let resolved = resolve_local_path_for_overlap(&local.blob_dir);
@@ -803,7 +725,7 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
         })
     })?;
 
-    // 3. Stage 1 local directory overlap check across all LocalPlaintext and LocalEncrypted stores.
+    // 3. Local directory overlap check across all LocalPlaintext and LocalEncrypted stores.
     local_entries.iter().enumerate().try_for_each(|(idx, (name_a, raw_a, resolved_a))| {
         local_entries[idx + 1..].iter().try_for_each(|(name_b, raw_b, resolved_b)| {
             if local_paths_overlap(resolved_a, resolved_b) {
@@ -908,7 +830,7 @@ fn validate_store_encryption(
             )
         })?;
         max_gen_id = Some(max_gen_id.map_or(g.id, |m| m.max(g.id)));
-        generations.push(GenerationConfig { id, commitment });
+        generations.push(PinnedGeneration { id, commitment });
         anyhow::Ok(())
     })?;
 
@@ -956,14 +878,22 @@ fn validate_store_encryption(
         }
     }
 
+    // There is only one mode, so nobody has to know it.
+    let EncryptionMode::Encrypted = raw.mode;
     Ok(StoreEncryptionConfig {
-        mode: raw.mode,
         store_id,
         recipient_policy: raw.recipient_policy,
         active_gen,
         min_next_gen: raw.min_next_gen,
         generations,
         recipients,
+    })
+}
+
+/// How many bytes the largest file that the settings allow has in an encrypted store.
+fn largest_encrypted_file(max_blob_bytes: u64) -> Result<u64> {
+    lcb2_ciphertext_len(max_blob_bytes).with_context(|| {
+        format!("files.max_blob_bytes must be at most {LCB2_MAX_PLAINTEXT_BYTES} for an encrypted store, not {max_blob_bytes}")
     })
 }
 
@@ -984,7 +914,6 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
     }
 
     let mut stores: BTreeMap<StoreName, StoreConfig> = BTreeMap::new();
-    let mut local_plaintext_blob_dir: Option<PathBuf> = None;
 
     match raw.stores {
         None => {
@@ -994,7 +923,6 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
             if blob_dir.as_os_str().is_empty() {
                 anyhow::bail!("files.blob_dir must not be empty");
             }
-            local_plaintext_blob_dir = Some(blob_dir.clone());
             stores.insert(
                 local_name,
                 StoreConfig::LocalPlaintext(LocalPlaintextConfig { blob_dir }),
@@ -1032,7 +960,6 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                         if blob_dir.as_os_str().is_empty() {
                             anyhow::bail!("{label}.blob_dir must not be empty");
                         }
-                        local_plaintext_blob_dir = Some(blob_dir.clone());
                         stores.insert(name, StoreConfig::LocalPlaintext(LocalPlaintextConfig { blob_dir }));
                     }
                     RawStoreConfig::Local {
@@ -1052,11 +979,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                             );
                         }
                         let encryption = validate_store_encryption(raw_encryption, &label, mode)?;
-                        if lcb2_ciphertext_len(max_blob_bytes).is_none() {
-                            anyhow::bail!(
-                                "files.max_blob_bytes ({max_blob_bytes}) exceeds LCB2 maximum representable plaintext size"
-                            );
-                        }
+                        largest_encrypted_file(max_blob_bytes)?;
                         stores.insert(
                             name,
                             StoreConfig::LocalEncrypted(Box::new(LocalEncryptedConfig {
@@ -1175,14 +1098,10 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                             );
                         }
 
-                        let Some(max_ct_len) = lcb2_ciphertext_len(max_blob_bytes) else {
-                            anyhow::bail!(
-                                "files.max_blob_bytes ({max_blob_bytes}) exceeds LCB2 maximum representable plaintext size"
-                            );
-                        };
+                        let max_ct_len = largest_encrypted_file(max_blob_bytes)?;
                         if max_ct_len > s3.provider_max_object_bytes {
                             anyhow::bail!(
-                                "LCB2 ciphertext size for files.max_blob_bytes ({max_ct_len} B) exceeds {label}.provider_max_object_bytes ({} B)",
+                                "a file of files.max_blob_bytes ({max_blob_bytes}) has {max_ct_len} bytes once it is encrypted, but {label}.provider_max_object_bytes allows at most {}",
                                 s3.provider_max_object_bytes
                             );
                         }
@@ -1195,7 +1114,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
         }
     }
 
-    // Enforce global store_id uniqueness, non-overlapping S3 namespaces, and Stage 1 local path overlap.
+    // No two stores may have the same store_id, overlapping S3 prefixes or overlapping local folders.
     validate_store_namespaces(&stores)?;
 
     let default_store = match raw.default_store {
@@ -1228,15 +1147,6 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
         );
     }
 
-    let compat_blob_dir = local_plaintext_blob_dir
-        .or_else(|| {
-            stores
-                .get(&default_store)
-                .and_then(StoreConfig::local_root)
-                .map(Path::to_path_buf)
-        })
-        .unwrap_or_else(default_blob_dir);
-
     if raw.inline_threshold_bytes > 0 {
         tracing::warn!(
             "files.inline_threshold_bytes is ignored: every upload goes to the default store"
@@ -1244,7 +1154,6 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
     }
 
     Ok(FilesConfig {
-        blob_dir: compat_blob_dir,
         default_store,
         stores,
         max_blob_bytes: raw.max_blob_bytes,
