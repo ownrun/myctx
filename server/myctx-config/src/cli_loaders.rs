@@ -163,7 +163,7 @@ impl Config {
     }
 
     /// Load a local store (`LocalPlaintext` or `LocalEncrypted`) in bootstrap mode for `myctx local-qualify --store <name>`.
-    /// Works pre-init and post-init without requiring DB URLs, OAuth signing keys, S3 credentials, or `age` identities.
+    /// Works pre-init and post-init without DB URLs, OAuth signing keys or `age` identities.
     pub fn load_for_local_qualify(store_name: &StoreName) -> Result<LocalStoreQualifyConfig> {
         let toml_str = Self::read_config_toml()?.contents;
         Self::from_toml_for_local_qualify(&toml_str, store_name)
