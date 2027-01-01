@@ -78,7 +78,7 @@ async fn try_search(
         .transpose()
         .map_err(|e| unavailable("configuration", None, &e))
         .ok()?;
-    let trusted = default.is_some_and(|p| p.accepts_protected_inputs());
+    let trusted = default.is_some_and(|p| p.is_trusted_local());
     times.outcome = Some("readiness_error");
     let started = Instant::now();
     let ready = ready_model(database, caller, default_key, trusted, q.clone()).await;
@@ -90,7 +90,7 @@ async fn try_search(
     times.outcome = Some("profile_unavailable");
     times.profile = Some(name.clone());
     let provider = profiles.get(name.as_str()).filter(|p| {
-        p.model_key().as_ref() == Ok(model.key()) && p.accepts_protected_inputs() == model.trusted()
+        p.model_key().as_ref() == Ok(model.key()) && p.is_trusted_local() == model.trusted()
     });
     let Some(provider) = provider else {
         unavailable(
