@@ -1,6 +1,6 @@
 # Encrypt the config, and bring its key at each start
 
-**Proposed.** It replaces [the two keys of 0019](0019-standalone-files.md#keys).
+**Accepted.** It replaces [the two keys of 0019](0019-standalone-files.md#keys). Nothing of it is built yet. [Building it](#building) says in which order it comes.
 
 ## 1. Why
 
@@ -12,7 +12,7 @@ Whoever does not fear that can keep a plain `config.toml`.
 
 **The main key opens only the encrypted part of `config.toml`. All other keys and passwords are in that part,** also a key of its own for each encrypted file store.
 
-A person keeps a copy of the main key offline. [Management commands](#commands) need the same key, and use the same login to the database as the server.
+A person keeps a copy of the main key offline. [Management commands](#commands) need the same key.
 
 <a name="ways"></a>
 
@@ -229,7 +229,7 @@ ssh -T server docker compose run --rm -T myctx users list --key-file /dev/stdin 
 - **The option names a file, never the key itself,** because other users can see the options of a running program.
 - **`--key-file` means the main key everywhere.** `myctx recover-blob` has this name today for the key file of a store. There only `--gen-file` stays, which it knows already. The old use fails and names the new one, because people need this command in an emergency.
 - **The command forgets the key when it ends.**
-- **A command uses `server.db_url`, like the server.** So there is no second password for the database. That needs one login for both, which is a decision of its own.
+- **Which login to the database a command uses is not part of this decision.** Today it is the one of the owner, from `DATABASE_URL`.
 - **Updates need the key too.** In the third way, `myctx db migrate` waits for somebody who brings it.
 
 **The encryption protects, not the option.** Root can catch the key while a command runs. Somebody who took over the running myctx may be able to do that too. They have the secrets of the config already, but the key also opens older copies of it. So after such a case, replace it.
@@ -423,13 +423,13 @@ With a plain config, the disk also opens everything that is on it.
 
 <a name="beside"></a>
 
-**These also have to leave the disk:** the passwords of the installer with `RAUTHY_KEY`, and the dump, S3 keys and password of the backup. If the database is on another machine, the backup also has a login that reads all of it.
+**These also have to leave the disk:** the login of the database owner if it has a password, the passwords of the installer with `RAUTHY_KEY`, and the dump, S3 keys and password of the backup. If the database is on another machine, the backup also has a login that reads all of it.
 
 **Ordinary notes are still readable in the database.** A later decision will protect them further. What that changes in the search has to be decided there.
 
 ## 4. Alternatives
 
-- **A second key only for management, with a part of its own.** Then a server that somebody took over cannot find a stronger login in the config. But with [one login](#commands) there is no stronger login, and a person would have two keys to keep.
+- **A second key only for management, with a part of its own.** Then the login of the database owner could be in the config too, and the server could not open it. But a person would have two keys to keep.
 - **The main key also opens the database and the stores, as today.** Then whoever starts myctx has the key to all sensitive records, although the start needs only the config.
 - **A sealed key in the database, as today.** It can get a new main key without encrypting the data again. But after a leak, the data has to be encrypted again anyway.
 - **Names for the secrets,** such as `{ secret_name = "database" }`. Somebody can mistype a name, mix up two or take it for the secret.
@@ -464,8 +464,10 @@ A new main key does not open older backups. So keep the old one as long as you k
 - **Sensitive records are off until a person proves that they can recover them.** They run one command with their copy of the main key, or with their copy of the database key if the config is plain. It opens the config, compares the ID and turns them on. This checks more than today. A database that already has such records keeps them on.
 - **If the main key leaks together with a copy of the config,** all in the list has to change, and each encrypted store needs a new files key.
 - **In the third way, myctx stays down after a restart** until somebody sends the main key. Also after a crash.
-- **The daily clean-up moves to the worker,** because nobody is there each day to bring the key for a service of its own. The decision about one login covers it.
+- **The daily clean-up moves to the worker,** because nobody is there each day to bring the key for a service of its own. 0019 refused that, so it needs a decision of its own. Until then, the third way has no clean-up.
 - **The key keeper and the page for the restore key,** which 0019 proposes, wait for a new proposal.
+
+<a name="building"></a>
 
 ## 6. Building it
 
@@ -473,7 +475,7 @@ A new main key does not open older backups. So keep the old one as long as you k
 2. Waiting at `unlock_listen`, the transport key and the command that shows its public half. Tests cover a key that is not encrypted, one for another server, a server and a worker that make the transport key at the same time, and a backup without it.
 3. The database key, which is the data key of today. [Below](#move) is how it moves.
 4. The store keys, which is step 5 of 0024, also with `{ file = "..." }`. Each store seals its files key again, without the old main key and the restore key. A `legacy-read-only` store cannot do that. It keeps its old key until `myctx migrate-blobs` has moved its files.
-5. `--key-file` for all commands. The one login and the clean-up in the worker come before it.
+5. `--key-file` for all commands. The clean-up in the worker, after its own decision.
 6. The [guide for a second machine](../operations/key-from-another-machine.md), which has its steps already, and the pages about containers, restoring, swap and the TPM. The page about backups says that the main key is not in them.
 
 <a name="move"></a>

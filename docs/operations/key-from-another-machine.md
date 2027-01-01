@@ -1,6 +1,6 @@
 # Start myctx with a key from a second machine
 
-**Not built yet.** This guide uses what [decision 0025](../decisions/0025-key-from-outside.md) proposes: the encrypted config, the main key and [the two endpoints](../decisions/0025-key-from-outside.md#endpoints) that take it.
+**Not built yet.** This guide uses what [decision 0025](../decisions/0025-key-from-outside.md) describes: the encrypted config, the main key and [the two endpoints](../decisions/0025-key-from-outside.md#endpoints) that take it.
 
 **This protects copies of the disk. It does not protect a running server.**
 

@@ -23,7 +23,7 @@ The settings of the server are in `config.toml`, but its secrets are not. Each o
 - **The main key stays outside.** The backup has `config.toml` and the database, and the main key opens what is encrypted in that database.
 - **The database owner has its own login.** `DATABASE_URL` and the passwords of the setup are not settings of the server.
 
-**The next step is an encrypted part in this file,** which [0025](0025-key-from-outside.md) proposes. Then the key for the database is in that part too. One file with everything in it is what makes that simple.
+**The next step is an encrypted part in this file,** which [0025](0025-key-from-outside.md) decides. Then the key for the database is in that part too. One file with everything in it is what makes that simple.
 
 ## 3. Alternatives
 
@@ -45,4 +45,4 @@ Each step is a pull request of its own:
 2. The secrets of sign-in providers and of token introspection. This is built.
 3. The keys of S3 stores. This is built.
 4. The address of the database. This is built.
-5. The private keys of encrypted file stores. **Open:** in plain text, a backup would have them next to the files that they open. So this step waits for the encrypted part that [0025](0025-key-from-outside.md) proposes, unless we decide otherwise.
+5. The private keys of encrypted file stores. **Open:** in plain text, a backup would have them next to the files that they open. So this step waits for the encrypted part of [0025](0025-key-from-outside.md).
