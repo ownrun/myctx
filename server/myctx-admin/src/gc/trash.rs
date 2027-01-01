@@ -4,21 +4,21 @@ use sqlx::{Executor as _, PgPool};
 
 /// What left the trash. A record goes with all its versions, so `versions` counts only the others.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Removed {
-    pub records: i64,
-    pub versions: i64,
+pub(super) struct Removed {
+    pub(super) records: i64,
+    pub(super) versions: i64,
 }
 
 /// What [`empty_trash`] would remove, and the stored contents that nothing would use after it.
 #[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
-pub struct Overdue {
-    pub records: i64,
-    pub versions: i64,
-    pub contents: i64,
-    pub bytes: i64,
+pub(super) struct Overdue {
+    pub(super) records: i64,
+    pub(super) versions: i64,
+    pub(super) contents: i64,
+    pub(super) bytes: i64,
 }
 
-pub async fn overdue(pool: &PgPool) -> Result<Overdue> {
+pub(super) async fn overdue(pool: &PgPool) -> Result<Overdue> {
     sqlx::query_as(
         "WITH due AS MATERIALIZED (
            SELECT v.id, v.checksum, coalesce(r.purge_at <= now(), false) AS whole
@@ -38,7 +38,7 @@ pub async fn overdue(pool: &PgPool) -> Result<Overdue> {
     .context("failed to count what is overdue in the trash")
 }
 
-pub async fn empty_trash(pool: &PgPool) -> Result<Removed> {
+pub(super) async fn empty_trash(pool: &PgPool) -> Result<Removed> {
     let mut removed = Removed::default();
     loop {
         let (records, versions): (i32, i32) = sqlx::query_as("SELECT * FROM context.purge_trash()")

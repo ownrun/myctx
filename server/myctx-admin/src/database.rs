@@ -15,8 +15,10 @@ use sqlx::{PgPool, Row};
 use zeroize::Zeroizing;
 
 use crate::data_key::{KeyArgs, RestoreRecipientArg, add_restore_key, cmd_key, key_for_upgrade};
+use crate::database::provision::{BootstrapArgs, cmd_bootstrap};
 use crate::owner::assert_owner;
-use crate::provision::{BootstrapArgs, cmd_bootstrap};
+
+mod provision;
 
 #[derive(Subcommand)]
 pub enum DbCommand {
@@ -68,7 +70,7 @@ impl DbCommand {
             Self::Status(arg) => with_owner_pool(arg.database_url.as_ref(), cmd_status).await,
             Self::Check(arg) => with_owner_pool(arg.database_url.as_ref(), cmd_check).await,
             Self::Revert(args) => {
-                with_owner_pool(args.database_url.as_ref(), async |pool| {
+                with_owner_pool(args.database.database_url.as_ref(), async |pool| {
                     cmd_revert(pool, &args).await
                 })
                 .await
@@ -77,7 +79,7 @@ impl DbCommand {
     }
 }
 
-#[derive(Debug, Clone, Args)]
+#[derive(Debug, Clone, Default, Args)]
 pub struct DatabaseUrlArg {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
@@ -94,9 +96,8 @@ pub struct MigrateArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct SearchLanguagesArgs {
-    /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
-    #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
-    pub database_url: Option<SecretText>,
+    #[command(flatten)]
+    pub database: DatabaseUrlArg,
     /// Replace the search languages with this comma-separated list of PostgreSQL text search
     /// configurations and reindex every document (pass an empty value for unstemmed matching only)
     #[arg(long, value_delimiter = ',')]
@@ -105,9 +106,8 @@ pub struct SearchLanguagesArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct RevertArgs {
-    /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
-    #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
-    pub database_url: Option<SecretText>,
+    #[command(flatten)]
+    pub database: DatabaseUrlArg,
     /// Number of most-recently applied migrations to revert (default: 1; conflicts with --to)
     #[arg(long, conflicts_with = "to")]
     pub steps: Option<usize>,
@@ -209,7 +209,7 @@ pub async fn cmd_migrate(pool: &PgPool, restore: &RestoreRecipientArg) -> Result
 }
 
 pub async fn run_search_languages_cmd(args: SearchLanguagesArgs) -> Result<()> {
-    with_owner_pool(args.database_url.as_ref(), async |pool| {
+    with_owner_pool(args.database.database_url.as_ref(), async |pool| {
         check_version(pool).await?;
         cmd_search_languages(pool, &args).await
     })
@@ -295,7 +295,7 @@ async fn cmd_status(pool: &PgPool) -> Result<()> {
 }
 
 /// Compute `(target_version, versions_to_revert_desc)` from ascending applied versions.
-pub(super) fn plan_revert(
+fn plan_revert(
     applied_versions_asc: &[i64],
     steps: Option<usize>,
     to: Option<i64>,
@@ -498,6 +498,40 @@ mod tests {
         check_hidden(&read::<RevertArgs>(&[])?);
         check_hidden(&read::<UsersArgs>(&["list"])?);
         check_hidden(&read::<OwnershipArgs>(&["orphans"])?);
+        Ok(())
+    }
+
+    #[test]
+    fn plan_revert_calculates_target_and_validates_inputs() -> Result<()> {
+        let applied = vec![101, 102, 103];
+
+        assert_eq!(plan_revert(&applied, None, None)?, (102, vec![103]));
+        assert_eq!(plan_revert(&applied, Some(2), None)?, (101, vec![103, 102]));
+        assert_eq!(
+            plan_revert(&applied, Some(3), None)?,
+            (0, vec![103, 102, 101])
+        );
+        assert_eq!(
+            plan_revert(&applied, Some(99), None)?,
+            (0, vec![103, 102, 101])
+        );
+        assert_eq!(
+            plan_revert(&applied, None, Some(101))?,
+            (101, vec![103, 102])
+        );
+        assert_eq!(plan_revert(&applied, None, Some(103))?, (103, Vec::new()));
+        assert_eq!(
+            plan_revert(&applied, None, Some(0))?,
+            (0, vec![103, 102, 101])
+        );
+        assert_eq!(plan_revert(&[], None, None)?, (0, Vec::new()));
+        assert_eq!(plan_revert(&[], None, Some(0))?, (0, Vec::new()));
+
+        assert!(plan_revert(&applied, Some(0), None).is_err());
+        assert!(plan_revert(&applied, None, Some(-1)).is_err());
+        assert!(plan_revert(&applied, None, Some(999)).is_err());
+        assert!(plan_revert(&[], None, Some(999)).is_err());
+        assert!(plan_revert(&applied, Some(1), Some(101)).is_err());
         Ok(())
     }
 }

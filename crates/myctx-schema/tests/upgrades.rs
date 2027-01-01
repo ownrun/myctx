@@ -178,7 +178,7 @@ async fn migrator_and_revert() -> Result<()> {
         cmd_search_languages(
             &ctx_pool,
             &SearchLanguagesArgs {
-                database_url: None,
+                database: Default::default(),
                 set: Some(vec!["english".to_string(), " german ".to_string()]),
             },
         )
@@ -193,7 +193,7 @@ async fn migrator_and_revert() -> Result<()> {
         cmd_search_languages(
             &ctx_pool,
             &SearchLanguagesArgs {
-                database_url: None,
+                database: Default::default(),
                 set: Some(vec![String::new()]),
             },
         )
@@ -208,7 +208,7 @@ async fn migrator_and_revert() -> Result<()> {
             cmd_search_languages(
                 &ctx_pool,
                 &SearchLanguagesArgs {
-                    database_url: None,
+                    database: Default::default(),
                     set: Some(vec!["no_such_configuration".to_string()]),
                 },
             )
@@ -220,7 +220,7 @@ async fn migrator_and_revert() -> Result<()> {
         let revert_err = cmd_revert(
             &ctx_pool,
             &RevertArgs {
-                database_url: None,
+                database: Default::default(),
                 steps: None,
                 to: Some(0),
                 dry_run: false,
@@ -328,7 +328,7 @@ async fn an_upgrade_refuses_a_database_from_before_v0_2_0() -> Result<()> {
         db.create_user("ana").await?;
         let back_to = async |version: i64| {
             let args = RevertArgs {
-                database_url: None,
+                database: Default::default(),
                 steps: None,
                 to: Some(version),
                 dry_run: false,
@@ -378,7 +378,7 @@ async fn an_upgrade_keeps_the_places_of_the_mailboxes() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let to_columns = RevertArgs {
-            database_url: None,
+            database: Default::default(),
             steps: None,
             to: Some(20270104000001),
             dry_run: false,
@@ -425,7 +425,7 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let to_before = RevertArgs {
-            database_url: None,
+            database: Default::default(),
             steps: None,
             to: Some(BEFORE),
             dry_run: false,
@@ -597,7 +597,7 @@ async fn the_present_state_of_each_file_becomes_a_version() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let to_before = RevertArgs {
-            database_url: None,
+            database: Default::default(),
             steps: None,
             to: Some(BEFORE),
             dry_run: false,
@@ -726,7 +726,7 @@ async fn an_archived_sensitive_file_opens_for_nobody_new_after_an_upgrade() -> R
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let to_before = RevertArgs {
-            database_url: None,
+            database: Default::default(),
             steps: None,
             to: Some(BEFORE),
             dry_run: false,
@@ -832,7 +832,7 @@ async fn an_old_row_of_a_key_does_not_block_it_after_an_upgrade() -> Result<()> 
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let to_before = RevertArgs {
-            database_url: None,
+            database: Default::default(),
             steps: None,
             to: Some(20270107000002),
             dry_run: false,
@@ -898,7 +898,7 @@ async fn an_assistant_never_gets_more_with_one_level() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let to_two_levels = RevertArgs {
-            database_url: None,
+            database: Default::default(),
             steps: None,
             to: Some(20270104000001),
             dry_run: false,
@@ -1032,7 +1032,7 @@ async fn the_older_server_gets_no_request_for_connected_accounts_or_passwords() 
         .await?;
         for (to, left) in [(20270111000001, 3), (20270109000001, 1)] {
             let before = RevertArgs {
-                database_url: None,
+                database: Default::default(),
                 steps: None,
                 to: Some(to),
                 dry_run: false,
@@ -1077,7 +1077,7 @@ async fn the_older_server_gets_no_request_for_a_secret() -> Result<()> {
         .execute(&owner)
         .await?;
         let before = RevertArgs {
-            database_url: None,
+            database: Default::default(),
             steps: None,
             to: Some(20270113000001),
             dry_run: false,
@@ -1108,7 +1108,7 @@ async fn new_names_for_connected_accounts_keep_every_row() -> Result<()> {
         let owner = connect_owner(db).await?;
         let to = async |version| {
             let args = RevertArgs {
-                database_url: None,
+                database: Default::default(),
                 steps: None,
                 to: Some(version),
                 dry_run: false,
@@ -1173,7 +1173,7 @@ async fn an_old_account_waits_until_the_person_knows_about_changes() -> Result<(
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let before = RevertArgs {
-            database_url: None,
+            database: Default::default(),
             steps: None,
             to: Some(20270122000001),
             dry_run: false,
@@ -1227,7 +1227,7 @@ async fn the_switches_become_a_setting_of_each_account() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let before = RevertArgs {
-            database_url: None,
+            database: Default::default(),
             steps: None,
             to: Some(20270116000001),
             dry_run: false,
@@ -1307,7 +1307,7 @@ async fn requests_of_the_old_rules_end() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let before = RevertArgs {
-            database_url: None,
+            database: Default::default(),
             steps: None,
             to: Some(20270106000001),
             dry_run: false,
@@ -1373,7 +1373,7 @@ async fn older_entries_name_no_assistant() -> Result<()> {
         owner.execute(change).await?;
         assert_eq!(named().await?, [4]);
         let before = RevertArgs {
-            database_url: None,
+            database: Default::default(),
             steps: None,
             to: Some(20270108000001),
             dry_run: false,
@@ -1396,7 +1396,7 @@ async fn names_show_what_they_hid_after_an_upgrade() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let before = RevertArgs {
-            database_url: None,
+            database: Default::default(),
             steps: None,
             to: Some(20270113000001),
             dry_run: false,
@@ -1578,7 +1578,7 @@ async fn an_entry_about_missing_contents_stops_the_way_back() -> Result<()> {
         db.prepare().await?;
         let owner = connect_owner(db).await?;
         let to_before = RevertArgs {
-            database_url: None,
+            database: Default::default(),
             steps: None,
             to: Some(20270116000001),
             dry_run: false,

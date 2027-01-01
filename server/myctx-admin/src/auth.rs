@@ -336,7 +336,7 @@ pub async fn list_user_identities(
     .fetch_all(pool)
     .await?;
 
-    let documents = rows
+    let identities = rows
         .into_iter()
         .map(|r| UserIdentityListItem {
             issuer: r.get("issuer"),
@@ -348,7 +348,7 @@ pub async fn list_user_identities(
             last_login_at: r.opt_timestamp("last_login_at"),
         })
         .collect();
-    Ok((target.id, target.username, documents))
+    Ok((target.id, target.username, identities))
 }
 
 pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<()> {

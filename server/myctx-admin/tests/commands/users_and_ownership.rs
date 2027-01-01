@@ -24,7 +24,7 @@ use myctx_database::{Caller, Database, ServiceError, TokenHash};
 use myctx_test_database::begin_role_tx;
 use myctx_test_server::fixtures::TestServer;
 use myctx_test_server::mocks::mock_connectors;
-use myctx_types::{AccountAccess, ConnectorKind, EffectiveScopes, RecordKind, UserId};
+use myctx_types::{AccountAccess, AclRole, ConnectorKind, EffectiveScopes, RecordKind, UserId};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -497,7 +497,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         },
     )
     .await?;
-    assert_eq!(tc.new_role, "owner");
+    assert_eq!(tc.new_role, AclRole::Owner);
     let circle_audit_after_1: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.circle_members'",
     )
@@ -518,7 +518,12 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         },
     )
     .await?;
-    assert_eq!(tc_noop.previous_role.as_deref(), Some("owner"));
+    assert_eq!(tc_noop.previous_role, Some(AclRole::Owner));
+    let shown = serde_json::to_value(&tc_noop)?;
+    assert_eq!(
+        (&shown["previous_role"], &shown["new_role"]),
+        (&"owner".into(), &"owner".into())
+    );
     let circle_audit_after_2: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.circle_members'",
     )
@@ -544,7 +549,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         },
     )
     .await?;
-    assert_eq!(ti.new_role, "owner");
+    assert_eq!(ti.new_role, AclRole::Owner);
     let document_audit_after_1: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.record_members' AND record_id = $1",
     )
@@ -565,7 +570,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         },
     )
     .await?;
-    assert_eq!(ti_noop.previous_role.as_deref(), Some("owner"));
+    assert_eq!(ti_noop.previous_role, Some(AclRole::Owner));
     let document_audit_after_2: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.record_members' AND record_id = $1",
     )
@@ -584,7 +589,10 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         dry_run: false,
     };
     let file = ownership_transfer_document(&ctx_pool, &transfer(shared_file_id)).await?;
-    assert_eq!((file.resource_kind, file.new_role), ("file", "owner"));
+    assert_eq!(
+        (file.resource_kind, file.new_role),
+        ("file", AclRole::Owner)
+    );
     let refused = ownership_transfer_document(&ctx_pool, &transfer(deleted_circle_id)).await;
     assert!(refused.is_err_and(|e| e.to_string().contains("in the trash")));
 

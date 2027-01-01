@@ -1784,7 +1784,7 @@ async fn the_way_back_waits_for_an_upgrade_and_then_keeps_to_its_plan() -> Resul
             .await?;
         let owner = connect(&DatabaseUrl::try_new(db.owner_url.as_str().into())?).await?;
         let last_one = RevertArgs {
-            database_url: None,
+            database: Default::default(),
             steps: None,
             to: None,
             dry_run: false,
