@@ -1,8 +1,9 @@
 //! `myctx gc` removes for good what is overdue in the trash, and only that.
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_test_basics::TestTempDir;
 use myctx_test_database::{begin_role_tx, isolated};
@@ -16,6 +17,9 @@ const SAMPLED: &str =
     "SELECT coalesce(string_agg(tablename || '.' || attname, ' ' ORDER BY tablename, attname), '')
     FROM pg_stats WHERE schemaname IN ('context', 'mcp')
     AND concat_ws(' ', most_common_vals, histogram_bounds, most_common_elems) LIKE '%zqgone%'";
+
+const A_TOKEN: &str =
+    "\n[embeddings.profiles.default]\nprovider='bge-m3'\nhost='novita'\ntoken='DEMO-token'\n";
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
@@ -97,6 +101,16 @@ async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
             dry.contains("2 records and 1 earlier versions of others. Nothing else uses 2 of their stored contents (9 bytes)"),
             "{dry}"
         );
+        // All commands that read the contents of several stores load the settings in the same way.
+        let path = dir.join("config.toml");
+        fs::write(&path, format!("{toml}{A_TOKEN}"))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+        let from_file = ("MYCTX_CONFIG", path.to_str().context("path")?);
+        let open = Some("everybody on this machine can use the file");
+        cli_with(db, &[from_file], &["gc-blobs"], open)?;
+        let old = ("MYCTX_S3_ACCESS_KEY_ID_FILE", "/key");
+        let moved = Some("MYCTX_S3_ACCESS_KEY_ID_FILE is no longer read");
+        cli_with(db, &[from_file, old], &["gc-blobs"], moved)?;
         // The old command leaves the trash alone.
         run(&[&["gc-blobs"][..], &at_once].concat())?;
         run(&[&["gc", "--only", "contents"][..], &at_once].concat())?;

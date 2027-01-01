@@ -10,7 +10,7 @@ use crate::answers::{
     CompletedPart, DeleteObjectError, DeleteObjectsOutput, ListObjectsV2Output, S3ListedObject,
 };
 use crate::error::S3Error;
-use crate::etag::normalize_etag;
+use crate::etag::ETag;
 
 #[derive(Serialize)]
 #[serde(rename = "CompleteMultipartUpload")]
@@ -118,7 +118,7 @@ pub fn build_complete_multipart_xml(parts: &[CompletedPart]) -> Result<Bytes, S3
             .iter()
             .map(|p| CompletePartXml {
                 part_number: p.part_number,
-                etag: &p.etag,
+                etag: p.etag.as_ref(),
             })
             .collect(),
     };
@@ -148,7 +148,6 @@ pub fn try_parse_s3_xml_error(
     if status == StatusCode::PRECONDITION_FAILED || code == "PreconditionFailed" {
         return Some(S3Error::PreconditionFailed {
             status: status_u16,
-            code,
             message,
         });
     }
@@ -160,7 +159,7 @@ pub fn try_parse_s3_xml_error(
     }
     Some(S3Error::HttpStatus {
         status: status_u16,
-        code,
+        code: Some(code),
         message,
         retry_after,
     })
@@ -177,9 +176,9 @@ pub fn parse_initiate_multipart_upload_xml(xml: &str) -> Result<String, S3Error>
     Ok(trimmed.to_string())
 }
 
-pub fn parse_complete_multipart_xml(xml: &str) -> Result<String, S3Error> {
+pub fn parse_complete_multipart_xml(xml: &str) -> Result<ETag, S3Error> {
     let parsed: CompleteMultipartUploadResultXml = quick_xml::de::from_str(xml)?;
-    normalize_etag(&parsed.etag)
+    Ok(ETag::try_new(parsed.etag)?)
 }
 
 pub fn parse_list_objects_v2_xml(xml: &str) -> Result<ListObjectsV2Output, S3Error> {
@@ -294,7 +293,7 @@ mod tests {
         assert!(matches!(
             parsed_err,
             Some(S3Error::HttpStatus { status: 200, ref code, ref message, .. })
-                if code == "InternalError" && message == "try again"
+                if code.as_deref() == Some("InternalError") && message == "try again"
         ));
 
         // Interleaved <Deleted> and <Error> in <DeleteResult> (requires overlapped-lists)
@@ -308,7 +307,7 @@ mod tests {
         // XML encoders escape entities cleanly
         let cmp_xml = build_complete_multipart_xml(&[CompletedPart {
             part_number: 1,
-            etag: "\"etag\"".to_string(),
+            etag: "etag".parse()?,
         }])?;
         assert_eq!(
             std::str::from_utf8(&cmp_xml)?,

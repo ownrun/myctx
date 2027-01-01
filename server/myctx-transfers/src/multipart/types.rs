@@ -320,7 +320,7 @@ pub fn parse_completed_parts(
             })?;
             Ok(CompletedPart {
                 part_number,
-                etag: row.get("etag"),
+                etag: row.validated("etag")?,
             })
         })
         .collect()

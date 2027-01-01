@@ -253,19 +253,15 @@ pub async fn run_gc_blobs_with_options(
                     PreparedGcStore::LocalEncrypted(Box::new(gc_store))
                 }
                 StoreConfig::S3Encrypted(s3_cfg) => {
-                    let creds = config.secrets.s3_credentials(store_name).with_context(|| {
-                        format!(
-                            "gc-blobs missing S3 credentials for configured store {store_name:?}"
-                        )
-                    })?;
                     // S3EncryptedGcStore requires ONLY S3 credentials -- zero `age` private decryption identities.
-                    let gc_store =
-                        S3EncryptedGcStore::open(store_name.clone(), s3_location(s3_cfg), creds)
-                            .with_context(|| {
-                                format!(
-                                    "gc-blobs failed initializing S3 GC handle for {store_name:?}"
-                                )
-                            })?;
+                    let gc_store = S3EncryptedGcStore::open(
+                        store_name.clone(),
+                        s3_location(s3_cfg),
+                        &s3_cfg.credentials,
+                    )
+                    .with_context(|| {
+                        format!("gc-blobs failed initializing S3 GC handle for {store_name:?}")
+                    })?;
                     PreparedGcStore::S3Encrypted(Box::new(gc_store))
                 }
             };

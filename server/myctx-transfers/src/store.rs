@@ -19,6 +19,11 @@ pub struct FileStore(Arc<dyn BlobStore>);
 pub struct Staged(pub(crate) BlobPutResult);
 
 impl Staged {
+    /// What the database notes about it.
+    pub fn stored(&self) -> &BlobPutResult {
+        &self.0
+    }
+
     pub fn blob_ref(&self) -> &BlobRef {
         &self.0.blob_ref
     }

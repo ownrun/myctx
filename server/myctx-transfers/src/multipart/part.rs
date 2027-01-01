@@ -512,7 +512,7 @@ impl FileTransfers {
         )
         .bind(upload_id.as_uuid())
         .bind(part_number as i32)
-        .bind(&uploaded.stored.completed.etag)
+        .bind(uploaded.stored.completed.etag.as_ref())
         .bind(expected_pt_i64)
         .bind(expected_ct_i64)
         .execute(&mut *commit_tx)

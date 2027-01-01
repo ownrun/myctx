@@ -116,7 +116,7 @@ async fn resolve_enabled_user_id(
 
 /// Load `context.whoami()` inside an active RLS user transaction.
 /// Fails closed with `UserDisabled` when `username` is `NULL` (e.g. account disabled concurrently under `READ COMMITTED`).
-pub async fn load_whoami(tx: &mut UserTx) -> Result<WhoamiRow, ServiceError> {
+pub(crate) async fn load_whoami(tx: &mut UserTx) -> Result<WhoamiRow, ServiceError> {
     let row = sqlx::query("SELECT user_id, username, allowed_spaces FROM context.whoami()")
         .fetch_one(&mut **tx)
         .await
@@ -132,7 +132,7 @@ pub async fn load_whoami(tx: &mut UserTx) -> Result<WhoamiRow, ServiceError> {
 }
 
 /// What the person lets this assistant do with ordinary records without asking. Its scopes can allow less.
-pub async fn load_my_level(tx: &mut UserTx) -> Result<RecordLevel, ServiceError> {
+pub(crate) async fn load_my_level(tx: &mut UserTx) -> Result<RecordLevel, ServiceError> {
     sqlx::query("SELECT ('{find,read,edit}'::text[])[context.agent_level()] AS level")
         .fetch_one(&mut **tx)
         .await
@@ -156,7 +156,7 @@ pub async fn only_selected(
     only_selected_in_tx(&mut pools.begin_read_tx(caller).await?).await
 }
 
-pub async fn only_selected_in_tx(tx: &mut UserTx) -> Result<bool, ServiceError> {
+pub(crate) async fn only_selected_in_tx(tx: &mut UserTx) -> Result<bool, ServiceError> {
     sqlx::query_scalar("SELECT NOT context.agent_allows_circle(NULL::text)")
         .fetch_one(&mut **tx)
         .await
@@ -189,7 +189,7 @@ pub async fn load_my_circles(tx: &mut UserTx) -> Result<Vec<MyCircleRow>, Servic
 }
 
 /// Load direct member and circle ACL rows for a document.
-pub async fn load_document_acl_rows(
+pub(crate) async fn load_document_acl_rows(
     tx: &mut UserTx,
     document_id: RecordUuid,
     order: MemberOrder,

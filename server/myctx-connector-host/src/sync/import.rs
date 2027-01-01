@@ -11,6 +11,7 @@ use myctx_database::access::sharing::has_readers_outside;
 use myctx_database::connected_accounts::audit::ConnectedAccountAuditAction;
 use myctx_database::connected_accounts::import_stats::{ConnectedAccountImportStats, import_stats};
 use myctx_database::connected_accounts::triage::deleted_imports_in_tx;
+use myctx_database::records::files::contents::add_blob;
 use myctx_database::records::imports::{
     ImportLink, ImportUpdate, ImportedFile, ImportedMessage, NewImport, SavedImport, UpdatedImport,
     add_import, attach_import, check_may_import, find_import, has_new_messages, may_add_files,
@@ -22,7 +23,6 @@ use myctx_database::{RowEntityUuid, from_sqlx};
 use myctx_hidden_text::mark_hidden;
 use myctx_sealing::Keys;
 use myctx_transfers::Staged;
-use myctx_transfers::upload::add_blob;
 use myctx_types::{
     ConnectedAccountItem, ConnectedAccountUuid, ConnectorKind, ExternalKey,
     MAX_THREAD_IMPORT_MESSAGES, RecordLevel, RecordPrefix, RecordText, RecordUuid, SpaceName,
@@ -753,7 +753,7 @@ pub(super) async fn add_file_contents(
     let mut blobs: Vec<_> = files.iter().filter_map(|file| file.blob.as_ref()).collect();
     blobs.sort_by(|a, b| a.sha256_hex().as_str().cmp(b.sha256_hex().as_str()));
     for blob in blobs {
-        add_blob(tx, blob).await?;
+        add_blob(tx, blob.stored()).await?;
     }
     Ok(())
 }
@@ -936,7 +936,7 @@ mod tests {
                 Ok(pools.begin_write_tx(&caller).await?)
             };
             let mut upload = begin(mom).await?;
-            add_blob(&mut upload, &uploaded_scan).await?;
+            add_blob(&mut upload, uploaded_scan.stored()).await?;
             let mut import = begin(dad).await?;
             let (uploaded, imported) = tokio::time::timeout(Duration::from_secs(20), async {
                 tokio::join!(

@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
-use myctx_blobs::options::{S3AccessKeyId, S3Credentials, S3SecretAccessKey};
 use myctx_secret::SecretText;
 use myctx_types::{AuthScope, StoreId, StoreName};
 use rstest::rstest;
@@ -14,7 +13,7 @@ use super::*;
 use crate::files::local_paths_overlap_with_case;
 use crate::limits::ProviderPartBytes;
 use crate::secrets::{
-    find_main_key, load_runtime_secrets_with, missing_main_key_file_with, resolve_all_store_secrets,
+    find_all_store_identities, find_main_key, load_runtime_secrets_with, missing_main_key_file_with,
 };
 
 /// A file as the server requires it. Returns its path.
@@ -54,7 +53,7 @@ fn minimal_secrets() -> RuntimeSecrets {
     RuntimeSecrets {
         db_url: "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
         main_key: None,
-        store_secrets: HashMap::new(),
+        store_identities: HashMap::new(),
     }
 }
 
@@ -247,11 +246,15 @@ client_id = "lc"
 }
 
 /// `client` goes into `[auth.provider]` and `external` into `[auth.external_as]`.
-fn auth_with(client: &str, external: &str) -> Result<AuthConfig> {
-    let toml = base_toml(external).replace(
+fn toml_with(client: &str, external: &str) -> String {
+    base_toml(external).replace(
         "client_id = \"myctx-console\"",
         &format!("client_id = \"myctx-console\"\n{client}"),
-    );
+    )
+}
+
+fn auth_with(client: &str, external: &str) -> Result<AuthConfig> {
+    let toml = toml_with(client, external);
     Ok(Config::from_toml_and_secrets(&toml, minimal_secrets())?.auth)
 }
 
@@ -289,9 +292,13 @@ fn each_client_has_its_own_secret() -> Result<()> {
     "client_auth = \"client_secret_basic\"\nclient_secret = 7341",
     "invalid auth.provider.client_secret: must be a text in quotes"
 )]
+#[case::number_above_64_bits(
+    "client_auth = \"client_secret_basic\"\nclient_secret = 73417341734173417341734",
+    "invalid auth.provider.client_secret: must be a text in quotes"
+)]
 #[case::old_setting(
     "client_auth = \"client_secret_basic\"\nclient_secret_env = \"DEMO_VARIABLE\"",
-    "Put the secret itself into auth.provider.client_secret and remove auth.provider.client_secret_env"
+    "Put the secret itself into auth.provider.client_secret and remove auth.provider.client_secret_env and its variable or its file"
 )]
 fn a_wrong_client_secret_is_refused(#[case] client: &str, #[case] reason: &str) -> Result<()> {
     refused_without_the_secret(auth_with(client, ""), reason)
@@ -720,21 +727,14 @@ required_scopes = ["context:read"]
     )
 }
 
-fn s3_test_secrets(stores: &[&str]) -> anyhow::Result<RuntimeSecrets> {
+/// Each of these stores is encrypted and has a private key.
+fn store_test_secrets(stores: &[&str]) -> anyhow::Result<RuntimeSecrets> {
     let mut secrets = minimal_secrets();
     stores.iter().try_for_each(|name| {
-        let store_name = StoreName::try_new(*name)?;
-        secrets.store_secrets.insert(
-            store_name,
-            StoreSecrets {
-                s3: Some(S3Credentials {
-                    access_key_id: S3AccessKeyId::new("AKIAEXAMPLE".into()),
-                    secret_access_key: S3SecretAccessKey::new("SECRETEXAMPLE".into()),
-                    session_token: None,
-                }),
-                identities: Some(test_identities()?),
-            },
-        );
+        let keys = test_identities()?;
+        secrets
+            .store_identities
+            .insert(StoreName::try_new(*name)?, keys);
         anyhow::Ok(())
     })?;
     Ok(secrets)
@@ -753,6 +753,8 @@ fn s3_store_block(
         r#"
 [files.stores.{name}]
 type = "s3"
+access_key_id = "AKIAEXAMPLE"
+secret_access_key = "SECRETEXAMPLE"
 endpoint = "{endpoint}"
 region = "us-west-004"
 bucket = "{bucket}"
@@ -797,7 +799,6 @@ blob_dir = "/tmp/myctx-cfg-test-blobs"
         local_cfg.blob_dir,
         PathBuf::from("/tmp/myctx-cfg-test-blobs")
     );
-    assert!(cfg.files.s3_store_names().is_empty());
 
     // Reject mixing legacy top-level blob_dir with [files.stores]
     let conflicting = base_toml(
@@ -875,7 +876,7 @@ blob_dir = "/var/lib/myctx/blobs"
         ),
     ));
 
-    let cfg = Config::from_toml_and_secrets(&toml, s3_test_secrets(&["myb2", "my_r2"])?)?;
+    let cfg = Config::from_toml_and_secrets(&toml, store_test_secrets(&["myb2", "my_r2"])?)?;
     assert_eq!(cfg.files.default_store.as_str(), "myb2");
     assert_eq!(cfg.files.stores.len(), 3);
     let myb2_name = StoreName::try_new("myb2")?;
@@ -918,6 +919,8 @@ type = "local"
 blob_dir = "/tmp/local"
 [files.stores.myb2]
 type = "s3"
+access_key_id = "AKIAEXAMPLE"
+secret_access_key = "SECRETEXAMPLE"
 endpoint = "https://s3.example.com"
 region = "us-east-1"
 bucket = "my-bucket"
@@ -932,7 +935,7 @@ recipients = ["{pq}", "{classical}"]
 "#
     ));
     assert!(
-        Config::from_toml_and_secrets(&mixed, s3_test_secrets(&["myb2"])?)
+        Config::from_toml_and_secrets(&mixed, store_test_secrets(&["myb2"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("must not mix"))
     );
@@ -944,6 +947,8 @@ recipients = ["{pq}", "{classical}"]
 default_store = "myb2"
 [files.stores.myb2]
 type = "s3"
+access_key_id = "AKIAEXAMPLE"
+secret_access_key = "SECRETEXAMPLE"
 endpoint = "https://s3.example.com"
 region = "us-east-1"
 bucket = "my-bucket"
@@ -958,7 +963,7 @@ recipients = ["{classical}"]
 "#
     ));
     assert!(
-        Config::from_toml_and_secrets(&classical_under_pq, s3_test_secrets(&["myb2"])?)
+        Config::from_toml_and_secrets(&classical_under_pq, store_test_secrets(&["myb2"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("pq-required"))
     );
@@ -970,6 +975,8 @@ recipients = ["{classical}"]
 default_store = "old_s3"
 [files.stores.old_s3]
 type = "s3"
+access_key_id = "AKIAEXAMPLE"
+secret_access_key = "SECRETEXAMPLE"
 endpoint = "https://s3.example.com"
 region = "us-east-1"
 bucket = "my-bucket"
@@ -984,7 +991,7 @@ recipients = ["{classical}"]
 "#
     ));
     assert!(
-        Config::from_toml_and_secrets(&legacy_as_writer, s3_test_secrets(&["old_s3"])?)
+        Config::from_toml_and_secrets(&legacy_as_writer, store_test_secrets(&["old_s3"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("legacy-read-only"))
     );
@@ -998,6 +1005,8 @@ type = "local"
 blob_dir = "/tmp/local"
 [files.stores.old_s3]
 type = "s3"
+access_key_id = "AKIAEXAMPLE"
+secret_access_key = "SECRETEXAMPLE"
 endpoint = "https://s3.example.com"
 region = "us-east-1"
 bucket = "my-bucket"
@@ -1012,7 +1021,7 @@ recipients = ["{classical}"]
 "#
     ));
     assert!(
-        Config::from_toml_and_secrets(&legacy_as_reader, s3_test_secrets(&["old_s3"])?).is_ok()
+        Config::from_toml_and_secrets(&legacy_as_reader, store_test_secrets(&["old_s3"])?).is_ok()
     );
 
     // 4. active_gen not in generations
@@ -1022,6 +1031,8 @@ recipients = ["{classical}"]
 default_store = "myb2"
 [files.stores.myb2]
 type = "s3"
+access_key_id = "AKIAEXAMPLE"
+secret_access_key = "SECRETEXAMPLE"
 endpoint = "https://s3.example.com"
 region = "us-east-1"
 bucket = "my-bucket"
@@ -1035,7 +1046,7 @@ recipients = ["{pq}"]
 "#
     ));
     assert!(
-        Config::from_toml_and_secrets(&missing_active, s3_test_secrets(&["myb2"])?)
+        Config::from_toml_and_secrets(&missing_active, store_test_secrets(&["myb2"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("active_gen (2) is not present"))
     );
@@ -1047,6 +1058,8 @@ recipients = ["{pq}"]
 default_store = "myb2"
 [files.stores.myb2]
 type = "s3"
+access_key_id = "AKIAEXAMPLE"
+secret_access_key = "SECRETEXAMPLE"
 endpoint = "https://s3.example.com"
 region = "us-east-1"
 bucket = "my-bucket"
@@ -1063,7 +1076,7 @@ recipients = ["{pq}"]
 "#
     ));
     assert!(
-        Config::from_toml_and_secrets(&bad_hwm, s3_test_secrets(&["myb2"])?)
+        Config::from_toml_and_secrets(&bad_hwm, store_test_secrets(&["myb2"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("min_next_gen (2)"))
     );
@@ -1078,7 +1091,7 @@ default_store = "myb2"
         s3_store_block("myb2", "http://minio.local:9000", "bkt", "prod", &sid, &pq)
     ));
     assert!(
-        Config::from_toml_and_secrets(&insecure, s3_test_secrets(&["myb2"])?)
+        Config::from_toml_and_secrets(&insecure, store_test_secrets(&["myb2"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("allow_insecure_http"))
     );
@@ -1090,6 +1103,8 @@ default_store = "myb2"
 default_store = "myb2"
 [files.stores.myb2]
 type = "s3"
+access_key_id = "AKIAEXAMPLE"
+secret_access_key = "SECRETEXAMPLE"
 endpoint = "https://s3.example.com"
 region = "us-east-1"
 bucket = "my-bucket"
@@ -1106,7 +1121,7 @@ recipients = ["{pq}"]
 "#
     ));
     assert!(
-        Config::from_toml_and_secrets(&dup_gen, s3_test_secrets(&["myb2"])?)
+        Config::from_toml_and_secrets(&dup_gen, store_test_secrets(&["myb2"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("duplicate generation id"))
     );
@@ -1181,7 +1196,7 @@ default_store = "store_a"
         s3_store_block("store_a", ep_a, bkt_a, pfx_a, &id_a, &pq),
         s3_store_block("store_b", ep_b, bkt_b, pfx_b, &id_b, &pq),
     ));
-    let res = Config::from_toml_and_secrets(&toml, s3_test_secrets(&["store_a", "store_b"])?);
+    let res = Config::from_toml_and_secrets(&toml, store_test_secrets(&["store_a", "store_b"])?);
     assert_eq!(res.is_ok(), allowed, "unexpected result: {res:?}");
     Ok(())
 }
@@ -1196,6 +1211,8 @@ default_store = "myb2"
 
 [files.stores.myb2]
 type = "s3"
+access_key_id = "AKIAEXAMPLE"
+secret_access_key = "SECRETEXAMPLE"
 endpoint = "https://s3.us-west-004.backblazeb2.com"
 region = "us-west-004"
 bucket = "myctx-blobs"
@@ -1211,124 +1228,118 @@ recipients = ["{pq}"]
     let store_name = StoreName::try_new("myb2")?;
 
     // Strict mode MUST fail before store_id / generations exist
-    assert!(Config::from_toml_and_secrets(&pre_init_toml, s3_test_secrets(&["myb2"])?).is_err());
+    assert!(Config::from_toml_and_secrets(&pre_init_toml, store_test_secrets(&["myb2"])?).is_err());
 
     // Bootstrap mode (`keys --store myb2 init`) succeeds without DB/OAuth/identities/store_id
-    let dir = tempfile::tempdir()?;
-    let s3_secret = secret_file(&dir, "s3_secret", "file-secret-wins\n")?;
-    let env_map: HashMap<&str, &str> = HashMap::from([
-        ("MYCTX_S3_ACCESS_KEY_ID", "AKIA-BOOT"),
-        ("MYCTX_S3_SECRET_ACCESS_KEY_FILE", s3_secret.as_str()),
-        ("MYCTX_S3_SECRET_ACCESS_KEY", "inline-should-lose"),
-    ]);
-    let boot = Config::from_toml_for_keys_init_with_env(&pre_init_toml, &store_name, |k| {
-        env_map.get(k).map(|v| (*v).to_string())
-    })?;
+    let boot = Config::from_toml_for_keys_init(&pre_init_toml, &store_name)?;
     assert_eq!(boot.store_name, store_name);
     assert!(boot.store.encryption.store_id.is_none());
     assert!(boot.store.encryption.generations.is_empty());
     assert_eq!(
-        boot.credentials.access_key_id.as_ref().expose(),
-        "AKIA-BOOT"
+        boot.store.credentials.access_key_id.as_ref().expose(),
+        "AKIAEXAMPLE"
     );
     assert_eq!(
-        boot.credentials.secret_access_key.as_ref().expose(),
-        "file-secret-wins"
+        boot.store.credentials.secret_access_key.as_ref().expose(),
+        "SECRETEXAMPLE"
     );
 
     // Strict CLI loader rejects pre-init config
-    assert!(
-        Config::from_toml_for_cli_with_env(&pre_init_toml, &store_name, |k| env_map
-            .get(k)
-            .map(|v| (*v).to_string()),)
-        .is_err()
-    );
+    assert!(Config::from_toml_for_cli_with_env(&pre_init_toml, &store_name, |_| None).is_err());
     Ok(())
 }
 
 #[test]
-fn store_secret_precedence_scoping_and_debug_redaction() -> anyhow::Result<()> {
+fn a_store_has_its_own_private_keys_before_the_shared_ones() -> anyhow::Result<()> {
     let myb2 = StoreName::try_new("myb2")?;
     let my_r2 = StoreName::try_new("my_r2")?;
 
     let dir = tempfile::tempdir()?;
-    let b2_ak = secret_file(&dir, "b2_ak", "b2-ak-from-file\n")?;
     let (b2_private, b2_public) = new_identity()?;
     let (shared_private, shared_public) = new_identity()?;
     let b2_id = secret_file(&dir, "b2_id", b2_private.as_ref().expose())?;
     let shared_id = secret_file(&dir, "shared_id", shared_private.as_ref().expose())?;
     let env_map: HashMap<&str, &str> = HashMap::from([
-        // Per-store FILE beats per-store inline
-        ("MYCTX_STORE_MYB2_ACCESS_KEY_ID_FILE", b2_ak.as_str()),
-        ("MYCTX_STORE_MYB2_ACCESS_KEY_ID", "b2-ak-inline"),
-        ("MYCTX_STORE_MYB2_SECRET_ACCESS_KEY", "b2-sk-inline"),
-        ("MYCTX_STORE_MYB2_SESSION_TOKEN", "b2-sts-token"),
         ("MYCTX_STORE_MYB2_IDENTITIES_FILE", b2_id.as_str()),
         ("MYCTX_STORE_MYB2_IDENTITIES", "inline-id-loses"),
-        // Unscoped S3 fallback (must NOT leak to my_r2 in multi-store mode)
-        ("MYCTX_S3_ACCESS_KEY_ID", "unscoped-ak"),
-        ("MYCTX_S3_SECRET_ACCESS_KEY", "unscoped-sk"),
-        // Shared identities fallback (applies to my_r2 because per-store is unset)
         ("MYCTX_BLOBS_IDENTITIES_FILE", shared_id.as_str()),
     ]);
     let lookup = |k: &str| env_map.get(k).map(|v| (*v).to_string());
 
-    // Multi-store mode
-    let s3_both = [myb2.clone(), my_r2.clone()];
-    let multi = resolve_all_store_secrets(&s3_both, &encrypted_stores(&[&myb2, &my_r2]), lookup)?;
-    let b2_sec = multi.get(&myb2).context("myb2 secrets")?;
-    let b2_s3 = b2_sec.s3.as_ref().context("myb2 s3 creds")?;
-    assert_eq!(b2_s3.access_key_id.as_ref().expose(), "b2-ak-from-file");
-    assert_eq!(b2_s3.secret_access_key.as_ref().expose(), "b2-sk-inline");
+    let mut secrets = minimal_secrets();
+    secrets.store_identities =
+        find_all_store_identities(&encrypted_stores(&[&myb2, &my_r2]), &lookup)?;
+    assert_eq!(public_keys(secrets.store_identities(&myb2))?, [b2_public]);
     assert_eq!(
-        b2_s3
-            .session_token
-            .as_ref()
-            .map(|token| token.as_ref().expose()),
-        Some("b2-sts-token")
+        public_keys(secrets.store_identities(&my_r2))?,
+        [shared_public]
     );
-    assert_eq!(public_keys(b2_sec.identities.as_ref())?, [b2_public]);
 
-    let r2_sec = multi.get(&my_r2).context("my_r2 secrets")?;
-    assert!(
-        r2_sec.s3.is_none(),
-        "unscoped MYCTX_S3_* must not leak in multi-S3 mode"
-    );
-    assert_eq!(public_keys(r2_sec.identities.as_ref())?, [shared_public]);
+    let shown = format!("{secrets:?}");
+    assert!(shown.contains("myb2") && shown.contains("[REDACTED]"));
+    [&b2_private, &shared_private]
+        .into_iter()
+        .for_each(|private| assert!(!shown.contains(private.as_ref().expose()), "{shown}"));
+    Ok(())
+}
 
-    // Single-store mode falls back to MYCTX_S3_* for my_r2
-    let single = resolve_all_store_secrets(
-        std::slice::from_ref(&my_r2),
-        &encrypted_stores(&[&my_r2]),
-        lookup,
+#[test]
+fn the_login_of_an_s3_store_is_read_and_not_shown() -> Result<()> {
+    let config = s3_store_changed(
+        "secret_access_key = \"SECRETEXAMPLE\"",
+        "secret_access_key = \"DEMO-secret\"\nsession_token = \"DEMO-session\"",
     )?;
-    let r2_single = single
-        .get(&my_r2)
-        .and_then(|s| s.s3.as_ref())
-        .context("single-store fallback")?;
-    assert_eq!(r2_single.access_key_id.as_ref().expose(), "unscoped-ak");
-    assert_eq!(r2_single.secret_access_key.as_ref().expose(), "unscoped-sk");
+    let store = config.files.s3_store(&StoreName::try_new("myb2")?);
+    let login = &store.context("no store")?.credentials;
+    assert_eq!(login.access_key_id.as_ref().expose(), "AKIAEXAMPLE");
+    assert_eq!(login.secret_access_key.as_ref().expose(), "DEMO-secret");
+    let session = login.session_token.as_ref().context("no session")?;
+    assert_eq!(session.as_ref().expose(), "DEMO-session");
+    let shown = format!("{config:?}");
+    assert!(!shown.contains("DEMO") && !shown.contains("AKIAEXAMPLE"));
+    Ok(())
+}
 
-    // Debug redaction check across RuntimeSecrets
-    let mut rt = minimal_secrets();
-    rt.store_secrets = multi;
-    let dbg = format!("{rt:?}");
-    [
-        "b2-ak-from-file",
-        "b2-sk-inline",
-        "b2-sts-token",
-        b2_private.as_ref().expose(),
-        shared_private.as_ref().expose(),
-    ]
-    .into_iter()
-    .for_each(|secret| {
-        assert!(
-            !dbg.contains(secret),
-            "secret {secret:?} leaked in Debug: {dbg}"
-        );
-    });
-    assert!(dbg.contains("myb2"));
-    assert!(dbg.contains("[REDACTED]"));
+#[rstest]
+#[case::no_id(
+    "access_key_id = \"AKIAEXAMPLE\"",
+    "",
+    "files.stores.myb2.access_key_id is missing"
+)]
+#[case::no_secret(
+    "secret_access_key = \"SECRETEXAMPLE\"",
+    "",
+    "files.stores.myb2.secret_access_key is missing"
+)]
+#[case::number(
+    "\"SECRETEXAMPLE\"",
+    "7341",
+    "invalid files.stores.myb2.secret_access_key: must be a text in quotes"
+)]
+#[case::white_space(
+    "\"SECRETEXAMPLE\"",
+    "\"DEMO-secret \"",
+    "invalid files.stores.myb2.secret_access_key: it has white space at the start or the end"
+)]
+#[case::empty_session(
+    "access_key_id",
+    "session_token = \"\"\naccess_key_id",
+    "invalid files.stores.myb2.session_token: it is empty"
+)]
+fn a_wrong_s3_login_is_refused(
+    #[case] from: &str,
+    #[case] to: &str,
+    #[case] reason: &str,
+) -> Result<()> {
+    let error = s3_store_changed(from, to)
+        .err()
+        .context("it was accepted")?;
+    let shown = format!("{error:#}");
+    assert!(shown.contains(reason), "{shown}");
+    assert!(
+        !shown.contains("DEMO") && !shown.contains("7341"),
+        "{shown}"
+    );
     Ok(())
 }
 
@@ -1349,21 +1360,7 @@ default_store = "myb2"
         s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &sid, &pq)
     ));
 
-    let store_name = StoreName::try_new("myb2")?;
-    let mut secrets = minimal_secrets();
-    secrets.store_secrets.insert(
-        store_name,
-        StoreSecrets {
-            s3: Some(S3Credentials {
-                access_key_id: S3AccessKeyId::new("AKIA-TEST".into()),
-                secret_access_key: S3SecretAccessKey::new("SK-TEST".into()),
-                session_token: None,
-            }),
-            identities: Some(test_identities()?),
-        },
-    );
-
-    let mut cfg = Config::from_toml_and_secrets(&toml, secrets)?;
+    let mut cfg = Config::from_toml_and_secrets(&toml, store_test_secrets(&["myb2"])?)?;
     // Point unused legacy blob_dir at an impossible path to prove remote-only skips local dir creation
     cfg.files.blob_dir = dir.path().join("never-created-local-blob-dir");
     assert!(cfg.files.plaintext_store().is_none());
@@ -1455,7 +1452,7 @@ max_proxied_chunks_per_part = 5115
         )
     ));
     assert!(
-        Config::from_toml_and_secrets(&over_r2, s3_test_secrets(&["my_r2"])?)
+        Config::from_toml_and_secrets(&over_r2, store_test_secrets(&["my_r2"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("provider ceiling"))
     );
@@ -1493,22 +1490,6 @@ recipients = [
     )
 }
 
-fn local_enc_test_secrets(stores: &[&str]) -> anyhow::Result<RuntimeSecrets> {
-    let mut secrets = minimal_secrets();
-    stores.iter().try_for_each(|name| {
-        let store_name = StoreName::try_new(*name)?;
-        secrets.store_secrets.insert(
-            store_name,
-            StoreSecrets {
-                s3: None,
-                identities: Some(test_identities()?),
-            },
-        );
-        anyhow::Ok(())
-    })?;
-    Ok(secrets)
-}
-
 #[test]
 fn local_encrypted_store_parses_capabilities_and_multiplicity() -> anyhow::Result<()> {
     let pq1 = myctx_test_basics::test_pq_age_recipient(51)?;
@@ -1539,7 +1520,7 @@ client_id = "lc"
         )
     );
     let fresh_cfg =
-        Config::from_toml_and_secrets(&fresh_local_enc, local_enc_test_secrets(&["local"])?)?;
+        Config::from_toml_and_secrets(&fresh_local_enc, store_test_secrets(&["local"])?)?;
     assert_eq!(fresh_cfg.files.default_store.as_str(), "local");
     assert!(fresh_cfg.files.plaintext_store().is_none());
     let local_name = StoreName::try_new("local")?;
@@ -1559,7 +1540,6 @@ client_id = "lc"
     assert!(!default_store_cfg.supports_resumable_uploads());
     assert!(fresh_cfg.files.local_encrypted_store(&local_name).is_some());
     assert!(fresh_cfg.files.s3_store(&local_name).is_none());
-    assert!(fresh_cfg.files.s3_store_names().is_empty());
     assert_eq!(
         fresh_cfg.files.encrypted_stores(),
         encrypted_stores(&[&local_name])
@@ -1595,17 +1575,7 @@ blob_dir = "/tmp/lc-mixed-cas"
         ),
         s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &id3, &pq2),
     );
-    let mut secrets = s3_test_secrets(&["myb2"])?;
-    ["enc_a", "enc_ro"].into_iter().try_for_each(|name| {
-        secrets.store_secrets.insert(
-            StoreName::try_new(name)?,
-            StoreSecrets {
-                s3: None,
-                identities: Some(test_identities()?),
-            },
-        );
-        anyhow::Ok(())
-    })?;
+    let secrets = store_test_secrets(&["enc_a", "enc_ro", "myb2"])?;
     let cfg = Config::from_toml_and_secrets(&mixed_toml, secrets)?;
     assert_eq!(cfg.files.stores.len(), 4);
 
@@ -1668,7 +1638,14 @@ blob_dir = "/tmp/lc-mixed-cas"
             ("myb2", ClassicalKeys::Refused),
         ]
     );
-    assert_eq!(cfg.files.s3_store_names().len(), 1);
+    assert_eq!(
+        cfg.files
+            .stores
+            .values()
+            .filter(|store| matches!(store, StoreConfig::S3Encrypted(_)))
+            .count(),
+        1
+    );
     assert_eq!(cfg.files.local_encrypted_store_names().len(), 2);
 
     // 3. Reject legacy-read-only LocalEncrypted as default_store
@@ -1693,7 +1670,7 @@ default_store = "enc_ro"
         )
     );
     assert!(
-        Config::from_toml_and_secrets(&ro_default, local_enc_test_secrets(&["enc_ro"])?)
+        Config::from_toml_and_secrets(&ro_default, store_test_secrets(&["enc_ro"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("legacy-read-only"))
     );
@@ -1735,7 +1712,7 @@ fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> an
                  [files.stores.local_enc]\ntype = \"local\"\nblob_dir = \"/tmp/lc-mode-none\"\n\
                  [files.stores.local_enc.encryption]\nmode = \"none\"\nrecipients = [\"{pq}\"]"
             )),
-            local_enc_test_secrets(&["local_enc"])?,
+            store_test_secrets(&["local_enc"])?,
             None,
         ),
         (
@@ -1747,13 +1724,13 @@ fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> an
                  min_next_gen = 2\ngenerations = [{{ id = 1, commitment = \"{commitment}\" }}]\n\
                  recipients = [\"{pq}\"]"
             )),
-            local_enc_test_secrets(&["local_enc"])?,
+            store_test_secrets(&["local_enc"])?,
             None,
         ),
         (
             "relative blob_dir",
             local_enc_toml("local_enc", "relative/blobs-enc", &sid, &pq, "pq-required"),
-            local_enc_test_secrets(&["local_enc"])?,
+            store_test_secrets(&["local_enc"])?,
             Some("absolute path"),
         ),
         (
@@ -1766,7 +1743,7 @@ fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> an
                  generations = [{{ id = 1, commitment = \"{commitment}\" }}]\n\
                  recipients = [\"{pq}\"]"
             )),
-            local_enc_test_secrets(&["local_enc"])?,
+            store_test_secrets(&["local_enc"])?,
             Some("blob_dir is required"),
         ),
         (
@@ -1775,7 +1752,7 @@ fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> an
                 "[files]\ndefault_store = \"local_enc\"\nmax_blob_bytes = 9223372036854775807\n{}",
                 local_enc_store_block("local_enc", "/tmp/lc-overflow", &sid, &pq, "pq-required")
             )),
-            local_enc_test_secrets(&["local_enc"])?,
+            store_test_secrets(&["local_enc"])?,
             Some("LCB2 maximum"),
         ),
         (
@@ -1824,14 +1801,7 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
         local_enc_store_block("local_enc", "/tmp/lc-dup-local", &id_a, &pq, "pq-required"),
         s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &id_a, &pq),
     ));
-    let mut secrets = s3_test_secrets(&["myb2"])?;
-    secrets.store_secrets.insert(
-        StoreName::try_new("local_enc")?,
-        StoreSecrets {
-            s3: None,
-            identities: Some(test_identities()?),
-        },
-    );
+    let secrets = store_test_secrets(&["local_enc", "myb2"])?;
     assert!(
         Config::from_toml_and_secrets(&dup_cross, secrets)
             .err()
@@ -1841,7 +1811,7 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
     // 2. Duplicate store_id across two LocalEncrypted stores rejected
     let dup_local = two_local_toml("/tmp/lc-dup-a", &id_a, "/tmp/lc-dup-b", &id_a);
     assert!(
-        Config::from_toml_and_secrets(&dup_local, local_enc_test_secrets(&["enc_a", "enc_b"])?)
+        Config::from_toml_and_secrets(&dup_local, store_test_secrets(&["enc_a", "enc_b"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("duplicate encryption.store_id"))
     );
@@ -1857,8 +1827,7 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
     .into_iter()
     .try_for_each(|(dir_a, dir_b, allowed)| {
         let toml = two_local_toml(dir_a, &id_a, dir_b, &id_b);
-        let res =
-            Config::from_toml_and_secrets(&toml, local_enc_test_secrets(&["enc_a", "enc_b"])?);
+        let res = Config::from_toml_and_secrets(&toml, store_test_secrets(&["enc_a", "enc_b"])?);
         assert_eq!(
             res.is_ok(),
             allowed,
@@ -1880,7 +1849,7 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
         ),
     ));
     assert!(
-        Config::from_toml_and_secrets(&cas_overlap, local_enc_test_secrets(&["local_enc"])?)
+        Config::from_toml_and_secrets(&cas_overlap, store_test_secrets(&["local_enc"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("equal or nested blob_dir"))
     );
@@ -1906,8 +1875,7 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
             &path_b.display().to_string(),
             &id_b,
         );
-        let res =
-            Config::from_toml_and_secrets(&toml, local_enc_test_secrets(&["enc_a", "enc_b"])?);
+        let res = Config::from_toml_and_secrets(&toml, store_test_secrets(&["enc_a", "enc_b"])?);
         assert!(
             res.err()
                 .is_some_and(|e| e.to_string().contains("equal or nested blob_dir")),
@@ -1931,8 +1899,7 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
 }
 
 #[test]
-fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_loaders()
--> anyhow::Result<()> {
+fn each_command_loads_only_the_private_keys_that_it_needs() -> anyhow::Result<()> {
     let local_enc = StoreName::try_new("local_enc")?;
     let myb2 = StoreName::try_new("myb2")?;
     let pq = myctx_test_basics::test_pq_age_recipient(81)?;
@@ -1947,40 +1914,11 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
     let missing_id = dir.path().join("missing_id");
     let missing_id = missing_id.to_str().context("path")?;
     let env_map: HashMap<&str, &str> = HashMap::from([
-        // Single-S3 fallback MUST still apply to myb2 even when local_enc is also encrypted!
-        ("MYCTX_S3_ACCESS_KEY_ID", "AKIA-SINGLE-S3"),
-        ("MYCTX_S3_SECRET_ACCESS_KEY", "SK-SINGLE-S3"),
         // Per-store identity for local_enc overrides shared MYCTX_BLOBS_IDENTITIES
         ("MYCTX_STORE_LOCAL_ENC_IDENTITIES_FILE", local_id.as_str()),
         ("MYCTX_BLOBS_IDENTITIES_FILE", shared_id.as_str()),
     ]);
     let lookup = |k: &str| env_map.get(k).map(|v| (*v).to_string());
-
-    let resolved = resolve_all_store_secrets(
-        std::slice::from_ref(&myb2),
-        &encrypted_stores(&[&local_enc, &myb2]),
-        lookup,
-    )?;
-    let local_sec = resolved.get(&local_enc).context("local_enc secrets")?;
-    assert!(
-        local_sec.s3.is_none(),
-        "LocalEncrypted must never receive S3 credentials"
-    );
-    assert_eq!(
-        public_keys(local_sec.identities.as_ref())?,
-        std::slice::from_ref(&local_public)
-    );
-
-    let s3_sec = resolved.get(&myb2).context("myb2 secrets")?;
-    let s3_creds = s3_sec
-        .s3
-        .as_ref()
-        .context("single-S3 fallback must still work with LocalEncrypted present")?;
-    assert_eq!(s3_creds.access_key_id.as_ref().expose(), "AKIA-SINGLE-S3");
-    assert_eq!(
-        public_keys(s3_sec.identities.as_ref())?,
-        std::slice::from_ref(&shared_public)
-    );
 
     // Full TOML with 1 LocalEncrypted + 1 S3Encrypted
     let strict_toml = wrap_files_toml(&format!(
@@ -2013,7 +1951,6 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
     )?;
     assert!(gc_cfg.secrets.store_identities(&local_enc).is_none());
     assert!(gc_cfg.secrets.store_identities(&myb2).is_none());
-    assert!(gc_cfg.secrets.s3_credentials(&myb2).is_some());
 
     // blobs CLI with require_identities=true loads identities for BOTH local_enc and myb2
     let verify_cfg = Config::from_toml_for_blobs_cli_with_env(
@@ -2032,7 +1969,7 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
         std::slice::from_ref(&shared_public)
     );
 
-    // Unified strict CLI loader for LocalEncrypted (no S3 creds needed)
+    // Unified strict CLI loader for LocalEncrypted
     let local_cli =
         Config::from_toml_for_encrypted_cli_with_env(&strict_toml, &local_enc, true, lookup)?;
     assert!(matches!(
@@ -2084,9 +2021,8 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
     assert!(!err.contains(missing_id), "{err}");
     assert_eq!(lookups.get(), 1);
 
-    // Unified strict CLI loader for S3Encrypted (single-S3 fallback still works!)
     let s3_cli = Config::from_toml_for_encrypted_cli_with_env(&strict_toml, &myb2, true, lookup)?;
-    assert!(matches!(s3_cli.target, EncryptedStoreCliTarget::S3 { .. }));
+    assert!(matches!(s3_cli.target, EncryptedStoreCliTarget::S3(_)));
 
     // Pre-init LocalEncrypted bootstrap loader for `keys init` and `keys inspect` and `local-qualify`
     let pre_init_toml = format!(
@@ -2095,16 +2031,14 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
          [files.stores.local_enc.encryption]\nmode = \"encrypted\"\n\
          recipient_policy = \"pq-required\"\nrecipients = [\"{pq}\"]\n"
     );
-    let init_bundle =
-        Config::from_toml_for_encrypted_keys_init_with_env(&pre_init_toml, &local_enc, |_| None)?;
+    let init_bundle = Config::from_toml_for_encrypted_keys_init(&pre_init_toml, &local_enc)?;
     assert!(matches!(
         init_bundle.target,
         EncryptedStoreCliTarget::Local(_)
     ));
     assert!(init_bundle.target.encryption().store_id.is_none());
 
-    let inspect_bundle =
-        Config::from_toml_for_encrypted_inspect_with_env(&pre_init_toml, &local_enc, |_| None)?;
+    let inspect_bundle = Config::from_toml_for_encrypted_inspect(&pre_init_toml, &local_enc)?;
     assert!(matches!(
         inspect_bundle.target,
         EncryptedStoreCliTarget::Local(_)
@@ -2117,7 +2051,7 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
     // local-qualify rejects S3 store
     assert!(Config::from_toml_for_local_qualify(&strict_toml, &myb2).is_err());
 
-    // files-only strict loader works without any secrets
+    // files-only strict loader works without any variable
     let files_only = Config::from_toml_files_only(&strict_toml)?;
     assert_eq!(files_only.encrypted_stores().len(), 2);
 
@@ -2701,16 +2635,12 @@ fn s3_store_changed(from: &str, to: &str) -> Result<Config> {
     );
     let block = block.replacen(from, to, 1);
     let sections = format!("[files]\ndefault_store = \"myb2\"\n{block}");
-    test_config("", &sections, s3_test_secrets(&["myb2"])?)
+    test_config("", &sections, store_test_secrets(&["myb2"])?)
 }
 
 #[cfg(unix)]
 #[rstest]
 #[case::main_key("MYCTX_MAIN_KEY_FILE", false)]
-#[case::s3_id("MYCTX_STORE_MYB2_ACCESS_KEY_ID_FILE", false)]
-#[case::s3_secret("MYCTX_STORE_MYB2_SECRET_ACCESS_KEY_FILE", false)]
-#[case::s3_token("MYCTX_STORE_MYB2_SESSION_TOKEN_FILE", false)]
-#[case::s3_id_of_the_only_store("MYCTX_S3_ACCESS_KEY_ID_FILE", false)]
 #[case::store_keys("MYCTX_STORE_MYB2_IDENTITIES_FILE", false)]
 #[case::shared_store_keys("MYCTX_BLOBS_IDENTITIES_FILE", false)]
 // `prepare.py` writes this file with mode 0444, because the user in the container is not its owner.
@@ -2721,29 +2651,17 @@ fn a_secret_that_others_can_read_is_refused_at_the_start(
 ) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let stores = [StoreName::try_new("myb2")?];
     let dir = tempfile::tempdir()?;
     let (private, _public) = new_identity()?;
     // Any text can be a password, but the keys are checked.
     let secret = private.as_ref().expose();
     let path = secret_file(&dir, "secret", secret)?;
-    let encrypted = encrypted_stores(&[&stores[0]]);
+    let encrypted = encrypted_stores(&[&StoreName::try_new("myb2")?]);
     let load = || {
-        load_runtime_secrets_with(&stores, &encrypted, |name| {
-            match name {
-                name if name == variable => Some(path.clone()),
-                "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".to_owned()),
-                "MYCTX_S3_ACCESS_KEY_ID" | "MYCTX_S3_SECRET_ACCESS_KEY" => {
-                    Some("DEMO-s3".to_owned())
-                }
-                // Without these, the server takes the ones for all stores.
-                "MYCTX_STORE_MYB2_ACCESS_KEY_ID" | "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY"
-                    if variable.starts_with("MYCTX_STORE_") =>
-                {
-                    Some("DEMO-s3".to_owned())
-                }
-                _ => None,
-            }
+        load_runtime_secrets_with(&encrypted, |name| match name {
+            name if name == variable => Some(path.clone()),
+            "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".to_owned()),
+            _ => None,
         })
     };
     load()?;
@@ -2783,7 +2701,7 @@ fn the_old_name_of_the_main_key_is_refused(#[case] old: &str, #[case] new: &str)
     let old_value = value("old", old_key.as_ref().expose())?;
     let new_value = value("new", new_key.as_ref().expose())?;
     let load = |settings: &[(&str, &str)]| {
-        load_runtime_secrets_with(&[], &BTreeMap::new(), |asked| {
+        load_runtime_secrets_with(&BTreeMap::new(), |asked| {
             [("MYCTX_DB_URL", "postgres://127.0.0.1/context")]
                 .iter()
                 .chain(settings)
@@ -2893,9 +2811,9 @@ fn a_wrong_private_key_is_refused_at_the_start(
         "[files]\ndefault_store = \"local\"\n[files.stores.local]\ntype = \"local\"\nblob_dir = \"/tmp/lc-plain\"\n{}",
         local_enc_store_block("local_enc", "/tmp/lc-keys", &id, &public, policy),
     ));
-    let config = Config::from_toml_and_secrets(&toml, local_enc_test_secrets(&["local_enc"])?)?;
+    let config = Config::from_toml_and_secrets(&toml, store_test_secrets(&["local_enc"])?)?;
     let load = |name: &str, value: &str| {
-        load_runtime_secrets_with(&[], &config.files.encrypted_stores(), |asked| match asked {
+        load_runtime_secrets_with(&config.files.encrypted_stores(), |asked| match asked {
             "MYCTX_DB_URL" => Some("postgres://127.0.0.1/context".to_owned()),
             asked => (asked == name).then(|| value.to_owned()),
         })
@@ -2923,6 +2841,16 @@ fn a_wrong_private_key_is_refused_at_the_start(
     refused(&old)
 }
 
+/// The cases below add tables, and this one is always there.
+#[test]
+fn the_secret_of_the_first_provider_counts() -> Result<()> {
+    let has_secret =
+        |client| anyhow::Ok(parse_toml::<RawConfig>(&toml_with(client, ""))?.has_secret());
+    assert!(has_secret("client_secret = \"DEMO-secret\"")?);
+    assert!(!has_secret("")?);
+    Ok(())
+}
+
 const TOKEN: &str =
     "[embeddings.profiles.default]\nprovider='bge-m3'\nhost='novita'\ntoken='DEMO-token'";
 
@@ -2932,6 +2860,11 @@ const TOKEN: &str =
 #[case::the_group(0o640, TOKEN, true)]
 #[case::everybody(0o644, TOKEN, false)]
 #[case::everybody_can_write(0o602, TOKEN, false)]
+#[case::s3(
+    0o644,
+    "[files.stores.myb2]\ntype='s3'\nendpoint='https://s3.example.com'\nregion='r'\nbucket='bkt'\nsecret_access_key='DEMO-secret'\n[files.stores.myb2.encryption]\nmode='encrypted'\nrecipients=[]",
+    false
+)]
 #[case::introspection(0o644, "introspection_client_secret='DEMO-secret'", false)]
 #[case::sign_in(
     0o644,

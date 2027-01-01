@@ -1,7 +1,8 @@
 use myctx_caller::{AuthUser, Caller, ServiceError};
 use myctx_database::db::DbPools;
-use myctx_database::from_sqlx;
-use myctx_database::records::files::contents::{NewContents, UploadedFileResult, add_contents};
+use myctx_database::records::files::contents::{
+    NewContents, UploadedFileResult, add_blob, add_contents,
+};
 use myctx_database::records::files::place::PlaceRequest;
 use myctx_database::records::quotas::check_upload;
 use myctx_database::tx::UserTx;
@@ -138,30 +139,14 @@ async fn publish_upload(
     publish_version(tx, new, staged, version, keys).await
 }
 
-/// Record contents that a store has just written. Do this before anything that locks or saves a record, or two
-/// transactions can wait for each other. With several blobs, go in the order of their checksums.
-pub async fn add_blob(tx: &mut UserTx, Staged(blob): &Staged) -> Result<(), ServiceError> {
-    let size = i64::try_from(blob.size_bytes)
-        .map_err(|_out_of_range| ServiceError::TooLarge("File is too large.".into()))?;
-    sqlx::query("SELECT context.add_blob($1, $2, $3)")
-        .bind(blob.sha256_hex.as_str())
-        .bind(size)
-        .bind(blob.blob_ref.to_uri())
-        .execute(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-    Ok(())
-}
-
 async fn publish_version(
     tx: &mut UserTx,
     new: NewContents,
-    staged: Staged,
+    Staged(staged): Staged,
     version: VersionUuid,
     keys: &Keys,
 ) -> Result<UploadedFileResult, ServiceError> {
     add_blob(tx, &staged).await?;
-    let Staged(staged) = staged;
     add_contents(tx, new, version, staged.sha256_hex, staged.size_bytes, keys).await
 }
 

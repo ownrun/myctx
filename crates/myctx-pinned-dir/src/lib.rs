@@ -13,7 +13,7 @@
 //!
 //! The second is only true inside the folder. The path to it may contain links, except for its last part, so the caller
 //! has to trust the path. If the folder itself is replaced, for example because its disk is gone, the work goes on in the
-//! old one. Only [`PinnedDir::verify_mount_identity`] notices that, and the caller has to call it.
+//! old one. Only [`PinnedDir::refuse_replaced`] notices that, and the caller has to call it.
 //!
 //! It uses files, but no network. It logs only what it cannot return, such as a temporary file that it could not delete.
 
@@ -25,8 +25,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use rustix::fs::{
-    AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fchmod, fstat, linkat, mkdirat, openat,
-    renameat, statat, unlinkat,
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fchmod, linkat, mkdirat, openat, renameat,
+    statat, unlinkat,
 };
 #[cfg(target_os = "linux")]
 use rustix::fs::{RenameFlags, renameat_with};
@@ -76,10 +76,10 @@ pub enum DirError {
         source: io::Error,
     },
     /// The new file is in its place, but its temporary file is there too.
-    #[error("published {} but failed removing staging file {}", published.display(), staging.display())]
-    StagingLeft {
+    #[error("published {} but failed removing its temporary file {}", published.display(), temporary.display())]
+    TemporaryLeft {
         published: PathBuf,
-        staging: PathBuf,
+        temporary: PathBuf,
         #[source]
         source: io::Error,
     },
@@ -87,6 +87,9 @@ pub enum DirError {
     Exists(PathBuf),
     #[error("path {} is not a directory", .0.display())]
     NotDirectory(PathBuf),
+    /// For example a folder or a pipe.
+    #[error("{} is not a regular file", .0.display())]
+    NotRegularFile(PathBuf),
     #[error("directory {} has mode {mode:04o} (expected 0700)", path.display())]
     Mode { path: PathBuf, mode: u32 },
     #[error("file {} has overly permissive mode {mode:04o} (expected 0600 or 0400)", path.display())]
@@ -94,7 +97,7 @@ pub enum DirError {
     #[error("file {} exceeds maximum allowed size of {max} bytes", path.display())]
     FileTooLong { path: PathBuf, max: usize },
     #[error(
-        "root directory {} mount/inode changed (expected {expected:?}, observed {found:?})",
+        "the folder {} was replaced, or its disk is gone (expected {expected:?}, observed {found:?})",
         path.display()
     )]
     Replaced {
@@ -102,9 +105,9 @@ pub enum DirError {
         expected: DirIdentity,
         found: DirIdentity,
     },
-    #[error("root directory must be an absolute path: {}", .0.display())]
+    #[error("the path of a folder must be absolute: {}", .0.display())]
     Relative(PathBuf),
-    #[error("root directory must not contain '.' or '..' components: {}", .0.display())]
+    #[error("the path of a folder must not contain '.' or '..': {}", .0.display())]
     DotComponents(PathBuf),
 }
 
@@ -123,14 +126,6 @@ impl DirError {
 
     pub fn is_missing(&self) -> bool {
         matches!(self, Self::Io { source, .. } if source.kind() == ErrorKind::NotFound)
-    }
-
-    /// `mode` as `fstat` gives it. It has 16 bits on macOS and 32 on Linux.
-    fn file_mode(path: PathBuf, mode: impl Into<u32>) -> Self {
-        Self::FileMode {
-            path,
-            mode: mode.into() & 0o777,
-        }
     }
 }
 
@@ -175,6 +170,40 @@ fn sync_fd<Fd: AsFd>(fd: Fd) -> io::Result<()> {
     }
 }
 
+/// What happens to a folder that has another mode than `0700`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OtherModes {
+    Refused,
+    Allowed,
+}
+
+/// What is at a name in a folder. If it is a link, this is the link itself.
+pub struct Entry(Stat);
+
+impl Entry {
+    pub fn is_file(&self) -> bool {
+        FileType::from_raw_mode(self.0.st_mode) == FileType::RegularFile
+    }
+
+    pub fn is_dir(&self) -> bool {
+        FileType::from_raw_mode(self.0.st_mode) == FileType::Directory
+    }
+
+    pub fn bytes(&self) -> u64 {
+        u64::try_from(self.0.st_size).unwrap_or(0)
+    }
+
+    /// `mtime` in seconds and nanoseconds, as the disk has it. It can be negative or not valid.
+    pub fn modified(&self) -> (i128, i128) {
+        (self.0.st_mtime.into(), self.0.st_mtime_nsec.into())
+    }
+
+    /// `ctime`, like [`Self::modified`].
+    pub fn changed(&self) -> (i128, i128) {
+        (self.0.st_ctime.into(), self.0.st_ctime_nsec.into())
+    }
+}
+
 /// An open folder. A copy is the same open folder.
 #[derive(Clone)]
 pub struct PinnedDir {
@@ -193,10 +222,8 @@ impl std::fmt::Debug for PinnedDir {
 }
 
 impl PinnedDir {
-    /// Open an existing root directory with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`,
-    /// verify via `fstat` that it is a directory (and mode `0700` when `require_mode_0700`),
-    /// and pin its `(st_dev, st_ino)` identity.
-    pub fn open_root(path: &Path, require_mode_0700: bool) -> Result<Self, DirError> {
+    /// Open a folder that exists. The last part of `path` must not be a link.
+    pub fn open(path: &Path, other_modes: OtherModes) -> Result<Self, DirError> {
         let fd = openat(
             CWD,
             path,
@@ -204,7 +231,7 @@ impl PinnedDir {
             Mode::empty(),
         )
         .map_err(|err| DirError::io(OPENING, path, err))?;
-        Self::from_opened_dir_fd(fd, path.to_path_buf(), require_mode_0700)
+        Self::from_opened_dir_fd(fd, path.to_path_buf(), other_modes)
     }
 
     /// Open the folder, or create it with mode `0700`. Missing folders above it are created too, with the usual mode.
@@ -214,7 +241,7 @@ impl PinnedDir {
     ///
     /// A folder that was there keeps its mode, so that the caller can check it first. Then call
     /// [`Self::ensure_mode_0700`].
-    pub fn open_or_create_root(path: &Path) -> Result<Self, DirError> {
+    pub fn open_or_create(path: &Path) -> Result<Self, DirError> {
         if !path.is_absolute() {
             return Err(DirError::Relative(path.to_path_buf()));
         }
@@ -248,20 +275,20 @@ impl PinnedDir {
             // Also if somebody else was faster, who may not have synced it yet.
             sync_fd(&opened).map_err(syncing)
         })?;
-        Self::open_root(&path, false)
+        Self::open(&path, OtherModes::Allowed)
     }
 
     fn from_opened_dir_fd(
         fd: OwnedFd,
         path: PathBuf,
-        require_mode_0700: bool,
+        other_modes: OtherModes,
     ) -> Result<Self, DirError> {
         let fd = File::from(fd);
         let metadata = fd
             .metadata()
             .map_err(|err| DirError::io("reading the mode of directory", &path, err))?;
         let mode = metadata.mode() & 0o777;
-        if require_mode_0700 && mode != 0o700 {
+        if other_modes == OtherModes::Refused && mode != 0o700 {
             return Err(DirError::Mode { path, mode });
         }
         let identity = DirIdentity::from_metadata(&metadata);
@@ -293,11 +320,10 @@ impl PinnedDir {
         Ok(())
     }
 
-    /// Re-stat `self.path` without following symlinks and assert `(st_dev, st_ino)` still matches
-    /// the pinned directory descriptor that was opened first (detects unmounted/replaced mounts).
-    pub fn verify_mount_identity(&self) -> Result<(), DirError> {
+    /// An error if its path now leads to another folder, for example because the disk was unmounted.
+    pub fn refuse_replaced(&self) -> Result<(), DirError> {
         let metadata = fs::symlink_metadata(&self.path)
-            .map_err(|err| DirError::io("finding root directory", &self.path, err))?;
+            .map_err(|err| DirError::io("finding directory", &self.path, err))?;
         if !metadata.is_dir() {
             return Err(DirError::NotDirectory(self.path.clone()));
         }
@@ -313,8 +339,8 @@ impl PinnedDir {
     }
 
     /// Open a direct child directory using `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`.
-    pub fn open_child_dir(&self, name: &str, require_mode_0700: bool) -> Result<Self, DirError> {
-        self.open_child_dir_optional(name, require_mode_0700)?
+    pub fn open_child_dir(&self, name: &str, other_modes: OtherModes) -> Result<Self, DirError> {
+        self.open_child_dir_optional(name, other_modes)?
             .ok_or_else(|| DirError::io(OPENING, self.path.join(name), ErrorKind::NotFound))
     }
 
@@ -322,7 +348,7 @@ impl PinnedDir {
     pub fn open_child_dir_optional(
         &self,
         name: &str,
-        require_mode_0700: bool,
+        other_modes: OtherModes,
     ) -> Result<Option<Self>, DirError> {
         let child_path = self.path.join(name);
         validate_single_component(name).map_err(|err| DirError::io(OPENING, &child_path, err))?;
@@ -332,11 +358,7 @@ impl PinnedDir {
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         ) {
-            Ok(fd) => Ok(Some(Self::from_opened_dir_fd(
-                fd,
-                child_path,
-                require_mode_0700,
-            )?)),
+            Ok(fd) => Ok(Some(Self::from_opened_dir_fd(fd, child_path, other_modes)?)),
             Err(Errno::NOENT) => Ok(None),
             Err(err) => Err(DirError::io(OPENING, child_path, err)),
         }
@@ -354,52 +376,54 @@ impl PinnedDir {
             Err(err) => return Err(creating(err.into())),
         }
         // Always sync the parent, even on EEXIST.
-        self.synced()?;
+        self.sync()?;
 
-        let dir = self.open_child_dir(name, false)?;
+        let dir = self.open_child_dir(name, OtherModes::Allowed)?;
         dir.ensure_mode_0700()?;
         Ok(dir)
     }
 
     /// `statat(..., SYMLINK_NOFOLLOW)` for a direct child entry (`Ok(None)` on `ENOENT`).
-    pub fn lstat_child(&self, name: &str) -> io::Result<Option<Stat>> {
-        validate_single_component(name)?;
+    pub fn lstat_child(&self, name: &str) -> Result<Option<Entry>, DirError> {
+        let finding = |err| DirError::io("finding", self.path.join(name), err);
+        validate_single_component(name).map_err(finding)?;
         match statat(&*self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(st) => Ok(Some(st)),
+            Ok(st) => Ok(Some(Entry(st))),
             Err(Errno::NOENT) => Ok(None),
-            Err(err) => Err(io::Error::from(err)),
+            Err(err) => Err(finding(err.into())),
         }
     }
 
     /// Return `true` if a direct child entry (including a dangling symlink) exists.
-    pub fn child_exists_lstat(&self, name: &str) -> io::Result<bool> {
+    pub fn child_exists_lstat(&self, name: &str) -> Result<bool, DirError> {
         Ok(self.lstat_child(name)?.is_some())
     }
 
     /// Open a direct child regular file read-only with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`,
-    /// rejecting symlinks (`ELOOP`) and non-regular files (FIFO/socket/device/dir) via `fstat`.
+    /// rejecting symlinks (`ELOOP`) and non-regular files ([`DirError::NotRegularFile`]) via `fstat`.
     ///
     /// Returns `Ok(None)` when the file does not exist (`ENOENT`).
-    pub fn open_regular_file_readonly(&self, name: &str) -> io::Result<Option<(File, Stat)>> {
-        validate_single_component(name)?;
-        let fd = match openat(
+    pub fn open_regular_file_readonly(
+        &self,
+        name: &str,
+    ) -> Result<Option<(File, fs::Metadata)>, DirError> {
+        let opening = |err| DirError::io("opening", self.path.join(name), err);
+        validate_single_component(name).map_err(opening)?;
+        let file = match openat(
             &*self.fd,
             name,
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
         ) {
-            Ok(fd) => fd,
+            Ok(fd) => File::from(fd),
             Err(Errno::NOENT) => return Ok(None),
-            Err(err) => return Err(io::Error::from(err)),
+            Err(err) => return Err(opening(err.into())),
         };
-        let st = fstat(&fd).map_err(io::Error::from)?;
-        if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
-            return Err(io::Error::new(
-                ErrorKind::PermissionDenied,
-                format!("entry {:?} is not a regular file", self.path.join(name)),
-            ));
+        let metadata = file.metadata().map_err(opening)?;
+        if !metadata.is_file() {
+            return Err(DirError::NotRegularFile(self.path.join(name)));
         }
-        Ok(Some((File::from(fd), st)))
+        Ok(Some((file, metadata)))
     }
 
     /// Open a direct child regular file read-only (`O_NOFOLLOW | O_NONBLOCK`), enforce owner-only
@@ -410,14 +434,15 @@ impl PinnedDir {
         name: &str,
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, DirError> {
-        let Some((mut file, st)) = self
-            .open_regular_file_readonly(name)
-            .map_err(|err| DirError::io("opening", self.path.join(name), err))?
-        else {
+        let Some((mut file, metadata)) = self.open_regular_file_readonly(name)? else {
             return Ok(None);
         };
-        if (st.st_mode & 0o077) != 0 {
-            return Err(DirError::file_mode(self.path.join(name), st.st_mode));
+        let mode = metadata.mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(DirError::FileMode {
+                path: self.path.join(name),
+                mode,
+            });
         }
         let mut bytes = Vec::new();
         (&mut file)
@@ -443,7 +468,7 @@ impl PinnedDir {
             if err.kind() == ErrorKind::AlreadyExists {
                 return DirError::Exists(path);
             }
-            DirError::io("creating staging file", path, err)
+            DirError::io("creating temporary file", path, err)
         };
         validate_single_component(&name).map_err(creating)?;
         let fd = openat(
@@ -455,7 +480,7 @@ impl PinnedDir {
         .map_err(|err| creating(err.into()))?;
         Ok(NewFile {
             file: File::from(fd),
-            staging: StagingName {
+            temporary: TemporaryName {
                 dir: self.clone(),
                 name: Some(name),
             },
@@ -491,56 +516,52 @@ impl PinnedDir {
     }
 
     /// Unlink a direct child file (`Ok(false)` on `ENOENT`).
-    pub fn unlink_child(&self, name: &str) -> io::Result<bool> {
-        validate_single_component(name)?;
-        match unlinkat(&*self.fd, name, AtFlags::empty()) {
-            Ok(()) => Ok(true),
-            Err(Errno::NOENT) => Ok(false),
-            Err(err) => Err(io::Error::from(err)),
-        }
+    pub fn unlink_child(&self, name: &str) -> Result<bool, DirError> {
+        self.remove(name, AtFlags::empty())
+            .map_err(|err| DirError::io("removing", self.path.join(name), err))
     }
 
     /// Remove an empty direct child directory (`Ok(false)` on `ENOENT`).
-    pub fn rmdir_child(&self, name: &str) -> io::Result<bool> {
+    pub fn rmdir_child(&self, name: &str) -> Result<bool, DirError> {
+        self.remove(name, AtFlags::REMOVEDIR)
+            .map_err(|err| DirError::io("removing directory", self.path.join(name), err))
+    }
+
+    fn remove(&self, name: &str, flags: AtFlags) -> io::Result<bool> {
         validate_single_component(name)?;
-        match unlinkat(&*self.fd, name, AtFlags::REMOVEDIR) {
+        match unlinkat(&*self.fd, name, flags) {
             Ok(()) => Ok(true),
             Err(Errno::NOENT) => Ok(false),
-            Err(err) => Err(io::Error::from(err)),
+            Err(err) => Err(err.into()),
         }
     }
 
     /// Enumerate direct child names using an independent descriptor opened via `openat(self.fd, ".")`
     /// and `rustix::fs::Dir::new`, skipping `.` and `..`.
-    pub fn read_dir_names(&self) -> io::Result<Vec<String>> {
+    pub fn read_dir_names(&self) -> Result<Vec<String>, DirError> {
+        let listing = |err: Errno| DirError::io("listing", &self.path, err);
         let iter_fd = openat(
             &*self.fd,
             ".",
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(io::Error::from)?;
+        .map_err(listing)?;
         Dir::new(iter_fd)
-            .map_err(io::Error::from)?
+            .map_err(listing)?
             .filter_map(|entry| match entry {
                 Ok(entry) => {
                     let name = entry.file_name().to_str().ok()?;
                     (name != "." && name != "..").then(|| Ok(name.to_string()))
                 }
-                Err(err) => Some(Err(io::Error::from(err))),
+                Err(err) => Some(Err(listing(err))),
             })
             .collect()
     }
 
     /// Durably synchronize this directory descriptor.
-    pub fn sync(&self) -> io::Result<()> {
-        sync_fd(&*self.fd)
-    }
-
-    /// [`Self::sync`] with an error that names the directory.
-    fn synced(&self) -> Result<(), DirError> {
-        self.sync()
-            .map_err(|err| DirError::io("syncing directory", &self.path, err))
+    pub fn sync(&self) -> Result<(), DirError> {
+        sync_fd(&*self.fd).map_err(|err| DirError::io("syncing directory", &self.path, err))
     }
 }
 
@@ -549,7 +570,7 @@ impl PinnedDir {
 pub struct NewFile {
     // Closed before the name is removed.
     file: File,
-    staging: StagingName,
+    temporary: TemporaryName,
 }
 
 impl NewFile {
@@ -561,61 +582,63 @@ impl NewFile {
     fn write_all(&self, payload: &[u8]) -> Result<(), DirError> {
         (&self.file)
             .write_all(payload)
-            .map_err(|err| DirError::io("writing staging file", self.staging.path(), err))
+            .map_err(|err| DirError::io("writing temporary file", self.temporary.path(), err))
     }
 
     /// Give the complete file its name in `dir`. It is safe from a power cut when this returns `Ok`. An existing file is
     /// never replaced.
     ///
     /// After an error, the file can have its name already: always with [`DirError::Unsynced`] and
-    /// [`DirError::StagingLeft`], and if the folder of the temporary name cannot be synced at the end.
+    /// [`DirError::TemporaryLeft`], and if the folder of the temporary name cannot be synced at the end.
     pub fn publish(self, dir: &PinnedDir, name: &str) -> Result<(), DirError> {
-        let mut staging = self.synced()?;
-        if staging.link_or_move(dir, name)? {
-            staging.name = None;
+        let mut temporary = self.synced()?;
+        if temporary.link_or_move(dir, name)? {
+            temporary.name = None;
         }
-        dir.sync().map_err(|source| DirError::Unsynced {
+        sync_fd(&*dir.fd).map_err(|source| DirError::Unsynced {
             published: dir.path.join(name),
             source,
         })?;
-        staging.remove().map_err(|source| DirError::StagingLeft {
-            published: dir.path.join(name),
-            staging: staging.path(),
-            source,
-        })?;
-        staging.dir.synced()
+        temporary
+            .remove()
+            .map_err(|source| DirError::TemporaryLeft {
+                published: dir.path.join(name),
+                temporary: temporary.path(),
+                source,
+            })?;
+        temporary.dir.sync()
     }
 
     /// Like [`Self::publish`] in the same folder, but replaces what is there.
     fn replace(self, name: &str) -> Result<(), DirError> {
-        let mut staging = self.synced()?;
-        let replacing = |err| DirError::io("replacing", staging.dir.path.join(name), err);
+        let mut temporary = self.synced()?;
+        let replacing = |err| DirError::io("replacing", temporary.dir.path.join(name), err);
         validate_single_component(name).map_err(replacing)?;
-        if let Some(from) = &staging.name {
-            renameat(&*staging.dir.fd, from, &*staging.dir.fd, name)
+        if let Some(from) = &temporary.name {
+            renameat(&*temporary.dir.fd, from, &*temporary.dir.fd, name)
                 .map_err(|err| replacing(err.into()))?;
         }
-        staging.name = None;
-        staging.dir.synced()
+        temporary.name = None;
+        temporary.dir.sync()
     }
 
     /// The contents are on the disk, and the file is closed.
-    fn synced(self) -> Result<StagingName, DirError> {
+    fn synced(self) -> Result<TemporaryName, DirError> {
         sync_fd(&self.file)
-            .map_err(|err| DirError::io("syncing staging file", self.staging.path(), err))?;
-        Ok(self.staging)
+            .map_err(|err| DirError::io("syncing temporary file", self.temporary.path(), err))?;
+        Ok(self.temporary)
     }
 }
 
 /// A temporary name, which is removed on drop.
 #[derive(Debug)]
-struct StagingName {
+struct TemporaryName {
     dir: PinnedDir,
     /// `None` when it is gone.
     name: Option<String>,
 }
 
-impl StagingName {
+impl TemporaryName {
     fn path(&self) -> PathBuf {
         self.dir.path.join(self.name.as_deref().unwrap_or_default())
     }
@@ -650,14 +673,14 @@ impl StagingName {
 
     fn remove(&mut self) -> io::Result<()> {
         if let Some(name) = &self.name {
-            self.dir.unlink_child(name)?;
+            self.dir.remove(name, AtFlags::empty())?;
         }
         self.name = None;
         Ok(())
     }
 }
 
-impl Drop for StagingName {
+impl Drop for TemporaryName {
     fn drop(&mut self) {
         if let Err(err) = self.remove() {
             tracing::warn!(path = %self.path().display(), error = %err, "failed to clean up temporary entry");
@@ -695,8 +718,8 @@ mod tests {
     fn pinned_directory_identity_rejects_a_symlink_back_to_the_same_directory() -> Result<()> {
         let base = TestTempDir::new("pinned-dir-identity")?;
         let root = base.join("root");
-        let safe = PinnedDir::open_or_create_root(&root)?;
-        safe.verify_mount_identity()?;
+        let safe = PinnedDir::open_or_create(&root)?;
+        safe.refuse_replaced()?;
         assert_eq!(
             safe.identity(),
             DirIdentity::from_metadata(&fs::metadata(&root)?)
@@ -706,7 +729,7 @@ mod tests {
         fs::rename(&root, &moved)?;
         symlink(&moved, &root)?;
         assert!(matches!(
-            safe.verify_mount_identity(),
+            safe.refuse_replaced(),
             Err(DirError::NotDirectory(_))
         ));
 
@@ -714,16 +737,16 @@ mod tests {
         fs::remove_file(&root)?;
         fs::create_dir(&root)?;
         assert!(matches!(
-            safe.verify_mount_identity(),
+            safe.refuse_replaced(),
             Err(DirError::Replaced { .. })
         ));
         Ok(())
     }
 
     #[test]
-    fn a_taken_name_keeps_its_file_and_leaves_no_staging_file() -> Result<()> {
+    fn a_taken_name_keeps_its_file_and_leaves_no_temporary_file() -> Result<()> {
         let base = TestTempDir::new("pinned-dir-publish")?;
-        let dir = PinnedDir::open_or_create_root(&base.join("root"))?;
+        let dir = PinnedDir::open_or_create(&base.join("root"))?;
         dir.write_and_publish_no_replace_0600(".new", "key", b"first")?;
         assert!(matches!(
             dir.write_and_publish_no_replace_0600(".new", "key", b"second"),
@@ -746,7 +769,7 @@ mod tests {
     #[test]
     fn what_others_can_read_and_what_is_too_long_is_refused() -> Result<()> {
         let base = TestTempDir::new("pinned-dir-owner-only")?;
-        let safe = PinnedDir::open_or_create_root(&base.join("root"))?;
+        let safe = PinnedDir::open_or_create(&base.join("root"))?;
         let file = base.join("root/key");
         fs::write(&file, b"four")?;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
@@ -761,7 +784,7 @@ mod tests {
 
         fs::set_permissions(safe.path(), fs::Permissions::from_mode(0o750))?;
         assert!(matches!(
-            PinnedDir::open_root(safe.path(), true),
+            PinnedDir::open(safe.path(), OtherModes::Refused),
             Err(DirError::Mode { mode: 0o750, .. })
         ));
         Ok(())
@@ -771,7 +794,7 @@ mod tests {
     fn a_symlink_is_never_followed() -> Result<()> {
         let base = TestTempDir::new("pinned-dir-symlinks")?;
         let root = base.join("root");
-        let safe = PinnedDir::open_or_create_root(&root)?;
+        let safe = PinnedDir::open_or_create(&root)?;
 
         // Symlink as child file rejected on read
         let outside = base.join("outside-target");
@@ -783,7 +806,7 @@ mod tests {
         let root_link = base.join("root-link");
         symlink(&root, &root_link)?;
         assert!(matches!(
-            PinnedDir::open_root(&root_link, false),
+            PinnedDir::open(&root_link, OtherModes::Allowed),
             Err(DirError::Io { .. })
         ));
 
@@ -791,14 +814,14 @@ mod tests {
         let leads_to = base.join("not-there");
         let dangling = base.join("dangling");
         symlink(&leads_to, &dangling)?;
-        assert!(PinnedDir::open_or_create_root(&dangling.join("")).is_err());
-        assert!(PinnedDir::open_or_create_root(&root_link.join("")).is_err());
+        assert!(PinnedDir::open_or_create(&dangling.join("")).is_err());
+        assert!(PinnedDir::open_or_create(&root_link.join("")).is_err());
         assert!(!leads_to.exists());
 
         // Neither as a folder, nor as the name of a new file
         symlink(&outside, root.join("taken"))?;
         symlink(base.path(), root.join("folder"))?;
-        assert!(safe.open_child_dir("folder", false).is_err());
+        assert!(safe.open_child_dir("folder", OtherModes::Allowed).is_err());
         assert!(matches!(
             safe.create_new_file("taken"),
             Err(DirError::Exists(_))
@@ -823,7 +846,7 @@ mod tests {
     #[tokio::test]
     async fn the_new_file_of_a_cancelled_task_is_removed() -> Result<()> {
         let root = temp_dir("create-cancel");
-        let safe = PinnedDir::open_or_create_root(root.path())?;
+        let safe = PinnedDir::open_or_create(root.path())?;
         let tmp = safe.ensure_child_dir_0700(".tmp")?;
 
         let (created_tx, created_rx) = tokio::sync::oneshot::channel::<()>();
@@ -878,18 +901,18 @@ mod tests {
     fn missing_folders_are_created_and_synced() -> Result<()> {
         let base = temp_dir("multi-level-root");
         let deep = base.join("lvl1").join("lvl2").join("store_root");
-        let safe = PinnedDir::open_or_create_root(&deep)?;
+        let safe = PinnedDir::open_or_create(&deep)?;
         let meta = fs::symlink_metadata(&deep)?;
         assert_eq!(meta.permissions().mode() & 0o777, 0o700);
         assert_eq!(safe.path(), deep.as_path());
 
         // Reject relative / parent components.
         assert!(matches!(
-            PinnedDir::open_or_create_root(&base.join("a/../b")),
+            PinnedDir::open_or_create(&base.join("a/../b")),
             Err(DirError::DotComponents(_))
         ));
         assert!(matches!(
-            PinnedDir::open_or_create_root(Path::new("a/b")),
+            PinnedDir::open_or_create(Path::new("a/b")),
             Err(DirError::Relative(_))
         ));
 
@@ -900,8 +923,8 @@ mod tests {
             fs::create_dir_all(&unreadable_parent)?;
             fs::set_permissions(&unreadable_parent, fs::Permissions::from_mode(0o300))?;
             let child = unreadable_parent.join("child_root");
-            let first = PinnedDir::open_or_create_root(&child);
-            let second = PinnedDir::open_or_create_root(&child);
+            let first = PinnedDir::open_or_create(&child);
+            let second = PinnedDir::open_or_create(&child);
             fs::set_permissions(&unreadable_parent, fs::Permissions::from_mode(0o700))?;
             assert!(
                 first.is_err() && second.is_err(),
@@ -923,7 +946,7 @@ mod tests {
                 (0..4).for_each(|_| {
                     scope.spawn(|| {
                         start.wait();
-                        let opened = PinnedDir::open_or_create_root(&path);
+                        let opened = PinnedDir::open_or_create(&path);
                         assert!(opened.is_ok(), "{opened:?}");
                     });
                 });
@@ -939,7 +962,7 @@ mod tests {
         fs::create_dir(&existing)?;
         fs::set_permissions(&existing, fs::Permissions::from_mode(0o755))?;
         let mode = || anyhow::Ok(fs::metadata(&existing)?.permissions().mode() & 0o777);
-        let dir = PinnedDir::open_or_create_root(&existing)?;
+        let dir = PinnedDir::open_or_create(&existing)?;
         assert_eq!(mode()?, 0o755);
         dir.ensure_mode_0700()?;
         assert_eq!(mode()?, 0o700);
@@ -949,10 +972,13 @@ mod tests {
     #[test]
     fn what_is_missing_is_told_from_other_errors() -> Result<()> {
         let base = TestTempDir::new("pinned-dir-missing")?;
-        let dir = PinnedDir::open_or_create_root(&base.join("root"))?;
-        let missing = PinnedDir::open_root(&base.join("other"), false);
+        let dir = PinnedDir::open_or_create(&base.join("root"))?;
+        let missing = PinnedDir::open(&base.join("other"), OtherModes::Allowed);
         assert!(missing.is_err_and(|err| err.is_missing()));
-        assert!(dir.open_child_dir_optional("folder", true)?.is_none());
+        assert!(
+            dir.open_child_dir_optional("folder", OtherModes::Refused)?
+                .is_none()
+        );
         assert!(!dir.child_exists_lstat("folder")?);
         assert!(!dir.rmdir_child("folder")?);
 
@@ -963,15 +989,30 @@ mod tests {
 
         // No folder can be made below a file.
         fs::write(dir.path().join("file"), b"")?;
-        let below = PinnedDir::open_or_create_root(&dir.path().join("file/store"));
+        let below = PinnedDir::open_or_create(&dir.path().join("file/store"));
         assert!(below.is_err_and(|err| !err.is_missing()));
+        Ok(())
+    }
+
+    #[test]
+    fn an_error_names_the_entry_and_not_only_its_folder() -> Result<()> {
+        let base = TestTempDir::new("pinned-dir-errors")?;
+        let dir = PinnedDir::open_or_create(&base.join("root"))?;
+        dir.ensure_child_dir_0700("full")?
+            .write_and_publish_no_replace_0600(".new", "file", b"")?;
+        let full = dir.path().join("full");
+        assert!(matches!(dir.rmdir_child("full"), Err(DirError::Io { path, .. }) if path == full));
+        assert!(matches!(
+            dir.open_regular_file_readonly("full"),
+            Err(DirError::NotRegularFile(path)) if path == full
+        ));
         Ok(())
     }
 
     #[test]
     fn a_file_is_replaced_completely_or_not_at_all() -> Result<()> {
         let base = TestTempDir::new("pinned-dir-replace")?;
-        let dir = PinnedDir::open_or_create_root(&base.join("root"))?;
+        let dir = PinnedDir::open_or_create(&base.join("root"))?;
         dir.write_and_publish_no_replace_0600(".new", "key", b"old")?;
         let replace = |checked: Result<(), DirError>| {
             dir.write_and_replace_atomic_0600(".lock", "key", b"new", || checked)

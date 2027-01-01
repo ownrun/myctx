@@ -161,7 +161,7 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
     Ok(ConsoleState {
         options: Arc::new(test_options(&oauth)),
         oauth: Arc::new(OAuthState::new(oauth, pools.clone())?),
-        search: Search::new(Arc::default(), pools.clone(), Keys::default()),
+        search: Search::new(Arc::default(), pools.clone()),
         database: database.clone(),
         connections: Connections::new(
             database,
