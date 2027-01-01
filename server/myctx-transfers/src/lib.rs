@@ -45,9 +45,7 @@ pub use security::{
 pub use state::{FilesState, LinkMultipartInput, ReservedUpload};
 pub use store::{FileStore, Staged};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-pub use upload::{
-    DirectUploadRequest, commit_direct_upload, commit_multipart_upload, store_direct_upload,
-};
+pub use upload::{DirectUploadRequest, commit_direct_upload, store_direct_upload};
 
 use crate::download::StoredFile;
 

@@ -1,0 +1,169 @@
+//! What the sweeper does with uploads in parts that nobody goes on with.
+use myctx_caller::ServiceError;
+use myctx_types::UploadUuid;
+use sqlx::postgres::PgRow;
+
+use crate::db::DbPools;
+use crate::from_sqlx;
+use crate::transfers::multipart::{UploadSession, session_select_sql};
+
+/// End uploads that were reserved 15 minutes ago and never opened. Returns how many.
+pub async fn abort_stale_reservations(pools: &DbPools) -> Result<u64, ServiceError> {
+    Ok(sqlx::query(
+        "UPDATE mcp.blob_uploads
+         SET status = 'aborted',
+             encrypted_dek = NULL,
+             updated_at = now()
+         WHERE status = 'initializing'
+           AND updated_at < now() - interval '15 minutes'",
+    )
+    .execute(pools.system())
+    .await
+    .map_err(from_sqlx)?
+    .rows_affected())
+}
+
+/// Ask for the cancelling of open uploads that have expired. Returns how many.
+pub async fn expire_open_sessions(pools: &DbPools) -> Result<u64, ServiceError> {
+    Ok(sqlx::query(
+        "UPDATE mcp.blob_uploads
+         SET status = 'abort_requested',
+             in_flight_part = NULL,
+             in_flight_attempt_id = NULL,
+             in_flight_until = NULL,
+             updated_at = now()
+         WHERE status = 'open'
+           AND expires_at < now()",
+    )
+    .execute(pools.system())
+    .await
+    .map_err(from_sqlx)?
+    .rows_affected())
+}
+
+/// Delete uploads that ended 7 days ago. Returns how many.
+pub async fn prune_ended_sessions(pools: &DbPools) -> Result<u64, ServiceError> {
+    Ok(sqlx::query(
+        "DELETE FROM mcp.blob_uploads
+         WHERE status IN ('published', 'aborted')
+           AND updated_at < now() - interval '7 days'",
+    )
+    .execute(pools.system())
+    .await
+    .map_err(from_sqlx)?
+    .rows_affected())
+}
+
+/// Uploads that have been `completing` for 15 minutes, the oldest first.
+pub async fn find_stale_completing(
+    pools: &DbPools,
+    limit: i64,
+) -> Result<Vec<Result<UploadSession, ServiceError>>, ServiceError> {
+    read_sessions(
+        sqlx::query(session_select_sql!(
+            "WHERE status = 'completing'
+               AND updated_at < now() - interval '15 minutes'
+             ORDER BY updated_at ASC
+             LIMIT $1"
+        ))
+        .bind(limit)
+        .fetch_all(pools.system())
+        .await,
+    )
+}
+
+/// Uploads whose object is stored but not published, after 15 minutes or once they have expired.
+pub async fn find_stale_committed(
+    pools: &DbPools,
+    limit: i64,
+) -> Result<Vec<Result<UploadSession, ServiceError>>, ServiceError> {
+    read_sessions(
+        sqlx::query(session_select_sql!(
+            "WHERE status = 'object_committed'
+               AND (expires_at < now() OR updated_at < now() - interval '15 minutes')
+             ORDER BY updated_at ASC
+             LIMIT $1"
+        ))
+        .bind(limit)
+        .fetch_all(pools.system())
+        .await,
+    )
+}
+
+/// Uploads that the store still has to cancel.
+pub async fn find_abort_requested(
+    pools: &DbPools,
+    limit: i64,
+) -> Result<Vec<Result<UploadSession, ServiceError>>, ServiceError> {
+    read_sessions(
+        sqlx::query(session_select_sql!(
+            "WHERE status = 'abort_requested'
+             ORDER BY updated_at ASC
+             LIMIT $1"
+        ))
+        .bind(limit)
+        .fetch_all(pools.system())
+        .await,
+    )
+}
+
+/// Each row has a result of its own, so that one that cannot be read does not stop those before it.
+fn read_sessions(
+    rows: sqlx::Result<Vec<PgRow>>,
+) -> Result<Vec<Result<UploadSession, ServiceError>>, ServiceError> {
+    Ok(rows
+        .map_err(from_sqlx)?
+        .iter()
+        .map(UploadSession::from_row)
+        .collect())
+}
+
+/// Claim an upload of [`find_stale_completing`], so that no other sweeper or request completes it at the same time.
+/// `false` if somebody was faster.
+pub async fn claim_stale_completing(
+    pools: &DbPools,
+    upload_id: UploadUuid,
+) -> Result<bool, ServiceError> {
+    let claimed = sqlx::query(
+        "UPDATE mcp.blob_uploads
+         SET updated_at = now()
+         WHERE id = $1
+           AND status = 'completing'
+           AND updated_at < now() - interval '15 minutes'",
+    )
+    .bind(upload_id.as_uuid())
+    .execute(pools.system())
+    .await
+    .map_err(from_sqlx)?;
+    Ok(claimed.rows_affected() > 0)
+}
+
+/// Ask for the cancelling of a `completing` upload if it has expired. `false` if it was not changed.
+pub async fn expire_completing_session(
+    pools: &DbPools,
+    upload_id: UploadUuid,
+) -> Result<bool, ServiceError> {
+    let expired = sqlx::query(
+        "UPDATE mcp.blob_uploads
+         SET status = 'abort_requested',
+             updated_at = now()
+         WHERE id = $1 AND status = 'completing' AND expires_at < now()",
+    )
+    .bind(upload_id.as_uuid())
+    .execute(pools.system())
+    .await
+    .map_err(from_sqlx)?;
+    Ok(expired.rows_affected() > 0)
+}
+
+/// Put an upload at the end of [`find_abort_requested`], in case it cannot be cancelled now.
+pub async fn postpone_abort(pools: &DbPools, upload_id: UploadUuid) -> Result<(), ServiceError> {
+    sqlx::query(
+        "UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = $1 AND status = 'abort_requested'",
+    )
+    .bind(upload_id.as_uuid())
+    .execute(pools.system())
+    .await
+    .map_err(from_sqlx)?;
+    Ok(())
+}

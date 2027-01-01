@@ -1,8 +1,6 @@
-use myctx_config::{ClientAuthMethod, Config, OidcProviderConfig};
-use myctx_identity::options::{
-    self, ExternalAsOptions, IntrospectionClientSecret, OAuthOptions, OidcClientSecret,
-    ProviderOptions, SessionOptions,
-};
+use myctx_config::{ClientAuthMethod, Config, ExternalAsConfig, OidcProviderConfig};
+use myctx_identity::options::{ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions};
+use myctx_oidc::{ClientOptions, ClientSecret, IntrospectionOptions, IntrospectionSecret};
 
 pub fn oauth_options(config: &Config) -> OAuthOptions {
     let external_as = &config.auth.external_as;
@@ -14,19 +12,12 @@ pub fn oauth_options(config: &Config) -> OAuthOptions {
             .auth
             .providers()
             .iter()
-            .map(provider_options)
+            .map(|provider| provider_options(provider, external_as))
             .collect(),
         external_as: ExternalAsOptions {
             provider_id: external_as.provider_id.clone(),
             required_scopes: external_as.required_scopes.clone(),
             default_scopes: external_as.default_scopes.clone(),
-            introspect: external_as.introspect,
-            introspection_url: external_as.introspection_url.clone(),
-            introspection_client_id: external_as.introspection_client_id.clone(),
-            introspection_client_secret: external_as
-                .introspection_client_secret
-                .clone()
-                .map(IntrospectionClientSecret::new),
         },
         sessions: SessionOptions {
             idle_ttl: sessions.idle_ttl.into_inner(),
@@ -37,26 +28,44 @@ pub fn oauth_options(config: &Config) -> OAuthOptions {
     }
 }
 
-fn provider_options(provider: &OidcProviderConfig) -> ProviderOptions {
+fn provider_options(
+    provider: &OidcProviderConfig,
+    external_as: &ExternalAsConfig,
+) -> ProviderOptions {
+    let introspects = external_as.introspect && provider.id == external_as.provider_id;
     ProviderOptions {
-        id: provider.id.clone(),
-        display_name: provider.display_name.clone(),
-        issuer: provider.issuer.clone(),
-        client_id: provider.client_id.clone(),
-        client_auth: match provider.client_auth {
-            ClientAuthMethod::None => options::ClientAuthMethod::None,
-            ClientAuthMethod::ClientSecretBasic => options::ClientAuthMethod::ClientSecretBasic,
-            ClientAuthMethod::ClientSecretPost => options::ClientAuthMethod::ClientSecretPost,
+        client: ClientOptions {
+            id: provider.id.clone(),
+            issuer: provider.issuer.clone(),
+            client_id: provider.client_id.clone(),
+            client_auth: match provider.client_auth {
+                ClientAuthMethod::None => myctx_oidc::ClientAuthMethod::None,
+                ClientAuthMethod::ClientSecretBasic => {
+                    myctx_oidc::ClientAuthMethod::ClientSecretBasic
+                }
+                ClientAuthMethod::ClientSecretPost => {
+                    myctx_oidc::ClientAuthMethod::ClientSecretPost
+                }
+            },
+            client_secret: provider.client_secret.clone().map(ClientSecret::new),
+            scopes: provider.scopes.clone(),
+            internal_url: provider.internal_url.clone(),
+            forward_public_host: provider.forward_public_host,
+            introspection: introspects.then(|| IntrospectionOptions {
+                url: external_as.introspection_url.clone(),
+                client_id: external_as.introspection_client_id.clone(),
+                client_secret: external_as
+                    .introspection_client_secret
+                    .clone()
+                    .map(IntrospectionSecret::new),
+            }),
         },
-        client_secret: provider.client_secret.clone().map(OidcClientSecret::new),
-        scopes: provider.scopes.clone(),
+        display_name: provider.display_name.clone(),
         registration: provider.registration,
         groups_claim: provider.groups_claim.clone(),
         allowed_groups: provider.allowed_groups.clone(),
         backchannel_logout: provider.backchannel_logout,
         rp_initiated_logout: provider.rp_initiated_logout,
-        internal_url: provider.internal_url.clone(),
-        forward_public_host: provider.forward_public_host,
     }
 }
 
@@ -64,6 +73,7 @@ fn provider_options(provider: &OidcProviderConfig) -> ProviderOptions {
 mod tests {
     use std::time::Duration;
 
+    use anyhow::Context as _;
     use myctx_config::RuntimeSecrets;
     use myctx_secret::SecretText;
     use myctx_types::ProviderRegistrationMode;
@@ -150,26 +160,33 @@ fresh_auth_ttl = "4m"
             anyhow::bail!("expected three providers, got {}", providers.len());
         };
         let ProviderOptions {
-            id,
+            client,
             display_name,
-            issuer,
-            client_id,
-            client_auth,
-            client_secret,
-            scopes,
             registration,
             groups_claim,
             allowed_groups,
             backchannel_logout,
             rp_initiated_logout,
+        } = first;
+        let ClientOptions {
+            id,
+            issuer,
+            client_id,
+            client_auth,
+            client_secret,
+            scopes,
             internal_url,
             forward_public_host,
-        } = first;
+            introspection,
+        } = client;
         assert_eq!(id.as_str(), "first");
         assert_eq!(display_name, "First");
         assert_eq!(issuer.as_str(), "https://first.example.com/auth");
         assert_eq!(client_id, "first-client");
-        assert_eq!(*client_auth, options::ClientAuthMethod::ClientSecretBasic);
+        assert_eq!(
+            *client_auth,
+            myctx_oidc::ClientAuthMethod::ClientSecretBasic
+        );
         assert_eq!(secret(client_secret.as_ref()), Some("secret-one"));
         assert_eq!(scopes, &["openid", "roles"]);
         assert_eq!(*registration, ProviderRegistrationMode::Group);
@@ -182,49 +199,57 @@ fresh_auth_ttl = "4m"
             Some("http://127.0.0.1:8085/")
         );
         assert!(*forward_public_host);
+        assert!(introspection.is_none());
 
         // No two of these switches are the same for all providers.
         let switches = [second, third].map(|p| {
             [
                 p.backchannel_logout,
                 p.rp_initiated_logout,
-                p.forward_public_host,
+                p.client.forward_public_host,
             ]
         });
         assert_eq!(switches, [[false, true, false], [true, false, false]]);
 
         // Each provider gets its own secret, and one without a secret gets none.
-        assert_eq!(second.id.as_str(), "second");
+        assert_eq!(second.client.id.as_str(), "second");
         assert_eq!(
-            second.client_auth,
-            options::ClientAuthMethod::ClientSecretPost
+            second.client.client_auth,
+            myctx_oidc::ClientAuthMethod::ClientSecretPost
         );
-        assert_eq!(secret(second.client_secret.as_ref()), Some("secret-two"));
-        assert_eq!(third.client_auth, options::ClientAuthMethod::None);
-        assert_eq!(secret(third.client_secret.as_ref()), None);
+        assert_eq!(
+            secret(second.client.client_secret.as_ref()),
+            Some("secret-two")
+        );
+        assert_eq!(third.client.client_auth, myctx_oidc::ClientAuthMethod::None);
+        assert_eq!(secret(third.client.client_secret.as_ref()), None);
 
         let ExternalAsOptions {
             provider_id,
             required_scopes,
             default_scopes,
-            introspect,
-            introspection_url,
-            introspection_client_id,
-            introspection_client_secret,
         } = external_as;
         assert_eq!(provider_id.as_str(), "second");
         assert_eq!(required_scopes, ["openid", "vault:read"]);
         assert_eq!(default_scopes.to_guc_value(), "context:read");
-        assert!(introspect);
+
+        // Only the provider of the tokens of assistants is asked about them.
+        assert!(third.client.introspection.is_none());
+        let IntrospectionOptions {
+            url,
+            client_id,
+            client_secret,
+        } = second
+            .client
+            .introspection
+            .as_ref()
+            .context("introspection")?;
         assert_eq!(
-            introspection_url.as_ref().map(url::Url::as_str),
+            url.as_ref().map(url::Url::as_str),
             Some("https://second.example.com/introspect")
         );
-        assert_eq!(introspection_client_id.as_deref(), Some("resource-server"));
-        assert_eq!(
-            secret(introspection_client_secret.as_ref()),
-            Some("secret-three")
-        );
+        assert_eq!(client_id.as_deref(), Some("resource-server"));
+        assert_eq!(secret(client_secret.as_ref()), Some("secret-three"));
 
         assert_eq!(
             sessions,
