@@ -397,6 +397,16 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .execute(&ctx_pool)
     .await?;
 
+    sqlx::query(
+        "INSERT INTO mcp.user_invites (token_hash, user_id, expires_at)
+         VALUES ($1, $3, now() + interval '1 hour'), ($2, $3, now() - interval '1 hour')",
+    )
+    .bind(TokenHash::of("dave-old-open-invite").to_bytes())
+    .bind(TokenHash::of("dave-old-expired-invite").to_bytes())
+    .bind(src_uid.as_uuid())
+    .execute(&ctx_pool)
+    .await?;
+
     let disable_res = disable_user(&ctx_pool, "dave_old").await?;
     assert_eq!(
         disable_res, 1,
@@ -411,6 +421,27 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     assert_eq!(
         unrevoked_after_disable, 0,
         "disable_user must still mark expired unrevoked rows revoked"
+    );
+
+    // An invite that had already expired is not revoked, and not logged as one that was open.
+    let revoked: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT token_hash FROM mcp.user_invites WHERE user_id = $1 AND revoked_at IS NOT NULL",
+    )
+    .bind(src_uid.as_uuid())
+    .fetch_all(&ctx_pool)
+    .await?;
+    let logged: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT i.token_hash FROM context.audit_log l
+         JOIN mcp.user_invites i ON i.id::text = l.old_data ->> 'invite_id'
+         WHERE l.change_reason = 'Revoked when user disabled' AND i.user_id = $1",
+    )
+    .bind(src_uid.as_uuid())
+    .fetch_all(&ctx_pool)
+    .await?;
+    let open = [TokenHash::of("dave-old-open-invite").to_bytes().to_vec()];
+    assert_eq!(
+        (revoked.as_slice(), logged.as_slice()),
+        (&open[..], &open[..])
     );
 
     // 4. Ownership orphans & transfer + [M-2] single trigger audit row & idempotent no-op!
@@ -769,6 +800,21 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     )
     .await?;
     assert!(!merged.dry_run);
+    let revoked: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT token_hash FROM mcp.user_invites
+         WHERE token_hash IN ($1, $2) AND revoked_at IS NOT NULL",
+    )
+    .bind(TokenHash::of("dave-old-merge-pending-inv").to_bytes())
+    .bind(TokenHash::of("dave-old-merge-expired-inv").to_bytes())
+    .fetch_all(&ctx_pool)
+    .await?;
+    assert_eq!(
+        revoked,
+        [TokenHash::of("dave-old-merge-pending-inv")
+            .to_bytes()
+            .to_vec()]
+    );
+    assert_eq!(merged.invites_revoked, 1);
     assert_eq!(merged.connected_accounts_reassigned, 1);
     let moved = list_user_connected_accounts(&connections, &console_caller(dst_uid))
         .await
@@ -934,13 +980,52 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
 
     let (_, _, post_ids) = list_user_identities(&ctx_pool, "dave").await?;
     assert_eq!(post_ids.len(), 2);
-    assert!(enable_user(&ctx_pool, "dave_old").await.is_err());
-    // Its sign-ins belong to `dave` now, so these would report success and end nothing.
-    let disabled = disable_user(&ctx_pool, "dave_old").await;
-    let revoked = revoke_user_sessions(&ctx_pool, Some("dave_old")).await;
-    let refused = [disabled.err(), revoked.err()]
-        .map(|err| err.is_some_and(|err| err.to_string().contains("merged into")));
-    assert_eq!(refused, [true, true]);
+    // Its sign-ins and its things belong to `dave` now, and nothing may go to it any more.
+    let to_circle = OwnershipTransferCircleArgs {
+        circle: "shared_circle".to_owned(),
+        to: "dave_old".to_owned(),
+        dry_run: false,
+    };
+    let to_document = OwnershipTransferDocumentArgs {
+        document_id: shared_document_id,
+        to: "dave_old".to_owned(),
+        dry_run: false,
+    };
+    let invite = UsersInviteArgs {
+        user: "dave_old".to_owned(),
+        provider: None,
+        email: None,
+        circles: vec![],
+        ttl_hours: 72,
+        public_base_url: Some(env.base_url.clone()),
+    };
+    let link = UsersLinkArgs {
+        user: "dave_old".to_owned(),
+        issuer: iss2.to_owned(),
+        sub: "sub-dave-old-again".to_owned(),
+        email: String::new(),
+        email_verified: false,
+    };
+    let refused = [
+        enable_user(&ctx_pool, "dave_old").await.err(),
+        disable_user(&ctx_pool, "dave_old").await.err(),
+        revoke_user_sessions(&ctx_pool, Some("dave_old"))
+            .await
+            .err(),
+        create_user_invite(&ctx_pool, &invite).await.err(),
+        link_user_identity(&ctx_pool, &link).await.err(),
+        ownership_transfer_circle(&ctx_pool, &to_circle).await.err(),
+        ownership_transfer_document(&ctx_pool, &to_document)
+            .await
+            .err(),
+    ]
+    .map(|err| err.map(|err| err.to_string()).unwrap_or_default());
+    assert!(
+        refused
+            .iter()
+            .all(|message| message.contains(&format!("merged into {dst_uid}"))),
+        "{refused:?}"
+    );
 
     // Unlink one identity via CLI.
     unlink_user_identity(

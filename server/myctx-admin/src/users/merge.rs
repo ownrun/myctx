@@ -707,19 +707,15 @@ async fn retire_merged_source_user_and_audit(
         .await?;
     let web_sessions_revoked = web_sessions_revoked.max(0) as u64;
 
-    let revoked_invites: i64 = sqlx::query_scalar(
-        "WITH revoked AS (
-           UPDATE mcp.user_invites
-           SET revoked_at = now()
-           WHERE user_id = $1 AND redeemed_at IS NULL AND revoked_at IS NULL
-           RETURNING (expires_at > now()) AS was_pending
-         )
-         SELECT COUNT(*) FILTER (WHERE was_pending)::bigint FROM revoked",
+    let invites_revoked = sqlx::query(
+        "UPDATE mcp.user_invites
+         SET revoked_at = now()
+         WHERE user_id = $1 AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > now()",
     )
     .bind(src.id.as_uuid())
-    .fetch_one(&mut **tx)
-    .await?;
-    let invites_revoked = revoked_invites.max(0) as usize;
+    .execute(&mut **tx)
+    .await?
+    .rows_affected() as usize;
 
     sqlx::query(
         "UPDATE context.users

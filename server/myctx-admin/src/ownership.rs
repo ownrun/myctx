@@ -305,6 +305,10 @@ pub async fn ownership_transfer_circle(
     let circle = CircleName::try_new(&args.circle)?.into_inner();
 
     let mut tx = begin_owner_tx(pool, "CLI ownership transfer-circle").await?;
+    tx.lock_users().await?;
+    // Nobody merges or disables the person from here on, so the row needs no lock.
+    let target = resolve_user(&mut *tx, &args.to, false).await?;
+    target.refuse_inactive("transfer ownership to")?;
 
     let active: Option<bool> = sqlx::query_scalar(
         "SELECT archived_at IS NULL FROM context.circles WHERE name = $1 FOR UPDATE",
@@ -317,9 +321,6 @@ pub async fn ownership_transfer_circle(
         Some(false) => anyhow::bail!("circle {circle:?} is archived"),
         Some(true) => {}
     }
-
-    let target = resolve_user(&mut *tx, &args.to, true).await?;
-    target.refuse_inactive("transfer ownership to")?;
 
     let previous_role: Option<String> = sqlx::query_scalar(
         "SELECT role FROM context.circle_members WHERE circle = $1 AND user_id = $2",
@@ -364,6 +365,9 @@ pub async fn ownership_transfer_document(
     assert_owner(pool).await?;
 
     let mut tx = begin_owner_tx(pool, "CLI ownership transfer-document").await?;
+    tx.lock_users().await?;
+    let target = resolve_user(&mut *tx, &args.to, false).await?;
+    target.refuse_inactive("transfer ownership to")?;
 
     let document_row = sqlx::query(
         "SELECT kind, archived_at IS NULL AND deleted_at IS NULL AS active
@@ -381,9 +385,6 @@ pub async fn ownership_transfer_document(
     if !document_row.get::<bool, _>("active") {
         anyhow::bail!("{kind} {} is archived or in the trash", args.document_id);
     }
-
-    let target = resolve_user(&mut *tx, &args.to, true).await?;
-    target.refuse_inactive("transfer ownership to")?;
 
     let previous_role: Option<String> = sqlx::query_scalar(
         "SELECT role FROM context.record_members WHERE record_id = $1 AND user_id = $2",
@@ -499,4 +500,139 @@ pub async fn run_ownership_cmd(args: OwnershipArgs) -> Result<()> {
     };
     pool.close().await;
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use myctx_test_database::isolated;
+    use sqlx::Executor as _;
+
+    use super::*;
+    use crate::owner::OwnerTx;
+
+    /// Run this in the transaction and commit it, as soon as another one waits for its locks.
+    async fn go_on_when_somebody_waits(
+        pool: &PgPool,
+        mut tx: OwnerTx,
+        then: &'static str,
+    ) -> Result<()> {
+        let session: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await?;
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(session)
+        .fetch_one(pool)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tx.execute(then).await?;
+        Ok(tx.commit().await?)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18"]
+    async fn a_transfer_waits_for_others_and_nobody_is_stopped() -> Result<()> {
+        isolated(async |db| {
+            let pool = PgPool::connect(&db.owner_url).await?;
+            for name in ["alice", "bob", "carol"] {
+                db.create_user(name).await?;
+            }
+            pool.execute("INSERT INTO context.circles (name) VALUES ('family')")
+                .await?;
+            let document_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO context.records (kind, space, title) VALUES ('document', 'alice', 'Lease') RETURNING id",
+            )
+            .fetch_one(&pool)
+            .await?;
+            let circle_to = async |to: &str| {
+                let args = OwnershipTransferCircleArgs {
+                    circle: "family".to_owned(),
+                    to: to.to_owned(),
+                    dry_run: false,
+                };
+                ownership_transfer_circle(&pool, &args).await
+            };
+            let document_to = async |to: &str| {
+                let args = OwnershipTransferDocumentArgs {
+                    document_id,
+                    to: to.to_owned(),
+                    dry_run: false,
+                };
+                ownership_transfer_document(&pool, &args).await
+            };
+            let add_alice = "SELECT FROM context.users WHERE username = 'alice' FOR UPDATE NOWAIT";
+
+            tokio::time::timeout(Duration::from_secs(30), async {
+                // The server adds a member: first the circle or record, then its foreign key locks the person. So a transfer
+                // that waits for the circle or record may hold no lock on the person, not even a weak one.
+                let mut adding = OwnerTx::begin(&pool).await?;
+                adding.execute("SELECT FROM context.circles FOR UPDATE").await?;
+                tokio::try_join!(
+                    circle_to("alice"),
+                    go_on_when_somebody_waits(&pool, adding, add_alice)
+                )?;
+                let mut adding = OwnerTx::begin(&pool).await?;
+                adding.execute("SELECT FROM context.records FOR UPDATE").await?;
+                tokio::try_join!(
+                    document_to("alice"),
+                    go_on_when_somebody_waits(&pool, adding, add_alice)
+                )?;
+
+                // A merge: first the people, then what they have.
+                let mut merge = OwnerTx::begin(&pool).await?;
+                merge.lock_users().await?;
+                let (circle, merged) = tokio::join!(
+                    circle_to("bob"),
+                    go_on_when_somebody_waits(
+                        &pool,
+                        merge,
+                        "SELECT FROM context.circles FOR UPDATE;
+                         UPDATE context.users SET enabled = FALSE,
+                           merged_into_user_id = (SELECT id FROM context.users WHERE username = 'alice')
+                         WHERE username = 'bob'",
+                    )
+                );
+                merged?;
+                let mut merge = OwnerTx::begin(&pool).await?;
+                merge.lock_users().await?;
+                let (document, merged) = tokio::join!(
+                    document_to("carol"),
+                    go_on_when_somebody_waits(
+                        &pool,
+                        merge,
+                        "SELECT FROM context.records FOR UPDATE;
+                         UPDATE context.users SET enabled = FALSE,
+                           merged_into_user_id = (SELECT id FROM context.users WHERE username = 'alice')
+                         WHERE username = 'carol'",
+                    )
+                );
+                merged?;
+                let refused = [circle.err(), document.err()]
+                    .map(|err| err.map(|err| err.to_string()).unwrap_or_default());
+                assert!(
+                    refused.iter().all(|message| message.contains("merged into")),
+                    "{refused:?}"
+                );
+                anyhow::Ok(())
+            })
+            .await??;
+            let owners: Vec<String> = sqlx::query_scalar(
+                "SELECT u.username || ' ' || m.role
+                 FROM (SELECT user_id, role FROM context.circle_members
+                       UNION ALL SELECT user_id, role FROM context.record_members) m
+                 JOIN context.users u ON u.id = m.user_id",
+            )
+            .fetch_all(&pool)
+            .await?;
+            assert_eq!(owners, ["alice owner", "alice owner"]);
+            pool.close().await;
+            Ok(())
+        })
+        .await
+    }
 }
