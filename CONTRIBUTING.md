@@ -68,7 +68,7 @@ Before you write, read those that your change touches, and **the top of `lib.rs`
 ### Rules for access
 
 - **PostgreSQL decides who may see or do what.** The application only passes on the answer. A check in the application alone is not enough. Test allowed and denied access.
-- **Whose rights apply?** A service function takes a `Caller` and opens the transaction with the rights of that person or assistant. Clippy refuses to create a `Caller`, and the few places that do it have an exception with the reason.
+- **Whose rights apply?** A function of `myctx-database` for a person takes a `Caller` and opens the transaction with the rights of that person or assistant. Clippy refuses to create a `Caller`, and the few places that do it have an exception with the reason.
 - **Finding a record is not reading it.** Look at each answer: does it show a text to somebody who may only find the record?
 - **Sensitive texts and logins reach PostgreSQL only encrypted.**
 - **Only the rules for the trash delete a record or a version for good.**

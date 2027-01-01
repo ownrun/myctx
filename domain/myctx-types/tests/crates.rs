@@ -55,8 +55,9 @@ const SERVICES: [&str; 5] = [
     "myctx-transfers",
 ];
 
-/// The transactions of `myctx-database`. Each gives its connection, but the module is private.
-const TRANSACTIONS: &str = "myctx-database/src/tx.rs";
+/// The transactions of `myctx-database` give their connection. That is fine, because their module is private.
+const CONNECTION_OF_A_TRANSACTION: (&str, &str) =
+    ("type Target = PgConnection;", "myctx-database/src/tx.rs");
 
 /// The topics of `myctx-database`. Each uses only those before it, as decision 0021 says.
 const TOPICS: [&str; 7] = [
@@ -296,10 +297,10 @@ fn problems(found: &[FoundCrate]) -> Vec<String> {
 
 fn database_problems(found: &FoundCrate) -> impl Iterator<Item = String> {
     let is_service = SERVICES.contains(&found.name.as_str());
-    let given = found
-        .gives_database
-        .iter()
-        .filter(move |(_, file)| is_service && !file.ends_with(TRANSACTIONS));
+    let given = found.gives_database.iter().filter(move |(item, file)| {
+        let (allowed, place) = CONNECTION_OF_A_TRANSACTION;
+        is_service && !(item == allowed && file.ends_with(place))
+    });
     given.map(|(item, file)| {
         format!(
             "{} gives the database or its keys to routes and tools in {}: {item}. Keep it private.",
@@ -548,6 +549,16 @@ fn example(name: &str) -> FoundCrate {
         ..example("myctx-database")
     },
     None
+)]
+#[case::transaction_next_to_its_type(
+    FoundCrate {
+        gives_database: vec![(
+            "pub async fn begin(&self) -> Result<UserTx, ServiceError> {".to_owned(),
+            "/a/crates/myctx-database/src/tx.rs".into(),
+        )],
+        ..example("myctx-database")
+    },
+    Some("myctx-database gives the database or its keys to routes and tools in /a/crates/myctx-database/src/tx.rs")
 )]
 #[case::topic_gives_a_transaction(
     FoundCrate {
