@@ -1,31 +1,34 @@
+mod access_token;
 mod callback;
 mod invite;
 mod logout;
-mod oidc;
+mod person;
 mod session;
 
 use std::collections::HashMap;
-use std::time::Duration as StdDuration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use myctx_database::auth::audit::{AuthAuditAction, NewAuthAuditEvent, insert_auth_audit_event};
 use myctx_database::db::DbPools;
+use myctx_oidc::{Discovery, Provider};
 use myctx_types::{SessionUuid, UserId};
-use tokio::sync::{Mutex, RwLock};
 
+pub use self::access_token::{AccessTokenVerifyError, verify_access_token_detailed};
 pub use self::callback::{
     CallbackError, CallbackQuery, CallbackRedirectError, SignIn, complete_callback,
 };
 pub use self::invite::{InviteError, PendingInvite};
 pub use self::logout::{Backchannel, LogoutError};
-pub use self::oidc::{AccessTokenVerifyError, verify_access_token_detailed};
-use self::oidc::{DiscoveryCache, JwksCache, OidcProviderRuntime};
-pub use self::oidc::{OidcDiscoveryDoc, OidcProbeSummary, probe_oidc_provider_discovery_and_jwks};
 pub use self::session::{
     AUTH_TX_TTL, AuthPruneCounts, ConsoleSessionError, SessionToEnd, SignInStart, WebSessionUser,
     decode_identity_id, encode_identity_id,
 };
-use crate::options::{ExternalAsOptions, OAuthOptions, SessionOptions};
+use crate::options::{ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions};
+
+struct SignInProvider {
+    options: ProviderOptions,
+    client: Provider,
+}
 
 /// Shared external-AS Resource Server, OIDC RP BFF, Back-Channel Logout, and Invite state.
 pub struct OAuthState {
@@ -34,19 +37,12 @@ pub struct OAuthState {
     external_as: ExternalAsOptions,
     sessions: SessionOptions,
     pools: DbPools,
-    http_client: reqwest::Client,
-    providers: Vec<OidcProviderRuntime>,
+    providers: Vec<SignInProvider>,
     providers_by_id: HashMap<String, usize>,
 }
 
 impl OAuthState {
     pub fn new(options: OAuthOptions, pools: DbPools) -> Result<Self> {
-        let http_client = reqwest::Client::builder()
-            .timeout(StdDuration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .context("failed to build reqwest client for OIDC")?;
-
         if options.providers.is_empty() {
             anyhow::bail!("at least one OIDC provider must be configured");
         }
@@ -54,19 +50,18 @@ impl OAuthState {
             .providers
             .iter()
             .enumerate()
-            .map(|(idx, provider)| (provider.id.as_str().to_string(), idx))
+            .map(|(idx, provider)| (provider.client.id.as_str().to_string(), idx))
             .collect();
         let providers = options
             .providers
             .into_iter()
-            .map(|options| OidcProviderRuntime {
-                options,
-                discovery: RwLock::new(DiscoveryCache::default()),
-                discovery_refresh_lock: Mutex::new(()),
-                jwks: RwLock::new(JwksCache::default()),
-                jwks_refresh_lock: Mutex::new(()),
+            .map(|options| {
+                Ok(SignInProvider {
+                    client: Provider::new(options.client.clone())?,
+                    options,
+                })
             })
-            .collect();
+            .collect::<Result<_>>()?;
 
         Ok(Self {
             public_base_url: options.public_base_url,
@@ -74,7 +69,6 @@ impl OAuthState {
             external_as: options.external_as,
             sessions: options.sessions,
             pools,
-            http_client,
             providers,
             providers_by_id,
         })
@@ -86,9 +80,24 @@ impl OAuthState {
         let Some(provider) = self.resolve_provider(id) else {
             return Ok(None);
         };
-        Ok(Some(
-            oidc::discover_oidc_provider(self, provider).await?.issuer,
-        ))
+        Ok(Some(provider.client.discover().await?.issuer))
+    }
+
+    pub async fn discover_oidc(&self) -> Result<Discovery> {
+        self.default_provider().client.discover().await
+    }
+
+    pub async fn discover_all_oidc_providers(&self) -> Vec<(String, String, Result<Discovery>)> {
+        let mut out = Vec::with_capacity(self.providers.len());
+        for provider in &self.providers {
+            let res = provider.client.discover().await;
+            out.push((
+                provider.options.client.id.as_str().to_string(),
+                provider.options.client.issuer.as_str().to_string(),
+                res,
+            ));
+        }
+        out
     }
 
     pub fn has_multiple_providers(&self) -> bool {
@@ -99,19 +108,19 @@ impl OAuthState {
         self.resolve_provider(provider_id).is_some()
     }
 
-    fn resolve_provider(&self, provider_id: &str) -> Option<&OidcProviderRuntime> {
+    fn resolve_provider(&self, provider_id: &str) -> Option<&SignInProvider> {
         let key = provider_id.trim().to_ascii_lowercase();
         self.providers.get(*self.providers_by_id.get(&key)?)
     }
 
-    fn resolve_provider_by_issuer(&self, issuer: &str) -> Option<&OidcProviderRuntime> {
+    fn resolve_provider_by_issuer(&self, issuer: &str) -> Option<&SignInProvider> {
         let canonical = issuer.trim().trim_end_matches('/');
         self.providers
             .iter()
-            .find(|p| p.options.issuer.as_str() == canonical)
+            .find(|p| p.options.client.issuer.as_str() == canonical)
     }
 
-    fn default_provider(&self) -> &OidcProviderRuntime {
+    fn default_provider(&self) -> &SignInProvider {
         &self.providers[0]
     }
 

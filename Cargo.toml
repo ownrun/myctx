@@ -10,6 +10,7 @@ members = [
   "crates/myctx-hidden-text",
   "crates/myctx-markdown",
   "crates/myctx-net-guard",
+  "crates/myctx-oidc",
   "crates/myctx-pinned-dir",
   "crates/myctx-s3",
   "crates/myctx-schema",
@@ -110,6 +111,7 @@ myctx-identity = { path = "server/myctx-identity" }
 myctx-markdown = { path = "crates/myctx-markdown" }
 myctx-mcp = { path = "server/myctx-mcp" }
 myctx-net-guard = { path = "crates/myctx-net-guard" }
+myctx-oidc = { path = "crates/myctx-oidc" }
 myctx-pinned-dir = { path = "crates/myctx-pinned-dir" }
 myctx-s3 = { path = "crates/myctx-s3" }
 myctx-schema = { path = "crates/myctx-schema" }
