@@ -12,8 +12,8 @@ use myctx_database::transfers::links::{Link, NewLink, find_link, issue_link, pru
 use myctx_sealing::Keys;
 use myctx_secret::SecretText;
 use myctx_types::{
-    AgentId, AuditReason, AuthScope, DbRole, EffectiveScopes, FileLinkKind, RecordText, RecordUuid,
-    TokenHash, UploadOutcome, UserId, VersionUuid,
+    AgentId, AuditReason, AuthScope, DbRole, EffectiveScopes, FileLinkKind, RecordText, TokenHash,
+    UploadOutcome, UserId, VersionUuid,
 };
 use nutype::nutype;
 use serde::de::DeserializeOwned;
@@ -79,14 +79,6 @@ pub struct UploadCap {
     pub reason: Option<AuditReason>,
     pub state: UploadState,
     pub expires_at: Timestamp,
-}
-
-/// What the link is for, as PostgreSQL compares it: the replaced version, the document or nothing.
-pub(crate) fn link_target(place: &UploadPlace) -> Option<Uuid> {
-    match place {
-        UploadPlace::New { attach_to, .. } => attach_to.map(RecordUuid::into_uuid),
-        UploadPlace::Replace { version } => Some(version.into_uuid()),
-    }
 }
 
 impl UploadCap {
@@ -255,7 +247,7 @@ impl<'a> FileLinks<'a> {
                 AuthScope::VaultWrite,
             ]
         };
-        let target = link_target(&req.place);
+        let target = req.place.link_target();
         let id = VersionUuid::now_v7();
         let stored = req
             .place

@@ -19,15 +19,18 @@ pub struct NewLink<T> {
     pub token: TokenHash,
     pub owner: UserId,
     pub kind: FileLinkKind,
-    /// The file or document that the link is for, if there is one. PostgreSQL compares it when the link is used.
+    /// The file or document that the link is for, if there is one. For an upload, PostgreSQL compares it with
+    /// [`link_target`] when the file is saved.
+    ///
+    /// [`link_target`]: crate::records::files::place::UploadPlace::link_target
     pub target: Option<Uuid>,
     /// What the workflow wants back with the link.
     pub payload: T,
     pub lifetime: Duration,
 }
 
-/// Save a link, and say when it expires. `None` if its owner made too many in a short time, or if `max_open` links are
-/// open already.
+/// Save a link, and say when it expires. `None` if its owner made too many in a short time. If `max_open` links are open
+/// already, an upload link is refused too, and a download link takes the place of the oldest one of its owner.
 pub async fn issue_link<T: Serialize + Sync>(
     pools: &DbPools,
     link: NewLink<T>,
@@ -126,7 +129,7 @@ pub async fn renew_attempt(
 }
 
 /// End an attempt without a file, so that the next one can start. A link takes only a few that `count_failure`.
-pub async fn release_link(
+pub async fn release_attempt(
     pools: &DbPools,
     LinkAttempt(attempt): LinkAttempt,
     count_failure: bool,

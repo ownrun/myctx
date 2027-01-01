@@ -6,15 +6,14 @@ use myctx_caller::ServiceError;
 use myctx_database::Database;
 use myctx_database::db::DbPools;
 use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
-use myctx_database::transfers::links::{LinkAttempt, claim_link, release_link, renew_attempt};
-use myctx_database::transfers::publish::{UploadLink, publish_upload};
+use myctx_database::transfers::links::{LinkAttempt, claim_link, release_attempt, renew_attempt};
+use myctx_database::transfers::publish::publish_upload;
 use myctx_sealing::Keys;
 use myctx_secret::SecretText;
 use myctx_types::RecordText;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::capability::link_target;
 use crate::error::UploadError;
 use crate::options::FileOptions;
 use crate::{
@@ -288,7 +287,7 @@ impl ReservedUpload<'_> {
         if let Err(err) = &result {
             let charge = is_chargeable(err);
             // Return the upload error, not the cleanup error.
-            if let Err(release_err) = release_link(pools, self.attempt, charge).await {
+            if let Err(release_err) = release_attempt(pools, self.attempt, charge).await {
                 tracing::warn!(
                     place = ?self.cap.place,
                     error = %release_err,
@@ -326,10 +325,7 @@ impl ReservedUpload<'_> {
                 mime_type,
             },
             blob,
-            Some(UploadLink {
-                attempt: self.attempt,
-                target: link_target(&cap.place),
-            }),
+            Some(self.attempt),
         )
         .await?;
         tracing::info!(

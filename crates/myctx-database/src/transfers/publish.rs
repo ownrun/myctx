@@ -2,7 +2,6 @@
 use myctx_caller::{Caller, ServiceError};
 use myctx_sealing::Keys;
 use myctx_types::{BlobPutResult, VersionUuid};
-use uuid::Uuid;
 
 use crate::db::DbPools;
 use crate::from_sqlx;
@@ -10,21 +9,14 @@ use crate::records::files::contents::{NewContents, UploadedFileResult, add_blob,
 use crate::transfers::links::{LinkAttempt, spend_link};
 use crate::tx::UserTx;
 
-/// The link that an upload came through.
-pub struct UploadLink {
-    pub attempt: LinkAttempt,
-    /// The same as when the link was made.
-    pub target: Option<Uuid>,
-}
-
-/// Save an upload that came in one request. This uses up its link, if it has one.
+/// Save an upload that came in one request. If it came through a link, this uses up the link.
 pub async fn publish_upload(
     pools: &DbPools,
     keys: &Keys,
     caller: &Caller,
     new: NewContents,
     blob: BlobPutResult,
-    link: Option<UploadLink>,
+    link: Option<LinkAttempt>,
 ) -> Result<UploadedFileResult, ServiceError> {
     let keys = keys.clone();
     // The contents are stored already, so this gets more time than other work.
@@ -32,8 +24,8 @@ pub async fn publish_upload(
         .with_file_timeout()
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                if let Some(UploadLink { attempt, target }) = link {
-                    spend_link(tx, target, attempt).await?;
+                if let Some(attempt) = link {
+                    spend_link(tx, new.place.link_target(), attempt).await?;
                 }
                 publish_version(tx, new, blob, VersionUuid::now_v7(), &keys).await
             })

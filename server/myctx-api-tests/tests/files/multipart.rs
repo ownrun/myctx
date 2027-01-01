@@ -480,6 +480,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 #[case::finish_after_the_page_is_closed(finish_after_the_page_is_closed)]
 #[case::finish_under_another_prefix(finish_under_another_prefix)]
 #[case::finish_while_the_trash_is_emptied(finish_while_the_trash_is_emptied)]
+#[case::finish_an_upload_that_ends_meanwhile(finish_an_upload_that_ends_meanwhile)]
 #[tokio::test]
 async fn upload<F>(#[case] scenario: F) -> Result<()>
 where
@@ -1693,8 +1694,8 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         .await?;
 
     // 5b. Sweeper commits `abort_requested` on expired `object_committed` -> late publisher calling
-    // `publish_multipart_upload` sees `context.assert_upload_publishable == false` -> rolls back
-    // INSERT -> sweeper deletes S3 object cleanly!
+    // `publish_multipart_upload` sees `context.assert_upload_publishable == false` and writes nothing
+    // -> sweeper deletes S3 object cleanly!
     let payload_5b = make_pdf_payload(5 * MIB, 0x82);
     let init_5b: Value = env
         .http
@@ -1801,8 +1802,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         .await?;
     assert_eq!(status_5b, "abort_requested");
 
-    // Late publisher tries to commit `context.record_versions` with `preallocated_file_id = Some(file_5b_id)` ->
-    // `context.assert_upload_publishable` returns false -> nothing is published & INSERT rolled back!
+    // The late publisher comes with the ID that the upload has reserved for its version.
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     let caller = Caller::new(env.bob_id, EffectiveScopes::console_full(), "console")
         .with_reason("late publisher race test");
@@ -1837,7 +1837,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
             .bind(file_5b_id)
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
-    assert_eq!(vf_count_5b, 0, "rolled-back INSERT must leave 0 rows");
+    assert_eq!(vf_count_5b, 0, "the late publisher must write nothing");
 
     // Pass 2 of sweeper deletes the unreferenced S3 object cleanly and transitions to `aborted`.
     let sweep_5b_2 = srv.transfers.run_sweeper_once().await?;
@@ -3678,34 +3678,14 @@ async fn finish_while_the_trash_is_emptied(env: &TestServer, fixture: UploadFixt
     .await?;
     assert_eq!(overdue.rows_affected(), 1);
 
-    let mut tx = admin.begin().await?;
-    let blocker: i32 =
-        sqlx::query_scalar("SELECT pg_backend_pid() FROM context.records WHERE id = $1 FOR UPDATE")
-            .bind(record)
-            .fetch_one(&mut *tx)
-            .await?;
-    let empty_trash = async {
-        while !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid)))",
-        )
-        .bind(blocker)
-        .fetch_one(admin)
-        .await?
-        {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+    let refused = refused_by(&alice, upload, record, async |tx| {
         let versions: i32 = sqlx::query_scalar("SELECT versions FROM context.purge_trash()")
-            .fetch_one(&mut *tx)
+            .fetch_one(tx)
             .await?;
         assert_eq!(versions, 1);
-        tx.commit().await?;
-        anyhow::Ok(())
-    };
-    let finish = alice.complete(upload, StatusCode::CONFLICT);
-    let (refused, ()) = tokio::time::timeout(Duration::from_secs(20), async {
-        tokio::try_join!(finish, empty_trash)
+        Ok(())
     })
-    .await??;
+    .await?;
     assert_eq!(refused["error"]["code"], "UPLOAD_ABORTED", "{refused}");
 
     srv.transfers.run_sweeper_once().await?;
@@ -3716,6 +3696,92 @@ async fn finish_while_the_trash_is_emptied(env: &TestServer, fixture: UploadFixt
             .await?;
     assert_eq!(status, "aborted");
     assert!(mock_s3.get_raw_object(&key).is_none());
+    assert_eq!(alice.contents(&path).await?, (StatusCode::OK, contents));
+    Ok(())
+}
+
+/// Complete an upload that gets refused, because `change` is made after the upload may publish and before it gets the
+/// record. Returns the answer.
+async fn refused_by(
+    alice: &Console<'_>,
+    upload: Uuid,
+    record: Uuid,
+    change: impl AsyncFnOnce(&mut sqlx::PgConnection) -> Result<()>,
+) -> Result<Value> {
+    let admin = &alice.env.ephemeral_admin_pool;
+    let mut tx = admin.begin().await?;
+    let blocker: i32 =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM context.records WHERE id = $1 FOR UPDATE")
+            .bind(record)
+            .fetch_one(&mut *tx)
+            .await?;
+    let change = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(blocker)
+        .fetch_one(admin)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        change(&mut tx).await?;
+        tx.commit().await?;
+        anyhow::Ok(())
+    };
+    let finish = alice.complete(upload, StatusCode::CONFLICT);
+    let (refused, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(finish, change)
+    })
+    .await??;
+    Ok(refused)
+}
+
+/// The new version is written already when the server notices that the upload has ended, so it must be undone.
+async fn finish_an_upload_that_ends_meanwhile(
+    env: &TestServer,
+    fixture: UploadFixture,
+) -> Result<()> {
+    let UploadFixture {
+        srv,
+        alice_cookie,
+        alice_csrf,
+        ..
+    } = fixture;
+    let admin = &env.ephemeral_admin_pool;
+    let alice = Console {
+        env,
+        base_url: &srv.base_url,
+        cookie: &alice_cookie,
+        csrf: &alice_csrf,
+    };
+    let contents = make_pdf_payload(MIB, 0xF2);
+    let first = alice.send_parts(json!({}), &contents).await?;
+    let file = alice.complete(first, StatusCode::CREATED).await?["file_id"].clone();
+    let path = file.as_str().context("file_id")?.to_owned();
+    let record = Uuid::parse_str(&path)?;
+    let place = json!({"replace_file_id": file, "expected_revision": 1});
+    let upload = alice
+        .send_parts(place, &make_pdf_payload(MIB, 0xF3))
+        .await?;
+
+    let refused = refused_by(&alice, upload, record, async |tx| {
+        let ended =
+            sqlx::query("UPDATE mcp.blob_uploads SET status = 'abort_requested' WHERE id = $1")
+                .bind(upload)
+                .execute(tx)
+                .await?;
+        assert_eq!(ended.rows_affected(), 1);
+        Ok(())
+    })
+    .await?;
+    assert_eq!(refused["error"]["code"], "UPLOAD_ABORTED", "{refused}");
+    let versions: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM context.record_versions WHERE record_id = $1")
+            .bind(record)
+            .fetch_one(admin)
+            .await?;
+    assert_eq!(versions, 1);
     assert_eq!(alice.contents(&path).await?, (StatusCode::OK, contents));
     Ok(())
 }

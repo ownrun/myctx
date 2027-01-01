@@ -7,6 +7,7 @@ mod files;
 mod search;
 mod self_check;
 mod transactions;
+mod transfers;
 
 use std::time::Duration;
 
