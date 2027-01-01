@@ -149,9 +149,7 @@ pub async fn directory(
 }
 
 /// The assistants of the person that connected at least once, the last seen first.
-pub(crate) async fn directory_in_tx(
-    tx: &mut UserTx,
-) -> Result<Vec<AgentDirectoryEntry>, ServiceError> {
+async fn directory_in_tx(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, ServiceError> {
     check_access_once(tx).await?;
     let rows: Vec<Json<AgentDirectoryEntry>> = sqlx::query_scalar(
             "SELECT jsonb_build_object(

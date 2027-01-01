@@ -113,7 +113,7 @@ pub struct SavedMail {
 
 /// The mail that this document was imported from, if the caller may read the document and it is one mail and not a
 /// conversation. `None` too if nobody knows the sender and the date any more.
-pub(crate) async fn saved_mail(
+pub(super) async fn saved_mail(
     tx: &mut UserTx,
     document: RecordUuid,
     keys: &Keys,

@@ -145,7 +145,7 @@ impl PlaceRequest {
         Ok((place, cannot_see))
     }
 
-    pub async fn resolve_in_tx(self, tx: &mut UserTx) -> Result<UploadPlace, ServiceError> {
+    async fn resolve_in_tx(self, tx: &mut UserTx) -> Result<UploadPlace, ServiceError> {
         let new_file = self
             .replace
             .is_none()
@@ -405,7 +405,7 @@ pub(crate) struct CurrentFile {
 
 /// The file that still has the contents of this version, if the caller may replace it. Another title, text, tag or date
 /// in the meantime is no conflict, because the new version keeps them.
-pub(crate) async fn file_to_replace(
+pub(super) async fn file_to_replace(
     tx: &mut UserTx,
     version: VersionUuid,
 ) -> Result<CurrentFile, ServiceError> {
@@ -418,7 +418,7 @@ pub(crate) async fn file_to_replace(
 }
 
 /// The file with this ID, or with this ID of a version.
-pub(crate) async fn current_file(tx: &mut UserTx, id: Uuid) -> Result<CurrentFile, ServiceError> {
+pub(super) async fn current_file(tx: &mut UserTx, id: Uuid) -> Result<CurrentFile, ServiceError> {
     let row = sqlx::query(
         "SELECT record_id, version_id, revision, same_contents FROM context.file_to_replace($1)",
     )
@@ -444,7 +444,7 @@ struct EditTarget {
 
 /// Check the document of a new file again. It can have become sensitive after the upload was prepared, and then
 /// PostgreSQL must not get the readable description.
-pub(crate) async fn require_document(
+pub(super) async fn require_document(
     tx: &mut UserTx,
     document: RecordUuid,
     sensitive: bool,

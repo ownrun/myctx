@@ -89,14 +89,7 @@ impl DbPools {
 
     /// Runs single statements of the server without a person. The database allows them the same as a [`SystemTx`]. It
     /// has no method that starts a transaction or takes a connection.
-    ///
-    /// ```compile_fail,E0599
-    /// async fn clean_up(pools: &myctx_database::db::DbPools) {
-    ///     use sqlx::Acquire as _;
-    ///     let _tx = pools.system().begin().await; // Expected error: this cannot start a transaction.
-    /// }
-    /// ```
-    pub fn system(&self) -> impl PgExecutor<'_> + Copy + use<'_> {
+    pub(crate) fn system(&self) -> impl PgExecutor<'_> + Copy + use<'_> {
         &self.main
     }
 
@@ -123,7 +116,7 @@ impl DbPools {
     }
 
     /// A transaction without a person, for sign-in, links, uploads and the queues of background work.
-    pub async fn begin_system_tx(&self) -> Result<SystemTx, ServiceError> {
+    pub(crate) async fn begin_system_tx(&self) -> Result<SystemTx, ServiceError> {
         self.main
             .begin()
             .await
@@ -141,20 +134,20 @@ impl DbPools {
     }
 
     /// Read with the rights of the caller. PostgreSQL refuses every change. Nothing has to be committed.
-    pub async fn begin_read_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
+    pub(crate) async fn begin_read_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
         self.begin(&self.main, self.statement_timeout, caller, READ_ONLY)
             .await
     }
 
     /// Read and change with the rights of the caller. A read with an approval needs this too, because it is logged.
     /// Dropping the transaction rolls back.
-    pub async fn begin_write_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
+    pub(crate) async fn begin_write_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
         self.begin(&self.main, self.statement_timeout, caller, READ_WRITE)
             .await
     }
 
     /// Like [`Self::begin_read_tx`], for work that owns what it needs.
-    pub async fn with_read_tx<T, F>(&self, caller: &Caller, f: F) -> Result<T, ServiceError>
+    pub(crate) async fn with_read_tx<T, F>(&self, caller: &Caller, f: F) -> Result<T, ServiceError>
     where
         F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, ServiceError>>,
     {
@@ -163,7 +156,7 @@ impl DbPools {
 
     /// Like [`Self::begin_write_tx`], for work that owns what it needs. An error undoes it, and otherwise it is
     /// committed.
-    pub async fn with_write_tx<T, F>(&self, caller: &Caller, f: F) -> Result<T, ServiceError>
+    pub(crate) async fn with_write_tx<T, F>(&self, caller: &Caller, f: F) -> Result<T, ServiceError>
     where
         F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, ServiceError>>,
     {
@@ -171,7 +164,7 @@ impl DbPools {
     }
 
     /// [`Self::begin_read_tx`] for contents that are still in the database: on their pool, and with the time for files.
-    pub async fn begin_old_contents_read_tx(
+    pub(crate) async fn begin_old_contents_read_tx(
         &self,
         caller: &Caller,
     ) -> Result<UserTx, ServiceError> {
@@ -185,7 +178,7 @@ impl DbPools {
     }
 
     /// The same as [`Self::begin_old_contents_read_tx`], for a read that is logged.
-    pub async fn begin_old_contents_write_tx(
+    pub(crate) async fn begin_old_contents_write_tx(
         &self,
         caller: &Caller,
     ) -> Result<UserTx, ServiceError> {
