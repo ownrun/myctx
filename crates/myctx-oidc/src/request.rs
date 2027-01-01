@@ -122,7 +122,7 @@ fn rewrite_backend_url(target_url: Url, provider: &ClientOptions) -> Result<(Url
     Ok((target_url, false))
 }
 
-pub fn build_request(
+pub(crate) fn build_request(
     client: &reqwest::Client,
     provider: &ClientOptions,
     method: reqwest::Method,
@@ -176,7 +176,7 @@ fn build_trusted_request(
     Ok(req)
 }
 
-pub async fn read_bounded_json<T: serde::de::DeserializeOwned>(
+pub(crate) async fn read_bounded_json<T: serde::de::DeserializeOwned>(
     mut resp: reqwest::Response,
     label: &str,
 ) -> Result<T> {
@@ -208,7 +208,15 @@ pub async fn read_bounded_json<T: serde::de::DeserializeOwned>(
         buf.extend_from_slice(&chunk);
     }
 
-    serde_json::from_slice(&buf).with_context(|| format!("failed to parse {label} JSON"))
+    // Serde can quote the answer, which may have a token in it.
+    serde_json::from_slice(&buf).map_err(|err| {
+        anyhow::anyhow!(
+            "failed to parse {label} JSON ({:?} error at line {} column {})",
+            err.classify(),
+            err.line(),
+            err.column()
+        )
+    })
 }
 
 pub(crate) fn basic_auth(client_id: &str, secret: &SecretText) -> Zeroizing<String> {
@@ -220,7 +228,7 @@ pub(crate) fn basic_auth(client_id: &str, secret: &SecretText) -> Zeroizing<Stri
     Zeroizing::new(format!("Basic {}", creds.as_str()))
 }
 
-pub fn apply_client_auth(
+pub(crate) fn apply_client_auth(
     mut req: reqwest::RequestBuilder,
     form: &mut url::form_urlencoded::Serializer<'_, String>,
     provider: &ClientOptions,

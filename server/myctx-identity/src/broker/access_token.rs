@@ -68,7 +68,7 @@ pub async fn verify_access_token_detailed(
                 AccessTokenVerifyError::InvalidToken(err)
             },
         )?;
-    let issuer_no_slash = provider.options.client.issuer.as_str();
+    let issuer_no_slash = provider.issuer();
     let sub = claims.sub.as_str();
 
     let token_scope = extract_external_token_scope(claims.scope.as_deref(), claims.scp.as_deref());
@@ -112,11 +112,10 @@ pub async fn verify_access_token_detailed(
         token_effective_scopes
     };
 
-    let group_gate_required = provider.options.registration == ProviderRegistrationMode::Group;
+    let group_gate_required = provider.registration == ProviderRegistrationMode::Group;
     let groups_ok = if group_gate_required {
-        let token_groups =
-            extract_groups_from_claims(&claims.extra, &provider.options.groups_claim);
-        provider.options.matches_allowed_groups(&token_groups)
+        let token_groups = extract_groups_from_claims(&claims.extra, &provider.groups_claim);
+        provider.matches_allowed_groups(&token_groups)
     } else {
         true
     };
@@ -139,7 +138,7 @@ pub async fn verify_access_token_detailed(
                     description: "Token does not satisfy required group membership.".to_string(),
                     detail: anyhow::anyhow!(
                         "external AS access token failed live group gate on claim {:?}",
-                        provider.options.groups_claim
+                        provider.groups_claim
                     ),
                 });
             }
@@ -153,7 +152,7 @@ pub async fn verify_access_token_detailed(
             });
         }
         IdentityStatus::NotFound => {
-            if !provider.options.registration.allows_jit_provisioning() {
+            if !provider.registration.allows_jit_provisioning() {
                 return Err(AccessTokenVerifyError::AccessDenied {
                     description: "Account is not registered on this server.".to_string(),
                     detail: anyhow::anyhow!(
@@ -166,7 +165,7 @@ pub async fn verify_access_token_detailed(
                     description: "Token does not satisfy required group membership.".to_string(),
                     detail: anyhow::anyhow!(
                         "external AS access token failed live group gate on claim {:?}",
-                        provider.options.groups_claim
+                        provider.groups_claim
                     ),
                 });
             }
@@ -232,7 +231,7 @@ pub async fn verify_access_token_detailed(
                         Some(provisioned.identity.user.user_id),
                         AuthAuditAction::UserProvisioned,
                         "mcp-jit",
-                        Some(provider.options.client.id.as_str()),
+                        Some(provider.id().as_str()),
                         None,
                         serde_json::json!({ "via": "mcp" }),
                     )

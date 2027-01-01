@@ -3,8 +3,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jiff::Timestamp;
 use jsonwebtoken::jwk::PublicKeyUse;
-use jsonwebtoken::{Header, encode};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::time::timeout;
@@ -12,59 +10,7 @@ use tokio::time::timeout;
 use super::*;
 use crate::options::{IntrospectionOptions, IntrospectionSecret};
 use crate::request::MAX_RESPONSE_BYTES;
-use crate::test_support::{es256_jwk, es256_key, options};
-
-/// A status, perhaps with more headers, and a body.
-type Answer = (&'static str, String);
-
-fn not_found() -> Answer {
-    ("404 Not Found", String::new())
-}
-
-/// Answers each request by its method and path, such as `GET /certs`.
-fn serve<F>(listener: TcpListener, answer: impl Fn(String) -> F + Send + Sync + 'static)
-where
-    F: Future<Output = Answer> + Send + 'static,
-{
-    let answer = Arc::new(answer);
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let answer = answer.clone();
-            tokio::spawn(async move {
-                let mut stream = BufReader::new(stream);
-                let mut request = String::new();
-                stream.read_line(&mut request).await?;
-                // The headers end with an empty line.
-                let mut headers = String::new();
-                while stream.read_line(&mut headers).await? > 2 {}
-                let request = request.trim_end().trim_end_matches(" HTTP/1.1");
-                let (head, body) = answer(request.to_owned()).await;
-                let length = body.len();
-                let response = format!(
-                    "HTTP/1.1 {head}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
-                );
-                stream.write_all(response.as_bytes()).await?;
-                stream.flush().await
-            });
-        }
-    });
-}
-
-fn discovery(issuer: &str) -> String {
-    serde_json::json!({
-        "issuer": issuer,
-        "authorization_endpoint": format!("{issuer}/oidc/authorize"),
-        "token_endpoint": format!("{issuer}/oidc/token"),
-        "jwks_uri": format!("{issuer}/oidc/certs"),
-    })
-    .to_string()
-}
-
-fn signed(kid: &str, claims: &serde_json::Value) -> Result<String> {
-    let mut header = Header::new(Algorithm::ES256);
-    header.kid = Some(kid.to_owned());
-    Ok(encode(&header, claims, &es256_key()?)?)
-}
+use crate::test_support::{discovery, es256_jwk, not_found, options, serve, signed};
 
 /// As if the provider had been asked this much earlier.
 async fn age_refreshes(provider: &Provider, by: StdDuration) {
@@ -126,7 +72,7 @@ async fn slow_refresh_for_an_unknown_key_does_not_block_known_keys() -> Result<(
         let issuer = issuer.clone();
         let (calls, started, release) = (calls.clone(), started.clone(), release.clone());
         move |request| {
-            let discovery = discovery(&issuer);
+            let discovery = discovery(&issuer).to_string();
             let (first, refreshed) = (first.clone(), refreshed.clone());
             let (calls, started, release) = (calls.clone(), started.clone(), release.clone());
             async move {
@@ -208,7 +154,7 @@ async fn sign_in_works_soon_after_a_late_start_of_the_provider() -> Result<()> {
     serve(listener, {
         let (issuer, calls) = (issuer.clone(), calls.clone());
         move |request| {
-            let (discovery, calls) = (discovery(&issuer), calls.clone());
+            let (discovery, calls) = (discovery(&issuer).to_string(), calls.clone());
             async move {
                 if request != "GET /auth/v1/.well-known/openid-configuration" {
                     return not_found();
@@ -241,7 +187,7 @@ async fn a_provider_without_an_answer_makes_no_token_wrong() -> Result<()> {
     serve(listener, {
         let issuer = issuer.clone();
         move |request| {
-            let discovery = discovery(&issuer);
+            let discovery = discovery(&issuer).to_string();
             async move {
                 match request.as_str() {
                     "GET /.well-known/openid-configuration" => ("200 OK", discovery),
@@ -276,7 +222,11 @@ async fn an_unknown_key_is_not_wrong_while_the_provider_gives_no_keys() -> Resul
     serve(listener, {
         let (issuer, calls) = (issuer.clone(), calls.clone());
         move |request| {
-            let (discovery, keys, calls) = (discovery(&issuer), keys.to_string(), calls.clone());
+            let (discovery, keys, calls) = (
+                discovery(&issuer).to_string(),
+                keys.to_string(),
+                calls.clone(),
+            );
             async move {
                 match request.as_str() {
                     "GET /.well-known/openid-configuration" => ("200 OK", discovery),
@@ -311,7 +261,7 @@ async fn no_token_counts_while_introspection_fails() -> Result<()> {
     serve(listener, {
         let issuer = issuer.clone();
         move |request| {
-            let (discovery, keys) = (discovery(&issuer), keys.to_string());
+            let (discovery, keys) = (discovery(&issuer).to_string(), keys.to_string());
             async move {
                 match request.as_str() {
                     "GET /.well-known/openid-configuration" => ("200 OK", discovery),

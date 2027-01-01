@@ -4,16 +4,17 @@ use std::time::Duration as StdDuration;
 
 use anyhow::{Context as _, Result};
 use jiff::{SignedDuration, Timestamp};
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
+use jsonwebtoken::{Algorithm, Validation, decode, decode_header};
 use myctx_secret::SecretText;
-use myctx_types::OidcSubject;
+use myctx_types::{OidcIssuer, OidcSubject};
 use nutype::nutype;
 use reqwest::header;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use zeroize::Zeroizing;
 
 use crate::jwk::is_allowed_alg;
-use crate::options::{ClientOptions, IntrospectionOptions};
+use crate::options::IntrospectionOptions;
 use crate::provider::Provider;
 use crate::request::{basic_auth, build_introspection_request, read_bounded_json};
 
@@ -35,7 +36,7 @@ pub enum VerifyError {
 
 /// Says who signed in, with the signature of the provider.
 #[nutype(constructor(visibility = private), derive(Debug, AsRef, Deserialize))]
-pub struct IdToken(SecretText);
+pub(crate) struct IdToken(SecretText);
 
 #[derive(Debug, Deserialize)]
 struct IntrospectionResponse {
@@ -101,6 +102,9 @@ impl AudClaim {
 
 #[derive(Debug, Deserialize)]
 pub struct IdTokenClaims {
+    /// Not a claim, but which key of the provider signed it.
+    #[serde(skip)]
+    pub key_id: String,
     pub sub: OidcSubject,
     nonce: Option<String>,
     #[serde(default)]
@@ -137,23 +141,73 @@ pub struct LogoutClaims {
     events: serde_json::Value,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct TokenResponse {
-    pub id_token: Option<IdToken>,
+/// What is different between the kinds of tokens.
+struct Kind {
+    /// For errors.
+    name: &'static str,
+    /// What its header may say that it is. `None` if that does not matter.
+    types: Option<&'static [&'static str]>,
+    required_claims: &'static [&'static str],
 }
 
+const ID_TOKEN: Kind = Kind {
+    name: "OIDC id_token",
+    types: None,
+    required_claims: &["exp", "iss", "sub", "aud"],
+};
+
+const LOGOUT_TOKEN: Kind = Kind {
+    name: "OIDC logout_token",
+    types: Some(&[
+        "logout+jwt",
+        "application/logout+jwt",
+        "jwt",
+        "application/jwt",
+    ]),
+    // `exp` may be missing (OIDC Back-Channel Logout 1.0, section 2.4). If it is there, it counts.
+    required_claims: &["iss", "aud"],
+};
+
+const ACCESS_TOKEN: Kind = Kind {
+    name: "external AS access token",
+    types: Some(&["at+jwt", "application/at+jwt", "jwt", "application/jwt"]),
+    required_claims: &["exp", "iss", "sub", "aud"],
+};
+
 impl Provider {
-    pub async fn verify_id_token(
+    /// The claims of a token that the provider signed for `audience`, and the ID of the key.
+    async fn signed_claims<T: DeserializeOwned>(
+        &self,
+        kind: &Kind,
+        token: &str,
+        audience: &str,
+    ) -> Result<(T, String), VerifyError> {
+        let (alg, key_id) = read_header(kind, token).map_err(VerifyError::Invalid)?;
+        let doc = self.discover().await.map_err(VerifyError::Unavailable)?;
+        let key = self.decoding_key(&doc.jwks_uri, &key_id, alg).await?;
+        let claims = decode::<T>(
+            token,
+            &key,
+            &validation(kind, alg, &self.options().issuer, audience),
+        )
+        .with_context(|| format!("invalid or expired {}", kind.name))
+        .map_err(VerifyError::Invalid)?
+        .claims;
+        Ok((claims, key_id))
+    }
+
+    pub(crate) async fn verify_id_token(
         &self,
         id_token: &IdToken,
         expected_nonce: &SecretText,
-    ) -> Result<(IdTokenClaims, String), VerifyError> {
-        let id_token = id_token.as_ref().expose();
-        let (alg, kid) = id_token_header(id_token).map_err(VerifyError::Invalid)?;
-        let key = self.signing_key(&kid, alg).await?;
-        let claims = id_token_claims(self.options(), id_token, alg, &key, expected_nonce)
-            .map_err(VerifyError::Invalid)?;
-        Ok((claims, kid))
+    ) -> Result<IdTokenClaims, VerifyError> {
+        let client_id = &self.options().client_id;
+        let (mut claims, key_id): (IdTokenClaims, _) = self
+            .signed_claims(&ID_TOKEN, id_token.as_ref().expose(), client_id)
+            .await?;
+        claims.key_id = key_id;
+        check_id_token(&claims, client_id, expected_nonce).map_err(VerifyError::Invalid)?;
+        Ok(claims)
     }
 
     /// Check the message of the provider that somebody signed out there.
@@ -161,9 +215,12 @@ impl Provider {
         &self,
         logout_token: &str,
     ) -> Result<LogoutClaims, VerifyError> {
-        let (alg, kid) = logout_token_header(logout_token).map_err(VerifyError::Invalid)?;
-        let key = self.signing_key(&kid, alg).await?;
-        logout_token_claims(self.options(), logout_token, alg, &key).map_err(VerifyError::Invalid)
+        let client_id = &self.options().client_id;
+        let (claims, _) = self
+            .signed_claims(&LOGOUT_TOKEN, logout_token, client_id)
+            .await?;
+        check_logout_token(&claims, client_id).map_err(VerifyError::Invalid)?;
+        Ok(claims)
     }
 
     /// Check the access token of an assistant that was made for `audience`.
@@ -172,21 +229,14 @@ impl Provider {
         token: &str,
         audience: &str,
     ) -> Result<AccessTokenClaims, VerifyError> {
-        let (alg, kid) = access_token_header(token).map_err(VerifyError::Invalid)?;
-        let key = self.signing_key(&kid, alg).await?;
-        let claims = access_token_claims(self.options(), token, alg, &key, audience)
-            .map_err(VerifyError::Invalid)?;
+        let (claims, _) = self.signed_claims(&ACCESS_TOKEN, token, audience).await?;
+        check_access_token(&claims, audience).map_err(VerifyError::Invalid)?;
 
         // Optional RFC 7662 token introspection for real-time revocation checks.
         if let Some(introspection) = &self.options().introspection {
             self.introspect(introspection, token).await?;
         }
         Ok(claims)
-    }
-
-    async fn signing_key(&self, kid: &str, alg: Algorithm) -> Result<DecodingKey, VerifyError> {
-        let doc = self.discover().await.map_err(VerifyError::Unavailable)?;
-        self.decoding_key(&doc.jwks_uri, kid, alg).await
     }
 
     async fn introspect(
@@ -250,45 +300,47 @@ impl Provider {
     }
 }
 
-fn id_token_header(id_token: &str) -> Result<(Algorithm, String)> {
-    let header = decode_header(id_token).context("malformed OIDC id_token header")?;
+fn read_header(kind: &Kind, token: &str) -> Result<(Algorithm, String)> {
+    let name = kind.name;
+    let header = decode_header(token).with_context(|| format!("malformed {name} header"))?;
     if !is_allowed_alg(header.alg) {
         return Err(anyhow::anyhow!(
-            "OIDC id_token used unsupported alg {:?} (allowed: EdDSA, ES256, RS256)",
+            "{name} used unsupported alg {:?} (allowed: EdDSA, ES256, RS256)",
             header.alg
         ));
     }
-    let kid = header
+    if let (Some(typ), Some(types)) = (&header.typ, kind.types)
+        && !types.iter().any(|known| typ.eq_ignore_ascii_case(known))
+    {
+        return Err(anyhow::anyhow!(
+            "{name} used unsupported header typ {typ:?}"
+        ));
+    }
+    let key_id = header
         .kid
-        .as_deref()
         .filter(|k| !k.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("OIDC id_token missing kid header"))?
-        .to_string();
-
-    Ok((header.alg, kid))
+        .with_context(|| format!("{name} missing kid header"))?;
+    Ok((header.alg, key_id))
 }
 
-fn id_token_claims(
-    options: &ClientOptions,
-    id_token: &str,
-    alg: Algorithm,
-    key: &DecodingKey,
-    expected_nonce: &SecretText,
-) -> Result<IdTokenClaims> {
+fn validation(kind: &Kind, alg: Algorithm, issuer: &OidcIssuer, audience: &str) -> Validation {
+    let issuer_no_slash = issuer.as_str();
+    let issuer_with_slash = format!("{issuer_no_slash}/");
     let mut validation = Validation::new(alg);
     validation.leeway = CLOCK_SKEW.as_secs();
     validation.validate_nbf = true;
-    let issuer_no_slash = options.issuer.as_str();
-    let issuer_with_slash = format!("{issuer_no_slash}/");
+    validation.validate_exp = true;
     validation.set_issuer(&[issuer_no_slash, issuer_with_slash.as_str()]);
-    validation.set_audience(&[options.client_id.as_str()]);
-    validation.set_required_spec_claims(&["exp", "iat", "iss", "sub", "aud"]);
+    validation.set_audience(&[audience]);
+    validation.set_required_spec_claims(kind.required_claims);
+    validation
+}
 
-    let data =
-        decode::<IdTokenClaims>(id_token, key, &validation).context("invalid OIDC id_token")?;
-    let claims = data.claims;
-
-    let client_id = options.client_id.as_str();
+fn check_id_token(
+    claims: &IdTokenClaims,
+    client_id: &str,
+    expected_nonce: &SecretText,
+) -> Result<()> {
     if !claims.aud.contains(client_id) {
         return Err(anyhow::anyhow!(
             "OIDC id_token aud does not contain client_id"
@@ -316,58 +368,10 @@ fn id_token_claims(
         return Err(anyhow::anyhow!("OIDC id_token nonce mismatch"));
     }
 
-    Ok(claims)
+    Ok(())
 }
 
-fn logout_token_header(logout_token: &str) -> Result<(Algorithm, String)> {
-    let header = decode_header(logout_token).context("malformed logout_token header")?;
-    if !is_allowed_alg(header.alg) {
-        return Err(anyhow::anyhow!(
-            "logout_token used unsupported alg {:?}",
-            header.alg
-        ));
-    }
-    if let Some(ref typ) = header.typ
-        && !typ.eq_ignore_ascii_case("logout+jwt")
-        && !typ.eq_ignore_ascii_case("application/logout+jwt")
-        && !typ.eq_ignore_ascii_case("jwt")
-        && !typ.eq_ignore_ascii_case("application/jwt")
-    {
-        return Err(anyhow::anyhow!(
-            "logout_token used unsupported header typ {typ:?}"
-        ));
-    }
-    let kid = header
-        .kid
-        .as_deref()
-        .filter(|k| !k.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("logout_token missing kid header"))?
-        .to_string();
-
-    Ok((header.alg, kid))
-}
-
-fn logout_token_claims(
-    options: &ClientOptions,
-    logout_token: &str,
-    alg: Algorithm,
-    key: &DecodingKey,
-) -> Result<LogoutClaims> {
-    let mut validation = Validation::new(alg);
-    validation.leeway = CLOCK_SKEW.as_secs();
-    validation.validate_nbf = true;
-    // OIDC Back-Channel Logout 1.0 Sec 2.4: `exp` MAY be present (validated if present) or omitted.
-    validation.validate_exp = true;
-    let issuer_no_slash = options.issuer.as_str();
-    let issuer_with_slash = format!("{issuer_no_slash}/");
-    validation.set_issuer(&[issuer_no_slash, issuer_with_slash.as_str()]);
-    validation.set_audience(&[options.client_id.as_str()]);
-    validation.set_required_spec_claims(&["iat", "iss", "aud"]);
-
-    let data = decode::<LogoutClaims>(logout_token, key, &validation)
-        .context("invalid OIDC logout_token")?;
-    let claims = data.claims;
-
+fn check_logout_token(claims: &LogoutClaims, client_id: &str) -> Result<()> {
     validate_logout_token_iat(claims.iat, Timestamp::now())?;
 
     if claims.nonce.is_some() {
@@ -393,61 +397,16 @@ fn logout_token_claims(
     if !has_sub && !has_sid {
         return Err(anyhow::anyhow!("OIDC logout_token must include sub or sid"));
     }
-    if !claims.aud.contains(&options.client_id) {
+    if !claims.aud.contains(client_id) {
         return Err(anyhow::anyhow!(
             "OIDC logout_token aud does not contain client_id"
         ));
     }
 
-    Ok(claims)
+    Ok(())
 }
 
-fn access_token_header(token: &str) -> Result<(Algorithm, String)> {
-    let header = decode_header(token).context("malformed external AS JWT header")?;
-    if !is_allowed_alg(header.alg) {
-        return Err(anyhow::anyhow!(
-            "external AS access token used unsupported alg {:?} (allowed: EdDSA, ES256, RS256)",
-            header.alg
-        ));
-    }
-    if let Some(ref typ) = header.typ
-        && !is_allowed_access_token_typ(typ)
-    {
-        return Err(anyhow::anyhow!(
-            "external AS access token used unsupported header typ {typ:?}"
-        ));
-    }
-    let kid = header
-        .kid
-        .as_deref()
-        .filter(|k| !k.is_empty())
-        .context("external AS access token missing kid header")?
-        .to_string();
-
-    Ok((header.alg, kid))
-}
-
-fn access_token_claims(
-    options: &ClientOptions,
-    token: &str,
-    alg: Algorithm,
-    key: &DecodingKey,
-    audience: &str,
-) -> Result<AccessTokenClaims> {
-    let issuer_no_slash = options.issuer.as_str();
-    let issuer_with_slash = format!("{issuer_no_slash}/");
-
-    let mut validation = Validation::new(alg);
-    validation.leeway = CLOCK_SKEW.as_secs();
-    validation.validate_nbf = true;
-    validation.set_issuer(&[issuer_no_slash, issuer_with_slash.as_str()]);
-    validation.set_audience(&[audience]);
-    validation.set_required_spec_claims(&["exp", "iat", "iss", "sub", "aud"]);
-
-    let data = decode::<AccessTokenClaims>(token, key, &validation)
-        .context("invalid or expired external AS JWT")?;
-    let claims = data.claims;
-
+fn check_access_token(claims: &AccessTokenClaims, audience: &str) -> Result<()> {
     if !claims.aud.contains(audience) {
         return Err(anyhow::anyhow!(
             "external AS access token aud does not contain {audience}"
@@ -473,7 +432,7 @@ fn access_token_claims(
         ));
     }
 
-    Ok(claims)
+    Ok(())
 }
 
 fn validate_logout_token_iat(iat_secs: i64, now: Timestamp) -> Result<()> {
@@ -495,16 +454,63 @@ fn validate_logout_token_iat(iat_secs: i64, now: Timestamp) -> Result<()> {
     Ok(())
 }
 
-fn is_allowed_access_token_typ(typ: &str) -> bool {
-    typ.eq_ignore_ascii_case("at+jwt")
-        || typ.eq_ignore_ascii_case("application/at+jwt")
-        || typ.eq_ignore_ascii_case("jwt")
-        || typ.eq_ignore_ascii_case("application/jwt")
-}
-
 #[cfg(test)]
 mod tests {
+    use jsonwebtoken::jwk::PublicKeyUse;
+    use jsonwebtoken::{DecodingKey, Header, encode};
+
     use super::*;
+    use crate::test_support::{es256_jwk, es256_key, signed};
+
+    #[test]
+    fn the_type_in_the_header_fits_unless_it_is_an_id_token() -> Result<()> {
+        let accepts = |kind: &Kind, typ: &str| {
+            let mut header = Header::new(Algorithm::ES256);
+            header.kid = Some("key".into());
+            header.typ = Some(typ.to_owned());
+            let token = encode(&header, &serde_json::json!({}), &es256_key()?)?;
+            anyhow::Ok(read_header(kind, &token).is_ok())
+        };
+        assert!(accepts(&ACCESS_TOKEN, "at+JWT")?);
+        assert!(accepts(&ACCESS_TOKEN, "JWT")?);
+        assert!(!accepts(&ACCESS_TOKEN, "logout+jwt")?);
+        assert!(accepts(&LOGOUT_TOKEN, "logout+JWT")?);
+        assert!(accepts(&LOGOUT_TOKEN, "JWT")?);
+        assert!(!accepts(&LOGOUT_TOKEN, "at+jwt")?);
+        assert!(accepts(&ID_TOKEN, "JWT")?);
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_logout_token_may_leave_out_when_it_ends_and_whom_it_is_about() -> Result<()> {
+        let issuer = OidcIssuer::try_new("https://id.example.com")?;
+        let key = DecodingKey::from_jwk(&es256_jwk("key", PublicKeyUse::Signature)?)?;
+        let now = Timestamp::now().as_second();
+        let complete = serde_json::json!({
+            "iss": issuer.as_str(), "sub": "alice", "aud": "myctx", "exp": now + 300
+        });
+        let accepts_without = |kind: &Kind, claim: &str| {
+            let mut claims = complete.clone();
+            claims.as_object_mut().context("no claims")?.remove(claim);
+            let validation = validation(kind, Algorithm::ES256, &issuer, "myctx");
+            let token = signed("key", &claims)?;
+            anyhow::Ok(decode::<serde_json::Value>(&token, &key, &validation).is_ok())
+        };
+        [&ID_TOKEN, &ACCESS_TOKEN, &LOGOUT_TOKEN]
+            .into_iter()
+            .try_for_each(|kind| {
+                assert!(accepts_without(kind, "nothing")?, "{}", kind.name);
+                assert!(!accepts_without(kind, "iss")?, "{}", kind.name);
+                assert!(!accepts_without(kind, "aud")?, "{}", kind.name);
+                anyhow::Ok(())
+            })?;
+        ["exp", "sub"].into_iter().try_for_each(|claim| {
+            assert!(!accepts_without(&ID_TOKEN, claim)?, "{claim}");
+            assert!(!accepts_without(&ACCESS_TOKEN, claim)?, "{claim}");
+            assert!(accepts_without(&LOGOUT_TOKEN, claim)?, "{claim}");
+            Ok(())
+        })
+    }
 
     #[test]
     fn logout_token_iat_rejects_old_and_future_timestamps() -> Result<()> {
@@ -533,15 +539,6 @@ mod tests {
                 "expected logout_token iat {iat} to be rejected"
             );
         });
-        Ok(())
-    }
-
-    #[test]
-    fn no_text_shows_the_token_of_the_provider() -> Result<()> {
-        let response: TokenResponse =
-            serde_json::from_value(serde_json::json!({"id_token": "secret"}))?;
-        let text = format!("{response:?}");
-        assert!(!text.contains("secret"), "{text}");
         Ok(())
     }
 }

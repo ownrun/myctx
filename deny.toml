@@ -58,7 +58,6 @@ deny = [
     "myctx-connector-paperless",
     "myctx-e2e-tests",
     "myctx-embeddings",
-    "myctx-identity",
     "myctx-net-guard",
     "myctx-oidc",
     "myctx-s3",

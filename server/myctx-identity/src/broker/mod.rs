@@ -11,7 +11,7 @@ use anyhow::Result;
 use myctx_database::auth::audit::{AuthAuditAction, NewAuthAuditEvent, insert_auth_audit_event};
 use myctx_database::db::DbPools;
 use myctx_oidc::{Discovery, Provider};
-use myctx_types::{SessionUuid, UserId};
+use myctx_types::{OidcProviderId, ProviderRegistrationMode, SessionUuid, UserId};
 
 pub use self::access_token::{AccessTokenVerifyError, verify_access_token_detailed};
 pub use self::callback::{
@@ -26,8 +26,48 @@ pub use self::session::{
 use crate::options::{ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions};
 
 struct SignInProvider {
-    options: ProviderOptions,
     client: Provider,
+    display_name: String,
+    registration: ProviderRegistrationMode,
+    groups_claim: String,
+    allowed_groups: Vec<String>,
+    backchannel_logout: bool,
+    rp_initiated_logout: bool,
+}
+
+impl SignInProvider {
+    fn new(options: ProviderOptions) -> Result<Self> {
+        let ProviderOptions {
+            client,
+            display_name,
+            registration,
+            groups_claim,
+            allowed_groups,
+            backchannel_logout,
+            rp_initiated_logout,
+        } = options;
+        Ok(Self {
+            client: Provider::new(client)?,
+            display_name,
+            registration,
+            groups_claim,
+            allowed_groups,
+            backchannel_logout,
+            rp_initiated_logout,
+        })
+    }
+
+    fn id(&self) -> &OidcProviderId {
+        &self.client.options().id
+    }
+
+    fn issuer(&self) -> &str {
+        self.client.options().issuer.as_str()
+    }
+
+    fn matches_allowed_groups(&self, groups: &[String]) -> bool {
+        groups.iter().any(|g| self.allowed_groups.contains(g))
+    }
 }
 
 /// Shared external-AS Resource Server, OIDC RP BFF, Back-Channel Logout, and Invite state.
@@ -55,12 +95,7 @@ impl OAuthState {
         let providers = options
             .providers
             .into_iter()
-            .map(|options| {
-                Ok(SignInProvider {
-                    client: Provider::new(options.client.clone())?,
-                    options,
-                })
-            })
+            .map(SignInProvider::new)
             .collect::<Result<_>>()?;
 
         Ok(Self {
@@ -92,8 +127,8 @@ impl OAuthState {
         for provider in &self.providers {
             let res = provider.client.discover().await;
             out.push((
-                provider.options.client.id.as_str().to_string(),
-                provider.options.client.issuer.as_str().to_string(),
+                provider.id().as_str().to_string(),
+                provider.issuer().to_string(),
                 res,
             ));
         }
@@ -108,6 +143,11 @@ impl OAuthState {
         self.resolve_provider(provider_id).is_some()
     }
 
+    /// Where a provider sends the browser after a sign-in.
+    fn callback_uri(&self) -> String {
+        format!("{}/oauth/callback", self.public_base_url)
+    }
+
     fn resolve_provider(&self, provider_id: &str) -> Option<&SignInProvider> {
         let key = provider_id.trim().to_ascii_lowercase();
         self.providers.get(*self.providers_by_id.get(&key)?)
@@ -115,9 +155,7 @@ impl OAuthState {
 
     fn resolve_provider_by_issuer(&self, issuer: &str) -> Option<&SignInProvider> {
         let canonical = issuer.trim().trim_end_matches('/');
-        self.providers
-            .iter()
-            .find(|p| p.options.client.issuer.as_str() == canonical)
+        self.providers.iter().find(|p| p.issuer() == canonical)
     }
 
     fn default_provider(&self) -> &SignInProvider {

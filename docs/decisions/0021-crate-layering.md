@@ -114,7 +114,7 @@ and talks to it over HTTP. The server contains its finished files and sends them
 | The disk and S3, for files that people store | `myctx-blobs`, with `myctx-s3` and `myctx-pinned-dir` |
 | The provider of embeddings | `myctx-embeddings` |
 | A mailbox, Paperless or a password manager | The connector of that system |
-| The sign-in provider | `myctx-oidc`. Until the last part of step 3, `myctx-identity` still sends it the code of a sign-in |
+| The sign-in provider | `myctx-oidc` |
 
 - **A workflow** does work that needs two of these systems, such as an upload, and says in which order. It has no
   query, no HTTP client and no file of its own.
@@ -433,9 +433,7 @@ step is a pull request of its own:
 2. Each workflow gets an error of its own, and `ServiceError` loses what only they need. Then `Caller` and the errors
    move, and in the same pull request the lists of Clippy get the new path of `Caller`. Before that, `myctx-database`
    would know errors of the file store and of connectors.
-3. `myctx-oidc` also redeems the code of a sign-in and builds the addresses for the browser. Then `myctx-identity` has no
-   HTTP client.
-4. The transactions become private, `deny.toml` allows `sqlx` only in `myctx-database`, `myctx-admin`, `myctx-schema`
+3. The transactions become private, `deny.toml` allows `sqlx` only in `myctx-database`, `myctx-admin`, `myctx-schema`
    and for tests, and the old crates are gone.
 
 Until the last step, `myctx-database` still lends transactions to the crates that have queries of their own.

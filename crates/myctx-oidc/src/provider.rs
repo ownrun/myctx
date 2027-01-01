@@ -25,16 +25,15 @@ const JWKS_REFRESH_COOLDOWN: StdDuration = StdDuration::from_secs(60);
 /// Validated OIDC Discovery metadata (`/.well-known/openid-configuration`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Discovery {
+    /// As the provider writes it, perhaps with a slash at the end.
     pub issuer: String,
-    pub authorization_endpoint: String,
-    pub token_endpoint: String,
-    pub jwks_uri: String,
+    pub(crate) authorization_endpoint: String,
+    pub(crate) token_endpoint: String,
+    pub(crate) jwks_uri: String,
     #[serde(default)]
-    pub end_session_endpoint: Option<String>,
+    pub(crate) end_session_endpoint: Option<String>,
     #[serde(default)]
-    pub introspection_endpoint: Option<String>,
-    #[serde(default)]
-    pub token_endpoint_auth_methods_supported: Option<Vec<String>>,
+    pub(crate) introspection_endpoint: Option<String>,
     #[serde(default)]
     pub authorization_response_iss_parameter_supported: Option<bool>,
 }
@@ -88,7 +87,7 @@ impl Provider {
         &self.options
     }
 
-    pub fn http_client(&self) -> &reqwest::Client {
+    pub(crate) fn http_client(&self) -> &reqwest::Client {
         &self.http_client
     }
 
