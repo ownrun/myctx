@@ -2,13 +2,13 @@ use std::collections::HashSet;
 
 use anyhow::Context as _;
 use jiff::Timestamp;
-use myctx_caller::{AuthUser, Caller, ErrorCode, SecretClient, ServiceError};
 use myctx_database::access::agents::observe_agent;
 use myctx_database::auth::approval_binding::approval_binding;
 use myctx_database::auth::audit::AuthAuditAction;
 use myctx_database::auth::identities::{
     IdentityStatus, ProvisionOidcUserParams, find_identity, provision_oidc_user,
 };
+use myctx_database::{AuthUser, Caller, ErrorCode, SecretClient, ServiceError};
 use myctx_oidc::VerifyError;
 use myctx_types::{
     AuthScope, EffectiveScopes, InvalidScopeCombination, OidcEmail, ProviderRegistrationMode,

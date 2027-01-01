@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use myctx_caller::AuthUser;
 use myctx_connector_api::{ConnectorError, ItemRef, MailToFind, MailToMove, Moved, PlannedMove};
+use myctx_database::AuthUser;
 use myctx_database::connected_accounts::mail_changes::{
     ArchivedMail, MailChange, MovedMail, archived_mails, begin_mail_changes, check_mail_change,
     end_mail_changes, mails_to_move_back,

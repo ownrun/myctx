@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use myctx_caller::{AuthUser, Caller, ServiceError};
 use myctx_types::{ConnectedAccountUuid, ExternalKey, RecordUuid, SpaceName};
 use sqlx::Row;
 
@@ -12,7 +11,9 @@ use crate::connected_accounts::audit::{
 };
 use crate::db::DbPools;
 use crate::tx::UserTx;
-use crate::{Database, RowEntityUuid as _, RowValidated as _, from_sqlx};
+use crate::{
+    AuthUser, Caller, Database, RowEntityUuid as _, RowValidated as _, ServiceError, from_sqlx,
+};
 
 const DISMISS_TRIAGE_SQL: &str =
     "INSERT INTO ingest.email_triage (connected_account_id, external_key, owner_user_id)

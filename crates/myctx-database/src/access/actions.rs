@@ -1,6 +1,5 @@
 //! What the assistants of a person changed.
 use jiff::Timestamp;
-use myctx_caller::{Caller, ServiceError};
 use myctx_types::{
     AgentId, CallAction, CallUuid, CircleName, LinkRelation, RecordKind, RecordUuid, Username,
 };
@@ -8,7 +7,7 @@ use serde::Deserialize;
 use sqlx::Row;
 use sqlx::types::Json;
 
-use crate::Database;
+use crate::{Caller, Database, ServiceError};
 use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 const PAGE: usize = 50;

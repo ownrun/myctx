@@ -6,11 +6,11 @@ use std::sync::Arc;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use myctx_caller::ServiceError;
 use myctx_console_api::endpoints;
 use myctx_console_api::search::{
     ContentDocumentSummary, OverviewQuery, RecordsQuery, RecordsResponse, SnippetSegment,
 };
+use myctx_database::ServiceError;
 use myctx_database::search::documents::DocumentListRow;
 use myctx_database::search::{catalog, relations};
 use myctx_search::lists::list_with_tags;

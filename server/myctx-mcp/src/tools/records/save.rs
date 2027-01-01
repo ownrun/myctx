@@ -1,8 +1,8 @@
-use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_database::records::documents::save::{
     DocumentFields, RecordPatch, SavedDocument, UpdateDocumentParams, UpsertDocumentParams,
     normalize_search_aliases, update_document, upsert_document,
 };
+use myctx_database::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_types::{
     AuditReason, AuthScope, DocumentTitle, ExternalKey, RecordPrefix, RecordText, RecordTitle,
     RecordUuid, SpaceName, Tag,

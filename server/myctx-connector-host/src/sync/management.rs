@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use myctx_caller::{AuthUser, ServiceError};
 use myctx_connector_api::{Settings, Tested};
 use myctx_database::connected_accounts::audit::{
     AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
@@ -8,6 +7,7 @@ use myctx_database::connected_accounts::audit::{
 };
 use myctx_database::connected_accounts::syncs::check_may_sync;
 use myctx_database::connected_accounts::triage::set_triage_with_audit;
+use myctx_database::{AuthUser, ServiceError};
 use myctx_types::{ConnectedAccountItem, ConnectedAccountUuid, ConnectorKind, ExternalKey};
 
 use crate::accounts::{self, ConnectedAccountChange, ConnectedAccountRecord, open_login};

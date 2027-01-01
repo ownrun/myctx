@@ -1,7 +1,7 @@
 //! The connected accounts of people, with what only a connector can read in them: the settings and the login.
 
-use myctx_caller::Caller;
 use myctx_connector_api::{Connector, Login, Settings};
+use myctx_database::Caller;
 use myctx_database::connected_accounts::accounts;
 use myctx_database::connected_accounts::audit::{ConnectedAccountAuditMeta, ConnectedAccountOwner};
 use myctx_database::connected_accounts::record::{

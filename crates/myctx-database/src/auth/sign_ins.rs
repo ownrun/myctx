@@ -2,7 +2,6 @@
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_caller::ServiceError;
 use myctx_secret::SecretText;
 use myctx_types::{AuthTransactionPurpose, AuthTxUuid, OidcProviderId, TokenHash, UserId};
 use nutype::nutype;
@@ -10,7 +9,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use crate::db::DbPools;
-use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use crate::{RowEntityUuid, RowTimestamp, RowValidated, ServiceError, from_sqlx};
 
 const MAX_RETURN_TO_BYTES: usize = 1024;
 

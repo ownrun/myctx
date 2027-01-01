@@ -4,14 +4,13 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx as _;
-use myctx_caller::{Caller, ServiceError};
 use myctx_types::{ConnectedAccountUuid, SyncPart, UserId};
 use serde_json::Value;
 use sqlx::Row as _;
 use uuid::Uuid;
 
 use crate::db::DbPools;
-use crate::{Database, RowEntityUuid as _, RowTimestamp as _, from_sqlx};
+use crate::{Caller, Database, RowEntityUuid as _, RowTimestamp as _, ServiceError, from_sqlx};
 
 const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
 

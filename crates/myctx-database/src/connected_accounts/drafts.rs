@@ -1,14 +1,13 @@
 //! What an assistant filled in for a new connected account, until the person opens its setup link.
 
 use jiff::Timestamp;
-use myctx_caller::{Caller, ServiceError};
 use myctx_secret::SecretText;
 use myctx_types::{ConnectedAccountUuid, ConnectorKind, SyncMode, TokenHash};
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 
-use crate::{Database, from_sqlx};
+use crate::{Caller, Database, ServiceError, from_sqlx};
 
 /// The part of a setup link that opens the draft, once and only for its owner. Any text can be one, only
 /// [`ConnectedAccountDraft::consume`] knows if it is real.

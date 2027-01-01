@@ -4,12 +4,12 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use myctx_caller::ServiceError;
 use myctx_console_api::records::{
     DeleteNowRequest, DeleteRecordResponse, DeleteRecordsRequest, DeleteVersionRequest,
     RestoreFromTrashRequest, WhoCanOpenResponse,
 };
 use myctx_console_api::{OkResponse, endpoints};
+use myctx_database::ServiceError;
 use myctx_database::access::rights::RecordsToChange;
 use myctx_database::records::trash;
 use myctx_identity::WebSessionUser;

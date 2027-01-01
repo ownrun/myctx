@@ -1,12 +1,5 @@
-//! Who asks, and why was it refused?
-//!
-//! Never knows: The database, HTTP or MCP.
+//! Who asks?
 
-mod conflict;
-mod error;
-
-pub use conflict::VersionConflictDetails;
-pub use error::{ErrorCode, ServiceError};
 use myctx_secret::SecretText;
 use myctx_types::{DbRole, EffectiveScopes, UserId, Username};
 use nutype::nutype;

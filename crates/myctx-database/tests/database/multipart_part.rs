@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_caller::ServiceError;
+use myctx_database::ServiceError;
 use myctx_database::transfers::multipart::part::claim_part;
 use myctx_test_database::isolated;
 use myctx_types::{UploadUuid, UserId};

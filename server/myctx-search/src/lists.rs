@@ -1,9 +1,9 @@
 //! Lists of documents and files, with and without words to search for.
 
-use myctx_caller::{Caller, ServiceError};
 use myctx_database::search::lists::{
     ListQuery, Plan, RecordPage, browse, browse_with_tags, count_files,
 };
+use myctx_database::{Caller, ServiceError};
 use myctx_types::RecordKind;
 
 use crate::Search;

@@ -1,13 +1,12 @@
 //! Who somebody is at a provider, and which account that opens.
 
 use jiff::Timestamp;
-use myctx_caller::{Caller, ServiceError};
 use myctx_types::{OidcEmail, OidcSubject, StoredOidcIssuer, UserId};
 use sqlx::Row;
 
 use crate::auth::users::EnabledUser;
 use crate::db::DbPools;
-use crate::{BrokenRule, Database, RowTimestamp, RowValidated, from_sqlx};
+use crate::{BrokenRule, Caller, Database, RowTimestamp, RowValidated, ServiceError, from_sqlx};
 
 /// Validated external OIDC identity joined with `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]

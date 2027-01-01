@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use myctx_caller::{AuthUser, Caller};
 use myctx_connector_api::{
     Asked, Connection, Connector, ConnectorError, Content, Draft, DraftFile, DraftMessage,
     FindsNew, Found, ItemRef, Items, ListedItem, Login, NewItem, News, Page, Preview, Query,
@@ -19,10 +18,10 @@ use myctx_connector_host::{
     ConnectedAccountSyncEngine, Connections, Connectors, EmailFeedRequest, EmailImportStatus,
     SyncAuditContext,
 };
-use myctx_database::Database;
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta,
 };
+use myctx_database::{AuthUser, Caller, Database};
 use myctx_server::options::sync_options;
 use myctx_test_server::fixtures::TestServer;
 use myctx_types::{

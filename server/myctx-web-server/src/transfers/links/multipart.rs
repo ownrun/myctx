@@ -3,7 +3,7 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use myctx_caller::ServiceError;
+use myctx_database::ServiceError;
 use myctx_transfers::{LinkMultipartInput, MultipartCaller, UploadToken};
 use myctx_types::UploadUuid;
 

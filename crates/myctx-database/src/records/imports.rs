@@ -1,7 +1,6 @@
 //! Documents that come from another system, each under the key that it has there, with their files.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_caller::{ErrorCode, ServiceError};
 use myctx_sealing::Keys;
 use myctx_types::{
     AuthScope, ExternalKey, IMPORTED_OCR_VERSION, LinkRelation, RecordPrefix, RecordText,
@@ -12,7 +11,9 @@ use sqlx::types::Uuid;
 
 use crate::records::texts::{StoredText, stored_text, text};
 use crate::tx::UserTx;
-use crate::{BrokenRule, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use crate::{
+    BrokenRule, ErrorCode, RowEntityUuid, RowTimestamp, RowValidated, ServiceError, from_sqlx,
+};
 
 /// A document that has the key already.
 pub struct SavedImport {

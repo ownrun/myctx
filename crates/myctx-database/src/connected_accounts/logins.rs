@@ -1,11 +1,11 @@
 //! The logins of connected services, encrypted with the data key.
 
-use myctx_caller::ServiceError;
 use myctx_sealing::Keys;
 use myctx_sealing::{LoginPlace, SealedValue};
 use myctx_secret::SecretBytes;
 use myctx_types::{ConnectedAccountEndpoint, ConnectedAccountUuid, UserId};
 
+use crate::ServiceError;
 use crate::records::texts::key_error;
 
 /// Whose login it is and where it is sent. A login opens only for the same connected account, owner and server, so a changed row

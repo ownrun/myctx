@@ -3,12 +3,14 @@
 use std::collections::HashMap;
 
 use jiff::Timestamp;
-use myctx_caller::{AuthUser, ServiceError};
 use myctx_types::{AuthScope, ConnectedAccountUuid, RecordUuid, SpaceName};
 use serde::Serialize;
 use sqlx::Row as _;
 
-use crate::{Database, RowEntityUuid as _, RowTimestamp as _, RowValidated as _, from_sqlx};
+use crate::{
+    AuthUser, Database, RowEntityUuid as _, RowTimestamp as _, RowValidated as _, ServiceError,
+    from_sqlx,
+};
 
 /// Summary of one recently imported email returned by [`import_stats`].
 #[derive(Debug, Clone, Serialize)]

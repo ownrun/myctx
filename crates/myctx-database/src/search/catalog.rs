@@ -2,13 +2,12 @@
 use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
-use myctx_caller::{Caller, ServiceError};
 use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SpaceName};
 use sqlx::Row;
 
 use crate::access::{MyCircleRow, check_access_once, load_my_circles, load_whoami};
 use crate::tx::UserTx;
-use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use crate::{Caller, Database, RowEntityUuid, RowTimestamp, RowValidated, ServiceError, from_sqlx};
 
 const OVERVIEW_TAGS_LIMIT: i64 = 200;
 const DEFAULT_EXPIRING_DAYS: i32 = 90;

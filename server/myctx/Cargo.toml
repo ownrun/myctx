@@ -25,7 +25,6 @@ http = { workspace = true }
 myctx-age-keys = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-config = { workspace = true }
-myctx-database = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-test-basics = { workspace = true }

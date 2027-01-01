@@ -12,7 +12,7 @@ use anyhow::Context as _;
 use myctx_blobs::multipart_uploads::{
     CompletedPart, FinishUploadOutcome, MultipartUploadStore, ResumeUploadError, ResumedUpload,
 };
-use myctx_caller::ServiceError;
+use myctx_database::ServiceError;
 use myctx_database::transfers::multipart::complete::{JoinedParts, note_joined_parts};
 use myctx_database::transfers::multipart::{SavedPart, UploadSession};
 use myctx_types::Sha256Hex;

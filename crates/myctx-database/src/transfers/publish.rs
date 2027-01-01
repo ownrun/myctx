@@ -1,5 +1,4 @@
 //! Make a file from contents that a store has just written, in one transaction with the access checks.
-use myctx_caller::{Caller, ServiceError};
 use myctx_sealing::Keys;
 use myctx_types::{BlobPutResult, VersionUuid};
 
@@ -8,6 +7,7 @@ use crate::from_sqlx;
 use crate::records::files::contents::{NewContents, UploadedFileResult, add_blob, add_contents};
 use crate::transfers::links::{LinkAttempt, spend_link};
 use crate::tx::UserTx;
+use crate::{Caller, ServiceError};
 
 /// Save an upload that came in one request. If it came through a link, this uses up the link.
 pub async fn publish_upload(

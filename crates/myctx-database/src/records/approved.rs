@@ -1,10 +1,9 @@
 //! Open what an assistant may read only because the person approved it.
-use myctx_caller::{Caller, ServiceError};
 use myctx_types::RecordUuid;
 
-use crate::Database;
 use crate::access::approvals::{ApprovedRecord, read_approved};
 use crate::records::texts::StoredText;
+use crate::{Caller, Database, ServiceError};
 
 /// Read a record with an approval that is in force, and log it.
 pub async fn open_approved(

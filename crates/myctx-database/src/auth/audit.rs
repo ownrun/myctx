@@ -1,13 +1,12 @@
 //! The log of sign-ins and changes of accounts.
 
 use jiff::Timestamp;
-use myctx_caller::{Caller, ServiceError};
 use myctx_types::{AuditAction, SessionUuid, UserId};
 use sqlx::{PgExecutor, Row};
 
 use crate::db::DbPools;
 use crate::tx::SystemTx;
-use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use crate::{Caller, Database, RowEntityUuid, RowTimestamp, RowValidated, ServiceError, from_sqlx};
 
 /// Always-on authentication & account lifecycle audit actions (`mcp.auth_audit_log`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,5 +1,5 @@
-use myctx_caller::ServiceError;
 use myctx_connector_api::ConnectorError;
+use myctx_database::ServiceError;
 use myctx_database::connected_accounts::originals::OriginalError;
 use myctx_types::BlobError;
 

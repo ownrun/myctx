@@ -1,9 +1,9 @@
 //! Read IDs from PostgreSQL rows into their types, and give them back to queries.
-use myctx_caller::ServiceError;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
+use crate::ServiceError;
 use crate::error::{from_sqlx, invalid_value};
 
 /// Read `uuid` columns into the types of our IDs.

@@ -1,4 +1,3 @@
-use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_database::access::MemberOrder;
 use myctx_database::records::approved::open_approved;
 use myctx_database::records::documents as documents_domain;
@@ -6,6 +5,7 @@ use myctx_database::records::documents::links::DocumentLinkDetailRow;
 use myctx_database::records::documents::{
     DocumentLookup, GetDocumentParams, VersionOrigin, history,
 };
+use myctx_database::{AuthUser, ErrorCode, ServiceError};
 use myctx_search::text::{NoText, read_text};
 use myctx_types::{AuthScope, ExternalKey, FileStorageKind, RecordKind, SpaceName, TextOf};
 use rmcp::model::CallToolResult;

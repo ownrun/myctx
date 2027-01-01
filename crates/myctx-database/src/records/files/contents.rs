@@ -1,7 +1,6 @@
 //! Add stored contents as a new file or as a new version of one, and find them again.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_caller::{Caller, ServiceError};
 use myctx_sealing::Keys;
 use myctx_types::{
     BlobPutResult, RecordPrefix, RecordText, RecordUuid, Sha256Hex, SpaceName, UploadFilename,
@@ -15,7 +14,7 @@ use crate::db::DbPools;
 use crate::records::files::place::{UploadPlace, current_file, file_to_replace, require_document};
 use crate::records::texts::{stored_text, text};
 use crate::tx::UserTx;
-use crate::{RowTimestamp, RowValidated, from_sqlx};
+use crate::{Caller, RowTimestamp, RowValidated, ServiceError, from_sqlx};
 
 /// A file after an upload.
 #[derive(Debug, Clone)]

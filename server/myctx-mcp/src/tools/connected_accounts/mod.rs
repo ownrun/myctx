@@ -1,7 +1,6 @@
 mod mail;
 mod paperless;
 
-use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_host::accounts::get_user_connected_account;
 use myctx_connector_host::sync::{
     DraftFor, ImportOptions, ImportOutcome, ImportRequest, NewDraft, NoPage, TestFailure,
@@ -18,6 +17,7 @@ use myctx_database::connected_accounts::audit::{
 };
 use myctx_database::connected_accounts::drafts::ConnectedAccountDraft;
 use myctx_database::records::imports::ImportLink;
+use myctx_database::{AuthUser, ErrorCode, ServiceError};
 use myctx_types::{
     AccountAccess, AuditReason, AuthScope, ConnectedAccountItem, ConnectedAccountName,
     ConnectedAccountStatusFilter, ConnectedAccountUuid, ConnectorKind, DocumentTitle, ImapFolder,

@@ -3,7 +3,6 @@ use std::ops::AsyncFnOnce;
 use std::time::Duration;
 
 use anyhow::Result;
-use myctx_caller::Caller;
 use myctx_sealing::Keys;
 use myctx_test_database::{enroll_embeddings, isolated, new_data_key, store_blob};
 use myctx_types::{
@@ -16,6 +15,7 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{Executor as _, PgPool};
 use uuid::Uuid;
 
+use crate::Caller;
 use crate::access::load_my_circles;
 use crate::db::DbPools;
 use crate::from_sqlx;

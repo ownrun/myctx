@@ -2,7 +2,7 @@
 //! sign-ins `orient` and `get_record` have the addresses of the pages.
 use std::collections::BTreeSet;
 
-use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_database::{AuthUser, ErrorCode, ServiceError};
 use myctx_types::{
     AccountAccess, AgentId, AssistantAction, AuthScope, CircleName, MAX_BULK_ARCHIVE_IDS, NewLimits,
 };

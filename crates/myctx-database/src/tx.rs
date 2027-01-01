@@ -6,9 +6,9 @@
 
 use std::ops::{Deref, DerefMut};
 
-use myctx_caller::ServiceError;
 use sqlx::{PgConnection, Postgres, Transaction};
 
+use crate::ServiceError;
 use crate::error::{from_commit, from_sqlx};
 
 /// A transaction with the rights of one person or assistant. The access rules apply. Only

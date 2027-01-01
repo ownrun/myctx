@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use myctx_caller::ServiceError;
 use myctx_console_api::endpoints;
 use myctx_console_api::records::AttachedRecordView;
+use myctx_database::ServiceError;
 use myctx_database::access::readers::who_reads_versions;
 use myctx_database::records::documents::history;
 use myctx_database::records::files::own_attached;

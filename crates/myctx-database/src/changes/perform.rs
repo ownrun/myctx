@@ -1,6 +1,5 @@
 //! Make the change: every action asks the topic that has it.
 use jiff::Timestamp;
-use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{
     AccountAccess, AssistantAction, RecordUuid, ShareWith, ShortDescription, UnshareWith, UserId,
 };
@@ -13,6 +12,7 @@ use crate::access::sharing::{AccessChange, FileLeftOut, change_access_in_tx, mov
 use crate::connected_accounts::assistants::set_assistant_account_in_tx;
 use crate::records::trash::{attached_in_tx, delete_in_tx, delete_version_in_tx};
 use crate::tx::UserTx;
+use crate::{ErrorCode, ServiceError};
 
 /// What the assistant learns about the change, beside the records.
 #[derive(Debug, Default)]

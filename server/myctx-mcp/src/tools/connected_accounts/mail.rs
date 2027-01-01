@@ -1,6 +1,6 @@
-use myctx_caller::{ErrorCode, ServiceError};
 use myctx_connector_host::sync::{ThreadMail, ThreadOutcome};
 use myctx_connector_host::{EmailFeedHit, EmailThreadMember, Preview};
+use myctx_database::{ErrorCode, ServiceError};
 use myctx_types::SpaceName;
 
 use super::{CheckedAddress, Entered};

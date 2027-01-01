@@ -1,8 +1,8 @@
 //! What the sweeper does with uploads in parts that nobody goes on with.
-use myctx_caller::ServiceError;
 use myctx_types::UploadUuid;
 use sqlx::postgres::PgRow;
 
+use crate::ServiceError;
 use crate::db::DbPools;
 use crate::from_sqlx;
 use crate::transfers::multipart::{UploadSession, session_select_sql};

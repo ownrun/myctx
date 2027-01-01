@@ -1,5 +1,4 @@
 use jiff::Timestamp;
-use myctx_caller::ServiceError;
 use myctx_sealing::{Keys, SealedValue};
 use myctx_secret::SecretBytes;
 use myctx_types::{
@@ -8,6 +7,7 @@ use myctx_types::{
 };
 use serde_json::{Map, Value};
 
+use crate::ServiceError;
 use crate::connected_accounts::logins::LoginBinding;
 use crate::connected_accounts::syncs::AccountRevision;
 

@@ -1,7 +1,6 @@
 //! The search by meaning. It compares vectors, and the caller brings the one of the query. Between these steps the caller
 //! asks the model, so each step has a transaction of its own.
 
-use myctx_caller::{Caller, ServiceError};
 use myctx_types::{EmbeddingModelKey, RecordKind, RecordPrefix};
 use sqlx::Row;
 
@@ -10,7 +9,7 @@ use crate::search::documents::{
     DocumentListRow, SearchDocumentsQuery, SearchPreview, map_document_list_row, shown_page,
 };
 use crate::tx::UserTx;
-use crate::{Database, from_sqlx};
+use crate::{Caller, Database, ServiceError, from_sqlx};
 
 /// The model that is active, with vectors that the caller can search. Only [`ready_model`] makes one.
 pub struct ReadyModel {

@@ -5,7 +5,6 @@ use std::ops::Range;
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_types::{
     ArchivedFilter, ConnectedAccountPrefix, DocumentSortOrder as SortOrder, FileKind,
     MAX_QUERY_CHARS, OriginFilter, RecordKind, RecordPrefix, RecordUuid, SpaceName, Username,
@@ -21,7 +20,7 @@ use crate::search::documents::{
     load_file_counts, load_files, map_document_list_row,
 };
 use crate::tx::UserTx;
-use crate::{Database, from_sqlx};
+use crate::{Caller, Database, ErrorCode, ServiceError, from_sqlx};
 
 const RELATED_TAGS_SLICE_LIMIT: i64 = 500;
 const RELATED_TAGS_LIMIT: usize = 20;

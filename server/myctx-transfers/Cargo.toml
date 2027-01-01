@@ -12,7 +12,6 @@ bytes = { workspace = true }
 futures-util = { workspace = true }
 jiff = { workspace = true }
 myctx-blobs = { workspace = true }
-myctx-caller = { workspace = true }
 myctx-database = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-secret = { workspace = true }

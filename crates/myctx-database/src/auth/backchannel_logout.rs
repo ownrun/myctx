@@ -2,10 +2,10 @@
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_caller::ServiceError;
 use myctx_types::UserId;
 use uuid::Uuid;
 
+use crate::ServiceError;
 use crate::auth::audit::{AuthAuditAction, NewAuthAuditEvent};
 use crate::db::DbPools;
 use crate::from_sqlx;

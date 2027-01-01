@@ -1,13 +1,12 @@
 //! New settings of an assistant, and what they mean in words.
 use std::collections::{BTreeMap, BTreeSet};
 
-use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{AgentId, CircleName, NewLimits, RecordLevel, RecordUuid};
 
 use crate::access::agents::{AgentDirectoryEntry, AgentLimits, directory_in_tx};
 use crate::access::readers::in_words;
 use crate::tx::UserTx;
-use crate::{from_sqlx, to_raw_uuids};
+use crate::{ErrorCode, ServiceError, from_sqlx, to_raw_uuids};
 
 pub(crate) async fn assistant_now(
     tx: &mut UserTx,

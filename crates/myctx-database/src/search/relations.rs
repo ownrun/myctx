@@ -2,7 +2,6 @@
 use std::collections::HashSet;
 
 use jiff::Timestamp;
-use myctx_caller::{Caller, ServiceError};
 use myctx_sealing::Keys;
 use myctx_types::{
     DocumentLinkDirection, LinkRelation, RecordKind, RecordUuid, RelatedDocumentKind, SpaceName,
@@ -16,7 +15,10 @@ use crate::access::{
 use crate::records::documents::links::load_document_links_by_dir;
 use crate::records::texts::text;
 use crate::tx::UserTx;
-use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
+use crate::{
+    Caller, Database, RowEntityUuid, RowTimestamp, RowValidated, ServiceError, from_sqlx,
+    to_raw_uuids,
+};
 
 #[derive(Debug)]
 pub struct DocumentRelations {

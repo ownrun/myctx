@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use myctx_caller::{Caller, ServiceError};
 use myctx_sealing::{Keys, SealedValue};
 use myctx_types::{
     CallUuid, ConnectedAccountUuid, ExternalKey, MailAction, MailAddress, MailChangeState,
@@ -18,7 +17,7 @@ use uuid::Uuid;
 use crate::db::DbPools;
 use crate::records::texts::{RowSealed as _, key_error};
 use crate::tx::UserTx;
-use crate::{Database, RowEntityUuid, RowValidated, from_sqlx};
+use crate::{Caller, Database, RowEntityUuid, RowValidated, ServiceError, from_sqlx};
 
 /// What a person needs to recognise a mail, and myctx to move it back. `P` is a place in the mailbox, which only the
 /// connector can read.

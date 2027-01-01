@@ -1,4 +1,4 @@
-use myctx_caller::ServiceError;
+use myctx_database::ServiceError;
 use myctx_database::auth::invites::{InviteSummary, find_pending_invite};
 use myctx_database::auth::sign_ins::ReturnTo;
 use myctx_types::{AuthTransactionPurpose, TokenHash};

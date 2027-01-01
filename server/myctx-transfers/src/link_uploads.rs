@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use myctx_caller::ServiceError;
+use myctx_database::ServiceError;
 use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
 use myctx_database::transfers::links::{LinkAttempt, claim_link, release_attempt, renew_attempt};
 use myctx_database::transfers::multipart::start::LinkClaim;
@@ -293,7 +293,7 @@ impl ReservedUpload<'_> {
 
 #[cfg(test)]
 mod tests {
-    use myctx_caller::ErrorCode;
+    use myctx_database::ErrorCode;
     use myctx_types::UsernameError;
 
     use super::*;

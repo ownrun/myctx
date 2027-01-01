@@ -1,14 +1,13 @@
 //! Links between records, also of a file to its document.
 use jiff::Timestamp;
-use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_types::{
     AuthScope, LinkRelation, RecordKind, RecordLevel, RecordUuid, ShortDescription, SpaceName,
 };
 use sqlx::Row;
 
-use crate::Database;
 use crate::access::sharing::{CannotSee, cannot_see};
 use crate::tx::UserTx;
+use crate::{Caller, Database, ErrorCode, ServiceError};
 use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 /// Typed directional link row joined with its target/source document metadata.

@@ -3,7 +3,6 @@
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx as _;
-use myctx_caller::{AuthUser, Caller, ServiceError};
 use myctx_sealing::{Keys, SealedValue};
 use myctx_secret::SecretBytes;
 use myctx_types::{AskedSecret, AssistantAction, ConnectedAccountUuid, QuestionUuid};
@@ -23,7 +22,7 @@ use crate::connected_accounts::syncs::AccountRevision;
 use crate::db::DbPools;
 use crate::records::texts::RowSealed as _;
 use crate::tx::UserTx;
-use crate::{Database, RowTimestamp as _, from_sqlx};
+use crate::{AuthUser, Caller, Database, RowTimestamp as _, ServiceError, from_sqlx};
 
 /// The parts of a connected account that are encrypted. The names must stay.
 const LIST: &str = "password list";

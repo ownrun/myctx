@@ -5,7 +5,6 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_caller::{Caller, ServiceError};
 use myctx_types::{
     AgentId, MultipartUploadStatus, RecordUuid, SavedUpload, Sha256Hex, SpaceName, StoreName,
     TokenHash, UploadUuid, VersionUuid,
@@ -17,7 +16,7 @@ use crate::db::DbPools;
 use crate::records::files::place::{NewFileDetails, UploadPlace};
 use crate::records::texts::StoredText;
 use crate::transfers::links::{LinkAttempt, spend_multipart_link};
-use crate::{RowValidated, answer_for_constraint, from_sqlx};
+use crate::{Caller, RowValidated, ServiceError, answer_for_constraint, from_sqlx};
 
 /// An upload that the store does not know yet.
 pub struct NewSession<'a> {

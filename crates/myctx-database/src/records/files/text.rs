@@ -1,12 +1,11 @@
 //! The text of files, which is kept for search.
-use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_hidden_text::mark_hidden;
 use myctx_types::{FILE_EXTRACTOR_VERSION, RecordUuid, VersionUuid};
 
 use crate::access::approved_files::read_approved_pages;
 use crate::db::DbPools;
 use crate::tx::UserTx;
-use crate::{Database, from_sqlx};
+use crate::{Caller, Database, ErrorCode, ServiceError, from_sqlx};
 
 /// The limit of `context.record_pages.body`.
 const MAX_PAGE: usize = 2 * 1024 * 1024;

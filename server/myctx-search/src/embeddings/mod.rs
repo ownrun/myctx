@@ -4,10 +4,9 @@ mod index;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use myctx_caller::Caller;
-use myctx_database::Database;
 use myctx_database::search::documents::{DocumentListRow, SearchDocumentsQuery};
 use myctx_database::search::meaning::{ready_model, reserve_query, search_by_vector};
+use myctx_database::{Caller, Database};
 use myctx_embeddings::{EmbeddingError, EmbeddingProvider};
 use tokio::sync::Semaphore;
 

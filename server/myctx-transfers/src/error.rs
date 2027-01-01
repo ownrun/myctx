@@ -1,4 +1,4 @@
-use myctx_caller::ServiceError;
+use myctx_database::ServiceError;
 use myctx_types::blob::BlobError;
 use myctx_types::{AuditReasonError, RecordTextError, UploadFilenameError};
 use serde::Serialize;
@@ -160,7 +160,7 @@ app_from!(
 
 #[cfg(test)]
 mod tests {
-    use myctx_caller::ServiceError;
+    use myctx_database::ServiceError;
 
     use super::{TransferError, UploadError, UploadErrorCode, UploadErrorKind};
 

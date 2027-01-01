@@ -1,6 +1,6 @@
 use anyhow::Context as _;
-use myctx_caller::ServiceError;
 use myctx_connector_host::{Connections, DocumentDetails, Preview};
+use myctx_database::ServiceError;
 use myctx_types::{ConnectorKind, SyncMode};
 use serde_json::json;
 
