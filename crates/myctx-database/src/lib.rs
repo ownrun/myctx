@@ -43,6 +43,8 @@ mod time;
 pub mod transfers;
 mod tx;
 mod uuids;
+#[cfg(test)]
+mod workload;
 
 pub use caller::{AuthUser, Caller, SecretClient};
 pub use conflict::VersionConflictDetails;

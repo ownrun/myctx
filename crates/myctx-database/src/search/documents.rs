@@ -220,7 +220,7 @@ fn split_matches(marked: &str) -> Vec<SnippetSegment> {
 }
 
 /// Fetch the snippets of the final page together. Access revoked or a change since ranking leaves the snippet absent.
-pub(super) async fn load_search_previews(
+async fn load_search_previews(
     tx: &mut UserTx,
     rows: &mut [DocumentListRow],
     query: Option<&str>,
@@ -311,7 +311,7 @@ async fn search_rows(
 }
 
 /// The hits by words, and how many microseconds the check of the access took.
-pub(super) async fn lexical_with_timing(
+async fn lexical_with_timing(
     tx: &mut UserTx,
     q: &SearchDocumentsQuery,
 ) -> Result<(Vec<DocumentListRow>, Option<i64>), ServiceError> {
@@ -398,9 +398,14 @@ pub(super) async fn load_file_counts(
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Result;
+    use myctx_types::{DocumentSortOrder, PageNumber, SnippetSegment};
     use rstest::rstest;
+    use sqlx::Executor as _;
 
-    use super::split_matches;
+    use super::{SearchDocumentsQuery, lexical_with_timing, load_search_previews, split_matches};
+    use crate::search::lists::RecordFilter;
+    use crate::workload::{StoreFixture, checks, with_many_records};
 
     #[rstest]
     #[case::empty("", &[])]
@@ -416,5 +421,189 @@ mod tests {
             .map(|s| (s.text.as_str(), s.highlight))
             .collect();
         assert_eq!(segments, expected);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+    async fn a_search_works_only_for_its_hits() -> Result<()> {
+        with_many_records(async |env| {
+            keyword_search(env).await?;
+            page_search(env).await?;
+            passage_search(env).await
+        })
+        .await
+    }
+
+    fn plain(text: &str) -> SnippetSegment {
+        SnippetSegment {
+            text: text.to_string(),
+            highlight: false,
+        }
+    }
+
+    fn relevance(text: &str, limit: i32) -> SearchDocumentsQuery {
+        SearchDocumentsQuery {
+            query: Some(text.into()),
+            filter: RecordFilter::default(),
+            sql_limit: limit,
+            sort: DocumentSortOrder::Relevance,
+        }
+    }
+
+    // Use the application's prepared page read, including its parent version
+    // guard. A long note with a title-only match needs no body highlighting.
+    async fn passage_search(env: &StoreFixture) -> Result<()> {
+        let mut tx = env.begin_vault_tx().await?;
+        tx.execute("RESET ROLE; SET LOCAL track_functions = 'all'; SET LOCAL plan_cache_mode = force_generic_plan")
+        .await?;
+        tx.execute(
+            "SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes = 'context:read,context:write'",
+        )
+        .await?;
+        tx.execute(
+        "SELECT context.add_record('document',context.acting_user(),'Observatory',repeat('quiet garden path ',800)),
+                context.add_record('document',context.acting_user(),'Garden',repeat('quiet garden path ',800)||'Observatory')",
+    )
+    .await?;
+        // A reused backend can have unflushed function counts from a prior
+        // transaction. Count only the work performed by this search.
+        let calls = "SELECT coalesce(pg_stat_get_xact_function_calls(
+             'context.preview_window(text,tsquery,regconfig[],context.preview_passages)'::regprocedure),0),
+             coalesce(pg_stat_get_xact_function_calls(
+             'context.search_headline(text,tsquery,regconfig[])'::regprocedure),0)";
+        let before: (i64, i64) = sqlx::query_as(calls).fetch_one(&mut *tx).await?;
+        let query = relevance("observatory", 10);
+        let (mut hits, _) = lexical_with_timing(&mut tx, &query).await?;
+        assert_eq!(hits.len(), 2);
+        let mut stale = hits.clone();
+        stale[0].revision -= 1;
+        load_search_previews(&mut tx, &mut stale[..1], query.query.as_deref()).await?;
+        assert!(stale[0].snippet.is_none());
+        load_search_previews(&mut tx, &mut hits, query.query.as_deref()).await?;
+        assert_eq!(hits[0].title, "Observatory");
+        assert_eq!(
+            hits[0].snippet,
+            Some(vec![plain(&"quiet garden path ".repeat(14)[..240])])
+        );
+        assert!(
+            hits[1]
+                .snippet
+                .as_deref()
+                .is_some_and(|s| s.iter().any(|s| s.highlight && s.text == "Observatory"))
+        );
+        let after: (i64, i64) = sqlx::query_as(calls).fetch_one(&mut *tx).await?;
+        assert_eq!(
+            (after.0 - before.0, after.1 - before.1),
+            (2, 1),
+            "two visible previews, only one headline"
+        );
+        tx.rollback().await?;
+        Ok(())
+    }
+
+    // All titles match. One batch ranks every record. Point policies still check the winners on a generic plan.
+    async fn keyword_search(env: &StoreFixture) -> Result<()> {
+        let mut tx = env.begin_vault_tx().await?;
+        tx.execute(
+        "RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL plan_cache_mode=force_generic_plan",
+    )
+    .await?;
+        let before = checks(&mut tx).await?;
+        tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='context:read,vault:read'")
+            .await?;
+        let query = relevance("review", 10);
+        let (mut hits, _) = lexical_with_timing(&mut tx, &query).await?;
+        assert_eq!(hits.len(), query.sql_limit as usize);
+        assert!(
+            hits.iter()
+                .all(|hit| hit.snippet.is_none() && hit.my_access.is_some())
+        );
+        let calls = "SELECT coalesce(pg_stat_get_xact_function_calls(
+         'context.search_headline(text,tsquery,regconfig[])'::regprocedure),0),
+         coalesce(pg_stat_get_xact_function_calls('context.search_norm(text)'::regprocedure),0)";
+        let (rendered, _): (i64, i64) = sqlx::query_as(calls).fetch_one(&mut *tx).await?;
+        assert_eq!(rendered, 0, "ranking must not render headlines");
+
+        tx.execute("RESET ROLE").await?;
+        let ranked = checks(&mut tx).await?;
+        assert_eq!(ranked.1 - before.1, 1, "one batch for all keyword sources");
+        assert!(
+            ranked.0 - before.0 <= 2 * i64::from(query.sql_limit),
+            "{} checks of single records",
+            ranked.0 - before.0
+        );
+        tx.execute("SET LOCAL ROLE myctx_user").await?;
+
+        // Only the selected page should render, even with a cached plan.
+        load_search_previews(&mut tx, &mut hits[3..5], query.query.as_deref()).await?;
+        // A changed revision or narrower read scope must suppress the second read.
+        hits[5].revision -= 1;
+        load_search_previews(&mut tx, &mut hits[5..6], query.query.as_deref()).await?;
+        tx.execute("SET LOCAL myctx.scopes='vault:read'").await?;
+        load_search_previews(&mut tx, &mut hits[6..7], query.query.as_deref()).await?;
+        hits.iter().enumerate().for_each(|(pos, hit)| {
+            let shown = (3..5).contains(&pos).then(|| vec![plain("abcdefgh")]);
+            assert_eq!(hit.snippet, shown);
+            assert_eq!(hit.match_type.as_deref(), Some("title+fts"));
+        });
+        let (rendered, normalized): (i64, i64) = sqlx::query_as(calls).fetch_one(&mut *tx).await?;
+        assert_eq!(rendered, 2, "render one headline per visible page row");
+        assert!(normalized < 20, "normalized stored text {normalized} times");
+        tx.rollback().await?;
+        Ok(())
+    }
+
+    // Both pages of every file match. Only the files that are shown read a page again.
+    async fn page_search(env: &StoreFixture) -> Result<()> {
+        let mut tx = env.begin_vault_tx().await?;
+        tx.execute(
+        "RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL plan_cache_mode=force_generic_plan",
+    )
+    .await?;
+        let excerpts = "SELECT coalesce(pg_stat_get_xact_function_calls(
+        'context.page_excerpt(text,text,tsvector[])'::regprocedure),0)";
+        let before = checks(&mut tx).await?;
+        tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='context:read,vault:read'")
+            .await?;
+        let mut query = relevance("zircon", 2);
+        query.sort = DocumentSortOrder::Title;
+        let (mut hits, _) = lexical_with_timing(&mut tx, &query).await?;
+        let pages: Vec<_> = hits
+            .iter()
+            .map(|hit| (hit.title.as_str(), hit.page))
+            .collect();
+        let first = PageNumber::try_new(1).ok();
+        assert_eq!(pages, [("Scan 1", first), ("Scan 10", first)]);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(excerpts)
+                .fetch_one(&mut *tx)
+                .await?,
+            0
+        );
+
+        // A new extraction keeps the revision. Do not show other text as the match.
+        let mut stale = hits.clone();
+        load_search_previews(&mut tx, &mut hits[..1], query.query.as_deref()).await?;
+        assert_eq!(hits[0].excerpt.as_deref(), Some("zircon page 1"));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(excerpts)
+                .fetch_one(&mut *tx)
+                .await?,
+            1
+        );
+        tx.execute("RESET ROLE; UPDATE context.record_pages SET body='different text'; SET LOCAL ROLE myctx_user")
+        .await?;
+        load_search_previews(&mut tx, &mut stale, query.query.as_deref()).await?;
+        assert!(stale.iter().all(|hit| hit.excerpt.is_none()));
+        tx.execute("RESET ROLE").await?;
+        let after = checks(&mut tx).await?;
+        assert_eq!(after.1 - before.1, 1, "one batch for all pages");
+        assert!(
+            after.0 - before.0 <= 30,
+            "{} checks of single records",
+            after.0 - before.0
+        );
+        tx.rollback().await?;
+        Ok(())
     }
 }

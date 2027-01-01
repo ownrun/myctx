@@ -305,7 +305,7 @@ pub async fn browse(
     browse_plan(&mut pools.begin_read_tx(caller).await?, plan).await
 }
 
-pub(super) async fn browse_plan(tx: &mut UserTx, plan: &Plan) -> Result<RecordPage, ServiceError> {
+async fn browse_plan(tx: &mut UserTx, plan: &Plan) -> Result<RecordPage, ServiceError> {
     let mut page = load_page(tx, plan).await?;
     if plan.filter.file_type.is_some() {
         page.needs_approval_left_out = has_unreadable_files(tx, &plan.filter).await?;
@@ -591,9 +591,17 @@ fn count_tags(rows: &[DocumentListRow], selected: &[String]) -> Vec<TagSummary> 
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Result;
+    use myctx_types::{EffectiveScopes, SpaceName};
     use rstest::rstest;
+    use sqlx::Executor as _;
+    use sqlx::postgres::PgPoolOptions;
 
     use super::*;
+    use crate::access::load_my_circles;
+    use crate::workload::{
+        DOCUMENTS, StoreFixture, begin_as, checks, with_many_records, with_store,
+    };
 
     fn query(words: &str, kind: Option<RecordKind>) -> ListQuery {
         ListQuery {
@@ -707,6 +715,243 @@ mod tests {
             ..RecordFilter::default()
         }
         .check()?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+    async fn a_list_checks_access_in_batches() -> Result<()> {
+        with_many_records(async |env| {
+            circle_lists(env).await?;
+            lists(env).await
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+    async fn lists_read_one_page() -> Result<()> {
+        with_store(one_page).await
+    }
+
+    async fn version_scans(conn: &mut sqlx::PgConnection) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+        "SELECT (pg_stat_get_xact_numscans(oid) + (SELECT sum(pg_stat_get_xact_numscans(indexrelid))
+                                                   FROM pg_index WHERE indrelid = c.oid))::bigint
+         FROM pg_class c WHERE oid = 'context.record_versions'::regclass",
+    )
+    .fetch_one(conn)
+    .await?)
+    }
+
+    // A list checks access in batches, never for each record, whatever the filter.
+    async fn lists(env: &StoreFixture) -> Result<()> {
+        // The batch mode must end with the transaction, not stay on the pooled connection. Only a commit can leak it.
+        let one = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*env.ephemeral_admin_pool.connect_options()).clone())
+            .await?;
+        one.execute("INSERT INTO context.users(username) VALUES ('bob')")
+            .await?;
+        let mut tx = begin_as(&one, env.alice_id, EffectiveScopes::console_full()).await?;
+        // The newest files are on a document, and Bob can open many documents.
+        tx.execute(
+        "INSERT INTO context.record_links(from_id,to_id,relation)
+         SELECT d.id,f.id,'attachment' FROM context.records d, context.records f
+         WHERE d.title='Review 3' AND f.title LIKE 'Scan 20%';
+         INSERT INTO context.record_members(record_id,user_id,role)
+         SELECT r.id,context.resolve_user_id('bob'),'read' FROM context.records r WHERE r.title LIKE 'Review 1%';
+         RESET ROLE; ANALYZE context.record_links; ANALYZE context.record_members;
+         SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user",
+    )
+    .await?;
+        let mut before = (checks(&mut tx).await?, version_scans(&mut tx).await?);
+        let any = RecordFilter::default;
+        let filters = [
+            (any(), 20),
+            // All records have a prefix, and an empty one is no filter.
+            (
+                RecordFilter {
+                    prefix: Some(RecordPrefix::default()),
+                    ..any()
+                },
+                20,
+            ),
+            (
+                RecordFilter {
+                    file_type: Some(FileKind::Pdf),
+                    ..any()
+                },
+                20,
+            ),
+            (
+                RecordFilter {
+                    file_type: Some(FileKind::Image),
+                    ..any()
+                },
+                0,
+            ),
+            (
+                RecordFilter {
+                    attached: Some(false),
+                    ..any()
+                },
+                20,
+            ),
+            (
+                RecordFilter {
+                    attached: Some(true),
+                    ..any()
+                },
+                20,
+            ),
+            (
+                RecordFilter {
+                    origin: Some(OriginFilter::Note),
+                    ..any()
+                },
+                20,
+            ),
+            (
+                RecordFilter {
+                    shared_with: Some(SharedWith::Me),
+                    ..any()
+                },
+                0,
+            ),
+            (
+                RecordFilter {
+                    shared_with: Some(SharedWith::Name(SpaceName::try_new("bob")?)),
+                    ..any()
+                },
+                20,
+            ),
+        ];
+        for (filter, rows) in filters {
+            let (attached, origin) = (filter.attached, filter.origin);
+            let what = format!("{filter:?}");
+            let plan = Plan::new(ListQuery {
+                filter,
+                limit: 20,
+                ..ListQuery::default()
+            })?;
+            let page = browse_plan(&mut tx, &plan).await?;
+            assert_eq!(page.rows.len(), rows, "{what}");
+            // Files come from no mailbox, so nobody wrote them as a note either.
+            assert!(
+                origin.is_none() || page.rows.iter().all(|row| row.kind == RecordKind::Document),
+                "{what}"
+            );
+            assert!(
+                page.rows
+                    .iter()
+                    .all(|row| row.file.is_some() == (row.kind == RecordKind::File)),
+                "{what}"
+            );
+            assert!(
+                attached.is_none_or(|on| page
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.file.as_ref())
+                    .all(|file| file.attached_to.is_empty() != on)),
+                "{what}"
+            );
+            let after = (checks(&mut tx).await?, version_scans(&mut tx).await?);
+            // Only the details of the files that are shown check a record on its own.
+            let single = after.0.0 - before.0.0;
+            let batches = after.0.1 - before.0.1;
+            // A type that no file has does not look up each file.
+            let scans = after.1 - before.1;
+            assert!(single <= 400, "{what}: {single} checks of single records");
+            assert!(batches <= 10, "{what}: {batches} batches");
+            assert!(scans <= 100, "{what}: {scans} scans of versions");
+            before = after;
+        }
+        tx.execute("RESET ROLE").await?;
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        let after: (i32, Option<String>) = sqlx::query_as(
+            "SELECT pg_backend_pid(), nullif(current_setting('myctx.keyword_search',true),'')",
+        )
+        .fetch_one(&one)
+        .await?;
+        assert_eq!(after, (pid, None));
+        one.close().await;
+        Ok(())
+    }
+
+    /// A list checks the access once and reads the texts of one page, however many records there are.
+    async fn one_page(env: &StoreFixture) -> Result<()> {
+        let mut tx = env.begin_vault_tx().await?;
+        tx.execute("SELECT context.add_record('document', 'alice', 'Note ' || n) FROM generate_series(1, 300) n")
+        .await?;
+        tx.execute("RESET ROLE; SET LOCAL track_functions = 'all'; SET LOCAL ROLE myctx_user")
+            .await?;
+        let calls = "SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_xact_user_functions
+                 WHERE funcname IN ('my_record_access', 'may_read', 'person_name', 'record_key')";
+        let before: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
+        let list = ListQuery {
+            filter: RecordFilter {
+                space: Some("alice".into()),
+                ..RecordFilter::default()
+            },
+            limit: 10,
+            ..ListQuery::default()
+        };
+        assert_eq!(
+            browse_plan(&mut tx, &Plan::new(list)?).await?.rows.len(),
+            10
+        );
+        let after: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
+        // Each of the four once or twice for a row that is shown.
+        assert!(
+            (1..=100).contains(&(after - before)),
+            "{} calls",
+            after - before
+        );
+        Ok(())
+    }
+
+    // Lists and counts of a circle with all records check the access in batches.
+    async fn circle_lists(env: &StoreFixture) -> Result<()> {
+        let mut tx = env.begin_vault_tx().await?;
+        tx.execute(
+        "INSERT INTO context.circles(name) VALUES ('big_circle');
+         INSERT INTO context.record_circles(record_id,circle,access) SELECT id,'big_circle','read' FROM context.records;
+         RESET ROLE; ANALYZE context.record_circles; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user",
+    )
+    .await?;
+        let all = i64::from(DOCUMENTS);
+        let start = checks(&mut tx).await?;
+        let mine = load_my_circles(&mut tx).await?;
+        assert_eq!((mine[0].document_count, mine[0].file_count), (all, all));
+        let lists = checks(&mut tx).await?;
+        tx.execute("SET LOCAL myctx.keyword_search='off'").await?;
+        let shared = ListQuery {
+            filter: RecordFilter {
+                shared_with: Some(SharedWith::Name(SpaceName::try_new("big_circle")?)),
+                ..RecordFilter::default()
+            },
+            limit: 10,
+            ..ListQuery::default()
+        };
+        assert_eq!(
+            browse_plan(&mut tx, &Plan::new(shared)?).await?.rows.len(),
+            10
+        );
+        let page = checks(&mut tx).await?;
+        [
+            ("my circles", start, lists),
+            ("what a circle can see", lists, page),
+        ]
+        .into_iter()
+        .for_each(|(what, before, after)| {
+            let single = after.0 - before.0;
+            assert!(single <= 50, "{what}: {single} checks of single records");
+        });
+        tx.rollback().await?;
         Ok(())
     }
 }
