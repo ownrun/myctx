@@ -12,7 +12,7 @@ use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
 use myctx_database::records::quotas::check_upload;
 use myctx_database::transfers::multipart::complete::{
     Completion, CompletionStep, Settled, Unpublished, cancel_session, claim_completion,
-    load_published_file, note_session_published, reopen_session, settle_session,
+    load_published_file, reopen_session, settle_session,
 };
 use myctx_database::transfers::multipart::start::{
     LinkClaim, NewSession, OpenSessionError, UnopenedSession, abort_reserved_session,
@@ -43,7 +43,7 @@ use crate::security::extract_and_validate_filename;
 /// The answer to the person does not depend on it, and the sweeper looks at the upload again.
 fn log_unsaved(upload_id: UploadUuid, saved: Result<bool, ServiceError>) {
     if let Err(err) = saved {
-        tracing::warn!(%upload_id, error = %err, "failed to record upload state; sweeper will reconcile");
+        tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed to record upload state; sweeper will reconcile");
     }
 }
 
@@ -285,7 +285,7 @@ impl FileTransfers {
                 if let Err(db_err) = abort_reserved_session(&self.pools, upload_id).await {
                     tracing::warn!(
                         upload_id = %upload_id,
-                        error = %db_err,
+                        error = %format!("{:#}", anyhow::Error::from(db_err)),
                         "failed marking initializing upload aborted after S3 CreateMultipartUpload failure"
                     );
                 }
@@ -449,8 +449,8 @@ impl FileTransfers {
     ///    (`open -> completing -> object_committed -> published`), returning `201 Created` on
     ///    publication or idempotent `200 OK` if already `published`.
     ///
-    ///    Once the upload is `completing`, it goes on also if the caller drops the future, for example because
-    ///    the user closed the page.
+    ///    After the first check of who asks, it goes on also if the caller drops the future, for example because the
+    ///    user closed the page.
     pub async fn complete_upload(
         self: &Arc<Self>,
         caller: &MultipartCaller,
@@ -510,12 +510,15 @@ impl FileTransfers {
                 parts,
                 checked: upload,
             } => {
-                self.advance_completing_to_object_committed(
-                    &session,
-                    &upload,
-                    &completed_parts(parts)?,
-                )
-                .await?;
+                let parts = match completed_parts(parts) {
+                    Ok(parts) => parts,
+                    Err(err) => {
+                        self.reopen_completing_session(&session).await;
+                        return Err(err.into());
+                    }
+                };
+                self.advance_completing_to_object_committed(&session, &upload, &parts)
+                    .await?;
                 session
             }
         };
@@ -691,17 +694,11 @@ impl FileTransfers {
         }
     }
 
-    /// So that the user can try again or cancel at once. If it fails, or another attempt took over
-    /// meanwhile, the upload stays `completing`, and is free again 15 minutes after the last attempt.
-    /// `session.status` is the one before this attempt.
+    /// So that the user can try again or cancel at once. If it fails, the upload stays `completing`, and is free again
+    /// 15 minutes after the last attempt.
     async fn reopen_completing_session(&self, session: &UploadSession) {
-        // The error says nothing about an earlier attempt without a clear answer, which may have stored
-        // the file. A store that is read-only since then can still finish a `completing` upload.
-        if session.status != MultipartUploadStatus::Open {
-            return;
-        }
-        if let Err(err) = reopen_session(&self.pools, session.id, session.updated_at).await {
-            tracing::warn!(upload_id = %session.id, error = %err, "failed to open the upload again");
+        if let Err(err) = reopen_session(&self.pools, session).await {
+            tracing::warn!(upload_id = %session.id, error = %format!("{:#}", anyhow::Error::from(err)), "failed to open the upload again");
         }
     }
 
@@ -737,21 +734,20 @@ impl FileTransfers {
         // Check under advisory lock whether a prior attempt already committed `context.record_versions`.
         match settle_session(&self.pools, session, Unpublished::Keep).await? {
             Some(Settled {
-                before: MultipartUploadStatus::Published,
-                ..
+                before,
+                now: MultipartUploadStatus::Published,
             }) => {
-                let res = self.load_published_file(caller, session).await?;
-                return Ok((UploadCompletion::AlreadyPublished, res));
+                let completion = if before == MultipartUploadStatus::ObjectCommitted {
+                    UploadCompletion::Created
+                } else {
+                    UploadCompletion::AlreadyPublished
+                };
+                return Ok((completion, self.load_published_file(caller, session).await?));
             }
             Some(Settled {
-                before: MultipartUploadStatus::ObjectCommitted,
-                now,
-            }) => {
-                if now == MultipartUploadStatus::Published {
-                    let res = self.load_published_file(caller, session).await?;
-                    return Ok((UploadCompletion::Created, res));
-                }
-            }
+                now: MultipartUploadStatus::ObjectCommitted,
+                ..
+            }) => {}
             _ => {
                 return Err(UploadError::coded(
                     UploadErrorCode::UploadAborted,
@@ -830,13 +826,13 @@ impl FileTransfers {
 
         match published {
             Ok(uploaded) => {
-                if let Err(err) = note_session_published(&self.pools, session.id).await {
+                if let Err(err) = settle_session(&self.pools, session, Unpublished::Keep).await {
                     // `context.record_versions` is already committed; sweeper / next retry will reconcile via
                     // `mcp.check_file_published == true` and never delete the blob.
                     tracing::warn!(
                         upload_id = %session.id,
                         file_id = %session.file_id,
-                        error = %err,
+                        error = %format!("{:#}", anyhow::Error::from(err)),
                         "failed marking published after context.record_versions commit; sweeper will reconcile"
                     );
                 }
@@ -856,36 +852,22 @@ impl FileTransfers {
                     // replace target missing, duplicate file). Under advisory lock, verify
                     // `mcp.check_file_published == false` before durably committing
                     // `abort_requested` (leaving actual S3 deletion to sweeper / cleanup).
-                    // Preserve the publish outcome even if recording it requires a later retry.
-                    let settled =
-                        settle_session(&self.pools, session, Unpublished::RequestAbort).await;
-                    let is_pub = match settled {
-                        Ok(settled) => settled
-                            .is_some_and(|settled| settled.now == MultipartUploadStatus::Published),
+                    match settle_session(&self.pools, session, Unpublished::RequestAbort).await {
+                        Ok(Some(Settled {
+                            now: MultipartUploadStatus::Published,
+                            ..
+                        })) => match self.load_published_file(caller, session).await {
+                            Ok(file) => return Ok((UploadCompletion::Created, file)),
+                            Err(err) => {
+                                tracing::warn!(upload_id = %session.id, error = %format!("{:#}", anyhow::Error::from(err)),
+                                    "failed to load already published file");
+                            }
+                        },
+                        Ok(_) => {}
                         Err(err) => {
-                            tracing::warn!(upload_id = %session.id, error = %err,
+                            tracing::warn!(upload_id = %session.id, error = %format!("{:#}", anyhow::Error::from(err)),
                                 "failed to record multipart outcome; sweeper will reconcile");
-                            find_session_access(&self.pools, session.id)
-                                .await
-                                .inspect_err(|err| {
-                                    tracing::warn!(upload_id = %session.id, error = %err,
-                                        "failed to check whether the file is published");
-                                })
-                                .is_ok_and(|access| {
-                                    access.is_some_and(|access| access.is_published)
-                                })
                         }
-                    };
-                    if is_pub
-                        && let Ok(res) = self
-                            .load_published_file(caller, session)
-                            .await
-                            .inspect_err(|err| {
-                                tracing::warn!(upload_id = %session.id, error = %err,
-                                        "failed to load already published file");
-                            })
-                    {
-                        return Ok((UploadCompletion::Created, res));
                     }
                 }
                 // Uncertain DB error preserves `object_committed` so retry / sweeper reconciles.
@@ -972,7 +954,7 @@ impl FileTransfers {
             && !may_have_assembled
             && let Err(err) = note_session_aborted(&self.pools, upload_id).await
         {
-            tracing::warn!(upload_id = %upload_id, error = %err, "failed to record upload state; sweeper will reconcile");
+            tracing::warn!(upload_id = %upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed to record upload state; sweeper will reconcile");
         }
 
         Ok(())

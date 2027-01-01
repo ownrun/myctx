@@ -68,7 +68,8 @@ async fn an_upload_is_settled(
         sqlx::query(
             "UPDATE mcp.blob_uploads SET status = $1, s3_upload_id = 'in-the-store', next_part_number = 2,
                computed_sha256 = repeat('a', 64), resolved_mime_type = 'application/pdf',
-               published_version_id = $2, expires_at = now() + $3::interval",
+               published_version_id = $2, expires_at = now() + $3::interval,
+               updated_at = now() - interval '1 hour'",
         )
         .bind(before.as_str())
         .bind(published.then(Uuid::now_v7))
@@ -81,8 +82,12 @@ async fn an_upload_is_settled(
             .await?
             .context("settled")?;
         assert_eq!((settled.before, settled.now), (before, expected));
+        let old = session.updated_at;
         let session = find_session(&pools, id).await?.context("upload")?;
         assert_eq!(session.status, expected);
+        // One that waits goes to the end of the line too.
+        let waits = before == ObjectCommitted && unpublished == Unpublished::RequestAbortIfExpired;
+        assert_eq!(session.updated_at > old, expected != before || waits);
         assert_eq!(
             session.upload.encrypted_dek.is_none(),
             expected == MultipartUploadStatus::Published

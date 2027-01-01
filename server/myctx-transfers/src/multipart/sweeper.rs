@@ -22,7 +22,7 @@ fn count_or_warn(upload_id: UploadUuid, saved: Result<bool, ServiceError>) -> u6
     match saved {
         Ok(changed) => u64::from(changed),
         Err(err) => {
-            tracing::warn!(%upload_id, error = %err, "sweeper failed to record upload state");
+            tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "sweeper failed to record upload state");
             0
         }
     }
@@ -125,13 +125,13 @@ impl FileTransfers {
             Ok(Some(row)) => match row.entity_uuid("id") {
                 Ok(id) => Some(id),
                 Err(err) => {
-                    tracing::warn!(upload_id = %session.id, error = %err, "sweeper decoded invalid upload_id");
+                    tracing::warn!(upload_id = %session.id, error = %format!("{:#}", anyhow::Error::from(err)), "sweeper decoded invalid upload_id");
                     return;
                 }
             },
             Ok(None) => None,
             Err(err) => {
-                tracing::warn!(upload_id = %session.id, error = %err, "sweeper failed claiming completing row");
+                tracing::warn!(upload_id = %session.id, error = %format!("{:#}", anyhow::Error::from(err)), "sweeper failed claiming completing row");
                 return;
             }
         };
@@ -161,7 +161,7 @@ impl FileTransfers {
         {
             Ok(p) => p,
             Err(err) => {
-                tracing::warn!(upload_id = %session.id, error = %err, "sweeper failed loading parts");
+                tracing::warn!(upload_id = %session.id, error = %format!("{:#}", anyhow::Error::from(err)), "sweeper failed loading parts");
                 return;
             }
         };
@@ -238,7 +238,7 @@ impl FileTransfers {
                 // Unknown DB outcome: NEVER delete the S3 object; preserve `object_committed`.
                 Err(err) => tracing::warn!(
                     upload_id = %session.id,
-                    error = %err,
+                    error = %format!("{:#}", anyhow::Error::from(err)),
                     "sweeper failed reconciling object_committed session; preserving object"
                 ),
             }
@@ -309,11 +309,11 @@ impl FileTransfers {
             session.s3_etag.is_some() || session.next_part_number > session.upload.total_parts;
         if may_have_assembled {
             let settled = settle_session(&self.pools, session, Unpublished::Keep).await;
-            match settled.map(|settled| settled.map(|Settled { before, now }| (before, now))) {
-                Ok(Some((
-                    MultipartUploadStatus::AbortRequested,
-                    MultipartUploadStatus::AbortRequested,
-                ))) => {
+            match settled {
+                Ok(Some(Settled {
+                    before: MultipartUploadStatus::AbortRequested,
+                    now: MultipartUploadStatus::AbortRequested,
+                })) => {
                     if let Err(err) = upload_store
                         .delete_uploaded_object(&session.upload.s3_key)
                         .await
@@ -328,7 +328,10 @@ impl FileTransfers {
                         return;
                     }
                 }
-                Ok(Some((MultipartUploadStatus::AbortRequested, _))) => {
+                Ok(Some(Settled {
+                    before: MultipartUploadStatus::AbortRequested,
+                    ..
+                })) => {
                     // File is published in context.record_versions -> NEVER delete S3 object!
                     stats.object_committed_published += 1;
                     return;
@@ -337,7 +340,7 @@ impl FileTransfers {
                 Err(err) => {
                     tracing::warn!(
                         upload_id = %session.id,
-                        error = %err,
+                        error = %format!("{:#}", anyhow::Error::from(err)),
                         "sweeper check_file_published failed; preserving abort_requested"
                     );
                     stats.abort_requested_deferred += 1;
@@ -362,7 +365,7 @@ impl FileTransfers {
             Err(err) => {
                 tracing::warn!(
                     upload_id = %session.id,
-                    error = %err,
+                    error = %format!("{:#}", anyhow::Error::from(err)),
                     "sweeper failed finalizing aborted status"
                 );
                 stats.abort_requested_deferred += 1;
@@ -388,7 +391,7 @@ impl FileTransfers {
                         }
                         Ok(_) => {}
                         Err(err) => {
-                            tracing::warn!(error = %err, "multipart upload sweeper pass failed");
+                            tracing::warn!(error = %format!("{:#}", anyhow::Error::from(err)), "multipart upload sweeper pass failed");
                         }
                     }
                 }

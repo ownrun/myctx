@@ -1,6 +1,5 @@
 //! Complete an upload in parts, or cancel it. The store joins the parts between two transactions, so each step says what
 //! it expects, and a step that comes too late changes nothing.
-use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};
 use myctx_sealing::Keys;
@@ -51,7 +50,9 @@ pub async fn claim_completion<T, E: From<ServiceError>>(
             return Ok(Some(Completion::Skipped(session)));
         }
         CompletionStep::Refuse(err) => {
-            request_abort(&mut tx, upload_id).await?;
+            if !request_abort(&mut tx, upload_id).await? {
+                return Err(not_possible("refused", session.status).into());
+            }
             tx.commit().await?;
             return Err(err);
         }
@@ -66,7 +67,7 @@ pub async fn claim_completion<T, E: From<ServiceError>>(
         ))
         .into());
     }
-    session.updated_at = sqlx::query(
+    let claimed = sqlx::query(
         "UPDATE mcp.blob_uploads
          SET status = 'completing',
              in_flight_part = NULL,
@@ -77,10 +78,11 @@ pub async fn claim_completion<T, E: From<ServiceError>>(
          RETURNING updated_at",
     )
     .bind(upload_id.as_uuid())
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(from_sqlx)?
-    .timestamp("updated_at");
+    .ok_or_else(|| not_possible("completed", session.status))?;
+    session.updated_at = claimed.timestamp("updated_at");
     tx.commit().await?;
     Ok(Some(Completion::Claimed {
         session,
@@ -128,20 +130,21 @@ pub async fn note_joined_parts(
     Ok(noted.rows_affected() > 0)
 }
 
-/// Undo a claim of [`claim_completion`], if nobody has claimed the upload since.
-pub async fn reopen_session(
-    pools: &DbPools,
-    upload_id: UploadUuid,
-    claimed_at: Timestamp,
-) -> Result<(), ServiceError> {
+/// Undo a claim of [`claim_completion`], if the upload was open before it and nobody has claimed it since.
+pub async fn reopen_session(pools: &DbPools, claimed: &UploadSession) -> Result<(), ServiceError> {
+    // For one that was `completing`, the caller knows nothing about the attempt before, which may have stored the file.
+    // A store that is read-only since then can still finish it.
+    if claimed.status != MultipartUploadStatus::Open {
+        return Ok(());
+    }
     sqlx::query(
         "UPDATE mcp.blob_uploads
          SET status = 'open',
              updated_at = now()
          WHERE id = $1 AND status = 'completing' AND updated_at = $2",
     )
-    .bind(upload_id.as_uuid())
-    .bind(claimed_at.to_sqlx())
+    .bind(claimed.id.as_uuid())
+    .bind(claimed.updated_at.to_sqlx())
     .execute(pools.system())
     .await
     .map_err(from_sqlx)?;
@@ -224,28 +227,8 @@ pub async fn settle_session(
     Ok(Some(Settled { before, now }))
 }
 
-/// Note that the version of an upload exists, after [`publish_multipart_upload`].
-///
-/// [`publish_multipart_upload`]: crate::transfers::publish::publish_multipart_upload
-pub async fn note_session_published(
-    pools: &DbPools,
-    upload_id: UploadUuid,
-) -> Result<(), ServiceError> {
-    sqlx::query(
-        "UPDATE mcp.blob_uploads
-         SET status = 'published',
-             encrypted_dek = NULL,
-             updated_at = now()
-         WHERE id = $1 AND status = 'object_committed'",
-    )
-    .bind(upload_id.as_uuid())
-    .execute(pools.system())
-    .await
-    .map_err(from_sqlx)?;
-    Ok(())
-}
-
-/// The file of an upload that was published before.
+/// The file of an upload that was published before. This trusts its caller that the upload is published, and that
+/// `caller` is the person who made it.
 pub async fn load_published_file(
     pools: &DbPools,
     keys: &Keys,
@@ -303,14 +286,30 @@ pub async fn cancel_session<E: From<ServiceError>>(
         return Ok(None);
     };
     check(&session)?;
-    request_abort(&mut tx, upload_id).await?;
+    let is_cancelled = request_abort(&mut tx, upload_id).await?
+        || matches!(
+            session.status,
+            MultipartUploadStatus::AbortRequested | MultipartUploadStatus::Aborted
+        );
+    if !is_cancelled {
+        return Err(not_possible("cancelled", session.status).into());
+    }
     tx.commit().await?;
     Ok(Some(session))
 }
 
-/// The epoch of the last claim of a part stays, so that its request cannot change anything any more.
-async fn request_abort(tx: &mut SystemTx, upload_id: UploadUuid) -> Result<(), ServiceError> {
-    sqlx::query(
+/// The workflow allowed a step that the status of the upload does not.
+fn not_possible(step: &str, status: MultipartUploadStatus) -> ServiceError {
+    ServiceError::Internal(anyhow::anyhow!(
+        "an upload with the status {} cannot be {step}",
+        status.as_str()
+    ))
+}
+
+/// `false` if the upload is neither reserved nor open. The epoch of the last claim of a part stays, so that its request
+/// cannot change anything any more.
+async fn request_abort(tx: &mut SystemTx, upload_id: UploadUuid) -> Result<bool, ServiceError> {
+    let requested = sqlx::query(
         "UPDATE mcp.blob_uploads
          SET status = 'abort_requested',
              in_flight_part = NULL,
@@ -323,5 +322,5 @@ async fn request_abort(tx: &mut SystemTx, upload_id: UploadUuid) -> Result<(), S
     .execute(&mut **tx)
     .await
     .map_err(from_sqlx)?;
-    Ok(())
+    Ok(requested.rows_affected() > 0)
 }

@@ -295,7 +295,7 @@ impl ReservedUpload<'_> {
             if let Err(release_err) = release_attempt(pools, self.attempt, charge).await {
                 tracing::warn!(
                     place = ?self.cap.place,
-                    error = %release_err,
+                    error = %format!("{:#}", anyhow::Error::from(release_err)),
                     "failed to release upload link claim; its lease will expire"
                 );
             }
