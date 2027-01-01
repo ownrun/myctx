@@ -133,3 +133,60 @@ async fn convert_texts(
         .map_err(from_sqlx)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Result;
+    use myctx_sealing::Keys;
+    use myctx_test_database::new_data_key;
+    use myctx_types::RecordUuid;
+    use sqlx::Executor as _;
+    use uuid::Uuid;
+
+    use crate::records::sensitive::set_sensitive_in_tx;
+    use crate::workload::{StoreFixture, with_many_records};
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+    async fn the_words_are_read_once() -> Result<()> {
+        with_many_records(sensitive_with_files).await
+    }
+
+    // Changing a document with its files reads the words of all texts once.
+    async fn sensitive_with_files(env: &StoreFixture) -> Result<()> {
+        let mut tx = env.begin_vault_tx().await?;
+        tx.execute("RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user")
+            .await?;
+        tx.execute(
+        "SET LOCAL myctx.keyword_search='off'; SET LOCAL myctx.scopes='console:full';
+         INSERT INTO context.record_links(from_id,to_id,relation) SELECT d.id,f.id,'attachment'
+         FROM context.records d, context.records f WHERE d.title='Review 3' AND f.title IN ('Scan 1','Scan 2','Scan 3')",
+    )
+    .await?;
+        let (document, revision): (Uuid, i32) =
+            sqlx::query_as("SELECT id,revision FROM context.records WHERE title='Review 3'")
+                .fetch_one(&mut *tx)
+                .await?;
+        let files: Vec<(Uuid, i32)> = sqlx::query_as(
+        "SELECT r.id,r.revision FROM context.record_links l JOIN context.records r ON r.id=l.to_id WHERE l.from_id=$1",
+    )
+    .bind(document)
+    .fetch_all(&mut *tx)
+    .await?;
+        let records = files
+            .into_iter()
+            .chain([(document, revision)])
+            .map(|(id, revision)| Ok((RecordUuid::try_from(id)?, Some(revision))))
+            .collect::<Result<_>>()?;
+        set_sensitive_in_tx(&mut tx, &records, true, &Keys::from(new_data_key()?.1)).await?;
+        let (marked, rebuilt): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM context.records WHERE sensitive),
+                pg_stat_get_xact_function_calls('context.rebuild_vocabulary()'::regprocedure)",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!((marked, rebuilt), (4, 1));
+        tx.rollback().await?;
+        Ok(())
+    }
+}

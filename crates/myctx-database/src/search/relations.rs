@@ -84,7 +84,7 @@ pub async fn load(
     load_in_tx(&mut pools.begin_read_tx(caller).await?, document_id, keys).await
 }
 
-pub(super) async fn load_in_tx(
+async fn load_in_tx(
     tx: &mut UserTx,
     document_id: RecordUuid,
     keys: &Keys,
@@ -375,7 +375,12 @@ fn extract_body_uuids(body: &str, exclude: RecordUuid, max_count: usize) -> Vec<
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Result;
+    use sqlx::Executor as _;
+
     use super::*;
+    use crate::search::documents::load_file_counts;
+    use crate::workload::{StoreFixture, checks, with_many_records};
     #[test]
     fn extract_body_uuids_handles_dedup_self_exclusion_and_boundaries() -> anyhow::Result<()> {
         let self_id = RecordUuid::parse("019450a1-0000-7000-8000-000000000001")?;
@@ -394,6 +399,59 @@ mod tests {
         );
         assert_eq!(extract_body_uuids(&body, self_id, 2), vec![ref_a, ref_b]);
         assert!(extract_body_uuids("no uuids here", self_id, 5).is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+    async fn one_document_checks_only_its_own_records() -> Result<()> {
+        with_many_records(one_document).await
+    }
+
+    // What belongs to one document, and a document with a key, does not check the access to every other record.
+    async fn one_document(env: &StoreFixture) -> Result<()> {
+        let mut tx = env.begin_vault_tx().await?;
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "INSERT INTO context.record_links(from_id,to_id,relation)
+         SELECT d.id,f.id,'attachment' FROM context.records d, context.records f
+         WHERE d.title='Review 2' AND f.title LIKE 'Scan 1%' RETURNING from_id",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let id: RecordUuid = ids[0].try_into()?;
+        sqlx::query("SELECT context.set_record_key($1,'needle')")
+            .bind(ids[0])
+            .execute(&mut *tx)
+            .await?;
+        tx.execute("RESET ROLE; ANALYZE context.record_links; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user")
+        .await?;
+        let before = checks(&mut tx).await?;
+        let by_key: Uuid = sqlx::query_scalar(
+            "SELECT d.id FROM context.find_record_by_key(context.acting_user(),'needle') f
+         JOIN context.records d ON d.id=f.record_id",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!(by_key, ids[0]);
+        let found = checks(&mut tx).await?;
+        assert!(
+            found.0 - before.0 < 10,
+            "{} checks for one key",
+            found.0 - before.0
+        );
+        assert_eq!(
+            load_file_counts(&mut tx, &[id]).await?[&id],
+            ids.len() as i64
+        );
+        tx.execute("SET LOCAL myctx.keyword_search='off'").await?;
+        assert!(load_in_tx(&mut tx, id, &Keys::default()).await?.is_some());
+        let after = checks(&mut tx).await?;
+        assert!(
+            after.0 - found.0 < 50,
+            "{} checks for one document",
+            after.0 - found.0
+        );
+        tx.rollback().await?;
         Ok(())
     }
 }

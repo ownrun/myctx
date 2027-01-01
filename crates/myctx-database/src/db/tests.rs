@@ -3,6 +3,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use myctx_test_database::{TestDatabase, isolated};
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, UserId};
+use serde_json::Value;
+use sqlx::Executor as _;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
@@ -10,7 +12,8 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::db::DbPools;
 use crate::options::{DatabaseUrl, PoolOptions};
 use crate::tx::UserTx;
-use crate::{Caller, ErrorCode, SecretClient, ServiceError};
+use crate::workload::{StoreFixture, with_many_records};
+use crate::{Caller, ErrorCode, SecretClient, ServiceError, from_sqlx};
 
 #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
 fn caller(user: UserId, scopes: EffectiveScopes, actor: &str) -> Caller {
@@ -401,4 +404,35 @@ async fn a_lock_is_the_one_that_sql_takes_by_the_same_name() -> Result<()> {
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn a_query_is_not_compiled() -> Result<()> {
+    with_many_records(compilation).await
+}
+
+// Permission checks push cost estimates past the server's JIT threshold.
+// Compiling took most of a search, so user transactions must not do it.
+async fn compilation(env: &StoreFixture) -> Result<()> {
+    let caller = caller(env.alice_id, EffectiveScopes::console_full(), "jit-test");
+    let plan: Value = env
+        .pools
+        .with_read_tx(&caller, |tx| {
+            Box::pin(async move {
+                tx.execute("SET LOCAL jit_above_cost=0")
+                    .await
+                    .map_err(from_sqlx)?;
+                sqlx::query_scalar(
+                    "EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM context.records",
+                )
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(from_sqlx)
+            })
+        })
+        .await?;
+    assert_eq!(plan[0]["Plan"]["Actual Rows"].as_f64(), Some(1.0));
+    assert!(plan[0]["JIT"].is_null(), "compiled {}", plan[0]["JIT"]);
+    Ok(())
 }

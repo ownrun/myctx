@@ -46,6 +46,6 @@ why in the pull request.
 ## Where checks belong
 
 - Results, permissions and match evidence belong in the API and SQL tests.
-- A performance fix needs a [workload test](../../../crates/myctx-database/src/search/workload.rs)
-  that counts the unnecessary work.
+- A performance fix needs a test that counts the unnecessary work, next to the query. The helpers are in
+  [`workload.rs`](../../../crates/myctx-database/src/workload.rs).
 - Add a case here only for a search path that no existing case covers.
