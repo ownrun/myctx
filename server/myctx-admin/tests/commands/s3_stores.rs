@@ -1671,8 +1671,7 @@ default_store = "my_gc"
 
         // 3b. Build a truly identity-FREE Config with ALL stores declared (`myb2`, `my_r2`, `my_gc`)
         //     AND deliberately point `*_IDENTITIES_FILE` at a nonexistent/unreadable path ->
-        //     proves `load_for_blobs_cli(..., false, Some(&gc_name))` NEVER opens age identity files
-        //     or non-target store credential files!
+        //     proves `load_for_blobs_cli(..., false, Some(&gc_name))` NEVER opens age identity files!
         let gc_full_cli_toml = format!(
             r#"
 [server]

@@ -28,11 +28,7 @@ pub async fn cmd_s3_qualify(args: S3QualifyArgs) -> Result<()> {
     let store_name = StoreName::parse_strict(&args.store)
         .map_err(|e| anyhow::anyhow!("invalid --store {:?}: {e}", args.store))?;
     // Works pre-init (bootstrap mode), post-init, and on legacy-read-only stores without age identities.
-    let bundle = Config::load_for_s3_qualify(&store_name).with_context(|| {
-        format!(
-            "`s3-qualify` only supports S3 stores (for local stores run `myctx local-qualify --store {store_name}`)"
-        )
-    })?;
+    let bundle = Config::load_for_s3_qualify(&store_name)?;
     let probe_prefix = match args.prefix {
         Some(ref raw) => {
             let validated = S3Prefix::try_new(raw)

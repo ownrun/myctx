@@ -6,25 +6,39 @@ use anyhow::{Context, Result};
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_secret::SecretText;
 use myctx_types::StoreName;
-use serde::Deserialize;
-use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer};
 use zeroize::Zeroizing;
 
 use crate::secret_file::{SecretFileError, read_secret_file};
 
 /// A secret in config.toml. One such as `7341` without quotes is a number. The error of `serde` would repeat it, so this
 /// takes any value and refuses it later.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
+///
+/// In a table with a tag, such as a store or a model, `serde` reads all values before this one is asked. Its error still
+/// repeats a number that is too large for 64 bits.
+#[derive(Debug, Clone)]
 pub(crate) enum SecretSetting {
     Text(SecretText),
-    Other(IgnoredAny),
+    /// Says why.
+    Wrong(&'static str),
+}
+
+impl<'de> Deserialize<'de> for SecretSetting {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // `serde` also asks for a field that is not there, and only an `Option` can tell.
+        Ok(match Option::<SecretText>::deserialize(deserializer) {
+            Ok(Some(text)) => Self::Text(text),
+            Ok(None) => Self::Wrong("it is missing"),
+            Err(_) => Self::Wrong("must be a text in quotes"),
+        })
+    }
 }
 
 impl SecretSetting {
     pub(crate) fn into_text(self) -> Result<SecretText> {
-        let Self::Text(text) = self else {
-            anyhow::bail!("must be a text in quotes");
+        let text = match self {
+            Self::Text(text) => text,
+            Self::Wrong(reason) => anyhow::bail!(reason),
         };
         anyhow::ensure!(!text.expose().is_empty(), "it is empty");
         anyhow::ensure!(

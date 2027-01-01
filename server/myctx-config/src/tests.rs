@@ -246,11 +246,15 @@ client_id = "lc"
 }
 
 /// `client` goes into `[auth.provider]` and `external` into `[auth.external_as]`.
-fn auth_with(client: &str, external: &str) -> Result<AuthConfig> {
-    let toml = base_toml(external).replace(
+fn toml_with(client: &str, external: &str) -> String {
+    base_toml(external).replace(
         "client_id = \"myctx-console\"",
         &format!("client_id = \"myctx-console\"\n{client}"),
-    );
+    )
+}
+
+fn auth_with(client: &str, external: &str) -> Result<AuthConfig> {
+    let toml = toml_with(client, external);
     Ok(Config::from_toml_and_secrets(&toml, minimal_secrets())?.auth)
 }
 
@@ -288,9 +292,13 @@ fn each_client_has_its_own_secret() -> Result<()> {
     "client_auth = \"client_secret_basic\"\nclient_secret = 7341",
     "invalid auth.provider.client_secret: must be a text in quotes"
 )]
+#[case::number_above_64_bits(
+    "client_auth = \"client_secret_basic\"\nclient_secret = 73417341734173417341734",
+    "invalid auth.provider.client_secret: must be a text in quotes"
+)]
 #[case::old_setting(
     "client_auth = \"client_secret_basic\"\nclient_secret_env = \"DEMO_VARIABLE\"",
-    "Put the secret itself into auth.provider.client_secret and remove auth.provider.client_secret_env"
+    "Put the secret itself into auth.provider.client_secret and remove auth.provider.client_secret_env and its variable or its file"
 )]
 fn a_wrong_client_secret_is_refused(#[case] client: &str, #[case] reason: &str) -> Result<()> {
     refused_without_the_secret(auth_with(client, ""), reason)
@@ -1276,7 +1284,7 @@ fn a_store_has_its_own_private_keys_before_the_shared_ones() -> anyhow::Result<(
 }
 
 #[test]
-fn each_s3_store_has_its_own_login() -> Result<()> {
+fn the_login_of_an_s3_store_is_read_and_not_shown() -> Result<()> {
     let config = s3_store_changed(
         "secret_access_key = \"SECRETEXAMPLE\"",
         "secret_access_key = \"DEMO-secret\"\nsession_token = \"DEMO-session\"",
@@ -1287,7 +1295,8 @@ fn each_s3_store_has_its_own_login() -> Result<()> {
     assert_eq!(login.secret_access_key.as_ref().expose(), "DEMO-secret");
     let session = login.session_token.as_ref().context("no session")?;
     assert_eq!(session.as_ref().expose(), "DEMO-session");
-    assert!(!format!("{config:?}").contains("DEMO"));
+    let shown = format!("{config:?}");
+    assert!(!shown.contains("DEMO") && !shown.contains("AKIAEXAMPLE"));
     Ok(())
 }
 
@@ -1960,7 +1969,7 @@ fn each_command_loads_only_the_private_keys_that_it_needs() -> anyhow::Result<()
         std::slice::from_ref(&shared_public)
     );
 
-    // Unified strict CLI loader for LocalEncrypted (no S3 creds needed)
+    // Unified strict CLI loader for LocalEncrypted
     let local_cli =
         Config::from_toml_for_encrypted_cli_with_env(&strict_toml, &local_enc, true, lookup)?;
     assert!(matches!(
@@ -2042,7 +2051,7 @@ fn each_command_loads_only_the_private_keys_that_it_needs() -> anyhow::Result<()
     // local-qualify rejects S3 store
     assert!(Config::from_toml_for_local_qualify(&strict_toml, &myb2).is_err());
 
-    // files-only strict loader works without any secrets
+    // files-only strict loader works without any variable
     let files_only = Config::from_toml_files_only(&strict_toml)?;
     assert_eq!(files_only.encrypted_stores().len(), 2);
 
@@ -2830,6 +2839,16 @@ fn a_wrong_private_key_is_refused_at_the_start(
         return Ok(());
     }
     refused(&old)
+}
+
+/// The cases below add tables, and this one is always there.
+#[test]
+fn the_secret_of_the_first_provider_counts() -> Result<()> {
+    let has_secret =
+        |client| anyhow::Ok(parse_toml::<RawConfig>(&toml_with(client, ""))?.has_secret());
+    assert!(has_secret("client_secret = \"DEMO-secret\"")?);
+    assert!(!has_secret("")?);
+    Ok(())
 }
 
 const TOKEN: &str =

@@ -338,6 +338,8 @@ sudo install -m 0644 self-hosting/systemd/myctx.service /etc/systemd/system/
 sudoedit /etc/systemd/system/myctx.service
 ```
 
+Commands that read `config.toml`, such as `doctor` and `backup-manifest`, run as `myctx_mcp` or root. The database owner cannot read it, so [pass the settings on](operations/search.md#give-the-settings-to-owner-commands) for its commands.
+
 For embeddings, [configure the provider and search mode](#embeddings-and-semantic-search) before starting the service.
 
 ```sh
@@ -465,7 +467,7 @@ Install pgvector for your PostgreSQL version. From the checkout root, enable it 
 sudo -u postgres psql -d context -v ON_ERROR_STOP=1 < self-hosting/docker/enable-vector.sql
 ```
 
-On a fresh installation, continue with [database migrations](#prepare-postgresql). When [installing the service](#start-the-service), set the mode and the provider in `/etc/myctx/config.toml` and [protect the file](#protect-config).
+On a fresh installation, continue with [database migrations](#prepare-postgresql). When [installing the service](#start-the-service), set the mode and the provider in `/etc/myctx/config.toml`. On an installation that you have already, [protect the file](#protect-config) first.
 
 <a name="enroll-and-verify"></a>
 

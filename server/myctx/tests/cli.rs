@@ -51,18 +51,25 @@ recipients = ["{recipient}"]
 "#
         ),
     )?;
-    let run = |mode| {
+    let run = |mode, settings: &[(&str, &str)]| {
         fs::set_permissions(&config, fs::Permissions::from_mode(mode))?;
         Command::new(env!("CARGO_BIN_EXE_myctx"))
             .env_clear()
             .env("MYCTX_CONFIG", &config)
+            .envs(settings.iter().copied())
             .current_dir(dir.path())
             .args(["s3-qualify", "--store", "probe"])
             .output()
     };
-    let refused = String::from_utf8(run(0o644)?.stderr)?;
+    let refused = String::from_utf8(run(0o644, &[])?.stderr)?;
     assert!(refused.contains("has a secret"), "{refused}");
-    let output = run(0o600)?;
+    let old = [("MYCTX_S3_ACCESS_KEY_ID", "DEMO-key")];
+    let refused = String::from_utf8(run(0o600, &old)?.stderr)?;
+    assert!(
+        refused.contains("MYCTX_S3_ACCESS_KEY_ID is no longer read") && !refused.contains("DEMO"),
+        "{refused}"
+    );
+    let output = run(0o600, &[])?;
     let stderr = String::from_utf8(output.stderr)?;
     assert!(!output.status.success());
     assert!(

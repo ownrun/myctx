@@ -669,7 +669,7 @@ async fn phase_identity_free_gc_local_enc(
         .join(format!("{}.part", Uuid::now_v7()));
     fs::write(&orphan_tmp, b"orphan-staging-bytes")?;
 
-    // Construct an identity-free blobs-CLI config (ZERO age identities, ZERO S3 credentials).
+    // Construct an identity-free blobs-CLI config (ZERO age identities).
     let gc_toml = build_full_toml(env, "local_enc", &ctx.stores_toml);
     let gc_cfg = Config::from_toml_for_blobs_cli_with_env(
         &gc_toml,

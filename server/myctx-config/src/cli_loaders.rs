@@ -136,13 +136,6 @@ impl Config {
         })
     }
 
-    /// Load and strictly validate only the `[files]` section of `config.toml` without requiring
-    /// DB URLs, OAuth signing keys, S3 credentials, or `age` private identities (e.g. `backup-manifest`).
-    pub fn load_files_only() -> Result<FilesConfig> {
-        let toml_str = Self::read_config_toml()?.contents;
-        Self::from_toml_files_only(&toml_str)
-    }
-
     /// Only `[embeddings]`, for the commands of the database owner. They need no other setting or secret.
     pub fn load_embeddings_only() -> Result<EmbeddingsConfig> {
         refuse_old_variables()?;
@@ -155,7 +148,7 @@ impl Config {
         resolve_raw_embeddings(raw.embeddings)
     }
 
-    /// Pure/testable strict `[files]`-only loader (no DB, OAuth, S3, or identity secrets required).
+    /// Only `[files]`, for `backup-manifest`. It needs no secret from a variable.
     pub fn from_toml_files_only(toml_str: &str) -> Result<FilesConfig> {
         let raw: RawFilesOnlyConfig =
             crate::parse_toml(toml_str).context("failed to parse [files] in config.toml")?;
@@ -324,7 +317,7 @@ impl Config {
     ///
     /// - When `require_identities == false` (`gc-blobs`), `age` private identities are NOT
     ///   required (preserving least-privilege identity-free orphan sweeping).
-    /// - When `target_store` is `Some(name)`, credential/identity checks apply only to that store
+    /// - When `target_store` is `Some(name)`, only the private keys of that store are read
     ///   (while full `[files.stores]` namespace validation still runs across all configured stores).
     pub fn load_for_blobs_cli(
         db_url: SecretText,
@@ -332,10 +325,7 @@ impl Config {
         target_store: Option<&StoreName>,
     ) -> Result<Self> {
         refuse_old_variables()?;
-        let config = Self::read_config_toml()?;
-        let raw: RawConfig = crate::parse_toml(&config.contents)
-            .with_context(|| format!("failed to parse {}", config.source))?;
-        config.refuse_open_secret(raw.has_secret())?;
+        let raw = Self::read_raw()?;
         Self::for_blobs_cli(raw, db_url, require_identities, target_store, |k| {
             std::env::var(k).ok()
         })

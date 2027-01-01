@@ -3,10 +3,11 @@
 # It takes precedence over MYCTX_CONFIG. Omit it entirely for file-based loading.
 #
 # External MCP-capable OAuth 2.1 Authorization Server + OIDC IdP mode (RFC 9728).
-# The tokens of [embeddings] are in this file. Then only the user or the group of myctx may read it, or the server
-# does not start. The other secrets are still variables (inline or `*_FILE`):
+# The tokens of [embeddings], the secrets of sign-in and the S3 keys are in this file. Then only the user or the group
+# of myctx may read it, or the server does not start. The other secrets are still variables (inline or `*_FILE`):
 #   MYCTX_DB_URL=postgresql:///context?host=/run/postgresql   # or MYCTX_DB_URL_FILE=...
 #   MYCTX_MAIN_KEY_FILE=/etc/myctx/main_key         # for [connectors] and sensitive records
+#   MYCTX_STORE_<NAME>_IDENTITIES_FILE=/etc/myctx/blobs-pq.key   # the private keys of an encrypted store
 #   RUST_LOG=info,myctx=info,sqlx=warn
 
 [server]

@@ -18,7 +18,7 @@ fn refuse(variables: impl Iterator<Item = (String, bool)>) -> Result<()> {
         .filter(|(_, empty)| !empty)
         .try_for_each(|(name, _)| match new_place(&name) {
             Some(place) => anyhow::bail!(
-                "{name} is no longer read. Move {place} in config.toml and remove the variable. The changelog has an example"
+                "{name} is no longer read. Move {place} in config.toml and remove the variable, and the file if it names one. The changelog has an example"
             ),
             None => Ok(()),
         })

@@ -194,6 +194,7 @@
 | `MYCTX_EMBEDDING_PROFILES` and `MYCTX_PROFILE_GREEN_...` | A table `[embeddings.profiles.green]` for each |
 
 - **With a token in it, [protect `config.toml`](docs/server-installation.md#protect-config).** The server does not start if everybody on the machine can read it.
+- **Standalone stack:** the settings are in `compose.yaml` under `MYCTX_CONFIG_TOML`, where Compose replaces a `$`. So put each secret into `.env` in single quotes, such as `EMBEDDING_TOKEN='...'`, and write `token = "${EMBEDDING_TOKEN:?required}"` there.
 - **Docker Compose:** remove these variables from `.env` and from your own overlays. `compose.embeddings.yaml` now only turns on pgvector.
 - `myctx embeddings check`, `models add` and `models activate` read the same file. [How to give it to them](docs/operations/search.md#give-the-settings-to-owner-commands).
 
@@ -210,7 +211,7 @@ Then remove the variable, the one with `_FILE` after it and its file, and [prote
 
 <a name="s3-keys-in-the-config"></a>
 
-**If you keep files in S3, move the key of each S3 store into its table in `config.toml`.** The server and its commands do not start while one of the old variables is set.
+**If you keep files in S3, move the key of each S3 store into its table in `config.toml`.** The server and the commands that open a store do not start while one of the old variables is set.
 
 | Before | Now, in `[files.stores.<name>]` |
 | --- | --- |
@@ -220,7 +221,7 @@ Then remove the variable, the one with `_FILE` after it and its file, and [prote
 
 - Write the key itself, also if you had the variable with `_FILE` after it. Then remove the variable and its file, and [protect `config.toml`](docs/server-installation.md#protect-config) as for a token.
 - **Docker Compose:** `compose.s3.yaml` no longer reads `secrets/s3_access_key_id` and `secrets/s3_secret_access_key`. Use the new file, because the old one still sets the variables.
-- **Host:** install the new `myctx-gc.service`, which no longer reads `/etc/myctx/env`.
+- **Host:** install the new `myctx-gc.service`, which no longer reads `/etc/myctx/env`. If you set something else for the daily clean-up there, such as `DATABASE_URL`, put it into this unit.
 - The private keys of encrypted stores stay where they are, in `MYCTX_STORE_<NAME>_IDENTITIES_FILE` or `MYCTX_BLOBS_IDENTITIES_FILE`.
 
 Follow the [upgrade guide](docs/operations.md#upgrade). The migration saves the present name, description, tags and dates of each file in its newest version. If the name or description changed after the last upload, it adds a version with them. It does not copy contents. Earlier versions of files stay as they are, without tags and dates.

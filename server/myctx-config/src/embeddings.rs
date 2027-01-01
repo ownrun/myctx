@@ -167,7 +167,7 @@ mod tests {
 
     #[rstest]
     #[case::no_provider("token='DEMO-token'", "missing field `provider`")]
-    #[case::no_token("provider='bge-m3'\nhost='novita'", "missing field `token`")]
+    #[case::no_token("provider='bge-m3'\nhost='novita'", "invalid token: it is missing")]
     #[case::other_field(
         "provider='bge-m3'\nhost='novita'\ntoken='DEMO-token'\nmodel='other'",
         "unknown field `model`"
