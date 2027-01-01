@@ -124,9 +124,7 @@ fresh_auth_ttl = "4m"
 "#;
 
     fn options() -> anyhow::Result<OAuthOptions> {
-        let secrets = RuntimeSecrets::empty_for_db_url(
-            "postgres://myctx_mcp:db-password@127.0.0.1/context".into(),
-        );
+        let secrets = RuntimeSecrets::default();
         Ok(oauth_options(&Config::from_toml_and_secrets(
             SETTINGS, secrets,
         )?))

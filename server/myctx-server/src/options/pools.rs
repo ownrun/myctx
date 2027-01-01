@@ -6,9 +6,10 @@ use myctx_database::options::{DatabaseUrl, PoolOptions};
 
 /// The options for [`DbPools::connect`](myctx_database::db::DbPools::connect).
 pub fn pool_options(config: &Config) -> Result<PoolOptions> {
+    let url = config.server.db_url.as_ref();
+    let url = url.context("server.db_url is missing in config.toml")?;
     Ok(PoolOptions {
-        url: DatabaseUrl::try_new(config.secrets.db_url.clone())
-            .context("cannot use MYCTX_DB_URL or MYCTX_DB_URL_FILE")?,
+        url: DatabaseUrl::try_new(url.clone()).context("invalid server.db_url")?,
         max_connections: config.server.db_max_connections.into_inner(),
         file_max_connections: config.server.db_file_pool_connections.into_inner(),
         statement_timeout: config.server.db_statement_timeout.into_inner(),
@@ -37,7 +38,7 @@ mod tests {
     const URL: &str = "postgres://myctx_mcp:db-password@127.0.0.1:5432/context";
 
     /// Settings with these lines in `[server]` and these sections.
-    fn test_config(server: &str, sections: &str, secrets: RuntimeSecrets) -> Result<Config> {
+    fn test_config(server: &str, sections: &str) -> Result<Config> {
         let toml = format!(
             r#"
 [server]
@@ -52,13 +53,14 @@ client_id = "first-client"
 {sections}
 "#
         );
-        Config::from_toml_and_secrets(&toml, secrets)
+        Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())
     }
 
     /// No value here is the default, so a setting that gets lost on its way changes the result.
     fn options() -> Result<PoolOptions> {
         pool_options(&test_config(
             r#"
+db_url = "postgres://myctx_mcp:db-password@127.0.0.1:5432/context"
 db_max_connections = 9
 db_file_pool_connections = 3
 db_statement_timeout = "11s"
@@ -74,7 +76,6 @@ documents = 5
 [quotas.users.alice]
 content_bytes = 70
 "#,
-            RuntimeSecrets::empty_for_db_url(URL.into()),
         )?)
     }
 
@@ -102,8 +103,16 @@ content_bytes = 70
 
     #[test]
     fn without_limits_there_is_no_text() -> Result<()> {
-        let config = test_config("", "", RuntimeSecrets::empty_for_db_url(URL.into()))?;
+        let config = test_config(&format!("db_url = {URL:?}"), "")?;
         assert_eq!(pool_options(&config)?.quotas, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_server_without_an_address_says_where_it_belongs() -> Result<()> {
+        let error = pool_options(&test_config("", "")?).err();
+        let shown = error.context("it was accepted")?.to_string();
+        assert_eq!(shown, "server.db_url is missing in config.toml");
         Ok(())
     }
 

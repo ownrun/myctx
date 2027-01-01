@@ -7,7 +7,7 @@ use anyhow::Result;
 use myctx_e2e_tests::agent::{ALICE, Agent, BOB, upload};
 use myctx_e2e_tests::console::{CONSOLE_URL, sign_in_to_console};
 use myctx_e2e_tests::key::Key;
-use myctx_e2e_tests::stack::{Settings, Stack, compose};
+use myctx_e2e_tests::stack::{CONFIG, Settings, Stack, compose};
 use serde_json::{Value, json};
 
 /// After a release, set this to it. `save` and the names of the keys must fit this version.
@@ -20,7 +20,14 @@ const FILE: &str = "Two life jackets and a rope.";
 async fn an_upgrade_keeps_what_people_saved_and_who_may_open_it() -> Result<()> {
     let stack = Stack::empty()?;
     let (main_key, restore_key) = (Key::new()?, Key::new()?);
+    // v0.2.0 has the address of the database in a variable.
+    let (address, other_lines): (Vec<_>, Vec<_>) = CONFIG
+        .lines()
+        .partition(|line| line.starts_with("db_url = "));
+    let address = address.concat().replace("db_url = ", "").replace('"', "");
     let old = Settings::from([
+        ("MYCTX_DB_URL", address),
+        ("MYCTX_CONFIG_TOML", other_lines.join("\n")),
         ("MYCTX_IMAGE", LAST_RELEASE.to_owned()),
         ("MYCTX_SERVER_KEY", main_key.private.clone()),
         ("MYCTX_RECOVERY_RECIPIENT", restore_key.public.clone()),

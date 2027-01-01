@@ -502,7 +502,7 @@ pub async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
         concurrency: args.concurrency,
     };
 
-    let mut config = Config::load_for_blobs_cli(url.as_ref().clone(), true, None)?;
+    let mut config = Config::load_for_blobs_cli(true, None)?;
     let registry = open_registry_for_migrate_blobs(&config, &opts).await?;
     // Drop and zeroize all private age keys immediately after opening stores.
     config.secrets.drop_private_keys();
@@ -956,8 +956,7 @@ mod tests {
             local_root.path().display().to_string(),
             enc_fx.toml_block(),
         );
-        let mut secrets =
-            RuntimeSecrets::empty_for_db_url("postgres://context:pw@127.0.0.1:5432/context".into());
+        let mut secrets = RuntimeSecrets::default();
         secrets
             .store_identities
             .insert(enc_name.clone(), enc_fx.identities.clone());
