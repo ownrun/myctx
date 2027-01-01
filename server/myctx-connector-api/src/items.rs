@@ -81,13 +81,12 @@ pub struct Query {
     pub limit: usize,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug)]
 pub struct Page {
     /// Newest first.
     pub items: Vec<ListedItem>,
     /// Where the next page starts. `None` at the end.
     pub next: Option<Value>,
-    pub folder: Option<SyncPart>,
 }
 
 /// One row of a list: a message, a conversation, or a scan. It has no text of the item.

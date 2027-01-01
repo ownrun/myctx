@@ -251,7 +251,6 @@ impl Items for Notebooks {
             Ok(Page {
                 items,
                 next: (rest > 0).then(|| json!(rest + 1)),
-                ..Page::default()
             })
         })
     }

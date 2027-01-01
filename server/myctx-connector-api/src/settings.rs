@@ -38,11 +38,4 @@ impl Settings {
     pub fn json(settings: &impl Serialize) -> Result<Value, ConnectorError> {
         Ok(serde_json::to_value(settings).context("the settings have no JSON")?)
     }
-
-    pub fn set_sync_mode(&mut self, mode: SyncMode) {
-        self.sync_mode = mode;
-        if let Some(saved) = self.saved.as_object_mut() {
-            saved.insert("sync_mode".to_owned(), mode.as_str().into());
-        }
-    }
 }

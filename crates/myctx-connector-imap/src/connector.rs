@@ -231,7 +231,6 @@ impl Items for MailConnector {
             Ok(Page {
                 items: group_into_conversations(connection.id, listed, searched),
                 next,
-                folder: Some(found.folder.as_part().map_err(ValidationError::from)?),
             })
         })
     }

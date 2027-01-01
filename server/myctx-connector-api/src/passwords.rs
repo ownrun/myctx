@@ -76,12 +76,6 @@ pub struct Started {
 #[nutype(derive(Debug, AsRef))]
 pub struct SignIn(SecretBytes);
 
-impl SignIn {
-    pub fn as_bytes(&self) -> &[u8] {
-        self.as_ref().expose()
-    }
-}
-
 /// What the person answered.
 #[derive(Debug)]
 pub enum Answer {

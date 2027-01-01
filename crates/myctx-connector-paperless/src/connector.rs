@@ -165,7 +165,6 @@ impl Items for PaperlessConnector {
                     })
                     .transpose()
                     .context("a place has no JSON")?,
-                folder: None,
             })
         })
     }

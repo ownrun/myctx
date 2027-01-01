@@ -316,12 +316,8 @@ impl ConnectedAccountSyncEngine {
         };
         match self.list_items(&src, &query).await {
             Ok(page) => {
-                let status = EmailFeedConnectedAccountStatus::ok(
-                    src.id,
-                    src.name.clone(),
-                    src.kind,
-                    page.folder,
-                );
+                let status =
+                    EmailFeedConnectedAccountStatus::ok(src.id, src.name.clone(), src.kind, folder);
                 let items = page
                     .items
                     .into_iter()
