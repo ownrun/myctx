@@ -1,16 +1,35 @@
 //! Show one item before anybody imports it, and check who may see an original.
 
-use myctx_connector_api::ConnectorError;
+use myctx_connector_api::{ConnectorError, Preview};
 use myctx_database::AuthUser;
 use myctx_database::connected_accounts::originals::require_original;
-use myctx_types::{ConnectedAccountItem, ConnectedAccountUuid};
+use myctx_types::{
+    ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind,
+    EmailImportStatus, RecordUuid, SpaceName,
+};
 
 use crate::accounts::list_user_connected_accounts;
 use crate::error::ConnectedAccountError;
 use crate::sync::import_status::{classify_email_status, resolve_email_statuses};
 use crate::sync::item::open_item;
-use crate::sync::types::PreviewOutcome;
 use crate::sync::{ConnectedAccountSyncEngine, items_of};
+
+/// One item with its text, before anybody imports it.
+#[derive(Debug, Clone)]
+pub struct PreviewOutcome {
+    pub connected_account_id: ConnectedAccountUuid,
+    pub connected_account_name: ConnectedAccountName,
+    pub kind: ConnectorKind,
+    /// `text` is cut to the length that was asked for.
+    pub preview: Preview,
+    pub total_chars: usize,
+    pub truncated: bool,
+    /// Whether an import saves files, if nobody says otherwise.
+    pub saves_files: bool,
+    pub import_status: EmailImportStatus,
+    pub existing_document_id: Option<RecordUuid>,
+    pub existing_space: Option<SpaceName>,
+}
 
 impl ConnectedAccountSyncEngine {
     /// Ask for an approval before an assistant sees the original of a sensitive record. Call it after the other system

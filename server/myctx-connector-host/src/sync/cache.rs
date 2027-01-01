@@ -7,7 +7,7 @@ use myctx_connector_api::ListedItem;
 use myctx_types::{ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, SyncPart, UserId};
 use serde_json::Value;
 
-use crate::sync::types::EmailFeedConnectedAccountStatus;
+use crate::sync::feed_types::EmailFeedConnectedAccountStatus;
 
 pub const FEED_CACHE_TTL: Duration = Duration::from_secs(45);
 pub const FEED_CACHE_MAX_GLOBAL: usize = 64;

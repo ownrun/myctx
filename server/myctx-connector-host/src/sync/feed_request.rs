@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use jiff::civil::Date;
-use myctx_types::{ConnectedAccountUuid, SyncPart, UserId};
+use myctx_types::{ConnectedAccountUuid, EmailImportStatus, SyncPart, UserId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -11,13 +11,11 @@ use sha2::{Digest as _, Sha256};
 use crate::accounts::ConnectedAccountRecord;
 use crate::error::ConnectedAccountError;
 use crate::sync::cache::{FeedCacheKey, Place};
+use crate::sync::feed_types::EmailFeedRequest;
 use crate::sync::item::from_text;
-use crate::sync::types::{EmailFeedRequest, EmailImportStatus};
 
 const DEFAULT_FEED_LIMIT: usize = 30;
-
 const MAX_FEED_LIMIT: usize = 100;
-
 /// A person has at most 100 connected accounts, and the place in each is shorter than 150 characters.
 const MAX_CURSOR_CHARS: usize = 16 * 1024;
 

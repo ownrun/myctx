@@ -1,46 +1,13 @@
-use std::sync::Arc;
+//! What a list of connected accounts takes and returns.
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_connector_api::{DocumentDetails, Preview};
-use myctx_database::connected_accounts::audit::ConnectedAccountAuditActor;
-use myctx_database::records::imports::ImportLink;
+use myctx_connector_api::DocumentDetails;
 use myctx_types::{
-    AuditReason, ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind,
-    DocumentTitle, ExternalKey, RecordPrefix, RecordUuid, SpaceName, SyncPart, UserId, Username,
+    ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind,
+    EmailImportStatus, ExternalKey, RecordUuid, SpaceName, SyncPart,
 };
-pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
 use serde::Serialize;
-
-use crate::sync::ConnectedAccountSyncEngine;
-
-/// Runtime handle to enabled connected account services (sync engine).
-#[derive(Clone)]
-pub struct ConnectedAccountsHandle {
-    pub sync: Arc<ConnectedAccountSyncEngine>,
-}
-
-/// Caller attribution passed to `ConnectedAccountSyncEngine` for `ingest.audit_log`.
-#[derive(Debug, Clone, Copy)]
-pub struct SyncAuditContext<'a> {
-    pub actor: ConnectedAccountAuditActor<'a>,
-    pub auth_key_id: Option<&'a str>,
-    pub session_jti: Option<&'a str>,
-}
-
-/// Summary returned after syncing one connected account.
-#[derive(Debug, Clone)]
-pub struct SyncOutcome {
-    pub connected_account_id: ConnectedAccountUuid,
-    pub connected_account_name: ConnectedAccountName,
-    pub owner_user_id: UserId,
-    pub owner_role: Username,
-    pub fetched_messages: u32,
-    pub imported_documents: u32,
-    pub attached_files: u32,
-    pub skipped_filtered: u32,
-    pub skipped_oversized: u32,
-}
 
 /// One chronological member inside a grouped email conversation (`thread_count >= 2`).
 #[derive(Debug, Clone, Serialize)]
@@ -204,98 +171,6 @@ impl EmailFeedOutcome {
             next_cursor: None,
         }
     }
-}
-
-/// One item with its text, before anybody imports it.
-#[derive(Debug, Clone)]
-pub struct PreviewOutcome {
-    pub connected_account_id: ConnectedAccountUuid,
-    pub connected_account_name: ConnectedAccountName,
-    pub kind: ConnectorKind,
-    /// `text` is cut to the length that was asked for.
-    pub preview: Preview,
-    pub total_chars: usize,
-    pub truncated: bool,
-    /// Whether an import saves files, if nobody says otherwise.
-    pub saves_files: bool,
-    pub import_status: EmailImportStatus,
-    pub existing_document_id: Option<RecordUuid>,
-    pub existing_space: Option<SpaceName>,
-}
-
-/// A conversation with its texts, before anybody imports it.
-#[derive(Debug, Clone)]
-pub struct ThreadOutcome {
-    pub connected_account_id: ConnectedAccountUuid,
-    pub connected_account_name: ConnectedAccountName,
-    pub kind: ConnectorKind,
-    /// Oldest first.
-    pub messages: Vec<ThreadMail>,
-    /// False if a text is missing, or a mail of the searched folders can be missing.
-    pub complete: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct ThreadMail {
-    pub item: ConnectedAccountItem,
-    /// Only the newest mails have their text and files.
-    pub has_text: bool,
-    pub preview: Preview,
-    /// Whether the text of `preview` is only the start.
-    pub truncated: bool,
-    pub import_status: EmailImportStatus,
-}
-
-/// Destination, metadata, and audit context for all on-demand imports.
-#[derive(Debug, Clone)]
-pub struct ImportOptions {
-    /// Defaults to the user's personal space.
-    pub space: Option<SpaceName>,
-    /// Of the document and its files.
-    pub prefix: RecordPrefix,
-    /// Optional override for the connected account title.
-    pub title: Option<DocumentTitle>,
-    pub tags: Vec<String>,
-    pub link: Option<ImportLink>,
-    pub reason: AuditReason,
-}
-
-/// What to import as one document.
-#[derive(Debug, Clone)]
-pub struct ImportRequest {
-    /// One item, or the mails of one conversation.
-    pub items: Vec<ConnectedAccountItem>,
-    pub options: ImportOptions,
-    /// Whether to save files, instead of what the connected account does.
-    pub files: Option<bool>,
-    /// Save only these files, by their place in the preview.
-    pub only_files: Option<Vec<usize>>,
-}
-
-#[derive(Debug, Clone)]
-pub struct ImportOutcome {
-    pub kind: ConnectorKind,
-    pub outcome: ImportEmailStatus,
-    pub document_id: RecordUuid,
-    pub space: SpaceName,
-    pub title: String,
-    pub external_key: ExternalKey,
-    /// The files that this import saved.
-    pub file_ids: Vec<RecordUuid>,
-    /// Files left out, because the caller may not add files where the document is.
-    pub attachments_not_allowed: Vec<String>,
-    pub link_added: bool,
-    /// For a conversation. Zero if there was nothing new.
-    pub messages_imported: Option<usize>,
-    /// For an item that stays in its own system.
-    pub original: Option<Original>,
-}
-
-#[derive(Debug, Clone)]
-pub struct Original {
-    pub external_uri: String,
-    /// Whether this import also saved the file.
-    pub file_saved: bool,
 }
 
 #[cfg(test)]

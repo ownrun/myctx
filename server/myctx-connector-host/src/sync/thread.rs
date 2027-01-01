@@ -2,15 +2,41 @@
 
 use std::time::Duration;
 
+use myctx_connector_api::Preview;
 use myctx_database::AuthUser;
-use myctx_types::ConnectedAccountItem;
+use myctx_types::{
+    ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind,
+    EmailImportStatus,
+};
 
 use crate::error::ConnectedAccountError;
 use crate::sync::ConnectedAccountSyncEngine;
 use crate::sync::import_status::{classify_email_status, resolve_email_statuses};
 use crate::sync::item::{name_item, open_item};
 use crate::sync::preview::truncate_preview_body;
-use crate::sync::types::{ThreadMail, ThreadOutcome};
+
+/// A conversation with its texts, before anybody imports it.
+#[derive(Debug, Clone)]
+pub struct ThreadOutcome {
+    pub connected_account_id: ConnectedAccountUuid,
+    pub connected_account_name: ConnectedAccountName,
+    pub kind: ConnectorKind,
+    /// Oldest first.
+    pub messages: Vec<ThreadMail>,
+    /// False if a text is missing, or a mail of the searched folders can be missing.
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ThreadMail {
+    pub item: ConnectedAccountItem,
+    /// Only the newest mails have their text and files.
+    pub has_text: bool,
+    pub preview: Preview,
+    /// Whether the text of `preview` is only the start.
+    pub truncated: bool,
+    pub import_status: EmailImportStatus,
+}
 
 impl ConnectedAccountSyncEngine {
     /// The conversation of a mail. `max_chars` is for all texts together, and `time` for the mailbox.

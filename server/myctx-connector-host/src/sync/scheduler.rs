@@ -8,10 +8,9 @@ use myctx_types::{ConnectedAccountUuid, SyncMode, UserId};
 use tokio::sync::{Mutex, watch};
 
 use crate::accounts::{ConnectedAccountRecord, get_user_connected_account};
-use crate::sync::ConnectedAccountSyncEngine;
 use crate::sync::claim::SyncClaim;
-use crate::sync::sync_account::{is_conflict, sync_caller};
-use crate::sync::types::{SyncAuditContext, SyncOutcome};
+use crate::sync::sync_account::{SyncOutcome, is_conflict, sync_caller};
+use crate::sync::{ConnectedAccountSyncEngine, SyncAuditContext};
 
 /// Each worker syncs one connected account at a time, so that one slow mailbox does not hold up the others.
 const WORKERS: usize = 4;
