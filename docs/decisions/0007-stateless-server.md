@@ -217,9 +217,9 @@ before reusing headers. Reject stale sync updates after a mailbox reset.
 
 | Previous dependency | Decision |
 | --- | --- |
-| [IMAP search](../../server/myctx-connector-host/src/sync/feed.rs) can add thread members from a previous unfiltered request. | Build filtered groups from the same bounded query on cold and warm servers. Remove the sibling cache and its merge step. This may show fewer unrelated messages. |
-| [Feed summaries](../../server/myctx-connector-host/src/sync/cache.rs) are invalidated only on the replica that sees the change. | Read the current source selection and configuration revisions on each request. Include them and the owner in the cache key. Bypass the cache if a revision is unavailable. Keep import and dismissal checks live. |
-| [Source sync](../../server/myctx-connector-host/src/sync/scheduler.rs) can outlive its claim. | Load the source after claiming it. Check the source revision in the same transaction as the write. Advance a folder cursor only if the previous mailbox generation and UID still match. Reject stale inserts after a reset. Stop on conflict. Existing external-key uniqueness prevents duplicate active documents. |
+| [IMAP search](../../crates/myctx-connector-host/src/sync/feed.rs) can add thread members from a previous unfiltered request. | Build filtered groups from the same bounded query on cold and warm servers. Remove the sibling cache and its merge step. This may show fewer unrelated messages. |
+| [Feed summaries](../../crates/myctx-connector-host/src/sync/cache.rs) are invalidated only on the replica that sees the change. | Read the current source selection and configuration revisions on each request. Include them and the owner in the cache key. Bypass the cache if a revision is unavailable. Keep import and dismissal checks live. |
+| [Source sync](../../crates/myctx-connector-host/src/sync/scheduler.rs) can outlive its claim. | Load the source after claiming it. Check the source revision in the same transaction as the write. Advance a folder cursor only if the previous mailbox generation and UID still match. Reject stale inserts after a reset. Stop on conflict. Existing external-key uniqueness prevents duplicate active documents. |
 
 </details>
 

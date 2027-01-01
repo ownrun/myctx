@@ -457,9 +457,9 @@ fn topics_use_only_those_before_them() -> Result<()> {
 /// What all systems share must not know a single one of them. That belongs into the crate of the system.
 #[test]
 fn shared_connector_code_names_no_system() -> Result<()> {
-    let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server");
-    let sources = ["myctx-connector-api", "myctx-connector-host"]
-        .map(|name| files_in(&server.join(name).join("src")))
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sources = ["server/myctx-connector-api", "crates/myctx-connector-host"]
+        .map(|folder| files_in(&root.join(folder).join("src")))
         .into_iter()
         .collect::<Result<Vec<_>>>()?
         .concat();
