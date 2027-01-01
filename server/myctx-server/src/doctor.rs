@@ -5,14 +5,12 @@ use myctx_blobs::options::StoreOptions;
 use myctx_blobs::{EncryptedStore, LocalPlaintextBlobStore, refuse_overlapping_stores};
 use myctx_config::stores;
 use myctx_config::{Config, LocalPlaintextConfig, ProviderRegistrationMode, StoreConfig};
-use myctx_database::db::DbPools;
 use myctx_identity::probe_oidc_provider_discovery_and_jwks;
 use myctx_types::StoreName;
 
 use crate::options::oauth_options;
 use crate::options::pool_options;
-use crate::run::open_keys;
-use crate::self_check::boot_self_check;
+use crate::run::connect_database;
 
 /// Outcome of one diagnostic check in `myctx doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,18 +152,13 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
     }
 }
 
-/// `[2]` Connect PostgreSQL pools and run `boot_self_check`.
+/// `[2]` Connect to PostgreSQL with the same checks as at a start.
 async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     let result = async {
-        let pools = DbPools::connect(&pool_options(config)?).await?;
-        let check_res = async {
-            myctx_schema::check_version(pools.system()).await?;
-            open_keys(&pools, config.secrets.main_key.as_ref()).await?;
-            boot_self_check(&pools).await
-        }
-        .await;
-        pools.close().await;
-        let users = check_res?;
+        let main_key = config.secrets.main_key.as_ref();
+        let database = connect_database(&pool_options(config)?, main_key).await?;
+        database.pools.close().await;
+        let users = database.enabled_users;
         let usernames: Vec<&str> = users.iter().map(|u| u.username.as_str()).collect();
         let users_summary = if usernames.is_empty() {
             format_zero_users_hint(config).to_string()

@@ -53,9 +53,10 @@ fn replica_app(
 async fn replica(env: &TestServer) -> anyhow::Result<(Arc<FilesState>, DbPools, Keys)> {
     let mut options = (**env.files.transfers.options()).clone();
     options.max_concurrent_transfers = 1;
-    let pools = DbPools::connect(&pool_options(&env.config)?).await?;
-    let keys =
-        myctx_schema::open_data_key(pools.system(), env.config.secrets.main_key.as_ref()).await?;
+    let pool_options = pool_options(&env.config)?;
+    let pools = DbPools::connect(&pool_options).await?;
+    let main_key = env.config.secrets.main_key.as_ref();
+    let keys = myctx_schema::check_and_open_keys(pool_options.url.as_ref(), main_key).await?;
     let state = FilesState::new(
         Arc::new(options),
         Database::new(pools.clone(), keys.clone(), env.config.server.trash_days),
