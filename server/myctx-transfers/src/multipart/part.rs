@@ -1,3 +1,7 @@
+//! Take one part of an upload.
+
+use std::sync::{Arc, Weak};
+
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
 use myctx_blobs::multipart_uploads::{
@@ -7,15 +11,29 @@ use myctx_caller::ServiceError;
 use myctx_database::transfers::multipart::UploadSession;
 use myctx_database::transfers::multipart::part::{ClaimedPart, NewPart, PartClaim, claim_part};
 use myctx_types::{MultipartUploadStatus, UploadFilename, UploadUuid};
+use tokio::sync::OwnedMutexGuard;
 
 use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};
 use crate::file_type::enforce_upload_mime_policy;
 use crate::multipart::UPLOAD_LOST;
-use crate::multipart::types::{MultipartCaller, MultipartPartResponse};
+use crate::multipart::caller::MultipartCaller;
 
 /// How much of a part may arrive before its lease is extended again.
 const LEASE_HEARTBEAT_INTERVAL_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Progress after one part was saved.
+#[derive(Debug, Clone)]
+pub struct MultipartPartResponse {
+    pub upload_id: UploadUuid,
+    pub part_number: u32,
+    pub next_part_number: u32,
+    pub total_parts: u32,
+    pub uploaded_bytes: u64,
+    pub total_size_bytes: u64,
+    pub complete_ready: bool,
+    pub resolved_mime_type: Option<String>,
+}
 
 struct ClaimedPartUpload {
     session: UploadSession,
@@ -131,6 +149,26 @@ impl FileTransfers {
         // Step 4: Fenced atomic progress commit (strict lease expiry + supersession guard).
         self.commit_uploaded_part(&claimed, &sizes, uploaded, claim)
             .await
+    }
+
+    fn try_acquire_in_process_lock(&self, upload_id: UploadUuid) -> Option<OwnedMutexGuard<()>> {
+        let lock_arc = {
+            let mut map = match self.in_process_locks.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if map.len() > 256 {
+                map.retain(|_, weak| weak.strong_count() > 0);
+            }
+            if let Some(existing) = map.get(&upload_id).and_then(Weak::upgrade) {
+                existing
+            } else {
+                let fresh = Arc::new(tokio::sync::Mutex::new(()));
+                map.insert(upload_id, Arc::downgrade(&fresh));
+                fresh
+            }
+        };
+        lock_arc.try_lock_owned().ok()
     }
 
     async fn claim_next_part(
@@ -442,5 +480,36 @@ impl FileTransfers {
                 .new_resolved_mime
                 .or_else(|| claimed.session.resolved_mime_type.clone()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::{Context as _, Result};
+
+    #[tokio::test]
+    async fn in_process_lock_prevents_concurrent_same_upload_and_releases_cleanly() -> Result<()> {
+        let fixture = crate::test_support::local_files()?;
+        let svc = &fixture.transfers;
+
+        let upload_a = myctx_types::UploadUuid::now_v7();
+        let upload_b = myctx_types::UploadUuid::now_v7();
+        let g1 = svc
+            .try_acquire_in_process_lock(upload_a)
+            .context("first lock must succeed")?;
+        assert!(
+            svc.try_acquire_in_process_lock(upload_a).is_none(),
+            "second concurrent lock for same upload_id must fail"
+        );
+        let g_other = svc
+            .try_acquire_in_process_lock(upload_b)
+            .context("distinct upload_id must lock independently")?;
+        drop(g1);
+        assert!(
+            svc.try_acquire_in_process_lock(upload_a).is_some(),
+            "lock must be re-acquirable after drop"
+        );
+        drop(g_other);
+        Ok(())
     }
 }

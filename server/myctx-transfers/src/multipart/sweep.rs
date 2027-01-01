@@ -1,3 +1,5 @@
+//! Finish or clean up the uploads in parts that nobody works on any more.
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,10 +18,25 @@ use myctx_types::{MultipartUploadStatus, UploadUuid};
 
 use crate::FileTransfers;
 use crate::error::UploadError;
-use crate::multipart::types::{MultipartSweepStats, completed_parts};
+use crate::multipart::completed_parts;
 
 /// How many uploads of each kind one pass looks at.
 const SWEEPER_BATCH_LIMIT: i64 = 100;
+
+/// Counters reported by a single execution of [`crate::FileTransfers::run_sweeper_once`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MultipartSweepStats {
+    pub initializing_aborted: u64,
+    pub open_expired: u64,
+    pub completing_reconciled_committed: u64,
+    pub completing_aborted: u64,
+    pub completing_quarantined: u64,
+    pub object_committed_published: u64,
+    pub object_committed_expired_to_abort: u64,
+    pub abort_requested_finalized: u64,
+    pub abort_requested_deferred: u64,
+    pub terminal_pruned: u64,
+}
 
 /// A failed update leaves the row as it was, so a later sweep retries it.
 fn count_or_warn(upload_id: UploadUuid, saved: Result<bool, ServiceError>) -> u64 {
