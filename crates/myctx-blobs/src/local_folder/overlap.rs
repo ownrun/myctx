@@ -6,7 +6,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use myctx_pinned_dir::{DirError, DirIdentity, PinnedDir};
+use myctx_pinned_dir::{DirError, DirIdentity, OtherModes, PinnedDir};
 use myctx_types::StoreName;
 
 /// The name of a local store and its folder.
@@ -84,7 +84,7 @@ fn check_failed(name: &StoreName, path: &Path) -> impl FnOnce(DirError) -> Overl
 /// Open an existing local store root to look for overlaps (`Ok(None)` strictly on
 /// `lstat ENOENT`; fails closed on symlinks, dangling symlinks, non-directories, or I/O errors).
 fn open_dir_for_overlap(name: &StoreName, path: &Path) -> Result<Option<PinnedDir>, OverlapError> {
-    let source = match PinnedDir::open_root(path, false) {
+    let source = match PinnedDir::open(path, OtherModes::Allowed) {
         Ok(dir) => return Ok(Some(dir)),
         Err(err) => err,
     };
@@ -99,7 +99,7 @@ fn open_dir_for_overlap(name: &StoreName, path: &Path) -> Result<Option<PinnedDi
 fn identities_above(dir: &PinnedDir) -> Result<HashSet<DirIdentity>, DirError> {
     let above = canonical_ancestor_identities(&dir.path().join(".."))?;
     // Otherwise these are the folders above another one, which somebody put at the same path.
-    dir.verify_mount_identity()?;
+    dir.refuse_replaced()?;
     Ok(above)
 }
 
@@ -318,9 +318,9 @@ mod tests {
         let dir_a = base.join("a");
         let dir_nested = dir_a.join("sub");
         let dir_b = base.join("b");
-        let _ = PinnedDir::open_or_create_root(&dir_a)?;
-        let _ = PinnedDir::open_or_create_root(&dir_nested)?;
-        let _ = PinnedDir::open_or_create_root(&dir_b)?;
+        let _ = PinnedDir::open_or_create(&dir_a)?;
+        let _ = PinnedDir::open_or_create(&dir_nested)?;
+        let _ = PinnedDir::open_or_create(&dir_b)?;
 
         let name_a = StoreName::try_new("store_a")?;
         let name_b = StoreName::try_new("store_b")?;
@@ -346,7 +346,7 @@ mod tests {
             Err(OverlapError::Nested { inner, .. }) if inner.name == name_b
         ));
 
-        // Symlink pointing to store_a fails (open_root rejects root symlink)
+        // Symlink pointing to store_a fails (`PinnedDir::open` refuses it)
         let alias = base.join("alias");
         symlink(&dir_a, &alias)?;
         assert!(matches!(
@@ -388,7 +388,7 @@ mod tests {
             .collect::<Result<Vec<_>>>()?;
         stores
             .iter()
-            .try_for_each(|(_, path)| PinnedDir::open_or_create_root(path).map(drop))?;
+            .try_for_each(|(_, path)| PinnedDir::open_or_create(path).map(drop))?;
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o300))?;
         let checked = refuse_overlapping_stores(&stores);
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o700))?;
@@ -400,8 +400,8 @@ mod tests {
     fn a_folder_that_was_moved_into_another_store_is_refused() -> Result<()> {
         let base = TestTempDir::new("overlap-moved")?;
         let (path, other) = (base.join("new"), base.join("other"));
-        let opened = PinnedDir::open_or_create_root(&path)?;
-        PinnedDir::open_or_create_root(&other)?;
+        let opened = PinnedDir::open_or_create(&path)?;
+        PinnedDir::open_or_create(&other)?;
         let others = [(StoreName::try_new("other")?, other.clone())];
         let check = || {
             refuse_overlap_of_opened(&StoreName::try_new("new")?, &opened, &others)
@@ -423,10 +423,10 @@ mod tests {
         let dir_sibling = base.join("sibling");
         let dir_inside_target = dir_target.join("child");
         let dir_inside_sibling = dir_sibling.join("nested");
-        let target_safe = PinnedDir::open_or_create_root(&dir_target)?;
-        let _ = PinnedDir::open_or_create_root(&dir_sibling)?;
-        let _ = PinnedDir::open_or_create_root(&dir_inside_target)?;
-        let nested_safe = PinnedDir::open_or_create_root(&dir_inside_sibling)?;
+        let target_safe = PinnedDir::open_or_create(&dir_target)?;
+        let _ = PinnedDir::open_or_create(&dir_sibling)?;
+        let _ = PinnedDir::open_or_create(&dir_inside_target)?;
+        let nested_safe = PinnedDir::open_or_create(&dir_inside_sibling)?;
 
         let target_name = StoreName::try_new("local_enc")?;
         let sib_name = StoreName::try_new("local")?;
@@ -493,7 +493,7 @@ mod tests {
         // Target opened via symlinked ancestor aliasing sibling fails.
         let alias_to_sib = base.join("alias_to_sib");
         symlink(&dir_sibling, &alias_to_sib)?;
-        let aliased_nested = PinnedDir::open_root(&alias_to_sib.join("nested"), true)?;
+        let aliased_nested = PinnedDir::open(&alias_to_sib.join("nested"), OtherModes::Refused)?;
         assert!(matches!(
             refuse_overlap_of_opened(&target_name, &aliased_nested, &[(sib_name, dir_sibling)],),
             Err(OverlapError::Nested { .. })
@@ -507,7 +507,7 @@ mod tests {
     -> Result<()> {
         let base = TestTempDir::new("overlap-precreate")?;
         let sib_root = base.join("sibling");
-        let _ = PinnedDir::open_or_create_root(&sib_root)?;
+        let _ = PinnedDir::open_or_create(&sib_root)?;
         let link_to_sib = base.join("link_to_sib");
         symlink(&sib_root, &link_to_sib)?;
 

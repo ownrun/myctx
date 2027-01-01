@@ -9,7 +9,7 @@ Server-side `LCB2` file encryption for local and S3-compatible stores. To limit 
 ## 1. Protect store credentials
 
 - Generate separate server and offline restore identities (`age-keygen -pq -o blobs-pq.key`); put both public recipients in `config.toml`. Never keep private keys in `blob_dir` or beside encrypted backups.
-- Deliver identities and S3 credentials as owner-only (`0400`/`0600`) `*_FILE` paths; keep `config.toml` read-only.
+- Deliver identities as owner-only (`0400`/`0600`) `*_FILE` paths. The S3 key is in `config.toml`, so [protect that file](../server-installation.md#protect-config) and keep it read-only.
 - The memory of a running myctx holds keys. myctx turns off its own core dumps, and the [systemd unit](../../self-hosting/systemd/myctx.service) keeps the service out of swap. Compose does not, so turn off swap on a Docker host or encrypt it.
 - Set `default_store` to an encrypted store; check with `myctx doctor`. If older versions kept small files in the database, [move them](#migrate-verify-and-collect-blobs) into the store.
 - `default_store` only directs new uploads; keep old stores configured until you [migrate and verify](#migrate-verify-and-collect-blobs).
@@ -41,9 +41,9 @@ After an interrupted `init` or a lost snippet:
 
 ## 3. S3 stores
 
-1. Uncomment `myb2` in [`self-hosting/config.toml`](../../self-hosting/config.toml); set `default_store = "myb2"`, the connection fields, a dedicated prefix, and both public recipients. Leave generated key metadata commented. The login must have the right to list the bucket (`s3:ListBucket` on AWS): without it, S3 does not say that a key is missing, and `keys init` stops.
-2. **Docker Compose:** add [`compose.s3.yaml`](../../self-hosting/docker/compose.s3.yaml) to `COMPOSE_FILE` in `self-hosting/docker/.env`. Keep `secrets/s3_access_key_id`, `secrets/s3_secret_access_key`, and `secrets/blobs-pq.key` readable only by UID `65532`, checked on the actual mounts (Compose secrets can retain host permissions).
-3. **systemd:** set the three `MYCTX_STORE_MYB2_*_FILE` paths in `/etc/myctx/env`, including for offline commands.
+1. Uncomment `myb2` in [`self-hosting/config.toml`](../../self-hosting/config.toml); set `default_store = "myb2"`, the connection fields, `access_key_id` and `secret_access_key`, a dedicated prefix, and both public recipients. Leave generated key metadata commented. The login must have the right to list the bucket (`s3:ListBucket` on AWS): without it, S3 does not say that a key is missing, and `keys init` stops.
+2. **Docker Compose:** add [`compose.s3.yaml`](../../self-hosting/docker/compose.s3.yaml) to `COMPOSE_FILE` in `self-hosting/docker/.env`. Keep `secrets/blobs-pq.key` readable only by UID `65532`, checked on the actual mounts (Compose secrets can retain host permissions).
+3. **systemd:** set `MYCTX_STORE_MYB2_IDENTITIES_FILE` in `/etc/myctx/env`, including for offline commands.
 4. Before first start (stop if qualification fails):
 
    ```sh

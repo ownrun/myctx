@@ -3,13 +3,6 @@ use std::collections::HashSet;
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_database::access::{
-    DocumentCircleRow, DocumentMemberRow, MemberOrder, check_access_once, load_document_acl_rows,
-};
-use myctx_database::records::documents::links::load_document_links_by_dir;
-use myctx_database::records::texts::text;
-use myctx_database::tx::UserTx;
-use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_sealing::Keys;
 use myctx_types::{
     DocumentLinkDirection, LinkRelation, RecordKind, RecordUuid, RelatedDocumentKind, SpaceName,
@@ -17,7 +10,13 @@ use myctx_types::{
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::Search;
+use crate::access::{
+    DocumentCircleRow, DocumentMemberRow, MemberOrder, check_access_once, load_document_acl_rows,
+};
+use crate::records::documents::links::load_document_links_by_dir;
+use crate::records::texts::text;
+use crate::tx::UserTx;
+use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 
 #[derive(Debug)]
 pub struct DocumentRelations {
@@ -76,7 +75,7 @@ const MAX_REFERENCE_LIMIT: i64 = 5;
 const MAX_SHARED_TAGS_CANDIDATES: i64 = 24;
 
 pub async fn load(
-    Search { pools, keys, .. }: &Search,
+    Database { pools, keys, .. }: &Database,
     caller: &Caller,
     document_id: RecordUuid,
 ) -> Result<Option<DocumentRelations>, ServiceError> {

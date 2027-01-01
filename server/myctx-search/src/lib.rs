@@ -6,13 +6,11 @@ pub mod documents;
 pub mod embeddings;
 pub mod lists;
 pub mod options;
-pub mod orientation;
 pub mod text;
 
 use std::sync::Arc;
 
 use myctx_database::db::DbPools;
-use myctx_sealing::Keys;
 
 use crate::options::SearchOptions;
 
@@ -22,16 +20,11 @@ use crate::options::SearchOptions;
 #[derive(Clone)]
 pub struct Search {
     pools: DbPools,
-    keys: Keys,
     options: Arc<SearchOptions>,
 }
 
 impl Search {
-    pub fn new(options: Arc<SearchOptions>, pools: DbPools, keys: Keys) -> Self {
-        Self {
-            pools,
-            keys,
-            options,
-        }
+    pub fn new(options: Arc<SearchOptions>, pools: DbPools) -> Self {
+        Self { pools, options }
     }
 }

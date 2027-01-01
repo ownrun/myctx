@@ -44,7 +44,7 @@ pub struct DocumentLinkMutationResult {
 
 /// Load outgoing and incoming explicit links from `context.record_links` (two-sided RLS applies). The files of a
 /// document are listed on their own, or thousands of them would push out the other links.
-pub async fn load_document_links_by_dir(
+pub(crate) async fn load_document_links_by_dir(
     tx: &mut UserTx,
     document_id: RecordUuid,
     order_by_created_desc: bool,

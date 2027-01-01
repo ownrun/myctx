@@ -110,7 +110,7 @@ and talks to it over HTTP. The server contains its finished files and sends them
 
 | Outside system | Its only crate |
 | --- | --- |
-| PostgreSQL, for the server | `myctx-database`. `myctx-admin` and `myctx-schema` also talk to it, with the rights of the owner |
+| PostgreSQL, for the server | `myctx-database`. `myctx-admin` and `myctx-schema` also talk to it, with the rights of the owner. For its checks at the start, `myctx-schema` uses the login of the server |
 | The disk and S3, for files that people store | `myctx-blobs`, with `myctx-s3` and `myctx-pinned-dir` |
 | The provider of embeddings | `myctx-embeddings` |
 | A mailbox, Paperless or a password manager | The connector of that system |
@@ -141,7 +141,7 @@ Some pairs are easy to confuse:
 | `myctx-connector-host` and `myctx-transfers` | Data between myctx and another system | Files between myctx and a person or an assistant. A connector also saves its files with it |
 | `myctx-connector-imap` and `myctx-email` | Gets the bytes of a message | Reads these bytes |
 | `myctx-transfers` and `myctx-database` | The steps of an upload: what the file store and the database do, in which order, and what happens if one of them fails | What is saved about it, who may do it, and the file once it exists: name, space, versions |
-| `myctx-database` and `myctx-schema` | What the server reads and changes at work, with the rights of a person or the few rights of the server | Which tables and access rules there are, and how an upgrade changes them, with the rights of the owner. The server only asks it at the start if the version is right, and lets it open the data key |
+| `myctx-database` and `myctx-schema` | What the server reads and changes at work, with the rights of a person or the few rights of the server | Which tables and access rules there are, and how an upgrade changes them, with the rights of the owner. The server only asks it at the start if the version and the rights are right, and lets it open the data key, on a connection that ends with it |
 | `myctx-search` and `myctx-embeddings` | When a search also goes by meaning, and which texts get vectors | Asks the provider for the vectors of these texts |
 | `myctx-identity` and `myctx-oidc` | Which person here signed in, what they may do, and how long their session lasts | Asks the provider, and checks that it signed a token and for whom |
 | `myctx-transfers` and `myctx-blobs` | Knows which upload or file of which person the bytes are | Encrypts and stores bytes |
@@ -163,7 +163,7 @@ Each promise needs only the crates in the last column, not the whole code.
 | All that shares a record or moves it to another space is in one place | Only one module does it, and a review looks at that. PostgreSQL decides what it allows | `access` in `myctx-database`, `crates/myctx-schema/sql/rules/` |
 | All that takes a record out of sight or brings it back is in one place | Only one module archives, deletes and restores, and a review looks at that. PostgreSQL decides who sees it then | `records` in `myctx-database`, `crates/myctx-schema/sql/rules/` |
 | The server makes a change for an assistant with the rights of the person only if the person allowed that change | One private function has these rights. It is alone in its file, and it always undoes what it tries. The click of the person makes the change, in the transaction that answers the request. PostgreSQL lets only the console answer. A file that makes a `Caller` needs an exception from Clippy, and a test refuses one that covers more than one function or statement | `changes/attempt.rs` in `myctx-database`, `context.answer_request` in `10_approvals.sql`, a search for `clippy::disallowed_methods` |
-| All queries that answer a request are in one place | No other crate that does this can use `sqlx`. At the start, `myctx-schema` also checks the version and opens the data key | `myctx-database`, `deny.toml` |
+| All queries that answer a request are in one place | No other crate that does this can use `sqlx`. At the start, `myctx-schema` also checks the version and the rights, and opens the data key | `myctx-database`, `deny.toml` |
 | Routes, tools and workflows cannot open a transaction | The types for it are private, and each public function does one complete thing | `myctx-database` |
 | No request and no job of the server waits for another system while a transaction is open | No transaction leaves the crate, and the crate itself uses no other system: `deny.toml` keeps HTTP clients, connectors and file stores out, and Clippy the rest | `myctx-database`, `deny.toml` |
 | An address that a person enters cannot reach our own network | Connectors open every connection through one crate | `myctx-net-guard` |
@@ -434,8 +434,8 @@ step is a pull request of its own:
    would know errors of the file store and of connectors.
 3. `myctx-oidc` also redeems the code of a sign-in and builds the addresses for the browser. Then `myctx-identity` has no
    HTTP client.
-4. `myctx-schema` opens a connection of its own for its checks at the start. The transactions become private, `deny.toml`
-   allows `sqlx` only in `myctx-database`, `myctx-admin`, `myctx-schema` and for tests, and the old crates are gone.
+4. The transactions become private, `deny.toml` allows `sqlx` only in `myctx-database`, `myctx-admin`, `myctx-schema`
+   and for tests, and the old crates are gone.
 
 Until the last step, `myctx-database` still lends transactions to the crates that have queries of their own.
 `myctx-web-server` and `myctx-mcp` get nothing to open one with, and the test in 2.6 checks this.

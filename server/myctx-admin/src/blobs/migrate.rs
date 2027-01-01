@@ -532,7 +532,7 @@ mod tests {
 
     use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_blobs::options::{RecipientPolicy, StoreOptions};
-    use myctx_config::{LocalPlaintextConfig, RuntimeSecrets, StoreSecrets};
+    use myctx_config::{LocalPlaintextConfig, RuntimeSecrets};
     use myctx_test_stores::{DEFAULT_MOCK_MIN_PART_BYTES, TestS3Fixture};
     use myctx_types::{BlobError, StoreName};
 
@@ -958,13 +958,9 @@ mod tests {
         );
         let mut secrets =
             RuntimeSecrets::empty_for_db_url("postgres://context:pw@127.0.0.1:5432/context".into());
-        secrets.store_secrets.insert(
-            enc_name.clone(),
-            StoreSecrets {
-                s3: None,
-                identities: Some(enc_fx.identities.clone()),
-            },
-        );
+        secrets
+            .store_identities
+            .insert(enc_name.clone(), enc_fx.identities.clone());
         let cfg = Config::from_toml_and_secrets(&toml, secrets)?;
 
         // Dry-run reverse migration targeting `local` CAS MUST open it read-only without mutating.

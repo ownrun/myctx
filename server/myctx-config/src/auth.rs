@@ -282,7 +282,7 @@ fn client_secret(
 ) -> Result<Option<SecretText>> {
     anyhow::ensure!(
         old.is_none(),
-        "{setting}_env is no longer read. Put the secret itself into {setting} and remove {setting}_env and its variable"
+        "{setting}_env is no longer read. Put the secret itself into {setting} and remove {setting}_env and its variable or its file"
     );
     secret
         .map(SecretSetting::into_text)

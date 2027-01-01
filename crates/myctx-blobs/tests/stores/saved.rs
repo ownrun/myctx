@@ -356,7 +356,8 @@ async fn a_saved_upload_becomes_a_readable_file() -> Result<()> {
         part_number: 1,
         etag: mock
             .put_raw_part(&upload_id, 1, first)
-            .context("no such upload")?,
+            .context("no such upload")?
+            .parse()?,
     };
 
     let upload = uploads.resume_upload(&saved)?;

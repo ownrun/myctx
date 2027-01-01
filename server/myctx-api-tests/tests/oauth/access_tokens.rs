@@ -179,7 +179,7 @@ fn protected(env: &TestServer, options: OAuthOptions) -> Result<Router> {
     let pools = env.pools.clone();
     router(WebServer {
         options: Arc::new(web),
-        search: Search::new(Arc::default(), pools.clone(), env.keys.clone()),
+        search: Search::new(Arc::default(), pools.clone()),
         database: Database::new(
             pools.clone(),
             env.keys.clone(),
