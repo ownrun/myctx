@@ -40,7 +40,7 @@ const MARKED_SENSITIVE: [&str; 3] = [
     "Whoever runs the server can still read it.",
 ];
 
-pub async fn manage_record(
+pub(crate) async fn manage_record(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageRecordInput,

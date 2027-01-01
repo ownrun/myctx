@@ -5,13 +5,13 @@ use myctx_types::{AclRole, FileStorageKind, RecordPrefix, RecordText, RecordUuid
 use nutype::nutype;
 use serde::Serialize;
 
-pub const INLINE_IMAGE_MIME_TYPES: &[&str] =
+pub(crate) const INLINE_IMAGE_MIME_TYPES: &[&str] =
     &["image/jpeg", "image/png", "image/gif", "image/webp"];
 
 /// Why there is no picture to show.
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum NoPicture {
+pub(crate) enum NoPicture {
     DisabledByConfig,
     MimeNotInlineable,
     ExceedsInlineImageLimit,
@@ -21,7 +21,7 @@ pub enum NoPicture {
 }
 
 #[derive(Debug, Serialize)]
-pub struct AttachedDocument {
+pub(crate) struct AttachedDocument {
     pub id: RecordUuid,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -30,7 +30,7 @@ pub struct AttachedDocument {
 
 /// What a version of a file holds. Withheld from an assistant that must ask first.
 #[derive(Debug, Serialize)]
-pub struct FileContentsInfo {
+pub(crate) struct FileContentsInfo {
     pub version: i32,
     pub is_current: bool,
     /// Missing where it is the `text`, and in a list if the file is sensitive.
@@ -55,7 +55,7 @@ pub struct FileContentsInfo {
 
 /// Metadata of a file, never its bytes.
 #[derive(Debug, Serialize)]
-pub struct FileDetails {
+pub(crate) struct FileDetails {
     pub filename: String,
     pub space: String,
     pub prefix: RecordPrefix,
@@ -124,7 +124,7 @@ impl From<FileRow> for FileDetails {
 
 /// A file in the details of its document.
 #[derive(Debug, Serialize)]
-pub struct FileLinkInfo {
+pub(crate) struct FileLinkInfo {
     pub id: RecordUuid,
     #[serde(flatten)]
     pub file: FileDetails,
@@ -132,11 +132,11 @@ pub struct FileLinkInfo {
 
 /// It has the token that opens the file.
 #[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
-pub struct DownloadHeader(SecretText);
+pub(crate) struct DownloadHeader(SecretText);
 
 /// Links to the contents, for `file_as: download`.
 #[derive(Debug, Serialize)]
-pub struct DownloadInfo {
+pub(crate) struct DownloadInfo {
     /// For a person. Holds no token, so it needs a sign-in and access to the file.
     pub download_url: String,
     /// For programs, with `raw_download_header` until `download_expires_at`.

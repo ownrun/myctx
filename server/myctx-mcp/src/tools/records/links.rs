@@ -10,7 +10,7 @@ use crate::schema::records::links::{
 };
 use crate::tools::{ToolDeps, json_success, reject_if, require_scopes};
 
-pub async fn manage_record_links(
+pub(crate) async fn manage_record_links(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageRecordLinksInput,

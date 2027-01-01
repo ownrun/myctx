@@ -10,7 +10,7 @@ use crate::schema::access::approvals::{
 use crate::schema::parse_uuid;
 use crate::tools::{ToolDeps, approval_url, json_success, reject_if, require_read};
 
-pub async fn create_approval_link(
+pub(crate) async fn create_approval_link(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: CreateApprovalLinkInput,

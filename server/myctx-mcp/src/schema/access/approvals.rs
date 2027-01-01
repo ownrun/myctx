@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CreateApprovalLinkInput {
+pub(crate) struct CreateApprovalLinkInput {
     /// 1..=20 together with `edit_ids`.
     pub read_ids: Option<Vec<String>>,
     pub edit_ids: Option<Vec<String>>,
@@ -14,7 +14,7 @@ pub struct CreateApprovalLinkInput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct AskedRecordOutput {
+pub(crate) struct AskedRecordOutput {
     pub id: RecordUuid,
     pub status: AskStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -25,7 +25,7 @@ pub struct AskedRecordOutput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct CreateApprovalLinkOutput {
+pub(crate) struct CreateApprovalLinkOutput {
     /// For the person. One link for all records that are `pending`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval_url: Option<String>,

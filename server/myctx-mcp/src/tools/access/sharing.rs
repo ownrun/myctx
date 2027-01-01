@@ -77,7 +77,7 @@ fn circle_to_ask(input: &ManageCircleInput) -> Option<AssistantAction> {
     }
 }
 
-pub async fn manage_circle(
+pub(crate) async fn manage_circle(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageCircleInput,
@@ -363,7 +363,7 @@ fn circle_access(role: AclRole) -> Result<CircleAccess, ServiceError> {
     }
 }
 
-pub async fn manage_record_access(
+pub(crate) async fn manage_record_access(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageRecordAccessInput,

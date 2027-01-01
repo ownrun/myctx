@@ -21,7 +21,7 @@ use crate::tools::{
 const MAX_HITS: usize = 30;
 const NEVER_SHOWN: &str = "Bitwarden asks for the master password again before it shows a secret of this item, so you never get one. The person opens it in Bitwarden.";
 
-pub async fn search_passwords(
+pub(crate) async fn search_passwords(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: SearchPasswordsInput,
@@ -78,7 +78,7 @@ pub async fn search_passwords(
     })
 }
 
-pub async fn get_password(
+pub(crate) async fn get_password(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: GetPasswordInput,

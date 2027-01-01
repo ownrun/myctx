@@ -13,7 +13,7 @@ use crate::schema::{parse_ids, parse_uuid};
 use crate::tools::connected_accounts::{account_refused, visible_accounts};
 use crate::tools::{ToolDeps, ask_person, invalid_input, reject_if, request_result, require_read};
 
-pub async fn manage_assistant(
+pub(crate) async fn manage_assistant(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageAssistantInput,

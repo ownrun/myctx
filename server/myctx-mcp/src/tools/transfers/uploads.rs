@@ -63,7 +63,7 @@ fn upload_place(auth: &AuthUser, place: Place<'_>) -> Result<PlaceRequest, Servi
     })
 }
 
-pub async fn create_upload_link(
+pub(crate) async fn create_upload_link(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: CreateUploadLinkInput,
@@ -138,7 +138,7 @@ pub async fn create_upload_link(
     })
 }
 
-pub async fn upload_file(
+pub(crate) async fn upload_file(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: UploadFileInput,

@@ -9,7 +9,7 @@ use crate::schema::access::sharing::CannotSeeOutput;
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 #[schemars(inline)]
-pub enum ManageRecordLinksAction {
+pub(crate) enum ManageRecordLinksAction {
     Link,
     Unlink,
 }
@@ -22,7 +22,7 @@ impl ManageRecordLinksAction {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ManageRecordLinksInput {
+pub(crate) struct ManageRecordLinksInput {
     pub action: ManageRecordLinksAction,
     pub from_id: String,
     pub to_id: String,
@@ -34,7 +34,7 @@ pub struct ManageRecordLinksInput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ManageRecordLinksOutput {
+pub(crate) struct ManageRecordLinksOutput {
     pub action: &'static str,
     pub from_id: RecordUuid,
     pub to_id: RecordUuid,

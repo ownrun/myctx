@@ -1,11 +1,11 @@
-pub mod access;
-pub mod connected_accounts;
-pub mod passwords;
-pub mod records;
-pub mod search;
+pub(crate) mod access;
+pub(crate) mod connected_accounts;
+pub(crate) mod passwords;
+pub(crate) mod records;
+pub(crate) mod search;
 #[cfg(test)]
 mod tests;
-pub mod transfers;
+pub(crate) mod transfers;
 
 use jiff::Timestamp;
 use jiff::civil::{Date, Time};
@@ -14,7 +14,7 @@ use myctx_database::{ErrorCode, ServiceError};
 use myctx_types::{MAX_BULK_ARCHIVE_IDS, RecordUuid, Username};
 
 /// Parse ISO-8601 date (`YYYY-MM-DD` -> UTC midnight `00:00:00Z`) or RFC 3339 timestamp.
-pub fn parse_iso_timestamp(raw: &str, field_name: &str) -> Result<Timestamp, ServiceError> {
+pub(crate) fn parse_iso_timestamp(raw: &str, field_name: &str) -> Result<Timestamp, ServiceError> {
     let trimmed = raw.trim();
     if let Ok(ts) = trimmed.parse() {
         return Ok(ts);
@@ -32,7 +32,7 @@ pub fn parse_iso_timestamp(raw: &str, field_name: &str) -> Result<Timestamp, Ser
     ))
 }
 
-pub fn parse_opt_timestamp(
+pub(crate) fn parse_opt_timestamp(
     raw: Option<&str>,
     field_name: &str,
 ) -> Result<Option<Timestamp>, ServiceError> {
@@ -40,7 +40,10 @@ pub fn parse_opt_timestamp(
         .transpose()
 }
 
-pub fn parse_uuid<T: std::str::FromStr>(raw: &str, field_name: &str) -> Result<T, ServiceError> {
+pub(crate) fn parse_uuid<T: std::str::FromStr>(
+    raw: &str,
+    field_name: &str,
+) -> Result<T, ServiceError> {
     raw.trim().parse::<T>().map_err(|_not_a_uuid| {
         ServiceError::tool(
             ErrorCode::InvalidInput,
@@ -50,7 +53,7 @@ pub fn parse_uuid<T: std::str::FromStr>(raw: &str, field_name: &str) -> Result<T
 }
 
 /// The list of a bulk call, sorted and without repeats.
-pub fn parse_ids(raw: &[String], field_name: &str) -> Result<Vec<RecordUuid>, ServiceError> {
+pub(crate) fn parse_ids(raw: &[String], field_name: &str) -> Result<Vec<RecordUuid>, ServiceError> {
     if raw.is_empty() || raw.len() > MAX_BULK_ARCHIVE_IDS {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
@@ -69,7 +72,7 @@ pub fn parse_ids(raw: &[String], field_name: &str) -> Result<Vec<RecordUuid>, Se
     Ok(ids)
 }
 
-pub fn parse_opt_uuid<T: std::str::FromStr>(
+pub(crate) fn parse_opt_uuid<T: std::str::FromStr>(
     raw: Option<&str>,
     field_name: &str,
 ) -> Result<Option<T>, ServiceError> {
@@ -77,7 +80,7 @@ pub fn parse_opt_uuid<T: std::str::FromStr>(
 }
 
 /// Normalize a target member role name (reuses `Username` rules: lowercase identifier, never system or `space_*` role).
-pub fn normalize_member_role(raw: &str, field_name: &str) -> Result<Username, ServiceError> {
+pub(crate) fn normalize_member_role(raw: &str, field_name: &str) -> Result<Username, ServiceError> {
     Username::parse_normalized(raw).map_err(|err| {
         ServiceError::tool(
             ErrorCode::InvalidInput,

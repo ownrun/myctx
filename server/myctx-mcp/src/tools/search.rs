@@ -67,7 +67,7 @@ fn first_people(
     (people.collect(), truncated)
 }
 
-pub async fn orient(
+pub(crate) async fn orient(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: OrientInput,
@@ -377,7 +377,7 @@ fn hits_for_each(limit: usize, in_myctx: bool, accounts: usize) -> usize {
     limit.min((left / accounts.max(1)).max(1))
 }
 
-pub async fn search(
+pub(crate) async fn search(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: SearchInput,

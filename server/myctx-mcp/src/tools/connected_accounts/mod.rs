@@ -315,7 +315,7 @@ pub(super) fn closed_group(account: MyAccount, place: SearchPlace) -> SearchGrou
     SearchGroup::without_hits(place, account.into(), SearchState::NotAllowed, why)
 }
 
-pub async fn get_connected_item(
+pub(crate) async fn get_connected_item(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: GetConnectedItemInput,
@@ -373,7 +373,7 @@ pub async fn get_connected_item(
     })
 }
 
-pub async fn import_connected_items(
+pub(crate) async fn import_connected_items(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ImportConnectedItemsInput,
@@ -454,7 +454,7 @@ fn map_import(outcome: ImportOutcome) -> ImportConnectedItemsOutput {
     }
 }
 
-pub async fn manage_mail(
+pub(crate) async fn manage_mail(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageMailInput,
@@ -482,7 +482,7 @@ pub async fn manage_mail(
     })
 }
 
-pub async fn save_mail_draft(
+pub(crate) async fn save_mail_draft(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: SaveMailDraftInput,
@@ -535,7 +535,7 @@ pub async fn save_mail_draft(
     })
 }
 
-pub async fn manage_connected_account(
+pub(crate) async fn manage_connected_account(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageConnectedAccountInput,
