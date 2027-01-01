@@ -180,6 +180,47 @@ fn is_chargeable_upload_error(err: &UploadError) -> bool {
     }
 }
 
+/// Run an upload. Every 20 seconds, call `renew` if bytes came since it last succeeded, until it says `false`. The claim
+/// of a link lasts for a minute.
+async fn run_while_renewing<T, R>(
+    action: impl Future<Output = T>,
+    mut made_progress: impl FnMut() -> bool,
+    mut renew: impl FnMut() -> R,
+) -> T
+where
+    R: Future<Output = Result<bool, ServiceError>>,
+{
+    tokio::pin!(action);
+    // A renewal can wait for the publication transaction to release the
+    // link row. Keep polling the action so it can actually commit.
+    let renewing = async {
+        let mut due = false;
+        loop {
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            // `made_progress` forgets what it has told, so a renewal that failed stays due.
+            due |= made_progress();
+            if !due {
+                continue;
+            }
+            match renew().await {
+                Ok(true) => due = false,
+                Ok(false) => return,
+                // The claim may still hold at the next renewal. If not, the publication finds out.
+                Err(err) => tracing::warn!(
+                    error = %format!("{:#}", anyhow::Error::from(err)),
+                    "cannot renew the claim of an upload link; trying again"
+                ),
+            }
+        }
+    };
+    tokio::select! {
+        result = &mut action => result,
+        // Publication may already be committing. Its transactional
+        // check decides whether this attempt still owns the link.
+        () = renewing => action.await,
+    }
+}
+
 impl ReservedUpload<'_> {
     /// Cancellation leaves a bounded database lease. No asynchronous work in Drop.
     pub fn run<T>(
@@ -207,36 +248,12 @@ impl ReservedUpload<'_> {
     async fn run_with_progress_inner<T, E>(
         &self,
         action: impl Future<Output = Result<T, E>>,
-        mut made_progress: impl FnMut() -> bool,
+        made_progress: impl FnMut() -> bool,
         is_chargeable: impl FnOnce(&E) -> bool,
-    ) -> Result<T, E>
-    where
-        E: From<ServiceError>,
-    {
-        tokio::pin!(action);
+    ) -> Result<T, E> {
         let pools = &self.transfers.pools;
-        // A renewal can wait for the publication transaction to release the
-        // link row. Keep polling the action so it can actually commit.
-        let renew = async {
-            loop {
-                tokio::time::sleep(Duration::from_secs(20)).await;
-                if !made_progress() {
-                    continue;
-                }
-                if !renew_attempt(pools, self.attempt).await? {
-                    return Ok::<(), E>(());
-                }
-            }
-        };
-        let result = tokio::select! {
-            result = &mut action => result,
-            renewal = renew => {
-                renewal?;
-                // Publication may already be committing. Its transactional
-                // check decides whether this attempt still owns the link.
-                action.await
-            }
-        };
+        let renew = || renew_attempt(pools, self.attempt);
+        let result = run_while_renewing(std::pin::pin!(action), made_progress, renew).await;
         if let Err(err) = &result {
             let charge = is_chargeable(err);
             // Return the upload error, not the cleanup error.
@@ -299,6 +316,35 @@ mod tests {
 
     use super::*;
     use crate::error::UploadErrorCode;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_goes_on_if_its_claim_cannot_be_renewed_once() {
+        let upload = async {
+            tokio::time::sleep(Duration::from_secs(110)).await;
+            "saved"
+        };
+        // No bytes come between the renewal that fails and the next one.
+        let mut progress = [true, false, false, true].into_iter();
+        let mut answers = [
+            Err(ServiceError::Unavailable("test".into())),
+            Ok(true),
+            Ok(false),
+        ]
+        .into_iter();
+        let start = tokio::time::Instant::now();
+        let mut asked = Vec::new();
+        let saved = run_while_renewing(
+            upload,
+            || progress.next().unwrap_or(true),
+            || {
+                asked.push(start.elapsed().as_secs());
+                std::future::ready(answers.next().unwrap_or(Ok(true)))
+            },
+        );
+        assert_eq!(saved.await, "saved");
+        // Nobody asks again after the claim has ended.
+        assert_eq!(asked, [20, 40, 80]);
+    }
 
     #[test]
     fn only_what_the_client_sent_wrong_uses_up_an_attempt_of_the_link() {
