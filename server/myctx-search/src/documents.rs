@@ -18,9 +18,7 @@ use crate::options::EmbeddingMode;
 /// waiting for the encoder, even when the pool has only one connection.
 pub async fn query_search_documents(
     Search {
-        pools,
-        database,
-        options,
+        database, options, ..
     }: &Search,
     caller: &Caller,
     mut q: SearchDocumentsQuery,
@@ -55,7 +53,14 @@ pub async fn query_search_documents(
         unreadable_left_out = found.unreadable_left_out;
         Ok::<_, ServiceError>(found.rows)
     };
-    let semantic = crate::embeddings::search(options, pools, caller, q, &mut semantic_times);
+    // Boxed, because every caller would hold its large state, also for a search by words only.
+    let semantic = Box::pin(crate::embeddings::search(
+        options,
+        database,
+        caller,
+        q,
+        &mut semantic_times,
+    ));
     let mut preview_us = None;
     let result: Result<Vec<_>, ServiceError> = async {
         let mut rows = match mode {
