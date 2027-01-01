@@ -8,6 +8,7 @@ use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use async_imap::error::Error as ImapError;
 use futures_util::TryFutureExt as _;
 use myctx_connector_api::{ConnectorError, Failure, Reason};
 use myctx_net_guard::{ConnectError, Host, Port, connect_tcp};
@@ -152,22 +153,30 @@ pub(crate) async fn connect_and_login(
         }
     };
 
-    timeout_at(
-        deadline,
-        client.login(&creds.username, creds.password.as_ref().expose()),
-    )
-    .await
-    .context("IMAP LOGIN timed out")
-    .map_err(|error| failure(Reason::TimedOut, error))?
-    .map_err(|(err, _client)| {
-        failure(
-            Reason::LoginRefused,
-            login_refused(
-                &without_answer("LOGIN")(err).to_string(),
-                creds.password.as_ref().expose(),
-            ),
-        )
-    })
+    sign_in(client, creds, deadline).await
+}
+
+async fn sign_in<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+    client: async_imap::Client<S>,
+    creds: &MailLogin,
+    deadline: TokioInstant,
+) -> Result<async_imap::Session<S>, Failure> {
+    let password = creds.password.as_ref().expose();
+    timeout_at(deadline, client.login(&creds.username, password))
+        .await
+        .context("IMAP LOGIN timed out")
+        .map_err(|error| failure(Reason::TimedOut, error))?
+        .map_err(|(err, _client)| {
+            let err = without_answer("LOGIN")(err);
+            let reason = match err {
+                ImapError::No(_) | ImapError::Bad(_) | ImapError::Validate(_) => {
+                    Reason::LoginRefused
+                }
+                // The server did not say no, so the login can be right.
+                _ => Reason::Other,
+            };
+            failure(reason, login_refused(&err.to_string(), password))
+        })
 }
 
 pub(crate) fn failure(reason: Reason, error: impl Into<anyhow::Error>) -> Failure {
@@ -319,6 +328,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for BoundedStream<S> {
 #[cfg(test)]
 mod tests {
     use myctx_types::MailPassword;
+    use rstest::rstest;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
     use super::*;
 
@@ -418,6 +429,37 @@ mod tests {
             },
         };
         assert!(check_imap_greeting(Some(&ok), "IMAP greeting").is_ok());
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::no("TAG NO wrong password\r\n", Reason::LoginRefused)]
+    #[case::bad("TAG BAD wrong password\r\n", Reason::LoginRefused)]
+    #[case::not_readable("* 2 FETCH (UID 2 BODY[] Subject: SECRET)\r\n", Reason::Other)]
+    #[case::closed("", Reason::Other)]
+    #[tokio::test]
+    async fn a_login_is_refused_only_if_the_server_says_so(
+        #[case] answer: &'static str,
+        #[case] expected: Reason,
+    ) -> anyhow::Result<()> {
+        let (client, server) = tokio::io::duplex(1024);
+        tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            let mut line = String::new();
+            server.read_line(&mut line).await?;
+            let tag = line.split(' ').next().unwrap_or_default();
+            let answer = answer.replace("TAG", tag);
+            server.write_all(answer.as_bytes()).await
+        });
+        let creds = MailLogin {
+            username: "alice".into(),
+            password: MailPassword::new("test".into()),
+        };
+        let deadline = TokioInstant::now() + Duration::from_secs(20);
+        let refused = sign_in(async_imap::Client::new(client), &creds, deadline).await;
+        let refused = refused.err().context("it signed in")?;
+        assert_eq!(refused.reason, expected);
+        assert!(!format!("{:?}", refused.error).contains("SECRET"));
         Ok(())
     }
 
