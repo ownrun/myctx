@@ -30,6 +30,7 @@ Run the steps of the [CI](../.github/workflows/ci.yml) jobs that match your chan
 | `server.json` or Docker files | Lint / Docs, workflows and scripts and [Package](../.github/workflows/package.yml) | Nothing. CI runs these for you |
 | Release files | Lint / Docs, workflows and scripts | Nothing. The rehearsal of the publishing runs only on `main` |
 | `e2e/` | Package / Use the image as an agent | [An image](#mcp-end-to-end) |
+| The Compose setup in `self-hosting/docker/` | Package / Start the Compose setup | [An image](#mcp-end-to-end) in `MYCTX_IMAGE` |
 | The demo in `demo/` | Package / Start the demo, and Offline page in [Demo](../.github/workflows/demo.yml) | [An image](#mcp-end-to-end) in `MYCTX_IMAGE` |
 
 Crates that the server and the console share, such as `myctx-types`, count as both.

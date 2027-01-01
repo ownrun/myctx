@@ -235,10 +235,10 @@ mod tests {
     const S3_ID: &str = "01950a1b-0000-7000-8000-000000000002";
 
     fn config(files: &str, identities: HashMap<StoreName, AgeIdentities>) -> Result<Config> {
-        let mut secrets = RuntimeSecrets::empty_for_db_url(
-            "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
-        );
-        secrets.store_identities = identities;
+        let secrets = RuntimeSecrets {
+            store_identities: identities,
+            ..Default::default()
+        };
         crate::tests::test_config("", files, secrets)
     }
 

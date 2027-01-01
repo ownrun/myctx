@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result};
 use myctx_e2e_tests::agent::{ALICE, Agent, upload};
 use myctx_e2e_tests::console::{CONSOLE_URL, sign_in_to_console};
 use myctx_e2e_tests::key::Key;
-use myctx_e2e_tests::stack::{Settings, Stack, compose, run};
+use myctx_e2e_tests::stack::{CONFIG, Settings, Stack, compose, run};
 use serde_json::{Value, json};
 
 const NOTE: &str = "The safe opens with 48-15-16.";
@@ -31,7 +31,7 @@ blob_dir = "/var/lib/myctx/blobs-encrypted"
 async fn a_backup_and_the_restore_key_are_enough_for_a_new_server() -> Result<()> {
     let stack = Stack::empty()?;
     let (restore_key, server) = (Key::new()?, Key::new()?);
-    let config = include_str!("../setup/myctx.toml").to_owned() + FILE_STORE;
+    let config = CONFIG.to_owned() + FILE_STORE;
     let recipients = [&server.public, &restore_key.public];
     let encryption = format!(
         "[files.stores.local_enc.encryption]\nmode = \"encrypted\"\n\

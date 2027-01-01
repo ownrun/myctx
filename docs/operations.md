@@ -25,7 +25,6 @@ sudo -u myctx_mcp /usr/local/bin/myctx healthcheck
 sudo systemd-run --quiet --pipe --wait \
   -p User=myctx_mcp -p EnvironmentFile=-/etc/myctx/env \
   -E MYCTX_CONFIG=/etc/myctx/config.toml \
-  -E MYCTX_DB_URL='postgresql:///context?host=/run/postgresql' \
   /usr/local/bin/myctx doctor
 ```
 
@@ -55,6 +54,30 @@ On a host with peer authentication, list accounts as follows.
 ```sh
 sudo -u context env DATABASE_URL='postgresql:///context?host=/run/postgresql' \
   /usr/local/bin/myctx users list
+```
+
+<a name="store-commands-on-a-host"></a>
+
+**Commands for file stores on a host** also need `config.toml`, the private keys and the files. Only `myctx_mcp` may read these.
+
+- **With the database:** `verify-blobs`, `migrate-blobs`, `gc-blobs`, `keys drain-uploads` and `keys rotate-gen --from`. They run as `context`, with the right that the [daily clean-up](#daily-clean-up) has too:
+
+  ```sh
+  sudo systemd-run --quiet --pipe --wait --collect \
+    -p User=context -p EnvironmentFile=-/etc/myctx/env \
+    -p AmbientCapabilities=CAP_DAC_OVERRIDE -p CapabilityBoundingSet=CAP_DAC_OVERRIDE \
+    -E MYCTX_CONFIG=/etc/myctx/config.toml \
+    -E DATABASE_URL='postgresql:///context?host=/run/postgresql' \
+    /usr/local/bin/myctx verify-blobs --all-stores
+  ```
+
+  With this right, a command can open every file on the machine, so use it only for these.
+- **Without the database:** `local-qualify` and the other `keys` commands, such as `init`, `rewrap` and `rotate-gen --init-only`. Run them as the server: take the same command with `User=myctx_mcp`, and without `AmbientCapabilities`, `CapabilityBoundingSet` and `DATABASE_URL`. `myctx_mcp` must be able to read each key file that you name.
+
+**Then give new files in a local store back to the server.** They belong to the user who ran the command, and the server cannot open those of somebody else. So after `migrate-blobs` and `keys rotate-gen --from`, and after each command that you ran as root or `context` instead of `myctx_mcp`, run this, with your own directory if you have another one:
+
+```sh
+sudo chown -R myctx_mcp:myctx_mcp /var/lib/myctx
 ```
 
 <a name="background-jobs"></a>
@@ -145,6 +168,8 @@ sudo journalctl -u myctx -u myctx-worker -n 30 --no-pager
 | Message | What to do |
 | --- | --- |
 | `unknown field` | `config.toml` has a setting that this version does not know. The [changelog](../CHANGELOG.md) lists renamed settings. |
+| `failed to read config file ...: Permission denied` | The user of myctx may not read the file. [Give it to the group of myctx](server-installation.md#protect-config). |
+| `... has a secret, but everybody on this machine can use the file` | [Close `config.toml`](server-installation.md#protect-config) for everybody except you and the group of myctx. |
 | `migration ... is missing, failed or differs in the database` | Run `myctx db migrate` as the [database owner](#run-administration-commands). |
 | `the access rules in the database are not the ones of this myctx version` | Run `myctx db migrate` of the version that you want to start. |
 | `the database has migration ..., which this myctx version does not know` | Start the newer version, or use it to [undo the upgrade](#undo-an-upgrade). |
@@ -212,7 +237,7 @@ Going back to v0.1.9 or earlier only works from [the backup](operations/backup-a
 1. Find the last migration that `myctx db status` showed as applied before the upgrade. If the upgrade added none, continue at step 4.
 2. As the database owner, run `myctx db revert --to VERSION --dry-run` with the new version, because the old one cannot undo newer migrations. Without `--to`, only the newest migration is reverted.
 3. Repeat it with `--yes` instead of `--dry-run`.
-4. Install the old version and restore the `config.toml` that it used. Older versions do not know newer settings.
+4. Install the old version and restore the `config.toml`, the Compose file or systemd units and the other setup files that it used. Older versions do not know newer settings.
 5. Run `myctx db migrate` with the old version. It loads its own access rules. Until then only the database owner has access.
 
 If a migration cannot be undone, go back to the backup from before the upgrade.

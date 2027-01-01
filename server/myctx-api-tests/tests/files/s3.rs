@@ -14,8 +14,8 @@ use myctx_blobs::maintenance::{
     NewKeyCheck, RecoverBlobFromFileOptions, init_keys, recover_blob_from_file, rewrap_keys,
 };
 use myctx_blobs::{BlobStore, EncryptedStore, S3EncryptedBlobStore};
-use myctx_config::Config;
 use myctx_config::stores;
+use myctx_config::{Config, RuntimeSecrets};
 use myctx_database::Database;
 use myctx_identity::OAuthState;
 use myctx_server::check_blob_stores;
@@ -23,8 +23,7 @@ use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_basics::TestTempDir;
 use myctx_test_server::fixtures::{
-    FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body,
-    default_test_runtime_secrets, mint_web_cookie,
+    FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body, mint_web_cookie,
 };
 use myctx_test_stores::MockS3Server;
 use myctx_transfers::FilesState;
@@ -187,9 +186,10 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let build_s3_secrets = |identities: &AgeIdentities| {
         let mut store_identities = HashMap::new();
         store_identities.insert(store_name.clone(), identities.clone());
-        let mut secrets = default_test_runtime_secrets(env.proxy_url.clone(), HashMap::new());
-        secrets.store_identities = store_identities;
-        secrets
+        RuntimeSecrets {
+            store_identities,
+            ..Default::default()
+        }
     };
 
     let remote_only_toml = format!(
