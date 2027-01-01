@@ -1,6 +1,7 @@
 //! What an app hears when PostgreSQL refuses something.
 
 use std::collections::BTreeSet;
+use std::io::Read as _;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
@@ -129,6 +130,22 @@ async fn every_refusal_keeps_its_code_and_text() -> Result<()> {
             let shown = answer.context("PostgreSQL did not refuse it")?.to_string();
             assert_eq!(shown, expected);
         }
+
+        // The answer does not name the constraint, so the log does, but not the value that it refused.
+        let refused = sqlx::query("SELECT pg_temp.refuse('23514', 'Failing row contains (horse).', 'boats_length')")
+            .execute(&mut *conn)
+            .await
+            .err()
+            .context("PostgreSQL did not refuse it")?;
+        let (mut logs, writer) = std::io::pipe()?;
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(std::sync::Arc::new(writer))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || from_sqlx(refused));
+        let mut log = String::new();
+        logs.read_to_string(&mut log)?;
+        assert!(log.contains("boats_length") && !log.contains("horse"), "{log}");
         Ok(())
     })
     .await
