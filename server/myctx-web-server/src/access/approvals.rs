@@ -69,7 +69,7 @@ async fn get_question(
         return Ok(no_cache_json(&question_view(question)));
     }
     let caller = session.caller().with_reason("Looked at a request");
-    let mut request = changes::open_request(&state.changes, &caller, id)
+    let mut request = changes::open_request(&state.database, &caller, id)
         .await?
         .ok_or_else(no_question)?;
     let password = match &request.action {
@@ -129,7 +129,7 @@ async fn post_answer(
     {
         return Err(api_error(StatusCode::CONFLICT, ITEM_CHANGED).into());
     }
-    if !changes::answer_request(&state.changes, &caller, id, seen).await? {
+    if !changes::answer_request(&state.database, &caller, id, seen).await? {
         return Err(no_question());
     }
     let allowed = Vec::new();

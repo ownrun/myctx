@@ -637,7 +637,7 @@ async fn post_api_ask_phone(
 ) -> ApiResult {
     let sync = require_sync(&state)?;
     let id = parse_uuid(&raw_id, "request")?;
-    let allowed = open_request(&state.changes, &session.caller(), id)
+    let allowed = open_request(&state.database, &session.caller(), id)
         .await?
         .filter(|request| request.allowed);
     let Some(AssistantAction::ShowPassword(asked)) = allowed.map(|request| request.action) else {

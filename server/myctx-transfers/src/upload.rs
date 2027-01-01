@@ -281,7 +281,7 @@ mod tests {
         };
         let transfers = FileTransfers::new(
             Arc::new(options),
-            Database::new(pools.clone(), Keys::default()),
+            Database::new(pools.clone(), Keys::default(), 3),
             pools,
             Keys::default(),
             FileStore::new(blobs.clone()),

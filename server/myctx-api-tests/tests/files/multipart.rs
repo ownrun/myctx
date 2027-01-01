@@ -190,7 +190,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let config = Arc::new(cfg_mut);
 
     let oauth = Arc::new(OAuthState::new(oauth_options(&config), env.pools.clone())?);
-    let database = Database::new(env.pools.clone(), env.keys.clone());
+    let database = Database::new(
+        env.pools.clone(),
+        env.keys.clone(),
+        env.config.server.trash_days,
+    );
     let files = Arc::new(FilesState::with_registry(
         Arc::new(file_options(&config)),
         database.clone(),
@@ -3213,7 +3217,11 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
     let pools = DbPools::from_pools(one.clone(), one, timeout, timeout);
     let files = FilesState::with_registry(
         srv.transfers.options().clone(),
-        Database::new(pools.clone(), env.keys.clone()),
+        Database::new(
+            pools.clone(),
+            env.keys.clone(),
+            env.config.server.trash_days,
+        ),
         pools,
         env.keys.clone(),
         srv.registry.clone(),
@@ -3239,7 +3247,11 @@ async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<
     options.multipart_strict_mime_allowlist = true;
     let files = FilesState::with_registry(
         Arc::new(options),
-        Database::new(env.pools.clone(), env.keys.clone()),
+        Database::new(
+            env.pools.clone(),
+            env.keys.clone(),
+            env.config.server.trash_days,
+        ),
         env.pools.clone(),
         env.keys.clone(),
         srv.registry.clone(),

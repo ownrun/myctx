@@ -422,7 +422,11 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     );
     let engine = ConnectedAccountSyncEngine::new(
         sync_options(&env.config),
-        Database::new(env.pools.clone(), env.keys.clone()),
+        Database::new(
+            env.pools.clone(),
+            env.keys.clone(),
+            env.config.server.trash_days,
+        ),
         env.pools.clone(),
         env.keys.clone(),
         env.files.transfers.store().clone(),

@@ -50,10 +50,16 @@ pub struct Database {
     pools: DbPools,
     /// For the texts of sensitive records.
     keys: Keys,
+    /// How long what is deleted stays in the trash.
+    trash_days: u16,
 }
 
 impl Database {
-    pub fn new(pools: DbPools, keys: Keys) -> Self {
-        Self { pools, keys }
+    pub fn new(pools: DbPools, keys: Keys, trash_days: u16) -> Self {
+        Self {
+            pools,
+            keys,
+            trash_days,
+        }
     }
 }

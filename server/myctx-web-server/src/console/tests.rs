@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::http::{StatusCode, header};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_connector_host::sync::ConnectedAccountSyncEngine;
+use myctx_database::Database;
 use myctx_identity::options::ProviderOptions;
 use myctx_sealing::Keys;
 use myctx_types::ProviderRegistrationMode;
@@ -74,11 +75,12 @@ async fn email_routes_return_404_when_connected_accounts_disabled_and_401_when_s
 fn connected_accounts_handle(
     state: &ConsoleState,
 ) -> anyhow::Result<myctx_connector_host::ConnectedAccountsHandle> {
+    let pools = lazy_pools(TEST_DB_URL)?;
     Ok(myctx_connector_host::ConnectedAccountsHandle {
         sync: Arc::new(ConnectedAccountSyncEngine::new(
             test_sync_options(),
-            state.database.clone(),
-            lazy_pools(TEST_DB_URL)?,
+            Database::new(pools.clone(), Keys::default(), 3),
+            pools,
             Keys::default(),
             state.transfers.store().clone(),
             crate::test_support::test_connected_accounts(),

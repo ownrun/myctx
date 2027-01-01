@@ -38,7 +38,6 @@ where
 {
     let WebServer {
         options,
-        changes,
         search,
         database,
         connections,
@@ -54,7 +53,6 @@ where
     };
     let console = Arc::new(ConsoleState {
         options: options.clone(),
-        changes,
         search,
         database: database.clone(),
         connections,

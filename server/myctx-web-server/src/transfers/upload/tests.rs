@@ -732,7 +732,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     );
     let failing = FileTransfers::new(
         Arc::new(test_file_options()),
-        Database::new(failing_pools.clone(), Keys::default()),
+        Database::new(failing_pools.clone(), Keys::default(), 3),
         failing_pools,
         Keys::default(),
         FileStore::new(blobs.clone()),

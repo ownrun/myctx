@@ -40,7 +40,7 @@ fn replica_app(
 ) -> anyhow::Result<Router> {
     build_app(ServerComponents {
         config: env.config.clone(),
-        database: Database::new(pools.clone(), keys.clone()),
+        database: Database::new(pools.clone(), keys.clone(), env.config.server.trash_days),
         pools: pools.clone(),
         keys: keys.clone(),
         oauth: env.oauth.clone(),
@@ -58,7 +58,7 @@ async fn replica(env: &TestServer) -> anyhow::Result<(Arc<FilesState>, DbPools, 
         myctx_schema::open_data_key(pools.system(), env.config.secrets.main_key.as_ref()).await?;
     let state = FilesState::new(
         Arc::new(options),
-        Database::new(pools.clone(), keys.clone()),
+        Database::new(pools.clone(), keys.clone(), env.config.server.trash_days),
         pools.clone(),
         keys.clone(),
         Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),
@@ -383,7 +383,11 @@ async fn shared_state(
     let token = upload_token(&link)?;
     let issuer = FilesState::new(
         env.files.transfers.options().clone(),
-        Database::new(env.pools.clone(), env.keys.clone()),
+        Database::new(
+            env.pools.clone(),
+            env.keys.clone(),
+            env.config.server.trash_days,
+        ),
         env.pools.clone(),
         env.keys.clone(),
         env.blobs.clone(),

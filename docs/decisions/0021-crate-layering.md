@@ -418,19 +418,18 @@ This is the place after the move. [Section 5](#5-what-is-not-built-yet) says wha
 
 ## 5. What is not built yet
 
-The topics `auth`, `access`, `records` and `changes` have moved. `myctx-caller` and the queries in the workflows still are
-as before. Until a topic moves, new code for it goes to the crate that has it now. Each step is a pull request of
-its own:
+The topics `auth`, `access`, `records` and `changes` have moved. The last two moved in one step, because their modules
+use each other: in several steps, private functions would have been public for a while. `myctx-caller` and the queries
+in the workflows still are as before. Until a topic moves, new code for it goes to the crate that has it now. Each
+step is a pull request of its own:
 
-1. `Changes` goes away, and `Database` gets the days in the trash. `records` and `changes` moved in one step, because
-   their modules use each other: in several steps, private functions would have been public for a while.
-2. The queries of uploads, connected accounts and search move. `records` gets the function that notes where the bytes of
+1. The queries of uploads, connected accounts and search move. `records` gets the function that notes where the bytes of
    a file are, and `connected_accounts` the settings of assistants for each account and the clean-up of its own links.
-3. Each workflow gets an error of its own, and `ServiceError` loses what only they need. Then `Caller` and the errors
+2. Each workflow gets an error of its own, and `ServiceError` loses what only they need. Then `Caller` and the errors
    move, and in the same pull request the lists of Clippy get the new path of `Caller`. Before that, `myctx-database`
    would know errors of the file store and of connectors.
-4. The client of the sign-in provider gets a crate of its own.
-5. `myctx-schema` opens a connection of its own for its checks at the start. The transactions become private, `deny.toml`
+3. The client of the sign-in provider gets a crate of its own.
+4. `myctx-schema` opens a connection of its own for its checks at the start. The transactions become private, `deny.toml`
    allows `sqlx` only in `myctx-database`, `myctx-admin`, `myctx-schema` and for tests, and the old crates are gone.
 
 Until the last step, `myctx-database` still lends transactions to the crates that have queries of their own.

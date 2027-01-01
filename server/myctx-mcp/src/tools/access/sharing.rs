@@ -376,7 +376,7 @@ pub async fn manage_record_access(
     let reason = AuditReason::try_new(&input.reason)?.into_inner();
     let action = access_action(&auth.db_role, &input)?;
     let caller = auth.caller.with_reason(reason);
-    let result = change_access(&deps.changes, &caller, &action)
+    let result = change_access(&deps.database, &caller, &action)
         .await
         .and_then(|done| json_success(&ChangeOutput::from(done)));
     or_ask(deps, auth, &input.reason, Some(action), result).await

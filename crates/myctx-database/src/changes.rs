@@ -12,43 +12,22 @@ use myctx_types::{AssistantAction, Sha256Hex};
 
 pub use self::asked::{Request, answer_request, ask_action, open_request};
 pub use self::run::{AccessChanged, Change};
+use crate::Database;
 use crate::access::readers::ChangedRecord;
 use crate::access::rights::{RecordChange, RecordsToChange};
 use crate::access::sharing::FileLeftOut;
 use crate::changes::run::{Ran, run};
-use crate::db::DbPools;
 use crate::records::sensitive::set_sensitive_in_tx;
 use crate::tx::UserTx;
-
-/// The database, and what a change of records needs to know from the settings.
-///
-/// Routes and tools hold it and cannot reach the database in it. So they can only call the functions that take it.
-#[derive(Clone)]
-pub struct Changes {
-    pools: DbPools,
-    keys: Keys,
-    /// How long what is deleted stays in the trash.
-    trash_days: u16,
-}
-
-impl Changes {
-    pub fn new(pools: DbPools, keys: Keys, trash_days: u16) -> Self {
-        Self {
-            pools,
-            keys,
-            trash_days,
-        }
-    }
-}
 
 /// Change who has access to records, or where they are, with the rights of the caller. It fails with `PERSON_REQUIRED` if
 /// only the person can allow it. [`ask_action`] asks them.
 pub async fn change_access(
-    changes: &Changes,
+    database: &Database,
     caller: &Caller,
     action: &AssistantAction,
 ) -> Result<AccessChanged, ServiceError> {
-    let (tx, ran) = begin(changes, caller, action, &RecordsToChange::new()).await?;
+    let (tx, ran) = begin(database, caller, action, &RecordsToChange::new()).await?;
     tx.commit().await?;
     Ok(ran.done)
 }
@@ -67,13 +46,13 @@ pub enum ConsoleAnswer {
 /// Make a change for the person in the console, if an assistant could make it without a click, or if `seen` is the
 /// digest of what the person confirmed. `shown` has the revisions that the page showed.
 pub async fn change_in_console(
-    changes: &Changes,
+    database: &Database,
     caller: &Caller,
     action: &AssistantAction,
     shown: &RecordsToChange,
     seen: Option<&Sha256Hex>,
 ) -> Result<ConsoleAnswer, ServiceError> {
-    let (mut tx, mut ran) = begin(changes, caller, action, shown).await?;
+    let (mut tx, mut ran) = begin(database, caller, action, shown).await?;
     let unseen = match &ran.change {
         Some(change) if ran.needs_person => seen != Some(&change.digest()?),
         _ => false,
@@ -88,7 +67,7 @@ pub async fn change_in_console(
     if matches!(action, AssistantAction::MarkOrdinary { .. })
         && let Some(change) = &ran.change
     {
-        let now = make_ordinary(&mut tx, &change.records, &changes.keys).await?;
+        let now = make_ordinary(&mut tx, &change.records, &database.keys).await?;
         ran.done.records.iter_mut().for_each(|record| {
             let revision = now.iter().find(|now| now.id == record.id);
             if let (Some(found), Some(now)) = (&mut record.found, revision) {
@@ -102,13 +81,13 @@ pub async fn change_in_console(
 
 /// Nothing is changed until the caller commits.
 async fn begin(
-    changes: &Changes,
+    database: &Database,
     caller: &Caller,
     action: &AssistantAction,
     shown: &RecordsToChange,
 ) -> Result<(UserTx, Ran), ServiceError> {
-    let mut tx = changes.pools.begin_write_tx(caller).await?;
-    let days = changes.trash_days;
+    let mut tx = database.pools.begin_write_tx(caller).await?;
+    let days = database.trash_days;
     let ran = run(&mut tx, caller.user_id(), action, shown, days).await?;
     Ok((tx, ran))
 }

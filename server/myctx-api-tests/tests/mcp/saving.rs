@@ -1494,7 +1494,11 @@ async fn verify_successive_edits(
         std::time::Duration::from_secs(5),
         std::time::Duration::from_secs(30),
     );
-    let database = Database::new(pools.clone(), env.keys.clone());
+    let database = Database::new(
+        pools.clone(),
+        env.keys.clone(),
+        env.config.server.trash_days,
+    );
     let app = build_app(ServerComponents {
         config: env.config.clone(),
         database: database.clone(),

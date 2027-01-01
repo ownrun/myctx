@@ -100,12 +100,13 @@ async fn log(pools: &DbPools, user_id: UserId, action: AuthAuditAction, actor: &
 
 async fn sessions(pools: &DbPools, caller: &Caller) -> Result<Vec<SessionUuid>> {
     let found =
-        list_my_web_sessions(&Database::new(pools.clone(), Keys::default()), caller).await?;
+        list_my_web_sessions(&Database::new(pools.clone(), Keys::default(), 3), caller).await?;
     Ok(found.into_iter().map(|session| session.id).collect())
 }
 
 async fn subjects(pools: &DbPools, caller: &Caller) -> Result<Vec<String>> {
-    let found = list_my_identities(&Database::new(pools.clone(), Keys::default()), caller).await?;
+    let found =
+        list_my_identities(&Database::new(pools.clone(), Keys::default(), 3), caller).await?;
     Ok(found.iter().map(|i| i.subject.to_string()).collect())
 }
 
@@ -148,7 +149,8 @@ async fn a_person_sees_which_identity_they_signed_in_with() -> Result<()> {
         let (alice, _) = signed_in(db, &pools, "alice").await?;
         let used = async || -> Result<Vec<bool>> {
             let found =
-                list_my_identities(&Database::new(pools.clone(), Keys::default()), &alice).await?;
+                list_my_identities(&Database::new(pools.clone(), Keys::default(), 3), &alice)
+                    .await?;
             Ok(found.iter().map(|i| i.last_login_at.is_some()).collect())
         };
         // Linking them counts as a sign-in.
@@ -172,7 +174,7 @@ async fn an_assistant_neither_sees_nor_ends_sign_ins() -> Result<()> {
         let scopes = EffectiveScopes::from_scopes([AuthScope::ContextRead])?
             .with_agent(Some(AgentId::try_new("a".repeat(64))?));
         let assistant = caller(alice.user_id(), scopes, "claude-mcp");
-        let database = Database::new(pools.clone(), Keys::default());
+        let database = Database::new(pools.clone(), Keys::default(), 3);
         let refused = |err: Option<ServiceError>| {
             err.is_some_and(|err| err.code() == ErrorCode::PersonRequired)
         };
@@ -227,7 +229,7 @@ async fn a_person_reads_the_latest_of_their_own_log() -> Result<()> {
         .execute(&db.admin)
         .await?;
         let read = async |limit| -> Result<Vec<(String, String)>> {
-            let database = Database::new(pools.clone(), Keys::default());
+            let database = Database::new(pools.clone(), Keys::default(), 3);
             let found = list_my_auth_audit_events(&database, &alice, limit).await?;
             Ok(found
                 .into_iter()
@@ -274,7 +276,7 @@ async fn a_session_in_use_stays_open_until_its_last_end() -> Result<()> {
         let id = start_session(&pools, alice.user_id(), "alice", "phone", in_minutes(5)).await?;
         let ends = async || {
             let found =
-                list_my_web_sessions(&Database::new(pools.clone(), Keys::default()), &alice)
+                list_my_web_sessions(&Database::new(pools.clone(), Keys::default(), 3), &alice)
                     .await?;
             let phone = found.into_iter().find(|session| session.id == id);
             let phone = phone.context("the session is still active")?;

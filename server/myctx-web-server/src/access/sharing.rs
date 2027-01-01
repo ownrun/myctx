@@ -185,7 +185,7 @@ pub(crate) async fn change(
     shown: &RecordsToChange,
     seen: Option<Sha256Hex>,
 ) -> Result<AccessChanged, ApiErr> {
-    match change_in_console(&state.changes, caller, action, shown, seen.as_ref()).await? {
+    match change_in_console(&state.database, caller, action, shown, seen.as_ref()).await? {
         ConsoleAnswer::Done(done) => Ok(done),
         ConsoleAnswer::Look {
             change,
