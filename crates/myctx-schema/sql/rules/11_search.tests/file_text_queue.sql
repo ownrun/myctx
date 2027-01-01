@@ -42,6 +42,10 @@ BEGIN
   note := context.add_record('file', 'text_owner', 'note.txt', p_mime => 'text/plain', p_checksum => pg_temp.blob('note'));
   RESET ROLE;
   ASSERT pg_temp.jobs() = ARRAY[note], 'only the text file';
+  ASSERT (SELECT bool_and(context.is_text_type(mime) IS TRUE) FROM unnest(ARRAY['text/plain', 'text/yaml', 'application/json',
+    'application/ld+json', 'application/xml', 'application/xhtml+xml', 'application/yaml', 'application/x-yaml']) mime), 'a text';
+  ASSERT (SELECT bool_and(context.is_text_type(mime) IS FALSE) FROM unnest(ARRAY[NULL, '', 'application/octet-stream',
+    'application/pdf', 'image/svg+xml', 'application/jsonl', 'application/xml-dtd', 'x-text/plain']) mime), 'no text';
 
   -- The claim goes to one worker, for a person who can edit the file. Only that worker learns which file it is.
   job := pg_temp.claim();

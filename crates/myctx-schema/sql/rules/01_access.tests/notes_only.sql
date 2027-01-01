@@ -43,7 +43,7 @@ INSERT INTO open VALUES
   ('context.password_allowed(context.action_requests)'),
   ('context.poll_password_request(uuid)'), ('context.end_password_sign_in(uuid,bytea,text)'),
   ('context.request_action(context.action_requests)'), ('context.agent_paused_until(context.agents)'),
-  ('context.file_type(text)'), ('context.has_scope(text)'),
+  ('context.file_type(text)'), ('context.is_text_type(text)'), ('context.has_scope(text)'),
   ('context.is_assistant()'), ('context.is_console()'), ('context.is_operator()'), ('context.my_circle_access(text)'),
   ('context.my_circle_access_any(text)'), ('context.my_circle_member_exists(text)'), ('context.my_circles()'),
   ('context.circle_has_sensitive(text)'), ('context.may_link(uuid,uuid,text)'), ('context.may_open_circles()'),

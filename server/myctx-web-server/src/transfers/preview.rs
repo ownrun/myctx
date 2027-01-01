@@ -10,6 +10,7 @@ const TEXT_PREVIEW_MIMES: &[&str] = &[
     "text/xml",
     "application/xml",
     "text/yaml",
+    "application/yaml",
     "application/x-yaml",
 ];
 

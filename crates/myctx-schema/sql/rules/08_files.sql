@@ -212,6 +212,13 @@ USING (EXISTS (
   WHERE v.checksum = blobs.sha256
 ));
 
+-- Whether a file of this type is a text that the server can read. Its type is what the client said.
+CREATE FUNCTION context.is_text_type(mime text) RETURNS boolean
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT coalesce(mime LIKE 'text/%' OR mime ~ '^application/(.*\+)?(json|xml|yaml|x-yaml)$', false)
+$$;
+GRANT EXECUTE ON FUNCTION context.is_text_type(text) TO myctx_user;
+
 -- context.record_pages
 -- Only the pages of the current version of a file are visible. Those of other contents stay, because the server
 -- cannot read every file again, such as a PDF. A sensitive file has none, because its text would be readable in the
@@ -232,7 +239,7 @@ WITH CHECK (context.may_change(record_id) AND EXISTS (
   WHERE
     v.id = record_pages.version_id AND v.record_id = record_pages.record_id
     AND v.replaced_at IS null AND r.archived_at IS null AND NOT r.sensitive
-    AND (v.mime_type IN ('application/pdf', 'application/json') OR v.mime_type LIKE 'text/%')
+    AND (v.mime_type = 'application/pdf' OR context.is_text_type(v.mime_type))
 ));
 
 -- The policy sees the versions of the moment when the statement began. Wait for a file that is being

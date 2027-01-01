@@ -61,6 +61,8 @@ pub struct FileContents {
     /// Missing in a list if the file is sensitive. An empty one is really empty.
     pub description: Option<RecordText>,
     pub mime_type: String,
+    /// Whether the server can read the contents as text.
+    pub is_text: bool,
     /// A link to another system, such as `paperless:doc/142`.
     pub external_uri: Option<String>,
     size_bytes: Option<i64>,
@@ -91,6 +93,7 @@ impl From<ApprovedRecord> for FileContents {
             is_current: approved.replaced_at.is_none(),
             description: Some(approved.body),
             mime_type: approved.mime_type.unwrap_or_default(),
+            is_text: approved.is_text,
             external_uri: approved.external_uri,
             size_bytes: approved.size_bytes,
             checksum: approved.checksum,
@@ -115,7 +118,7 @@ macro_rules! file_columns {
                ORDER BY lower(d.title), d.id) AS attached_to,
          v.id AS version_id, v.version, v.replaced_at IS NULL AS is_current,
          v.body AS description,
-         v.mime_type, v.external_uri, v.size_bytes, v.checksum,
+         v.mime_type, context.is_text_type(v.mime_type) AS is_text, v.external_uri, v.size_bytes, v.checksum,
          context.person_name(v.created_by) AS created_by, v.created_at"
     };
 }
@@ -154,6 +157,7 @@ pub(crate) fn map_file(row: &PgRow) -> Result<FileRow, ServiceError> {
                         .then(|| row.validated("description"))
                         .transpose()?,
                     mime_type: row.get("mime_type"),
+                    is_text: row.get("is_text"),
                     external_uri: row.get("external_uri"),
                     size_bytes: row.get("size_bytes"),
                     checksum: row.opt_validated("checksum")?,

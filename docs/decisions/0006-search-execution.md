@@ -431,7 +431,8 @@ change no vector, except the tag `no-embed`, which deletes them. Indexing surviv
 See [Decision 0007](0007-stateless-server.md#23-how-does-indexing-recover)
 for recovery rules.
 
-**Which files get a job for their text?** A file of a text type or JSON, up to 2 MB, whose contents myctx stores. It is
+**Which files get a job for their text?** A file of a text type, up to 2 MB, whose contents myctx stores. JSON, XML and
+YAML are text types too (`context.is_text_type`). The file is
 not in the archive or the trash and not sensitive. Every other file, such as a PDF, gets none.
 A new version adds the job. So does a file that comes back from the archive or
 the trash, becomes ordinary, moves to another space, or loses the tag `no-embed`.
