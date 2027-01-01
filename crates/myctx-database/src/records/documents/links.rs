@@ -1,13 +1,13 @@
 //! Links between documents.
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_database::access::sharing::{CannotSee, cannot_see};
-use myctx_database::tx::UserTx;
-use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{AuthScope, LinkRelation, RecordKind, RecordLevel, RecordUuid, SpaceName};
 use sqlx::Row;
 
-use crate::Records;
+use crate::access::sharing::{CannotSee, cannot_see};
+use crate::records::Records;
+use crate::tx::UserTx;
+use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 /// Typed directional link row joined with its target/source document metadata.
 #[derive(Debug, Clone)]

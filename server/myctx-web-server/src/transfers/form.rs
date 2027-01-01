@@ -4,8 +4,8 @@ use axum::http::StatusCode;
 use bytes::Bytes;
 use myctx_caller::ServiceError;
 use myctx_console_api::transfers::NewFileDetails;
-use myctx_records::files::place::UploadPlace;
-use myctx_records::quotas::UploadBudget;
+use myctx_database::records::files::place::UploadPlace;
+use myctx_database::records::quotas::UploadBudget;
 use myctx_transfers::security::{
     extract_and_validate_filename, format_bytes, resolve_and_enforce_upload_policy, sniff_mime,
 };

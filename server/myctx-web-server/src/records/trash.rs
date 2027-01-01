@@ -11,8 +11,8 @@ use myctx_console_api::records::{
 };
 use myctx_console_api::{OkResponse, endpoints};
 use myctx_database::access::rights::RecordsToChange;
+use myctx_database::records::trash;
 use myctx_identity::WebSessionUser;
-use myctx_records::trash;
 use myctx_types::{AssistantAction, AuditReason, Sha256Hex};
 
 use super::mutations::{parse_version, reason_or_default, records_to_change};

@@ -16,7 +16,6 @@ myctx-connector-api = { workspace = true }
 myctx-database = { workspace = true }
 myctx-hidden-text = { workspace = true }
 myctx-net-guard = { workspace = true }
-myctx-records = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-secret = { workspace = true }
 myctx-transfers = { workspace = true }

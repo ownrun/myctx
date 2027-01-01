@@ -1,6 +1,6 @@
 use anyhow::{Context as _, Result};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_records::files::place::UploadPlace;
+use myctx_database::records::files::place::UploadPlace;
 use myctx_test_stores::TestS3Fixture;
 use myctx_types::{EffectiveScopes, RecordLevel, RecordUuid, TokenHash, UserId, Username};
 use uuid::Uuid;

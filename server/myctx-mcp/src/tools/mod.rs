@@ -15,8 +15,8 @@ use myctx_connector_host::{ConnectedAccountsHandle, Connections};
 use myctx_database::Database;
 use myctx_database::access::only_selected;
 use myctx_database::access::requests::{RequestAnswer, request_answer};
-use myctx_records::Records;
-use myctx_records::changes::{Changes, ask_action};
+use myctx_database::changes::{Changes, ask_action};
+use myctx_database::records::Records;
 use myctx_search::Search;
 use myctx_transfers::FileTransfers;
 use myctx_types::{

@@ -2,17 +2,17 @@
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::ServiceError;
-use myctx_database::access::sharing::{CannotSee, cannot_see};
-use myctx_database::tx::UserTx;
-use myctx_database::{RowTimestamp, RowValidated, from_sqlx};
 use myctx_sealing::Keys;
 use myctx_types::{
     RecordPrefix, RecordText, RecordUuid, Sha256Hex, SpaceName, UploadFilename, VersionUuid,
 };
 use sqlx::Row;
 
-use crate::files::place::{UploadPlace, current_file, file_to_replace, require_document};
-use crate::texts::{stored_text, text};
+use crate::access::sharing::{CannotSee, cannot_see};
+use crate::records::files::place::{UploadPlace, current_file, file_to_replace, require_document};
+use crate::records::texts::{stored_text, text};
+use crate::tx::UserTx;
+use crate::{RowTimestamp, RowValidated, from_sqlx};
 
 /// A file after an upload.
 #[derive(Debug, Clone)]

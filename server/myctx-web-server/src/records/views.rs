@@ -3,9 +3,9 @@ use myctx_console_api::records::{
     OverdueTrashView, TrashEntryView, TrashResponse, VersionContentsView,
 };
 use myctx_database::access::readers::VersionReaders;
-use myctx_records::documents::history;
-use myctx_records::files::{AttachedTo, FileRow};
-use myctx_records::trash;
+use myctx_database::records::documents::history;
+use myctx_database::records::files::{AttachedTo, FileRow};
+use myctx_database::records::trash;
 use myctx_types::FileStorageKind;
 
 use crate::transfers::preview::classify_preview_kind;

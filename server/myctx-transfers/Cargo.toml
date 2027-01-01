@@ -15,7 +15,6 @@ jiff-sqlx = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-database = { workspace = true }
-myctx-records = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-secret = { workspace = true }
 myctx-types = { workspace = true }

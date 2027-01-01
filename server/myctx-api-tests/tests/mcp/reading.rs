@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use http::StatusCode;
-use myctx_records::files::{load_document_files, load_file_in_tx};
+use myctx_database::records::files::{load_document_files, load_file_in_tx};
 use myctx_search::Search;
 use myctx_search::documents::{
     DocumentSortOrder, SearchDocumentsQuery, catalog, query_search_documents,

@@ -13,8 +13,8 @@ use myctx_console_api::access::{
 use myctx_console_api::endpoints;
 use myctx_database::access::approvals;
 use myctx_database::access::requests::asked_secret;
+use myctx_database::changes;
 use myctx_identity::WebSessionUser;
-use myctx_records::changes;
 use myctx_types::{AskedSecret, AssistantAction, QuestionUuid, RecordUuid};
 
 use super::agents::parse_agent_id;

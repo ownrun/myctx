@@ -1,5 +1,7 @@
 use myctx_caller::{AuthUser, ServiceError};
-use myctx_records::files::place::{FileToReplace, NewFileDetails, PlaceRequest, UploadPlace};
+use myctx_database::records::files::place::{
+    FileToReplace, NewFileDetails, PlaceRequest, UploadPlace,
+};
 use myctx_transfers::{DirectUploadRequest, MintUploadRequest, store_direct_upload};
 use myctx_types::{
     AuditReason, AuthScope, FileStorageKind, RecordPrefix, RecordText, RecordTitle, SpaceName,

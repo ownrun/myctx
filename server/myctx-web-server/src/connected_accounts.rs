@@ -40,8 +40,8 @@ use myctx_console_api::endpoints;
 use myctx_database::access::accounts::{
     AssistantSettings, assistant_settings, set_account_access, set_assistant_account,
 };
+use myctx_database::changes::open_request;
 use myctx_identity::WebSessionUser;
-use myctx_records::changes::open_request;
 use myctx_types::{
     AssistantAction, ConnectedAccountUuid, ConnectorKind, ConnectorSettings, MailChangeState,
     SyncMode, UserId,

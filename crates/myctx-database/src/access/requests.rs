@@ -1,5 +1,5 @@
 //! Changes that an assistant asks the person for: the request, the answer, and the result for the assistant.
-//! `changes` in `myctx-records` shows what would change and makes the change.
+//! `changes` shows what would change and makes the change.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};

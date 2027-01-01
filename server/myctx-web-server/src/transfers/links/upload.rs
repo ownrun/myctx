@@ -9,8 +9,8 @@ use axum::response::{Html, IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use myctx_caller::ServiceError;
-use myctx_records::files::contents::UploadedFileResult;
-use myctx_records::quotas::{UploadBudget, upload_budget};
+use myctx_database::records::files::contents::UploadedFileResult;
+use myctx_database::records::quotas::{UploadBudget, upload_budget};
 use myctx_transfers::{
     FileStore, ReservedUpload, Staged, UploadToken, extract_and_validate_filename, format_bytes,
     resolve_upload_mime,

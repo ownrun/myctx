@@ -3,9 +3,6 @@ use core::fmt;
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_database::access::sharing::{CannotSee, cannot_see_new};
-use myctx_database::tx::UserTx;
-use myctx_database::{RowEntityUuid, RowValidated, from_sqlx};
 use myctx_sealing::Keys;
 use myctx_types::{
     RecordKind, RecordLevel, RecordPrefix, RecordText, RecordTitle, RecordUuid, SpaceName, Tag,
@@ -15,9 +12,12 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::Records;
-use crate::documents::save::{aliases_refused, normalize_search_aliases};
-use crate::texts::{StoredText, key_error};
+use crate::access::sharing::{CannotSee, cannot_see_new};
+use crate::records::Records;
+use crate::records::documents::save::{aliases_refused, normalize_search_aliases};
+use crate::records::texts::{StoredText, key_error};
+use crate::tx::UserTx;
+use crate::{RowEntityUuid, RowValidated, from_sqlx};
 
 /// What a new file can have besides its place, contents and text, like a new document.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

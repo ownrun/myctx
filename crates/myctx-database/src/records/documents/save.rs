@@ -3,9 +3,6 @@
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
-use myctx_database::access::{MemberOrder, load_document_acl_rows};
-use myctx_database::tx::UserTx;
-use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_hidden_text::{first_hidden, without_noise};
 use myctx_sealing::Keys;
 use myctx_types::{
@@ -17,9 +14,12 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
-use crate::Records;
-use crate::documents::archive::{check_edit, lock_record};
-use crate::texts::{StoredText, stored_text};
+use crate::access::{MemberOrder, load_document_acl_rows};
+use crate::records::Records;
+use crate::records::documents::archive::{check_edit, lock_record};
+use crate::records::texts::{StoredText, stored_text};
+use crate::tx::UserTx;
+use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
 /// Fields a save under a key may leave out. An omitted field keeps its stored value.
 #[derive(Debug, Default)]

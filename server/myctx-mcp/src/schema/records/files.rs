@@ -1,5 +1,5 @@
 use jiff::Timestamp;
-use myctx_records::files::{FileContents, FileRow};
+use myctx_database::records::files::{FileContents, FileRow};
 use myctx_secret::SecretText;
 use myctx_types::{AclRole, FileStorageKind, RecordPrefix, RecordText, RecordUuid, Sha256Hex};
 use nutype::nutype;

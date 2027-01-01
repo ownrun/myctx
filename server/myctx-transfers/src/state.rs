@@ -5,7 +5,7 @@ use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_caller::ServiceError;
 use myctx_database::db::DbPools;
 use myctx_database::from_sqlx;
-use myctx_records::files::contents::{NewContents, UploadedFileResult};
+use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
 use myctx_sealing::Keys;
 use myctx_secret::SecretText;
 use myctx_types::RecordText;

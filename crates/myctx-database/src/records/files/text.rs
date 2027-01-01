@@ -1,10 +1,11 @@
 //! The text of files, which is kept for search.
 use myctx_caller::ServiceError;
-use myctx_database::access::approved_files::read_approved_pages;
-use myctx_database::from_sqlx;
-use myctx_database::tx::UserTx;
 use myctx_hidden_text::mark_hidden;
 use myctx_types::{FILE_EXTRACTOR_VERSION, RecordUuid, VersionUuid};
+
+use crate::access::approved_files::read_approved_pages;
+use crate::from_sqlx;
+use crate::tx::UserTx;
 
 /// The limit of `context.record_pages.body`.
 const MAX_PAGE: usize = 2 * 1024 * 1024;
