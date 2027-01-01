@@ -16,7 +16,7 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use myctx_connector_api::{
     Answer, Approval, Connection, Connector, ConnectorError, Login, PasswordItem, PasswordItemKind,
     PasswordList, Passwords, Reason, Revealed, RevealedSecret, SavedDraft, SecretInfo, Settings,
-    SignIn, Started, Tested, Usernames, WantedSecret, Wording,
+    SignIn, Started, Tested, WantedSecret, Wording,
 };
 use myctx_connector_bitwarden::BitwardenConnector;
 use myctx_connector_host::Connectors;
@@ -155,8 +155,16 @@ impl Connector for MockBitwarden {
         self.0.explain(err)
     }
 
-    fn usernames(&self) -> Option<&dyn Usernames> {
-        self.0.usernames()
+    fn has_username(&self) -> bool {
+        self.0.has_username()
+    }
+
+    fn username(&self, login: &Login) -> Result<Option<String>, ConnectorError> {
+        self.0.username(login)
+    }
+
+    fn rename(&self, login: &Login, username: &str) -> Result<Login, ConnectorError> {
+        self.0.rename(login, username)
     }
 
     fn passwords(&self) -> Option<&dyn Passwords> {
@@ -198,7 +206,7 @@ impl Passwords for MockBitwarden {
             static CINEMA_IS_SLOW: AtomicBool = AtomicBool::new(true);
             PHONE_POLLS.fetch_add(1, Ordering::Relaxed);
             let item = wanted(sign_in)?.map(|(item, _)| item);
-            let account = self.0.name(connection.login)?;
+            let account = self.0.username(connection.login)?.unwrap_or_default();
             let is_first = match item {
                 Some(SLOW_ONCE) => SCHOOL_IS_SLOW.swap(false, Ordering::Relaxed),
                 Some(NO_THEN_NOTHING) => CINEMA_IS_SLOW.swap(false, Ordering::Relaxed),
@@ -227,7 +235,7 @@ impl Passwords for MockBitwarden {
         Box::pin(async move {
             assert_eq!(wanted(&sign_in)?, None);
             static FIRST_LIST: AtomicBool = AtomicBool::new(true);
-            if self.0.name(connection.login)? == "slow-list@example.com"
+            if self.0.username(connection.login)?.as_deref() == Some("slow-list@example.com")
                 && FIRST_LIST.swap(false, Ordering::Relaxed)
             {
                 wait_in_slow_call().await;

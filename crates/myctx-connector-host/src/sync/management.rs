@@ -84,10 +84,11 @@ impl ConnectedAccountSyncEngine {
         connected_account: &ConnectedAccountRecord,
     ) -> Result<Option<String>, ConnectedAccountError> {
         let system = self.system(connected_account.kind)?;
-        if system.usernames().is_none() {
+        if !system.has_username() {
             return Ok(None);
         }
-        accounts::username_of(system, &open_login(connected_account, &self.keys)?)
+        let login = open_login(connected_account, &self.keys)?;
+        Ok(system.username(&login)?)
     }
 
     /// A disabled connected account may still be tested before it is re-enabled.

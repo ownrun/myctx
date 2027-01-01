@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use myctx_connector_api::{
     self as api, Approval, Connection, Connector, ConnectorError, Failure, Login as SavedLogin,
-    PasswordList, Passwords, Reason, Revealed, Settings, Tested, Usernames, WantedSecret, Wording,
+    PasswordList, Passwords, Reason, Revealed, Settings, Tested, WantedSecret, Wording,
 };
 use myctx_net_guard::{ConnectError, Host, ServerAddress};
 use myctx_types::{
@@ -119,28 +119,26 @@ impl Connector for BitwardenConnector {
         }
     }
 
-    fn usernames(&self) -> Option<&dyn Usernames> {
-        Some(self)
+    fn has_username(&self) -> bool {
+        true
     }
 
-    fn passwords(&self) -> Option<&dyn Passwords> {
-        Some(self)
-    }
-}
-
-impl Usernames for BitwardenConnector {
-    fn name(&self, login: &SavedLogin) -> Result<String, ConnectorError> {
-        Ok(login.read::<ApiKey>()?.email.clone())
+    fn username(&self, login: &SavedLogin) -> Result<Option<String>, ConnectorError> {
+        Ok(Some(login.read::<ApiKey>()?.email.clone()))
     }
 
     /// An API key belongs to one account.
-    fn rename(&self, login: &SavedLogin, name: &str) -> Result<SavedLogin, ConnectorError> {
-        if name.trim().to_lowercase() != self.name(login)? {
+    fn rename(&self, login: &SavedLogin, username: &str) -> Result<SavedLogin, ConnectorError> {
+        if username.trim().to_lowercase() != login.read::<ApiKey>()?.email {
             return Err(ConnectorError::Invalid(
                 "Enter the API key again for another email address.".to_owned(),
             ));
         }
         Ok(login.clone())
+    }
+
+    fn passwords(&self) -> Option<&dyn Passwords> {
+        Some(self)
     }
 }
 
@@ -311,7 +309,10 @@ mod tests {
         assert_eq!(str::from_utf8(saved.as_json())?, expected);
         let again = BitwardenConnector.check_login(&saved)?;
         assert_eq!(again.as_json(), saved.as_json());
-        assert_eq!(BitwardenConnector.name(&saved)?, "alice@example.com");
+        assert_eq!(
+            BitwardenConnector.username(&saved)?.as_deref(),
+            Some("alice@example.com")
+        );
         let other: ApiKey = BitwardenConnector
             .check_login(&entered("alice@example.com"))?
             .read()?;
