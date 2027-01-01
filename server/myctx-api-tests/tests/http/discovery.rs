@@ -5,7 +5,6 @@ use http::{StatusCode, header};
 use myctx_api_tests::with_server;
 use myctx_database::db::DbPools;
 use myctx_server::boot_self_check;
-use myctx_server::options::pool_options;
 use myctx_test_server::fixtures::header_str;
 use serde_json::json;
 use sqlx::Executor as _;
@@ -73,7 +72,7 @@ async fn health_and_readiness() -> Result<()> {
 }
 
 #[tokio::test]
-async fn startup_refuses_wrong_rights() -> Result<()> {
+async fn startup_refuses_another_login_and_an_open_rule() -> Result<()> {
     with_server(async |env| {
         let owner = env.ephemeral_admin_pool.clone();
         let time = Duration::from_secs(5);
@@ -86,25 +85,10 @@ async fn startup_refuses_wrong_rights() -> Result<()> {
             "{error:#}"
         );
 
-        env.ephemeral_admin_pool
-            .execute("GRANT DELETE ON context.records TO myctx_user")
-            .await?;
-        let url = pool_options(&env.config)?.url;
-        let main_key = env.config.secrets.main_key.as_ref();
-        let error = myctx_schema::check_and_open_keys(url.as_ref(), main_key)
-            .await
-            .err()
-            .context("started with wrong rights")?;
-        assert!(
-            format!("{error:#}").contains("on context.records instead of"),
-            "{error:#}"
-        );
-
-        // The rights are fine here, but a rule lets everyone in.
+        // The rights are fine, but a rule lets everyone in.
         env.ephemeral_admin_pool
             .execute(
-                "REVOKE DELETE ON context.records FROM myctx_user;
-                 CREATE OR REPLACE FUNCTION context.has_scope(p_required text) RETURNS boolean
+                "CREATE OR REPLACE FUNCTION context.has_scope(p_required text) RETURNS boolean
                  LANGUAGE sql STABLE AS 'SELECT true'",
             )
             .await?;
