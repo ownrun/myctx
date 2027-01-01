@@ -16,7 +16,7 @@ The recovery key is the new one of this page. The restore key is the old one of 
 
 ### 2.1 Which key opens what
 
-**With an encrypted config,** myctx waits after each start until somebody brings the main key:
+**With an encrypted config,** the main key comes from outside after each start:
 
 ```mermaid
 flowchart LR
@@ -70,8 +70,6 @@ flowchart LR
 | Database key | Sensitive records and logins of accounts | myctx, while it runs. Only with such data | **They are lost** |
 | Store key, the private key of a store | The files of that store. Their own keys stay sealed in the store | myctx, while it runs. Only with such a store | **They are lost** |
 
-**The database keeps the ID of its key, but not the key.** The server and each command compare it at the start, and refuse a wrong or a missing key. Nothing makes a new key for a database that has an ID.
-
 ### 2.2 The config
 
 ```toml
@@ -86,7 +84,7 @@ host = "deepinfra"
 token = "made-up-token"        # plain text stays allowed
 
 [secrets]
-wait_for_key_in = "/run/myctx"
+main_key_from = "unlock"
 encrypted = """
 -----BEGIN AGE ENCRYPTED FILE-----
 ...
@@ -104,11 +102,49 @@ server.database_key = "made-up-key"
 - **Each setting is sensitive or not, by its type in the code.** A sensitive one has its value or `{ encrypted = true }`.
 - **For sensitive values in plain text, myctx logs one warning at each start,** with or without a main key. It names the settings and never a value.
 - **The database key and the store keys are never plain text in `config.toml`.** That is an error, because a backup has this file beside the data.
-- **An encrypted part without a main key is an error,** unless `wait_for_key_in` is set. Only then the server and the worker wait. Commands never wait.
 - **The marks and the list must match exactly.** An entry in a list of settings has its `id` in the name, such as `auth.providers.login.client_secret`.
 - **To encrypt the list, the public parts of the two keys are enough:** `age -a -r MAIN -r RECOVERY list.toml`.
 
-### 2.3 The way of the main key
+**`main_key_from` says where the main key comes from.** Beside an encrypted part, it must be there.
+
+| `main_key_from` | Who brings the key | If it is not there |
+| --- | --- | --- |
+| `"unlock"` | A person or another machine, with `myctx unlock` | myctx waits |
+| `"systemd"` | systemd, as the credential `main_key`, for example from a TPM | myctx stops |
+
+Commands such as `myctx doctor` never wait. They take the key from `--main-key-file`, which can be `/dev/stdin`.
+
+### 2.3 What happens at the start
+
+```mermaid
+flowchart TD
+    accTitle: The start of the server or the worker
+    accDescr: myctx reads the config and warns about sensitive values in plain text. With an encrypted part, main_key_from decides if it waits for the key or reads it from systemd. It opens the encrypted part and forgets the main key. Then it connects to the database and compares the ID of the database key. It runs only if both are the same.
+    A["Read config.toml.<br/>Warn about secrets in plain text"] --> B{"Encrypted?"}
+    B -- "no" --> K["Wait for<br/>the database"]
+    B -- "yes" --> M{"main_key_from"}
+    M -- "unlock" --> U["Wait for<br/>the main key"]
+    M -- "systemd" --> T["Read the main key"]
+    M -- "missing" --> X["Stop and<br/>say why"]
+    U -- "right key" --> O["Open the config,<br/>forget the main key"]
+    U -- "wrong key" --> U
+    T -- "right key" --> O
+    T -- "wrong or missing" --> X
+    O --> K
+    K --> I{"Same key ID?"}
+    I -- "yes, or there<br/>is no key at all" --> R["Run"]
+    I -- "no" --> X
+    classDef key fill:#dbeafe,stroke:#1d4ed8,color:#111827
+    classDef stop fill:#fee2e2,stroke:#b91c1c,color:#111827
+    classDef data fill:#dcfce7,stroke:#15803d,color:#111827
+    class U,T,O key
+    class X stop
+    class R data
+```
+
+A key is right if it opens the encrypted part, and the list in it fits the settings. [Below](#key-id) is how the key ID works.
+
+### 2.4 How `myctx unlock` brings the key
 
 ```mermaid
 sequenceDiagram
@@ -133,12 +169,11 @@ sequenceDiagram
 
 A person can do the same by hand: `ssh server myctx unlock < key`.
 
-- **`myctx unlock` writes no file.** It sends the key to a Unix socket in `/run/myctx`, or in another folder that an option names. myctx listens there only while it waits.
+- **`myctx unlock` writes no file.** It sends the key to a Unix socket in `/run/myctx`. myctx listens there only while it waits.
 - **The SSH login of the other machine can only run `myctx unlock`.** So it cannot read `config.toml` or reach the database.
 - **The script on the other machine gives no key to a server that was away for too long,** until a person agrees. Somebody may have taken it.
-- **With a TPM,** systemd can give the main key as the file that `MYCTX_MAIN_KEY_FILE` names, without `wait_for_key_in`. Both together are an error, so that a forgotten file does not end the waiting.
 
-### 2.4 The states of the server and the worker
+### 2.5 The states of the server and the worker
 
 ```mermaid
 stateDiagram-v2
@@ -157,7 +192,85 @@ stateDiagram-v2
 | Starting | Has forgotten the main key. Waits for the database, without a limit | The same |
 | Running | Works as usual | Works as usual |
 
+With `main_key_from = "systemd"` or a plain config, there is no waiting for a key.
+
 **In one process,** `myctx serve --with-worker`, both have the same state and need one key. **As two processes, each has its own state,** and `myctx unlock` gives the key to all that wait. If only the worker waits, people can work, but syncs and semantic search are behind. If only the server waits, nobody can use myctx.
+
+<a name="key-id"></a>
+
+### 2.6 How the database key is used
+
+**The database remembers which key is its own, but not the key.** It has an ID that myctx calculates from the key. Nobody can calculate the key from the ID.
+
+```mermaid
+sequenceDiagram
+    accTitle: How the database key is used
+    accDescr: The setup saves the ID of the key in the database once. At each start the server compares it. When somebody saves a sensitive text, the server encrypts it and saves it with the ID. When somebody reads it, the server compares the ID and opens the text.
+    participant P as Person
+    participant S as Server
+    participant D as Database
+    Note over S,D: Setup, once
+    S->>D: ID of the key
+    Note over S,D: Each start
+    D-->>S: ID
+    S->>S: Same as the ID of our key?<br/>Otherwise stop
+    Note over P,D: Save
+    P->>S: Sensitive text
+    S->>S: Encrypt with the database key
+    S->>D: ID and encrypted text
+    Note over P,D: Read
+    D-->>S: ID and encrypted text
+    S->>S: Compare the ID, open
+    S-->>P: Sensitive text
+```
+
+- **The setup is `myctx db bootstrap` or `myctx db migrate`.** Nothing makes a new key for a database that has an ID.
+- **So an old config cannot write texts with a wrong key** beside the old ones.
+
+### 2.7 How a store key is used
+
+```mermaid
+flowchart LR
+    accTitle: How a store key is used
+    accDescr: The store key from the config opens the files key, which is sealed in the store. The files key opens the key that each file has of its own, and that opens the file.
+    SK["Store key<br/>in the config"] --> G["Files key<br/>sealed in the store"] --> K["Key of one file<br/>sealed in the store"] --> F["File"]
+    classDef key fill:#dbeafe,stroke:#1d4ed8,color:#111827
+    classDef stop fill:#fee2e2,stroke:#b91c1c,color:#111827
+    classDef data fill:#dcfce7,stroke:#15803d,color:#111827
+    class SK,G,K key
+    class F data
+```
+
+This is as today. Only the store key is now in the config.
+
+<a name="replace"></a>
+
+### 2.8 Replacing a key
+
+| Key | How |
+| --- | --- |
+| Main key or recovery key | Encrypt the list for the new one. The data does not change |
+| Store key | Seal the files key again, as today |
+| Database key | Encrypt all sensitive data again, as below |
+
+```mermaid
+sequenceDiagram
+    accTitle: How a person replaces the database key
+    accDescr: The person stops myctx, makes a new key and puts it into the config. The command gets the old key from its input. In one transaction it opens all values with the old key, encrypts them with the new one and saves the new ID. Then the person starts myctx and makes a new backup.
+    participant P as Person
+    participant M as Command
+    participant D as Database
+    P->>P: Stop myctx, put a new key<br/>into the config
+    P->>M: Old key
+    M->>D: Begin
+    M->>D: Open each value with the old key,<br/>encrypt it with the new one
+    M->>D: Save the new ID, refuse values of the old key
+    M->>D: Commit
+    M-->>P: Done
+    P->>P: Start myctx,<br/>make a new backup
+```
+
+The command is `myctx db key replace-data-key`. With a plain config, the new key goes into the key file or the variable. If the connection breaks at the end, the ID in the database says which key holds.
 
 ## 3. What it protects
 
@@ -201,7 +314,6 @@ With a plain config, the disk also opens everything that is on it.
 A new recovery key does not open older backups.
 
 - **Sensitive records are off until a person proves that they can recover them.** They run one command with the recovery key, or with their copy of the database key if the config is plain. It opens the config, compares the ID and turns them on. This checks more than today. A database that already has such records keeps them on.
-- **To replace the database key, myctx is stopped,** and all changes in one transaction, as in [0019](0019-standalone-files.md#new-data-key). The config or the key file has the new key already, and the command reads the old one from its input. If the connection breaks at the end, the ID in the database says which one holds.
 - **If the main key leaks together with a copy of the config,** all in the list has to change.
 - **Without the other machine, myctx stays down after a restart** until a person brings the main key.
 - **The daily clean-up and updates need a key or the login of the owner too.** 0019 refused to let the worker clean up, so this needs a decision of its own.
@@ -209,17 +321,36 @@ A new recovery key does not open older backups.
 
 ## 6. Building it
 
-1. The encrypted part. Commands such as `doctor` take the main key from `MYCTX_MAIN_KEY_FILE=/dev/stdin`.
+1. The encrypted part. It has `--main-key-file` for commands.
 2. Waiting and `myctx unlock`.
-3. The database key, which is the data key of today. The data stays as it is.
-   - **Containers with a plain config move alone.** `myctx db bootstrap` opens the sealed key with the old main key, writes the database key into the same volume, reads it again and compares the ID. A new installation makes its database key there.
-   - **Elsewhere a person moves it.** A command shows the key, also with the restore key if the main key is lost. It goes into the encrypted part, `MYCTX_DATABASE_KEY` or `MYCTX_DATABASE_KEY_FILE`.
-   - **The sealed key stays in the database** until a later command removes it. So a crash or the way back to the old version loses nothing.
-   - **After that, `MYCTX_MAIN_KEY` or its file without an encrypted part is an error** that says the next step.
-   - **`backup-manifest` refuses a database key inside a store,** as it does for the main key today.
+3. The database key, which is the data key of today. [Below](#move) is how it moves.
 4. The store keys, which is step 5 of 0024. Each store seals the keys of its files again, without the old main key and the restore key.
 5. The clean-up and updates, after their own decision.
 6. The guide, with a script for the other machine, containers, restoring, swap and the TPM. myctx may refuse the key file of systemd today, because of its mode.
+
+<a name="move"></a>
+
+**How the key of today moves.** Today it is sealed in the database, and the old main key opens it. The data stays as it is.
+
+```mermaid
+flowchart LR
+    accTitle: How the key of today moves
+    accDescr: The old main key or the restore key opens the key that is sealed in the database. With containers and a plain config, the setup writes it into the volume for keys by itself. Elsewhere a command shows it, and a person puts it into the encrypted part or a variable. Then the setup reads it again, compares the ID and saves the ID in the database.
+    O["Old main key<br/>or restore key"] --> S["Key of today,<br/>sealed in the database"]
+    S -- "containers with a plain config:<br/>db bootstrap does it alone" --> V["File in the<br/>volume for keys"]
+    S -- "elsewhere: a command<br/>shows it to a person" --> C["Encrypted part,<br/>file or variable"]
+    V --> I["Read it again,<br/>save its ID"]
+    C --> I
+    classDef key fill:#dbeafe,stroke:#1d4ed8,color:#111827
+    classDef stop fill:#fee2e2,stroke:#b91c1c,color:#111827
+    classDef data fill:#dcfce7,stroke:#15803d,color:#111827
+    class O,S,V,C key
+    class I data
+```
+
+- **The sealed key stays in the database** until a later command removes it. So a crash or the way back to the old version loses nothing.
+- **An old Compose file still sets `MYCTX_MAIN_KEY_FILE`.** The server then takes the new file beside it and logs a warning. In all other cases the old variables are an error that says the next step.
+- **Without an encrypted part, the key comes from** `MYCTX_DATABASE_KEY` or `MYCTX_DATABASE_KEY_FILE`. `backup-manifest` refuses such a file inside a store, as it does for the main key today.
 
 **Backups from before step 3** open with the main key and the restore key of their time. So keep both as long as you keep such backups.
 
