@@ -1,13 +1,9 @@
-use std::time::Duration;
-
-use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};
 use myctx_connector_api::{Connector, Login};
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
     insert_connected_account_audit_in_tx,
 };
-use myctx_database::db::DbPools;
 use myctx_database::records::texts::RowSealed as _;
 use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, answer_for_constraint, from_sqlx};
 use myctx_sealing::Keys;
@@ -23,7 +19,6 @@ use crate::error::service_error;
 use crate::store::types::{ConnectedAccountChange, ConnectedAccountRecord, LoginChange};
 use crate::{Connections, Connectors};
 
-pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
 /// For the ID of a person, so that two new connected accounts cannot both be the last one that is allowed.
 const CONNECTED_ACCOUNT_QUOTA_LOCK: i64 = 0x6c63_7371;
 
@@ -106,33 +101,6 @@ pub async fn get_user_connected_account(
     row.as_ref()
         .map(|row| parse_connected_account_row(systems, row))
         .transpose()
-}
-
-/// An enabled connected account of an enabled person.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct SyncTarget {
-    pub(crate) connected_account_id: ConnectedAccountUuid,
-    pub(crate) owner_user_id: UserId,
-}
-
-/// Connected accounts of all people, the longest overdue first.
-pub(crate) async fn list_connected_accounts_to_sync(
-    pools: &DbPools,
-) -> Result<Vec<SyncTarget>, ServiceError> {
-    let rows = sqlx::query(
-        "SELECT connected_account_id, owner_user_id FROM ingest.connected_accounts_to_sync()",
-    )
-    .fetch_all(pools.system())
-    .await
-    .map_err(from_sqlx)?;
-    rows.into_iter()
-        .map(|row| {
-            Ok(SyncTarget {
-                connected_account_id: row.entity_uuid("connected_account_id")?,
-                owner_user_id: row.entity_uuid("owner_user_id")?,
-            })
-        })
-        .collect()
 }
 
 /// The answer to a change that gives two connected accounts of a person the same name.
@@ -507,89 +475,4 @@ pub async fn delete_connected_account_with_audit(
 
     tx.commit().await?;
     Ok(true)
-}
-
-/// Compute exponential retry backoff after a failed sync attempt:
-/// `base_poll * 2^(min(consecutive_errors, 6))`, capped at 6 hours (`21_600` seconds).
-pub fn compute_error_backoff(base_poll: Duration, consecutive_errors: i16) -> Duration {
-    let base = base_poll.clamp(Duration::from_secs(60), Duration::from_secs(86_400));
-    let shift = u32::try_from(consecutive_errors.max(0)).unwrap_or(0).min(6);
-    base.saturating_mul(1u32 << shift).min(MAX_ERROR_BACKOFF)
-}
-
-pub async fn record_sync_success(
-    pools: &DbPools,
-    caller: &Caller,
-    connected_account: &ConnectedAccountRecord,
-    imported_count: u32,
-) -> Result<(), ServiceError> {
-    let interval_secs = connected_account
-        .settings
-        .sync_every
-        .clamp(Duration::from_secs(60), Duration::from_secs(86_400))
-        .as_secs() as f64;
-    let mut tx = pools.begin_write_tx(caller).await?;
-    let updated = sqlx::query(
-        "UPDATE ingest.connected_accounts
-         SET last_sync_at = now(),
-             last_success_at = now(),
-             next_sync_at = now() + make_interval(secs => $3),
-             last_sync_count = $2,
-             consecutive_errors = 0,
-             last_error = NULL,
-             updated_at = now()
-         WHERE id = $1 AND enabled AND updated_at=$4",
-    )
-    .bind(connected_account.id.as_uuid())
-    .bind(i32::try_from(imported_count).unwrap_or(i32::MAX))
-    .bind(interval_secs)
-    .bind(connected_account.updated_at.to_sqlx())
-    .execute(&mut *tx)
-    .await
-    .map_err(from_sqlx)?;
-    tx.commit().await?;
-    require_current_connected_account(updated.rows_affected() == 1)
-}
-
-pub async fn record_sync_error(
-    pools: &DbPools,
-    caller: &Caller,
-    connected_account: &ConnectedAccountRecord,
-    error_message: &str,
-) -> Result<(), ServiceError> {
-    let bounded: String = error_message.chars().take(500).collect();
-    let backoff_secs = compute_error_backoff(
-        connected_account.settings.sync_every,
-        connected_account.consecutive_errors,
-    )
-    .as_secs() as f64;
-    let mut tx = pools.begin_write_tx(caller).await?;
-    let updated = sqlx::query(
-        "UPDATE ingest.connected_accounts
-         SET last_sync_at = now(),
-             next_sync_at = now() + make_interval(secs => $3),
-             consecutive_errors = LEAST(32767, consecutive_errors + 1)::smallint,
-             last_error = $2,
-             updated_at = now()
-         WHERE id = $1 AND enabled AND updated_at=$4",
-    )
-    .bind(connected_account.id.as_uuid())
-    .bind(bounded)
-    .bind(backoff_secs)
-    .bind(connected_account.updated_at.to_sqlx())
-    .execute(&mut *tx)
-    .await
-    .map_err(from_sqlx)?;
-    tx.commit().await?;
-    require_current_connected_account(updated.rows_affected() == 1)
-}
-
-pub(super) fn require_current_connected_account(current: bool) -> Result<(), ServiceError> {
-    if current {
-        Ok(())
-    } else {
-        Err(ServiceError::Conflict(
-            "The connected account changed during sync. Reload it.".into(),
-        ))
-    }
 }

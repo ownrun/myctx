@@ -1143,28 +1143,33 @@ fn alice(env: &TestServer) -> Caller {
 }
 
 async fn check_cursor_conflicts(env: &TestServer, connected_account_id: Uuid) -> Result<()> {
-    use myctx_connector_host::store::{get_place, save_place};
+    use myctx_database::Database;
+    use myctx_database::connected_accounts::syncs::{get_place, save_place};
     use myctx_types::SyncPart;
     let connected_account_uuid =
         myctx_types::ConnectedAccountUuid::from_non_nil(connected_account_id)?;
-    let (pools, ctx) = (&env.pools, &alice(env));
+    let (database, ctx) = (
+        &Database::new(env.pools.clone(), env.keys.clone(), 3),
+        &alice(env),
+    );
     let connected_account = get_user_connected_account(
-        &Connections::new(pools.clone(), env.keys.clone(), mock_connectors()),
+        &Connections::new(env.pools.clone(), env.keys.clone(), mock_connectors()),
         ctx,
         connected_account_uuid,
     )
     .await?
-    .context("new mailbox")?;
+    .context("new mailbox")?
+    .revision();
     let part = SyncPart::try_new("test-folder")?;
     let place = |validity: u32, uid: u32| json!({"uidvalidity": validity, "last_uid": uid});
     let (first, next) = (place(5, 17), place(6, 1));
-    save_place(pools, ctx, &connected_account, &part, None, &first).await?;
-    save_place(pools, ctx, &connected_account, &part, Some(&first), &next).await?;
+    save_place(database, ctx, connected_account, &part, None, &first).await?;
+    save_place(database, ctx, connected_account, &part, Some(&first), &next).await?;
     assert!(
         save_place(
-            pools,
+            database,
             ctx,
-            &connected_account,
+            connected_account,
             &part,
             Some(&first),
             &place(5, 18)
@@ -1173,7 +1178,7 @@ async fn check_cursor_conflicts(env: &TestServer, connected_account_id: Uuid) ->
         .is_err()
     );
     assert_eq!(
-        get_place(pools, ctx, connected_account_uuid, &part).await?,
+        get_place(database, ctx, connected_account_uuid, &part).await?,
         Some(next)
     );
     // Simulate a connected account reset on another replica, including losing the cursor.
@@ -1187,12 +1192,12 @@ async fn check_cursor_conflicts(env: &TestServer, connected_account_id: Uuid) ->
         .execute(&env.ephemeral_admin_pool)
         .await?;
     assert!(
-        save_place(pools, ctx, &connected_account, &part, None, &place(5, 19))
+        save_place(database, ctx, connected_account, &part, None, &place(5, 19))
             .await
             .is_err()
     );
     assert!(
-        get_place(pools, ctx, connected_account_uuid, &part)
+        get_place(database, ctx, connected_account_uuid, &part)
             .await?
             .is_none()
     );

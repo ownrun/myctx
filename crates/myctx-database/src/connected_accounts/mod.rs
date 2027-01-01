@@ -8,6 +8,7 @@
 pub mod assistants;
 pub mod audit;
 pub mod drafts;
+pub mod syncs;
 pub mod triage;
 
 use myctx_caller::ServiceError;

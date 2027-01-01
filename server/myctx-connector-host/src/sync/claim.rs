@@ -1,12 +1,10 @@
 use std::time::Duration;
 
-use jiff::Timestamp;
 use myctx_caller::ServiceError;
 use myctx_connector_api::FIND_NEW_TIMEOUT;
+use myctx_database::connected_accounts::syncs::{AccountRevision, claim_sync, release_sync};
 use myctx_database::db::DbPools;
-use myctx_database::{RowEntityUuid as _, RowTimestamp as _, from_sqlx};
 use myctx_types::{ConnectedAccountUuid, UserId};
-use sqlx::Row as _;
 use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 use uuid::Uuid;
@@ -30,10 +28,9 @@ pub(super) struct SyncClaim {
     claims: SyncClaims,
     /// `None` once it is given back.
     ticket: Option<Uuid>,
-    pub(super) account: ConnectedAccountUuid,
+    /// Right after the claim.
+    pub(super) account: AccountRevision,
     pub(super) owner: UserId,
-    /// Of the connected account, right after the claim.
-    pub(super) revision: Timestamp,
     _open: TaskTrackerToken,
 }
 
@@ -64,26 +61,14 @@ impl SyncClaims {
         self,
         account: Option<ConnectedAccountUuid>,
     ) -> Result<Option<SyncClaim>, ServiceError> {
-        let seconds = seconds(CLAIM_TIME)?;
-        let row = sqlx::query(
-            "SELECT ticket, connected_account_id, owner_user_id, revision FROM ingest.claim_sync($1, $2)",
-        )
-        .bind(seconds)
-        .bind(account.map(|id| id.as_uuid()))
-        .fetch_optional(self.pools.system())
-        .await
-        .map_err(from_sqlx)?;
-        row.map(|row| {
-            Ok(SyncClaim {
-                ticket: Some(row.get("ticket")),
-                account: row.entity_uuid("connected_account_id")?,
-                owner: row.entity_uuid("owner_user_id")?,
-                revision: row.timestamp("revision"),
-                _open: self.open.token(),
-                claims: self,
-            })
-        })
-        .transpose()
+        let claimed = claim_sync(&self.pools, account, CLAIM_TIME).await?;
+        Ok(claimed.map(|claimed| SyncClaim {
+            ticket: Some(claimed.ticket),
+            account: claimed.account,
+            owner: claimed.owner_user_id,
+            _open: self.open.token(),
+            claims: self,
+        }))
     }
 
     /// Wait until the claims of dropped syncs are given back.
@@ -98,22 +83,10 @@ impl SyncClaims {
     }
 
     async fn give_back(&self, ticket: Uuid, again_in: Option<Duration>) {
-        let released = async {
-            sqlx::query("SELECT ingest.release_sync($1, $2)")
-                .bind(ticket)
-                .bind(again_in.map(seconds).transpose()?)
-                .execute(self.pools.system())
-                .await
-                .map_err(from_sqlx)
-        };
-        if let Err(error) = released.await {
+        if let Err(error) = release_sync(&self.pools, ticket, again_in).await {
             tracing::warn!(%error, "could not release the claim of a sync, so it will run out");
         }
     }
-}
-
-fn seconds(time: Duration) -> Result<i32, ServiceError> {
-    i32::try_from(time.as_secs()).map_err(|err| ServiceError::Internal(err.into()))
 }
 
 impl SyncClaim {
@@ -184,7 +157,7 @@ mod tests {
                 .await
                 .context("waited for another worker")??;
             let second = second.context("the other account is free")?;
-            assert_ne!(second.account.as_uuid(), first);
+            assert_ne!(second.account.id.as_uuid(), first);
             assert!(third.is_none());
             other.rollback().await?;
             drop(second);

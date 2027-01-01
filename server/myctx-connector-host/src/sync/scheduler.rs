@@ -9,6 +9,10 @@ use myctx_database::auth::users::find_enabled_user;
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditAction, ConnectedAccountAuditActor,
 };
+use myctx_database::connected_accounts::syncs::{
+    SyncTarget, get_place, list_connected_accounts_to_sync, record_sync_error, record_sync_success,
+    save_place,
+};
 use myctx_database::from_sqlx;
 use myctx_database::records::imports::{add_import, may_add_files};
 use myctx_database::records::quotas::UploadTarget;
@@ -20,10 +24,7 @@ use myctx_types::{
 use serde_json::Value;
 use tokio::sync::{Mutex, watch};
 
-use crate::store::{
-    ConnectedAccountRecord, SyncTarget, get_place, get_user_connected_account,
-    list_connected_accounts_to_sync, record_sync_error, record_sync_success, save_place,
-};
+use crate::store::{ConnectedAccountRecord, get_user_connected_account};
 use crate::sync::claim::{SYNC_TIMEOUT, SyncClaim};
 use crate::sync::import::add_file_contents;
 use crate::sync::types::{SyncAuditContext, SyncOutcome};
@@ -116,7 +117,7 @@ impl ConnectedAccountSyncEngine {
 
     /// Sync it for the worker. The log already has the error.
     async fn sync_claimed(&self, claim: SyncClaim) -> Result<SyncOutcome> {
-        let connected_account_id = claim.account;
+        let connected_account_id = claim.account.id;
         let audit = SyncAuditContext {
             actor: ConnectedAccountAuditActor::Scheduler,
             auth_key_id: None,
@@ -270,11 +271,11 @@ impl ConnectedAccountSyncEngine {
     async fn load_claimed(&self, claim: &SyncClaim) -> Result<ConnectedAccountRecord> {
         let caller = sync_caller(claim.owner)?;
         let connected_account =
-            get_user_connected_account(&self.connections, &caller, claim.account)
+            get_user_connected_account(&self.connections, &caller, claim.account.id)
                 .await?
                 .filter(|s| s.enabled)
                 .context("Connected account is disabled or no longer available")?;
-        if connected_account.updated_at != claim.revision {
+        if connected_account.updated_at != claim.account.updated_at {
             return Err(connected_account_changed().into());
         }
         anyhow::ensure!(
@@ -315,9 +316,10 @@ impl ConnectedAccountSyncEngine {
         match res {
             Ok(outcome) => {
                 record_sync_success(
-                    &self.pools,
+                    &self.database,
                     &caller,
-                    connected_account,
+                    connected_account.revision(),
+                    connected_account.settings.sync_every,
                     outcome.imported_documents,
                 )
                 .await?;
@@ -343,8 +345,15 @@ impl ConnectedAccountSyncEngine {
             Err(err) if is_conflict(&err) => Err(err),
             Err(err) => {
                 let full_err = format!("{err:#}");
-                if let Err(error) =
-                    record_sync_error(&self.pools, &caller, connected_account, &full_err).await
+                if let Err(error) = record_sync_error(
+                    &self.database,
+                    &caller,
+                    connected_account.revision(),
+                    connected_account.settings.sync_every,
+                    connected_account.consecutive_errors,
+                    &full_err,
+                )
+                .await
                 {
                     tracing::warn!(%error, "could not record sync failure");
                 }
@@ -389,7 +398,7 @@ impl ConnectedAccountSyncEngine {
         };
 
         for part in &connected_account.settings.parts {
-            let mut place = get_place(&self.pools, caller, connected_account.id, part)
+            let mut place = get_place(&self.database, caller, connected_account.id, part)
                 .await
                 .map_err(|e| anyhow::anyhow!("failed reading cursor for folder {part:?}: {e}"))?;
             let news = finder.find_new(&connection, part, place.as_ref()).await?;
@@ -461,9 +470,9 @@ impl ConnectedAccountSyncEngine {
     ) -> Result<()> {
         if place.as_ref() != Some(&next) {
             save_place(
-                &self.pools,
+                &self.database,
                 caller,
-                connected_account,
+                connected_account.revision(),
                 part,
                 place.as_ref(),
                 &next,
