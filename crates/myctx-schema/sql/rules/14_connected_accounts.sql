@@ -265,7 +265,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION mcp.take_setup_draft(bytea, uuid) TO myctx_mcp;
 
--- Setup drafts that nobody opened, and requests for a password that nobody answered in time.
+-- Setup drafts that nobody opened, and requests to a phone whose time is over.
 CREATE FUNCTION ingest.prune_expired() RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     DELETE FROM mcp.setup_drafts WHERE digest IN (SELECT digest FROM mcp.setup_drafts
