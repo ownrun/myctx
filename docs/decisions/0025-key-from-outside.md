@@ -24,9 +24,21 @@ A person keeps a copy of the main key offline.
 | 2. Encrypted, and the key is on the server | An encrypted part. `--main-key-file` names the key, for example from systemd | Runs again by itself | A copy of the config. With a TPM also a stolen disk, but not a stolen server |
 | 3. Encrypted, and the key comes from outside | An encrypted part and `unlock_listen` | Waits until somebody sends the key again | A stolen disk and a stolen server |
 
-- **From 1 to 2 or 3:** move the secrets into the encrypted part and restart. The data does not change. Old backups and an old Git history still have the plain secrets, so change the passwords if somebody else can read those.
+- **From 1 to 2 or 3:** move the secrets into the encrypted part, also the database key and the store keys from their files or variables. Delete those files and restart. The data does not change. Old backups and an old Git history still have the plain secrets, so change the passwords if somebody else can read those.
 - **Between 2 and 3:** only the way of the key changes.
 - **Back to 1:** put the secrets back as plain text, and the database key and the store keys into files or variables.
+
+**The options of each way:**
+
+| Option | 1. Plain | 2. Key on the server | 3. Key from outside |
+| --- | --- | --- | --- |
+| Secrets in `config.toml` | The value | `{ encrypted = true }` | `{ encrypted = true }` |
+| `encrypted` in `[secrets]` | Not there | The encrypted list | The encrypted list |
+| Database key | `MYCTX_DATABASE_KEY_FILE` or `MYCTX_DATABASE_KEY` | In the list | In the list |
+| Store keys | `MYCTX_STORE_<NAME>_IDENTITIES_FILE`, as today | In the list | In the list |
+| Main key | None | `--main-key-file` | `unlock_listen` in `[secrets]`. For a separate worker `--unlock-listen` |
+
+For the server and the worker, an encrypted part without a way for the main key is an error, and so are both ways together. Commands such as `myctx doctor` always take `--main-key-file`, also in the third way.
 
 ### 2.1 Which key opens what
 
