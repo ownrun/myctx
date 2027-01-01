@@ -14,7 +14,8 @@ use myctx_console_tests::fixtures::{
 };
 use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
-    AgentId, CallAction, CallUuid, LinkRelation, MailChangeState, RecordKind, RecordUuid, Username,
+    AgentId, CallAction, CallUuid, LinkRelation, MailAddress, MailChangeState, RecordKind,
+    RecordUuid, Username,
 };
 use serde_json::json;
 use tokio::sync::watch;
@@ -355,6 +356,8 @@ async fn archived_mails_move_back() -> Result<()> {
             }
             .to_string(),
         ),
+        to: Vec::new(),
+        cc: Vec::new(),
         state,
         can_move_back,
     };
@@ -365,6 +368,17 @@ async fn archived_mails_move_back() -> Result<()> {
         mail("", MailChangeState::Failed, false),
         mail("Invoice", MailChangeState::Unknown, true),
     ];
+    let mut draft = action(CallAction::DraftMail, Vec::new())?;
+    draft.to = Some("Mail".to_string());
+    draft.mails = vec![ActionMailView {
+        sender: None,
+        to: vec![
+            MailAddress::try_new("bob@example.com")?,
+            MailAddress::try_new("eve@example.com")?,
+        ],
+        cc: vec![MailAddress::try_new("dad@example.com")?],
+        ..mail("Dinner", MailChangeState::Unknown, false)
+    }];
     let path = format!("**/api/actions/{}/move-back", archived.id);
     let moved = Arc::new(AtomicBool::new(false));
     let is_moved = Arc::clone(&moved);
@@ -375,7 +389,7 @@ async fn archived_mails_move_back() -> Result<()> {
             mails.for_each(|mail| mail.can_move_back = false);
         }
         std::future::ready(RouteAction::json(ActionsResponse {
-            actions: vec![action],
+            actions: vec![action, draft.clone()],
             next_cursor: None,
         }))
     })
@@ -406,6 +420,12 @@ async fn archived_mails_move_back() -> Result<()> {
     ] {
         row.get_by_text(text).wait_for().await?;
     }
+    let draft = page
+        .locator(".action-row")
+        .filter_has_text("Tried to save a draft in Mail");
+    let text = draft.inner_text().await?;
+    let expected = "Dinner \u{00B7} to bob@example.com, eve@example.com \u{00B7} copy to dad@example.com (nobody knows if it was saved)";
+    assert!(text.contains(expected), "{text}");
     let text = row.inner_text().await?;
     assert!(!text.contains("No subject \u{00B7}"), "{text}");
     page.screenshots("actions-mails").await?;

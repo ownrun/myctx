@@ -4,7 +4,7 @@
 
 [Operations hub](../operations.md) | [Sensitive notes and files](../sharing.md#vault-access-and-attachments) | [Upgrade](../operations.md#upgrade)
 
-The text of a [sensitive](../sharing.md#sensitive) record and the logins of connected accounts are encrypted in the database, and so are the subject, sender and place of mails that were [moved in a mailbox](../permissions.md#move-mails). For the logins and these mails the server needs one key, the main key, which the container setups make themselves. For sensitive records it also needs a restore key, which you make once.
+The text of a [sensitive](../sharing.md#sensitive) record and the logins of connected accounts are encrypted in the database, and so are the subject, sender and place of mails that were [moved in a mailbox](../permissions.md#move-mails), and the subject and addresses of drafts. For the logins and these mails the server needs one key, the main key, which the container setups make themselves. For sensitive records it also needs a restore key, which you make once.
 
 <a name="what-is-encrypted"></a>
 <a name="1-what-is-encrypted"></a>
@@ -158,7 +158,7 @@ docker compose run --rm -T admin db key reseal --restore-key-file /dev/stdin < r
 2. If it was the restore key, make a new one and set its public part as `MYCTX_RESTORE_RECIPIENT`.
 3. Make a new main key in any case, as in step 1 of [replace the main key](#replace-the-server-key). Keep the old one.
 4. Stop everything that uses the database: the server, the worker, `gc` and backups. In Docker Compose, that is `docker compose stop myctx worker gc`, and in the standalone stack `docker compose stop myctx gc`. The command refuses to start while something is connected. A program with the old key that you forgot cannot save texts or logins afterwards, until you restart it with the new one.
-5. Run the command of step 2 of [replace the main key](#replace-the-server-key) with `replace-data-key` instead of `reseal`. It encrypts all sensitive texts, logins, descriptions of uploads and details of moved mails again, and opens each of them with the new key before it saves. If it stops before the end, nothing has changed and the old keys still work. At the end it shows which keys open the new data key. If a key that leaked is there, start again at step 2. The database needs free space for a second copy of these texts.
+5. Run the command of step 2 of [replace the main key](#replace-the-server-key) with `replace-data-key` instead of `reseal`. It encrypts all sensitive texts, logins, descriptions of uploads and details of moved mails and drafts again, and opens each of them with the new key before it saves. If it stops before the end, nothing has changed and the old keys still work. At the end it shows which keys open the new data key. If a key that leaked is there, start again at step 2. The database needs free space for a second copy of these texts.
 
    **If the connection is lost while it saves,** the error says so. Then either main key can be the right one. Keep both, and ask `myctx db key show` with each of them.
 
@@ -175,7 +175,7 @@ PostgreSQL keeps the old encrypted rows for a while in unused space of its files
 
 - If you have the main key, put it back or set it as `MYCTX_MAIN_KEY`. With Docker Compose from v0.2.0, it is in `secrets/server_key` or in `.env` as `MYCTX_SERVER_KEY`.
 - If you have the restore key, do the steps for a lost main key above.
-- **If you never had a restore key,** only the logins of connected accounts and the details of moved mails are lost. Remove them together with the data key, as the [database owner](../operations.md#run-administration-commands) in `psql` while myctx is stopped. Imported documents and files stay. The next `myctx db migrate` makes new keys, and people connect their accounts again. The commands refuse to do this if something in the database is sensitive. After a restore, do the same if there is a new main key already.
+- **If you never had a restore key,** only the logins of connected accounts and the details of moved mails and drafts are lost. Remove them together with the data key, as the [database owner](../operations.md#run-administration-commands) in `psql` while myctx is stopped. Imported documents and files stay. The next `myctx db migrate` makes new keys, and people connect their accounts again. The commands refuse to do this if something in the database is sensitive. After a restore, do the same if there is a new main key already.
 
   ```sql
   BEGIN;

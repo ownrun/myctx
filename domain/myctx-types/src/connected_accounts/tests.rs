@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use rstest::rstest;
+
 use super::*;
 use crate::error::ValidationError;
 use crate::macros::assert_enum_roundtrip;
@@ -409,4 +411,48 @@ fn a_login_shows_no_secret() {
     };
     let shown = format!("{bitwarden:?}");
     assert!(shown.contains("alice@example.com") && !shown.contains("secret-"));
+}
+
+#[rstest]
+#[case::plain("Alice.Lee+tax@mail.example.com", true)]
+#[case::punycode("alice@xn--mnchen-3ya.example", true)]
+#[case::with_a_name("Alice <alice@example.com>", false)]
+#[case::two("alice@example.com,bob@example.com", false)]
+#[case::two_signs("alice@example.com@evil.example", false)]
+#[case::a_new_header("alice@example.com\r\nBcc: bob@example.com", false)]
+#[case::a_line_break_at_the_end("alice@example.com\n", false)]
+#[case::a_tab("alice@example.com\tbob", false)]
+#[case::hidden("alice@exam\u{200b}ple.com", false)]
+#[case::looks_like_another("\u{0430}lice@example.com", false)]
+#[case::quoted("\"alice\"@example.com", false)]
+#[case::encoded("=?utf-8?q?bob?=@example.com", false)]
+#[case::no_domain("alice@", false)]
+#[case::no_name("@example.com", false)]
+#[case::only_a_name("alice", false)]
+#[case::nothing("", false)]
+fn an_address_of_a_mail_is_only_an_address(#[case] text: &str, #[case] allowed: bool) {
+    assert_eq!(MailAddress::try_new(text).is_ok(), allowed);
+    let long = format!("{}@example.com", "a".repeat(243));
+    assert!(MailAddress::try_new(long).is_err());
+}
+
+#[rstest]
+#[case::any_language(
+    " \u{041f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442}, M\u{fc}ller ",
+    Some("\u{041f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442}, M\u{fc}ller")
+)]
+#[case::a_new_header("Hello\r\nBcc: bob@example.com", None)]
+#[case::one_sign("Hello\nthere", None)]
+#[case::turned_around("Hello \u{202e}there", None)]
+#[case::encoded("=?utf-8?q?Hello?=", None)]
+#[case::encoded_after_noise("=\u{200b}?utf-8?q?Hello?=", None)]
+#[case::nothing(" ", None)]
+fn a_subject_of_a_mail_is_one_line(#[case] text: &str, #[case] expected: Option<&str>) {
+    let subject = MailSubject::try_new(text).ok();
+    assert_eq!(subject.as_ref().map(AsRef::as_ref), expected);
+}
+
+#[test]
+fn no_change_of_a_mail_asks_yet() {
+    assert!(MailAction::VARIANTS.iter().all(|one| !one.asks_first()));
 }

@@ -528,6 +528,7 @@ pub(crate) enum FolderUse {
     Sent,
     /// Trash, spam and drafts.
     LeftOut,
+    Drafts,
 }
 
 impl FolderUse {
@@ -636,7 +637,10 @@ pub(crate) async fn list_folders<S: AsyncRead + AsyncWrite + Unpin + Send + fmt:
     };
     run(session, command, |answer| match answer {
         Response::MailboxData(MailboxDatum::List(folder)) => {
-            let uses = folder.name_attributes.iter().filter_map(FolderUse::of);
+            let attributes = &folder.name_attributes;
+            let drafts = attributes.contains(&NameAttribute::Drafts);
+            let uses = attributes.iter().filter_map(FolderUse::of);
+            let uses = uses.chain(drafts.then_some(FolderUse::Drafts));
             Some((folder.name.to_string(), uses.collect()))
         }
         _ => None,

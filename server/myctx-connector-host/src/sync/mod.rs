@@ -4,6 +4,7 @@ mod feed;
 mod import;
 mod item;
 mod mail_changes;
+mod mail_drafts;
 mod management;
 mod passwords;
 mod scheduler;
@@ -19,6 +20,7 @@ pub use feed::{MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS, NoPage, account_of_cursor
 pub use import::query_connected_account_import_stats;
 pub use item::account_of_item;
 pub use mail_changes::ChangedMail;
+pub use mail_drafts::{DraftFor, DraftOutcome, NewDraft};
 pub use management::TestFailure;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_connector_api::{Connection, Connector, ConnectorError, ItemRef, Items, Limits, Login};

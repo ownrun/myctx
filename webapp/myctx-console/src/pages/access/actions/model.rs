@@ -82,6 +82,11 @@ impl Change {
             CallAction::Unlink => "Removed the link from",
             CallAction::ArchiveMail => return self.moved("Archived", "archive"),
             CallAction::UnarchiveMail => return self.moved("Moved back", "move back"),
+            CallAction::DraftMail => match self.mails.first().map(|mail| mail.state) {
+                Some(MailChangeState::Failed | MailChangeState::Unknown) => "Tried to save a draft",
+                // The details went with the account.
+                Some(MailChangeState::Done) | None => "Saved a draft",
+            },
         }
         .to_string()
     }
@@ -126,7 +131,7 @@ impl Change {
             | CallAction::Archive
             | CallAction::Restore
             | CallAction::Delete => None,
-            CallAction::ArchiveMail | CallAction::UnarchiveMail => to("in"),
+            CallAction::ArchiveMail | CallAction::UnarchiveMail | CallAction::DraftMail => to("in"),
         }
         .unwrap_or_default()
     }
@@ -332,6 +337,8 @@ mod tests {
         let mail = |state, can_move_back| ActionMailView {
             subject: Some("Offer".to_string()),
             sender: None,
+            to: Vec::new(),
+            cc: Vec::new(),
             state,
             can_move_back,
         };
@@ -365,6 +372,22 @@ mod tests {
             (
                 of(CallAction::UnarchiveMail, vec![failed.clone(), failed]),
                 "Tried to move back 2 mails in Gmail",
+                None,
+            ),
+            (
+                of(
+                    CallAction::DraftMail,
+                    vec![mail(MailChangeState::Done, false)],
+                ),
+                "Saved a draft in Gmail",
+                None,
+            ),
+            (
+                of(
+                    CallAction::DraftMail,
+                    vec![mail(MailChangeState::Unknown, false)],
+                ),
+                "Tried to save a draft in Gmail",
                 None,
             ),
         ]

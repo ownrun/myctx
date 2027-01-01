@@ -36,7 +36,7 @@ fn results(answer: &Value) -> Result<Vec<&str>> {
 }
 
 /// What the person sees that assistants did in mailboxes, the latest first.
-async fn entries(alice: &WebClient<'_>) -> Result<Vec<Value>> {
+pub(crate) async fn entries(alice: &WebClient<'_>) -> Result<Vec<Value>> {
     let list = alice.get_json("/api/actions").await?;
     let is_mail = |one: &&Value| {
         one["action"]

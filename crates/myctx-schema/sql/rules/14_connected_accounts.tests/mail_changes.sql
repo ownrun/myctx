@@ -24,7 +24,7 @@ DECLARE
   dad uuid := context.resolve_user_id('m_dad');
   sealed bytea := decode('02' || repeat('00', 48), 'hex');
   mail uuid; foreign_mail uuid; aid text; rev bigint; item record;
-  first uuid := uuidv7(); second uuid := uuidv7(); third uuid := uuidv7(); keys text[];
+  first uuid := uuidv7(); second uuid := uuidv7(); third uuid := uuidv7(); draft uuid := uuidv7(); keys text[];
 BEGIN
   INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login) VALUES (mom, 'Mail', 'imap', '{}', sealed) RETURNING id INTO mail;
   INSERT INTO ingest.connected_accounts (owner_user_id, name, kind, config, login) VALUES (dad, 'Dad', 'imap', '{}', sealed) RETURNING id INTO foreign_mail;
@@ -126,12 +126,22 @@ BEGIN
     'SELECT context.begin_mail_changes(%L, ''unarchive'', ARRAY[%L]::uuid[], %L, ARRAY[%L]::uuid[], ARRAY[%L]::bytea[], 60)',
     mail, uuidv7(), keys[1:1], first, sealed)), 'allowed');
 
+  -- A draft has no import key, and is an entry of its own.
+  PERFORM context.set_account_access(mail, 'allow');
+  PERFORM pg_temp.assistant(mom, 'app');
+  PERFORM set_config('myctx.reason', 'An answer', true);
+  PERFORM context.begin_mail_changes(mail, 'draft', ARRAY[draft], ARRAY[NULL], ARRAY[NULL]::uuid[], ARRAY[sealed], 60);
+  PERFORM context.end_mail_changes(ARRAY[draft], ARRAY['done'], ARRAY[sealed]);
+  PERFORM pg_temp.console(mom);
+  PERFORM pg_temp.same('a draft', (SELECT string_agg(concat_ws(' | ', c.action, c.state, a.action, a.became, a.reason), ', ')
+    FROM ingest.mail_changes c JOIN context.assistant_actions() a USING (call_id) WHERE c.id = draft), 'draft | done | draft_mail | Mail | An answer');
+
   -- After 90 days the details go, and the entry stays.
   RESET ROLE;
-  UPDATE ingest.mail_changes SET changed_at = now() - CASE id WHEN first THEN interval '91 days' ELSE interval '89 days' END;
+  UPDATE ingest.mail_changes SET changed_at = now() - CASE WHEN id IN (first, draft) THEN interval '91 days' ELSE interval '89 days' END;
   PERFORM context.purge_trash();
-  PERFORM pg_temp.same('after 90 days', pg_temp.changes(), 'archive done empty, archive unknown, unarchive unknown by the person');
-  PERFORM pg_temp.same('and the keys', (SELECT string_agg((external_key IS NULL)::text, ', ' ORDER BY id) FROM ingest.mail_changes), 'true, false, false');
+  PERFORM pg_temp.same('after 90 days', pg_temp.changes(), 'archive done empty, archive unknown, unarchive unknown by the person, draft done empty');
+  PERFORM pg_temp.same('and the keys', (SELECT string_agg((external_key IS NULL)::text, ', ' ORDER BY id) FROM ingest.mail_changes), 'true, false, false, true');
 END;
 $$;
 ROLLBACK;

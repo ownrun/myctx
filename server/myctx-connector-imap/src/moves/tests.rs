@@ -254,7 +254,7 @@ type Found = Result<Vec<Result<MovableMail, ConnectorError>>, ConnectorError>;
 
 async fn find(
     server: FakeServer,
-    action: MailAction,
+    action: MoveAction,
     mails: &[WantedMail],
 ) -> Result<(Found, Vec<String>)> {
     let (mut session, task) = server.start().await?;
@@ -270,7 +270,7 @@ async fn find(
 }
 
 /// The plan for one mail, or why there is none.
-async fn plan(server: FakeServer, action: MailAction, mail: WantedMail) -> Result<String> {
+async fn plan(server: FakeServer, action: MoveAction, mail: WantedMail) -> Result<String> {
     let (found, commands) = find(server, action, &[mail]).await?;
     // Looking never changes a mailbox.
     let changes = |command: &&String| {
@@ -330,14 +330,14 @@ async fn the_server_names_the_archive(
     #[case] folder: &str,
     #[case] expected: &str,
 ) -> Result<()> {
-    let plan = plan(server, MailAction::Archive, wanted(folder, 1)?).await?;
+    let plan = plan(server, MoveAction::Archive, wanted(folder, 1)?).await?;
     assert!(plan.starts_with(expected), "{plan}");
     Ok(())
 }
 
 #[tokio::test]
 async fn what_cannot_be_archived_says_why() -> Result<()> {
-    let archive = |server, mail| plan(server, MailAction::Archive, mail);
+    let archive = |server, mail| plan(server, MoveAction::Archive, mail);
     let marked = || server(MOVE, r"\Archive");
     let there = archive(marked(), wanted("Old mails", 70)?).await?;
     assert_eq!(there, "This mail is in that folder already.");
@@ -377,7 +377,7 @@ async fn a_mail_in_a_folder_with_its_own_use_stays(
 ) -> Result<()> {
     let mut server = server(MOVE, r"\Archive");
     server.folders[1].uses = uses;
-    let plan = plan(server, MailAction::Archive, wanted("School", 5)?).await?;
+    let plan = plan(server, MoveAction::Archive, wanted("School", 5)?).await?;
     assert!(plan.contains("so it stays there"), "{plan}");
     Ok(())
 }
@@ -387,7 +387,7 @@ async fn a_mail_in_a_folder_with_its_own_use_stays(
 async fn a_mail_without_an_id_can_leave_the_archive() -> Result<()> {
     let mut server = server("MOVE", r"\Archive");
     server.folders[2].mails.push(mail(71, ""));
-    let plan = plan(server, MailAction::Unarchive, wanted("Old mails", 71)?).await?;
+    let plan = plan(server, MoveAction::Unarchive, wanted("Old mails", 71)?).await?;
     assert_eq!(plan, "Old mails 71 to INBOX");
     Ok(())
 }
@@ -402,7 +402,7 @@ async fn a_mail_without_an_id(
 ) -> Result<()> {
     let mut server = server(capabilities, r"\Archive");
     server.folders[0].mails.push(mail(3, ""));
-    let plan = plan(server, MailAction::Archive, wanted("INBOX", 3)?).await?;
+    let plan = plan(server, MoveAction::Archive, wanted("INBOX", 3)?).await?;
     assert!(plan.starts_with(expected), "{plan}");
     Ok(())
 }
@@ -457,7 +457,7 @@ async fn a_mail_is_found_in_the_archive(
         message_id: message_id.map(ToOwned::to_owned),
         back_to: back_to.map(ImapFolder::try_new).transpose()?,
     };
-    let plan = plan(server, MailAction::Unarchive, wanted).await?;
+    let plan = plan(server, MoveAction::Unarchive, wanted).await?;
     assert!(plan.starts_with(expected), "{plan}");
     Ok(())
 }
@@ -465,7 +465,7 @@ async fn a_mail_is_found_in_the_archive(
 #[tokio::test]
 async fn only_the_archive_gives_mails_back() -> Result<()> {
     let marked = server(MOVE, r"\Archive");
-    let other = plan(marked, MailAction::Unarchive, wanted("School", 5)?).await?;
+    let other = plan(marked, MoveAction::Unarchive, wanted("School", 5)?).await?;
     assert_eq!(
         other,
         "This mail is still in its folder and not in the archive."
@@ -475,14 +475,14 @@ async fn only_the_archive_gives_mails_back() -> Result<()> {
     copies.folders[2].mails.push(mail(71, "five@example.com"));
     let mut unmoved = wanted("School", 5)?;
     unmoved.message_id = Some("five@example.com".to_owned());
-    let unmoved = plan(copies, MailAction::Unarchive, unmoved).await?;
+    let unmoved = plan(copies, MoveAction::Unarchive, unmoved).await?;
     assert_eq!(
         unmoved,
         "This mail is still in its folder and not in the archive."
     );
     // All Mail keeps every mail, so it gets back only the label of the inbox.
     let gmail = server(GMAIL, r"\All");
-    let label = plan(gmail, MailAction::Unarchive, wanted("Old mails", 70)?).await?;
+    let label = plan(gmail, MoveAction::Unarchive, wanted("Old mails", 70)?).await?;
     assert_eq!(label, "Old mails 70 to INBOX and stays");
     Ok(())
 }
@@ -610,14 +610,14 @@ async fn without_the_place_of_the_copy_the_mail_stays() -> Result<()> {
 }
 
 #[rstest]
-#[case::in_the_inbox(MOVE, r"\Archive", MailAction::Archive, "INBOX")]
-#[case::in_the_archive(MOVE, r"\Archive", MailAction::Unarchive, "Old mails")]
-#[case::in_the_folder_with_all(GMAIL, r"\All", MailAction::Archive, "Old mails")]
+#[case::in_the_inbox(MOVE, r"\Archive", MoveAction::Archive, "INBOX")]
+#[case::in_the_archive(MOVE, r"\Archive", MoveAction::Unarchive, "Old mails")]
+#[case::in_the_folder_with_all(GMAIL, r"\All", MoveAction::Archive, "Old mails")]
 #[tokio::test]
 async fn too_large_headers_stay(
     #[case] capabilities: &'static str,
     #[case] uses: &'static str,
-    #[case] action: MailAction,
+    #[case] action: MoveAction,
     #[case] folder: &str,
 ) -> Result<()> {
     let mut server = server(capabilities, uses);
@@ -625,7 +625,7 @@ async fn too_large_headers_stay(
     let at = server.at(folder).context("no such folder")?;
     server.folders[at].mails.push(mail(99, id));
     let mut wanted = wanted(folder, 99)?;
-    wanted.message_id = (action == MailAction::Unarchive).then(|| "one@example.com".to_owned());
+    wanted.message_id = (action == MoveAction::Unarchive).then(|| "one@example.com".to_owned());
     let plan = plan(server, action, wanted).await?;
     assert_eq!(
         plan,

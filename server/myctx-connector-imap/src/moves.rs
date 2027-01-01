@@ -7,7 +7,7 @@ use async_imap::imap_proto::rfc4315::UidSetMember;
 use async_imap::imap_proto::{MailboxDatum, Response, ResponseCode};
 use myctx_connector_api::{ConnectorError, Reason};
 use myctx_email::Headers;
-use myctx_types::{ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MailAction};
+use myctx_types::{ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MoveAction};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, timeout_at};
 
@@ -20,7 +20,7 @@ use crate::conversation::{Failed, FolderUse, FoundMail, can_name_use, list_folde
 /// More mails than this with a part of one ID are no ordinary mails.
 const MAX_SAME_ID: usize = 20;
 /// Those of ordinary mails have a few kilobytes.
-const MAX_HEADER_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_HEADER_BYTES: usize = 1024 * 1024;
 /// RFC 2683 says that a server should accept a line of 8000 bytes.
 const MAX_ID_BYTES: usize = 2_000;
 
@@ -35,7 +35,7 @@ pub struct WantedMail {
 
 /// What to look for, and how long that may take.
 pub struct FindToMove<'a> {
-    pub action: MailAction,
+    pub action: MoveAction,
     pub mails: &'a [WantedMail],
     pub max_message_bytes: usize,
     pub deadline: Instant,
@@ -200,7 +200,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
         let is_there = self.headers.contains_key(&wanted.place);
         let in_archive = wanted.place.folder == archive;
         let (place, to) = match self.request.action {
-            MailAction::Archive => {
+            MoveAction::Archive => {
                 // The folder comes first, so the answer is the same for each mail in such a folder.
                 self.check_folder(&wanted.place.folder)?;
                 self.check_headers(&wanted.place)?;
@@ -212,7 +212,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
                 };
                 (place, archive)
             }
-            MailAction::Unarchive => {
+            MoveAction::Unarchive => {
                 self.check_headers(&wanted.place)?;
                 // After a change of the login, another mail can be at this place.
                 let id = wanted.message_id.as_ref();
@@ -247,7 +247,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Finder<'_, S> {
         let headers = Headers::parse(&raw_headers);
         let message_id = headers.message_id.as_ref().map(|id| id.as_ref().to_owned());
         let message_id = message_id.filter(|id| can_be_searched(id));
-        let archives = self.request.action == MailAction::Archive;
+        let archives = self.request.action == MoveAction::Archive;
         if archives && message_id.is_none() && !self.can.uid_plus {
             return Err(ConnectorError::Refused(
                 "This mail has no ID, and the mail server does not say where a moved mail is. So nobody could move it back, and it was not moved."
@@ -497,7 +497,7 @@ pub(crate) async fn move_mails<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
 }
 
 /// A slow goodbye takes nothing away from the answer.
-async fn say_goodbye<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+pub(crate) async fn say_goodbye<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
     session: &mut async_imap::Session<S>,
     deadline: Instant,
 ) {
@@ -726,7 +726,7 @@ fn can_be_searched(id: &str) -> bool {
             .all(|byte| byte == b' ' || byte.is_ascii_graphic())
 }
 
-async fn fetch<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
+pub(crate) async fn fetch<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
     session: &mut async_imap::Session<S>,
     uids: &[ImapUid],
     fields: &str,

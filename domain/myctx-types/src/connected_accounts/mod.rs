@@ -109,7 +109,7 @@ impl AccountAccess {
     pub fn allows(kind: ConnectorKind) -> &'static str {
         match kind {
             ConnectorKind::Imap => {
-                "An assistant can search and read everything in this mailbox. It can import from it, and move mails to the archive and back, only as far as its level and sign-in allow. Mail can hold login codes, and anybody can send you one."
+                "An assistant can search and read everything in this mailbox. It can import from it, move mails to the archive and back, and save drafts, only as far as its level and sign-in allow. Mail can hold login codes, and anybody can send you one."
             }
             ConnectorKind::Paperless => {
                 "An assistant can search and read everything on this Paperless server. It can import from it only as far as its level and sign-in allow."
@@ -404,7 +404,26 @@ impl ImapFolder {
     }
 }
 
-// What an assistant can change in a mailbox. A doc comment here would go into the list of tools.
+// How an assistant can move a mail. A doc comment here would go into the list of tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[schemars(inline)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveAction {
+    Archive,
+    // Back to where it was.
+    Unarchive,
+}
+
+impl From<MoveAction> for MailAction {
+    fn from(action: MoveAction) -> Self {
+        match action {
+            MoveAction::Archive => Self::Archive,
+            MoveAction::Unarchive => Self::Unarchive,
+        }
+    }
+}
+
+/// What an assistant can change in a mailbox.
 #[derive(
     Debug,
     Clone,
@@ -419,22 +438,21 @@ impl ImapFolder {
     Display,
     EnumString,
     VariantArray,
-    schemars::JsonSchema,
 )]
-#[schemars(inline)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum MailAction {
     Archive,
-    // Back to where it was.
     Unarchive,
+    /// Save a new mail that nobody has sent.
+    Draft,
 }
 
 impl MailAction {
     /// Whether the person allows it with a click, each time.
     pub fn asks_first(self) -> bool {
         match self {
-            Self::Archive | Self::Unarchive => false,
+            Self::Archive | Self::Unarchive | Self::Draft => false,
         }
     }
 }
@@ -459,7 +477,7 @@ impl MailAction {
 #[strum(serialize_all = "snake_case")]
 pub enum MailChangeState {
     Done,
-    /// The mail is still where it was.
+    /// Nothing changed.
     Failed,
     /// Nobody knows if the mail server did it.
     Unknown,

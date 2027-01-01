@@ -1198,15 +1198,21 @@ async fn an_old_account_waits_until_the_person_knows_about_changes() -> Result<(
         .await?;
         assert_eq!(explained, [("New".to_owned(), true), ("Old".to_owned(), false)]);
 
-        sqlx::raw_sql(
-            "INSERT INTO ingest.mail_changes (id, connected_account_id, action)
-               SELECT uuidv7(), id, 'archive' FROM ingest.connected_accounts WHERE name = 'New'",
-        )
-        .execute(&owner)
-        .await?;
-        let refused = cmd_revert(&owner, &before).await.err().context("it was undone")?;
-        assert!(format!("{refused:#}").contains("has moved mails"), "{refused:#}");
-        sqlx::raw_sql("DELETE FROM ingest.mail_changes").execute(&owner).await?;
+        let refuses = async |action: &str, why: &str| {
+            sqlx::query(
+                "INSERT INTO ingest.mail_changes (id, connected_account_id, action)
+                   SELECT uuidv7(), id, $1 FROM ingest.connected_accounts WHERE name = 'New'",
+            )
+            .bind(action)
+            .execute(&owner)
+            .await?;
+            let refused = cmd_revert(&owner, &before).await.err().context("it was undone")?;
+            assert!(format!("{refused:#}").contains(why), "{refused:#}");
+            sqlx::raw_sql("DELETE FROM ingest.mail_changes").execute(&owner).await?;
+            anyhow::Ok(())
+        };
+        refuses("draft", "have saved drafts").await?;
+        refuses("archive", "has moved mails").await?;
         cmd_revert(&owner, &before).await?;
         owner.close().await;
         Ok(())

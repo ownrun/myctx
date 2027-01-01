@@ -116,12 +116,14 @@ CREATE TABLE ingest.mail_changes (
   action context.mail_action NOT NULL,
   state context.mail_change_state DEFAULT 'unknown' NOT NULL,
   changed_at timestamptz DEFAULT now() NOT NULL,
-  -- Until then myctx may still move it. Missing once the result is saved.
+  -- Until then myctx may still do it. Missing once the result is saved.
   runs_until timestamptz,
+  -- Missing for a draft, and after 90 days.
   external_key context.external_key,
   -- For a move back: the move to the archive that it takes back, if myctx knows it. Two copies of a mail have one key.
   undoes uuid,
-  -- The folder, the ID and the subject of the mail, encrypted for this row. Missing after 90 days, like the key.
+  -- The folder, the ID and the subject of the mail, or the subject and the addresses of a draft, encrypted for this
+  -- row. Missing after 90 days.
   sealed context.sealed_value
 );
 CREATE INDEX mail_changes_key ON ingest.mail_changes (connected_account_id, external_key);
@@ -129,7 +131,7 @@ CREATE INDEX mail_changes_call ON ingest.mail_changes (call_id);
 CREATE INDEX mail_changes_undoes ON ingest.mail_changes (undoes);
 ALTER TABLE ingest.mail_changes ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.mail_changes IS
-'Mails that myctx moved in a mailbox, each saved before the mail server is asked. Row rules limit access to the owner of the connected account.';
+'Mails that myctx moved in a mailbox and drafts that it saved there, each saved before the mail server is asked. Row rules limit access to the owner of the connected account.';
 
 CREATE TABLE ingest.audit_log (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

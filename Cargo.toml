@@ -124,6 +124,8 @@ myctx-test-stores = { path = "server/myctx-test-stores" }
 myctx-transfers = { path = "server/myctx-transfers" }
 myctx-types = { path = "domain/myctx-types" }
 myctx-web-server = { path = "server/myctx-web-server" }
+# Without its defaults, one of which writes the name of the server into each mail.
+mail-builder = { version = "2.1", default-features = false }
 mail-parser = "1"
 md-5 = "0.11"
 nutype = { version = "0.8", features = ["serde"] }

@@ -45,7 +45,7 @@ pub(super) fn NewForAssistants(on_shown: Callback<()>) -> impl IntoView {
     view! {
         <p class="security-note" role="note">
             <strong>"New: "</strong>
-            "Assistants with the level Edit that may use this mailbox can now also move mails to the archive and back. They do not ask each time. You see each move under What assistants did, and can move the mails back there. If you do not want that, choose another setting below."
+            "Assistants with the level Edit that may use this mailbox can now also move mails to the archive and back, and save drafts. They do not ask each time, and they cannot send a mail. You see each move and draft under What assistants did, and can move the mails back there. If you do not want that, choose another setting below."
         </p>
     }
 }

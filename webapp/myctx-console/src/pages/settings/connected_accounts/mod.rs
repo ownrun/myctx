@@ -486,7 +486,7 @@ pub fn ConnectedAccountsSettingsView(
                 Err(err) if is_auth_redirect_error(&err) => on_auth_err(err),
                 Err(err) => {
                     let _ = on_flash.try_run(FlashMessage::err(format!(
-                        "Assistants cannot move mails here yet, because this was not saved: {}",
+                        "Assistants cannot change mails here yet, because this was not saved: {}",
                         err.message
                     )));
                 }

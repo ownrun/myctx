@@ -8,7 +8,7 @@ use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_api::{ConnectorError, ItemRef, MailToFind, MailToMove, Moved, PlannedMove};
 use myctx_types::{
     CallUuid, ConnectedAccountItem, ConnectedAccountUuid, ExternalKey, MailAction, MailChangeState,
-    MailChangeUuid,
+    MailChangeUuid, MoveAction,
 };
 use tokio::time::Instant;
 use tracing::Instrument as _;
@@ -49,7 +49,7 @@ impl ConnectedAccountSyncEngine {
     pub async fn change_mails(
         self: &Arc<Self>,
         auth: &AuthUser,
-        action: MailAction,
+        action: MoveAction,
         items: &[ConnectedAccountItem],
         time: Duration,
     ) -> Result<Vec<ChangedMail>, ServiceError> {
@@ -64,12 +64,12 @@ impl ConnectedAccountSyncEngine {
     async fn change(
         &self,
         auth: &AuthUser,
-        action: MailAction,
+        action: MoveAction,
         items: &[ConnectedAccountItem],
         time: Duration,
     ) -> Result<Vec<ChangedMail>, ServiceError> {
         let deadline = Instant::now() + time;
-        if action.asks_first() && !auth.caller.scopes().is_console_full() {
+        if MailAction::from(action).asks_first() && !auth.caller.scopes().is_console_full() {
             return Err(ServiceError::person_required());
         }
         let (id, places) = open_items_of_one_account(items, MAX_CHANGED_MAILS)?;
@@ -95,8 +95,8 @@ impl ConnectedAccountSyncEngine {
             .map(|item| system.key(id, item).map_err(service_error))
             .collect::<Result<Vec<_>, _>>()?;
         let mut archived = match action {
-            MailAction::Archive => Vec::new(),
-            MailAction::Unarchive => {
+            MoveAction::Archive => Vec::new(),
+            MoveAction::Unarchive => {
                 let known: Vec<_> = keys.iter().flatten().map(|key| key.as_str()).collect();
                 archived_mails(&self.connections, &auth.caller, id, &known).await?
             }
@@ -127,7 +127,7 @@ impl ConnectedAccountSyncEngine {
             })
             .collect();
         let known: Vec<_> = late.iter().flatten().map(|(_, key)| key.as_str()).collect();
-        if action == MailAction::Unarchive && !known.is_empty() {
+        if action == MoveAction::Unarchive && !known.is_empty() {
             let earlier = archived_mails(&self.connections, &auth.caller, id, &known).await?;
             if !earlier.is_empty() {
                 archived.extend(earlier);
@@ -208,7 +208,7 @@ impl ConnectedAccountSyncEngine {
                 "There is no mail to move back.".to_owned(),
             ));
         }
-        self.change_mails(auth, MailAction::Unarchive, &items, time)
+        self.change_mails(auth, MoveAction::Unarchive, &items, time)
             .await
     }
 
@@ -251,8 +251,8 @@ impl ConnectedAccountSyncEngine {
         &self,
         auth: &AuthUser,
         id: ConnectedAccountUuid,
-        action: MailAction,
-        to_do: Vec<(PlannedMove, MailChange)>,
+        action: MoveAction,
+        to_do: Vec<(PlannedMove, MailChange<MovedMail>)>,
         deadline: Instant,
         move_mails: impl AsyncFnOnce(&[PlannedMove]) -> Vec<Moved>,
     ) -> Result<Vec<ChangedMail>, ServiceError> {
@@ -262,7 +262,15 @@ impl ConnectedAccountSyncEngine {
         let (plans, changes): (Vec<_>, Vec<_>) = to_do.into_iter().unzip();
         // It also checks the account again, after all questions about records.
         let left = deadline.saturating_duration_since(Instant::now());
-        begin_mail_changes(&self.connections, &auth.caller, id, action, &changes, left).await?;
+        begin_mail_changes(
+            &self.connections,
+            &auth.caller,
+            id,
+            action.into(),
+            &changes,
+            left,
+        )
+        .await?;
         let moved = move_mails(&plans).await;
         self.invalidate_feed_cache(auth.caller.user_id());
 
@@ -285,9 +293,9 @@ impl ConnectedAccountSyncEngine {
 /// What to save of a mail and what to answer, now that the mail server has answered or not.
 fn result_of(
     id: ConnectedAccountUuid,
-    mut change: MailChange,
+    mut change: MailChange<MovedMail>,
     moved: Moved,
-) -> (MailChange, ChangedMail) {
+) -> (MailChange<MovedMail>, ChangedMail) {
     let result = match moved {
         Moved::Done(place) => {
             // It moved, so an error would be wrong. Then only the new place is missing.
@@ -343,7 +351,10 @@ fn to_find(
     (mail, earlier.map(|one| one.id))
 }
 
-fn planned(mail: MailToMove, undoes: Option<MailChangeUuid>) -> (PlannedMove, MailChange) {
+fn planned(
+    mail: MailToMove,
+    undoes: Option<MailChangeUuid>,
+) -> (PlannedMove, MailChange<MovedMail>) {
     let MailToMove {
         plan,
         preview,
@@ -351,7 +362,7 @@ fn planned(mail: MailToMove, undoes: Option<MailChangeUuid>) -> (PlannedMove, Ma
     } = mail;
     let change = MailChange {
         id: MailChangeUuid::now_v7(),
-        key: preview.key,
+        key: Some(preview.key),
         undoes,
         mail: MovedMail {
             subject: preview.title,

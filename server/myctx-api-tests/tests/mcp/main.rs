@@ -11,6 +11,7 @@ mod email_and_archive;
 mod file_text;
 mod imports;
 mod mail_changes;
+mod mail_drafts;
 mod passwords;
 mod protocol;
 mod reading;
@@ -381,6 +382,32 @@ async fn copies_of_a_mail_go_back_to_their_own_folders() -> Result<()> {
 #[tokio::test]
 async fn a_move_ends_without_its_caller() -> Result<()> {
     with_server(async |env| mail_changes::a_move_ends_without_its_caller(env).await).await
+}
+
+#[tokio::test]
+async fn a_draft_is_saved_and_shown() -> Result<()> {
+    with_server(async |env| mail_drafts::a_draft_is_saved_and_shown(env).await).await
+}
+
+#[tokio::test]
+async fn an_answer_is_a_draft_too() -> Result<()> {
+    with_server(async |env| mail_drafts::an_answer_is_a_draft_too(env).await).await
+}
+
+#[tokio::test]
+async fn a_draft_ends_without_its_caller() -> Result<()> {
+    with_server(async |env| mail_drafts::a_draft_ends_without_its_caller(env).await).await
+}
+
+#[tokio::test]
+async fn a_refused_answer_says_nothing_about_the_mail() -> Result<()> {
+    with_server(async |env| mail_drafts::a_refused_answer_says_nothing_about_the_mail(env).await)
+        .await
+}
+
+#[tokio::test]
+async fn who_may_save_a_draft() -> Result<()> {
+    with_server(async |env| mail_drafts::who_may_save_a_draft(env).await).await
 }
 
 #[tokio::test]

@@ -1,7 +1,7 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_types::{ExternalKey, SyncPart};
+use myctx_types::{ExternalKey, MailAddress, MailSubject, RecordText, SyncPart};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -175,6 +175,45 @@ pub enum Moved {
     /// With its new place, if the server says it.
     Done(Option<ItemRef>),
     /// The mail is still where it was.
+    Failed(ConnectorError),
+    /// Nobody knows if the server did it.
+    Unknown,
+}
+
+/// A new mail that somebody wrote.
+#[derive(Debug, Clone)]
+pub struct WrittenMail {
+    /// Empty only for an answer. Then it goes where the other mail says.
+    pub to: Vec<MailAddress>,
+    pub cc: Vec<MailAddress>,
+    /// If it is missing in an answer, it comes from the other mail.
+    pub subject: Option<MailSubject>,
+    pub text: RecordText,
+    pub answers: Option<ItemRef>,
+}
+
+pub struct PreparedDraft {
+    /// [`Preview::saved_keys`] of the mail that it answers.
+    pub answered_keys: Vec<String>,
+    /// An error says something about that mail. So first check if the caller may read it.
+    pub mail: Result<ReadyMail, ConnectorError>,
+}
+
+/// It has everything that the other system gets.
+pub struct ReadyMail {
+    pub folder: SyncPart,
+    /// Missing if the login is no address.
+    pub from: Option<MailAddress>,
+    pub to: Vec<MailAddress>,
+    pub cc: Vec<MailAddress>,
+    pub subject: Option<MailSubject>,
+    pub raw: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub enum SavedDraft {
+    Done,
+    /// There is no new draft.
     Failed(ConnectorError),
     /// Nobody knows if the server did it.
     Unknown,
