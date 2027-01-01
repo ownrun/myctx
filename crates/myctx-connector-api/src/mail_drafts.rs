@@ -6,7 +6,7 @@ use crate::connection::Connection;
 use crate::error::ConnectorError;
 use crate::items::ItemRef;
 
-pub trait SavesDrafts: Send + Sync {
+pub trait SavesDrafts: Sync {
     /// Finds the folder for drafts and reads the mail that `mail` answers. It changes nothing.
     fn prepare_draft<'a>(
         &'a self,

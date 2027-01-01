@@ -6,7 +6,7 @@ use crate::connection::Connection;
 use crate::error::ConnectorError;
 use crate::items::{ItemRef, Preview};
 
-pub trait Threads: Send + Sync {
+pub trait Threads: Sync {
     /// The conversation of a message, wherever its messages are. Fails if `time` is over before it finds the message
     /// itself, and else returns what it has by then.
     fn thread<'a>(

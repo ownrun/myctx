@@ -11,7 +11,7 @@ use crate::draft::Draft;
 use crate::error::ConnectorError;
 
 /// Mails, scans or other things that become documents.
-pub trait Items: Send + Sync {
+pub trait Items: Sync {
     /// The first words of its import keys. The ID of the connection follows after a colon.
     fn key_prefixes(&self) -> &'static [&'static str];
 
