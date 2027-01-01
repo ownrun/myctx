@@ -125,8 +125,13 @@ pub(crate) fn from_sqlx(err: sqlx::Error) -> ServiceError {
             tracing::error!("database connection pool timed out");
             ServiceError::Unavailable("Database busy; please retry shortly.".to_string())
         }
-        // The source of these errors can contain a value, so it is neither in the log nor in the answer.
-        sqlx::Error::ColumnNotFound(column) | sqlx::Error::ColumnDecode { index: column, .. } => {
+        // Our query or the schema is wrong, for each row.
+        sqlx::Error::ColumnNotFound(column) => {
+            tracing::error!(%column, "the result has no such column");
+            ServiceError::Database(format!("the result has no such column: {column}").into())
+        }
+        // The source of the next errors can contain a value, so it is neither in the log nor in the answer.
+        sqlx::Error::ColumnDecode { index: column, .. } => {
             tracing::error!(%column, "cannot read a column");
             ServiceError::Database(format!("cannot read column {column}").into())
         }

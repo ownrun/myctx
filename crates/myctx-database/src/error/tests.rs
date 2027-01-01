@@ -202,7 +202,7 @@ const HIDDEN: &str = "An internal server error occurred.";
     "Database busy; please retry shortly.",
     "pool timed out"
 )]
-#[case::no_column(sqlx::Error::ColumnNotFound("title".into()), ErrorCode::InternalError, HIDDEN, "title")]
+#[case::no_column(sqlx::Error::ColumnNotFound("title".into()), ErrorCode::InternalError, HIDDEN, "no such column")]
 #[case::column(
     sqlx::Error::ColumnDecode { index: "title".into(), source: "horse".into() },
     ErrorCode::InternalError,

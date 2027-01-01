@@ -230,12 +230,13 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
         UploadState::Idle { failed_attempts: 0 }
     );
 
-    // 6. Unknown token -> 404 Not Found, also while no slot is free
+    // 6. Unknown token -> 404 Not Found, also while no slot is free. Only PostgreSQL can say that nobody made this one.
+    let unknown = "a".repeat(text.len());
     let resp_unknown = app
         .oneshot(
             Request::builder()
                 .method(Method::PUT)
-                .uri("/u/nonexistent-token/raw?filename=notes.txt")
+                .uri(format!("/u/{unknown}/raw?filename=notes.txt"))
                 .body(Body::from("hello"))?,
         )
         .await?;
