@@ -9,8 +9,8 @@ use anyhow::{Context as _, Result};
 use myctx_age_keys::AgeIdentities;
 use myctx_blobs::options::{
     EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
-    MaintenanceOptions, PinnedGeneration, RecipientPolicy, S3Connection, S3Credentials, S3Limits,
-    S3Location, S3SseMode, S3StoreOptions, StoreOptions,
+    MaintenanceOptions, PinnedGeneration, RecipientPolicy, S3Connection, S3Limits, S3Location,
+    S3SseMode, S3StoreOptions, StoreOptions,
 };
 use myctx_blobs::{EncryptedStore, StoreRegistry};
 use myctx_types::StoreName;
@@ -91,12 +91,7 @@ pub fn store_options(
         },
         StoreConfig::S3Encrypted(s3) => StoreOptions::Encrypted {
             store: EncryptedStoreOptions::S3 {
-                credentials: secrets
-                    .s3_credentials(name)
-                    .with_context(|| {
-                        format!("missing S3 credentials for configured store {name:?}")
-                    })?
-                    .clone(),
+                credentials: s3.credentials.clone(),
                 store: Box::new(s3_store(s3, &config.files)?),
             },
             identities: secrets
@@ -126,9 +121,9 @@ pub fn key_setup(bundle: &EncryptedStoreBootstrapConfig) -> KeySetupOptions {
             EncryptedStoreCliTarget::Local(local) => KeyLocation::Local {
                 blob_dir: local.blob_dir.clone(),
             },
-            EncryptedStoreCliTarget::S3 { store, credentials } => KeyLocation::S3 {
+            EncryptedStoreCliTarget::S3(store) => KeyLocation::S3 {
                 location: Box::new(s3_location(store)),
-                credentials: S3Credentials::clone(credentials),
+                credentials: store.credentials.clone(),
             },
         },
         recipient_policy: recipient_policy(encryption.recipient_policy),
@@ -149,9 +144,9 @@ fn encrypted_store(
         EncryptedStoreCliTarget::Local(local) => {
             EncryptedStoreOptions::Local(Box::new(local_store(local, files)?))
         }
-        EncryptedStoreCliTarget::S3 { store, credentials } => EncryptedStoreOptions::S3 {
+        EncryptedStoreCliTarget::S3(store) => EncryptedStoreOptions::S3 {
             store: Box::new(s3_store(store, files)?),
-            credentials: S3Credentials::clone(credentials),
+            credentials: store.credentials.clone(),
         },
     })
 }
@@ -229,37 +224,27 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use myctx_age_keys::AgeRecipient;
-    use myctx_blobs::options::{S3AccessKeyId, S3SecretAccessKey, S3SessionToken};
+    use myctx_age_keys::{AgeIdentities, AgeRecipient};
     use myctx_test_basics::test_pq_age_recipient;
     use myctx_types::{GenerationCommitment, GenerationId, StoreId};
 
     use super::*;
-    use crate::{RuntimeSecrets, StoreSecrets};
+    use crate::RuntimeSecrets;
 
     const LOCAL_ID: &str = "01950a1b-0000-7000-8000-000000000001";
     const S3_ID: &str = "01950a1b-0000-7000-8000-000000000002";
 
-    fn config(files: &str, store_secrets: HashMap<StoreName, StoreSecrets>) -> Result<Config> {
+    fn config(files: &str, identities: HashMap<StoreName, AgeIdentities>) -> Result<Config> {
         let mut secrets = RuntimeSecrets::empty_for_db_url(
             "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
         );
-        secrets.store_secrets = store_secrets;
+        secrets.store_identities = identities;
         crate::tests::test_config("", files, secrets)
     }
 
     /// The stores `local`, `local_enc` and `myb2` (S3), all with settings that are not the defaults.
     fn three_stores() -> Result<Config> {
         let recipient = test_pq_age_recipient(81)?;
-        let s3 = S3Credentials {
-            access_key_id: S3AccessKeyId::new("AKIA_TEST".into()),
-            secret_access_key: S3SecretAccessKey::new("SECRET_TEST".into()),
-            session_token: Some(S3SessionToken::new("SESSION_TEST".into())),
-        };
-        let secrets = |s3| {
-            let identities = Some(crate::tests::test_identities()?);
-            anyhow::Ok(StoreSecrets { s3, identities })
-        };
         config(
             &format!(
                 r#"
@@ -287,6 +272,9 @@ recipients = ["{recipient}"]
 
 [files.stores.myb2]
 type = "s3"
+access_key_id = "AKIA_TEST"
+secret_access_key = "SECRET_TEST"
+session_token = "SESSION_TEST"
 endpoint = "https://s3.example.com"
 region = "eu-1"
 bucket = "myctx-blobs"
@@ -313,8 +301,14 @@ recipients = ["{recipient}"]
                 b = "b".repeat(64),
             ),
             HashMap::from([
-                (StoreName::try_new("local_enc")?, secrets(None)?),
-                (StoreName::try_new("myb2")?, secrets(Some(s3))?),
+                (
+                    StoreName::try_new("local_enc")?,
+                    crate::tests::test_identities()?,
+                ),
+                (
+                    StoreName::try_new("myb2")?,
+                    crate::tests::test_identities()?,
+                ),
             ]),
         )
     }

@@ -503,7 +503,7 @@ blob_dir = "{}"
         let secrets = RuntimeSecrets {
             db_url: "postgres://myctx_mcp:supersecret@127.0.0.1:5432/context".into(),
             main_key: None,
-            store_secrets: Default::default(),
+            store_identities: Default::default(),
         };
         Config::from_toml_and_secrets(&toml, secrets)
     }
@@ -822,7 +822,7 @@ enabled = {enabled}
             let secrets = RuntimeSecrets {
                 db_url: "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
                 main_key,
-                store_secrets: Default::default(),
+                store_identities: Default::default(),
             };
             Config::from_toml_and_secrets(&toml, secrets)
         };
@@ -875,7 +875,6 @@ enabled = {enabled}
 
         use myctx_blobs::maintenance::NewGeneration;
         use myctx_blobs::options::KeyLocation;
-        use myctx_config::StoreSecrets;
         use myctx_test_stores::init_test_keys;
 
         let base = myctx_test_basics::TestTempDir::new("doc-ro")?;
@@ -947,22 +946,19 @@ recipients = ["{pub_rec}"]
                 commit = commitment,
                 pub_rec = rec.as_str(),
             );
-            let mut store_secrets = HashMap::new();
+            let mut store_identities = HashMap::new();
             let sname = StoreName::parse_strict(enc_store_name)?;
-            store_secrets.insert(
+            store_identities.insert(
                 sname,
-                StoreSecrets {
-                    s3: None,
-                    identities: Some(AgeIdentities::parse(
-                        &id.to_string().expose_secret().into(),
-                        ClassicalKeys::Refused,
-                    )?),
-                },
+                AgeIdentities::parse(
+                    &id.to_string().expose_secret().into(),
+                    ClassicalKeys::Refused,
+                )?,
             );
             let mut secrets = RuntimeSecrets::empty_for_db_url(
                 "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
             );
-            secrets.store_secrets = store_secrets;
+            secrets.store_identities = store_identities;
             Config::from_toml_and_secrets(&toml, secrets)
         };
 

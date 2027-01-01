@@ -42,6 +42,6 @@ Each step is a pull request of its own:
 
 1. The providers of embeddings and their tokens. This is built.
 2. The secrets of sign-in providers and of token introspection. This is built.
-3. The keys of S3 stores.
+3. The keys of S3 stores. This is built.
 4. The address of the database.
 5. The private keys of encrypted file stores. **Open:** in plain text, a backup would have them next to the files that they open. So this step waits for the encryption of the file, unless we decide otherwise.

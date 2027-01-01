@@ -208,6 +208,21 @@
 
 Then remove the variable, the one with `_FILE` after it and its file, and [protect `config.toml`](docs/server-installation.md#protect-config) as for a token.
 
+<a name="s3-keys-in-the-config"></a>
+
+**If you keep files in S3, move the key of each S3 store into its table in `config.toml`.** The server and its commands do not start while one of the old variables is set.
+
+| Before | Now, in `[files.stores.<name>]` |
+| --- | --- |
+| `MYCTX_STORE_<NAME>_ACCESS_KEY_ID`, `MYCTX_S3_ACCESS_KEY_ID` | `access_key_id` |
+| `MYCTX_STORE_<NAME>_SECRET_ACCESS_KEY`, `MYCTX_S3_SECRET_ACCESS_KEY` | `secret_access_key` |
+| `MYCTX_STORE_<NAME>_SESSION_TOKEN`, `MYCTX_S3_SESSION_TOKEN` | `session_token` |
+
+- Write the key itself, also if you had the variable with `_FILE` after it. Then remove the variable and its file, and [protect `config.toml`](docs/server-installation.md#protect-config) as for a token.
+- **Docker Compose:** `compose.s3.yaml` no longer reads `secrets/s3_access_key_id` and `secrets/s3_secret_access_key`. Use the new file, because the old one still sets the variables.
+- **Host:** install the new `myctx-gc.service`, which no longer reads `/etc/myctx/env`.
+- The private keys of encrypted stores stay where they are, in `MYCTX_STORE_<NAME>_IDENTITIES_FILE` or `MYCTX_BLOBS_IDENTITIES_FILE`.
+
 Follow the [upgrade guide](docs/operations.md#upgrade). The migration saves the present name, description, tags and dates of each file in its newest version. If the name or description changed after the last upload, it adds a version with them. It does not copy contents. Earlier versions of files stay as they are, without tags and dates.
 
 **`myctx db migrate` needs the main key if you have sensitive mails or conversations,** because it reads once from the texts which mails they came from. It takes it from `MYCTX_MAIN_KEY_FILE` or `MYCTX_MAIN_KEY`, as the server does. Without it, it says so and changes nothing. With Docker Compose, the `admin` service has the key since you [turned on encryption](docs/operations/secrets.md#turn-on-encryption). On a host, the user `context` cannot read the file with the key. So run the command for a host in step 3 of [make the keys](docs/operations/secrets.md#turn-on-encryption), with the path of your file.

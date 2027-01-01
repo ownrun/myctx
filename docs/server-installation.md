@@ -329,7 +329,7 @@ sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/myctx db check
 
 Install [`self-hosting/config.toml`](../self-hosting/config.toml) and the [systemd unit](../self-hosting/systemd/myctx.service). Set `server.public_base_url`, `[auth.provider]` (or `[[auth.providers]]`), and `[auth.external_as]`; confidential clients add `client_auth` and `client_secret`.
 
-The secrets of sign-in and the tokens of embeddings are in `config.toml`, so only its group may read it. Put the other secrets in `/etc/myctx/env` (mode `0600`) as variables or `*_FILE` paths, and uncomment `EnvironmentFile=-/etc/myctx/env` in the unit.
+The secrets of sign-in, the tokens of embeddings and the keys of S3 stores are in `config.toml`, so only its group may read it. Put the other secrets in `/etc/myctx/env` (mode `0600`) as variables or `*_FILE` paths, and uncomment `EnvironmentFile=-/etc/myctx/env` in the unit.
 
 ```sh
 sudo install -D -m 0640 -g myctx_mcp self-hosting/config.toml /etc/myctx/config.toml
@@ -390,7 +390,7 @@ In the [configuration](../self-hosting/config.toml), uncomment both `[embeddings
 
 <a name="protect-config"></a>
 
-**Protect `config.toml` before you write a token or the secret of a sign-in client into it.** With a secret in the file, the server does not start if everybody on the machine can read it. Give it to the group of myctx:
+**Protect `config.toml` before you write a token, an S3 key or the secret of a sign-in client into it.** With a secret in the file, the server does not start if everybody on the machine can read it. Give it to the group of myctx:
 
 ```sh
 # Docker Compose, from self-hosting/docker. The user in the image has the group 65532.

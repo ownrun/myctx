@@ -95,10 +95,11 @@ fresh_auth_ttl = "10m"               # fresh-auth window for sensitive Account a
 # region = "us-west-004"
 # prefix = "prod"
 # path_style = false
-# # Pass S3 credentials & PQ age identities via env or `*_FILE` (never in TOML):
-# #   MYCTX_STORE_MYB2_ACCESS_KEY_ID_FILE=...
-# #   MYCTX_STORE_MYB2_SECRET_ACCESS_KEY_FILE=...
-# #   MYCTX_STORE_MYB2_IDENTITIES_FILE=/etc/myctx/blobs-pq.key
+# # With these in it, only the user or the group of myctx may read this file:
+# access_key_id = "..."
+# secret_access_key = "..."
+# # session_token = "..."            # only for a temporary key
+# # The private age key is not in this file: MYCTX_STORE_MYB2_IDENTITIES_FILE=/etc/myctx/blobs-pq.key
 # [files.stores.myb2.encryption]
 # mode = "encrypted"
 # recipient_policy = "pq-required"

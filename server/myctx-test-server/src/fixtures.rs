@@ -15,7 +15,7 @@ use myctx_age_keys::AgeIdentities;
 use myctx_blobs::BlobStore;
 use myctx_caller::Caller;
 use myctx_config::stores::open_registry;
-use myctx_config::{Config, RuntimeSecrets, StoreSecrets};
+use myctx_config::{Config, RuntimeSecrets};
 use myctx_connector_host::{ConnectedAccountSyncEngine, ConnectedAccountsHandle};
 use myctx_database::Database;
 use myctx_database::auth::audit::{AuthAuditAction, NewAuthAuditEvent};
@@ -833,10 +833,10 @@ pub fn sha256_hex(data: &[u8]) -> String {
 
 pub fn default_test_runtime_secrets(
     db_url: String,
-    store_secrets: HashMap<StoreName, StoreSecrets>,
+    store_identities: HashMap<StoreName, AgeIdentities>,
 ) -> RuntimeSecrets {
     let mut secrets = RuntimeSecrets::empty_for_db_url(db_url.into());
-    secrets.store_secrets = store_secrets;
+    secrets.store_identities = store_identities;
     secrets
 }
 

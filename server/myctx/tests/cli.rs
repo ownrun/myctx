@@ -36,6 +36,8 @@ default_store = "probe"
 
 [files.stores.probe]
 type = "s3"
+access_key_id = "test"
+secret_access_key = "test"
 endpoint = "http://127.0.0.1:1"
 bucket = "probe-bucket"
 region = "us-east-1"
@@ -49,14 +51,18 @@ recipients = ["{recipient}"]
 "#
         ),
     )?;
-    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
-        .env_clear()
-        .env("MYCTX_CONFIG", &config)
-        .env("MYCTX_STORE_PROBE_ACCESS_KEY_ID", "test")
-        .env("MYCTX_STORE_PROBE_SECRET_ACCESS_KEY", "test")
-        .current_dir(dir.path())
-        .args(["s3-qualify", "--store", "probe"])
-        .output()?;
+    let run = |mode| {
+        fs::set_permissions(&config, fs::Permissions::from_mode(mode))?;
+        Command::new(env!("CARGO_BIN_EXE_myctx"))
+            .env_clear()
+            .env("MYCTX_CONFIG", &config)
+            .current_dir(dir.path())
+            .args(["s3-qualify", "--store", "probe"])
+            .output()
+    };
+    let refused = String::from_utf8(run(0o644)?.stderr)?;
+    assert!(refused.contains("has a secret"), "{refused}");
+    let output = run(0o600)?;
     let stderr = String::from_utf8(output.stderr)?;
     assert!(!output.status.success());
     assert!(

@@ -12,6 +12,7 @@ mod duration;
 mod embeddings;
 mod files;
 mod limits;
+mod old_variables;
 mod prereqs;
 mod quotas;
 pub mod search;
@@ -50,8 +51,7 @@ pub use myctx_types::{DbRole, Username};
 pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
 pub use secret_file::read_secret_file;
 pub use secrets::{
-    RuntimeSecrets, StoreSecrets, load_main_key, load_store_identities, missing_main_key_file,
-    refuse_old_name,
+    RuntimeSecrets, load_main_key, load_store_identities, missing_main_key_file, refuse_old_name,
 };
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
@@ -63,10 +63,10 @@ use crate::defaults::{
     default_connectors_max_message_bytes, default_connectors_poll_interval,
     default_worker_poll_interval,
 };
-use crate::embeddings::{RawEmbeddingsConfig, refuse_old_variables, resolve_raw_embeddings};
+use crate::embeddings::{RawEmbeddingsConfig, resolve_raw_embeddings};
 use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
 use crate::limits::{ConnectedAccountsPerUser, MessageBytes, WorkerPollInterval};
-use crate::secrets::missing_s3_creds_message;
+use crate::old_variables::refuse_old_variables;
 use crate::server::{RawServerConfig, resolve_raw_server};
 
 /// Primary default configuration file path when `MYCTX_CONFIG` is unset.
@@ -124,7 +124,7 @@ struct RawConfig {
 
 impl RawConfig {
     fn has_secret(&self) -> bool {
-        self.auth.has_secret() || self.embeddings.has_token()
+        self.auth.has_secret() || self.files.has_secret() || self.embeddings.has_token()
     }
 }
 
@@ -330,13 +330,10 @@ impl Config {
     }
 
     pub fn load_from_env() -> Result<Self> {
-        refuse_old_variables(|name| std::env::var(name).ok())?;
+        refuse_old_variables()?;
         let raw = Self::read_raw()?;
         Self::resolve(raw, FilesValidationMode::Strict, |files| {
-            RuntimeSecrets::load_from_env_for_stores(
-                &files.s3_store_names(),
-                &files.encrypted_stores(),
-            )
+            RuntimeSecrets::load_from_env_for_stores(&files.encrypted_stores())
         })
     }
 
@@ -403,20 +400,6 @@ impl Config {
             );
         }
 
-        // Enforce runtime S3 credentials (S3Encrypted only) & age identities (ALL encrypted stores) in strict mode.
-        let s3_names = self.files.s3_store_names();
-        let single_s3 = s3_names.len() == 1;
-        s3_names.iter().try_for_each(|name| {
-            if let Some(filter) = target_store
-                && name != filter
-            {
-                return anyhow::Ok(());
-            }
-            if self.secrets.s3_credentials(name).is_none() {
-                anyhow::bail!("{}", missing_s3_creds_message(name, single_s3));
-            }
-            anyhow::Ok(())
-        })?;
         if files_mode == FilesValidationMode::Strict && require_identities {
             self.files.encrypted_stores().into_keys().try_for_each(|name| {
                 if let Some(filter) = target_store
