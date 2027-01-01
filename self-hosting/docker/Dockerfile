@@ -102,7 +102,7 @@ COPY --from=builder /out/bin/ /usr/local/bin/
 COPY --from=builder --chown=65532:65532 /var/lib/myctx /var/lib/myctx
 # For the volume in which the setup makes the main key. A new volume gets the owner of this folder.
 COPY --from=builder --chown=65532:65532 /var/lib/myctx-keys /var/lib/myctx-keys
-COPY server/myctx-connector-bitwarden/NOTICE /usr/share/doc/myctx/NOTICE
+COPY crates/myctx-connector-bitwarden/NOTICE /usr/share/doc/myctx/NOTICE
 
 ENV RUST_LOG=info,myctx=info,sqlx=warn
 
