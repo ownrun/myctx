@@ -267,6 +267,9 @@ mod tests {
                 .to_string(),
             "bitwarden:https://vault.example.com/"
         );
+        // An address that nobody can look up was saved before. It still opens, so that the person can correct it.
+        let wrong = json!({"base_url": "https://vault..example.com", "sync_mode": "manual"});
+        BitwardenConnector.read_settings(wrong)?;
         let refused = BitwardenConnector.check_settings(json!({"base_url": "vault"}));
         assert!(matches!(refused, Err(ConnectorError::Invalid(_))));
         Ok(())
