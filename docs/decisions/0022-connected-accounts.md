@@ -190,7 +190,7 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 | [0020, 3](0020-console-and-assistant-actions.md#one-click) | For most changes, the page shows what the server tried, and all of it happens or nothing | A change in another system cannot be tried, and each item has its own result |
 | [0021, 2.3](0021-crate-layering.md#23-what-a-person-can-check) | A connector never sees our records | It gets the one text or file that goes to the other system |
 | [0021, 2.3, 2.4 and 3](0021-crate-layering.md#24-the-type-says-whose-rights-apply) | One module makes every change that an assistant asks for, in the transaction of the click | For another system, the crate that runs the connectors makes the change. The click is one transaction and each result another |
-| [0021, 2.2 and 2.9](0021-crate-layering.md#22-one-question-for-each-crate) | A trait says what a connector must be able to do | [Types](#types) say which actions each system has. The host chooses the system by the type of the action |
+| [0021, 2.2 and 2.9](0021-crate-layering.md#22-one-question-for-each-crate) | A trait says what a connector must be able to do | [Types](#types) say which actions each system has. The host chooses the system by the type of the action. [Traits](0021-crate-layering.md#traits) are for what systems share |
 | [0021, 2.9](0021-crate-layering.md#29-connectors) | Giving something to another system needs a permission of its own. The word was "plugin" | An assistant that can use the account and has the level Edit can do that. The table in [1.1](#11-what-a-connector-offers) says when it asks. The words are "connector" and "account" |
 
 **After an upgrade,** for the accounts that are connected already:
@@ -297,8 +297,9 @@ The names are a draft. Hiding an item, the test and the sync are left out here.
 - **The setting of an account is a column,** and a table has the assistants with a setting of their own.
 - **`myctx-connector-host` checks and prepares each action.** For an upload it reads the record with the rights of the assistant and hands over only the text or
   the file. It also searches the saved list of a password manager.
-- **One small trait stays for each system,** because the host does not use the crates of the systems. Mail and Paperless take their action and return the
-  results. A password manager keeps its steps for the phone, as today.
+- **For what only a mailbox can do, the host calls `myctx-connector-imap` directly,** also to delete and send mails later. What systems share is a trait.
+  [Decision 0021](0021-crate-layering.md#traits) says which. How Paperless uploads and deletes is decided with step 4. A password manager keeps its steps for
+  the phone, as today.
 
 Tests will check each row of the table in [1.1](#11-what-a-connector-offers). In step 2 we also send mails with instructions to several assistants, to see which
 of them follow.

@@ -4,6 +4,8 @@
 
 **Changed on 2026-12-31:** each outside system, such as PostgreSQL or the file store, has one crate, and only this crate talks to it. Before, each topic had a crate with queries of its own.
 
+**Changed on 2027-01-01:** what only a mailbox can do is no longer a trait. `myctx-connector-host` calls `myctx-connector-imap` for it. [2.9](#traits) says why. This is not built yet.
+
 ## 1. Goal
 
 People and coding agents change this code together. The structure has to help both, for
@@ -137,7 +139,7 @@ Some pairs are easy to confuse:
 | `myctx-web-server` and `myctx-mcp` | Every web address with its limits. For `/mcp` it also checks the token and which websites may call it | What assistants can do there: the tools and their instructions |
 | `myctx-web-server` and `myctx-server` | What the server answers | Reads the settings, connects everything and starts it. It adds no address and no limit |
 | `myctx-connector-imap` and `myctx-connector-host` | Everything special to IMAP. It gets one login, talks to the mailbox and returns messages | The same for every system: runs the sync, and sees what is new |
-| `myctx-connector-api` and `myctx-connector-host` | What a connector must be able to do, as a trait. Each connector uses it | Chooses the connection and calls the connectors through that trait. It does not use the crates of the connectors |
+| `myctx-connector-api` and `myctx-connector-host` | What systems share, as traits. Each connector uses it | Chooses the connection and calls the connectors through these traits. Only for what a mailbox alone can do, it calls `myctx-connector-imap` |
 | `myctx-connector-host` and `myctx-transfers` | Data between myctx and another system | Files between myctx and a person or an assistant. A connector also saves its files with it |
 | `myctx-connector-imap` and `myctx-email` | Gets the bytes of a message | Reads these bytes |
 | `myctx-transfers` and `myctx-database` | The steps of an upload: what the file store and the database do, in which order, and what happens if one of them fails | What is saved about it, who may do it, and the file once it exists: name, space, versions |
@@ -320,11 +322,36 @@ says what assistants may do with connected accounts.
 - **What a person enters for a system is one type in `myctx-types`:** its settings and its login. So the console, the
   server and the connector cannot disagree about them.
 - **`myctx-connector-host` does the rest once, for all of them.** It decides when to sync, sees what is new, and lets
-  `myctx-database` keep the connections, their logins and the records. It cannot use the
-  crate of a system, only `myctx-connector-api`. So the compiler refuses special cases there.
+  `myctx-database` keep the connections, their logins and the records. It uses
+  `myctx-connector-api`. The only crate of a system that it uses is `myctx-connector-imap`, for [what only a mailbox can do](#traits).
 - **A connector saves nothing itself.** It returns what has to be kept, such as the list of a password manager, and
   `myctx-database` saves it encrypted without knowing what is inside.
 - **`myctx-server` has the list of connectors** and hands it to `myctx-connector-host`.
+
+<a name="traits"></a>
+
+**What systems share is a trait. What only a mailbox can do is a direct call to its crate:**
+
+| What | How | Who has it |
+| --- | --- | --- |
+| Settings, login, test of the connection, words for errors. Also the username, if the login has one | The trait `Connector` | Every system |
+| List, preview and import items | The trait `Items` | Mailboxes and Paperless |
+| Ask on the phone, list and show passwords | The trait `Passwords` | Password managers |
+| Read a thread, archive and move back, save a draft, find new mail | A direct call to `myctx-connector-imap` | Mailboxes |
+
+- **Why:** a trait helps if several systems are behind it, or if a test has to replace one. On the server, only the mailbox
+  has `Threads`, `Moves`, `SavesDrafts` and `FindsNew`, and the tests of mail replace the connection to the mail server, not the connector.
+  `Passwords` also has only Bitwarden behind it today. It stays, because its steps are the same for every password manager, and the
+  tests replace the vault.
+- **What gets simpler:** of eight traits, three stay, and `Usernames` becomes a part of `Connector`. A reader gets from the host directly
+  to the code for mail. The types for a thread, a move and a draft are in the crate that makes them. One function in the host checks
+  that an account is a mailbox. Before, each action asked for its own trait.
+- **What it costs:**
+  - The compiler no longer stops the host from using the mailbox anywhere. So the host names it only in the files for mail, and a
+    test looks for the names of systems in all others.
+  - A second connector for mail, such as Gmail without IMAP, needs a change in the host for each of these actions. Then they become a trait again.
+  - The same counts for finding new items, if another system syncs on its own, such as a calendar.
+  - The test with an invented system no longer covers the sync. The tests with a mailbox have to do that.
 
 For example, a message with a PDF arrives in Mom's mailbox:
 
@@ -369,7 +396,7 @@ refuses a public field or function that hands the connection, a transaction or a
 | Upload a new version | `myctx-transfers` lets `myctx-blobs` store the bytes, and then `myctx-database` add the version |
 | Limit an assistant to three documents | `access` in `myctx-database` |
 | Read the text of a PDF for search | `myctx-search` reads it, `myctx-database` keeps it |
-| Connect a calendar | A new crate `myctx-connector-calendar`, one line in `myctx-server`, its kind, settings and login in `myctx-types`, its kind in SQL, and its form in the console |
+| Connect a calendar | A new crate `myctx-connector-calendar`, one line in `myctx-server`, its kind, settings and login in `myctx-types`, its kind in SQL, and its form in the console. If it syncs on its own, also [a trait](#traits) in `myctx-connector-api` and its use in `myctx-connector-host` |
 | Show one password from Bitwarden | The protocol in `myctx-connector-bitwarden`, the steps in `myctx-connector-host`, the request in `access`, what the person reads and allows in `changes`, both in `myctx-database` |
 | Let an assistant ask for one more change with a click | `changes` in `myctx-database` tries it and makes it. `access` keeps the question and the answer, and says who can do more or less then |
 | Merge two people, clean up old files | `myctx-admin` |
@@ -414,6 +441,11 @@ refuses a public field or function that hands the connection, a transaction or a
   one topic. [Decision 0022](0022-connected-accounts.md#alternatives) uses it everywhere instead of plugin.
 - **One crate for all protocols and one for all connectors.** Then each system has code in both, and
   every connector can reach the others.
+- **A trait for each thing that a mailbox can do.** We built this: `Threads`, `Moves`, `SavesDrafts` and `FindsNew`. Each has one system behind it, so
+  a reader has to look up each time that it is the mailbox.
+- **One trait for all that a mailbox can do.** Then the host still uses no crate of a system. But it is a list of the same functions a second time, with
+  nothing else behind it. It would be the next best choice.
+- **No traits at all.** Then the host needs a `match` over the systems to list or import items, and a test cannot add an invented system.
 - **The widgets of the console as a crate.** We had this and removed it in
   [#185](https://github.com/ownrun/myctx/pull/185), because the compiler could not find unused
   code. They stay a module that knows neither the API nor the pages.
