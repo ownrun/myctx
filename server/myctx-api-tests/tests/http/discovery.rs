@@ -5,6 +5,7 @@ use http::{StatusCode, header};
 use myctx_api_tests::with_server;
 use myctx_database::db::DbPools;
 use myctx_server::boot_self_check;
+use myctx_server::options::pool_options;
 use myctx_test_server::fixtures::header_str;
 use serde_json::json;
 use sqlx::Executor as _;
@@ -88,7 +89,9 @@ async fn startup_refuses_wrong_rights() -> Result<()> {
         env.ephemeral_admin_pool
             .execute("GRANT DELETE ON context.records TO myctx_user")
             .await?;
-        let error = boot_self_check(&env.pools)
+        let url = pool_options(&env.config)?.url;
+        let main_key = env.config.secrets.main_key.as_ref();
+        let error = myctx_schema::check_and_open_keys(url.as_ref(), main_key)
             .await
             .err()
             .context("started with wrong rights")?;

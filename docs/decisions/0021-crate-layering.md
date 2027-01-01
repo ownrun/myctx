@@ -140,7 +140,7 @@ Some pairs are easy to confuse:
 | `myctx-connector-host` and `myctx-transfers` | Data between myctx and another system | Files between myctx and a person or an assistant. A connector also saves its files with it |
 | `myctx-connector-imap` and `myctx-email` | Gets the bytes of a message | Reads these bytes |
 | `myctx-transfers` and `myctx-database` | The steps of an upload: what the file store and the database do, in which order, and what happens if one of them fails | What is saved about it, who may do it, and the file once it exists: name, space, versions |
-| `myctx-database` and `myctx-schema` | What the server reads and changes at work, with the rights of a person or the few rights of the server | Which tables and access rules there are, and how an upgrade changes them, with the rights of the owner. The server only asks it at the start if the version is right, and lets it open the data key |
+| `myctx-database` and `myctx-schema` | What the server reads and changes at work, with the rights of a person or the few rights of the server | Which tables and access rules there are, and how an upgrade changes them, with the rights of the owner. The server only asks it at the start if the version and the rights are right, and lets it open the data key, on a connection that ends with it |
 | `myctx-search` and `myctx-embeddings` | When a search also goes by meaning, and which texts get vectors | Asks the provider for the vectors of these texts |
 | `myctx-transfers` and `myctx-blobs` | Knows which upload or file of which person the bytes are | Encrypts and stores bytes |
 | `myctx-blobs` and `myctx-file-encryption` | Keeps files and their keys on a disk or in S3 | What the bytes of an encrypted file and a key file mean. It uses neither files nor the network |
@@ -429,8 +429,8 @@ step is a pull request of its own:
    move, and in the same pull request the lists of Clippy get the new path of `Caller`. Before that, `myctx-database`
    would know errors of the file store and of connectors.
 3. The client of the sign-in provider gets a crate of its own.
-4. `myctx-schema` opens a connection of its own for its checks at the start. The transactions become private, `deny.toml`
-   allows `sqlx` only in `myctx-database`, `myctx-admin`, `myctx-schema` and for tests, and the old crates are gone.
+4. The transactions become private, `deny.toml` allows `sqlx` only in `myctx-database`, `myctx-admin`, `myctx-schema`
+   and for tests, and the old crates are gone.
 
 Until the last step, `myctx-database` still lends transactions to the crates that have queries of their own.
 `myctx-web-server` and `myctx-mcp` get nothing to open one with, and the test in 2.6 checks this.

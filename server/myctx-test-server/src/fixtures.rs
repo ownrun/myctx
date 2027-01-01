@@ -25,6 +25,7 @@ use myctx_database::options::DatabaseUrl;
 use myctx_database::tx::UserTx;
 use myctx_embeddings::EmbeddingProvider;
 use myctx_identity::{OAuthState, SessionToken};
+use myctx_schema::open_data_key;
 use myctx_sealing::Keys;
 use myctx_server::options::{file_options, oauth_options, pool_options, sync_options};
 use myctx_server::{ServerComponents, build_app};
@@ -387,8 +388,8 @@ allowed_private_hosts = ["127.0.0.1"]
         let config = Arc::new(config);
         config.verify_runtime_prereqs()?;
         let pools = DbPools::connect(&pool_options(&config)?).await?;
-        let keys =
-            myctx_schema::open_data_key(pools.system(), config.secrets.main_key.as_ref()).await?;
+        // Without the checks of a start, because each test makes a server.
+        let keys = open_data_key(&ephemeral_admin_pool, config.secrets.main_key.as_ref()).await?;
         let registry = Arc::new(open_registry(&config).await?);
         let blobs: Arc<dyn BlobStore> = registry.clone();
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);

@@ -11,7 +11,6 @@ use myctx_types::StoreName;
 
 use crate::options::oauth_options;
 use crate::options::pool_options;
-use crate::run::open_keys;
 use crate::self_check::boot_self_check;
 
 /// Outcome of one diagnostic check in `myctx doctor`.
@@ -157,10 +156,11 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
 /// `[2]` Connect PostgreSQL pools and run `boot_self_check`.
 async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     let result = async {
-        let pools = DbPools::connect(&pool_options(config)?).await?;
+        let options = pool_options(config)?;
+        let pools = DbPools::connect(&options).await?;
         let check_res = async {
-            myctx_schema::check_version(pools.system()).await?;
-            open_keys(&pools, config.secrets.main_key.as_ref()).await?;
+            let main_key = config.secrets.main_key.as_ref();
+            myctx_schema::check_and_open_keys(options.url.as_ref(), main_key).await?;
             boot_self_check(&pools).await
         }
         .await;
