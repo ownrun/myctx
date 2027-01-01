@@ -72,7 +72,6 @@ deny = [
     "myctx-connector-host",
     "myctx-database",
     "myctx-schema",
-    "myctx-search",
     "myctx-test-database",
     "myctx-test-server",
     "myctx-transfers",

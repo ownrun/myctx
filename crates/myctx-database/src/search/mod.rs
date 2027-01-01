@@ -7,6 +7,7 @@
 
 pub mod catalog;
 pub mod documents;
+pub mod file_texts;
 pub mod lists;
 pub mod meaning;
 pub mod orientation;

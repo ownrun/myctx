@@ -160,7 +160,6 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
         oauth: Arc::new(OAuthState::new(oauth, pools.clone())?),
         search: Search::new(
             Arc::default(),
-            pools.clone(),
             Database::new(pools.clone(), Keys::default(), 3),
         ),
         database: Database::new(pools.clone(), Keys::default(), 3),

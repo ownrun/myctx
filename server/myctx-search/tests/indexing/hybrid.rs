@@ -36,7 +36,7 @@ use crate::{StoreFixture, protect, with_store};
 
 fn search_with(options: SearchOptions, pools: &DbPools) -> Search {
     let database = Database::new(pools.clone(), Keys::default(), 3);
-    Search::new(Arc::new(options), pools.clone(), database)
+    Search::new(Arc::new(options), database)
 }
 
 #[derive(Default)]
