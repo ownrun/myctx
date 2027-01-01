@@ -2,29 +2,17 @@
 //! that the server reads something.
 
 use jiff::Timestamp;
-use jiff_sqlx::ToSqlx as _;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_api::{
     Answer, Login, PasswordItem, PasswordList, Passwords, Revealed, SignIn, WantedSecret,
 };
-use myctx_database::connected_accounts::accounts::parse_connected_account_row;
-use myctx_database::connected_accounts::audit::{
-    ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
-    insert_connected_account_audit_in_tx,
+use myctx_database::connected_accounts::audit::ConnectedAccountAuditMeta;
+use myctx_database::connected_accounts::passwords::{
+    AssistantPoll, Poll, SealedList, SealedSignIn, accounts_with_lists, end_for_assistant,
+    end_request, next_poll, poll_for_assistant, save_list, save_sign_in, saved_list,
 };
-use myctx_database::connected_accounts::logins::LoginBinding;
-use myctx_database::records::texts::RowSealed as _;
-use myctx_database::tx::UserTx;
-use myctx_database::{RowTimestamp as _, from_sqlx};
-use myctx_sealing::Keys;
-use myctx_sealing::SealedValue;
-use myctx_types::{
-    AskedSecret, AssistantAction, ConnectedAccountName, ConnectedAccountUuid, QuestionUuid,
-};
+use myctx_types::{AskedSecret, ConnectedAccountName, ConnectedAccountUuid, QuestionUuid};
 use serde_json::json;
-use sqlx::Row as _;
-use sqlx::postgres::PgRow;
-use sqlx::types::Json;
 use uuid::Uuid;
 
 use crate::accounts::{ConnectedAccountRecord, get_user_connected_account};
@@ -93,37 +81,9 @@ pub enum PasswordForAssistant {
     Over,
 }
 
-/// The parts of a connected account that are encrypted. The names must stay.
-const LIST: &str = "password list";
-const SIGN_IN: &str = "password sign-in";
-
 /// What the person reads if they allow a secret that the list does not have like this any more.
 pub const ITEM_CHANGED: &str =
     "The item changed since the assistant asked. The assistant has to ask again.";
-
-/// The saved list, encrypted for another data key.
-pub fn seal_list_again(
-    binding: &LoginBinding,
-    from: &Keys,
-    to: &Keys,
-    list: &SealedValue,
-) -> Result<SealedValue, ServiceError> {
-    binding.seal_part(to, LIST, &binding.open_part(from, LIST, list)?)
-}
-
-/// So nobody can use the answer for one request for another one, or for the list.
-fn sign_in_part(request: Option<QuestionUuid>) -> String {
-    match request {
-        Some(request) => format!("{SIGN_IN} {request}"),
-        None => SIGN_IN.to_owned(),
-    }
-}
-
-enum Poll {
-    Now(SealedValue),
-    TooEarly,
-    Nothing,
-}
 
 /// Letter by letter, so that none depends on its place in a word, as the last letter of a Greek one does in lower case.
 fn fold(text: &str) -> String {
@@ -147,27 +107,6 @@ fn rank(item: &PasswordItem, words: &[String]) -> Option<(bool, String)> {
         let name = fold(&item.name);
         (!has_all(&name), name)
     })
-}
-
-/// Lock the connected account, unless it changed since it was loaded or is paused.
-async fn lock_unchanged(
-    tx: &mut UserTx,
-    connected_account: &ConnectedAccountRecord,
-) -> Result<(), ServiceError> {
-    let found = sqlx::query(
-        "SELECT FROM ingest.connected_accounts WHERE id = $1 AND enabled AND updated_at = $2 FOR UPDATE",
-    )
-    .bind(connected_account.id.as_uuid())
-    .bind(connected_account.updated_at.to_sqlx())
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(from_sqlx)?;
-    match found {
-        Some(_) => Ok(()),
-        None => Err(ServiceError::Conflict(
-            "The connected account changed in the meantime. Try again.".into(),
-        )),
-    }
 }
 
 impl ConnectedAccountSyncEngine {
@@ -205,22 +144,9 @@ impl ConnectedAccountSyncEngine {
         auth: &AuthUser,
         connected_account: &ConnectedAccountRecord,
     ) -> Result<Option<SavedPasswordList>, ServiceError> {
-        let connected_account_id = connected_account.id;
-        let row = self
-            .pools
-            .with_read_tx(&auth.caller, move |tx| {
-                Box::pin(async move {
-                    sqlx::query(
-                        "SELECT list, read_at FROM ingest.password_lists WHERE connected_account_id = $1",
-                    )
-                    .bind(connected_account_id.as_uuid())
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)
-                })
-            })
-            .await?;
-        row.map(|row| self.open_list(connected_account, &row))
+        saved_list(&self.database, &auth.caller, connected_account.id)
+            .await?
+            .map(|list| self.open_list(connected_account, &list))
             .transpose()
     }
 
@@ -265,15 +191,12 @@ impl ConnectedAccountSyncEngine {
     fn open_list(
         &self,
         connected_account: &ConnectedAccountRecord,
-        row: &PgRow,
+        saved: &SealedList,
     ) -> Result<SavedPasswordList, ServiceError> {
-        let list = row.sealed("list")?;
-        let list = connected_account
-            .login_binding()
-            .open_part(&self.keys, LIST, &list)?;
+        let list = saved.open(&self.keys, &connected_account.login_binding())?;
         Ok(SavedPasswordList {
             list: PasswordList::from_bytes(&list).map_err(service_error)?,
-            read_at: row.timestamp("read_at"),
+            read_at: saved.read_at,
         })
     }
 
@@ -284,35 +207,16 @@ impl ConnectedAccountSyncEngine {
         auth: &AuthUser,
         query: &str,
     ) -> Result<FoundPasswords, ServiceError> {
-        // One statement, so that a connected account and its list belong together.
-        let rows = self
-            .pools
-            .with_read_tx(&auth.caller, |tx| {
-                Box::pin(async move {
-                    sqlx::query(
-                        "SELECT s.*, l.list, l.read_at
-                         FROM ingest.connected_accounts s LEFT JOIN ingest.password_lists l ON l.connected_account_id = s.id
-                         WHERE s.enabled ORDER BY s.created_at",
-                    )
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)
-                })
-            })
-            .await?;
+        let accounts = accounts_with_lists(&self.database, &auth.caller).await?;
         let words: Vec<String> = query.split_whitespace().map(fold).collect();
         let (mut lists, mut found) = (Vec::new(), Vec::new());
-        rows.iter().try_for_each(|row| {
-            let connected_account = self
-                .connections
-                .systems
-                .read_account(parse_connected_account_row(row)?)?;
+        accounts.into_iter().try_for_each(|(account, list)| {
+            let connected_account = self.connections.systems.read_account(account)?;
             if self.system(connected_account.kind)?.passwords().is_none() {
                 return Ok(());
             }
-            let saved = row
-                .opt_timestamp("read_at")
-                .map(|_| self.open_list(&connected_account, row))
+            let saved = list
+                .map(|list| self.open_list(&connected_account, &list))
                 .transpose()?;
             lists.push(SearchedList {
                 connected_account_id: connected_account.id,
@@ -380,33 +284,15 @@ impl ConnectedAccountSyncEngine {
             .start(&self.connection(&connected_account, &login), wanted)
             .await
             .map_err(service_error)?;
-        let sign_in = connected_account.login_binding().seal_part(
+        let sign_in = SealedSignIn::seal(
             &self.keys,
-            &sign_in_part(request),
+            &connected_account.login_binding(),
+            request,
             started.sign_in.as_ref(),
         )?;
         let ends_at = started.ends_at;
-        self.pools
-            .with_write_tx(&auth.caller, move |tx| {
-                Box::pin(async move {
-                    lock_unchanged(tx, &connected_account).await?;
-                    sqlx::query(
-                        "INSERT INTO ingest.password_sign_ins (connected_account_id, sign_in, ends_at, request_id)
-                         VALUES ($1, $2, $3, $4)
-                         ON CONFLICT (connected_account_id, request_id) DO UPDATE
-                         SET sign_in = excluded.sign_in, ends_at = excluded.ends_at, polled_at = NULL",
-                    )
-                    .bind(connected_account.id.as_uuid())
-                    .bind(sign_in.as_bytes())
-                    .bind(ends_at.to_sqlx())
-                    .bind(request.map(|request| request.as_uuid()))
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                    Ok(())
-                })
-            })
-            .await?;
+        let account = connected_account.revision();
+        save_sign_in(&self.pools, &auth.caller, account, &sign_in, ends_at).await?;
         Ok(PasswordRequest {
             words: started.words,
             ends_at,
@@ -424,16 +310,14 @@ impl ConnectedAccountSyncEngine {
             .open_password_manager(auth, connected_account_id)
             .await?;
         let connection = self.connection(&connected_account, &login);
-        let saved = match self.next_poll(auth, &connected_account).await? {
+        let account = connected_account.revision();
+        let saved = match next_poll(&self.pools, &auth.caller, account).await? {
             Poll::Now(saved) => saved,
             Poll::TooEarly => return Ok(PasswordAnswer::Waiting),
             // It ended, or PostgreSQL crashed, which empties the table.
             Poll::Nothing => return Ok(PasswordAnswer::Gone),
         };
-        let sign_in =
-            connected_account
-                .login_binding()
-                .open_part(&self.keys, &sign_in_part(None), &saved)?;
+        let sign_in = saved.open(&self.keys, &connected_account.login_binding())?;
         let sign_in = SignIn::new(sign_in);
         let approval = match passwords
             .poll(&connection, &sign_in)
@@ -443,16 +327,16 @@ impl ConnectedAccountSyncEngine {
             Answer::Waiting => return Ok(PasswordAnswer::Waiting),
             Answer::Approved(approval) => approval,
             Answer::Denied => {
-                self.end_request(auth, &connected_account, &saved).await?;
+                end_request(&self.pools, &auth.caller, account, &saved).await?;
                 return Ok(PasswordAnswer::Denied);
             }
             Answer::Gone => {
-                self.end_request(auth, &connected_account, &saved).await?;
+                end_request(&self.pools, &auth.caller, account, &saved).await?;
                 return Ok(PasswordAnswer::Gone);
             }
         };
         // Whoever deletes the request uses the approval, so it works once.
-        let Some(read_at) = self.end_request(auth, &connected_account, &saved).await? else {
+        let Some(read_at) = end_request(&self.pools, &auth.caller, account, &saved).await? else {
             return Ok(PasswordAnswer::Gone);
         };
         let list = passwords
@@ -470,68 +354,6 @@ impl ConnectedAccountSyncEngine {
         Ok(newer.map_or(PasswordAnswer::Gone, PasswordAnswer::Updated))
     }
 
-    /// The request for the list that waits, unless it was looked at a moment ago.
-    async fn next_poll(
-        &self,
-        auth: &AuthUser,
-        connected_account: &ConnectedAccountRecord,
-    ) -> Result<Poll, ServiceError> {
-        let connected_account = connected_account.clone();
-        self.pools
-            .with_write_tx(&auth.caller, move |tx| {
-                Box::pin(async move {
-                    lock_unchanged(tx, &connected_account).await?;
-                    let request = sqlx::query(
-                        "WITH due AS (
-                           UPDATE ingest.password_sign_ins s SET polled_at = now()
-                           WHERE connected_account_id = $1 AND request_id IS NULL AND ingest.may_poll_phone(s)
-                           RETURNING sign_in)
-                         SELECT (SELECT sign_in FROM due) AS sign_in FROM ingest.password_sign_ins
-                         WHERE connected_account_id = $1 AND request_id IS NULL AND ends_at > now()",
-                    )
-                    .bind(connected_account.id.as_uuid())
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                    let Some(request) = request else {
-                        return Ok(Poll::Nothing);
-                    };
-                    let sign_in = request.opt_sealed("sign_in")?;
-                    Ok(sign_in.map_or(Poll::TooEarly, Poll::Now))
-                })
-            })
-            .await
-    }
-
-    /// When this request ended, or nothing if another check was faster. A check that began before a change of the connected account
-    /// does not end the request that came after it.
-    async fn end_request(
-        &self,
-        auth: &AuthUser,
-        connected_account: &ConnectedAccountRecord,
-        sign_in: &SealedValue,
-    ) -> Result<Option<Timestamp>, ServiceError> {
-        let connected_account = connected_account.clone();
-        let sign_in = sign_in.clone();
-        self.pools
-            .with_write_tx(&auth.caller, move |tx| {
-                Box::pin(async move {
-                    lock_unchanged(tx, &connected_account).await?;
-                    let ended = sqlx::query(
-                        "DELETE FROM ingest.password_sign_ins WHERE connected_account_id = $1 AND sign_in = $2
-                         RETURNING clock_timestamp() AS ended_at",
-                    )
-                    .bind(connected_account.id.as_uuid())
-                    .bind(sign_in.as_bytes())
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                    Ok(ended.map(|row| row.timestamp("ended_at")))
-                })
-            })
-            .await
-    }
-
     /// The secret of a request that the calling assistant made and the person allowed, if they approved on the phone too.
     /// Only one call gets it, and nothing saves it.
     pub async fn password_for_assistant(
@@ -539,7 +361,13 @@ impl ConnectedAccountSyncEngine {
         auth: &AuthUser,
         request: QuestionUuid,
     ) -> Result<PasswordForAssistant, ServiceError> {
-        let Some((asked, sign_in, again_in)) = self.poll_for_assistant(auth, request).await? else {
+        let polled = poll_for_assistant(&self.pools, &auth.caller, request).await?;
+        let Some(AssistantPoll {
+            asked,
+            sign_in,
+            again_in,
+        }) = polled
+        else {
             return Ok(PasswordForAssistant::Over);
         };
         let Some(saved) = sign_in else {
@@ -556,20 +384,13 @@ impl ConnectedAccountSyncEngine {
             .open_password_manager(auth, asked.connected_account_id)
             .await?;
         let connection = self.connection(&connected_account, &login);
-        let sign_in = connected_account.login_binding().open_part(
-            &self.keys,
-            &sign_in_part(Some(request)),
-            &saved,
-        )?;
+        let sign_in = saved.open(&self.keys, &connected_account.login_binding())?;
         let sign_in = SignIn::new(sign_in);
         let answer = passwords
             .poll(&connection, &sign_in)
             .await
             .map_err(service_error)?;
-        let end = async |answer| {
-            self.end_for_assistant(auth, request, saved.clone(), answer)
-                .await
-        };
+        let end = async |answer| end_for_assistant(&self.pools, &auth.caller, &saved, answer).await;
         let approval = match answer {
             Answer::Waiting => return Ok(PasswordForAssistant::Waiting),
             Answer::Approved(approval) if end("approved").await? => approval,
@@ -589,61 +410,6 @@ impl ConnectedAccountSyncEngine {
         Ok(PasswordForAssistant::Revealed(revealed))
     }
 
-    /// Which secret the person allowed, what the other server needs, and after how many seconds it can be asked again. With
-    /// neither of the last two, nobody can answer on the phone.
-    async fn poll_for_assistant(
-        &self,
-        auth: &AuthUser,
-        request: QuestionUuid,
-    ) -> Result<Option<(AskedSecret, Option<SealedValue>, Option<i32>)>, ServiceError> {
-        self.pools
-            .with_write_tx(&auth.caller, move |tx| {
-                Box::pin(async move {
-                    let row = sqlx::query("SELECT * FROM context.poll_password_request($1)")
-                        .bind(request.as_uuid())
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(from_sqlx)?;
-                    let Some(row) = row else {
-                        return Ok(None);
-                    };
-                    let action = row.try_get("action").map_err(from_sqlx)?;
-                    let Json(AssistantAction::ShowPassword(asked)) = action else {
-                        return Ok(None);
-                    };
-                    Ok(Some((
-                        asked,
-                        row.opt_sealed("sign_in")?,
-                        row.get("again_in"),
-                    )))
-                })
-            })
-            .await
-    }
-
-    /// Whether this answer counts. Not if another call was faster, or if an approval came too late.
-    async fn end_for_assistant(
-        &self,
-        auth: &AuthUser,
-        request: QuestionUuid,
-        sign_in: SealedValue,
-        answer: &'static str,
-    ) -> Result<bool, ServiceError> {
-        self.pools
-            .with_write_tx(&auth.caller, move |tx| {
-                Box::pin(async move {
-                    sqlx::query_scalar("SELECT context.end_password_sign_in($1, $2, $3)")
-                        .bind(request.as_uuid())
-                        .bind(sign_in.as_bytes())
-                        .bind(answer)
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(from_sqlx)
-                })
-            })
-            .await
-    }
-
     /// Whether it was saved. A list that was read later stays.
     async fn save_password_list(
         &self,
@@ -655,38 +421,14 @@ impl ConnectedAccountSyncEngine {
     ) -> Result<bool, ServiceError> {
         // Not the names: the log is not encrypted.
         let details = json!({ "items": list.items.len(), "unreadable": list.unreadable });
-        let list = connected_account.login_binding().seal_part(
+        let list = SealedList::seal(
             &self.keys,
-            LIST,
+            &connected_account.login_binding(),
             &list.to_bytes().map_err(service_error)?,
+            read_at,
         )?;
-        let mut tx = self.pools.begin_write_tx(&auth.caller).await?;
-        lock_unchanged(&mut tx, &connected_account).await?;
-        let saved = sqlx::query(
-            "INSERT INTO ingest.password_lists AS l (connected_account_id, list, read_at) VALUES ($1, $2, $3)
-             ON CONFLICT (connected_account_id) DO UPDATE SET list = excluded.list, read_at = excluded.read_at
-             WHERE l.read_at < excluded.read_at",
-        )
-        .bind(connected_account.id.as_uuid())
-        .bind(list.as_bytes())
-        .bind(read_at.to_sqlx())
-        .execute(&mut *tx)
-        .await
-        .map_err(from_sqlx)?;
-        if saved.rows_affected() == 0 {
-            return Ok(false);
-        }
-        insert_connected_account_audit_in_tx(
-            &mut tx,
-            ConnectedAccountOwner::from(auth),
-            connected_account.id,
-            ConnectedAccountAuditAction::PasswordListUpdated,
-            audit,
-            details,
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(true)
+        let account = connected_account.revision();
+        save_list(&self.pools, auth, account, &list, details, audit).await
     }
 }
 

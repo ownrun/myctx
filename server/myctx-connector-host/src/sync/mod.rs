@@ -36,7 +36,7 @@ use myctx_transfers::FileStore;
 use myctx_types::{ConnectedAccountUuid, ConnectorKind, ExternalKey, RecordUuid, UserId};
 pub use passwords::{
     ITEM_CHANGED, ListedSecret, PasswordAnswer, PasswordForAssistant, PasswordRequest,
-    SavedPasswordList, seal_list_again,
+    SavedPasswordList,
 };
 pub use types::{
     ConnectedAccountsHandle, EmailFeedConnectedAccountStatus, EmailFeedCounts, EmailFeedHit,

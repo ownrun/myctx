@@ -420,10 +420,10 @@ This is the place after the move. [Section 5](#5-what-is-not-built-yet) says wha
 
 The topics `auth`, `access`, `records`, `changes` and `search` have moved, and of `connected_accounts` the settings of
 assistants for each account, the setup links, the log, the hidden items, the state of its sync, the changes of mails,
-and the accounts with their logins. `records` and `changes` moved in one step, because their modules use each other: in
-several steps, private functions would have been public for a while. `myctx-caller` and the queries in the other
-workflows still are as before. Until a topic moves, new code for it goes to the crate that has it now. Each step is a
-pull request of its own:
+the accounts with their logins, and the lists and sign-ins of password managers. `records` and `changes` moved in one
+step, because their modules use each other: in several steps, private functions would have been public for a while.
+`myctx-caller` and the queries in the other workflows still are as before. Until a topic moves, new code for it goes to
+the crate that has it now. Each step is a pull request of its own:
 
 1. The queries of uploads and connected accounts move. `records` gets the function that notes where the bytes of a file
    are.

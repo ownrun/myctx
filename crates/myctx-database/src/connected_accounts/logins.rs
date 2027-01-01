@@ -55,7 +55,7 @@ impl LoginBinding {
         }
     }
 
-    pub fn seal_part(
+    pub(super) fn seal_part(
         &self,
         keys: &Keys,
         name: &str,
@@ -64,7 +64,7 @@ impl LoginBinding {
         keys.seal_login(&self.part(name), data).map_err(key_error)
     }
 
-    pub fn open_part(
+    pub(super) fn open_part(
         &self,
         keys: &Keys,
         name: &str,
