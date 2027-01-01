@@ -125,7 +125,7 @@ failure. Count confirmed client errors against the retry budget. An abandoned
 lease expires without charging a restart as an attempt. Verify the live claim
 and permissions, publish the file and consume the link in one transaction.
 
-**Multipart upload.** Consume the link when the [durable session](../../server/myctx-transfers/src/multipart/session.rs)
+**Multipart upload.** Consume the link when the [durable session](../../server/myctx-transfers/src/multipart/start.rs)
 opens. After a lost response, look up the session by the link digest.
 Return the open session's ID for a matching file declaration. A changed
 declaration conflicts. If opening rolled back, release the link and queue
@@ -237,7 +237,7 @@ work, the decision belongs in PostgreSQL.
 | Sign-in transactions, web sessions, logout replay records, grants, audit, source schedules and cursors | Already in PostgreSQL. Keep the existing authorities. |
 | [OIDC metadata and public keys](../../crates/myctx-oidc/src/provider.rs) | Refresh locally with bounded lifetimes. A cold start reloads public data. Continue verifying each token. |
 | [Upload locks](../../server/myctx-transfers/src/multipart/part.rs) | Local guards reject redundant work early. Database claims or advisory locks coordinate processes. Local guards cannot be required for correctness. |
-| [Multipart cleanup](../../server/myctx-transfers/src/multipart/sweeper.rs) and [auth pruning](../../server/myctx-identity/src/broker/session.rs) | Each worker may schedule cleanup. Coordinate destructive operations in PostgreSQL and tolerate repeated cleanup. |
+| [Multipart cleanup](../../server/myctx-transfers/src/multipart/sweep.rs) and [auth pruning](../../server/myctx-identity/src/broker/session.rs) | Each worker may schedule cleanup. Coordinate destructive operations in PostgreSQL and tolerate repeated cleanup. |
 | Pools, HTTP clients, stream buffers, transfer slots and inference limits | Recreate on restart. Each process protects its own resources. |
 | [Blob storage](../operations/storage.md) | Use shared S3 across hosts. Local stores require a common persistent root on one host. Never put local encrypted stores on a network share. |
 

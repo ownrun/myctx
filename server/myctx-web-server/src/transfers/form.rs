@@ -303,7 +303,7 @@ fn resolve_multipart_file_type(
 
 /// Parse a `multipart/form-data` upload with exactly 1 `file` part plus optional `description`
 /// (and, when allowed, `reason`) text parts: sniff the file prefix, enforce the MIME policy,
-/// acquire the shared store write lock, and stage the bytes without committing them.
+/// and stage the bytes without publishing them.
 pub async fn parse_and_stage_multipart_upload(
     opts: MultipartUploadOpts<'_>,
     mut multipart: Multipart,

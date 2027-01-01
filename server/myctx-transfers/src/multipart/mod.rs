@@ -1,31 +1,68 @@
+//! A large file arrives in parts, each in a request of its own. So an upload that broke off can go on.
+
+mod caller;
+mod cancel;
+mod complete;
 mod part;
-mod session;
-mod sweeper;
-#[cfg(test)]
-mod tests;
-mod types;
+mod start;
+mod status;
+mod sweep;
 
-use std::sync::{Arc, Weak};
-
+use anyhow::Context as _;
 use myctx_blobs::multipart_uploads::{
     CompletedPart, FinishUploadOutcome, MultipartUploadStore, ResumeUploadError, ResumedUpload,
 };
 use myctx_caller::ServiceError;
-use myctx_database::transfers::multipart::UploadSession;
 use myctx_database::transfers::multipart::complete::{JoinedParts, note_joined_parts};
-use myctx_types::UploadUuid;
-use tokio::sync::OwnedMutexGuard;
+use myctx_database::transfers::multipart::{SavedPart, UploadSession};
+use myctx_types::Sha256Hex;
 
 use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};
-pub use crate::multipart::types::{
-    MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,
-    MultipartStatusResponse, parse_expected_sha256,
-};
+pub use crate::multipart::caller::MultipartCaller;
+pub use crate::multipart::complete::UploadCompletion;
+pub use crate::multipart::part::MultipartPartResponse;
+pub use crate::multipart::start::{MultipartInitInput, MultipartInitResponse};
+pub use crate::multipart::status::MultipartStatusResponse;
 
 /// The bytes that the storage has of an upload in parts are gone or can never become a file. A link starts only one
 /// such upload.
 const UPLOAD_LOST: &str = "The storage no longer has this upload. Start a new one. If you used a link, ask for a new link.";
+
+/// The same answer if it never existed and if it belongs to somebody else.
+fn no_such_upload() -> ServiceError {
+    ServiceError::NotFound("Upload session not found.".to_string())
+}
+
+/// The SHA-256 that a client expects, from the text that it sent. A blank text is none.
+pub fn parse_expected_sha256(raw: Option<&str>) -> Result<Option<Sha256Hex>, ServiceError> {
+    raw.map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| Sha256Hex::try_new(text.to_ascii_lowercase()))
+        .transpose()
+        .map_err(|_invalid| {
+            ServiceError::Invalid(
+                "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
+                    .to_string(),
+            )
+        })
+}
+
+/// The parts of an upload as the store takes them.
+fn completed_parts(saved: Vec<SavedPart>) -> Result<Vec<CompletedPart>, ServiceError> {
+    saved
+        .into_iter()
+        .map(|part| {
+            Ok(CompletedPart {
+                part_number: part.part_number,
+                etag: part
+                    .etag
+                    .parse()
+                    .context("cannot read the ETag of a part")?,
+            })
+        })
+        .collect()
+}
 
 impl FileTransfers {
     /// Whether a new file can be sent in parts, so that a broken upload can go on.
@@ -119,31 +156,4 @@ impl FileTransfers {
         let saved = note_joined_parts(&self.pools, session.id, joined).await;
         (outcome, saved)
     }
-
-    fn try_acquire_in_process_lock(&self, upload_id: UploadUuid) -> Option<OwnedMutexGuard<()>> {
-        let lock_arc = {
-            let mut map = match self.in_process_locks.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if map.len() > 256 {
-                map.retain(|_, weak| weak.strong_count() > 0);
-            }
-            if let Some(existing) = map.get(&upload_id).and_then(Weak::upgrade) {
-                existing
-            } else {
-                let fresh = Arc::new(tokio::sync::Mutex::new(()));
-                map.insert(upload_id, Arc::downgrade(&fresh));
-                fresh
-            }
-        };
-        lock_arc.try_lock_owned().ok()
-    }
-}
-
-/// Whether completion published this file or found an earlier successful commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UploadCompletion {
-    Created,
-    AlreadyPublished,
 }
