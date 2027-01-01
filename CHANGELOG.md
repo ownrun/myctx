@@ -358,7 +358,7 @@ New are the tools `manage_assistant`, `search_passwords` and `get_password`, the
 
 - **For a file, `text` is what the file says,** or its description if there is no such text. `text_of` tells which one it is, and as an input it chooses one.
 - In the group of `myctx`, `search` answers `narrow_search` if there may be more than it lists, and `needs_approval_left_out` if it left out files that the assistant may not read, because it may not know their type.
-- `files_left_out` has the first 100 attached files that a call left out, and `more_files_left_out` says how many more there are.
+- `files_left_out` has the first 100 attached files that a call left out, by title, and `more_files_left_out` says how many more there are.
 - `known_users` in `orient` has a `member` and maybe a `name` for each person. Before, it was a list of usernames. It starts with the people from your circles, and `people_truncated` says that there are more.
 - `orient` also works with only `vault:read`, and then returns the level and the addresses of the pages. `get_record` returns `log_url`, the page where the owner sees who opened something sensitive.
 - To move something needs `context:read`, `sharing:write` and the write scope of each record.

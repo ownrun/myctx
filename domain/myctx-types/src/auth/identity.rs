@@ -3,14 +3,17 @@ use nutype::nutype;
 
 use crate::macros::truncate_single_line;
 
-/// The actor that the logs name when a person uses the console.
+/// The actor that the logs of records and connected accounts name when a person uses the console.
 pub const AUDIT_ACTOR_UI: &str = "sources-ui";
+
+/// The same in the log of sign-ins. Old entries have both names, so neither can change.
+pub const AUTH_ACTOR_UI: &str = "console-ui";
 
 /// The actors that are no assistant: the console, the sync, the worker for files and the administrator. No app that signs
 /// in may have one of these names.
 pub const SERVER_ACTORS: [&str; 7] = [
     AUDIT_ACTOR_UI,
-    "console-ui",
+    AUTH_ACTOR_UI,
     "email-sync",
     "sync-scheduler",
     "sync-cli",

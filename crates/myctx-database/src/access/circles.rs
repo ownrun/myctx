@@ -195,20 +195,34 @@ pub async fn load_members_by_circle(
                 list.sort_by(|a, b| b.role.cmp(&a.role).then_with(|| a.member.cmp(&b.member)));
             });
         }
-        MemberOrder::RoleAlphaThenUsername => {
-            members_by_circle.values_mut().for_each(|list| {
-                list.sort_by(|a, b| {
-                    a.role
-                        .as_str()
-                        .cmp(b.role.as_str())
-                        .then_with(|| a.member.cmp(&b.member))
-                });
-            });
-        }
         MemberOrder::UsernameAsc => {}
     }
 
     Ok((members_by_circle, my_roles))
+}
+
+/// Active documents and files of each circle. A circle without any is missing.
+async fn load_counts(
+    tx: &mut UserTx,
+    circles: &[CircleName],
+) -> Result<HashMap<CircleName, RecordCounts>, ServiceError> {
+    let names: Vec<&str> = circles.iter().map(CircleName::as_str).collect();
+    check_access_once(tx).await?;
+    sqlx::query(
+        "SELECT ic.circle, count(*) FILTER (WHERE i.kind = 'document') AS documents,
+                count(*) FILTER (WHERE i.kind = 'file') AS files
+         FROM context.record_circles ic
+         JOIN context.records i ON i.id = ic.record_id
+         WHERE ic.circle = ANY($1::text[]) AND i.archived_at IS NULL
+         GROUP BY ic.circle",
+    )
+    .bind(&names)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(from_sqlx)?
+    .into_iter()
+    .map(|row| Ok((row.validated("circle")?, RecordCounts::from_row(&row))))
+    .collect()
 }
 
 /// Load a single circle's detail inside an active RLS transaction.
@@ -235,19 +249,8 @@ pub async fn load_circle_detail(
     let members = by_circle.remove(circle).unwrap_or_default();
 
     let counts = if options.include_counts {
-        check_access_once(tx).await?;
-        let row = sqlx::query(
-            "SELECT count(*) FILTER (WHERE i.kind = 'document') AS documents,
-                    count(*) FILTER (WHERE i.kind = 'file') AS files
-             FROM context.record_circles ic
-             JOIN context.records i ON i.id = ic.record_id
-             WHERE ic.circle = $1 AND i.archived_at IS NULL",
-        )
-        .bind(circle.as_str())
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-        Some(RecordCounts::from_row(&row))
+        let counts = load_counts(tx, &names).await?;
+        Some(counts.get(circle).copied().unwrap_or_default())
     } else {
         None
     };
@@ -536,23 +539,7 @@ pub async fn list_circles(
                     .collect::<Result<Vec<_>, ServiceError>>()?;
                 let (mut members_by_circle, mut my_roles) =
                     load_members_by_circle(tx, Some(&names), Some(caller_user_id), order).await?;
-                let raw_names: Vec<&str> = names.iter().map(CircleName::as_str).collect();
-                check_access_once(tx).await?;
-                let counts: HashMap<CircleName, RecordCounts> = sqlx::query(
-                    "SELECT ic.circle, count(*) FILTER (WHERE i.kind = 'document') AS documents,
-                            count(*) FILTER (WHERE i.kind = 'file') AS files
-                     FROM context.record_circles ic
-                     JOIN context.records i ON i.id = ic.record_id
-                     WHERE ic.circle = ANY($1::text[]) AND i.archived_at IS NULL
-                     GROUP BY ic.circle",
-                )
-                .bind(&raw_names)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(from_sqlx)?
-                .into_iter()
-                .map(|cr| Ok((cr.validated("circle")?, RecordCounts::from_row(&cr))))
-                .collect::<Result<HashMap<_, _>, ServiceError>>()?;
+                let counts = load_counts(tx, &names).await?;
 
                 Ok(circle_rows
                     .into_iter()
@@ -658,14 +645,14 @@ pub async fn update_circle(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                change_circle(tx, &name, description, auto_co_own).await?;
+                update_circle_in_tx(tx, &name, description, auto_co_own).await?;
                 load_circle_detail(tx, &name, caller_user_id, detail_options).await
             })
         })
         .await
 }
 
-pub(crate) async fn change_circle(
+pub(crate) async fn update_circle_in_tx(
     tx: &mut UserTx,
     name: &CircleName,
     description: Option<String>,
@@ -703,7 +690,7 @@ pub(crate) async fn change_circle(
     Ok(())
 }
 
-pub(crate) async fn archive_circle(
+pub(crate) async fn set_circle_archived_in_tx(
     tx: &mut UserTx,
     name: &CircleName,
     archive: bool,
@@ -748,7 +735,7 @@ pub async fn set_circle_archived(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                archive_circle(tx, &name, archive).await?;
+                set_circle_archived_in_tx(tx, &name, archive).await?;
 
                 load_circle_detail(tx, &name, caller_user_id, detail_options).await
             })
@@ -756,7 +743,7 @@ pub async fn set_circle_archived(
         .await
 }
 
-pub(crate) async fn add_to_circle(
+pub(crate) async fn invite_circle_member_in_tx(
     tx: &mut UserTx,
     params: &InviteCircleMemberParams,
 ) -> Result<(), ServiceError> {
@@ -799,7 +786,7 @@ pub async fn invite_circle_member(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                add_to_circle(tx, &params).await?;
+                invite_circle_member_in_tx(tx, &params).await?;
 
                 load_circle_detail(tx, &params.circle, caller_user_id, detail_options).await
             })
@@ -807,7 +794,7 @@ pub async fn invite_circle_member(
         .await
 }
 
-pub(crate) async fn change_circle_role(
+pub(crate) async fn set_circle_member_role_in_tx(
     tx: &mut UserTx,
     caller_user_id: UserId,
     circle: &CircleName,
@@ -846,7 +833,8 @@ pub async fn set_circle_member_role(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                change_circle_role(tx, caller_user_id, &circle, &member, new_role).await?;
+                set_circle_member_role_in_tx(tx, caller_user_id, &circle, &member, new_role)
+                    .await?;
                 load_circle_detail(tx, &circle, caller_user_id, detail_options).await
             })
         })
@@ -864,14 +852,14 @@ pub async fn remove_circle_member(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                remove_from_circle(tx, &circle, &member).await?;
+                remove_circle_member_in_tx(tx, &circle, &member).await?;
                 load_circle_detail(tx, &circle, caller_user_id, detail_options).await
             })
         })
         .await
 }
 
-pub(crate) async fn remove_from_circle(
+pub(crate) async fn remove_circle_member_in_tx(
     tx: &mut UserTx,
     circle: &CircleName,
     member: &Username,

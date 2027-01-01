@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};
 use myctx_secret::{KeyLengthError, SecretKey};
-use myctx_types::{OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId};
+use myctx_types::{AUTH_ACTOR_UI, OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId};
 use nutype::nutype;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -266,7 +266,7 @@ pub async fn revoke_my_sessions(
     let event = NewAuthAuditEvent {
         user_id: Some(caller.user_id()),
         action: AuthAuditAction::SessionRevokedAll,
-        actor: "console-ui",
+        actor: AUTH_ACTOR_UI,
         provider_id,
         session_id: Some(session_id),
         details: serde_json::json!({ "tokens_valid_after": cutoff }),

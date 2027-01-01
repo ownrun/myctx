@@ -1,9 +1,10 @@
 //! Which people and assistants get access, and who decided it?
 //!
-//! Never knows: What a record says.
+//! Never knows: What a record says, except one that an assistant reads with an approval.
 //!
 //! A circle is a group of people who share records. PostgreSQL decides who may open and change what. This module changes
-//! who gets access, and says why something was refused. Whoever changes records asks [`rights`] first.
+//! who gets access, and says why something was refused. Whoever does with records what only an owner may asks
+//! [`rights`] first.
 //!
 //! It also keeps what assistants ask the person for, and the answers. `changes` makes the change.
 
@@ -29,15 +30,13 @@ use sqlx::Row;
 use crate::tx::UserTx;
 use crate::{BrokenRule, Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
-/// Ordering strategy for member lists (`circle_members` and `document_members`).
+/// Ordering strategy for member lists (`circle_members` and `record_members`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemberOrder {
     /// `owner`, `write`, `read`, then username ascending (Console UI).
     RoleThenUsername,
     /// Username ascending (MCP tools).
     UsernameAsc,
-    /// Role alphabetical then username ascending (Console document relations).
-    RoleAlphaThenUsername,
 }
 
 pub(crate) fn access_role(level: i16) -> AclRole {
@@ -220,14 +219,6 @@ pub async fn load_document_acl_rows(
     match order {
         MemberOrder::RoleThenUsername => {
             members.sort_by(|a, b| b.role.cmp(&a.role).then_with(|| a.member.cmp(&b.member)))
-        }
-        MemberOrder::RoleAlphaThenUsername => {
-            members.sort_by(|a, b| {
-                a.role
-                    .as_str()
-                    .cmp(b.role.as_str())
-                    .then_with(|| a.member.cmp(&b.member))
-            });
         }
         MemberOrder::UsernameAsc => {}
     }

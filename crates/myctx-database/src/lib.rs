@@ -11,11 +11,12 @@
 //! functions check everything themselves. Only what `myctx-server` starts has [`DbPools`](db::DbPools), because those
 //! functions trust their caller.
 //!
-//! It also turns the rows and errors of PostgreSQL into our types. `myctx-admin` uses only this part, and how
-//! [`records::texts`] reads encrypted columns.
+//! It also turns the rows and errors of PostgreSQL into our types. `myctx-admin` uses only this part, the address of
+//! the database, and how [`records::texts`] reads encrypted columns.
 //!
 //! It logs what the answer of [`from_sqlx`] leaves out: that the database is down, which column cannot be read, or an
-//! error that has no answer of its own. It also logs a failure to undo, and each entry of the log of sign-ins.
+//! error that has no answer of its own. It also logs a failure to undo, a request that cannot be done
+//! any more, and each entry of the log of sign-ins.
 //!
 //! It promises that a disabled account gets no transaction, and that the next user of a connection has none of the
 //! rights of the last one.

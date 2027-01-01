@@ -173,7 +173,7 @@ async fn update_existing_document(
         },
     )
     .await
-    .map_err(|e| e.into_app_error(RELOAD))?;
+    .map_err(|err| err.advise_after_conflict(RELOAD))?;
 
     saved_document(deps, saved)
 }

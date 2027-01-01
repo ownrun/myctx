@@ -1,7 +1,5 @@
 //! Change who has access to records or where they are, several at once, all or none, and find the files that somebody
 //! cannot see.
-use std::collections::BTreeMap;
-
 use jiff::Timestamp;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{
@@ -89,67 +87,6 @@ pub struct RecordName {
     pub sensitive: bool,
 }
 
-/// An attached file that the caller can find.
-#[derive(Debug, Clone)]
-pub(crate) struct FileToShare {
-    pub file: RecordName,
-    pub archived_at: Option<Timestamp>,
-    /// The person or circle has it already.
-    pub shared: bool,
-    /// It would be hidden from them without their own share. Not from an owner, or if a circle shows it too.
-    pub can_stop: bool,
-    /// Not if it belongs to somebody else, or if the assistant can neither share it nor ask for that.
-    pub can_share: bool,
-}
-
-async fn files_to_share(
-    tx: &mut UserTx,
-    document: RecordUuid,
-    member: Option<&Username>,
-    circle: Option<&CircleName>,
-) -> Result<Vec<FileToShare>, ServiceError> {
-    sqlx::query(
-        "SELECT r.id, r.title, r.sensitive, r.archived_at, f.shared, f.can_stop, f.can_share
-         FROM context.files_to_share($1, (SELECT id FROM context.user_directory WHERE username = $2), $3) f
-         JOIN context.records r ON r.id = f.record_id
-         ORDER BY lower(r.title), r.id",
-    )
-    .bind(document.as_uuid())
-    .bind(member.map(Username::as_str))
-    .bind(circle.map(CircleName::as_str))
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(from_sqlx)?
-    .into_iter()
-    .map(|row| {
-        Ok(FileToShare {
-            file: RecordName {
-                id: row.entity_uuid("id")?,
-                title: row.get("title"),
-                sensitive: row.get("sensitive"),
-            },
-            archived_at: row.opt_timestamp("archived_at"),
-            shared: row.get("shared"),
-            can_stop: row.get("can_stop"),
-            can_share: row.get("can_share"),
-        })
-    })
-    .collect()
-}
-
-/// The files that the person or circle can still see (`shared`), or cannot.
-async fn files_by_share(
-    tx: &mut UserTx,
-    document: RecordUuid,
-    member: Option<&Username>,
-    circle: Option<&CircleName>,
-    shared: bool,
-) -> Result<Vec<FileToShare>, ServiceError> {
-    let mut files = files_to_share(tx, document, member, circle).await?;
-    files.retain(|found| found.shared == shared);
-    Ok(files)
-}
-
 /// An attached file that a change did not name, so that it stayed as it was.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileLeftOut {
@@ -162,17 +99,8 @@ pub struct FileLeftOut {
     pub cannot_change: bool,
 }
 
-impl From<FileToShare> for FileLeftOut {
-    fn from(found: FileToShare) -> Self {
-        Self {
-            file: found.file,
-            archived_at: found.archived_at,
-            cannot_change: !found.can_share || found.shared && !found.can_stop,
-        }
-    }
-}
-
-/// Files on several records that the same change did not name, each once.
+/// Files on several records that the same change did not name, each once and by title. They are those that the person or
+/// circle can still see (`shared`), or cannot.
 async fn files_left_out(
     tx: &mut UserTx,
     ids: &[RecordUuid],
@@ -180,13 +108,35 @@ async fn files_left_out(
     circle: Option<&CircleName>,
     shared: bool,
 ) -> Result<Vec<FileLeftOut>, ServiceError> {
-    let mut files = BTreeMap::new();
-    for id in ids {
-        let found = files_by_share(tx, *id, member, circle, shared).await?;
-        files.extend(found.into_iter().map(|found| (found.file.id, found)));
-    }
-    files.retain(|id, _| !ids.contains(id));
-    Ok(files.into_values().map(FileLeftOut::from).collect())
+    sqlx::query(
+        "SELECT r.id, r.title, r.sensitive, r.archived_at, f.cannot_change
+         FROM (SELECT DISTINCT f.record_id, NOT f.can_share OR f.shared AND NOT f.can_stop AS cannot_change
+               FROM unnest($1::uuid[]) d (id) CROSS JOIN LATERAL context.files_to_share(
+                 d.id, (SELECT id FROM context.user_directory WHERE username = $2), $3) f
+               WHERE f.shared = $4 AND f.record_id <> ALL ($1)) f
+         JOIN context.records r ON r.id = f.record_id
+         ORDER BY lower(r.title), r.id",
+    )
+    .bind(to_raw_uuids(ids))
+    .bind(member.map(Username::as_str))
+    .bind(circle.map(CircleName::as_str))
+    .bind(shared)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(from_sqlx)?
+    .into_iter()
+    .map(|row| {
+        Ok(FileLeftOut {
+            file: RecordName {
+                id: row.entity_uuid("id")?,
+                title: row.get("title"),
+                sensitive: row.get("sensitive"),
+            },
+            archived_at: row.opt_timestamp("archived_at"),
+            cannot_change: row.get("cannot_change"),
+        })
+    })
+    .collect()
 }
 
 /// Who gets, keeps or loses access to the records of one call.
@@ -402,7 +352,7 @@ async fn fetch_document_access_meta(
     Ok((row.opt_timestamp("archived_at"), row.get("my_access")))
 }
 
-pub(crate) async fn require_document_owner(
+async fn require_document_owner(
     tx: &mut UserTx,
     document_id: RecordUuid,
     owner_msg: &'static str,
@@ -751,7 +701,7 @@ pub(crate) async fn move_records_in_tx(
     tx: &mut UserTx,
     to_move: &RecordsToChange,
     target: &SpaceName,
-) -> Result<ChangedRecords<FileToShare>, ServiceError> {
+) -> Result<ChangedRecords<FileLeftOut>, ServiceError> {
     lock_target(tx, target.as_str()).await?;
     let (owned, mut failed) = lock_found(tx, to_move).await?;
     // What the assistant may not do comes first, also for a record that is there already.
@@ -805,25 +755,15 @@ pub(crate) async fn move_records_in_tx(
     if let Ok(circle) = CircleName::try_new(target.as_str())
         && out.records.iter().any(|record| record.changed)
     {
-        out.files_left_out = files_not_in(tx, to_move, &circle).await?;
+        let mut seen = Vec::with_capacity(to_move.len());
+        for id in to_move.keys().copied() {
+            if shared_with_circle(tx, id, &circle).await?.is_some() {
+                seen.push(id);
+            }
+        }
+        out.files_left_out = files_left_out(tx, &seen, None, Some(&circle), false).await?;
     }
     Ok(out)
-}
-
-/// Files on the records that the circle does not see, each once.
-async fn files_not_in(
-    tx: &mut UserTx,
-    records: &RecordsToChange,
-    circle: &CircleName,
-) -> Result<Vec<FileToShare>, ServiceError> {
-    let mut files = BTreeMap::new();
-    for id in records.keys() {
-        if shared_with_circle(tx, *id, circle).await?.is_some() {
-            let left = files_by_share(tx, *id, None, Some(circle), false).await?;
-            files.extend(left.into_iter().map(|found| (found.file.id, found)));
-        }
-    }
-    Ok(files.into_values().collect())
 }
 
 /// People and circles that can see a document but not a file on it. Empty for a caller who may not share the file.

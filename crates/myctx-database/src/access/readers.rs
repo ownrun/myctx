@@ -160,7 +160,7 @@ pub(crate) fn after(before: &[Readers], found: Vec<Readers>, deleted: bool) -> V
 }
 
 /// `Dad (dad), Lee (lee) and Harvey (harvey)`.
-pub(crate) fn all(names: &[String]) -> String {
+pub(crate) fn in_words(names: &[String]) -> String {
     match names.split_last() {
         Some((last, [])) => last.clone(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
@@ -175,7 +175,7 @@ pub(crate) fn titles<'a>(records: impl IntoIterator<Item = &'a Readers>) -> Stri
 
 pub(crate) fn quoted<'a>(titles: impl Iterator<Item = &'a String>) -> String {
     let titles: Vec<_> = titles.map(|title| format!("\"{title}\"")).collect();
-    all(&titles)
+    in_words(&titles)
 }
 
 /// Lines with the records that they are about. A line about all records does not name them.
@@ -215,7 +215,7 @@ pub(crate) fn who_can_open(records: &[Readers]) -> Vec<String> {
     about(records, lines, |others, it| match others.as_slice() {
         [] => format!("Only you can open {it}."),
         [one] => format!("You and {one} can open {it}."),
-        more => format!("You, {} can open {it}.", all(more)),
+        more => format!("You, {} can open {it}.", in_words(more)),
     })
 }
 
@@ -303,7 +303,7 @@ fn new_readers(state: &Readers, replaced_at: Timestamp) -> Option<String> {
     (!names.is_empty()).then(|| {
         format!(
             "{} cannot read this version now, but can after you restore it.",
-            sentence_start(&all(&names))
+            sentence_start(&in_words(&names))
         )
     })
 }

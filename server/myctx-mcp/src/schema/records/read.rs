@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_database::access::{DocumentCircleRow, DocumentMemberRow};
-use myctx_database::records::documents::RecordChange;
+use myctx_database::records::documents::VersionOrigin;
 use myctx_search::text::NoText;
 use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordText, RecordUuid, TextOf};
 use schemars::JsonSchema;
@@ -89,7 +89,7 @@ pub struct ShownVersion {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search_aliases: Option<Vec<String>>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
-    pub change: Option<RecordChange>,
+    pub change: Option<VersionOrigin>,
 }
 
 #[derive(Debug, Serialize)]

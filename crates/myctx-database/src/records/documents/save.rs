@@ -72,32 +72,6 @@ pub struct SavedDocument {
     pub updated_by: String,
 }
 
-/// Error returned by optimistic-locked domain mutations so each adapter (MCP vs Console)
-/// formats recovery guidance appropriate for its surface while preserving structured details.
-#[derive(Debug, thiserror::Error)]
-pub enum VersionedMutationError {
-    #[error("it was changed in the meantime")]
-    VersionConflict(VersionConflictDetails),
-    #[error("{0}")]
-    Other(#[source] ServiceError),
-}
-
-impl VersionedMutationError {
-    pub fn from_tx_error(err: ServiceError) -> Self {
-        match VersionConflictDetails::from_app_error(&err) {
-            Some(details) => Self::VersionConflict(details),
-            None => Self::Other(err),
-        }
-    }
-
-    pub fn into_app_error(self, conflict_guidance: &str) -> ServiceError {
-        match self {
-            Self::VersionConflict(details) => details.into_app_error(Some(conflict_guidance)),
-            Self::Other(err) => err,
-        }
-    }
-}
-
 async fn load_saved(
     tx: &mut UserTx,
     id: RecordUuid,
@@ -295,7 +269,7 @@ pub async fn update_document(
     Database { pools, keys, .. }: &Database,
     caller: &Caller,
     params: UpdateDocumentParams,
-) -> Result<SavedDocument, VersionedMutationError> {
+) -> Result<SavedDocument, ServiceError> {
     let keys = keys.clone();
     pools
         .with_write_tx(caller, move |tx| {
@@ -336,7 +310,6 @@ pub async fn update_document(
             })
         })
         .await
-        .map_err(VersionedMutationError::from_tx_error)
 }
 
 /// Whether this sets another import key, or removes the one that the document has.
@@ -592,48 +565,4 @@ pub(super) async fn patch_record_in_tx(
     let before = check_edit(tx, id, expected_revision).await?;
     save_fields(tx, &before, &patch, keys).await?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use anyhow::Context as _;
-
-    use super::*;
-
-    #[test]
-    fn version_conflict_details_roundtrip_and_adapter_messages() -> anyhow::Result<()> {
-        let updated_at = "2026-12-15T00:00:00Z".parse::<Timestamp>()?;
-        let details = VersionConflictDetails {
-            expected_revision: 2,
-            current_revision: 5,
-            updated_by: "alice".to_string(),
-            updated_at,
-        };
-
-        let neutral = details.into_app_error(None);
-        assert_eq!(
-            VersionConflictDetails::from_app_error(&neutral),
-            Some(details.clone())
-        );
-
-        let wrapped = VersionedMutationError::from_tx_error(neutral);
-        let console_err = wrapped.into_app_error("Reload and try again.");
-        assert_eq!(console_err.code(), ErrorCode::VersionConflict);
-        assert_eq!(
-            console_err.public_message(),
-            "It was changed in the meantime (expected revision 2, current revision 5). Reload and try again."
-        );
-        assert!(!console_err.public_message().contains("get_record"));
-        assert_eq!(
-            console_err
-                .details()
-                .context("missing version conflict details")?["current_revision"],
-            5
-        );
-
-        let mcp_err = VersionedMutationError::VersionConflict(details)
-            .into_app_error("Call `get_record` to reload before retrying.");
-        assert!(mcp_err.public_message().contains("get_record"));
-        Ok(())
-    }
 }

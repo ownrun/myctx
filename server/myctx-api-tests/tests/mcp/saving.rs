@@ -1362,6 +1362,14 @@ pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
         .last()
         .context("version 1")?;
     assert!(oldest["tags"].is_null(), "{oldest}");
+    let opened = alice.get_json(&format!("{path}?version=1")).await?;
+    assert_eq!(
+        (&opened["title"], &opened["tags"]),
+        (&json!("lease.png"), &json!(["home"]))
+    );
+    assert_eq!(opened["ends_on"], shown["ends_on"], "{opened}");
+    assert_eq!(opened["days_left"], shown["days_left"], "{opened}");
+    assert!(opened["days_left"].is_i64(), "{opened}");
     let restore = format!("{path}/versions/1/restore");
     alice
         .post_json(&restore, at_revision(&shown), StatusCode::OK)

@@ -40,7 +40,7 @@ pub(super) async fn perform(
             let moved = move_records_in_tx(tx, &records, &space).await?;
             let unchanged = moved.records.iter().filter(|record| !record.changed);
             outcome.unchanged = unchanged.map(|record| record.id).collect();
-            outcome.files_left_out = moved.files_left_out.into_iter().map(Into::into).collect();
+            outcome.files_left_out = moved.files_left_out;
         }
         AssistantAction::MarkOrdinary { .. } => {
             let owned = lock_owned(tx, &records).await?;
@@ -100,36 +100,36 @@ pub(super) async fn perform(
                 member,
                 role,
             };
-            circles::add_to_circle(tx, &params).await?;
+            circles::invite_circle_member_in_tx(tx, &params).await?;
         }
         AssistantAction::SetCircleMemberRole {
             circle,
             member,
             role,
         } => {
-            circles::change_circle_role(tx, user, &circle, &member, role).await?;
+            circles::set_circle_member_role_in_tx(tx, user, &circle, &member, role).await?;
         }
         AssistantAction::JoinOwnership {
             circle,
             description,
         } => {
             let description = description.map(ShortDescription::into_inner);
-            circles::change_circle(tx, &circle, description, Some(true)).await?;
+            circles::update_circle_in_tx(tx, &circle, description, Some(true)).await?;
         }
         AssistantAction::RemoveCircleMember { circle, member } => {
-            circles::remove_from_circle(tx, &circle, &member).await?;
+            circles::remove_circle_member_in_tx(tx, &circle, &member).await?;
         }
         AssistantAction::LeaveCircle { circle } => {
             circles::leave_circle_in_tx(tx, circle).await?;
         }
         AssistantAction::RestoreCircle { circle } => {
-            circles::archive_circle(tx, &circle, false).await?;
+            circles::set_circle_archived_in_tx(tx, &circle, false).await?;
         }
         // The person allows it here. The phone opens the vault later.
         AssistantAction::ShowPassword(_) => {}
         AssistantAction::SetAssistantAccess { assistant, limits } => {
             let limits = merged(&assistant_now(tx, &assistant).await?, &limits)?;
-            agents::set_access(tx, &assistant, limits).await?;
+            agents::save_in_tx(tx, &assistant, limits).await?;
         }
         AssistantAction::UseAccount {
             assistant,
