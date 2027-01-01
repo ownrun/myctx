@@ -1,6 +1,7 @@
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
 use myctx_connector_api::{Login, Settings};
+use myctx_database::connected_accounts::syncs::AccountRevision;
 use myctx_sealing::Keys;
 use myctx_sealing::SealedValue;
 use myctx_types::{
@@ -56,6 +57,13 @@ pub struct ConnectedAccountRecord {
 impl ConnectedAccountRecord {
     pub fn login_binding(&self) -> LoginBinding {
         LoginBinding::new(self.id, self.owner_user_id, &self.settings.endpoint)
+    }
+
+    pub fn revision(&self) -> AccountRevision {
+        AccountRevision {
+            id: self.id,
+            updated_at: self.updated_at,
+        }
     }
 
     pub fn open_login(&self, keys: &Keys) -> Result<Login, ServiceError> {
