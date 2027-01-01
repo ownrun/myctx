@@ -41,7 +41,7 @@ async fn delete_api_auth_session(
         .await
         .map_err(ServiceError::Internal)?;
     if !revoked {
-        return Err(api_error(StatusCode::NOT_FOUND, "Session not found.").into());
+        return Err(ServiceError::NotFound("Session not found.".into()).into());
     }
     let resp = api_json(StatusCode::OK, &OkResponse::OK);
     if target_id != session.session_id {

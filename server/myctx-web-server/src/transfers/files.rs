@@ -19,7 +19,7 @@ use crate::ConsoleState;
 use crate::cookies::read_session_token;
 use crate::headers::build_content_disposition;
 use crate::http::{
-    ApiErr, ApiResult, ConsoleRouter, EndpointRouter as _, api_error, bad_request, parse_query,
+    ApiErr, ApiResult, ConsoleRouter, EndpointRouter as _, bad_request, parse_query,
     redirect_found, redirect_with_err,
 };
 use crate::session::{SESSION_UNAVAILABLE, Session};
@@ -260,10 +260,9 @@ async fn open_contents(
     match found {
         Ok(Some(found)) => Ok(found),
         // Uniform 404 across nonexistent files, tokens without file access, and other users' spaces.
-        Ok(None) | Err(ServiceError::Tool { .. }) => Err(ApiErr::from(api_error(
-            StatusCode::NOT_FOUND,
-            "File not found.",
-        ))),
+        Ok(None) | Err(ServiceError::Tool { .. }) => {
+            Err(ServiceError::NotFound("File not found.".into()).into())
+        }
         Err(err) => Err(ApiErr::from(err)),
     }
 }
@@ -317,7 +316,7 @@ async fn get_api_content_file(
         .transfers
         .find_contents(&caller, contents.version_id)
         .await?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
+        .ok_or_else(|| ServiceError::NotFound("File not found.".into()))?;
     let blob = ManagedBlob::of(&stored);
     let request = blob
         .request(
@@ -346,7 +345,7 @@ async fn get_api_content_file(
             );
         })
         .await?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
+        .ok_or_else(|| ServiceError::NotFound("File not found.".into()))?;
     if resp.status() == StatusCode::RANGE_NOT_SATISFIABLE {
         resp.headers_mut()
             .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));

@@ -32,7 +32,7 @@ use super::parts::{completion_status, multipart_error_response, upload_part};
 use super::views::{init_view, part_view, status_view, uploaded_file_view};
 use crate::ConsoleState;
 use crate::http::EndpointRouter as _;
-use crate::http::{ApiErr, ApiResult, api_error, api_json, parse_json, parse_query};
+use crate::http::{ApiErr, ApiResult, api_json, parse_json, parse_query};
 use crate::http::{ConsoleRouter, api_error_with_code};
 use crate::http_util::apply_json_security_headers;
 use crate::session::Session;
@@ -96,9 +96,8 @@ fn console_multipart_caller(session: &WebSessionUser) -> MultipartCaller {
 }
 
 fn parse_upload_id(raw: &str) -> Result<UploadUuid, ApiErr> {
-    raw.parse::<UploadUuid>().map_err(|_not_a_uuid| {
-        ApiErr::from(api_error(StatusCode::BAD_REQUEST, "Invalid upload ID."))
-    })
+    raw.parse::<UploadUuid>()
+        .map_err(|_not_a_uuid| ApiErr::from(ServiceError::Invalid("Invalid upload ID.".into())))
 }
 
 fn console_multipart_err(err: impl Into<UploadError>) -> Response {

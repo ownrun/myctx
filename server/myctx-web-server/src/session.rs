@@ -5,12 +5,13 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
+use myctx_caller::ErrorCode;
 use myctx_identity::{ConsoleSessionError, CsrfToken, WebSessionUser};
 
 use crate::ConsoleState;
 use crate::cookies::read_session_token;
 use crate::headers::verify_same_origin;
-use crate::http::{ConsoleRouter, api_error, api_reauth_error};
+use crate::http::{ConsoleRouter, api_error, api_error_with_code, api_reauth_error};
 
 pub fn protected(routes: ConsoleRouter, state: &Arc<ConsoleState>) -> ConsoleRouter {
     routes.route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
@@ -78,7 +79,11 @@ pub const SESSION_UNAVAILABLE: &str = "Could not check your sign-in. Please try 
 
 /// The browser keeps its cookie, because the session may be valid.
 pub fn session_unavailable() -> Response {
-    api_error(StatusCode::SERVICE_UNAVAILABLE, SESSION_UNAVAILABLE)
+    api_error_with_code(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::Unavailable.slug(),
+        SESSION_UNAVAILABLE,
+    )
 }
 
 /// Does the request have the token of this session against forged requests?
