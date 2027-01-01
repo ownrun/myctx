@@ -1,11 +1,11 @@
 .git
 target
+crates/myctx-api-tests/tests
 crates/myctx-blobs/tests
 crates/myctx-connector-host/tests
 crates/myctx-schema/tests
 crates/myctx-search/tests
 crates/myctx-transfers/tests
-server/myctx-api-tests/tests
 server/myctx/tests
 server/myctx-admin/tests
 webapp/myctx-browser-tests/tests

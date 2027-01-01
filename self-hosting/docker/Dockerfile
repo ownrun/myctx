@@ -52,7 +52,7 @@ ARG TARGETARCH
 COPY Cargo.toml Cargo.lock ./
 COPY --parents crates/*/Cargo.toml e2e/Cargo.toml server/*/Cargo.toml webapp/myctx-*-tests/Cargo.toml ./
 RUN for crate in crates/* e2e server/* webapp/myctx-*-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
-    mkdir -p server/myctx-api-tests/benches/search && touch server/myctx-api-tests/benches/search/main.rs
+    mkdir -p crates/myctx-api-tests/benches/search && touch crates/myctx-api-tests/benches/search/main.rs
 COPY crates/myctx-console-api ./crates/myctx-console-api
 COPY crates/myctx-hidden-text ./crates/myctx-hidden-text
 COPY crates/myctx-markdown ./crates/myctx-markdown
