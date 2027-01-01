@@ -3,6 +3,9 @@ use std::time::Duration;
 
 use myctx_blobs::multipart_uploads::FinishUploadOutcome;
 use myctx_caller::ServiceError;
+use myctx_database::transfers::multipart::{
+    UploadSession, find_abort_requested, find_stale_committed, find_stale_completing, load_parts,
+};
 use myctx_database::transfers::publish::upload_lock;
 use myctx_database::{RowEntityUuid, RowValidated, from_sqlx};
 use myctx_types::{MultipartUploadStatus, UploadUuid};
@@ -10,9 +13,7 @@ use sqlx::Row as _;
 
 use crate::FileTransfers;
 use crate::error::UploadError;
-use crate::multipart::types::{
-    MultipartSweepStats, UploadSessionRow, load_completed_parts, parse_session_row,
-};
+use crate::multipart::types::{MultipartSweepStats, completed_parts};
 
 /// How many uploads of each kind one pass looks at.
 const SWEEPER_BATCH_LIMIT: i64 = 100;
@@ -93,19 +94,10 @@ impl FileTransfers {
         &self,
         stats: &mut MultipartSweepStats,
     ) -> Result<(), ServiceError> {
-        let completing_rows = sqlx::query(session_select_sql!(
-            "WHERE status = 'completing'
-               AND updated_at < now() - interval '15 minutes'
-             ORDER BY updated_at ASC
-             LIMIT $1"
-        ))
-        .bind(SWEEPER_BATCH_LIMIT)
-        .fetch_all(self.pools.system())
-        .await
-        .map_err(from_sqlx)?;
+        let sessions = find_stale_completing(&self.pools, SWEEPER_BATCH_LIMIT).await?;
 
-        for row in &completing_rows {
-            let session = parse_session_row(row)?;
+        for session in sessions {
+            let session = session?;
             self.reconcile_single_completing_session(&session, stats)
                 .await;
         }
@@ -114,7 +106,7 @@ impl FileTransfers {
 
     async fn reconcile_single_completing_session(
         &self,
-        session: &UploadSessionRow,
+        session: &UploadSession,
         stats: &mut MultipartSweepStats,
     ) {
         // Claim this stalled `completing` row before calling S3 so concurrent sweepers or
@@ -164,7 +156,10 @@ impl FileTransfers {
                 return;
             }
         };
-        let parts = match load_completed_parts(self.pools.system(), session.id).await {
+        let parts = match load_parts(self.pools.system(), session.id)
+            .await
+            .and_then(completed_parts)
+        {
             Ok(p) => p,
             Err(err) => {
                 tracing::warn!(upload_id = %session.id, error = %err, "sweeper failed loading parts");
@@ -222,19 +217,10 @@ impl FileTransfers {
         &self,
         stats: &mut MultipartSweepStats,
     ) -> Result<(), ServiceError> {
-        let committed_rows = sqlx::query(session_select_sql!(
-            "WHERE status = 'object_committed'
-               AND (expires_at < now() OR updated_at < now() - interval '15 minutes')
-             ORDER BY updated_at ASC
-             LIMIT $1"
-        ))
-        .bind(SWEEPER_BATCH_LIMIT)
-        .fetch_all(self.pools.system())
-        .await
-        .map_err(from_sqlx)?;
+        let sessions = find_stale_committed(&self.pools, SWEEPER_BATCH_LIMIT).await?;
 
-        for row in &committed_rows {
-            let session = parse_session_row(row)?;
+        for session in sessions {
+            let session = session?;
             let reconcile_res: Result<(), ServiceError> = async {
                 let mut tx = self.pools.begin_system_tx().await?;
                 tx.lock(&upload_lock(session.file_id), 0).await?;
@@ -325,18 +311,10 @@ impl FileTransfers {
         &self,
         stats: &mut MultipartSweepStats,
     ) -> Result<(), ServiceError> {
-        let abort_rows = sqlx::query(session_select_sql!(
-            "WHERE status = 'abort_requested'
-             ORDER BY updated_at ASC
-             LIMIT $1"
-        ))
-        .bind(SWEEPER_BATCH_LIMIT)
-        .fetch_all(self.pools.system())
-        .await
-        .map_err(from_sqlx)?;
+        let sessions = find_abort_requested(&self.pools, SWEEPER_BATCH_LIMIT).await?;
 
-        for row in &abort_rows {
-            let session = parse_session_row(row)?;
+        for session in sessions {
+            let session = session?;
             // One that cannot be cleaned up now goes to the end of the line.
             sqlx::query(
                 "UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = $1 AND status = 'abort_requested'",
@@ -353,7 +331,7 @@ impl FileTransfers {
 
     async fn cleanup_single_abort_requested_session(
         &self,
-        session: &UploadSessionRow,
+        session: &UploadSession,
         stats: &mut MultipartSweepStats,
     ) {
         let upload_store = self

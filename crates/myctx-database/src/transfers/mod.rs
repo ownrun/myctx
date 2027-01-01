@@ -6,4 +6,5 @@
 //! it finds out first who asks. For a link, its token is the permission.
 
 pub mod links;
+pub mod multipart;
 pub mod publish;

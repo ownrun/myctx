@@ -7,6 +7,7 @@ use myctx_database::Database;
 use myctx_database::db::DbPools;
 use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
 use myctx_database::transfers::links::{LinkAttempt, claim_link, release_attempt, renew_attempt};
+use myctx_database::transfers::multipart::start::LinkClaim;
 use myctx_database::transfers::publish::publish_upload;
 use myctx_sealing::Keys;
 use myctx_secret::SecretText;
@@ -201,7 +202,11 @@ impl FilesState {
                             expected_sha256,
                             reason,
                         },
-                        Some((reservation.attempt, declaration)),
+                        Some(LinkClaim {
+                            token: token.hash(),
+                            attempt: reservation.attempt,
+                            declaration,
+                        }),
                     )
                     .await
             })
