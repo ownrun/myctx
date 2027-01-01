@@ -5,7 +5,6 @@ use crate::connection::Connection;
 use crate::error::ConnectorError;
 use crate::items::Items;
 use crate::login::Login;
-use crate::mail_drafts::SavesDrafts;
 use crate::news::FindsNew;
 use crate::passwords::Passwords;
 use crate::settings::Settings;
@@ -58,11 +57,6 @@ pub trait Connector: Send + Sync {
 
     /// If it is a password manager.
     fn passwords(&self) -> Option<&dyn Passwords> {
-        None
-    }
-
-    /// If myctx can save a new mail there without sending it.
-    fn saves_drafts(&self) -> Option<&dyn SavesDrafts> {
         None
     }
 

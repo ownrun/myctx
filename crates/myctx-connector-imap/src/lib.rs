@@ -31,10 +31,11 @@ mod settings;
 
 pub use client::{ImapTransport, LiveImapTransport};
 pub use connector::MailConnector;
+pub use connector::drafts::PreparedDraft;
 pub use connector::moves::{MailToFind, MailToMove, Moved, PlannedMove};
 pub use connector::thread::{Thread, ThreadMessage};
 pub use conversation::FoundConversation;
-pub use drafts::DraftPlace;
+pub use drafts::{DraftPlace, ReadyMail, SavedDraft, WrittenMail};
 pub use fetch::FetchedSingleMessage;
 pub use folder_pass::{FetchedMessage, FolderFetchResult};
 pub use login::validate as check_login;

@@ -15,8 +15,8 @@ use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use myctx_connector_api::{
     Answer, Approval, Connection, Connector, ConnectorError, Login, PasswordItem, PasswordItemKind,
-    PasswordList, Passwords, Reason, Revealed, RevealedSecret, SavedDraft, SecretInfo, Settings,
-    SignIn, Started, Tested, WantedSecret, Wording,
+    PasswordList, Passwords, Reason, Revealed, RevealedSecret, SecretInfo, Settings, SignIn,
+    Started, Tested, WantedSecret, Wording,
 };
 use myctx_connector_bitwarden::BitwardenConnector;
 use myctx_connector_host::Connectors;
@@ -24,7 +24,7 @@ use myctx_connector_imap::{
     DraftPlace, FetchedMessage, FetchedSingleMessage, FindToMove, FolderFetchResult,
     FoundConversation, FoundMail, ImapCursor, ImapMessageFetchRef, ImapSearchHit,
     ImapSearchRequest, ImapSearchResult, ImapTransport, ImapUid, ImapUidValidity, MailConnector,
-    MailMove, MailMoved, MovableMail, WantedMail,
+    MailMove, MailMoved, MovableMail, SavedDraft, WantedMail,
 };
 use myctx_connector_paperless::PaperlessConnector;
 use myctx_net_guard::Host;

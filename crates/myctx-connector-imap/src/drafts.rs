@@ -4,9 +4,9 @@ use std::fmt;
 
 use async_imap::error::Error as ImapError;
 use mail_builder::MessageBuilder;
-use myctx_connector_api::{ConnectorError, ReadyMail, Reason, SavedDraft, WrittenMail};
+use myctx_connector_api::{ConnectorError, ItemRef, Reason};
 use myctx_email::{Headers, MAX_ADDRESS_CHARS, MAX_ADDRESSES_PER_HEADER, visible};
-use myctx_types::{ImapFolder, MailAddress, MailSubject, ValidationError};
+use myctx_types::{ImapFolder, MailAddress, MailSubject, RecordText, SyncPart, ValidationError};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
@@ -20,6 +20,38 @@ use crate::session::{
 
 /// A line of a mail has at most 998 bytes, and each ID can have its own.
 const MAX_ID_BYTES: usize = 900;
+
+/// A new mail that somebody wrote.
+#[derive(Debug, Clone)]
+pub struct WrittenMail {
+    /// Empty only for an answer. Then it goes where the other mail says.
+    pub to: Vec<MailAddress>,
+    pub cc: Vec<MailAddress>,
+    /// If it is missing in an answer, it comes from the other mail.
+    pub subject: Option<MailSubject>,
+    pub text: RecordText,
+    pub answers: Option<ItemRef>,
+}
+
+/// It has everything that the other system gets.
+pub struct ReadyMail {
+    pub folder: SyncPart,
+    /// Missing if the login is no address.
+    pub from: Option<MailAddress>,
+    pub to: Vec<MailAddress>,
+    pub cc: Vec<MailAddress>,
+    pub subject: Option<MailSubject>,
+    pub raw: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub enum SavedDraft {
+    Done,
+    /// There is no new draft.
+    Failed(ConnectorError),
+    /// Nobody knows if the server did it.
+    Unknown,
+}
 
 #[derive(Debug, Clone)]
 pub struct DraftPlace {
