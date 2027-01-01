@@ -20,12 +20,10 @@ use uuid::Uuid;
 
 use crate::blob_store::{
     BlobDeleteBatchResult, BlobListEntry, BlobListPage, BlobRangeStream, BlobStore, BlobStoreGc,
+    READ_BUFFER_BYTES, add_within_limit,
 };
 use crate::local_folder::last_changed::metadata_last_changed;
 use crate::local_folder::layout::{LocalStoreError, is_shard_name, refuse_encrypted_store};
-
-/// Chunk size for streaming uploads to `.tmp/` (`64 KiB` keeps RAM O(1)).
-const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Stale partial upload files in `.tmp/*.part` older than 1 hour are swept on startup.
 const STALE_PART_MAX_AGE: Duration = Duration::from_secs(3600);
@@ -259,7 +257,7 @@ impl BlobStore for LocalPlaintextBlobStore {
             let mut tmp_guard = TempPartGuard::new(tmp_path.clone());
 
             let mut hasher = Sha256::new();
-            let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
+            let mut buf = vec![0u8; READ_BUFFER_BYTES];
             let mut total_bytes: u64 = 0;
 
             let write_res: Result<(), BlobError> = async {
@@ -268,14 +266,7 @@ impl BlobStore for LocalPlaintextBlobStore {
                     if n == 0 {
                         break;
                     }
-                    total_bytes = total_bytes.checked_add(n as u64).ok_or_else(|| {
-                        BlobError::PayloadTooLarge("File exceeds maximum size.".into())
-                    })?;
-                    if total_bytes > max_bytes {
-                        return Err(BlobError::PayloadTooLarge(format!(
-                            "File exceeds maximum allowed size of {max_bytes} bytes."
-                        )));
-                    }
+                    total_bytes = add_within_limit(total_bytes, n, max_bytes)?;
                     hasher.update(&buf[..n]);
                     tmp_file.write_all(&buf[..n]).await.map_err(BlobError::Io)?;
                 }
@@ -291,9 +282,8 @@ impl BlobStore for LocalPlaintextBlobStore {
                 return Err(err);
             }
 
-            let digest = hasher.finalize();
-            let sha_validated =
-                Sha256Hex::try_new(hex::encode(digest)).context("invalid computed sha256 hex")?;
+            let sha_validated = Sha256Hex::try_from_bytes(hasher.finalize().into())
+                .context("invalid computed sha256 hex")?;
             let blob_ref = BlobRef::LocalSha256(sha_validated.clone());
             let final_path = self.blob_path(&sha_validated);
 
@@ -321,7 +311,6 @@ impl BlobStore for LocalPlaintextBlobStore {
                 blob_ref,
                 sha256_hex: sha_validated,
                 size_bytes: total_bytes,
-                stored_size_bytes: None,
             })
         })
     }

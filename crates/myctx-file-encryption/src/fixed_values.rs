@@ -236,7 +236,7 @@ mod tests {
             &keys,
             blob_id,
             Some(plaintext.len() as u64),
-            Some(&Sha256Hex::try_new(hex::encode(pt_sha))?),
+            Some(&Sha256Hex::try_from_bytes(pt_sha)?),
         )?;
         assert_eq!(decrypted, plaintext);
         assert_eq!(auth_footer.header.gen_id, gen_id);

@@ -47,10 +47,6 @@ async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_gc() -> Result
         .put(Box::pin(Cursor::new(payload.clone())), 1024 * 1024)
         .await?;
     assert_eq!(put.size_bytes, payload.len() as u64);
-    assert_eq!(
-        put.stored_size_bytes,
-        lcb2_ciphertext_len(payload.len() as u64)
-    );
     let BlobRef::StoreV1 { blob_id, .. } = &put.blob_ref else {
         anyhow::bail!("expected StoreV1 BlobRef");
     };
@@ -109,6 +105,10 @@ async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_gc() -> Result
     let page = store.gc_store().list_page(None, 100).await?;
     assert_eq!(page.entries.len(), 1);
     assert_eq!(page.entries[0].blob_ref, put.blob_ref);
+    assert_eq!(
+        Some(page.entries[0].size_bytes),
+        lcb2_ciphertext_len(put.size_bytes)
+    );
     assert!(page.next_cursor.is_none());
 
     // delete_batch deletes blob and never touches keys/gen-1.age
@@ -141,7 +141,8 @@ async fn s3_blob_store_multipart_streaming_r2_compliance_and_tamper_detection() 
         .put(Box::pin(Cursor::new(payload.clone())), 64 * 1024 * 1024)
         .await?;
     assert_eq!(put.size_bytes, size as u64);
-    assert_eq!(put.stored_size_bytes, lcb2_ciphertext_len(size as u64));
+    let listed = store.gc_store().list_page(None, 2).await?.entries;
+    assert_eq!(Some(listed[0].size_bytes), lcb2_ciphertext_len(size as u64));
     assert_eq!(mock.active_multipart_uploads(), 0);
 
     // Full streaming read (above cutoff -> 2 S3 calls: footer + payload)
@@ -497,7 +498,8 @@ async fn files_at_the_borders_can_be_read(
     let put = store.put(Box::pin(Cursor::new(contents)), size).await?;
     assert_eq!(mock.request_count(), requests);
     assert_eq!(mock.active_multipart_uploads(), 0);
-    assert_eq!(put.stored_size_bytes, lcb2_ciphertext_len(size));
+    let listed = store.gc_store().list_page(None, 2).await?.entries;
+    assert_eq!(Some(listed[0].size_bytes), lcb2_ciphertext_len(size));
     let BlobRef::StoreV1 { blob_id, .. } = put.blob_ref else {
         anyhow::bail!("expected StoreV1");
     };

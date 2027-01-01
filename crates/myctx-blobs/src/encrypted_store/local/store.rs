@@ -8,16 +8,16 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
 use myctx_file_encryption::{
-    AuthenticatedLcb2Footer, LCB2_FOOTER_BYTES, StoreKeys, VerifiedBlobReport,
-    build_lcb2_decrypt_stream, encrypt_lcb2_stream_to_writer, open_lcb2_footer, plan_lcb2_range,
+    AuthenticatedLcb2Footer, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, Lcb2Encryptor, StoreKeys,
+    VerifiedBlobReport, build_lcb2_decrypt_stream, open_lcb2_footer, plan_lcb2_range,
     verify_lcb2_blob_with_footer,
 };
 use myctx_pinned_dir::{DirError, OtherModes, PinnedDir};
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, Sha256Hex, StoreName};
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
-use crate::blob_store::{BlobRangeStream, BlobStore};
+use crate::blob_store::{BlobRangeStream, BlobStore, READ_BUFFER_BYTES, add_within_limit};
 use crate::encrypted_store::key_files::{LocalKeyFiles, OpenStoreError, open_store_keys};
 use crate::encrypted_store::local::gc::delete_local_encrypted_blob_sync;
 use crate::encrypted_store::local::marker::{
@@ -123,7 +123,7 @@ impl LocalEncryptedBlobStore {
     /// Encrypts the file with the active key. It gets a new ID and a key of its own.
     async fn encrypt_and_store(
         &self,
-        reader: Pin<Box<dyn AsyncRead + Send>>,
+        mut reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
     ) -> Result<BlobPutResult, BlobError> {
         let encryption_key = self
@@ -141,14 +141,34 @@ impl LocalEncryptedBlobStore {
 
         let mut async_file =
             tokio::fs::File::from_std(new_file.file().try_clone().map_err(BlobError::Io)?);
-        let summary = encrypt_lcb2_stream_to_writer(
-            reader,
-            &mut async_file,
-            encryption_key,
-            blob_id,
-            max_bytes,
-        )
-        .await?;
+        let mut encryptor = Lcb2Encryptor::new(encryption_key, blob_id)
+            .context("cannot start an encrypted file")?;
+        let mut contents = vec![0u8; READ_BUFFER_BYTES];
+        let mut records = Vec::with_capacity((LCB2_FULL_RECORD_BYTES + LCB2_FOOTER_BYTES) as usize);
+        let mut size = 0;
+        loop {
+            let n = reader.read(&mut contents).await.map_err(BlobError::Io)?;
+            if n == 0 {
+                break;
+            }
+            size = add_within_limit(size, n, max_bytes)?;
+            encryptor
+                .push(&contents[..n], &mut records)
+                .context("LCB2 record encryption failed")?;
+            async_file
+                .write_all(&records)
+                .await
+                .map_err(BlobError::Io)?;
+            records.clear();
+        }
+        let summary = encryptor
+            .finish(&mut records)
+            .context("sealing the end of the LCB2 file failed")?;
+        async_file
+            .write_all(&records)
+            .await
+            .map_err(BlobError::Io)?;
+        async_file.flush().await.map_err(BlobError::Io)?;
         // Waits until the last bytes are written.
         drop(async_file.into_std().await);
 
@@ -171,7 +191,6 @@ impl LocalEncryptedBlobStore {
             },
             sha256_hex: summary.plaintext_sha256_hex,
             size_bytes: summary.plaintext_len,
-            stored_size_bytes: Some(summary.ciphertext_len),
         })
     }
 

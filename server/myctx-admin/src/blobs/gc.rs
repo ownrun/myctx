@@ -718,7 +718,7 @@ mod tests {
     use myctx_age_keys::AgeRecipient;
     use myctx_blobs::BlobStore;
     use myctx_blobs::options::RecipientPolicy;
-    use myctx_blobs::{BlobDeleteBatchResult, BlobListPage};
+    use myctx_blobs::{BlobDeleteBatchResult, BlobListPage, lcb2_ciphertext_len};
     use myctx_config::{RuntimeSecrets, StoreConfig};
     use myctx_test_stores::{DEFAULT_MOCK_MIN_PART_BYTES, TestS3Fixture};
     use myctx_types::{BlobError, BoxFuture, GenerationCommitment, StoreId, StoreName};
@@ -902,7 +902,7 @@ mod tests {
         assert_eq!(dry_stats.would_delete, 1);
         assert_eq!(
             dry_stats.would_free_bytes,
-            old_orphan.stored_size_bytes.unwrap_or(0)
+            lcb2_ciphertext_len(old_orphan.size_bytes).unwrap_or(0)
         );
         assert_eq!(dry_stats.deleted, 0);
         assert_eq!(dry_stats.freed_bytes, 0);
@@ -930,7 +930,7 @@ mod tests {
         assert_eq!(live_stats.deleted, 1);
         assert_eq!(
             live_stats.freed_bytes,
-            old_orphan.stored_size_bytes.unwrap_or(0)
+            lcb2_ciphertext_len(old_orphan.size_bytes).unwrap_or(0)
         );
         assert_eq!(live_stats.failed, 0);
 
@@ -1003,7 +1003,10 @@ mod tests {
         assert_eq!(stats.eligible, 2);
         assert_eq!(stats.deleted, 1);
         assert_eq!(stats.failed, 1);
-        assert_eq!(stats.freed_bytes, ok_orphan.stored_size_bytes.unwrap_or(0));
+        assert_eq!(
+            stats.freed_bytes,
+            lcb2_ciphertext_len(ok_orphan.size_bytes).unwrap_or(0)
+        );
         assert!(mock.get_raw_object(&ok_key).is_none());
         assert!(
             mock.get_raw_object(&err_key).is_some(),

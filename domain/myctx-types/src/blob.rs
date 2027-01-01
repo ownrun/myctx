@@ -172,9 +172,6 @@ pub struct BlobPutResult {
     pub sha256_hex: Sha256Hex,
     /// Plaintext byte length `L_p` (persisted into `context.blobs.size_bytes`).
     pub size_bytes: u64,
-    /// Backend stored/ciphertext byte size when tracked (e.g. `L_c` for `LCB2` S3 objects,
-    /// or `None` for local filesystem blobs).
-    pub stored_size_bytes: Option<u64>,
 }
 
 /// What an encrypted store needs to go on with an upload in parts, in the form it is saved between the requests.

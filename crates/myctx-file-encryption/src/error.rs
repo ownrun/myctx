@@ -5,7 +5,7 @@ use std::io;
 use chacha20poly1305::aead;
 use hkdf::InvalidLength;
 use myctx_secret::KeyLengthError;
-use myctx_types::{BlobId, BlobIdError, GenerationId, StoreId, StoreIdError};
+use myctx_types::{BlobId, BlobIdError, GenerationId, Sha256HexError, StoreId, StoreIdError};
 
 use crate::sizes::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
@@ -87,6 +87,8 @@ pub enum Lcb2Error {
     OtherSize { expected: u64, found: u64 },
     #[error("LCB2 plaintext_sha256 does not match the expected checksum")]
     OtherHash,
+    #[error(transparent)]
+    Sha256(#[from] Sha256HexError),
     #[error("LCB2 whole-object SHA-256 mismatch against authenticated EOF footer")]
     DamagedContents,
     #[error("LCB2 records do not end where the footer says")]

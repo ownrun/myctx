@@ -343,6 +343,10 @@ impl Sha256Hex {
         Ok(())
     }
 
+    pub fn try_from_bytes(digest: [u8; 32]) -> Result<Self, Sha256HexError> {
+        Self::try_new(hex::encode(digest))
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }

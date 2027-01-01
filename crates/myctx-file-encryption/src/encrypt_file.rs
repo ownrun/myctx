@@ -1,21 +1,22 @@
 //! Contents become an encrypted file, at once or in pieces.
 
-use anyhow::Context as _;
-use myctx_types::blob::BlobError;
 use myctx_types::{BlobId, Sha256Hex};
 use sha2::{Digest as _, Sha256};
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 use crate::chunk_records::{
     FileKey, StreamKey, append_lcb2_record, build_record_aad, derive_lcb2_stream_key,
 };
 use crate::error::Lcb2Error;
 use crate::footer::seal_lcb2_footer;
-use crate::sizes::{
-    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, STREAM_READ_CHUNK_BYTES,
-    lcb2_ciphertext_len,
-};
+use crate::sizes::{LCB2_CHUNK_BYTES, lcb2_ciphertext_len};
 use crate::store_keys::VerifiedKey;
+
+/// What an encrypted file contains.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentsSummary {
+    pub plaintext_len: u64,
+    pub plaintext_sha256_hex: Sha256Hex,
+}
 
 /// Divides the contents of a file into chunks and encrypts them: a whole file, or one part of an upload.
 ///
@@ -87,8 +88,8 @@ impl Lcb2Encryptor {
         Ok(self.sealer.into_hasher())
     }
 
-    /// Ends the file with its last record and the footer. Returns the SHA-256 of all contents.
-    pub fn finish(self, out: &mut Vec<u8>) -> Result<[u8; 32], Lcb2Error> {
+    /// Ends the file with its last record and the footer.
+    pub fn finish(self, out: &mut Vec<u8>) -> Result<ContentsSummary, Lcb2Error> {
         self.sealer.finish(&self.pending, out)
     }
 
@@ -152,9 +153,8 @@ impl RecordSealer {
         Ok(())
     }
 
-    /// Appends the last record and the footer. The last chunk has at least one byte, except in an empty file. Returns
-    /// the SHA-256 of the contents.
-    fn finish(mut self, chunk: &[u8], out: &mut Vec<u8>) -> Result<[u8; 32], Lcb2Error> {
+    /// Appends the last record and the footer. The last chunk has at least one byte, except in an empty file.
+    fn finish(mut self, chunk: &[u8], out: &mut Vec<u8>) -> Result<ContentsSummary, Lcb2Error> {
         if chunk.is_empty() && self.next_chunk > 0 {
             return Err(Lcb2Error::EmptyLastChunk);
         }
@@ -169,7 +169,10 @@ impl RecordSealer {
             &plaintext_sha256,
         )?;
         out.extend_from_slice(&footer);
-        Ok(plaintext_sha256)
+        Ok(ContentsSummary {
+            plaintext_len,
+            plaintext_sha256_hex: Sha256Hex::try_from_bytes(plaintext_sha256)?,
+        })
     }
 
     /// The size of the file if `chunk` is its last one.
@@ -191,121 +194,21 @@ impl RecordSealer {
     }
 }
 
-/// Encrypt an in-memory plaintext buffer into a complete `LCB2` object (`records || 160B footer`).
-/// Returns `(ciphertext, plaintext_sha256)`.
+/// Encrypts a whole file that is in memory.
 pub fn encrypt_lcb2_bytes(
     plaintext: &[u8],
     key: &VerifiedKey,
     blob_id: BlobId,
-) -> Result<(Vec<u8>, [u8; 32]), Lcb2Error> {
+) -> Result<(Vec<u8>, ContentsSummary), Lcb2Error> {
     let plaintext_len = plaintext.len() as u64;
     let expected_ct_len =
         lcb2_ciphertext_len(plaintext_len).ok_or(Lcb2Error::TooLong(plaintext_len))?;
     let mut out = Vec::with_capacity(usize::try_from(expected_ct_len).unwrap_or(0));
     let mut encryptor = Lcb2Encryptor::new(key.clone(), blob_id)?;
     encryptor.push(plaintext, &mut out)?;
-    let plaintext_sha256 = encryptor.finish(&mut out)?;
+    let summary = encryptor.finish(&mut out)?;
     debug_assert_eq!(out.len() as u64, expected_ct_len);
-    Ok((out, plaintext_sha256))
-}
-
-/// Final summary emitted by [`LimitedLcb2Encryptor::finish`] and [`encrypt_lcb2_stream_to_writer`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Lcb2EncryptedStreamSummary {
-    pub plaintext_len: u64,
-    pub ciphertext_len: u64,
-    pub plaintext_sha256_hex: Sha256Hex,
-}
-
-/// An [`Lcb2Encryptor`] for a whole file with a size limit.
-pub struct LimitedLcb2Encryptor {
-    encryptor: Lcb2Encryptor,
-    max_bytes: u64,
-    plaintext_len: u64,
-}
-
-impl LimitedLcb2Encryptor {
-    pub fn new(key: VerifiedKey, blob_id: BlobId, max_bytes: u64) -> Result<Self, BlobError> {
-        Ok(Self {
-            encryptor: Lcb2Encryptor::new(key, blob_id).map_err(anyhow::Error::from)?,
-            max_bytes,
-            plaintext_len: 0,
-        })
-    }
-
-    /// Like [`Lcb2Encryptor::push`]. Refuses `data` if the file would be larger than the limit.
-    pub fn push(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result<(), BlobError> {
-        let plaintext_len = self.plaintext_len.saturating_add(data.len() as u64);
-        if plaintext_len > self.max_bytes {
-            return Err(BlobError::PayloadTooLarge(format!(
-                "File exceeds maximum allowed size of {} bytes.",
-                self.max_bytes
-            )));
-        }
-        if lcb2_ciphertext_len(plaintext_len).is_none() {
-            return Err(BlobError::PayloadTooLarge(
-                "File exceeds LCB2 maximum plaintext size.".to_string(),
-            ));
-        }
-        self.encryptor
-            .push(data, out)
-            .context("LCB2 record encryption failed")?;
-        self.plaintext_len = plaintext_len;
-        Ok(())
-    }
-
-    /// Like [`Lcb2Encryptor::finish`].
-    pub fn finish(self, out: &mut Vec<u8>) -> Result<Lcb2EncryptedStreamSummary, BlobError> {
-        let plaintext_sha256 = self
-            .encryptor
-            .finish(out)
-            .context("sealing the end of the LCB2 file failed")?;
-        Ok(Lcb2EncryptedStreamSummary {
-            plaintext_len: self.plaintext_len,
-            ciphertext_len: lcb2_ciphertext_len(self.plaintext_len)
-                .context("LCB2 file is too long")?,
-            plaintext_sha256_hex: Sha256Hex::try_new(hex::encode(plaintext_sha256))
-                .context("invalid computed sha256 hex")?,
-        })
-    }
-}
-
-/// Stream plaintext from `reader` through [`LimitedLcb2Encryptor`] into `writer` with O(1) RAM.
-pub async fn encrypt_lcb2_stream_to_writer<R, W>(
-    mut reader: R,
-    mut writer: W,
-    key: VerifiedKey,
-    blob_id: BlobId,
-    max_bytes: u64,
-) -> Result<Lcb2EncryptedStreamSummary, BlobError>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    let mut encryptor = LimitedLcb2Encryptor::new(key, blob_id, max_bytes)?;
-    let mut read_buf = vec![0u8; STREAM_READ_CHUNK_BYTES];
-    let mut ct_buf =
-        Vec::with_capacity(LCB2_FULL_RECORD_BYTES as usize + LCB2_FOOTER_BYTES as usize);
-
-    loop {
-        let n = reader.read(&mut read_buf).await.map_err(BlobError::Io)?;
-        if n == 0 {
-            break;
-        }
-        encryptor.push(&read_buf[..n], &mut ct_buf)?;
-        if !ct_buf.is_empty() {
-            writer.write_all(&ct_buf).await.map_err(BlobError::Io)?;
-            ct_buf.clear();
-        }
-    }
-
-    let summary = encryptor.finish(&mut ct_buf)?;
-    if !ct_buf.is_empty() {
-        writer.write_all(&ct_buf).await.map_err(BlobError::Io)?;
-        ct_buf.clear();
-    }
-    writer.flush().await.map_err(BlobError::Io)?;
-    Ok(summary)
+    Ok((out, summary))
 }
 
 #[cfg(test)]
@@ -315,6 +218,7 @@ mod tests {
 
     use super::*;
     use crate::fixed_values::{fixed_file_key, fixed_key, test_blob_id, write_again};
+    use crate::sizes::{LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES};
     use crate::upload_state::{deserialize_sha256_checkpoint, serialize_sha256_checkpoint};
 
     const MIB: usize = 1 << 20;
@@ -341,8 +245,12 @@ mod tests {
             assert!(encryptor.pending.len() <= MIB);
             anyhow::Ok(())
         })?;
-        let sha256 = encryptor.finish(&mut file)?;
-        assert_eq!(sha256[..], Sha256::digest(&contents)[..]);
+        let summary = encryptor.finish(&mut file)?;
+        assert_eq!(summary.plaintext_len, len as u64);
+        assert_eq!(
+            summary.plaintext_sha256_hex,
+            Sha256Hex::try_from_bytes(Sha256::digest(&contents).into())?
+        );
         assert!(file == write_again(&file, &contents)?);
         Ok(())
     }
@@ -418,28 +326,6 @@ mod tests {
         let finished = encryptor.finish_part(&mut out);
         assert!(matches!(finished, Err(Lcb2Error::ChunkNotFull(5))));
         assert_eq!(out.len() as u64, 3 * LCB2_FULL_RECORD_BYTES);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_stream_becomes_a_whole_file() -> Result<()> {
-        let contents = contents(2 * MIB + 123);
-        let mut file = Vec::new();
-        let summary = encrypt_lcb2_stream_to_writer(
-            &contents[..],
-            &mut file,
-            fixed_key()?,
-            test_blob_id()?,
-            contents.len() as u64,
-        )
-        .await?;
-        assert!(file == write_again(&file, &contents)?);
-        assert_eq!(summary.plaintext_len, contents.len() as u64);
-        assert_eq!(summary.ciphertext_len, file.len() as u64);
-        assert_eq!(
-            summary.plaintext_sha256_hex.as_str(),
-            hex::encode(Sha256::digest(&contents))
-        );
         Ok(())
     }
 
