@@ -5,7 +5,10 @@ use myctx_types::{ConnectedAccountEndpoint, SyncMode, SyncPart};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::ConnectorError;
+use crate::error::ConnectorError;
+
+/// Tags that the settings of one connection can add to a document.
+pub const MAX_TAGS: usize = 20;
 
 /// The checked settings of one connection. The connector reads `saved`, and the rest is what everybody else needs of it.
 #[derive(Debug, Clone, PartialEq)]
