@@ -182,7 +182,7 @@ When everything works, run `DROP DATABASE context_empty` as `postgres`.
    ```
 
 3. Restore local stores, `/etc/myctx/config.toml`, `/etc/myctx/env`, the systemd units, `main_key`, and private `age` identities (`0400` or `0600`). [Give `config.toml` to its group](../server-installation.md#protect-config) again, because the group can have another number on this machine. Recreate `.tmp` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`. Run `sudo systemctl daemon-reload`.
-4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` (and `myctx verify-blobs --all-stores` for encrypted stores) as `context` and `myctx doctor` as `myctx_mcp`. After they pass, start `myctx.service`, `myctx-worker.service` and `myctx-gc.timer` and [test access](#test-access).
+4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` as `context`, for encrypted stores also `myctx verify-blobs --all-stores` [with the right to read them](../operations.md#store-commands-on-a-host), and `myctx doctor` as `myctx_mcp`. After they pass, start `myctx.service`, `myctx-worker.service` and `myctx-gc.timer` and [test access](#test-access).
 
 <a name="23-post-restore-checks"></a>
 <a name="post-restore-checks"></a>

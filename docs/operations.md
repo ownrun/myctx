@@ -56,6 +56,30 @@ sudo -u context env DATABASE_URL='postgresql:///context?host=/run/postgresql' \
   /usr/local/bin/myctx users list
 ```
 
+<a name="store-commands-on-a-host"></a>
+
+**Commands for file stores on a host** also need `config.toml`, the private keys and the files. Only `myctx_mcp` may read these.
+
+- **With the database:** `verify-blobs`, `migrate-blobs`, `gc-blobs`, `keys drain-uploads` and `keys rotate-gen --from`. They run as `context`, with the right that the [daily clean-up](#daily-clean-up) has too:
+
+  ```sh
+  sudo systemd-run --quiet --pipe --wait --collect \
+    -p User=context -p EnvironmentFile=-/etc/myctx/env \
+    -p AmbientCapabilities=CAP_DAC_OVERRIDE -p CapabilityBoundingSet=CAP_DAC_OVERRIDE \
+    -E MYCTX_CONFIG=/etc/myctx/config.toml \
+    -E DATABASE_URL='postgresql:///context?host=/run/postgresql' \
+    /usr/local/bin/myctx verify-blobs --all-stores
+  ```
+
+  With this right, a command can open every file on the machine, so use it only for these.
+- **Without the database:** `local-qualify` and the other `keys` commands, such as `init`, `rewrap` and `rotate-gen --init-only`. Run them as the server: take the same command with `User=myctx_mcp`, and without `AmbientCapabilities`, `CapabilityBoundingSet` and `DATABASE_URL`. `myctx_mcp` must be able to read each key file that you name.
+
+**Then give new files in a local store back to the server.** They belong to the user who ran the command, and the server cannot open those of somebody else. So after `migrate-blobs` and `keys rotate-gen --from`, and after each command that you ran as root or `context` instead of `myctx_mcp`, run this, with your own directory if you have another one:
+
+```sh
+sudo chown -R myctx_mcp:myctx_mcp /var/lib/myctx
+```
+
 <a name="background-jobs"></a>
 
 ### 1.3 Background jobs
