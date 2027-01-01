@@ -114,11 +114,12 @@ pub async fn work_for_connected_accounts(env: &TestServer) -> Result<()> {
         ("dismiss", items(&[207]), (1, 27)),
         ("undismiss", items(&[207]), (1, 27)),
         ("dismiss", items(&[207, 207, 207]), (1, 27)),
-        // One of the queries remembers which mails it has. New replies need two more, to compare them with the saved ones.
+        // One of the queries remembers which mails it has. New replies need three more: two compare
+        // them with the saved ones, and one asks again who can read those.
         ("import", items(&[207]), (1, 26)),
         ("import", items(&[207]), (1, 11)),
         ("import", items(&[202, 203]), (1, 27)),
-        ("import", items(&[202, 203, 204]), (1, 32)),
+        ("import", items(&[202, 203, 204]), (1, 33)),
         ("preview", json!({ "item": scan }), (4, 14)),
         ("dismiss", json!({ "items": [scan] }), (0, 15)),
         ("import", json!({ "items": [scan] }), (5, 25)),
