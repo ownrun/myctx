@@ -350,8 +350,9 @@ async fn an_upgrade_from_v0_2_0_keeps_all_contents_and_its_keys_can_change() -> 
             ("UPDATE ingest.connected_accounts SET login = $2 WHERE id = $1::uuid", (SOURCE, late_login)),
         ] {
             let refused = sqlx::query(save).bind(late.0).bind(late.1.as_bytes()).execute(&db.admin).await;
-            let shown = myctx_database::from_sqlx(refused.err().context(save)?).to_string();
-            assert!(shown.contains("has to restart it"), "{save}: {shown}");
+            let refused = refused.err().context(save)?;
+            let rule = refused.as_database_error().and_then(|err| err.constraint());
+            assert_eq!(rule, Some("sealed_value_data_key"), "{save}: {refused}");
         }
         // The person starts the sign-in again. Everything else is there and opens only with the new key.
         let after = values().await?;

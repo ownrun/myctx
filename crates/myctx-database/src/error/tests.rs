@@ -5,9 +5,11 @@ use std::io::Read as _;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
-use myctx_database::{BrokenRule, ServiceError, answer_for_constraint, from_sqlx};
 use myctx_test_database::isolated;
+use rstest::rstest;
 use serde_json::json;
+
+use super::*;
 
 /// SQLSTATE | `DETAIL` | constraint or unique index | code | text for the app
 const ANSWERS: &str = "\
@@ -172,5 +174,61 @@ fn every_reason_of_the_database_has_an_answer() -> std::io::Result<()> {
         .collect();
     assert!(sql.contains("DETAIL = 'record_archived'"));
     assert_eq!(missing, BTreeSet::new());
+    Ok(())
+}
+
+const DOWN: &str = "Database unavailable. Please retry.";
+const HIDDEN: &str = "An internal server error occurred.";
+
+/// An error that does not come from PostgreSQL: what an app hears, and what the log has.
+#[rstest]
+#[case::no_row(
+    sqlx::Error::RowNotFound,
+    ErrorCode::NotFound,
+    "Resource not found.",
+    ""
+)]
+#[case::closed(sqlx::Error::PoolClosed, ErrorCode::Unavailable, DOWN, "closed pool")]
+#[case::io(
+    sqlx::Error::Io(std::io::Error::other("reset")),
+    ErrorCode::Unavailable,
+    DOWN,
+    "reset"
+)]
+#[case::tls(sqlx::Error::Tls("expired".into()), ErrorCode::Unavailable, DOWN, "expired")]
+#[case::busy(
+    sqlx::Error::PoolTimedOut,
+    ErrorCode::Unavailable,
+    "Database busy; please retry shortly.",
+    "pool timed out"
+)]
+#[case::no_column(sqlx::Error::ColumnNotFound("title".into()), ErrorCode::InternalError, HIDDEN, "title")]
+#[case::column(
+    sqlx::Error::ColumnDecode { index: "title".into(), source: "horse".into() },
+    ErrorCode::InternalError,
+    HIDDEN,
+    "title"
+)]
+#[case::value(sqlx::Error::Decode("horse".into()), ErrorCode::InternalError, HIDDEN, "cannot convert")]
+#[case::parameter(sqlx::Error::Encode("horse".into()), ErrorCode::InternalError, HIDDEN, "cannot convert")]
+#[case::other(sqlx::Error::Protocol("odd answer".into()), ErrorCode::InternalError, HIDDEN, "odd answer")]
+fn the_log_says_what_the_answer_leaves_out(
+    #[case] err: sqlx::Error,
+    #[case] code: ErrorCode,
+    #[case] answer: &str,
+    #[case] logged: &str,
+) -> anyhow::Result<()> {
+    let (mut logs, writer) = std::io::pipe()?;
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(std::sync::Arc::new(writer))
+        .finish();
+    let mapped = tracing::subscriber::with_default(subscriber, || from_sqlx(err));
+    assert_eq!((mapped.code(), &*mapped.public_message()), (code, answer));
+    let mut log = String::new();
+    logs.read_to_string(&mut log)?;
+    assert!(log.contains(logged), "{log}");
+    assert_eq!(log.is_empty(), logged.is_empty(), "{log}");
+    assert!(!log.contains("horse"), "{log}");
     Ok(())
 }

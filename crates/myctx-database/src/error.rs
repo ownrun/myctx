@@ -18,7 +18,7 @@ fn rule_of(constraint: &str) -> Option<BrokenRule> {
 
 /// `answer` if this constraint or unique index refused it, for one that only one insert can break. Otherwise the same as
 /// [`from_sqlx`].
-pub fn answer_for_constraint(
+pub(crate) fn answer_for_constraint(
     constraint: &str,
     answer: ServiceError,
 ) -> impl FnOnce(sqlx::Error) -> ServiceError {
@@ -37,7 +37,7 @@ pub(crate) fn invalid_value(
 }
 
 /// Map a `sqlx::Error` into a safe, non-leaking `ServiceError` using PostgreSQL SQLSTATE codes.
-pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
+pub(crate) fn from_sqlx(err: sqlx::Error) -> ServiceError {
     match &err {
         sqlx::Error::RowNotFound => ServiceError::tool(ErrorCode::NotFound, "Resource not found."),
         sqlx::Error::Database(db_err) => {
@@ -160,66 +160,4 @@ pub(crate) fn from_commit(err: sqlx::Error) -> ServiceError {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::io::Read as _;
-
-    use rstest::rstest;
-
-    use super::*;
-
-    const DOWN: &str = "Database unavailable. Please retry.";
-    const HIDDEN: &str = "An internal server error occurred.";
-
-    /// An error that does not come from PostgreSQL: what an app hears, and what the log has.
-    #[rstest]
-    #[case::no_row(
-        sqlx::Error::RowNotFound,
-        ErrorCode::NotFound,
-        "Resource not found.",
-        ""
-    )]
-    #[case::closed(sqlx::Error::PoolClosed, ErrorCode::Unavailable, DOWN, "closed pool")]
-    #[case::io(
-        sqlx::Error::Io(std::io::Error::other("reset")),
-        ErrorCode::Unavailable,
-        DOWN,
-        "reset"
-    )]
-    #[case::tls(sqlx::Error::Tls("expired".into()), ErrorCode::Unavailable, DOWN, "expired")]
-    #[case::busy(
-        sqlx::Error::PoolTimedOut,
-        ErrorCode::Unavailable,
-        "Database busy; please retry shortly.",
-        "pool timed out"
-    )]
-    #[case::no_column(sqlx::Error::ColumnNotFound("title".into()), ErrorCode::InternalError, HIDDEN, "title")]
-    #[case::column(
-        sqlx::Error::ColumnDecode { index: "title".into(), source: "horse".into() },
-        ErrorCode::InternalError,
-        HIDDEN,
-        "title"
-    )]
-    #[case::value(sqlx::Error::Decode("horse".into()), ErrorCode::InternalError, HIDDEN, "cannot convert")]
-    #[case::parameter(sqlx::Error::Encode("horse".into()), ErrorCode::InternalError, HIDDEN, "cannot convert")]
-    #[case::other(sqlx::Error::Protocol("odd answer".into()), ErrorCode::InternalError, HIDDEN, "odd answer")]
-    fn the_log_says_what_the_answer_leaves_out(
-        #[case] err: sqlx::Error,
-        #[case] code: ErrorCode,
-        #[case] answer: &str,
-        #[case] logged: &str,
-    ) -> anyhow::Result<()> {
-        let (mut logs, writer) = std::io::pipe()?;
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(std::sync::Arc::new(writer))
-            .finish();
-        let mapped = tracing::subscriber::with_default(subscriber, || from_sqlx(err));
-        assert_eq!((mapped.code(), &*mapped.public_message()), (code, answer));
-        let mut log = String::new();
-        logs.read_to_string(&mut log)?;
-        assert!(log.contains(logged), "{log}");
-        assert_eq!(log.is_empty(), logged.is_empty(), "{log}");
-        assert!(!log.contains("horse"), "{log}");
-        Ok(())
-    }
-}
+mod tests;

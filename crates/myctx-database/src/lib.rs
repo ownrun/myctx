@@ -16,10 +16,10 @@
 //! It also turns the rows and errors of PostgreSQL into our types. `myctx-admin` uses only this part, the address of
 //! the database, how [`records::texts`] reads encrypted columns, and the name of the lock of an upload in parts.
 //!
-//! It logs what the answer of [`from_sqlx`] leaves out: that the database is down, which column cannot be read, or an
-//! error that has no answer of its own. It also logs the cause that a [`ServiceError`] hides, a failure to undo, a
-//! request that cannot be done any more, a claim that it could not give back, a hit of a search that it left out because
-//! it cannot be read, and each entry of the logs of sign-ins and of connected accounts.
+//! It logs what the answer to an error of PostgreSQL leaves out: that the database is down, which column cannot be
+//! read, or an error that has no answer of its own. It also logs the cause that a [`ServiceError`] hides, a failure to
+//! undo, a request that cannot be done any more, a claim that it could not give back, a hit of a search that it left
+//! out because it cannot be read, and each entry of the logs of sign-ins and of connected accounts.
 //!
 //! It promises that a disabled account gets no transaction, and that the next user of a connection has none of the
 //! rights of the last one.
@@ -46,7 +46,7 @@ mod uuids;
 
 pub use caller::{AuthUser, Caller, SecretClient};
 pub use conflict::VersionConflictDetails;
-pub use error::{answer_for_constraint, from_sqlx};
+use error::{answer_for_constraint, from_sqlx};
 use myctx_sealing::Keys;
 pub use row::RowValidated;
 pub use rule::BrokenRule;

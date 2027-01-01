@@ -2833,7 +2833,6 @@ dependencies = [
  "myctx-age-keys",
  "myctx-blobs",
  "myctx-config",
- "myctx-database",
  "myctx-schema",
  "myctx-sealing",
  "myctx-server",

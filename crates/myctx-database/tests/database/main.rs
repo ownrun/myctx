@@ -2,7 +2,6 @@
 mod access;
 mod auth;
 mod connected_accounts;
-mod errors;
 mod files;
 mod multipart_part;
 mod multipart_settle;
