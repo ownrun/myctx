@@ -5,14 +5,14 @@
 
 use std::time::Duration;
 
-use myctx_caller::Caller;
+use myctx_caller::{Caller, ServiceError};
 use myctx_types::{FILE_EXTRACTOR_VERSION, UserId};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::RowEntityUuid;
 use crate::db::DbPools;
 use crate::records::files::text::FileToRead;
+use crate::{RowEntityUuid, from_sqlx};
 
 /// A file that one worker may read for some minutes.
 pub struct TextJob {
@@ -30,31 +30,32 @@ pub enum Claim {
 }
 
 /// Add the files that have neither a text nor a job.
-pub async fn queue_missing(pools: &DbPools) -> anyhow::Result<()> {
+pub async fn queue_missing(pools: &DbPools) -> Result<(), ServiceError> {
     sqlx::query("SELECT mcp.queue_missing_file_texts($1)")
         .bind(FILE_EXTRACTOR_VERSION)
         .execute(pools.system())
-        .await?;
+        .await
+        .map_err(from_sqlx)?;
     Ok(())
 }
 
 /// Take the next job. Give it back with [`finish_job`]. Otherwise another worker gets it after its time. `embeddings`
 /// says whether semantic search is on.
-pub async fn claim_job(pools: &DbPools, embeddings: bool) -> anyhow::Result<Claim> {
+pub async fn claim_job(pools: &DbPools, embeddings: bool) -> Result<Claim, ServiceError> {
     let job = sqlx::query("SELECT ticket, reader FROM mcp.claim_file_text_work($1, $2)")
         .bind(embeddings)
         .bind(FILE_EXTRACTOR_VERSION)
         .fetch_optional(pools.system())
-        .await?;
+        .await
+        .map_err(from_sqlx)?;
     let Some(job) = job else {
         return Ok(Claim::NoneDue);
     };
-    Ok(
-        match (job.try_get("ticket")?, job.opt_entity_uuid("reader")?) {
-            (Some(ticket), Some(reader)) => Claim::Job(TextJob { ticket, reader }),
-            _ => Claim::NothingToRead,
-        },
-    )
+    let ticket = job.try_get("ticket").map_err(from_sqlx)?;
+    Ok(match (ticket, job.opt_entity_uuid("reader")?) {
+        (Some(ticket), Some(reader)) => Claim::Job(TextJob { ticket, reader }),
+        _ => Claim::NothingToRead,
+    })
 }
 
 /// The file of the job, if the job is still the worker's own and the caller may still have the file read.
@@ -63,7 +64,7 @@ pub async fn file_of_job(
     caller: &Caller,
     job: &TextJob,
     embeddings: bool,
-) -> anyhow::Result<Option<FileToRead>> {
+) -> Result<Option<FileToRead>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
     let file = sqlx::query(
         "SELECT v.id, v.record_id, v.mime_type FROM context.record_versions v
@@ -72,13 +73,14 @@ pub async fn file_of_job(
     .bind(job.ticket)
     .bind(embeddings)
     .fetch_optional(&mut *tx)
-    .await?;
+    .await
+    .map_err(from_sqlx)?;
     drop(tx);
     file.map(|file| {
         Ok(FileToRead {
             version: file.entity_uuid("id")?,
             file: file.entity_uuid("record_id")?,
-            mime_type: file.try_get("mime_type")?,
+            mime_type: file.try_get("mime_type").map_err(from_sqlx)?,
         })
     })
     .transpose()
@@ -90,14 +92,16 @@ pub async fn finish_job(
     pools: &DbPools,
     job: TextJob,
     retry: Option<Duration>,
-) -> anyhow::Result<()> {
+) -> Result<(), ServiceError> {
     let retry = retry
         .map(|time| i32::try_from(time.as_secs()))
-        .transpose()?;
+        .transpose()
+        .map_err(|err| ServiceError::Internal(err.into()))?;
     sqlx::query("SELECT mcp.finish_file_text_work($1, $2)")
         .bind(job.ticket)
         .bind(retry)
         .execute(pools.system())
-        .await?;
+        .await
+        .map_err(from_sqlx)?;
     Ok(())
 }
