@@ -169,9 +169,11 @@ async fn sign_in<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
         .map_err(|(err, _client)| {
             let err = without_answer("LOGIN")(err);
             let reason = match err {
+                ImapError::No(_) | ImapError::Bad(_) | ImapError::Validate(_) => {
+                    Reason::LoginRefused
+                }
                 // The server did not say no, so the login can be right.
-                ImapError::Io(_) | ImapError::ConnectionLost => Reason::Other,
-                _ => Reason::LoginRefused,
+                _ => Reason::Other,
             };
             failure(reason, login_refused(&err.to_string(), password))
         })
