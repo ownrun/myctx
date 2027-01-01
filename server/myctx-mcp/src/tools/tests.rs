@@ -11,6 +11,7 @@ use myctx_sealing::Keys;
 use myctx_transfers::FileStore;
 use myctx_transfers::options::FileOptions;
 use myctx_types::{AuthScope, DbRole, EffectiveScopes, RecordKind, UserId};
+use serde_json::json;
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 

@@ -13,9 +13,9 @@ use rmcp::model::CallToolResult;
 use crate::schema::access::sharing::ChangeOutput;
 use crate::schema::records::manage::{ManageRecordAction, ManageRecordInput};
 use crate::schema::{parse_ids, parse_uuid};
+use crate::tools::requests::{or_ask, request_result};
 use crate::tools::{
-    RELOAD, ToolDeps, invalid_input, json_success, or_ask, reject_if, request_result,
-    require_field, require_scopes,
+    RELOAD, ToolDeps, invalid_input, json_success, reject_if, require_field, require_scopes,
 };
 
 /// What to ask the person for if only they can do it. Input that is not valid is refused before that.

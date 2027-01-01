@@ -9,8 +9,9 @@ use rmcp::model::CallToolResult;
 
 use crate::schema::access::assistants::ManageAssistantInput;
 use crate::schema::{parse_ids, parse_uuid};
-use crate::tools::connected_accounts::{account_refused, visible_accounts};
-use crate::tools::{ToolDeps, ask_person, invalid_input, reject_if, request_result, require_read};
+use crate::tools::connected_accounts::access::{account_refused, visible_accounts};
+use crate::tools::requests::{ask_person, request_result};
+use crate::tools::{ToolDeps, invalid_input, reject_if, require_read};
 
 pub(crate) async fn manage_assistant(
     deps: &ToolDeps,

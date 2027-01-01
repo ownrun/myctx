@@ -5,7 +5,8 @@ use myctx_types::{ConnectorKind, SyncMode};
 use serde_json::json;
 
 use crate::schema::connected_accounts::{ScanHit, ScanItem};
-use crate::tools::connected_accounts::{CheckedAddress, Entered, service_error};
+use crate::tools::connected_accounts::errors::service_error;
+use crate::tools::connected_accounts::setup::{CheckedAddress, Entered};
 use crate::tools::reject_if;
 
 pub(super) const SECRET: &str = "API token";
@@ -74,4 +75,24 @@ pub(super) fn check(
         base_url,
         ..CheckedAddress::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::small("https://paperless.example", true)]
+    #[case::mixed("Https://paperless.example", true)]
+    #[case::without_tls("HTTP://paperless.example", true)]
+    #[case::other_scheme("imap://mail.example", false)]
+    #[case::a_host("https.example", false)]
+    fn only_an_address_of_a_web_server_is_for_paperless(
+        #[case] entered: &str,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(is_address(entered), expected);
+    }
 }

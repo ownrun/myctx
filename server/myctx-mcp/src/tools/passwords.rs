@@ -14,10 +14,10 @@ use crate::schema::passwords::{
     GetPasswordInput, GetPasswordOutput, PasswordHit, PasswordListStatus, SearchPasswordsInput,
     SearchPasswordsOutput, SecretHit,
 };
-use crate::tools::connected_accounts::{may_use, service_error};
-use crate::tools::{
-    ToolDeps, approval_url, ask_person, denied, json_success, no_request, reject_if, waits,
-};
+use crate::tools::connected_accounts::access::may_use;
+use crate::tools::connected_accounts::errors::service_error;
+use crate::tools::requests::{ask_person, denied, no_request, waits};
+use crate::tools::{ToolDeps, approval_url, json_success, reject_if};
 
 const MAX_HITS: usize = 30;
 const NEVER_SHOWN: &str = "Bitwarden asks for the master password again before it shows a secret of this item, so you never get one. The person opens it in Bitwarden.";
