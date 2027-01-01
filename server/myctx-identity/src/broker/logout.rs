@@ -1,6 +1,5 @@
 use jiff::SignedDuration;
 use jiff::Timestamp;
-use myctx_database::auth::audit::AuthAuditAction;
 use myctx_database::auth::backchannel_logout::{BackchannelLogout, apply_backchannel_logout};
 
 use crate::broker::OAuthState;
@@ -74,6 +73,7 @@ impl Backchannel<'_> {
             return Err(LogoutError::Invalid("Invalid logout_token."));
         };
         let request = BackchannelLogout {
+            provider_id: provider.options.id.as_str(),
             issuer: canonical_issuer,
             jti: claims.jti.trim(),
             issued_at,
@@ -85,31 +85,10 @@ impl Backchannel<'_> {
                 .filter(|s| !s.is_empty()),
             subject: claims.sub.as_deref(),
         };
-        let outcome = match apply_backchannel_logout(&state.pools, &request).await {
-            Ok(Some(outcome)) => outcome,
-            Ok(None) => {
-                return Err(LogoutError::Invalid("Replayed logout_token jti."));
-            }
-            Err(err) => {
-                return Err(LogoutError::Persistence(err));
-            }
-        };
-
-        state
-            .record_auth_audit(
-                outcome.user_id,
-                AuthAuditAction::BackchannelLogout,
-                "backchannel-logout",
-                Some(provider.options.id.as_str()),
-                None,
-                serde_json::json!({
-                    "revoked_sessions": outcome.revoked_sessions,
-                    "has_sid": claims.sid.is_some(),
-                    "has_sub": claims.sub.is_some(),
-                }),
-            )
-            .await;
-
-        Ok(())
+        if apply_backchannel_logout(&state.pools, &request).await? {
+            Ok(())
+        } else {
+            Err(LogoutError::Invalid("Replayed logout_token jti."))
+        }
     }
 }

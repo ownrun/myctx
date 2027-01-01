@@ -193,7 +193,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let database = Database::new(
         env.pools.clone(),
         env.keys.clone(),
-        env.config.server.trash_days,
+        config.server.trash_days,
     );
     let files = Arc::new(FilesState::with_registry(
         Arc::new(file_options(&config)),

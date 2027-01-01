@@ -362,7 +362,7 @@ recipients = [{recipients_toml}]
     let database = Database::new(
         env.pools.clone(),
         env.keys.clone(),
-        env.config.server.trash_days,
+        s3_config.server.trash_days,
     );
     let s3_files = Arc::new(FilesState::with_registry(
         Arc::new(file_options(&s3_config)),

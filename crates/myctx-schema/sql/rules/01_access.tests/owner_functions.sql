@@ -140,7 +140,7 @@ INSERT INTO allowed VALUES
   ('context.retire_changed_access()'),
   ('context.retire_imported_ocr()'),
   ('context.retire_record_access()'),
-  ('context.revoke_my_sessions()'),
+  ('context.revoke_my_sessions(uuid,text)'),
   (
     'context.search_records(text,text,text,text,text[],text,integer,text,integer,text,text,integer,text,uuid,boolean,boolean)' -- noqa: LT05
   ),

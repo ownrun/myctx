@@ -9,6 +9,7 @@ use nutype::nutype;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
+use crate::auth::audit::{AuthAuditAction, NewAuthAuditEvent};
 use crate::db::DbPools;
 use crate::{Database, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 
@@ -94,10 +95,13 @@ pub struct WebSessionSummary {
     pub created_at: Timestamp,
 }
 
+/// `event` is the entry in the log. The session starts only if it can be saved.
 pub async fn create_web_session(
     pools: &DbPools,
     session: &NewWebSession,
+    event: &NewAuthAuditEvent<'_>,
 ) -> Result<(), ServiceError> {
+    let mut tx = pools.begin_system_tx().await?;
     sqlx::query(
         "INSERT INTO mcp.web_sessions (
            id, token_hash, user_id, identity_issuer, identity_subject, upstream_sid,
@@ -119,10 +123,10 @@ pub async fn create_web_session(
     .bind(session.idle_expires_at.to_sqlx())
     .bind(session.absolute_expires_at.to_sqlx())
     .bind(&session.user_agent)
-    .execute(pools.system())
+    .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?;
-    Ok(())
+    event.commit_with(tx).await
 }
 
 /// `None` also if the session has ended.
@@ -207,12 +211,15 @@ pub async fn list_my_web_sessions(
 
 /// `false` if the caller has no such session, or it was already revoked. Only for the person,
 /// because it uses the rights of the server.
+///
+/// `event` is the entry in the log. The session ends only if it can be saved, and without a session there is none.
 pub async fn revoke_my_web_session(
     pools: &DbPools,
     caller: &Caller,
     session_id: SessionUuid,
+    event: &NewAuthAuditEvent<'_>,
 ) -> Result<bool, ServiceError> {
-    let system = pools.system_for_person(caller)?;
+    let mut tx = pools.begin_system_tx_for_person(caller).await?;
     let res = sqlx::query(
         "UPDATE mcp.web_sessions
          SET revoked_at = now()
@@ -222,29 +229,50 @@ pub async fn revoke_my_web_session(
     )
     .bind(session_id.as_uuid())
     .bind(caller.user_id().as_uuid())
-    .execute(system)
+    .execute(&mut *tx)
     .await
     .map_err(from_sqlx)?;
-    Ok(res.rows_affected() > 0)
+    if res.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    event.commit_with(tx).await?;
+    Ok(true)
 }
 
-/// Ends all sessions of the caller and refuses their older tokens. Returns the time of the cutoff.
+/// Ends all sessions of the caller and refuses their older tokens. `session_id` is the one that asks for it, and
+/// `provider_id` is where it began. PostgreSQL writes the entry in the log.
 pub async fn revoke_my_sessions(
     pools: &DbPools,
     caller: &Caller,
-) -> Result<Timestamp, ServiceError> {
-    pools
+    session_id: SessionUuid,
+    provider_id: Option<&str>,
+) -> Result<(), ServiceError> {
+    let provider = provider_id.map(ToOwned::to_owned);
+    let cutoff = pools
         .with_write_tx(caller, |tx| {
             Box::pin(async move {
                 let ts: jiff_sqlx::Timestamp =
-                    sqlx::query_scalar("SELECT context.revoke_my_sessions()")
+                    sqlx::query_scalar("SELECT context.revoke_my_sessions($1, $2)")
+                        .bind(session_id.as_uuid())
+                        .bind(provider)
                         .fetch_one(&mut **tx)
                         .await
                         .map_err(from_sqlx)?;
                 Ok(ts.to_jiff())
             })
         })
-        .await
+        .await?;
+    let event = NewAuthAuditEvent {
+        user_id: Some(caller.user_id()),
+        action: AuthAuditAction::SessionRevokedAll,
+        actor: "console-ui",
+        provider_id,
+        session_id: Some(session_id),
+        details: serde_json::json!({ "tokens_valid_after": cutoff }),
+    };
+    event.trace();
+    Ok(())
 }
 
 pub async fn prune_expired_web_sessions(pools: &DbPools) -> Result<u64, ServiceError> {

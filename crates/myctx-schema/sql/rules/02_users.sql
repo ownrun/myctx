@@ -18,7 +18,9 @@ LANGUAGE sql SET search_path = pg_catalog AS $$
   SELECT count(*) FILTER (WHERE was_valid) FROM revoked;
 $$;
 
-CREATE FUNCTION context.revoke_my_sessions() RETURNS timestamp with time zone
+-- `p_session_id` is the browser session that asks for it, and `p_provider_id` is where the person signed in to it. Both
+-- are only for the log.
+CREATE FUNCTION context.revoke_my_sessions(p_session_id uuid, p_provider_id text) RETURNS timestamp with time zone
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, mcp AS $$
 DECLARE
   v_uid    UUID := context._acting_enabled_user_id();
@@ -40,10 +42,13 @@ BEGIN
   END IF;
 
   PERFORM mcp.revoke_web_sessions(v_uid);
+  INSERT INTO mcp.auth_audit_log (user_id, action, actor, provider_id, session_id, details)
+  VALUES (v_uid, 'session.revoked_all', 'console-ui', p_provider_id, p_session_id,
+    jsonb_build_object('tokens_valid_after', v_cutoff));
   RETURN v_cutoff;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.revoke_my_sessions() TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.revoke_my_sessions(uuid, text) TO myctx_user;
 
 -- `p_logout_at` is the time of the logout by the clock of the provider. That clock also dates the access tokens, and it
 -- can be ahead of ours.

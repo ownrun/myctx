@@ -113,6 +113,15 @@ impl DbPools {
         }
     }
 
+    /// [`Self::system_for_person`] for more than one statement.
+    pub(crate) async fn begin_system_tx_for_person(
+        &self,
+        caller: &Caller,
+    ) -> Result<SystemTx, ServiceError> {
+        self.system_for_person(caller)?;
+        self.begin_system_tx().await
+    }
+
     /// A transaction without a person, for sign-in, links, uploads and the queues of background work.
     pub async fn begin_system_tx(&self) -> Result<SystemTx, ServiceError> {
         self.main

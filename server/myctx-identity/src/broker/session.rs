@@ -6,7 +6,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_database::auth::audit::AuthAuditAction;
+use myctx_database::auth::audit::{AuthAuditAction, NewAuthAuditEvent};
 use myctx_database::auth::backchannel_logout::prune_expired_logout_token_jtis;
 use myctx_database::auth::identities::{find_enabled_identity, unlink_my_oidc_identity};
 use myctx_database::auth::sessions::{
@@ -353,22 +353,19 @@ impl OAuthState {
     /// Revoke the current browser session, record `SessionLogout` audit, and optionally return an
     /// RP-Initiated Logout redirect URL if the session's provider enables `rp_initiated_logout`.
     pub async fn logout_web_session(&self, session: &WebSessionUser) -> Result<Option<String>> {
+        let provider = self.resolve_provider_by_issuer(&session.oidc_issuer);
+        let event = NewAuthAuditEvent {
+            user_id: Some(session.user_id),
+            action: AuthAuditAction::SessionLogout,
+            actor: "console-ui",
+            provider_id: provider.map(|p| p.options.id.as_str()),
+            session_id: Some(session.session_id),
+            details: serde_json::json!({}),
+        };
         // `false` means that somebody else ended it since the check, which is as good.
-        revoke_my_web_session(&self.pools, &session.caller(), session.session_id)
+        revoke_my_web_session(&self.pools, &session.caller(), session.session_id, &event)
             .await
             .context("failed revoking web session")?;
-        let provider = self.resolve_provider_by_issuer(&session.oidc_issuer);
-        let provider_id = provider.as_ref().map(|p| p.options.id.as_str());
-
-        self.record_auth_audit(
-            Some(session.user_id),
-            AuthAuditAction::SessionLogout,
-            "console-ui",
-            provider_id,
-            Some(session.session_id),
-            serde_json::json!({}),
-        )
-        .await;
 
         if let Some(prov) = provider
             && prov.options.rp_initiated_logout
@@ -386,8 +383,7 @@ impl OAuthState {
         Ok(None)
     }
 
-    /// Revoke all sessions and advance user `tokens_valid_after` via `context.revoke_my_sessions()`,
-    /// recording `SessionRevokedAll` in `mcp.auth_audit_log`.
+    /// Revoke all sessions and advance user `tokens_valid_after` via `context.revoke_my_sessions()`.
     pub async fn logout_all_sessions(&self, session: &WebSessionUser) -> Result<()> {
         #[expect(clippy::disallowed_methods, reason = "the console, not a worker")]
         let caller = session
@@ -396,21 +392,10 @@ impl OAuthState {
             .with_credential_id(Some(session.session_id.to_string()))
             .with_reason("user requested logout-all");
 
-        let cutoff = revoke_my_sessions(&self.pools, &caller)
+        let provider_id = session.provider_id.as_ref().map(OidcProviderId::as_str);
+        revoke_my_sessions(&self.pools, &caller, session.session_id, provider_id)
             .await
-            .context("failed executing context.revoke_my_sessions()")?;
-
-        self.record_auth_audit(
-            Some(session.user_id),
-            AuthAuditAction::SessionRevokedAll,
-            "console-ui",
-            session.provider_id.as_ref().map(OidcProviderId::as_str),
-            Some(session.session_id),
-            serde_json::json!({ "tokens_valid_after": cutoff }),
-        )
-        .await;
-
-        Ok(())
+            .context("failed executing context.revoke_my_sessions()")
     }
 
     /// Revoke a single owned browser session (`DELETE /api/auth/sessions/{id}`).
@@ -419,21 +404,17 @@ impl OAuthState {
         session: &WebSessionUser,
         target_session_id: SessionUuid,
     ) -> Result<bool> {
-        let revoked = revoke_my_web_session(&self.pools, &session.caller(), target_session_id)
+        let event = NewAuthAuditEvent {
+            user_id: Some(session.user_id),
+            action: AuthAuditAction::SessionRevoked,
+            actor: "console-ui",
+            provider_id: session.provider_id.as_ref().map(OidcProviderId::as_str),
+            session_id: Some(session.session_id),
+            details: serde_json::json!({ "revoked_session_id": target_session_id.to_string() }),
+        };
+        revoke_my_web_session(&self.pools, &session.caller(), target_session_id, &event)
             .await
-            .context("failed revoking owned web session")?;
-        if revoked {
-            self.record_auth_audit(
-                Some(session.user_id),
-                AuthAuditAction::SessionRevoked,
-                "console-ui",
-                session.provider_id.as_ref().map(OidcProviderId::as_str),
-                Some(session.session_id),
-                serde_json::json!({ "revoked_session_id": target_session_id.to_string() }),
-            )
-            .await;
-        }
-        Ok(revoked)
+            .context("failed revoking owned web session")
     }
 
     /// Unlink an owned identity by opaque `identity_id` (`b64url(issuer|subject)`).

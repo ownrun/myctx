@@ -9,7 +9,6 @@ use myctx_types::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::perform::{Outcome, perform};
 use crate::access::accounts::account_name;
 use crate::access::agents::limits::{assistant_now, limit_changes, merged};
 use crate::access::circles::{
@@ -23,6 +22,7 @@ use crate::access::readers::{
 use crate::access::requests::{FoundRecord, RequestedRecord};
 use crate::access::rights::{RecordsToChange, lock_records};
 use crate::access::sharing::{FileLeftOut, lock_access};
+use crate::changes::perform::{Outcome, perform};
 use crate::records::trash::{documents_with_in_tx, lock_to_delete};
 use crate::tx::UserTx;
 use crate::{from_sqlx, to_raw_uuids};

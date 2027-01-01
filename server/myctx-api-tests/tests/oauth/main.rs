@@ -1247,6 +1247,11 @@ async fn external_as_scoped_rls_and_file_capabilities() -> Result<()> {
 }
 
 #[tokio::test]
+async fn nobody_seems_signed_out_who_is_not() -> Result<()> {
+    myctx_api_tests::with_server(sign_in::nobody_seems_signed_out_who_is_not).await
+}
+
+#[tokio::test]
 async fn console_multi_provider_login_and_logout() -> Result<()> {
     myctx_api_tests::with_server(console_providers).await
 }
