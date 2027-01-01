@@ -8,9 +8,7 @@ mod multipart_part;
 mod multipart_settle;
 mod multipart_start;
 mod replacing;
-mod search;
 mod self_check;
-mod transactions;
 mod transfers;
 
 use std::time::Duration;
