@@ -14,7 +14,7 @@ use crate::totp::code_at;
 
 /// The one secret that the person is asked for.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Target {
+pub(crate) struct Target {
     pub item: Uuid,
     /// The key of the secret in the list of items.
     pub secret: String,
@@ -57,7 +57,7 @@ impl Target {
 }
 
 /// Reads the secret that the approval was started for. A one-time code is made here, so its secret stays inside.
-pub async fn reveal(
+pub(crate) async fn reveal(
     login: &Login,
     sign_in: SignIn,
     approval: Approval,

@@ -25,7 +25,7 @@ const MAX_ORGANIZATIONS: usize = 200;
 const REGULAR_EXPRESSION: u8 = 4;
 
 /// Reads the list of items with an approval that was started without a target.
-pub async fn list_items(
+pub(crate) async fn list_items(
     login: &Login,
     sign_in: SignIn,
     approval: Approval,

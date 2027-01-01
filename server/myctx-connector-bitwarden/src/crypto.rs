@@ -25,7 +25,7 @@ const RSA_OAEP_SHA1: &str = "4";
 const RSA_BITS: usize = 2048;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum CryptoError {
+pub(crate) enum CryptoError {
     #[error("an encrypted value is malformed")]
     Malformed,
     #[error("a value has an encryption type that is not supported")]

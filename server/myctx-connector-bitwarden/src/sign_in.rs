@@ -3,7 +3,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use jiff::{SignedDuration, Timestamp};
-use myctx_connector_api::{Answer, Approval};
+use myctx_connector_api::{self as api, Answer, Approval, Started};
 use myctx_net_guard::Host;
 use myctx_secret::{SecretBytes, SecretText};
 use nutype::nutype;
@@ -31,7 +31,10 @@ const REQUEST_TYPE: u8 = 1;
 const SAVED_BYTES: usize = 8 * 1024;
 
 /// Asks the server if it takes the API key, and if the email address belongs to it.
-pub async fn check_login(login: &Login, allowed_private_hosts: &[Host]) -> Result<(), Error> {
+pub(crate) async fn check_login(
+    login: &Login,
+    allowed_private_hosts: &[Host],
+) -> Result<(), Error> {
     sign_in_as_owner(login, allowed_private_hosts)
         .await
         .map(|_session| ())
@@ -56,20 +59,11 @@ async fn sign_in_as_owner(login: &Login, allowed_private_hosts: &[Host]) -> Resu
     Ok(session)
 }
 
-/// A request that waits for the person.
-pub struct Started {
-    pub sign_in: SignIn,
-    /// Five words. The person approves only if the phone shows the same ones. Show them only to the person who is
-    /// signed in, and never to an assistant: whoever asks for the approval must not be the one who says what is right.
-    pub phrase: String,
-    pub expires_at: Timestamp,
-}
-
 /// Asks the person to approve on their phone: one secret with a `target`, else the list of all items.
 ///
 /// The words depend on the email address of the login. It has to come from the person: a server that chooses it can
 /// find one that gives the same words for a key of its own, and read the key of the vault.
-pub async fn start(
+pub(crate) async fn start(
     login: &Login,
     target: Option<Target>,
     allowed_private_hosts: &[Host],
@@ -99,7 +93,7 @@ pub async fn start(
     }
 
     let keys = run_blocking(|| Ok(NewKeyPair::generate()?)).await?;
-    let phrase = fingerprint(&login.key.email, &keys.public_key)?;
+    let words = fingerprint(&login.key.email, &keys.public_key)?;
     let asked = Request {
         r#type: REQUEST_TYPE,
         email: &login.key.email,
@@ -108,22 +102,23 @@ pub async fn start(
         access_code: AccessCode::generate(),
     };
     let request = session.connection.post("/api/auth-requests").json(&asked);
-    let expires_at = Timestamp::now()
+    let ends_at = Timestamp::now()
         .checked_add(LIFETIME)
         .unwrap_or(Timestamp::MAX);
     let created: Created = fetch(request, MAX_ANSWER_BYTES).await?;
+    let sign_in = SignIn(Saved {
+        server: login.server.clone(),
+        email: login.key.email.clone(),
+        request: created.id,
+        access_code: asked.access_code,
+        private_key: keys.private_key,
+        expires_at: ends_at,
+        target,
+    });
     Ok(Started {
-        sign_in: SignIn(Saved {
-            server: login.server.clone(),
-            email: login.key.email.clone(),
-            request: created.id,
-            access_code: asked.access_code,
-            private_key: keys.private_key,
-            expires_at,
-            target,
-        }),
-        phrase,
-        expires_at,
+        sign_in: api::SignIn::new(sign_in.to_bytes()?),
+        words,
+        ends_at,
     })
 }
 
@@ -142,7 +137,7 @@ impl AccessCode {
 ///
 /// It only fits the login and the target it was made for.
 #[derive(Debug)]
-pub struct SignIn(Saved);
+pub(crate) struct SignIn(Saved);
 
 /// Apart from [`SignIn`], so that only [`SignIn::to_bytes`] can write it.
 #[derive(Debug, Serialize, Deserialize, ZeroizeOnDrop)]

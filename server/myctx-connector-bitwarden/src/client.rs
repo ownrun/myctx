@@ -27,14 +27,14 @@ const CLIENT_VERSION: &str = "2026.10.0";
 
 /// Where the vault is, and the personal API key of its owner.
 #[derive(Debug)]
-pub struct Login {
+pub(crate) struct Login {
     pub(crate) server: String,
     pub(crate) key: ApiKey,
 }
 
 /// The personal API key of an account. It is wiped.
 #[derive(Debug, Serialize, Deserialize, ZeroizeOnDrop)]
-pub struct ApiKey {
+pub(crate) struct ApiKey {
     /// It must come from the person: [`crate::start`] says why.
     pub email: String,
     // The server seals the key as JSON.

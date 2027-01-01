@@ -5,7 +5,7 @@ use crate::totp::TotpError;
 
 /// No error quotes an answer of the server or an address with its query, because both can hold secrets.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub(crate) enum Error {
     #[error(
         "the address of the server must be a plain https address with a valid host name, without a user name or query"
     )]

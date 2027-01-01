@@ -21,10 +21,13 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
 
+use crate::client::{ApiKey, Login};
+use crate::crypto::CryptoError;
+use crate::error::Error;
+use crate::items::list_items;
 use crate::phrase::fingerprint;
-use crate::{
-    ApiKey, CryptoError, Error, Login, SignIn, Target, check_login, list_items, reveal, start,
-};
+use crate::reveal::{Target, reveal};
+use crate::sign_in::{SignIn, check_login, start};
 
 const REVISION: &str = "2026-12-20T10:00:00.1234567Z";
 const DEVICE: Uuid = Uuid::from_u128(7);
@@ -108,10 +111,16 @@ impl Fake {
         })
     }
 
+    /// Asks for the list of all items.
+    async fn ask_for_list(&self) -> anyhow::Result<SignIn> {
+        let started = start(&self.login, None, &self.allowed).await?;
+        Ok(SignIn::from_bytes(started.sign_in.as_ref())?)
+    }
+
     /// Starts, saves, lets the person approve and asks for the answer.
     async fn approve(&self, target: Option<Target>) -> anyhow::Result<(SignIn, Approval)> {
         let started = start(&self.login, target, &self.allowed).await?;
-        let sign_in = SignIn::from_bytes(&started.sign_in.to_bytes()?)?;
+        let sign_in = SignIn::from_bytes(started.sign_in.as_ref())?;
         self.change(|state| {
             state
                 .approved_key
@@ -299,11 +308,11 @@ async fn lists_items_without_secrets_after_the_person_approved() -> anyhow::Resu
     assert!(code.len() == 25 && code.chars().all(|c| c.is_ascii_alphanumeric()));
     let public_key = BASE64.decode(asked["publicKey"].as_str().unwrap_or_default())?;
     assert_eq!(
-        started.phrase,
+        started.words,
         fingerprint("alice@example.com", &public_key)?
     );
 
-    let sign_in = SignIn::from_bytes(&started.sign_in.to_bytes()?)?;
+    let sign_in = SignIn::from_bytes(started.sign_in.as_ref())?;
     assert!(matches!(
         sign_in.poll(&fake.allowed).await?,
         Answer::Waiting
@@ -518,7 +527,7 @@ async fn refuses_a_key_of_another_account() -> anyhow::Result<()> {
 async fn understands_waiting_denied_and_gone() -> anyhow::Result<()> {
     const PATH: &str = "/api/auth-requests/";
     let fake = Fake::new().await?;
-    let sign_in = start(&fake.login, None, &fake.allowed).await?.sign_in;
+    let sign_in = fake.ask_for_list().await?;
 
     fake.replace(PATH, 429, "");
     assert!(matches!(
@@ -566,7 +575,7 @@ async fn understands_waiting_denied_and_gone() -> anyhow::Result<()> {
 #[tokio::test]
 async fn refuses_answers_that_do_not_fit_the_request(#[case] answer: Value) -> anyhow::Result<()> {
     let fake = Fake::new().await?;
-    let sign_in = start(&fake.login, None, &fake.allowed).await?.sign_in;
+    let sign_in = fake.ask_for_list().await?;
     fake.replace("/api/auth-requests/", 200, answer.to_string());
     let refused = sign_in.poll(&fake.allowed).await;
     assert!(matches!(refused, Err(Error::UnexpectedAnswer)));
@@ -576,7 +585,7 @@ async fn refuses_answers_that_do_not_fit_the_request(#[case] answer: Value) -> a
 #[tokio::test]
 async fn errors_do_not_quote_secrets() -> anyhow::Result<()> {
     let fake = Fake::new().await?;
-    let sign_in = start(&fake.login, None, &fake.allowed).await?.sign_in;
+    let sign_in = fake.ask_for_list().await?;
     let mut saved: Value = serde_json::from_slice(sign_in.to_bytes()?.expose())?;
     let code = saved["access_code"].as_str().unwrap_or_default().to_owned();
     // Nobody listens there.
