@@ -2,8 +2,8 @@
 //!
 //! Never knows: Which web addresses and tools there are, or what happens in the other systems that the server talks to.
 //!
-//! Each topic is a module, so far [`auth`], [`access`], [`records`], [`changes`] and a part of [`search`]. Crates that still have queries of
-//! their own open a transaction with [`DbPools`](db::DbPools). Its type says whose rights it has: a
+//! Each topic is a module, so far [`auth`], [`access`], [`records`], [`changes`] and [`search`]. Crates that still have
+//! queries of their own open a transaction with [`DbPools`](db::DbPools). Its type says whose rights it has: a
 //! [`UserTx`](tx::UserTx) has the rights of one person or assistant, and a [`SystemTx`](tx::SystemTx) has no person.
 //! The caller must commit: a transaction that is dropped is undone.
 //!
@@ -15,8 +15,8 @@
 //! the database, and how [`records::texts`] reads encrypted columns.
 //!
 //! It logs what the answer of [`from_sqlx`] leaves out: that the database is down, which column cannot be read, or an
-//! error that has no answer of its own. It also logs a failure to undo, a request that cannot be done
-//! any more, a hit of a search that it left out because it cannot be read, and each entry of the log of sign-ins.
+//! error that has no answer of its own. It also logs a failure to undo, a request that cannot be done any more, a hit of a
+//! search that it left out because it cannot be read, and each entry of the log of sign-ins.
 //!
 //! It promises that a disabled account gets no transaction, and that the next user of a connection has none of the
 //! rights of the last one.

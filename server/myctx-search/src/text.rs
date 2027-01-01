@@ -3,16 +3,16 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use myctx_caller::{Caller, ServiceError};
-use myctx_database::RowEntityUuid as _;
 use myctx_database::db::DbPools;
 use myctx_database::records::files::FileContents;
-use myctx_database::records::files::text::{FileText, save_text, saved_text};
+use myctx_database::records::files::text::{save_text, saved_text};
+use myctx_database::search::file_texts::{
+    Claim, TextJob, claim_job, file_of_job, finish_job, queue_missing,
+};
 use myctx_transfers::download::{find_contents, log_unreadable};
 use myctx_transfers::{FileStore, FileTransfers};
-use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, RecordText, UserId};
-use sqlx::Row as _;
+use myctx_types::{EffectiveScopes, RecordText};
 use tokio::sync::watch;
-use uuid::Uuid;
 
 use crate::Search;
 
@@ -52,7 +52,7 @@ pub enum NoText {
 
 /// The text of a version that the caller may read: that of a text file, or what Paperless read from a scan.
 pub async fn read_text(
-    Search { pools, .. }: &Search,
+    Search { database, .. }: &Search,
     transfers: &FileTransfers,
     caller: &Caller,
     file: &FileContents,
@@ -77,13 +77,7 @@ pub async fn read_text(
                 .ok_or(NoText::NoText)
         }));
     }
-    let version = file.version_id;
-    // A read with an approval is logged.
-    let text = pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move { saved_text(tx, version).await })
-        })
-        .await?;
+    let text = saved_text(database, caller, file.version_id).await?;
     Ok(text
         .filter(|text| !text.is_empty())
         .map(|text| RecordText::try_new(text.into()))
@@ -115,29 +109,14 @@ impl Read {
 impl Extractor {
     /// Take the next job of `context.file_text_work`. Returns false if none is due.
     pub async fn index_next(&self, pools: &DbPools, store: &FileStore) -> Result<bool> {
-        let job = sqlx::query("SELECT ticket, reader FROM mcp.claim_file_text_work($1, $2)")
-            .bind(self.embeddings)
-            .bind(FILE_EXTRACTOR_VERSION)
-            .fetch_optional(pools.system())
-            .await?;
-        let Some(job) = job else {
-            return Ok(false);
+        let job = match claim_job(pools, self.embeddings).await? {
+            Claim::Job(job) => job,
+            Claim::NothingToRead => return Ok(true),
+            Claim::NoneDue => return Ok(false),
         };
-        let (Some(ticket), Some(reader)) = (job.try_get("ticket")?, job.opt_entity_uuid("reader")?)
-        else {
-            return Ok(true);
-        };
-        let read = self.read(pools, store, reader, ticket).await;
+        let read = self.read(pools, store, &job).await;
         let retry = read.as_ref().map_or(Some(RETRY_ERROR), Read::retry);
-        let finished = sqlx::query("SELECT mcp.finish_file_text_work($1, $2)")
-            .bind(ticket)
-            .bind(
-                retry
-                    .map(|time| i32::try_from(time.as_secs()))
-                    .transpose()?,
-            )
-            .execute(pools.system())
-            .await;
+        let finished = finish_job(pools, job, retry).await;
         if let (Err(err), Err(_)) = (&read, &finished) {
             // The caller only gets the second error.
             tracing::warn!(error = %format!("{err:#}"), "file indexing failed");
@@ -151,31 +130,15 @@ impl Extractor {
         clippy::disallowed_methods,
         reason = "a worker reads and indexes for each person"
     )]
-    async fn read(
-        &self,
-        pools: &DbPools,
-        store: &FileStore,
-        reader: UserId,
-        ticket: Uuid,
-    ) -> Result<Read> {
+    async fn read(&self, pools: &DbPools, store: &FileStore, job: &TextJob) -> Result<Read> {
         let scopes = EffectiveScopes::console_full().for_background();
         let embeddings = self.embeddings;
-        let caller = Caller::new(reader, scopes, "file-worker");
+        let caller = Caller::new(job.reader, scopes, "file-worker");
         let pools = &pools.with_file_timeout();
-        let mut tx = pools.begin_read_tx(&caller).await?;
-        let file = sqlx::query(
-            "SELECT v.id, v.record_id, v.mime_type FROM context.record_versions v
-             WHERE v.record_id = context.file_text_work_record($1, $2) AND v.replaced_at IS NULL",
-        )
-        .bind(ticket)
-        .bind(embeddings)
-        .fetch_optional(&mut *tx)
-        .await?;
-        drop(tx);
-        let Some(file) = file else {
+        let Some(file) = file_of_job(pools, &caller, job, embeddings).await? else {
             return Ok(Read::Changed);
         };
-        let version = file.entity_uuid("id")?;
+        let version = file.version;
         let Some(contents) = find_contents(pools, store, &caller, version).await? else {
             return Ok(Read::Changed);
         };
@@ -187,17 +150,8 @@ impl Extractor {
             tracing::warn!(file_id = %version, "file text cannot be read; next try in a day");
             return Ok(Read::Unreadable);
         };
-        let text = FileText {
-            version,
-            file: file.entity_uuid("record_id")?,
-            mime_type: file.try_get("mime_type")?,
-            text,
-        };
-        let saved = pools
-            .with_write_tx(&caller.with_reason("Index file text"), move |tx| {
-                Box::pin(async move { save_text(tx, embeddings, &text).await })
-            })
-            .await?;
+        let caller = caller.with_reason("Index file text");
+        let saved = save_text(pools, &caller, embeddings, file, text).await?;
         Ok(if saved { Read::Saved } else { Read::Changed })
     }
 
@@ -236,15 +190,6 @@ impl Extractor {
             }
         }
     }
-}
-
-/// Add the files that have neither a text nor a job.
-pub async fn queue_missing(pools: &DbPools) -> Result<()> {
-    sqlx::query("SELECT mcp.queue_missing_file_texts($1)")
-        .bind(FILE_EXTRACTOR_VERSION)
-        .execute(pools.system())
-        .await?;
-    Ok(())
 }
 
 #[cfg(test)]

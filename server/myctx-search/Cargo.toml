@@ -13,10 +13,8 @@ myctx-embeddings = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
 serde = { workspace = true }
-sqlx = { workspace = true, features = ["uuid", "json"] }
 tokio = { workspace = true, features = ["time", "sync"] }
 tracing = { workspace = true }
-uuid = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
@@ -25,9 +23,11 @@ myctx-sealing = { workspace = true }
 myctx-test-database = { workspace = true }
 rstest = { workspace = true }
 serde_json = { workspace = true }
+sqlx = { workspace = true, features = ["uuid", "json"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
 
 [lints]
 workspace = true

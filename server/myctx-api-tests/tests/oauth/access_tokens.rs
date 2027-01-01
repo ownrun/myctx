@@ -183,7 +183,7 @@ fn protected(env: &TestServer, options: OAuthOptions) -> Result<Router> {
     );
     router(WebServer {
         options: Arc::new(web),
-        search: Search::new(Arc::default(), pools.clone(), database.clone()),
+        search: Search::new(Arc::default(), database.clone()),
         database,
         connections: Connections::new(pools.clone(), env.keys.clone(), mock_connectors()),
         oauth: Arc::new(OAuthState::new(options, pools)?),

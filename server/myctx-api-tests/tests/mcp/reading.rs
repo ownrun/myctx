@@ -589,7 +589,6 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     // It finds the file, also by its text, and nothing of the document.
     let search = Search::new(
         Arc::default(),
-        env.pools.clone(),
         Database::new(env.pools.clone(), env.keys.clone(), 3),
     );
     env.tool_ok(&env.alice_jwt()?, "orient", json!({})).await?;
