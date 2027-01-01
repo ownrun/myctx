@@ -2,7 +2,8 @@ use myctx_caller::ServiceError;
 use myctx_connector_api::ConnectorError;
 use myctx_database::connected_accounts::originals::OriginalError;
 
-/// Why the work with a connected account failed. People and assistants see the texts, except the one of `Internal`.
+/// Why the work with a connected account failed. People and assistants see the texts that a variant holds. For the other
+/// variants, the web server and the tools choose what to say.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectedAccountError {
     #[error(transparent)]
@@ -71,6 +72,7 @@ mod tests {
     use std::mem::discriminant;
 
     use myctx_connector_api::Reason;
+    use myctx_types::ConnectedAccountItemError;
 
     use super::*;
 
@@ -85,6 +87,10 @@ mod tests {
             (
                 ConnectorError::Refused(text()),
                 ConnectedAccountError::Invalid(text()),
+            ),
+            (
+                ConnectorError::Validation(ConnectedAccountItemError.into()),
+                ConnectedAccountError::Invalid(ConnectedAccountItemError.to_string()),
             ),
             (
                 ConnectorError::NotFound,

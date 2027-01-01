@@ -579,7 +579,10 @@ mod tests {
             (connected_account_changed().into(), true),
             (changed().into(), true),
             (ConnectedAccountError::from(changed()).into(), true),
-            (anyhow::Error::from(changed()).context("saving"), true),
+            (
+                anyhow::Error::from(ConnectedAccountError::from(changed())).context("saving"),
+                true,
+            ),
             (other().into(), false),
             (ConnectedAccountError::from(other()).into(), false),
             (ConnectedAccountError::Failed("test".into()).into(), false),
