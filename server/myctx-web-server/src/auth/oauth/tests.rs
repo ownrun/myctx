@@ -62,9 +62,14 @@ async fn check_protected_resource_metadata(suffix: &str, valid: bool) -> anyhow:
     let state = Arc::new(OAuthState::new(options, lazy_pools(TEST_DB_URL)?)?);
     // Prime discovery as the server does at startup. Both metadata URLs must work
     // from the same validated document even if the provider goes offline.
-    let discovered = state.authorization_server_issuer().await;
+    let discovered = state.discover_all_oidc_providers().await;
     server.abort();
-    assert_eq!(discovered.is_ok(), valid);
+    assert!(
+        discovered
+            .iter()
+            .all(|(_, _, answer)| answer.is_ok() == valid)
+    );
+    assert_eq!(discovered.len(), 1);
     let app = router(SignInState {
         options: Arc::new(http_options.clone()),
         oauth: state.clone(),
