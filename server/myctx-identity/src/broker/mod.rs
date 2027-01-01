@@ -5,23 +5,21 @@ mod logout;
 mod person;
 mod session;
 
-use std::collections::HashMap;
-
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use myctx_database::auth::audit::{AuthAuditAction, NewAuthAuditEvent, insert_auth_audit_event};
 use myctx_database::db::DbPools;
 use myctx_oidc::{Discovery, Provider};
 use myctx_types::{OidcProviderId, ProviderRegistrationMode, SessionUuid, UserId};
 
-pub use self::access_token::{AccessTokenVerifyError, verify_access_token_detailed};
+pub use self::access_token::{AccessTokenVerifyError, verify_access_token};
 pub use self::callback::{
     CallbackError, CallbackQuery, CallbackRedirectError, SignIn, complete_callback,
 };
 pub use self::invite::{InviteError, PendingInvite};
 pub use self::logout::{Backchannel, LogoutError};
 pub use self::session::{
-    AUTH_TX_TTL, AuthPruneCounts, ConsoleSessionError, SessionToEnd, SignInStart, UnlinkError,
-    WebSessionUser, decode_identity_id, encode_identity_id,
+    AUTH_TX_TTL, AuthPruneCounts, ConsoleSessionError, SessionToEnd, SignInStart, StartError,
+    UnlinkError, WebSessionUser, encode_identity_id,
 };
 use crate::options::{ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions};
 
@@ -70,7 +68,7 @@ impl SignInProvider {
     }
 }
 
-/// Shared external-AS Resource Server, OIDC RP BFF, Back-Channel Logout, and Invite state.
+/// The providers, and what sign-in needs from the settings and the database.
 pub struct OAuthState {
     public_base_url: String,
     mcp_resource: String,
@@ -78,7 +76,8 @@ pub struct OAuthState {
     sessions: SessionOptions,
     pools: DbPools,
     providers: Vec<SignInProvider>,
-    providers_by_id: HashMap<String, usize>,
+    /// Which of the providers issues the tokens of assistants.
+    external_as_provider: usize,
 }
 
 impl OAuthState {
@@ -86,12 +85,11 @@ impl OAuthState {
         if options.providers.is_empty() {
             anyhow::bail!("at least one OIDC provider must be configured");
         }
-        let providers_by_id = options
+        let external_as_provider = options
             .providers
             .iter()
-            .enumerate()
-            .map(|(idx, provider)| (provider.client.id.as_str().to_string(), idx))
-            .collect();
+            .position(|provider| provider.client.id == options.external_as.provider_id)
+            .context("the provider for the tokens of assistants is not configured")?;
         let providers = options
             .providers
             .into_iter()
@@ -105,21 +103,13 @@ impl OAuthState {
             sessions: options.sessions,
             pools,
             providers,
-            providers_by_id,
+            external_as_provider,
         })
     }
 
     /// RFC 8414 section 3.3 requires the exact issuer from discovery.
-    pub async fn authorization_server_issuer(&self) -> Result<Option<String>> {
-        let id = self.external_as.provider_id.as_str();
-        let Some(provider) = self.resolve_provider(id) else {
-            return Ok(None);
-        };
-        Ok(Some(provider.client.discover().await?.issuer))
-    }
-
-    pub async fn discover_oidc(&self) -> Result<Discovery> {
-        self.default_provider().client.discover().await
+    pub async fn authorization_server_issuer(&self) -> Result<String> {
+        Ok(self.external_as_provider().client.discover().await?.issuer)
     }
 
     pub async fn discover_all_oidc_providers(&self) -> Vec<(String, String, Result<Discovery>)> {
@@ -139,10 +129,6 @@ impl OAuthState {
         self.providers.len() > 1
     }
 
-    pub fn has_provider(&self, provider_id: &str) -> bool {
-        self.resolve_provider(provider_id).is_some()
-    }
-
     /// Where a provider sends the browser after a sign-in.
     fn callback_uri(&self) -> String {
         format!("{}/oauth/callback", self.public_base_url)
@@ -150,7 +136,7 @@ impl OAuthState {
 
     fn resolve_provider(&self, provider_id: &str) -> Option<&SignInProvider> {
         let key = provider_id.trim().to_ascii_lowercase();
-        self.providers.get(*self.providers_by_id.get(&key)?)
+        self.providers.iter().find(|p| p.id().as_str() == key)
     }
 
     fn resolve_provider_by_issuer(&self, issuer: &str) -> Option<&SignInProvider> {
@@ -160,6 +146,10 @@ impl OAuthState {
 
     fn default_provider(&self) -> &SignInProvider {
         &self.providers[0]
+    }
+
+    fn external_as_provider(&self) -> &SignInProvider {
+        &self.providers[self.external_as_provider]
     }
 
     async fn record_auth_audit(

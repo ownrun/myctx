@@ -12,11 +12,10 @@ use axum::{
 };
 use myctx_console_api::auth::ConsoleFlashError;
 use myctx_database::auth::sign_ins::ReturnTo;
-use myctx_identity::broker::{
-    AccessTokenVerifyError, CallbackError, CallbackQuery, CallbackRedirectError, InviteError,
-    LogoutError, complete_callback, verify_access_token_detailed,
+use myctx_identity::{
+    AccessTokenVerifyError, CallbackError, CallbackQuery, CallbackRedirectError, CsrfToken,
+    InviteError, InviteToken, LogoutError, OAuthState, complete_callback, verify_access_token,
 };
-use myctx_identity::{CsrfToken, InviteToken, OAuthState};
 use myctx_secret::SecretText;
 use serde::{Deserialize, Serialize};
 
@@ -111,7 +110,7 @@ pub async fn bearer_auth_middleware(
         return unauthorized_response(&options);
     };
 
-    match verify_access_token_detailed(&oauth, &token).await {
+    match verify_access_token(&oauth, &token).await {
         Ok(auth_user) => {
             req.extensions_mut().insert(auth_user);
             next.run(req).await
@@ -245,8 +244,7 @@ async fn protected_resource_metadata(
     State(SignInState { options, oauth }): State<SignInState>,
 ) -> Response {
     let issuer = match oauth.authorization_server_issuer().await {
-        Ok(Some(issuer)) => issuer,
-        Ok(None) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Ok(issuer) => issuer,
         Err(_) => {
             let mut resp = StatusCode::SERVICE_UNAVAILABLE.into_response();
             add_no_store_headers(&mut resp);

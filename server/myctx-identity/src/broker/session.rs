@@ -58,7 +58,7 @@ pub fn encode_identity_id(issuer: &str, subject: &str) -> String {
 }
 
 /// Decode an opaque identity handle (`b64url(issuer|subject)`) back into `(issuer, subject)`.
-pub fn decode_identity_id(id: &str) -> Option<(String, String)> {
+fn decode_identity_id(id: &str) -> Option<(String, String)> {
     let bytes = URL_SAFE_NO_PAD.decode(id.trim()).ok()?;
     let decoded = String::from_utf8(bytes).ok()?;
     let (issuer, subject) = decoded.split_once('|')?;
@@ -134,11 +134,20 @@ pub enum ConsoleSessionError {
     #[error("Sign in again to confirm eligibility")]
     EligibilityRecheckRequired {
         session: SessionToEnd,
-        reauth_url: String,
+        /// Where the person must sign in again.
+        provider_id: OidcProviderId,
     },
     /// The session may well be valid, so nobody has to sign in again.
     #[error("Cannot check the session right now")]
     Unavailable,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error("unknown sign-in provider")]
+    UnknownProvider,
+    #[error("cannot start a sign-in")]
+    Failed(#[from] anyhow::Error),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -198,58 +207,44 @@ pub async fn begin_oidc_browser_tx(
 }
 
 impl OAuthState {
-    /// Start an OIDC PKCE browser login (or fresh re-auth) using the default provider.
-    pub async fn begin_web_login(&self, return_to: ReturnTo, fresh: bool) -> Result<SignInStart> {
-        let provider = self.default_provider();
-        let purpose = if fresh {
-            AuthTransactionPurpose::Reauth
-        } else {
-            AuthTransactionPurpose::Login
-        };
-        begin_oidc_browser_tx(self, provider, purpose, return_to, None, None, fresh).await
-    }
-
-    /// Start an OIDC PKCE browser login (or fresh re-auth) for a specific `provider_id`.
-    pub async fn begin_web_login_for_provider(
+    /// Start a sign-in at the provider with this ID, or at the default one. With `fresh`, a person who is signed in
+    /// shows again who they are.
+    pub async fn begin_web_login(
         &self,
-        provider_id: &str,
+        provider_id: Option<&str>,
         return_to: ReturnTo,
         fresh: bool,
-    ) -> Result<SignInStart> {
-        let provider = self
-            .resolve_provider(provider_id)
-            .ok_or_else(|| anyhow::anyhow!("unknown OIDC provider: {provider_id}"))?;
+    ) -> Result<SignInStart, StartError> {
+        let provider = match provider_id {
+            Some(id) => self
+                .resolve_provider(id)
+                .ok_or(StartError::UnknownProvider)?,
+            None => self.default_provider(),
+        };
         let purpose = if fresh {
             AuthTransactionPurpose::Reauth
         } else {
             AuthTransactionPurpose::Login
         };
-        begin_oidc_browser_tx(self, provider, purpose, return_to, None, None, fresh).await
+        Ok(begin_oidc_browser_tx(self, provider, purpose, return_to, None, None, fresh).await?)
     }
 
-    /// Start an OIDC PKCE identity-linking transaction bound to `user_id`.
+    /// Start a sign-in that adds another identity to this person.
     pub async fn begin_identity_link(
         &self,
         user_id: UserId,
         provider_id: &str,
         return_to: ReturnTo,
-    ) -> Result<SignInStart> {
+    ) -> Result<SignInStart, StartError> {
         let provider = self
             .resolve_provider(provider_id)
-            .ok_or_else(|| anyhow::anyhow!("unknown OIDC provider: {provider_id}"))?;
-        begin_oidc_browser_tx(
-            self,
-            provider,
-            AuthTransactionPurpose::Link,
-            return_to,
-            None,
-            Some(user_id),
-            false,
-        )
-        .await
+            .ok_or(StartError::UnknownProvider)?;
+        let purpose = AuthTransactionPurpose::Link;
+        let person = Some(user_id);
+        Ok(begin_oidc_browser_tx(self, provider, purpose, return_to, None, person, false).await?)
     }
 
-    /// Verify an opaque Console BFF session cookie (`lc_ws_...`), enforce idle/absolute expiry,
+    /// Verify the session cookie of the console (`lc_ws_...`), enforce idle/absolute expiry,
     /// live user + identity status, `tokens_valid_after` against the session's `created_at`,
     /// group eligibility recheck TTL, and debounced 5-minute sliding extension.
     pub async fn verify_web_session(
@@ -312,7 +307,7 @@ impl OAuthState {
             if now.duration_since(session.eligibility_checked_at) > recheck_ttl {
                 return Err(ConsoleSessionError::EligibilityRecheckRequired {
                     session: user.into(),
-                    reauth_url: format!("/login?provider={}", prov.id().as_str()),
+                    provider_id: prov.id().clone(),
                 });
             }
         }
@@ -324,7 +319,7 @@ impl OAuthState {
             if let Err(err) = touch_web_session(&self.pools, session.id, now, now + idle_ttl).await
             {
                 tracing::warn!(
-                    error = %err,
+                    error = %format!("{:#}", anyhow::Error::from(err)),
                     session_id = %session.id,
                     "failed sliding mcp.web_sessions expiry"
                 );
@@ -430,44 +425,29 @@ impl OAuthState {
         Ok(())
     }
 
-    /// Cleanup of expired rows in `mcp.{web_sessions,auth_transactions,logout_token_jtis}`.
-    /// Runs each prune independently so a failure on one table does not starve the others,
-    /// logs any errors with `tracing::warn!`, and returns an error if any table failed.
+    /// Delete expired sessions, sign-ins and IDs of logouts. If one of them fails, the others are still deleted.
     pub async fn run_prune_expired_auth_rows(&self) -> Result<AuthPruneCounts> {
-        let mut counts = AuthPruneCounts::default();
-        let mut errors: Vec<String> = Vec::new();
-
-        match prune_expired_web_sessions(&self.pools).await {
-            Ok(n) => counts.web_sessions = n,
-            Err(e) => {
-                tracing::warn!(error = %e, "failed to prune expired mcp.web_sessions");
-                errors.push(format!("mcp.web_sessions: {e}"));
-            }
-        }
-        match prune_expired_sign_ins(&self.pools).await {
-            Ok(n) => counts.auth_transactions = n,
-            Err(e) => {
-                tracing::warn!(error = %e, "failed to prune expired mcp.auth_transactions");
-                errors.push(format!("mcp.auth_transactions: {e}"));
-            }
-        }
-        match prune_expired_logout_token_jtis(&self.pools).await {
-            Ok(n) => counts.logout_token_jtis = n,
-            Err(e) => {
-                tracing::warn!(error = %e, "failed to prune expired mcp.logout_token_jtis");
-                errors.push(format!("mcp.logout_token_jtis: {e}"));
-            }
-        }
-
-        if errors.is_empty() {
-            Ok(counts)
-        } else {
-            anyhow::bail!(
-                "expired auth row pruning encountered {} error(s): {}",
-                errors.len(),
-                errors.join("; ")
-            )
-        }
+        let mut errors = Vec::new();
+        let mut count = |table, deleted: Result<u64, ServiceError>| {
+            deleted.unwrap_or_else(|err| {
+                errors.push(format!("{table}: {:#}", anyhow::Error::from(err)));
+                0
+            })
+        };
+        let counts = AuthPruneCounts {
+            web_sessions: count("sessions", prune_expired_web_sessions(&self.pools).await),
+            auth_transactions: count("sign-ins", prune_expired_sign_ins(&self.pools).await),
+            logout_token_jtis: count(
+                "IDs of logouts",
+                prune_expired_logout_token_jtis(&self.pools).await,
+            ),
+        };
+        anyhow::ensure!(
+            errors.is_empty(),
+            "cannot delete expired rows: {}",
+            errors.join("; ")
+        );
+        Ok(counts)
     }
 }
 

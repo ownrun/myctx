@@ -20,6 +20,15 @@ fn scopes(names: &str) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn the_provider_for_assistants_must_be_configured() -> anyhow::Result<()> {
+    let provider = test_provider("rauthy", "https://id.example.com")?;
+    let mut options = test_oauth_options(PUBLIC_BASE_URL, vec![provider]);
+    options.external_as.provider_id = myctx_types::OidcProviderId::try_new("another")?;
+    assert!(OAuthState::new(options, lazy_pools(TEST_DB_URL)?).is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn prm_advertises_external_as_and_removed_broker_routes_404() -> anyhow::Result<()> {
     for (suffix, valid) in [("", true), ("/", true), ("/wrong", false), ("//", false)] {
         check_protected_resource_metadata(suffix, valid).await?;
@@ -53,7 +62,7 @@ async fn check_protected_resource_metadata(suffix: &str, valid: bool) -> anyhow:
     let state = Arc::new(OAuthState::new(options, lazy_pools(TEST_DB_URL)?)?);
     // Prime discovery as the server does at startup. Both metadata URLs must work
     // from the same validated document even if the provider goes offline.
-    let discovered = state.discover_oidc().await;
+    let discovered = state.authorization_server_issuer().await;
     server.abort();
     assert_eq!(discovered.is_ok(), valid);
     let app = router(SignInState {

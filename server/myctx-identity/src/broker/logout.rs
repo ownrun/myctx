@@ -7,7 +7,7 @@ use myctx_types::OidcSubject;
 use crate::broker::{OAuthState, SignInProvider};
 
 /// For a token without `exp`. `myctx-oidc` accepts such a token only for a few minutes.
-const BCL_JTI_RETENTION: SignedDuration = SignedDuration::from_hours(24);
+const LOGOUT_ID_RETENTION: SignedDuration = SignedDuration::from_hours(24);
 
 #[derive(Debug, thiserror::Error)]
 pub enum LogoutError {
@@ -37,7 +37,7 @@ impl Backchannel<'_> {
         let Self { state, provider } = self;
         // The check of the token does this too, but here it has an answer of its own.
         if let Err(err) = provider.client.discover().await {
-            tracing::warn!(provider_id = %provider.id(), error = %format!("{err:#}"), "BCL discovery failed");
+            tracing::warn!(provider_id = %provider.id(), error = %format!("{err:#}"), "cannot ask the provider about a logout");
             return Err(LogoutError::Invalid(
                 "Unable to verify logout token issuer.",
             ));
@@ -46,7 +46,7 @@ impl Backchannel<'_> {
         let claims = match provider.client.verify_logout_token(logout_token).await {
             Ok(c) => c,
             Err(err) => {
-                tracing::warn!(provider_id = %provider.id(), error = %format!("{err:#}"), "rejected BCL logout_token");
+                tracing::warn!(provider_id = %provider.id(), error = %format!("{err:#}"), "refused the token of a logout");
                 return Err(LogoutError::Invalid("Invalid logout_token."));
             }
         };
@@ -56,7 +56,7 @@ impl Backchannel<'_> {
         let jti_expires_at = claims
             .exp
             .and_then(|ts| Timestamp::from_second(ts).ok()?.checked_add(skew).ok())
-            .unwrap_or_else(|| Timestamp::now() + BCL_JTI_RETENTION);
+            .unwrap_or_else(|| Timestamp::now() + LOGOUT_ID_RETENTION);
 
         let Ok(issued_at) = Timestamp::from_second(claims.iat) else {
             return Err(LogoutError::Invalid("Invalid logout_token."));

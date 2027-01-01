@@ -81,10 +81,10 @@ pub fn derive_jit_username_and_display(
     } else {
         fallback_sub_slug()
     };
-    let fallback = preferred_username.or(email).unwrap_or(&preferred);
-    let display = name
-        .and_then(clean_display_claim)
-        .or_else(|| clean_display_claim(fallback))
+    let display = [name, preferred_username, email, Some(&preferred)]
+        .into_iter()
+        .flatten()
+        .find_map(clean_display_claim)
         .unwrap_or_default();
     let display = DisplayName::try_truncated(display)?;
     Ok((preferred, display.into_inner()))
@@ -93,6 +93,7 @@ pub fn derive_jit_username_and_display(
 #[cfg(test)]
 mod tests {
     use anyhow::{Context as _, Result};
+    use rstest::rstest;
 
     use super::*;
 
@@ -120,6 +121,28 @@ mod tests {
             anyhow::Ok(())
         })?;
         assert_eq!(verified_email(None, Some(&yes))?, None);
+        Ok(())
+    }
+
+    /// Some providers send a claim without a value as an empty text.
+    #[rstest]
+    #[case::name(Some("alice"), Some("Alice Smith"), "Alice Smith")]
+    #[case::username(Some("alice"), Some(" "), "alice")]
+    #[case::email(Some(" "), None, "lee@example.com")]
+    fn an_empty_claim_does_not_hide_the_next_one(
+        #[case] username: Option<&str>,
+        #[case] name: Option<&str>,
+        #[case] expected: &str,
+    ) -> Result<()> {
+        let email = Some("lee@example.com");
+        let (_, display) = derive_jit_username_and_display(
+            "https://id.example.com",
+            "sub",
+            username,
+            email,
+            name,
+        )?;
+        assert_eq!(display, expected);
         Ok(())
     }
 

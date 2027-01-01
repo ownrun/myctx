@@ -44,19 +44,12 @@ pub enum AccessTokenVerifyError {
 }
 
 /// Verify an external-AS Bearer JWT on `/mcp` and resolve an enabled `AuthUser`.
-pub async fn verify_access_token_detailed(
+pub async fn verify_access_token(
     state: &OAuthState,
     token: &str,
 ) -> std::result::Result<AuthUser, AccessTokenVerifyError> {
     let ext = &state.external_as;
-    let provider = state
-        .resolve_provider(ext.provider_id.as_str())
-        .ok_or_else(|| {
-            AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
-                "configured external_as provider {:?} not found",
-                ext.provider_id
-            ))
-        })?;
+    let provider = state.external_as_provider();
 
     let claims = provider
         .client
