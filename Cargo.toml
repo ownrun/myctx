@@ -7,6 +7,7 @@ members = [
   "crates/myctx-connector-host",
   "crates/myctx-connector-imap",
   "crates/myctx-connector-paperless",
+  "crates/myctx-console-api",
   "crates/myctx-database",
   "crates/myctx-email",
   "crates/myctx-embeddings",
@@ -24,8 +25,7 @@ members = [
   "crates/myctx-secret",
   "crates/myctx-test-database",
   "crates/myctx-transfers",
-  "domain/myctx-console-api",
-  "domain/myctx-types",
+  "crates/myctx-types",
   "e2e",
   "server/myctx",
   "server/myctx-admin",
@@ -97,7 +97,7 @@ myctx-connector-bitwarden = { path = "crates/myctx-connector-bitwarden" }
 myctx-connector-host = { path = "crates/myctx-connector-host" }
 myctx-connector-imap = { path = "crates/myctx-connector-imap" }
 myctx-connector-paperless = { path = "crates/myctx-connector-paperless" }
-myctx-console-api = { path = "domain/myctx-console-api" }
+myctx-console-api = { path = "crates/myctx-console-api" }
 myctx-console-tests = { path = "webapp/myctx-console-tests" }
 myctx-database = { path = "crates/myctx-database" }
 myctx-email = { path = "crates/myctx-email" }
@@ -121,7 +121,7 @@ myctx-test-database = { path = "crates/myctx-test-database" }
 myctx-test-server = { path = "server/myctx-test-server" }
 myctx-test-stores = { path = "server/myctx-test-stores" }
 myctx-transfers = { path = "crates/myctx-transfers" }
-myctx-types = { path = "domain/myctx-types" }
+myctx-types = { path = "crates/myctx-types" }
 myctx-web-server = { path = "server/myctx-web-server" }
 # Without its defaults, one of which writes the name of the server into each mail.
 mail-builder = { version = "2.1", default-features = false }

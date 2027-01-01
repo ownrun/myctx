@@ -1,4 +1,4 @@
--- Domain text CHECK constraint parity with domain/myctx-types.
+-- Domain text CHECK constraint parity with crates/myctx-types.
 BEGIN;
 \ir ../../helpers/records.sql
 

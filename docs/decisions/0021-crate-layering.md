@@ -259,7 +259,7 @@ belong to `access`, although `changes` makes the change.
   It does not count what only tests use.
 - **Clippy** refuses to make a `Caller`, and the network and files where a crate promises to use neither. For
   `myctx-database`, only `sqlx` has a connection.
-- **One test of ours** (`domain/myctx-types/tests/crates.rs`) has what these tools cannot check: no Cargo features, a guarded
+- **One test of ours** (`crates/myctx-types/tests/crates.rs`) has what these tools cannot check: no Cargo features, a guarded
   network for each connector, nothing that hands out a transaction, a connection or a key, the order of the modules in
   `myctx-database`, and no exception for Clippy that covers too much.
 - **A review looks at the rest:** the layers, the question of a crate, and who changes which tables.
