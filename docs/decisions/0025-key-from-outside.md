@@ -110,7 +110,7 @@ recipients = ["age1pq1..."]          # not the same as for photos
 store_key = { encrypted = true }
 
 [secrets]
-main_key_file = "/run/myctx/main_key"
+main_key_file = "/run/myctx/server_key"
 # For the main key, a post-quantum age key (age1pq1...)
 encrypted = """
 -----BEGIN AGE ENCRYPTED FILE-----
@@ -169,11 +169,15 @@ sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 - **The main key and the store keys are post-quantum [age](https://age-encryption.org/v1) keys** (ML-KEM-768 with X25519). myctx refuses older kinds. As today, only an old store with `recipient_policy = "legacy-read-only"` may still have one. The database key is 32 random bytes, which a quantum computer does not break either.
 - **A second key is possible, but not needed.** `age -a -R main.pub -R recovery.pub list.toml` makes a list that each of the two keys opens. Then the spare stays the same if the main key is replaced.
 
-**`main_key_file` names the file with the main key.** The server, the worker and all commands also have the option `--main-key-file`, which wins over the setting. Beside an encrypted part, one of them must be there. myctx reads the file once at the start and never writes or deletes it.
+**`main_key_file` names the file with the main key.** The option `--main-key-file` wins over the setting. Beside an encrypted part, one of them must be there.
 
-**The health check and `backup-manifest` need no main key.** They run long after the script deleted it, and use only settings that are not encrypted. `backup-manifest` keeps the file of `main_key_file` out of the backup, as it does for other private keys today, because the config is in the backup.
+- **Each process has a file of its own.** With `myctx serve --with-worker` there is only one. A separate worker gets another place: `myctx worker --main-key-file /run/myctx/worker_key`.
+- **The server and the worker delete their file as soon as they have read it,** also if the key is wrong. If they cannot delete it, they log a warning and go on.
+- **Commands such as `myctx doctor` never delete it,** because a person may give them their only copy.
 
-**myctx knows nothing about systemd, Docker or a TPM.** Anything can put the file there, such as a script, or systemd in `/run/credentials`, also from a TPM. systemd gives each unit a folder of its own there, so each unit uses the option. The file must not be on the disk beside the config. `/run` of the host is only in memory. myctx cannot check that, so the guide says it.
+**The health check and `backup-manifest` need no main key.** They run when the file is long gone, and use only settings that are not encrypted. `backup-manifest` keeps a file of `main_key_file` out of the backup, as it does for other private keys today, because the config is in the backup.
+
+**myctx knows nothing about systemd, Docker or a TPM.** Anything can put the file there, such as a script, or systemd in `/run/credentials`, also from a TPM. systemd gives each unit a folder of its own there, so each unit uses the option. Nobody can delete a file there, but it ends with the service. The file must not be on the disk beside the config. `/run` of the host is only in memory. myctx cannot check that, so the guide says it.
 
 **With Docker, the folder `/run/myctx` of the host is mounted into the containers.** It has to be the folder, because the file comes and goes. A Compose secret does not fit, because its file is on the disk of the host.
 
@@ -182,10 +186,10 @@ sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 ```mermaid
 flowchart TD
     accTitle: The start of the server or the worker
-    accDescr: myctx reads the config and warns about sensitive values in plain text. With an encrypted part, it reads the main key from the file, opens the encrypted part and forgets the main key. Without the file, or with a wrong key, it stops. Then it connects to the database and compares the ID of the database key. It runs only if both are the same.
+    accDescr: myctx reads the config and warns about sensitive values in plain text. With an encrypted part, it reads the main key from the file, deletes the file, opens the encrypted part and forgets the main key. Without the file, or with a wrong key, it stops. Then it connects to the database and compares the ID of the database key. It runs only if both are the same.
     A["Read config.toml.<br/>Warn about secrets in plain text"] --> B{"Encrypted?"}
     B -- "no" --> K["Wait for<br/>the database"]
-    B -- "yes" --> T["Read<br/>main_key_file"]
+    B -- "yes" --> T["Read and delete<br/>main_key_file"]
     T -- "right key" --> O["Open the config,<br/>forget the main key"]
     T -- "wrong or missing" --> X["Stop and<br/>say why"]
     O --> K
@@ -204,32 +208,29 @@ A key is right if it opens the encrypted part, and the list in it fits the setti
 
 ### 2.4 Who brings the key
 
-**A script from outside puts the key there, starts myctx and deletes the key.** myctx has no part in this. The guide has such a script.
+**Something outside knows which processes there are.** It puts a key file there for each one and starts it. myctx has no part in this. The guide has a script for it.
 
 ```mermaid
 sequenceDiagram
-    accTitle: How the main key comes to the server and goes away again
-    accDescr: Another machine asks a script on the server over SSH if the server and the worker run. If one of them does not, it sends the main key to the script. The script writes the key to a file in memory and starts what does not run. Both read the key and open the config. When both are healthy, or after a time limit, the script deletes the key and reports.
+    accTitle: How the main key comes to the server and the worker
+    accDescr: Another machine asks a script on the server over SSH what does not run. Then it sends the main key. For each process that does not run, the script writes a key file of its own and starts the process. The process reads the file, deletes it, opens the config and forgets the key. At the end the script deletes files that are still there and reports.
     participant O as Person or<br/>other machine
     participant H as Script on<br/>the server
-    participant F as /run/myctx/<br/>main_key
-    participant M as Server<br/>and worker
+    participant S as Server
+    participant W as Separate<br/>worker
     O->>H: SSH, without a key
     H-->>O: What does not run
     O->>+H: SSH, with the main key
-    H->>F: Write the key
-    H->>M: Start what does not run
-    F-->>M: Read the key
-    M->>M: Open the config,<br/>forget the key
-    H->>M: Do both run?
-    M-->>H: Yes
-    H->>F: Delete the key
+    H->>S: Write server_key, start
+    S->>S: Read and delete the file,<br/>open the config, forget the key
+    H->>W: Write worker_key, start
+    W->>W: Read and delete the file,<br/>open the config, forget the key
+    H->>H: Do both run?<br/>Delete what is left
     H-->>-O: Done, or why not
 ```
 
-- **The script deletes the key, not myctx.** The server, the worker and the commands of a start all read the same file. If the first one deleted it, the others would find nothing. A folder of systemd credentials is read-only too.
-- **The script deletes the key also if the start fails or the connection breaks.** Only if somebody kills the script, the key stays until the next run or reboot. After a power cut it is gone, because `/run` is only in memory.
-- **Only the user of myctx can read the key file.** The script sets that before it writes the key into it. It also makes the folder `/run/myctx`, which is gone after a reboot. Otherwise Docker makes it, for root.
+- **The script deletes a file that nobody read,** for example if a process did not start or the connection broke. After a power cut it is gone anyway, because `/run` is only in memory.
+- **Only the user of myctx can read the key files.** The script sets that before it writes the key into them. It also makes the folder `/run/myctx` for this user, because it is gone after a reboot. Otherwise Docker makes it, for root.
 - **The script looks at the server and at the worker.** A health check of the server alone would not show that the worker is stopped.
 - **The SSH login of the other machine can only run this script.** So it cannot read `config.toml` or reach the database.
 - **The other machine gives no key to a server that was away for too long,** until a person agrees. Somebody may have taken it.
@@ -357,7 +358,7 @@ With a plain config, the disk also opens everything that is on it.
 - **Encrypt the whole file.** Then the health check and the backup need the key too.
 - **The server waits for the key, and a command `myctx unlock` gives it over a socket.** Then the key is never in a file, and the health check can say what is missing. But it needs a socket, a command and one more state in the server and in the worker, for something that a short script does too.
 - **An HTTP call to the public web server brings the key.** Then the reverse proxy sees the key, and whoever takes over the domain can collect it.
-- **myctx deletes the key after it read it.** Then the worker finds nothing.
+- **One key file for all processes.** Then the first one cannot delete it, because the others still need it.
 
 ## 5. Consequences
 
