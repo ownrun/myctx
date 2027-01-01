@@ -332,6 +332,10 @@ pub async fn only_an_owner_can_share(env: &TestServer) -> Result<()> {
             "{text}"
         );
         assert!(!text.contains("document"), "{text}");
+        assert!(
+            [note, plan].iter().all(|id| text.contains(&id.to_string())),
+            "{text}"
+        );
     }
     Ok(())
 }

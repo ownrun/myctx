@@ -140,15 +140,14 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
     }
 }
 
-/// If PostgreSQL itself refuses a commit, nothing was saved. If the connection breaks, nobody knows. A pooler reports that
-/// as an error of class 08. Reads end with a commit too, so the text must also fit them.
+/// Only if PostgreSQL itself refuses a commit, nothing was saved. After everything else nobody knows, also if the server
+/// stops (57P) or a pooler reports a lost connection (08). Reads end with a commit too, so the text must also fit them.
 pub(crate) fn from_commit(err: sqlx::Error) -> ServiceError {
-    let connection_broke = match &err {
-        sqlx::Error::Io(_) => true,
-        sqlx::Error::Database(err) => err.code().is_some_and(|code| code.starts_with("08")),
-        _ => false,
-    };
-    if !connection_broke {
+    let refused = err
+        .as_database_error()
+        .and_then(|err| err.code())
+        .is_some_and(|code| !code.starts_with("08") && !code.starts_with("57P"));
+    if refused {
         return from_sqlx(err);
     }
     tracing::error!(error = %err, "the connection to the database broke during a commit");

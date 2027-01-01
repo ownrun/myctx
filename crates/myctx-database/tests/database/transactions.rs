@@ -211,10 +211,10 @@ async fn a_lost_commit_does_not_ask_to_repeat_it() -> Result<()> {
     .await
 }
 
-/// A pooler reports a lost connection as an error of the database, and only then it may have been saved.
+/// A pooler that lost the connection, or a server that stops, does not say if it was saved. A refusal does.
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
-async fn a_pooler_that_loses_a_commit_is_no_refusal() -> Result<()> {
+async fn only_a_refused_commit_saved_nothing() -> Result<()> {
     isolated(async |db| {
         let pools = connect(db).await?;
         let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
@@ -228,6 +228,7 @@ async fn a_pooler_that_loses_a_commit_is_no_refusal() -> Result<()> {
         .await?;
         for (state, code, may_be_saved) in [
             ("08P01", ErrorCode::QueryTimeout, true),
+            ("57P01", ErrorCode::QueryTimeout, true),
             ("23514", ErrorCode::InvalidInput, false),
         ] {
             let mut tx = pools.begin_write_tx(&in_console(alice)).await?;
