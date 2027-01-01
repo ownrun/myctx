@@ -50,8 +50,8 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
         .await?;
     let uuid_connected_account_id = json_uuid(&new_src_json["connected_account"], "id")?;
 
-    // 3. Mint pre-rename download & upload capability links
-    let pre_rename_file_bytes = b"%PDF-1.4\n%Pre-rename capability bytes\n%%EOF\n";
+    // 3. Mint pre-rename download & upload links
+    let pre_rename_file_bytes = b"%PDF-1.4\n%Pre-rename bytes of a link\n%%EOF\n";
     let uploaded_pre = env
         .tool_ok(
             &alice_jwt,
@@ -86,7 +86,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
             json!({
                 "document_id": document_id,
                 "text": "Uploaded via pre-rename link",
-                "reason": "Mint upload cap before rename"
+                "reason": "Mint upload link before rename"
             }),
         )
         .await?;
@@ -119,7 +119,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
             .context("missing UUID AAD connected account after rename")?["username"],
         "alice@gmail.com"
     );
-    // 5b. Pre-rename file capability URLs work after rename!
+    // 5b. Pre-rename file links work after rename!
     let dl_after = env
         .http
         .get(env.url("/f/raw"))

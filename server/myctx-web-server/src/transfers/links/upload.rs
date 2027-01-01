@@ -133,7 +133,7 @@ pub async fn post_upload_file(
     let escaped_name = escape_html(&result.filename);
     let escaped_mime = escape_html(&result.mime_type);
     let saved_as = match (
-        reservation.cap().place.replaced_version(),
+        reservation.link().place.replaced_version(),
         result.document_id,
     ) {
         (Some(_), _) => "Saved as a new version of the file.",
@@ -310,9 +310,9 @@ async fn upload_from_link(
     reservation: &ReservedUpload<'_>,
     input: LinkBody,
 ) -> Result<UploadedFileResult, ServiceError> {
-    let cap = reservation.cap();
-    cap.place.preflight(database, &cap.caller).await?;
-    let budget = upload_budget(database, &cap.caller, (&cap.place).into()).await?;
+    let link = reservation.link();
+    link.place.preflight(database, &link.caller).await?;
+    let budget = upload_budget(database, &link.caller, (&link.place).into()).await?;
     let maximum = transfers.options().max_blob_bytes;
     let limit = budget.file_limit(maximum);
     let (file, default_reason) = match input {

@@ -25,7 +25,7 @@ One Rust binary serves:
 
 - **HTTP API & Web console** ([`server/myctx-web-server/`](../server/myctx-web-server/)): console API, authentication routes, file links and embedded Leptos WebAssembly UI ([`webapp/`](../webapp/)).
 - **MCP endpoint** ([`server/myctx-mcp/`](../server/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
-- **File services** ([`server/myctx-transfers/`](../server/myctx-transfers/)): file storage, transfer limits and redemption of short-lived capabilities.
+- **File services** ([`server/myctx-transfers/`](../server/myctx-transfers/)): file storage, transfer limits and uploads and downloads through short-lived links.
 
 Background work runs in [its own process](operations.md#background-jobs), the worker, from the same program, or inside the server if you ask for it. [What a save does itself and what the worker does later](#save-and-worker) is a fixed line: nobody waits for the worker to save, open or find something by its words. A daily clean-up deletes for good what people put in the trash. It is the only one of these that works as the database owner. The code for this and all other owner commands is in [`server/myctx-admin/`](../server/myctx-admin/), separate from the code that answers requests.
 
@@ -76,7 +76,7 @@ Roles: [`crates/myctx-schema/sql/setup.sql`](../crates/myctx-schema/sql/setup.sq
 
 ### 2.1 OAuth scopes
 
-[Assistants](sharing.md#agent-access) narrows the scopes granted at sign-in. The server binds an identifier derived from the account, verified issuer, subject and OAuth client ID to database transactions, including file capabilities. PostgreSQL intersects the selection with live document permissions. Stored scope observations inform the console only. Each request uses the permissions on its own token.
+[Assistants](sharing.md#agent-access) narrows the scopes granted at sign-in. The server binds an identifier derived from the account, verified issuer, subject and OAuth client ID to database transactions, including those of upload and download links. PostgreSQL intersects the selection with live document permissions. Stored scope observations inform the console only. Each request uses the permissions on its own token.
 
 `context:*` is for documents and `vault:*` for files. Write requires read in the same domain and sharing requires context read.
 
@@ -253,6 +253,6 @@ The standalone [blob engine](../crates/myctx-blobs/src/) encrypts local and S3 p
 | Sensitive notes and files | Assistants need the person's approval for each record, and each read is logged. | People with access read them without a question. [The text is encrypted](operations/secrets.md#what-is-encrypted) in PostgreSQL and its backups, but titles and tags are not. A compromised server can open every text. |
 | Text of files | Results obey file RLS. | Extracted text is plaintext in PostgreSQL, even for encrypted blobs. |
 | Semantic search encoder | Enrollment covers a space, and `no-embed` one document or file. Sensitive records go to no encoder. | Enrolled titles, passages, and queries go to the encoder. |
-| Capability and invite links | Single-purpose and short-lived. | Any holder can use one until expiry; keep URLs out of proxy logs. |
+| Upload, download and invite links | Single-purpose and short-lived. | Any holder can use one until expiry; keep URLs out of proxy logs. |
 
 Report vulnerabilities per [SECURITY.md](../SECURITY.md).

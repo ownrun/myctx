@@ -11,7 +11,7 @@ use myctx_transfers::FileStore;
 use myctx_types::{SpaceName, UploadFilename, Username, VersionUuid};
 
 use super::download::gateway_download;
-use super::multipart::verify_capability_multipart_origin;
+use super::multipart::verify_link_multipart_origin;
 use super::page::{UploadPageRenderParams, place_notice, render_upload_page};
 use super::upload::{parse_and_stage_gateway_multipart, stage_raw_body_stream};
 use super::*;
@@ -352,16 +352,16 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
 }
 
 #[test]
-fn capability_multipart_origin_allows_cli_and_same_origin_and_blocks_foreign() {
+fn link_multipart_origin_allows_cli_and_same_origin_and_blocks_foreign() {
     let base = "https://ctx.example.com";
 
     // CLI without Origin or Sec-Fetch-Site -> allowed
-    assert!(verify_capability_multipart_origin(&HeaderMap::new(), base));
+    assert!(verify_link_multipart_origin(&HeaderMap::new(), base));
 
     // Same-origin browser Origin -> allowed
     let mut same = HeaderMap::new();
     same.insert(header::ORIGIN, HeaderValue::from_static(base));
-    assert!(verify_capability_multipart_origin(&same, base));
+    assert!(verify_link_multipart_origin(&same, base));
 
     // Foreign browser Origin -> blocked
     let mut foreign = HeaderMap::new();
@@ -369,22 +369,22 @@ fn capability_multipart_origin_allows_cli_and_same_origin_and_blocks_foreign() {
         header::ORIGIN,
         HeaderValue::from_static("https://evil.test"),
     );
-    assert!(!verify_capability_multipart_origin(&foreign, base));
+    assert!(!verify_link_multipart_origin(&foreign, base));
 
     // Origin: null -> blocked
     let mut null_orig = HeaderMap::new();
     null_orig.insert(header::ORIGIN, HeaderValue::from_static("null"));
-    assert!(!verify_capability_multipart_origin(&null_orig, base));
+    assert!(!verify_link_multipart_origin(&null_orig, base));
 
     // Cross-site Sec-Fetch-Site without Origin -> blocked
     let mut cross_sfs = HeaderMap::new();
     cross_sfs.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
-    assert!(!verify_capability_multipart_origin(&cross_sfs, base));
+    assert!(!verify_link_multipart_origin(&cross_sfs, base));
 
     // Same-origin Sec-Fetch-Site without Origin -> allowed
     let mut same_sfs = HeaderMap::new();
     same_sfs.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
-    assert!(verify_capability_multipart_origin(&same_sfs, base));
+    assert!(verify_link_multipart_origin(&same_sfs, base));
 }
 
 #[tokio::test]

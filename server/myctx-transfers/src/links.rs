@@ -1,3 +1,5 @@
+//! Links with which a program downloads one version of a file, or anybody uploads one.
+
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -40,7 +42,7 @@ impl UploadToken {
 
 /// A short-lived link to one version of a file (`/f/raw`).
 #[derive(Debug, Clone)]
-pub struct DownloadCap {
+pub struct DownloadLink {
     pub file_id: VersionUuid,
     pub caller: Caller,
     pub db_role: DbRole,
@@ -58,7 +60,7 @@ pub enum UploadState {
 
 /// What a new upload link (`/u/<tok>`) lets its holder do.
 #[derive(Debug, Clone)]
-pub struct MintUploadRequest {
+pub struct NewUploadLink {
     pub place: UploadPlace,
     pub caller: Caller,
     pub db_role: DbRole,
@@ -66,9 +68,9 @@ pub struct MintUploadRequest {
     pub reason: Option<AuditReason>,
 }
 
-/// Active upload capability stored in PostgreSQL (`/u/<tok>`).
+/// An upload link as PostgreSQL keeps it (`/u/<tok>`).
 #[derive(Debug, Clone)]
-pub struct UploadCap {
+pub struct UploadLink {
     pub place: UploadPlace,
     pub caller: Caller,
     pub db_role: DbRole,
@@ -78,7 +80,7 @@ pub struct UploadCap {
     pub expires_at: Timestamp,
 }
 
-impl UploadCap {
+impl UploadLink {
     /// The gateway chooses a default only when the link was minted without a reason.
     pub fn reason_or(&self, default: &'static str) -> String {
         self.reason
@@ -228,7 +230,7 @@ impl<'a> FileLinks<'a> {
 
     pub async fn mint_upload(
         &self,
-        req: MintUploadRequest,
+        req: NewUploadLink,
     ) -> Result<(UploadToken, Timestamp), ServiceError> {
         // Attaching also changes the document.
         let allowed: &[AuthScope] = if req.place.attach_to().is_some() {
@@ -296,7 +298,7 @@ impl<'a> FileLinks<'a> {
     pub async fn get_download(
         &self,
         token: &DownloadToken,
-    ) -> Result<Option<DownloadCap>, ServiceError> {
+    ) -> Result<Option<DownloadLink>, ServiceError> {
         let Some(link) = self
             .lookup::<Identity>(token.as_ref(), FileLinkKind::Download)
             .await?
@@ -307,14 +309,17 @@ impl<'a> FileLinks<'a> {
             .target
             .context("a download link without a file")
             .and_then(|id| Ok(VersionUuid::from_non_nil(id)?))?;
-        Ok(Some(DownloadCap {
+        Ok(Some(DownloadLink {
             db_role: link.payload.role.clone(),
             caller: link.payload.into_caller(link.owner)?,
             file_id,
         }))
     }
 
-    pub async fn get_upload(&self, token: &UploadToken) -> Result<Option<UploadCap>, ServiceError> {
+    pub async fn get_upload(
+        &self,
+        token: &UploadToken,
+    ) -> Result<Option<UploadLink>, ServiceError> {
         let Some(link) = self
             .lookup::<Upload>(token.as_ref(), FileLinkKind::Upload)
             .await?
@@ -327,7 +332,7 @@ impl<'a> FileLinks<'a> {
             None => payload.description,
         };
         let failed_attempts = link.failed_attempts;
-        Ok(Some(UploadCap {
+        Ok(Some(UploadLink {
             db_role: payload.identity.role.clone(),
             caller: payload.identity.into_caller(link.owner)?,
             place: payload.place,

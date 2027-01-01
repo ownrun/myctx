@@ -16,7 +16,7 @@ use myctx_sealing::Keys;
 use myctx_server::options::pool_options;
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_server::fixtures::{TestServer, json_str, with_fixture};
-use myctx_transfers::{FileStore, FileTransfers, MintUploadRequest, UploadState, UploadToken};
+use myctx_transfers::{FileStore, FileTransfers, NewUploadLink, UploadState, UploadToken};
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, TokenHash};
 use rstest::rstest;
 use tower::ServiceExt as _;
@@ -71,7 +71,7 @@ async fn replica(env: &TestServer) -> anyhow::Result<(Arc<FileTransfers>, DbPool
 
 #[rstest]
 #[case::multipart_init(
-    cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_store
+    link_multipart_init_route_enforces_csrf_schema_and_frees_the_link_on_local_store
 )]
 #[case::raw_upload(put_upload_raw_enforces_origin_headers_and_token_checks)]
 #[tokio::test]
@@ -100,9 +100,9 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     transfers: &Arc<FileTransfers>,
 ) -> anyhow::Result<()> {
     let app = replica_app(env, transfers, (&env.pools, &env.keys))?;
-    let caps = transfers.links();
+    let links = transfers.links();
 
-    let request = MintUploadRequest {
+    let request = NewUploadLink {
         place: UploadPlace::New {
             space: None,
             prefix: myctx_types::RecordPrefix::default(),
@@ -121,7 +121,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
         description: myctx_types::RecordText::try_new("Scan".into())?,
         reason: Some(myctx_types::AuditReason::try_new("Upload")?),
     };
-    let (tok, _) = caps.mint_upload(request).await?;
+    let (tok, _) = links.mint_upload(request).await?;
     let text = tok.as_ref().expose();
 
     // 1. Any Origin header -> 403 Forbidden, zero CORS headers, token stays Idle
@@ -143,9 +143,10 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
             .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
     );
     assert_eq!(
-        caps.get_upload(&tok)
+        links
+            .get_upload(&tok)
             .await?
-            .context("upload cap missing")?
+            .context("upload link missing")?
             .state,
         UploadState::Idle { failed_attempts: 0 }
     );
@@ -162,9 +163,10 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
         .await?;
     assert_eq!(resp_missing.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
-        caps.get_upload(&tok)
+        links
+            .get_upload(&tok)
             .await?
-            .context("upload cap missing")?
+            .context("upload link missing")?
             .state,
         UploadState::Idle { failed_attempts: 0 }
     );
@@ -225,7 +227,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
         .await?;
     assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
-        caps.get_upload(&tok).await?.context("cap missing")?.state,
+        links.get_upload(&tok).await?.context("link missing")?.state,
         UploadState::Idle { failed_attempts: 0 }
     );
     drop(held);
@@ -248,14 +250,14 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     Ok(())
 }
 
-async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_store(
+async fn link_multipart_init_route_enforces_csrf_schema_and_frees_the_link_on_local_store(
     env: &TestServer,
     transfers: &Arc<FileTransfers>,
 ) -> anyhow::Result<()> {
     let app = replica_app(env, transfers, (&env.pools, &env.keys))?;
-    let caps = transfers.links();
-    let (tok, _) = caps
-        .mint_upload(MintUploadRequest {
+    let links = transfers.links();
+    let (tok, _) = links
+        .mint_upload(NewUploadLink {
             place: UploadPlace::New {
                 space: None,
                 prefix: myctx_types::RecordPrefix::default(),
@@ -277,7 +279,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
         .await?;
     let text = tok.as_ref().expose();
 
-    // 1. Foreign Origin -> 403 Forbidden, capability stays Idle (failed_attempts = 0)
+    // 1. Foreign Origin -> 403 Forbidden, the link stays Idle (failed_attempts = 0)
     let resp_foreign = app
         .clone()
         .oneshot(
@@ -293,11 +295,11 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
         .await?;
     assert_eq!(resp_foreign.status(), StatusCode::FORBIDDEN);
     assert_eq!(
-        caps.get_upload(&tok).await?.context("cap missing")?.state,
+        links.get_upload(&tok).await?.context("link missing")?.state,
         UploadState::Idle { failed_attempts: 0 }
     );
 
-    // 2. Spoofed document_id in JSON body -> rejected (deny_unknown_fields), cap untouched
+    // 2. Spoofed document_id in JSON body -> rejected (deny_unknown_fields), link untouched
     let resp_spoof = app
         .clone()
         .oneshot(
@@ -313,12 +315,12 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
         .await?;
     assert!(resp_spoof.status().is_client_error());
     assert_eq!(
-        caps.get_upload(&tok).await?.context("cap missing")?.state,
+        links.get_upload(&tok).await?.context("link missing")?.state,
         UploadState::Idle { failed_attempts: 0 }
     );
 
     // 3. Valid CLI request (no Origin) against local default_store -> 400 MULTIPART_UNSUPPORTED_STORE
-    //    and UploadCap reverts cleanly (not permanently Consumed!)
+    //    and UploadLink reverts cleanly (not permanently Consumed!)
     let resp_local = app
         .clone()
         .oneshot(
@@ -336,7 +338,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
     let json: serde_json::Value = serde_json::from_slice(&body_bytes)?;
     assert_eq!(json["code"], "MULTIPART_UNSUPPORTED_STORE");
     assert_eq!(
-        caps.get_upload(&tok).await?.context("cap missing")?.state,
+        links.get_upload(&tok).await?.context("link missing")?.state,
         UploadState::Idle { failed_attempts: 0 }
     );
 

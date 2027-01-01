@@ -92,8 +92,8 @@ pub async fn get_upload_page(
     }): State<LinksState>,
     Path(tok): Path<UploadToken>,
 ) -> Response {
-    let Some(cap) = (match transfers.links().get_upload(&tok).await {
-        Ok(cap) => cap,
+    let Some(link) = (match transfers.links().get_upload(&tok).await {
+        Ok(link) => link,
         Err(e) => return e.into_response(),
     }) else {
         return html_error_page(
@@ -103,7 +103,7 @@ pub async fn get_upload_page(
         );
     };
 
-    match cap.state {
+    match link.state {
         UploadState::Consumed => {
             return html_error_page(
                 StatusCode::GONE,
@@ -129,8 +129,8 @@ pub async fn get_upload_page(
     }
 
     // Check access again before rendering. The page says who can open the file, but does not name a document or file.
-    let readers = match cap.place.preflight(&database, &cap.caller).await {
-        Ok(()) => cap.place.readers(&database, &cap.caller).await,
+    let readers = match link.place.preflight(&database, &link.caller).await {
+        Ok(()) => link.place.readers(&database, &link.caller).await,
         Err(err) => Err(err),
     };
     let readers = match readers {
@@ -149,7 +149,7 @@ pub async fn get_upload_page(
     let script_nonce = script_nonce.expose();
     let max_bytes = transfers.options().max_blob_bytes;
     let max_label = format_bytes(max_bytes);
-    let remaining = cap.expires_at.duration_since(Timestamp::now());
+    let remaining = link.expires_at.duration_since(Timestamp::now());
     let multipart_enabled = transfers.accepts_uploads_in_parts();
     let upload_cutoff_bytes = transfers.default_upload_cutoff_bytes();
     let strict_mime = transfers.options().multipart_strict_mime_allowlist;
@@ -157,7 +157,7 @@ pub async fn get_upload_page(
     let escaped_tok = escape_html(tok.as_ref().expose());
 
     // A new version keeps the description of the file.
-    let replaces = matches!(cap.place, UploadPlace::Replace { .. });
+    let replaces = matches!(link.place, UploadPlace::Replace { .. });
     let place_notice = place_notice(replaces, &readers);
     let description_attr = if replaces { " hidden" } else { "" };
 

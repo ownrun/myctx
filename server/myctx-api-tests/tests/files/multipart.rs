@@ -469,7 +469,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 #[case::publisher_and_sweeper(publisher_and_sweeper)]
 #[case::access_revocation(access_revocation)]
 #[case::completion_reconciliation(completion_reconciliation)]
-#[case::capability_expiry(capability_expiry)]
+#[case::link_expiry(link_expiry)]
 #[case::lease_recovery(lease_recovery)]
 #[case::cleanup_keeps_published_contents(cleanup_keeps_published_contents)]
 #[case::approved_replacement(approved_replacement)]
@@ -769,8 +769,8 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         .await?;
     assert_eq!(dl_10m.as_ref(), payload_10m.as_slice());
 
-    // 1c. Exact 5 MiB (`M = 1` single-part MPU) via `/u/{tok}` capability link.
-    let (is_err, cap_5m) = mcp_call(
+    // 1c. Exact 5 MiB (`M = 1` single-part MPU) via an upload link.
+    let (is_err, link_5m) = mcp_call(
         &env.http,
         &srv.base_url,
         &alice_jwt,
@@ -778,34 +778,34 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         json!({
             "document_id": document_a.to_string(),
             "text": "5 MiB single-part MPU via /u/{tok}",
-            "reason": "e2e phase2 cap 5m"
+            "reason": "e2e phase2 link 5m"
         }),
     )
     .await?;
-    assert!(!is_err, "create_upload_link failed: {cap_5m}");
-    let cap_url_5m = cap_5m["upload_url"]
+    assert!(!is_err, "create_upload_link failed: {link_5m}");
+    let link_url_5m = link_5m["upload_url"]
         .as_str()
         .context("upload_url")?
         .to_string();
 
     // Verify GET /u/{tok} mobile upload HTML includes connect-src 'self' CSP and multipartEnabled = true.
-    let cap_page = env.http.get(&cap_url_5m).send().await?;
-    assert_eq!(cap_page.status(), StatusCode::OK);
-    let csp = cap_page
+    let link_page = env.http.get(&link_url_5m).send().await?;
+    assert_eq!(link_page.status(), StatusCode::OK);
+    let csp = link_page
         .headers()
         .get(header::CONTENT_SECURITY_POLICY)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     assert!(csp.contains("connect-src 'self'"), "missing CSP: {csp}");
-    let cap_html = cap_page.text().await?;
-    assert!(cap_html.contains("multipartEnabled = true"));
+    let link_html = link_page.text().await?;
+    assert!(link_html.contains("multipartEnabled = true"));
 
     // A rejected digest must release the link, so the corrected request below works at once.
     let bad_digest = env
         .http
-        .post(format!("{cap_url_5m}/multipart/init"))
+        .post(format!("{link_url_5m}/multipart/init"))
         .json(&json!({
-            "filename": "cap-single-5m.pdf",
+            "filename": "link-single-5m.pdf",
             "total_size_bytes": 5 * MIB,
             "expected_sha256": "abc"
         }))
@@ -816,9 +816,9 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     let payload_5m = make_pdf_payload(5 * MIB, 0x33);
     let init_5m_resp = env
         .http
-        .post(format!("{cap_url_5m}/multipart/init"))
+        .post(format!("{link_url_5m}/multipart/init"))
         .json(&json!({
-            "filename": "cap-single-5m.pdf",
+            "filename": "link-single-5m.pdf",
             "total_size_bytes": payload_5m.len(),
             "mime_type": "application/pdf"
         }))
@@ -831,7 +831,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
 
     let p1_5m = env
         .http
-        .put(format!("{cap_url_5m}/multipart/{up_5m}/parts/1"))
+        .put(format!("{link_url_5m}/multipart/{up_5m}/parts/1"))
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(payload_5m.clone())
         .send()
@@ -842,7 +842,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
 
     let comp_5m_resp = env
         .http
-        .post(format!("{cap_url_5m}/multipart/{up_5m}/complete"))
+        .post(format!("{link_url_5m}/multipart/{up_5m}/complete"))
         .send()
         .await?;
     assert_eq!(comp_5m_resp.status(), StatusCode::CREATED);
@@ -1124,7 +1124,7 @@ async fn resume_after_restart(env: &TestServer, fixture: UploadFixture) -> Resul
         ..
     } = fixture;
     let payload_res_console = make_pdf_payload(10 * MIB, 0x55);
-    let payload_res_cap = make_pdf_payload(10 * MIB, 0x66);
+    let payload_res_link = make_pdf_payload(10 * MIB, 0x66);
 
     // Start Console upload + upload Part 1 against Server #1.
     let init_rc: Value = env
@@ -1160,7 +1160,7 @@ async fn resume_after_restart(env: &TestServer, fixture: UploadFixture) -> Resul
     assert_eq!(p1_rc.status(), StatusCode::OK);
 
     // Start `/u/{tok}` upload + upload Part 1 against Server #1.
-    let (is_err, cap_res) = mcp_call(
+    let (is_err, link_res) = mcp_call(
         &env.http,
         &srv.base_url,
         &alice_jwt,
@@ -1168,42 +1168,42 @@ async fn resume_after_restart(env: &TestServer, fixture: UploadFixture) -> Resul
         json!({
             "document_id": document_a.to_string(),
             "text": "Restart-resumable /u/{tok} upload",
-            "reason": "e2e phase2 restart cap"
+            "reason": "e2e phase2 restart link"
         }),
     )
     .await?;
     assert!(!is_err);
-    let cap_url_res = cap_res["upload_url"]
+    let link_url_res = link_res["upload_url"]
         .as_str()
         .context("upload_url")?
         .to_string();
-    let cap_tok_res = cap_url_res
+    let link_tok_res = link_url_res
         .rsplit('/')
         .next()
-        .context("extract cap token")?
+        .context("extract link token")?
         .to_string();
 
-    let init_r_cap: Value = env
+    let init_r_link: Value = env
         .http
-        .post(format!("{cap_url_res}/multipart/init"))
+        .post(format!("{link_url_res}/multipart/init"))
         .json(&json!({
-            "filename": "restart-cap-10m.pdf",
-            "total_size_bytes": payload_res_cap.len(),
+            "filename": "restart-link-10m.pdf",
+            "total_size_bytes": payload_res_link.len(),
             "mime_type": "application/pdf"
         }))
         .send()
         .await?
         .json()
         .await?;
-    let up_r_cap = Uuid::parse_str(init_r_cap["upload_id"].as_str().context("up_r_cap")?)?;
-    let p1_r_cap = env
+    let up_r_link = Uuid::parse_str(init_r_link["upload_id"].as_str().context("up_r_link")?)?;
+    let p1_r_link = env
         .http
-        .put(format!("{cap_url_res}/multipart/{up_r_cap}/parts/1"))
+        .put(format!("{link_url_res}/multipart/{up_r_link}/parts/1"))
         .header(header::CONTENT_TYPE, "application/octet-stream")
-        .body(payload_res_cap[..PART_PLAINTEXT_BYTES].to_vec())
+        .body(payload_res_link[..PART_PLAINTEXT_BYTES].to_vec())
         .send()
         .await?;
-    assert_eq!(p1_r_cap.status(), StatusCode::OK);
+    assert_eq!(p1_r_link.status(), StatusCode::OK);
 
     // Shut down Server #1 and construct Server #2 (independent pools,
     // StoreRegistry, FileTransfers, and Axum app).
@@ -1267,52 +1267,53 @@ async fn resume_after_restart(env: &TestServer, fixture: UploadFixture) -> Resul
     assert_eq!(dl_rc.as_ref(), payload_res_console.as_slice());
 
     // Resume `/u/{tok}` upload on Server #2 (using PostgreSQL).
-    let cap_url_res2 = format!("{}/u/{cap_tok_res}", srv2.base_url);
+    let link_url_res2 = format!("{}/u/{link_tok_res}", srv2.base_url);
     // A lost init response leaves the browser with the link but no session ID.
     let retry = |filename: &str| {
-        env.http.post(format!("{cap_url_res2}/multipart/init"))
-        .json(&json!({"filename":filename,"total_size_bytes":payload_res_cap.len(),"mime_type":"application/pdf"})).send()
+        env.http.post(format!("{link_url_res2}/multipart/init"))
+        .json(&json!({"filename":filename,"total_size_bytes":payload_res_link.len(),"mime_type":"application/pdf"})).send()
     };
-    let recovered: Value = retry("restart-cap-10m.pdf")
+    let recovered: Value = retry("restart-link-10m.pdf")
         .await?
         .error_for_status()?
         .json()
         .await?;
-    assert_eq!(recovered["upload_id"], init_r_cap["upload_id"]);
+    assert_eq!(recovered["upload_id"], init_r_link["upload_id"]);
     assert_eq!(recovered["next_part_number"], 2);
     assert_eq!(retry("other.pdf").await?.status(), StatusCode::CONFLICT);
 
-    let st_r_cap: Value = env
+    let st_r_link: Value = env
         .http
-        .get(format!("{cap_url_res2}/multipart/{up_r_cap}/status"))
+        .get(format!("{link_url_res2}/multipart/{up_r_link}/status"))
         .send()
         .await?
         .json()
         .await?;
-    assert_eq!(st_r_cap["status"], "open");
-    assert_eq!(st_r_cap["next_part_number"], 2);
+    assert_eq!(st_r_link["status"], "open");
+    assert_eq!(st_r_link["next_part_number"], 2);
 
-    let p2_r_cap = env
+    let p2_r_link = env
         .http
-        .put(format!("{cap_url_res2}/multipart/{up_r_cap}/parts/2"))
+        .put(format!("{link_url_res2}/multipart/{up_r_link}/parts/2"))
         .header(header::CONTENT_TYPE, "application/octet-stream")
-        .body(payload_res_cap[PART_PLAINTEXT_BYTES..].to_vec())
+        .body(payload_res_link[PART_PLAINTEXT_BYTES..].to_vec())
         .send()
         .await?;
-    assert_eq!(p2_r_cap.status(), StatusCode::OK);
+    assert_eq!(p2_r_link.status(), StatusCode::OK);
 
-    let comp_r_cap: Value = env
+    let comp_r_link: Value = env
         .http
-        .post(format!("{cap_url_res2}/multipart/{up_r_cap}/complete"))
+        .post(format!("{link_url_res2}/multipart/{up_r_link}/complete"))
         .send()
         .await?
         .json()
         .await?;
-    let file_r_cap_id = Uuid::parse_str(comp_r_cap["file_id"].as_str().context("file_r_cap_id")?)?;
-    let dl_r_cap = env
+    let file_r_link_id =
+        Uuid::parse_str(comp_r_link["file_id"].as_str().context("file_r_link_id")?)?;
+    let dl_r_link = env
         .http
         .get(format!(
-            "{}/api/content/files/{file_r_cap_id}",
+            "{}/api/content/files/{file_r_link_id}",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -1320,7 +1321,7 @@ async fn resume_after_restart(env: &TestServer, fixture: UploadFixture) -> Resul
         .await?
         .bytes()
         .await?;
-    assert_eq!(dl_r_cap.as_ref(), payload_res_cap.as_slice());
+    assert_eq!(dl_r_link.as_ref(), payload_res_link.as_slice());
     Ok(())
 }
 
@@ -1871,7 +1872,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     let (bob_cookie, bob_csrf, _) =
         console_session(env, &srv, env.bob_id, "rauthy-sub-bob").await?;
     // 6a. Mid-upload user disable on `/u/{tok}` -> next PUT part & complete immediately reject with 403.
-    let (is_err, bob_cap1) = mcp_call(
+    let (is_err, bob_link1) = mcp_call(
         &env.http,
         &srv.base_url,
         &bob_jwt,
@@ -1880,9 +1881,9 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     )
     .await?;
     assert!(!is_err);
-    let bob_cap1_url = bob_cap1["upload_url"].as_str().context("url")?.to_string();
+    let bob_link1_url = bob_link1["upload_url"].as_str().context("url")?.to_string();
 
-    let (is_err, bob_cap2) = mcp_call(
+    let (is_err, bob_link2) = mcp_call(
         &env.http,
         &srv.base_url,
         &bob_jwt,
@@ -1891,12 +1892,12 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     )
     .await?;
     assert!(!is_err);
-    let bob_cap2_url = bob_cap2["upload_url"].as_str().context("url")?.to_string();
+    let bob_link2_url = bob_link2["upload_url"].as_str().context("url")?.to_string();
 
     let payload_6a = make_pdf_payload(10 * MIB, 0x91);
     let init_6a_part: Value = env
         .http
-        .post(format!("{bob_cap1_url}/multipart/init"))
+        .post(format!("{bob_link1_url}/multipart/init"))
         .json(&json!({
             "filename": "bob-disable-part.pdf",
             "total_size_bytes": payload_6a.len(),
@@ -1909,7 +1910,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     let up_6a_part = Uuid::parse_str(init_6a_part["upload_id"].as_str().context("up_6a_part")?)?;
     assert_eq!(
         env.http
-            .put(format!("{bob_cap1_url}/multipart/{up_6a_part}/parts/1"))
+            .put(format!("{bob_link1_url}/multipart/{up_6a_part}/parts/1"))
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .body(payload_6a[..PART_PLAINTEXT_BYTES].to_vec())
             .send()
@@ -1921,7 +1922,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     let payload_6a_comp = make_pdf_payload(5 * MIB, 0x92);
     let init_6a_comp: Value = env
         .http
-        .post(format!("{bob_cap2_url}/multipart/init"))
+        .post(format!("{bob_link2_url}/multipart/init"))
         .json(&json!({
             "filename": "bob-disable-complete.pdf",
             "total_size_bytes": payload_6a_comp.len(),
@@ -1934,7 +1935,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     let up_6a_comp = Uuid::parse_str(init_6a_comp["upload_id"].as_str().context("up_6a_comp")?)?;
     assert_eq!(
         env.http
-            .put(format!("{bob_cap2_url}/multipart/{up_6a_comp}/parts/1"))
+            .put(format!("{bob_link2_url}/multipart/{up_6a_comp}/parts/1"))
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .body(payload_6a_comp.clone())
             .send()
@@ -1951,7 +1952,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
 
     let disabled_part_resp = env
         .http
-        .put(format!("{bob_cap1_url}/multipart/{up_6a_part}/parts/2"))
+        .put(format!("{bob_link1_url}/multipart/{up_6a_part}/parts/2"))
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(payload_6a[PART_PLAINTEXT_BYTES..].to_vec())
         .send()
@@ -1960,7 +1961,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
 
     let disabled_comp_resp = env
         .http
-        .post(format!("{bob_cap2_url}/multipart/{up_6a_comp}/complete"))
+        .post(format!("{bob_link2_url}/multipart/{up_6a_comp}/complete"))
         .send()
         .await?;
     assert_eq!(disabled_comp_resp.status(), StatusCode::FORBIDDEN);
@@ -2318,7 +2319,7 @@ async fn completion_reconciliation(env: &TestServer, fixture: UploadFixture) -> 
     Ok(())
 }
 
-async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+async fn link_expiry(env: &TestServer, fixture: UploadFixture) -> Result<()> {
     let UploadFixture {
         mock_s3,
         srv,
@@ -2326,27 +2327,27 @@ async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<(
         document_a,
         ..
     } = fixture;
-    let (is_err, cap_8) = mcp_call(
+    let (is_err, link_8) = mcp_call(
         &env.http,
         &srv.base_url,
         &alice_jwt,
         "create_upload_link",
-        json!({ "document_id": document_a.to_string(), "reason": "scenario 8 cap csrf/expiry/retry" }),
+        json!({ "document_id": document_a.to_string(), "reason": "scenario 8 link csrf/expiry/retry" }),
     )
     .await?;
     assert!(!is_err);
-    let cap_8_url = cap_8["upload_url"].as_str().context("url")?.to_string();
-    let cap_8_tok = cap_8_url.rsplit('/').next().context("cap_8_tok")?;
-    let cap_8_hash = TokenHash::of(cap_8_tok);
+    let link_8_url = link_8["upload_url"].as_str().context("url")?.to_string();
+    let link_8_tok = link_8_url.rsplit('/').next().context("link_8_tok")?;
+    let link_8_hash = TokenHash::of(link_8_tok);
     let payload_8 = make_pdf_payload(5 * MIB, 0xB2);
 
-    // 8a. Foreign Origin -> 403 Forbidden (UploadCap remains unconsumed).
+    // 8a. Foreign Origin -> 403 Forbidden (UploadLink remains unconsumed).
     let foreign_resp = env
         .http
-        .post(format!("{cap_8_url}/multipart/init"))
+        .post(format!("{link_8_url}/multipart/init"))
         .header(header::ORIGIN, "https://evil.example")
         .json(&json!({
-            "filename": "cap-csrf-test.pdf",
+            "filename": "link-csrf-test.pdf",
             "total_size_bytes": payload_8.len(),
             "mime_type": "application/pdf"
         }))
@@ -2355,7 +2356,7 @@ async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<(
     assert_eq!(foreign_resp.status(), StatusCode::FORBIDDEN);
 
     // 8b. Failed CreateMultipartUpload during init (missing Origin / CLI allowed!) ->
-    // marks row `aborted` (encrypted_dek cleared) AND releases UploadCap so retry succeeds!
+    // marks row `aborted` (encrypted_dek cleared) AND releases UploadLink so retry succeeds!
     mock_s3.inject_next_error(
         StatusCode::FORBIDDEN,
         "AccessDenied",
@@ -2363,9 +2364,9 @@ async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<(
     );
     let failed_init = env
         .http
-        .post(format!("{cap_8_url}/multipart/init"))
+        .post(format!("{link_8_url}/multipart/init"))
         .json(&json!({
-            "filename": "cap-retry-init.pdf",
+            "filename": "link-retry-init.pdf",
             "total_size_bytes": payload_8.len(),
             "mime_type": "application/pdf"
         }))
@@ -2381,7 +2382,7 @@ async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<(
          FROM mcp.blob_uploads
          WHERE capability_token_hash = $1",
     )
-    .bind(cap_8_hash.to_bytes())
+    .bind(link_8_hash.to_bytes())
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
     assert_eq!(failed_row.get::<String, _>("status"), "aborted");
@@ -2403,7 +2404,7 @@ async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<(
     .await?;
     let failed_open = env
         .http
-        .post(format!("{cap_8_url}/multipart/init"))
+        .post(format!("{link_8_url}/multipart/init"))
         .json(&json!({
             "filename": "rollback-open.pdf",
             "total_size_bytes": payload_8.len(),
@@ -2426,12 +2427,12 @@ async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<(
     .await?;
     assert!(cleaned);
 
-    // 8c. Retry init with missing Origin (CLI) succeeds because UploadCap was reverted!
+    // 8c. Retry init with missing Origin (CLI) succeeds because UploadLink was reverted!
     let retry_init = env
         .http
-        .post(format!("{cap_8_url}/multipart/init"))
+        .post(format!("{link_8_url}/multipart/init"))
         .json(&json!({
-            "filename": "cap-retry-init.pdf",
+            "filename": "link-retry-init.pdf",
             "total_size_bytes": payload_8.len(),
             "mime_type": "application/pdf"
         }))
@@ -2440,12 +2441,12 @@ async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<(
     assert_eq!(retry_init.status(), StatusCode::CREATED);
     let retry_init_json: Value = retry_init.json().await?;
     let up_8 = Uuid::parse_str(retry_init_json["upload_id"].as_str().context("up_8")?)?;
-    let used = env.http.get(&cap_8_url).send().await?;
+    let used = env.http.get(&link_8_url).send().await?;
     assert_eq!(used.status(), StatusCode::GONE);
     assert!(used.text().await?.contains("Upload already started"));
     let raw_retry = env
         .http
-        .put(format!("{cap_8_url}/raw"))
+        .put(format!("{link_8_url}/raw"))
         .header("x-filename", "again.pdf")
         .body("%PDF-1.4")
         .send()
@@ -2455,7 +2456,7 @@ async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<(
     // Even if the link were free again, it would not open a second upload beside the first.
     let set_outcome = async |outcome: Option<&str>| {
         sqlx::query("UPDATE mcp.file_links SET outcome = $2 WHERE digest = $1")
-            .bind(cap_8_hash.to_bytes())
+            .bind(link_8_hash.to_bytes())
             .bind(outcome)
             .execute(&env.ephemeral_admin_pool)
             .await
@@ -2463,7 +2464,7 @@ async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<(
     set_outcome(None).await?;
     let second = env
         .http
-        .post(format!("{cap_8_url}/multipart/init"))
+        .post(format!("{link_8_url}/multipart/init"))
         .json(&json!({
             "filename": "second.pdf",
             "total_size_bytes": payload_8.len(),
@@ -2481,7 +2482,7 @@ async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<(
 
     assert_eq!(
         env.http
-            .put(format!("{cap_8_url}/multipart/{up_8}/parts/1"))
+            .put(format!("{link_8_url}/multipart/{up_8}/parts/1"))
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .body(payload_8)
             .send()
@@ -2490,7 +2491,7 @@ async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<(
         StatusCode::OK
     );
 
-    // 8d. Expired `expires_at` on capability `complete` -> 410 Gone!
+    // 8d. Expired `expires_at` on `complete` through a link -> 410 Gone!
     sqlx::query(
         "UPDATE mcp.blob_uploads SET expires_at = now() - interval '1 second' WHERE id = $1",
     )
@@ -2499,7 +2500,7 @@ async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<(
     .await?;
     let expired_comp = env
         .http
-        .post(format!("{cap_8_url}/multipart/{up_8}/complete"))
+        .post(format!("{link_8_url}/multipart/{up_8}/complete"))
         .send()
         .await?;
     assert_eq!(expired_comp.status(), StatusCode::GONE);
@@ -2699,7 +2700,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     }
 
     // R3 (P1-2c): Stale `initializing` row (> 60s) holding capability_token_hash is reclaimed on retry.
-    let (is_err, cap_r3) = mcp_call(
+    let (is_err, link_r3) = mcp_call(
         &env.http,
         &srv.base_url,
         &alice_jwt,
@@ -2708,9 +2709,9 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     )
     .await?;
     assert!(!is_err);
-    let cap_r3_url = cap_r3["upload_url"].as_str().context("url")?.to_string();
-    let cap_r3_tok = cap_r3_url.rsplit('/').next().context("cap_r3_tok")?;
-    let cap_r3_hash = TokenHash::of(cap_r3_tok);
+    let link_r3_url = link_r3["upload_url"].as_str().context("url")?.to_string();
+    let link_r3_tok = link_r3_url.rsplit('/').next().context("link_r3_tok")?;
+    let link_r3_hash = TokenHash::of(link_r3_tok);
     let stale_init_id = Uuid::now_v7();
     let stale_file_id = Uuid::now_v7();
     let stale_blob_id = Uuid::now_v7();
@@ -2737,7 +2738,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     .bind(stale_file_id)
     .bind(env.alice_id.as_uuid())
     .bind(document_a)
-    .bind(cap_r3_hash.to_bytes())
+    .bind(link_r3_hash.to_bytes())
     .bind(server_opts.store_id)
     .bind(stale_blob_id)
     .bind(server_opts.commitment.as_str())
@@ -2747,7 +2748,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
 
     let reclaim_resp = env
         .http
-        .post(format!("{cap_r3_url}/multipart/init"))
+        .post(format!("{link_r3_url}/multipart/init"))
         .json(&json!({
             "filename": "reclaimed-init.pdf",
             "total_size_bytes": payload_r1.len(),

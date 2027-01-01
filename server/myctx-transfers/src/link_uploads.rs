@@ -12,8 +12,8 @@ use myctx_types::RecordText;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::capability::UploadCap;
 use crate::error::UploadError;
+use crate::links::UploadLink;
 use crate::{
     FileTransfers, MultipartCaller, MultipartInitInput, MultipartInitResponse, Staged, UploadState,
     UploadToken, parse_expected_sha256,
@@ -37,7 +37,7 @@ pub struct LinkMultipartInput {
 pub struct ReservedUpload<'a> {
     transfers: &'a FileTransfers,
     attempt: LinkAttempt,
-    cap: UploadCap,
+    link: UploadLink,
 }
 
 impl FileTransfers {
@@ -45,19 +45,19 @@ impl FileTransfers {
         &self,
         token: &UploadToken,
     ) -> Result<ReservedUpload<'_>, ServiceError> {
-        let cap =
+        let link =
             self.links().get_upload(token).await?.ok_or_else(|| {
                 ServiceError::NotFound("Upload link is invalid or expired.".into())
             })?;
-        self.claim_upload(token, cap).await
+        self.claim_upload(token, link).await
     }
 
     async fn claim_upload(
         &self,
         token: &UploadToken,
-        cap: UploadCap,
+        link: UploadLink,
     ) -> Result<ReservedUpload<'_>, ServiceError> {
-        match cap.state {
+        match link.state {
             UploadState::Consumed => {
                 return Err(ServiceError::Conflict(
                     "This upload was already published.".into(),
@@ -81,7 +81,7 @@ impl FileTransfers {
             attempt: attempt.ok_or_else(|| {
                 ServiceError::Conflict("Upload link is in use or already spent.".into())
             })?,
-            cap,
+            link,
         })
     }
 
@@ -98,25 +98,25 @@ impl FileTransfers {
             .into();
         let reservation = match self.links().get_upload(token).await? {
             None
-            | Some(UploadCap {
+            | Some(UploadLink {
                 state: UploadState::Multipart,
                 ..
             }) => {
                 return self.resume_link_init(token, declaration).await;
             }
-            Some(cap) => self.claim_upload(token, cap).await?,
+            Some(link) => self.claim_upload(token, link).await?,
         };
-        let cap = reservation.cap();
+        let link = reservation.link();
         let caller = MultipartCaller {
-            caller: cap.caller.clone(),
+            caller: link.caller.clone(),
             capability_token_hash: Some(token.hash()),
         };
-        let reason = cap.reason_or("Multipart capability upload");
+        let reason = link.reason_or("Multipart capability upload");
         // The page sends an empty one if the person wrote nothing.
         let description = req
             .description
             .filter(|text| !text.trim().is_empty())
-            .map_or_else(|| cap.description.as_ref().clone(), SecretText::from);
+            .map_or_else(|| link.description.as_ref().clone(), SecretText::from);
 
         // Any failure after the claim must happen inside `run_multipart`, which releases the link.
         reservation
@@ -124,7 +124,7 @@ impl FileTransfers {
                 self.init_claimed_upload(
                     &caller,
                     MultipartInitInput {
-                        place: cap.place.clone(),
+                        place: link.place.clone(),
                         filename: req.filename,
                         description,
                         declared_mime_type: req.mime_type,
@@ -224,7 +224,7 @@ impl ReservedUpload<'_> {
             // Return the upload error, not the cleanup error.
             if let Err(release_err) = release_attempt(pools, self.attempt, charge).await {
                 tracing::warn!(
-                    place = ?self.cap.place,
+                    place = ?self.link.place,
                     error = %format!("{:#}", anyhow::Error::from(release_err)),
                     "failed to release upload link claim; its lease will expire"
                 );
@@ -233,8 +233,8 @@ impl ReservedUpload<'_> {
         result
     }
 
-    pub fn cap(&self) -> &UploadCap {
-        &self.cap
+    pub fn link(&self) -> &UploadLink {
+        &self.link
     }
 
     pub async fn publish(
@@ -245,17 +245,17 @@ impl ReservedUpload<'_> {
         Staged(blob): Staged,
         default_reason: &'static str,
     ) -> Result<UploadedFileResult, ServiceError> {
-        let cap = &self.cap;
+        let link = &self.link;
         let result = publish_upload(
             &self.transfers.pools,
             &self.transfers.keys,
-            &cap.caller.with_reason(cap.reason_or(default_reason)),
+            &link.caller.with_reason(link.reason_or(default_reason)),
             NewContents {
-                place: cap.place.clone(),
+                place: link.place.clone(),
                 filename,
                 description: description
                     .filter(|text| !text.as_ref().expose().trim().is_empty())
-                    .unwrap_or_else(|| cap.description.clone()),
+                    .unwrap_or_else(|| link.description.clone()),
                 mime_type,
             },
             blob,
@@ -265,7 +265,7 @@ impl ReservedUpload<'_> {
         tracing::info!(
             file_id = %result.file_id,
             document_id = ?result.document_id,
-            db_role = %cap.db_role,
+            db_role = %link.db_role,
             mime_type = %result.mime_type,
             size_bytes = result.size_bytes,
             "uploaded file"

@@ -3,7 +3,7 @@ name = "myctx-transfers"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "File transfers and capability links for myctx"
+description = "File transfers for myctx, and the links for them"
 
 [dependencies]
 anyhow = { workspace = true }

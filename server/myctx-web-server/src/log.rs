@@ -46,7 +46,7 @@ pub fn logged(routes: Router) -> Router {
         .layer(SetRequestIdLayer::new(req_id_header, UuidV7RequestId))
 }
 
-/// Redact capability, draft, and invite token path segments (`/f/<tok>`, `/f/<tok>/raw`, `/u/<tok>`,
+/// Redact link, draft, and invite token path segments (`/f/<tok>`, `/f/<tok>/raw`, `/u/<tok>`,
 /// `/u/<tok>/raw`, `/u/<tok>/multipart/...`, `/api/connected-accounts/draft/<tok>`, and its old addresses
 /// `/api/plugins/draft/<tok>`, `/api/draft/<tok>` and `/sources/api/draft/<tok>`, `/invite/<tok>`) before writing structured logs. Query strings are never passed to this function
 /// or logged anywhere.
