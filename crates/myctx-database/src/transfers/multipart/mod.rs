@@ -396,7 +396,8 @@ pub async fn find_session_of_link(
         Ok(SessionOfLink {
             id: row.entity_uuid("id")?,
             declaration: row.get("declaration_digest"),
-            chunks_per_part: row.get::<i32, _>("chunks_per_part") as u32,
+            chunks_per_part: u32::try_from(row.get::<i32, _>("chunks_per_part"))
+                .context("chunks_per_part")?,
         })
     })
     .transpose()

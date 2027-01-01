@@ -13,8 +13,8 @@ use myctx_database::records::files::contents::{
 };
 use myctx_database::records::quotas::check_upload;
 use myctx_database::transfers::multipart::start::{
-    LinkClaim, NewSession, OpenSessionError, abort_reserved_session, find_session_in_store,
-    give_up_reserved_session, note_session_aborted, open_session, reserve_session,
+    LinkClaim, NewSession, OpenSessionError, UnopenedSession, abort_reserved_session,
+    give_up_session, note_session_aborted, open_session, reserve_session,
 };
 use myctx_database::transfers::multipart::{
     SessionAccess, SessionOfLink, UploadSession, find_session, find_session_access,
@@ -371,19 +371,14 @@ impl FileTransfers {
         key: &str,
         s3_id: &str,
     ) -> Result<bool, ServiceError> {
-        let pending = give_up_reserved_session(&self.pools, upload_id, s3_id).await?;
-        if !pending
-            && let Some((status, Some(saved))) =
-                find_session_in_store(&self.pools, upload_id).await?
-        {
-            // A committed session (or its own cleanup) owns the object.
-            return Ok(status == MultipartUploadStatus::Open && saved == s3_id);
-        }
-        // If it is not pending, a cancellation or stale initialization cleanup may have already
-        // closed this row before S3 returned its ID.
+        let waits = match give_up_session(&self.pools, upload_id, s3_id).await? {
+            UnopenedSession::Open => return Ok(true),
+            UnopenedSession::Continued => return Ok(false),
+            UnopenedSession::Cancel { waits } => waits,
+        };
         if let Err(err) = upload_store.abort_upload(key, s3_id).await {
             tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed aborting unopened multipart upload");
-        } else if pending {
+        } else if waits {
             note_session_aborted(&self.pools, upload_id).await?;
         }
         Ok(false)

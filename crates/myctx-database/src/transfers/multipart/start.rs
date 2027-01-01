@@ -1,5 +1,7 @@
-//! Start an upload in parts: reserve it, let the store open it, then open it here. If the server stops in between, the
-//! sweeper finds what is reserved.
+//! Start an upload in parts: reserve it, let the store open it, then open it here.
+//!
+//! A reserved upload has the status `initializing`. If the server stops before it is open here, the sweeper ends it. What
+//! the store has opened by then has to expire in the store, because nobody has saved its ID.
 use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
@@ -157,7 +159,7 @@ pub async fn reserve_session(
     Ok(true)
 }
 
-/// End a reserved upload that the store did not open.
+/// End a reserved upload that the store did not confirm.
 pub async fn abort_reserved_session(pools: &DbPools, id: UploadUuid) -> Result<(), ServiceError> {
     sqlx::query(
         "UPDATE mcp.blob_uploads
@@ -184,15 +186,17 @@ pub struct LinkClaim {
 }
 
 /// Why an upload was not opened.
+#[derive(Debug, thiserror::Error)]
 pub enum OpenSessionError {
-    /// It is not open.
-    BeforeCommit(ServiceError),
-    /// Nobody knows if it is open.
-    DuringCommit(ServiceError),
+    #[error("the upload was not opened")]
+    BeforeCommit(#[source] ServiceError),
+    /// The commit was sent, so it may be open.
+    #[error("the upload may have been opened")]
+    DuringCommit(#[source] ServiceError),
 }
 
 /// Open a reserved upload that the store has opened as `s3_upload_id`, and use up its link. `false` if it or the attempt
-/// of the link has ended meanwhile.
+/// of the link has ended meanwhile, or if `link` is not the link of this upload.
 pub async fn open_session(
     pools: &DbPools,
     id: UploadUuid,
@@ -208,11 +212,13 @@ pub async fn open_session(
         }
         let opened = sqlx::query(
             "UPDATE mcp.blob_uploads SET s3_upload_id=$2, status='open',
-               declaration_digest=$3,updated_at=now() WHERE id=$1 AND status='initializing'",
+               declaration_digest=$3,updated_at=now() WHERE id=$1 AND status='initializing'
+               AND capability_token_hash IS NOT DISTINCT FROM $4",
         )
         .bind(id.as_uuid())
         .bind(s3_upload_id)
         .bind(link.as_ref().map(|link| link.declaration.as_slice()))
+        .bind(link.map(|link| link.token.to_bytes()))
         .execute(&mut *tx)
         .await
         .map_err(from_sqlx)?
@@ -231,14 +237,24 @@ pub async fn open_session(
     }
 }
 
-/// Ask the sweeper to cancel a reserved upload in the store, and free its link. `false` if it is not reserved any more,
-/// for example because it did open. It waits for a transaction that is still opening it.
-pub async fn give_up_reserved_session(
+/// What is left to do for an upload after [`open_session`] has failed.
+pub enum UnopenedSession {
+    /// It is open after all.
+    Open,
+    /// It was open, and somebody went on with it. They also take care of it in the store.
+    Continued,
+    /// Cancel it in the store. If the upload `waits`, call [`note_session_aborted`] then. Otherwise it has ended already.
+    Cancel { waits: bool },
+}
+
+/// Give up a reserved upload that the store has opened as `s3_upload_id`, unless it is open. This frees its link, and the
+/// sweeper cancels the upload in the store if the caller cannot. It waits for a transaction that is still opening it.
+pub async fn give_up_session(
     pools: &DbPools,
     id: UploadUuid,
     s3_upload_id: &str,
-) -> Result<bool, ServiceError> {
-    Ok(sqlx::query(
+) -> Result<UnopenedSession, ServiceError> {
+    let given_up = sqlx::query(
         "UPDATE mcp.blob_uploads
          SET status='abort_requested',s3_upload_id=$2,capability_token_hash=NULL,updated_at=now()
          WHERE id=$1 AND status='initializing'",
@@ -247,23 +263,32 @@ pub async fn give_up_reserved_session(
     .bind(s3_upload_id)
     .execute(pools.system())
     .await
-    .map_err(from_sqlx)?
-    .rows_affected()
-        == 1)
-}
-
-/// The state of an upload, and its ID in the store if the store has opened it.
-pub async fn find_session_in_store(
-    pools: &DbPools,
-    id: UploadUuid,
-) -> Result<Option<(MultipartUploadStatus, Option<String>)>, ServiceError> {
-    sqlx::query("SELECT status, s3_upload_id FROM mcp.blob_uploads WHERE id = $1")
+    .map_err(from_sqlx)?;
+    if given_up.rows_affected() == 1 {
+        return Ok(UnopenedSession::Cancel { waits: true });
+    }
+    let row = sqlx::query("SELECT status, s3_upload_id FROM mcp.blob_uploads WHERE id = $1")
         .bind(id.as_uuid())
         .fetch_optional(pools.system())
         .await
-        .map_err(from_sqlx)?
-        .map(|row| Ok((row.validated("status")?, row.get("s3_upload_id"))))
-        .transpose()
+        .map_err(from_sqlx)?;
+    let Some((status, Some(saved))) = row
+        .map(|row| {
+            let status: MultipartUploadStatus = row.validated("status")?;
+            Ok::<_, ServiceError>((status, row.get::<Option<String>, _>("s3_upload_id")))
+        })
+        .transpose()?
+    else {
+        // It ended before the store gave it an ID, so nobody else knows the ID.
+        return Ok(UnopenedSession::Cancel { waits: false });
+    };
+    Ok(
+        if status == MultipartUploadStatus::Open && saved == s3_upload_id {
+            UnopenedSession::Open
+        } else {
+            UnopenedSession::Continued
+        },
+    )
 }
 
 /// Note that the store has cancelled an upload.
