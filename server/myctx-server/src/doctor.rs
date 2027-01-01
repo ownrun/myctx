@@ -468,6 +468,7 @@ mod tests {
         let toml = format!(
             r#"
 [server]
+db_url = "postgres://myctx_mcp:supersecret@127.0.0.1:5432/context"
 bind_addr = "127.0.0.1:8090"
 public_base_url = "{public_base_url}"
 
@@ -493,12 +494,7 @@ blob_dir = "{}"
             blob_dir.display()
         );
 
-        let secrets = RuntimeSecrets {
-            db_url: "postgres://myctx_mcp:supersecret@127.0.0.1:5432/context".into(),
-            main_key: None,
-            store_identities: Default::default(),
-        };
-        Config::from_toml_and_secrets(&toml, secrets)
+        Config::from_toml_and_secrets(&toml, RuntimeSecrets::default())
     }
 
     #[tokio::test]
@@ -670,7 +666,7 @@ blob_dir = "{}"
         };
         let report = config_not_loaded(&err).format_report();
         assert!(
-            report.contains("line 16, column 25: a host must be a name or an IP address"),
+            report.contains("line 17, column 25: a host must be a name or an IP address"),
             "{report}"
         );
         Ok(())
@@ -747,12 +743,8 @@ scopes_supported = ["openid", "email", "groups"]
 required_scopes = ["openid", "email", "groups"]
 default_scopes = ["context:read", "context:write"]
 "#;
-        let cfg_with_defaults = Config::from_toml_and_secrets(
-            toml_with_defaults,
-            RuntimeSecrets::empty_for_db_url(
-                "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
-            ),
-        )?;
+        let cfg_with_defaults =
+            Config::from_toml_and_secrets(toml_with_defaults, RuntimeSecrets::default())?;
         let c_defaults = check_external_as_sanity(&cfg_with_defaults);
         assert!(c_defaults.passed);
         assert!(
@@ -813,7 +805,6 @@ enabled = {enabled}
                 dir.path().display()
             );
             let secrets = RuntimeSecrets {
-                db_url: "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
                 main_key,
                 store_identities: Default::default(),
             };
@@ -948,10 +939,10 @@ recipients = ["{pub_rec}"]
                     ClassicalKeys::Refused,
                 )?,
             );
-            let mut secrets = RuntimeSecrets::empty_for_db_url(
-                "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
-            );
-            secrets.store_identities = store_identities;
+            let secrets = RuntimeSecrets {
+                store_identities,
+                ..Default::default()
+            };
             Config::from_toml_and_secrets(&toml, secrets)
         };
 
