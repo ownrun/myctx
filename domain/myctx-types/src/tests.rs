@@ -83,7 +83,6 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 #[case::sync_part(ValidationError::from(SyncPartError::Empty))]
 #[case::mail_address(ValidationError::from(MailAddressError))]
 #[case::mail_subject(ValidationError::from(MailSubjectError))]
-#[case::paperless_doc_id(ValidationError::from(PaperlessDocIdError::OutOfRange { min: 1, max: PaperlessDocId::MAX, actual: 0 }))]
 #[case::connected_account_name(ValidationError::from(ConnectedAccountNameError::Empty))]
 #[case::connected_account_prefix(ValidationError::from(
     ConnectedAccountPrefixError::InvalidFormat

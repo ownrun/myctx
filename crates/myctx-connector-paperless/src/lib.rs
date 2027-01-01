@@ -9,6 +9,7 @@
 //! correspondents or types, because the caller gets the documents without them.
 
 mod connector;
+mod doc_id;
 mod documents;
 mod draft;
 #[cfg(test)]

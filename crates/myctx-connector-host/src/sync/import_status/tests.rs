@@ -5,8 +5,8 @@ use jiff::Timestamp;
 use myctx_connector_api::{Conversation, DocumentDetails, ItemRef, ListedItem, Member};
 use myctx_database::connected_accounts::triage::ImportedRecord;
 use myctx_types::{
-    ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, ExternalKey, PaperlessDocId,
-    PaperlessDocumentRef, RecordUuid, SpaceName, SyncPart,
+    ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, ExternalKey, RecordUuid, SpaceName,
+    SyncPart,
 };
 use serde_json::json;
 
@@ -147,7 +147,6 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
     let imap_id = ConnectedAccountUuid::now_v7();
     let pl_id = ConnectedAccountUuid::now_v7();
     let dt_pl = "2026-12-20T09:00:00Z".parse::<Timestamp>()?;
-    let pl_doc_id = PaperlessDocId::try_new(418)?;
     let pl_key = format!("paperless:{}:418", pl_id.as_uuid().simple());
 
     let imap_hit = make_raw_hit(imap_id, "Personal Gmail", 5, 18, "imap-key-5")?;
@@ -156,13 +155,13 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
         connected_account_name: ConnectedAccountName::try_new("Home Paperless")?,
         kind: ConnectorKind::Paperless,
         item: ListedItem {
-            item: ItemRef::of(&PaperlessDocumentRef { doc_id: pl_doc_id })?,
+            item: ItemRef::of(&json!({ "document": 418 }))?,
             key: Some(ExternalKey::try_new(&pl_key)?),
             title: "2025 Federal Tax Return".to_string(),
             from: "IRS".to_string(),
             to: String::new(),
             date: Some(dt_pl),
-            order: pl_doc_id.get(),
+            order: 418,
             message_id: None,
             size_bytes: 0,
             unseen: false,

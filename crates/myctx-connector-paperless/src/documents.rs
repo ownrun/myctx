@@ -6,11 +6,11 @@ use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use myctx_connector_api::{ConnectorError, DocumentDetails, Query, Reason};
-use myctx_types::PaperlessDocId;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
+use crate::doc_id::PaperlessDocId;
 use crate::server::{MAX_JSON_BYTES, Server, TIMEOUT, size};
 
 const NAMES_PER_PAGE: usize = 100;

@@ -1,12 +1,10 @@
 mod bitwarden;
-mod ids;
 mod mail;
 mod paperless;
 #[cfg(test)]
 mod tests;
 
 pub use bitwarden::*;
-pub use ids::*;
 pub use mail::*;
 use myctx_hidden_text::without_noise;
 use nutype::nutype;
@@ -482,12 +480,6 @@ pub enum MailChangeState {
     Failed,
     /// Nobody knows if the mail server did it.
     Unknown,
-}
-
-/// One document of a Paperless-ngx server, as the web addresses and tools name it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PaperlessDocumentRef {
-    pub doc_id: PaperlessDocId,
 }
 
 single_line_validator!(SyncPart, SyncPartError, "part of a connected account");

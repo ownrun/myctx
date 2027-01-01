@@ -2,11 +2,12 @@ use myctx_connector_api::{ConnectorError, Content, Draft, DraftFile, DraftMessag
 use myctx_hidden_text::mark_hidden;
 use myctx_types::mime::enforce_mime_extension;
 use myctx_types::{
-    ConnectedAccountName, ConnectedAccountUuid, DocumentTitle, ExternalKey, PaperlessDocId,
-    PaperlessSettings, Tag, UploadFilename, ValidationError,
+    ConnectedAccountName, ConnectedAccountUuid, DocumentTitle, ExternalKey, PaperlessSettings, Tag,
+    UploadFilename, ValidationError,
 };
 use serde_json::Map;
 
+use crate::doc_id::PaperlessDocId;
 use crate::documents::Document;
 
 const MAX_TEXT_CHARS: usize = 200_000;

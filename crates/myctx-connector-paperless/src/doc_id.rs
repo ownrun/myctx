@@ -1,12 +1,15 @@
+//! The number of one document in Paperless-ngx.
 use std::fmt;
 use std::num::NonZeroU64;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-// ============================================================================
-// PaperlessDocId
-// ============================================================================
+/// One document of a Paperless-ngx server, as the web addresses and tools name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaperlessDocumentRef {
+    pub doc_id: PaperlessDocId,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PaperlessDocIdError {
@@ -148,6 +151,84 @@ impl<'de> Deserialize<'de> for PaperlessDocId {
     }
 }
 
-impl_json_schema_delegate! {
-    PaperlessDocId => u64,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paperless_doc_id_validates_boundaries_and_serde() -> anyhow::Result<()> {
+        assert_eq!(PaperlessDocId::new(0), None);
+        assert_eq!(
+            PaperlessDocId::try_new(0),
+            Err(PaperlessDocIdError::OutOfRange {
+                min: 1,
+                max: 999_999_999_999,
+                actual: 0,
+            })
+        );
+        assert_eq!(
+            PaperlessDocId::try_new(1_000_000_000_000),
+            Err(PaperlessDocIdError::OutOfRange {
+                min: 1,
+                max: 999_999_999_999,
+                actual: 1_000_000_000_000,
+            })
+        );
+        assert_eq!(
+            PaperlessDocId::try_from(-1i64),
+            Err(PaperlessDocIdError::Negative {
+                min: 1,
+                max: 999_999_999_999,
+                actual: -1,
+            })
+        );
+        assert_eq!(
+            "0".parse::<PaperlessDocId>(),
+            Err(PaperlessDocIdError::OutOfRange {
+                min: 1,
+                max: 999_999_999_999,
+                actual: 0,
+            })
+        );
+        assert_eq!(
+            "1000000000000".parse::<PaperlessDocId>(),
+            Err(PaperlessDocIdError::OutOfRange {
+                min: 1,
+                max: 999_999_999_999,
+                actual: 1_000_000_000_000,
+            })
+        );
+        assert!(matches!(
+            "".parse::<PaperlessDocId>(),
+            Err(PaperlessDocIdError::InvalidFormat { .. })
+        ));
+        assert!(matches!(
+            "+42".parse::<PaperlessDocId>(),
+            Err(PaperlessDocIdError::InvalidFormat { .. })
+        ));
+
+        let min_id = PaperlessDocId::try_new(1)?;
+        let max_id = PaperlessDocId::try_new(999_999_999_999)?;
+        assert_eq!(min_id.get(), 1);
+        assert_eq!(min_id.as_u64(), 1);
+        assert_eq!(min_id.into_inner(), 1);
+        assert_eq!(u64::from(min_id), 1);
+        assert_eq!(i64::from(max_id), 999_999_999_999);
+        assert_eq!(PaperlessDocId::try_from(999_999_999_999i64), Ok(max_id));
+        assert_eq!(max_id.to_string(), "999999999999");
+        assert_eq!("1".parse::<PaperlessDocId>(), Ok(min_id));
+        assert_eq!("999999999999".parse::<PaperlessDocId>(), Ok(max_id));
+        assert!(min_id < max_id);
+
+        let json = serde_json::to_string(&max_id)?;
+        assert_eq!(json, "999999999999");
+        assert_eq!(serde_json::from_str::<PaperlessDocId>(&json)?, max_id);
+        assert!(serde_json::from_str::<PaperlessDocId>("0").is_err());
+        assert!(serde_json::from_str::<PaperlessDocId>("1000000000000").is_err());
+        assert!(serde_json::from_str::<PaperlessDocId>("-1").is_err());
+
+        let set: std::collections::HashSet<PaperlessDocId> = [min_id, max_id].into_iter().collect();
+        assert_eq!(set.len(), 2);
+        Ok(())
+    }
 }
