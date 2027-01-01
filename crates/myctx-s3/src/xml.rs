@@ -294,7 +294,7 @@ mod tests {
         assert!(matches!(
             parsed_err,
             Some(S3Error::HttpStatus { status: 200, ref code, ref message, .. })
-                if code == "InternalError" && message == "try again"
+                if code.as_deref() == Some("InternalError") && message == "try again"
         ));
 
         // Interleaved <Deleted> and <Error> in <DeleteResult> (requires overlapped-lists)
@@ -308,7 +308,7 @@ mod tests {
         // XML encoders escape entities cleanly
         let cmp_xml = build_complete_multipart_xml(&[CompletedPart {
             part_number: 1,
-            etag: "\"etag\"".to_string(),
+            etag: "etag".parse()?,
         }])?;
         assert_eq!(
             std::str::from_utf8(&cmp_xml)?,
