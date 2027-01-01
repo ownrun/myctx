@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use jiff::civil::Date;
-use myctx_connector_api::{ConnectorError, Conversation, ListedItem, Page, Query};
+use myctx_connector_api::{ConnectorError, Conversation, ListedItem, Page, Query, Reason};
 use myctx_database::connected_accounts::originals::require_original;
 use myctx_database::connected_accounts::triage::{
     ImportedRecord, KnownKeys, imported_records, list_known_keys,
@@ -466,21 +466,23 @@ impl ConnectedAccountSyncEngine {
 
         let mut connected_accounts = Vec::with_capacity(per_connected_account_results.len());
         let mut hits = Vec::new();
-        let mut failed = Vec::new();
+        let mut again = Vec::new();
         per_connected_account_results
             .into_iter()
-            .for_each(|(asked, (status, items, place))| {
-                next.extend(place.map(|place| (status.connected_account_id, Some(place))));
-                if !status.ok {
-                    failed.push(asked);
+            .for_each(|(asked, (status, items, goes_on))| {
+                match goes_on {
+                    GoesOn::No => {}
+                    GoesOn::At(place) => next.push((status.connected_account_id, Some(place))),
+                    GoesOn::Again => again.push(asked),
                 }
                 connected_accounts.push(status);
                 hits.extend(items);
             });
-        let all_connected_accounts_ok = failed.is_empty();
-        // Try the failed ones again with the next page. Without another page, or if nothing worked, that would never end.
-        if !next.is_empty() && failed.len() < connected_accounts.len() {
-            next.extend(failed);
+        let all_connected_accounts_ok = connected_accounts.iter().all(|one| one.ok);
+        // Those that failed come again on a later page, except after a refused login. Without another page, or if nothing
+        // worked, that would never end.
+        if !next.is_empty() && connected_accounts.iter().any(|one| one.ok) {
+            next.extend(again);
         }
         hits.sort_by(cmp_feed_items);
         (
@@ -493,7 +495,6 @@ impl ConnectedAccountSyncEngine {
         )
     }
 
-    /// The last value is where the next page starts, if there is one.
     async fn fetch_connected_account_feed_items(
         &self,
         auth: &AuthUser,
@@ -501,11 +502,7 @@ impl ConnectedAccountSyncEngine {
         after: Option<Value>,
         filters: &FeedFilterParams,
         per_connected_account_limit: usize,
-    ) -> (
-        EmailFeedConnectedAccountStatus,
-        Vec<FeedItem>,
-        Option<Value>,
-    ) {
+    ) -> (EmailFeedConnectedAccountStatus, Vec<FeedItem>, GoesOn) {
         let folder = self.folder_of(&src, filters);
         let query = Query {
             folder: folder.clone(),
@@ -535,9 +532,13 @@ impl ConnectedAccountSyncEngine {
                         item,
                     })
                     .collect();
-                (status, items, page.next)
+                (status, items, page.next.map_or(GoesOn::No, GoesOn::At))
             }
-            Err(ListFailure { error, short }) => {
+            Err(ListFailure {
+                error,
+                short,
+                goes_on,
+            }) => {
                 tracing::warn!(
                     connected_account_id = %src.id,
                     kind = src.kind.as_str(),
@@ -547,7 +548,7 @@ impl ConnectedAccountSyncEngine {
                 );
                 let status =
                     EmailFeedConnectedAccountStatus::err(src.id, src.name, src.kind, folder, short);
-                (status, Vec::new(), None)
+                (status, Vec::new(), goes_on)
             }
         }
     }
@@ -564,20 +565,32 @@ impl ConnectedAccountSyncEngine {
             .map_err(|error| ListFailure {
                 error,
                 short: "This server does not know this kind of connected account.",
+                goes_on: GoesOn::Again,
             })?;
         let login = open_login(src, &self.keys).map_err(|error| ListFailure {
             error,
             short: system.wording().login_locked,
+            goes_on: GoesOn::Again,
         })?;
         items_of(system)
             .map_err(|error| ListFailure {
                 error,
                 short: "This connected account has no mails or documents.",
+                goes_on: GoesOn::Again,
             })?
             .list(&self.connection(src, &login), query)
             .await
             .map_err(|err| ListFailure {
                 short: system.explain(&err),
+                goes_on: match &err {
+                    // Some providers lock an account after a few wrong passwords.
+                    ConnectorError::Unavailable(failure)
+                        if failure.reason == Reason::LoginRefused =>
+                    {
+                        GoesOn::No
+                    }
+                    _ => GoesOn::Again,
+                },
                 error: err.into(),
             })
     }
@@ -680,6 +693,15 @@ pub fn account_of_cursor(cursor: &str) -> Option<ConnectedAccountUuid> {
 struct ListFailure {
     error: ConnectedAccountError,
     short: &'static str,
+    goes_on: GoesOn,
+}
+
+/// What the next page does with a connected account.
+enum GoesOn {
+    No,
+    At(Value),
+    /// Asks the same again, because this time it failed.
+    Again,
 }
 
 pub fn trim_non_empty(raw: Option<&str>) -> Option<String> {
