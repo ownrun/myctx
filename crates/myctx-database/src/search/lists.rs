@@ -238,7 +238,7 @@ impl Plan {
 
     /// What to search for, if the query has words. Every page ranks the same candidates, because their number changes
     /// their order.
-    pub fn search(&self) -> Option<SearchDocumentsQuery> {
+    pub fn search_query(&self) -> Option<SearchDocumentsQuery> {
         Some(SearchDocumentsQuery {
             query: Some(self.query.clone()?),
             filter: self.filter.clone(),
@@ -252,7 +252,7 @@ impl Plan {
         self.number()..self.number().saturating_add(self.limit)
     }
 
-    /// The page with these hits of [`Self::search`].
+    /// The page with these hits of [`Self::search_query`].
     pub fn page(&self, found: SearchHits) -> RecordPage {
         let Range { start, end } = self.shown();
         let related_tags = count_tags(&found.rows, self.filter.tags.as_deref().unwrap_or_default());

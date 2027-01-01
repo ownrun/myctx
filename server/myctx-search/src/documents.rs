@@ -82,7 +82,7 @@ pub async fn query_search_documents(
             .any(|row| row.preview.is_some() || row.kind == RecordKind::File)
         {
             let started = Instant::now();
-            let shown = load_shown(database, caller, rows, preview_range.start..end, query).await;
+            let shown = load_shown(database, caller, rows, preview_range, query).await;
             preview_us = Some(started.elapsed().as_micros() as u64);
             rows = shown?;
         }

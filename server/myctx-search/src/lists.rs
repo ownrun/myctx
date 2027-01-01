@@ -44,7 +44,7 @@ async fn search_page(
     caller: &Caller,
     plan: &Plan,
 ) -> Result<Option<RecordPage>, ServiceError> {
-    let Some(words) = plan.search() else {
+    let Some(words) = plan.search_query() else {
         return Ok(None);
     };
     let found = query_search_documents(search, caller, words, plan.shown()).await?;

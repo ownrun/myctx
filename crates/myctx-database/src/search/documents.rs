@@ -178,7 +178,7 @@ pub async fn search_by_words(
         .await
 }
 
-/// Load what only the hits in `shown` need: their snippets, and what a list says about a file.
+/// Load what only the hits in `shown` need: their snippets, and what a list says about a file. There can be fewer hits.
 pub async fn load_shown(
     Database { pools, .. }: &Database,
     caller: &Caller,
@@ -189,7 +189,8 @@ pub async fn load_shown(
     pools
         .with_read_tx(caller, move |tx| {
             Box::pin(async move {
-                let page = rows.get_mut(shown).unwrap_or_default();
+                let end = shown.end.min(rows.len());
+                let page = rows.get_mut(shown.start..end).unwrap_or_default();
                 load_search_previews(tx, page, query.as_deref()).await?;
                 load_files(tx, page).await?;
                 Ok(rows)
