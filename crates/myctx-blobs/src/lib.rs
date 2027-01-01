@@ -17,6 +17,7 @@
 //! does not return, such as a cleanup that failed.
 
 mod blob_store;
+mod copy;
 mod encrypted_store;
 mod local_folder;
 mod local_plaintext_store;
@@ -27,6 +28,7 @@ mod store_registry;
 pub use blob_store::{
     BlobDeleteBatchResult, BlobListEntry, BlobListPage, BlobRangeStream, BlobStore, BlobStoreGc,
 };
+pub use copy::{CopyError, copy_file, read_back, save_copy};
 pub use encrypted_store::key_files::OpenStoreError;
 pub use encrypted_store::local::{LocalEncryptedBlobStore, LocalEncryptedGcStore, TmpSweepStats};
 pub use encrypted_store::s3::{S3EncryptedBlobStore, S3EncryptedGcStore, UploadCleanupError};

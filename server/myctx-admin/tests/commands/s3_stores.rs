@@ -1118,6 +1118,32 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     assert_eq!(dry_l2s.total_candidates, 2);
     assert_eq!(dry_l2s.migrated, 0);
 
+    // A copy that cannot be read back is not used: the next run still finds both files in `local`.
+    mock_b2.set_damage_saved_objects(true);
+    let unreadable = run_migrate_blobs(
+        &registry,
+        &full_cfg,
+        &context_pool,
+        MigrateBlobsOptions {
+            from_store: local_name.clone(),
+            to_store: myb2_name.clone(),
+            dry_run: false,
+            verify: Some(true),
+            concurrency: 4,
+        },
+    )
+    .await?;
+    mock_b2.set_damage_saved_objects(false);
+    assert_eq!((unreadable.migrated, unreadable.failed), (0, 2));
+    assert!(
+        unreadable
+            .failures
+            .iter()
+            .all(|failure| failure.error.starts_with("cannot read back the new copy")),
+        "{:?}",
+        unreadable.failures
+    );
+
     let rep_l2s = run_migrate_blobs(
         &registry,
         &full_cfg,

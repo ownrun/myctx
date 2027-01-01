@@ -65,6 +65,7 @@ struct MockS3Inner {
     omit_etags: bool,
     drip_bodies: bool,
     refuse_parts_unread: bool,
+    damage_saved_objects: bool,
 }
 
 impl MockS3Inner {
@@ -74,7 +75,12 @@ impl MockS3Inner {
     }
 
     /// Saves an object, and returns its new ETag.
-    fn store_object(&mut self, key: &str, bytes: Vec<u8>) -> String {
+    fn store_object(&mut self, key: &str, mut bytes: Vec<u8>) -> String {
+        if self.damage_saved_objects
+            && let Some(first) = bytes.first_mut()
+        {
+            *first ^= 1;
+        }
         let etag = self.next_etag();
         let object = StoredObject {
             bytes,
@@ -266,6 +272,11 @@ impl MockS3Server {
     /// Replace the body of every answer, also of an error, with one that never ends and sends a byte every 30 ms.
     pub fn set_drip_bodies(&self, drip: bool) {
         self.state.inner().drip_bodies = drip;
+    }
+
+    /// Save each object with a wrong first byte, and answer as if all were well.
+    pub fn set_damage_saved_objects(&self, damage: bool) {
+        self.state.inner().damage_saved_objects = damage;
     }
 
     /// Refuse each `UploadPart` without reading its body.
