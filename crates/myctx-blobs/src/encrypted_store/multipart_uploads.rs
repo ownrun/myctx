@@ -719,6 +719,9 @@ mod tests {
         assert!(!has_stopped_joining(&S3Error::AnswerTimeout(
             Duration::from_secs(120)
         )));
+        // S3 joined the parts, but sent an ETag that cannot be used.
+        let unusable = ETag::try_new("W/\"1\"").map_err(S3Error::from);
+        assert!(matches!(unusable, Err(err) if !has_stopped_joining(&err)));
     }
 
     #[test]

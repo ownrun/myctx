@@ -924,7 +924,6 @@ async fn parse_error_response(
     if status == StatusCode::PRECONDITION_FAILED {
         return S3Error::PreconditionFailed {
             status: status_u16,
-            code: "PreconditionFailed".to_string(),
             message,
         };
     }

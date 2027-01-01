@@ -148,7 +148,6 @@ pub fn try_parse_s3_xml_error(
     if status == StatusCode::PRECONDITION_FAILED || code == "PreconditionFailed" {
         return Some(S3Error::PreconditionFailed {
             status: status_u16,
-            code,
             message,
         });
     }
