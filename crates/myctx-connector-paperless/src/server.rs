@@ -1,12 +1,11 @@
 use std::time::Duration;
 
 use myctx_connector_api::{ConnectorError, Failure, Reason};
-use myctx_net_guard::{ConnectError, Host, http_client_builder};
+use myctx_net_guard::{AddressError, ConnectError, Host, ServerAddress, http_client_builder};
 use myctx_types::{PaperlessDocId, PaperlessLogin};
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue};
 use reqwest::{Client, Response, StatusCode, Url};
 
-use crate::address::Address;
 use crate::login::authorization;
 
 pub const TIMEOUT: Duration = Duration::from_secs(30);
@@ -14,7 +13,7 @@ pub const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
 
 /// One Paperless-ngx server with the token that a person entered for it. No request goes to another server.
 pub struct Server {
-    address: Address,
+    address: ServerAddress,
     client: Client,
     authorization: HeaderValue,
 }
@@ -26,7 +25,7 @@ impl Server {
         login: &PaperlessLogin,
         allowed_private_hosts: &[Host],
     ) -> Result<Self, ConnectorError> {
-        let address: Address = base_url.parse()?;
+        let address: ServerAddress = base_url.parse().map_err(wrong_address)?;
         let authorization = authorization(login)?;
         let client = http_client_builder(address.as_ref(), allowed_private_hosts)
             .await
@@ -63,7 +62,7 @@ impl Server {
         path: &str,
         query: &[(&str, String)],
     ) -> Result<Vec<u8>, ConnectorError> {
-        let mut url = self.address.api(path);
+        let mut url = api(&self.address, path);
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
@@ -84,7 +83,7 @@ impl Server {
         max_bytes: u64,
     ) -> Result<Vec<u8>, ConnectorError> {
         let max_bytes = usize::try_from(max_bytes).unwrap_or(usize::MAX);
-        let url = self.address.api(&format!("documents/{doc_id}/download/"));
+        let url = api(&self.address, &format!("documents/{doc_id}/download/"));
         let response = self.get(url, "application/pdf, */*").await?;
         let bytes = read_body(response, max_bytes).await?.ok_or_else(|| {
             ConnectorError::TooLarge(format!(
@@ -128,6 +127,17 @@ fn not_connected(error: ConnectError) -> ConnectorError {
         reason,
         anyhow::Error::new(error).context(text),
     ))
+}
+
+/// The server can be below a path.
+fn api(address: &ServerAddress, path: &str) -> Url {
+    let mut url = address.as_ref().clone();
+    url.set_path(&format!("{}/api/{path}", url.path().trim_end_matches('/')));
+    url
+}
+
+pub fn wrong_address(error: AddressError) -> ConnectorError {
+    ConnectorError::Invalid(format!("Paperless-ngx: {error}."))
 }
 
 /// Without the cause, which can name the address that the host led to.
@@ -226,6 +236,20 @@ mod tests {
         assert_eq!(
             PaperlessConnector.explain(&refused),
             "Check the URL and the API token of Paperless-ngx in Settings. The URL must start with https, unless the server allows its private host. If you change the URL, enter the API token again."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn requests_stay_below_the_path_of_the_server() -> anyhow::Result<()> {
+        let url = |entered: &str| anyhow::Ok(api(&entered.parse()?, "tags/").to_string());
+        assert_eq!(
+            url("https://paperless.example.com")?,
+            "https://paperless.example.com/api/tags/"
+        );
+        assert_eq!(
+            url("https://docs.example.com:8443/my%20scans//")?,
+            "https://docs.example.com:8443/my%20scans/api/tags/"
         );
         Ok(())
     }

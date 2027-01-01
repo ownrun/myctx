@@ -8,7 +8,6 @@
 //! It uses the network through `myctx-net-guard`, but no files. It logs only when Paperless-ngx does not say the names of
 //! correspondents or types, because the caller gets the documents without them.
 
-mod address;
 mod connector;
 mod documents;
 mod draft;

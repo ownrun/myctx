@@ -3144,15 +3144,12 @@ dependencies = [
  "myctx-hidden-text",
  "myctx-net-guard",
  "myctx-types",
- "nutype",
  "reqwest",
  "rstest",
  "serde",
  "serde_json",
- "thiserror 2.0.24",
  "tokio",
  "tracing",
- "url",
 ]
 
 [[package]]
@@ -3415,6 +3412,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.24",
  "tokio",
+ "url",
 ]
 
 [[package]]
