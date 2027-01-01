@@ -38,8 +38,9 @@ enum Command {
     ///
     /// Background jobs run in `myctx worker`, or here with --with-worker.
     ///
-    /// Set MYCTX_CONFIG_TOML for inline configuration. If present,
-    /// it takes precedence over the configuration file selected by MYCTX_CONFIG.
+    /// The settings are in the file that MYCTX_CONFIG names, or /etc/myctx/config.toml.
+    /// Where you cannot give the server a file, put the whole text into MYCTX_CONFIG_TOML.
+    /// The server does not start if both variables are set.
     Serve(ServeArgs),
     /// Run the background jobs: index files and embeddings, sync connected accounts and clean up expired data
     ///

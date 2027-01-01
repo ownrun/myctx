@@ -75,20 +75,15 @@ pub const DEFAULT_CONFIG_PATH: &str = "/etc/myctx/config.toml";
 /// Resolve the active configuration file path (`MYCTX_CONFIG`, falling back to
 /// `/etc/myctx/config.toml`).
 pub fn resolve_config_path() -> String {
-    resolve_config_path_with(|var| std::env::var(var).ok(), DEFAULT_CONFIG_PATH)
+    chosen_config_path(|var| std::env::var(var).ok())
+        .unwrap_or_else(|| DEFAULT_CONFIG_PATH.to_owned())
 }
 
-fn resolve_config_path_with<F>(lookup_var: F, default_path: &str) -> String
-where
-    F: Fn(&str) -> Option<String>,
-{
-    if let Some(val) = lookup_var("MYCTX_CONFIG") {
-        let trimmed = val.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
-    default_path.to_string()
+/// The path in `MYCTX_CONFIG`. Compose sets a variable without a value to an empty one.
+fn chosen_config_path(lookup_var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    lookup_var("MYCTX_CONFIG")
+        .map(|path| path.trim().to_owned())
+        .filter(|path| !path.is_empty())
 }
 
 #[derive(Debug, Clone)]
@@ -264,6 +259,10 @@ pub enum ConfigReadError {
     EmptyInline,
     #[error("MYCTX_CONFIG_TOML must be UTF-8")]
     NonUnicodeInline,
+    #[error(
+        "MYCTX_CONFIG_TOML and MYCTX_CONFIG are both set. Remove MYCTX_CONFIG to use the settings in MYCTX_CONFIG_TOML, or remove MYCTX_CONFIG_TOML to use the file"
+    )]
+    TwoSources,
     #[error("failed to read config file {path}")]
     File {
         path: String,
@@ -295,15 +294,19 @@ fn parse_toml<T: DeserializeOwned>(text: &str) -> Result<T> {
 
 impl Config {
     fn read_config_toml() -> Result<ConfigToml, ConfigReadError> {
-        Self::read_config_from(std::env::var("MYCTX_CONFIG_TOML"), resolve_config_path())
+        Self::read_config_from(
+            std::env::var("MYCTX_CONFIG_TOML"),
+            chosen_config_path(|var| std::env::var(var).ok()),
+        )
     }
 
     fn read_config_from(
         inline: Result<String, std::env::VarError>,
-        config_path: String,
+        chosen_path: Option<String>,
     ) -> Result<ConfigToml, ConfigReadError> {
         match inline {
             Ok(value) if value.trim().is_empty() => Err(ConfigReadError::EmptyInline),
+            Ok(_) if chosen_path.is_some() => Err(ConfigReadError::TwoSources),
             Ok(contents) => Ok(ConfigToml {
                 source: "MYCTX_CONFIG_TOML".to_string(),
                 contents,
@@ -311,10 +314,8 @@ impl Config {
             }),
             Err(std::env::VarError::NotUnicode(_)) => Err(ConfigReadError::NonUnicodeInline),
             Err(std::env::VarError::NotPresent) => {
-                ConfigToml::read(&config_path).map_err(|source| ConfigReadError::File {
-                    path: config_path,
-                    source,
-                })
+                let path = chosen_path.unwrap_or_else(|| DEFAULT_CONFIG_PATH.to_owned());
+                ConfigToml::read(&path).map_err(|source| ConfigReadError::File { path, source })
             }
         }
     }

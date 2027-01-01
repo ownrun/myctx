@@ -1,6 +1,6 @@
 # Configuration for `myctx` (`/etc/myctx/config.toml`).
-# Without a file mount, MYCTX_CONFIG_TOML supplies this TOML inline.
-# It takes precedence over MYCTX_CONFIG. Omit it entirely for file-based loading.
+# MYCTX_CONFIG names another path. Where you cannot give the server a file, as on Railway, put this whole text into
+# MYCTX_CONFIG_TOML. The server does not start if both are set.
 #
 # External MCP-capable OAuth 2.1 Authorization Server + OIDC IdP mode (RFC 9728).
 # This file has secrets: the address of the database, and if you use them the tokens of [embeddings], the secrets of
