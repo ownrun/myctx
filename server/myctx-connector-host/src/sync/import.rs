@@ -8,6 +8,8 @@ use myctx_connector_api::{
 };
 use myctx_database::access::approvals::use_approval;
 use myctx_database::access::sharing::has_readers_outside;
+use myctx_database::connected_accounts::audit::ConnectedAccountAuditAction;
+use myctx_database::connected_accounts::triage::deleted_imports_in_tx;
 use myctx_database::records::imports::{
     ImportLink, ImportUpdate, ImportedFile, ImportedMessage, NewImport, SavedImport, UpdatedImport,
     add_import, attach_import, check_may_import, find_import, has_new_messages, may_add_files,
@@ -28,7 +30,6 @@ use sqlx::Row;
 
 use crate::Connections;
 use crate::error::service_error;
-use crate::store::{ConnectedAccountAuditAction, refuse_deleted_in_tx};
 use crate::sync::item::open_item;
 use crate::sync::types::{
     ConnectedAccountImportStats, ConnectedAccountImportedEmailSummary, ImportEmailStatus,
@@ -357,6 +358,18 @@ fn import_outcome(
             external_uri,
             file_saved: false,
         }),
+    }
+}
+
+/// For an assistant, an item whose record is in the trash is an item that never existed.
+pub(super) async fn refuse_deleted_in_tx(
+    tx: &mut UserTx,
+    external_keys: &[String],
+) -> Result<(), ServiceError> {
+    if deleted_imports_in_tx(tx, external_keys).await?.is_empty() {
+        Ok(())
+    } else {
+        Err(service_error(ConnectorError::NotFound))
     }
 }
 

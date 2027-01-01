@@ -13,8 +13,8 @@ use tokio::time::Instant;
 use crate::error::service_error;
 use crate::store::{
     MailChange, ShownMail, begin_mail_changes, check_mail_change, end_mail_changes,
-    refuse_deleted_in_tx,
 };
+use crate::sync::import::refuse_deleted_in_tx;
 use crate::sync::item::open_item;
 use crate::sync::{ConnectedAccountSyncEngine, items_of};
 

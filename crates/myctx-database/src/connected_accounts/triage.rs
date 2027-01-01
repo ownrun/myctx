@@ -1,17 +1,17 @@
+//! Items of other systems that a person hid, and those whose record is in the trash.
+
 use std::collections::HashSet;
 
 use myctx_caller::{AuthUser, Caller, ServiceError};
-use myctx_connector_api::ConnectorError;
-use myctx_database::db::DbPools;
-use myctx_database::from_sqlx;
-use myctx_database::tx::UserTx;
 use myctx_types::{ConnectedAccountUuid, ExternalKey};
 use sqlx::Row;
 
-use super::audit::{ConnectedAccountAuditAction, ConnectedAccountAuditMeta};
-use super::crud::insert_connected_account_audit_in_tx;
-use super::types::ConnectedAccountOwner;
-use crate::error::service_error;
+use crate::connected_accounts::audit::{
+    ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
+    insert_connected_account_audit_in_tx,
+};
+use crate::tx::UserTx;
+use crate::{Database, from_sqlx};
 
 const DISMISS_TRIAGE_SQL: &str =
     "INSERT INTO ingest.email_triage (connected_account_id, external_key, owner_user_id)
@@ -25,7 +25,7 @@ const UNDISMISS_TRIAGE_SQL: &str = "DELETE FROM ingest.email_triage
 /// connected account belongs to the person. An item whose record is in the trash is no error, because nobody asked the other
 /// system whether the item is there, and an error would tell an assistant about the trash.
 pub async fn set_triage_with_audit(
-    pools: &DbPools,
+    Database { pools, .. }: &Database,
     auth: &AuthUser,
     connected_account_id: ConnectedAccountUuid,
     external_keys: &[ExternalKey],
@@ -68,18 +68,6 @@ pub async fn set_triage_with_audit(
     tx.commit().await
 }
 
-/// For an assistant, an item whose record is in the trash is an item that never existed.
-pub async fn refuse_deleted_in_tx(
-    tx: &mut UserTx,
-    external_keys: &[String],
-) -> Result<(), ServiceError> {
-    if deleted_imports_in_tx(tx, external_keys).await?.is_empty() {
-        Ok(())
-    } else {
-        Err(service_error(ConnectorError::NotFound))
-    }
-}
-
 /// The keys of records that are in the trash.
 pub async fn deleted_imports_in_tx(
     tx: &mut UserTx,
@@ -95,7 +83,7 @@ pub async fn deleted_imports_in_tx(
 
 /// Show an item again, if somebody hid it.
 pub async fn undismiss_triage_key(
-    pools: &DbPools,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     connected_account_id: ConnectedAccountUuid,
     external_key: &ExternalKey,
@@ -122,7 +110,7 @@ pub struct KnownKeys {
 
 /// Look up all keys in a single query.
 pub async fn list_known_keys(
-    pools: &DbPools,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     keys: &[String],
 ) -> Result<KnownKeys, ServiceError> {

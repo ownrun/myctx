@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use jiff::civil::Date;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_api::{ConnectorError, Conversation, ListedItem, Page, Query};
+use myctx_database::connected_accounts::triage::{KnownKeys, list_known_keys};
 use myctx_database::{RowEntityUuid as _, RowValidated as _, from_sqlx};
 use myctx_types::{
     AuthScope, ConnectedAccountItem, ConnectedAccountUuid, ExternalKey, RecordUuid, SpaceName,
@@ -25,9 +26,9 @@ use super::types::{
 use super::{ConnectedAccountSyncEngine, items_of};
 use crate::error::service_error;
 use crate::store::{
-    ConnectedAccountRecord, KnownKeys, get_user_connected_account, list_known_keys,
-    list_user_connected_accounts, refuse_deleted_in_tx,
+    ConnectedAccountRecord, get_user_connected_account, list_user_connected_accounts,
 };
+use crate::sync::import::refuse_deleted_in_tx;
 
 /// The others wait until one of these is done.
 pub const MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS: usize = 4;
@@ -246,7 +247,7 @@ pub async fn resolve_email_statuses(
     let KnownKeys {
         mut dismissed,
         mut deleted,
-    } = list_known_keys(&engine.pools, &auth.caller, unique_keys).await?;
+    } = list_known_keys(&engine.database, &auth.caller, unique_keys).await?;
     if auth.caller.scopes().is_console_full() {
         // Only an assistant must not see them at all.
         dismissed.extend(std::mem::take(&mut deleted));

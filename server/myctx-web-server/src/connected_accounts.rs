@@ -14,7 +14,6 @@ use axum::response::Response;
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_connector_host::Settings;
 use myctx_connector_host::store::{
-    ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
     ConnectedAccountRecord, delete_connected_account_with_audit, explain_mail_changes,
     get_user_connected_account, list_user_connected_accounts,
     toggle_connected_account_enabled_with_audit,
@@ -39,6 +38,9 @@ use myctx_console_api::endpoints;
 use myctx_database::changes::open_request;
 use myctx_database::connected_accounts::assistants::{
     AssistantSettings, assistant_settings, set_account_access, set_assistant_account,
+};
+use myctx_database::connected_accounts::audit::{
+    ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
 };
 use myctx_database::connected_accounts::drafts::{ConnectedAccountDraft, DraftToken};
 use myctx_identity::WebSessionUser;

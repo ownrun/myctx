@@ -6,6 +6,9 @@ use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};
 use myctx_connector_api::{Draft, Found};
 use myctx_database::auth::users::find_enabled_user;
+use myctx_database::connected_accounts::audit::{
+    ConnectedAccountAuditAction, ConnectedAccountAuditActor,
+};
 use myctx_database::from_sqlx;
 use myctx_database::records::imports::{add_import, may_add_files};
 use myctx_database::records::quotas::UploadTarget;
@@ -18,9 +21,8 @@ use serde_json::Value;
 use tokio::sync::{Mutex, watch};
 
 use crate::store::{
-    ConnectedAccountAuditAction, ConnectedAccountAuditActor, ConnectedAccountRecord, SyncTarget,
-    get_place, get_user_connected_account, list_connected_accounts_to_sync, record_sync_error,
-    record_sync_success, save_place,
+    ConnectedAccountRecord, SyncTarget, get_place, get_user_connected_account,
+    list_connected_accounts_to_sync, record_sync_error, record_sync_success, save_place,
 };
 use crate::sync::claim::{SYNC_TIMEOUT, SyncClaim};
 use crate::sync::import::add_file_contents;

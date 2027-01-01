@@ -25,6 +25,10 @@ pub use management::TestFailure;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_connector_api::{Connection, Connector, ConnectorError, ItemRef, Items, Limits, Login};
 use myctx_database::Database;
+use myctx_database::connected_accounts::audit::{
+    AuditEvent, ConnectedAccountAuditAction, insert_audit_event,
+};
+use myctx_database::connected_accounts::triage::undismiss_triage_key;
 use myctx_database::db::DbPools;
 use myctx_database::records::imports::ImportLink;
 use myctx_sealing::Keys;
@@ -43,10 +47,7 @@ pub use types::{
 };
 
 use crate::options::SyncOptions;
-use crate::store::{
-    AuditEvent, ConnectedAccountAuditAction, ConnectedAccountRecord, get_user_connected_account,
-    insert_audit_event, undismiss_triage_key,
-};
+use crate::store::{ConnectedAccountRecord, get_user_connected_account};
 use crate::sync::cache::{
     FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
 };
@@ -148,7 +149,7 @@ impl ConnectedAccountSyncEngine {
         details: serde_json::Value,
     ) {
         insert_audit_event(
-            &self.connections,
+            &self.database,
             caller,
             &AuditEvent {
                 owner_user_id: Some(caller.user_id()),
@@ -192,7 +193,7 @@ impl ConnectedAccountSyncEngine {
     ) {
         for key in keys {
             if let Err(err) =
-                undismiss_triage_key(&self.pools, caller, connected_account_id, key).await
+                undismiss_triage_key(&self.database, caller, connected_account_id, key).await
             {
                 tracing::warn!(
                     connected_account_id = %connected_account_id,

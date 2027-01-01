@@ -3,9 +3,12 @@ use std::time::Duration;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};
 use myctx_connector_api::{Connector, Login};
+use myctx_database::connected_accounts::audit::{
+    ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
+    insert_connected_account_audit_in_tx,
+};
 use myctx_database::db::DbPools;
 use myctx_database::records::texts::RowSealed as _;
-use myctx_database::tx::UserTx;
 use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, answer_for_constraint, from_sqlx};
 use myctx_sealing::Keys;
 use myctx_sealing::SealedValue;
@@ -17,12 +20,7 @@ use sqlx::Row;
 
 use crate::crypto::LoginBinding;
 use crate::error::service_error;
-use crate::store::audit::{
-    AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditMeta, insert_audit_event_in_tx,
-};
-use crate::store::types::{
-    ConnectedAccountChange, ConnectedAccountOwner, ConnectedAccountRecord, LoginChange,
-};
+use crate::store::types::{ConnectedAccountChange, ConnectedAccountRecord, LoginChange};
 use crate::{Connections, Connectors};
 
 pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
@@ -164,39 +162,6 @@ fn connected_account_audit_details(
         ),
     ]);
     details
-}
-
-pub async fn insert_connected_account_audit_in_tx(
-    tx: &mut UserTx,
-    owner: ConnectedAccountOwner<'_>,
-    connected_account_id: ConnectedAccountUuid,
-    action: ConnectedAccountAuditAction,
-    audit_meta: ConnectedAccountAuditMeta<'_>,
-    details: serde_json::Value,
-) -> Result<(), ServiceError> {
-    insert_audit_event_in_tx(
-        tx,
-        &AuditEvent {
-            owner_user_id: Some(owner.id),
-            owner_role: owner.username.as_str(),
-            connected_account_id: Some(connected_account_id),
-            action,
-            actor: audit_meta.actor,
-            auth_key_id: audit_meta.auth_key_id,
-            session_jti: audit_meta.session_jti,
-            enc_key_id: if matches!(
-                action,
-                ConnectedAccountAuditAction::ConnectedAccountCreated
-                    | ConnectedAccountAuditAction::ConnectedAccountUpdated
-            ) {
-                audit_meta.enc_key_id
-            } else {
-                None
-            },
-            details,
-        },
-    )
-    .await
 }
 
 /// Encrypt the login for its server and save a new connected account, unless its owner already has

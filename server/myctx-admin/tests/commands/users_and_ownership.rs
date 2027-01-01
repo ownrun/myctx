@@ -12,11 +12,12 @@ use myctx_admin::users::{
 };
 use myctx_caller::{Caller, ServiceError};
 use myctx_connector_host::store::{
-    ConnectedAccountChange, ConnectedAccountOwner, create_connected_account_with_limit,
-    list_user_connected_accounts, update_connected_account_tx,
+    ConnectedAccountChange, create_connected_account_with_limit, list_user_connected_accounts,
+    update_connected_account_tx,
 };
-use myctx_connector_host::{
-    ConnectedAccountAuditActor, ConnectedAccountAuditMeta, Connections, Login, LoginChange,
+use myctx_connector_host::{Connections, Login, LoginChange};
+use myctx_database::connected_accounts::audit::{
+    ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
 };
 use myctx_test_database::begin_role_tx;
 use myctx_test_server::fixtures::TestServer;

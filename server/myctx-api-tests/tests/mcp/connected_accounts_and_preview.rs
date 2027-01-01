@@ -1073,8 +1073,8 @@ pub async fn connected_accounts_ui_and_sync(
         let details_text: String = sqlx::Row::get(row, "details_text");
 
         if [
-            myctx_connector_host::store::AUDIT_ACTOR_CLI,
-            myctx_connector_host::store::AUDIT_ACTOR_SCHEDULER,
+            myctx_database::connected_accounts::audit::AUDIT_ACTOR_CLI,
+            myctx_database::connected_accounts::audit::AUDIT_ACTOR_SCHEDULER,
         ]
         .contains(&actor.as_str())
         {
