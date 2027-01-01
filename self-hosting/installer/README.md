@@ -1,5 +1,7 @@
 # Deploy myctx without a checkout
 
+**Install the last release, v0.2.0.** The files on `main` can have settings that its image does not know. So go on in [the guide of v0.2.0](https://github.com/ownrun/myctx/blob/v0.2.0/self-hosting/installer/README.md), which also links to its files. Only for cloud-init, take [this file](cloud-init.yaml), because the one of v0.2.0 loads the files of `main`.
+
 Start with empty volumes. Choose a guide below. These stacks run a dedicated PostgreSQL container. For pgvector, follow [manual setup](../../docs/server-installation.md#embeddings-and-semantic-search).
 
 **Linux server.** Use an existing OIDC provider or bundle Rauthy and Caddy for sign-in and automatic HTTPS.
@@ -21,7 +23,7 @@ Follow [host and DNS preparation](../../docs/server-installation.md#prepare-the-
 
 ## 1. Linux VM
 
-On a dedicated Linux host with Docker Engine, current Docker Compose, curl and Python 3, download [install.py](install.py) into a new private directory. Inspect it before running it. For a reviewed revision, replace `main` in the URL with a commit and pass the same value as `--ref`. The script uses adjacent YAML files when present.
+On a dedicated Linux host with Docker Engine, current Docker Compose, curl and Python 3, download [install.py](install.py) into a new private directory. Inspect it before running it. It loads the YAML files of the last release, or uses adjacent ones when present. For a reviewed revision, replace `main` in the URL with a commit and pass the same value as `--ref`.
 
 ```sh
 mkdir -m 700 deployment && cd deployment
@@ -40,7 +42,7 @@ With existing sign-in, use your exact issuer and public client ID. Append `--ext
 python3 install.py ctx.example.com --issuer https://id.example.com --client myctx-console
 ```
 
-The installer writes a private `myctx/` directory and starts Compose. Use `--prepare-only` to review files or set `MYCTX_IMAGE` in the generated `.env` to a reviewed release tag or digest before starting. By default both the bootstrap job and server use `ghcr.io/ownrun/myctx:latest`.
+The installer writes a private `myctx/` directory and starts Compose. Use `--prepare-only` to review files or set `MYCTX_IMAGE` in the generated `.env` to a reviewed release tag or digest before starting. With the files of the last release, the installer writes the image of the same release there, so nothing upgrades on its own. With `--ref` or adjacent files, the default is `ghcr.io/ownrun/myctx:latest`.
 
 ## 2. Cloud-init
 
