@@ -81,6 +81,10 @@ async fn check() -> Result<()> {
 }
 
 pub async fn run_embeddings_cmd(args: EmbeddingsArgs) -> Result<()> {
+    // It only asks the providers, so it needs no database.
+    if let Some(Action::Check) = args.action {
+        return check().await;
+    }
     with_owner_pool(args.database.database_url.as_ref(), async |pool| {
         check_version(pool).await?;
         cmd_embeddings(pool, &args).await
@@ -94,10 +98,10 @@ async fn cmd_embeddings(pool: &PgPool, args: &EmbeddingsArgs) -> Result<()> {
         Some(Action::Models(action)) => {
             return embedding_models::command(pool, action).await;
         }
-        Some(Action::Check) => return check().await,
         Some(Action::Enable(t) | Action::Upgrade(t)) => Some((true, t)),
         Some(Action::Disable(t)) => Some((false, t)),
-        None => None,
+        // `check` never comes here.
+        Some(Action::Check) | None => None,
     };
     let mut tx = OwnerTx::begin(pool).await?;
     if let Some((enable, target)) = enrollment {

@@ -100,6 +100,24 @@ fn an_address_in_place_of_its_file_is_not_shown() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_check_of_the_embedding_providers_needs_no_database() -> Result<()> {
+    let dir = TestTempDir::new("cli-embeddings-check")?;
+    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .env("MYCTX_CONFIG_TOML", "[embeddings]")
+        .current_dir(dir.path())
+        .args(["embeddings", "check"])
+        .output()?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(
+        stderr.contains("no embedding provider is configured"),
+        "{stderr}"
+    );
+    Ok(())
+}
+
 const WITH_A_TOKEN: &str = r#"
 [server]
 public_base_url = "https://ctx.example.com"

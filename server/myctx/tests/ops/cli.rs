@@ -97,7 +97,7 @@ async fn cli_lifecycle() -> Result<()> {
         let other_version = "not the ones of this myctx version";
         check_failure(other_version)?;
         [
-            &["gc"][..],
+            &["gc", "--only", "trash"][..],
             &["users", "list"],
             &["ownership", "orphans"],
             &["embeddings"],
@@ -107,14 +107,31 @@ async fn cli_lifecycle() -> Result<()> {
         .try_for_each(|command| cli(db, command, Some(other_version)).map(drop))?;
         let dir = TestTempDir::new("cli-other-version")?;
         LocalPlaintextBlobStore::open(dir.join("blobs"))?;
-        cli_with(
-            db,
-            &[("MYCTX_CONFIG_TOML", &config(dir.path()))],
-            &["gc-blobs", "--all-stores"],
-            Some(other_version),
-        )?;
+        let toml = config(dir.path());
+        [&["gc"][..], &["gc-blobs", "--all-stores"]]
+            .into_iter()
+            .try_for_each(|command| {
+                let settings = [("MYCTX_CONFIG_TOML", toml.as_str())];
+                cli_with(db, &settings, command, Some(other_version)).map(drop)
+            })?;
         run(&["db", "migrate"])?;
         run(&["users", "list"])?;
+
+        // What another version applied is shown too, above all if it failed.
+        db.admin
+            .execute(
+                "INSERT INTO public._sqlx_migrations (version, description, success, checksum, execution_time)
+                 VALUES (99999999999998, 'later', true, '', 0), (99999999999999, 'latest', false, '', 0)",
+            )
+            .await?;
+        let with_later = run(&["db", "status"])?;
+        assert!(
+            with_later.contains("applied  99999999999998") && with_later.contains("FAILED   99999999999999"),
+            "{with_later}"
+        );
+        db.admin
+            .execute("DELETE FROM public._sqlx_migrations WHERE version >= 99999999999998")
+            .await?;
 
         run(&["db", "revert", "--dry-run"])?;
         cli(

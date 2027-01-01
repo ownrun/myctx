@@ -7,8 +7,10 @@ use clap::{Args, ValueEnum};
 use myctx_config::Config;
 use myctx_types::StoreName;
 
-use crate::blobs::gc::{GcBlobsOptions, GcBlobsReport, run_gc_blobs_with_options};
-use crate::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
+use crate::blobs::gc::{GcBlobsOptions, GcBlobsReport, OpenedGc};
+use crate::database::{
+    DatabaseUrl, DatabaseUrlArg, connect_same_version, resolve_owner_database_url,
+};
 use crate::trash::{empty_trash, overdue};
 
 #[derive(Args)]
@@ -16,7 +18,8 @@ pub struct GcArgs {
     /// Run one of the two steps, where no service reaches both the database as owner and the stores
     #[arg(long, value_enum)]
     only: Option<GcStep>,
-    /// Keep running and repeat it every day. After a failure, try again in an hour
+    /// Keep running and repeat it every day. A wrong setting at the start ends it. After a later failure, it tries again in
+    /// an hour
     #[arg(long, conflicts_with_all = ["dry_run", "allow_short_grace"])]
     daily: bool,
     #[command(flatten)]
@@ -56,6 +59,8 @@ pub async fn cmd_gc(args: &GcArgs, stop: impl Future<Output = ()> + Send + 'stat
     if !args.daily {
         return collect_garbage(args).await;
     }
+    // A wrong setting ends it here. Trying again in an hour would not help.
+    read_settings(args)?;
     repeat_daily(async || collect_garbage(args).await, stop).await
 }
 
@@ -81,10 +86,62 @@ async fn repeat_daily(
     }
 }
 
+/// What a pass needs, the stores only for the second step. This comes before the first step, so that nothing is deleted
+/// if a setting is wrong.
+fn read_settings(args: &GcArgs) -> Result<(DatabaseUrl, Option<OpenedGc>)> {
+    let GcBlobsArgs {
+        store,
+        all_stores,
+        grace_hours,
+        allow_short_grace,
+        ..
+    } = &args.contents;
+    anyhow::ensure!(
+        args.only != Some(GcStep::Trash)
+            || (store.is_none() && !all_stores && grace_hours.is_none() && !allow_short_grace),
+        "--store, --all-stores, --grace-hours and --allow-short-grace are for the stored contents, so they cannot be used with --only trash"
+    );
+    let url = resolve_owner_database_url(args.contents.db.database_url.as_ref())?;
+    let contents = (args.only != Some(GcStep::Trash))
+        .then(|| open_stores(&args.contents))
+        .transpose()?;
+    Ok((url, contents))
+}
+
+fn open_stores(args: &GcBlobsArgs) -> Result<OpenedGc> {
+    let store = args
+        .store
+        .as_ref()
+        .map(|raw| {
+            StoreName::parse_strict(raw)
+                .map_err(|e| anyhow::anyhow!("invalid --store {raw:?}: {e}"))
+        })
+        .transpose()?;
+    let grace_period = args
+        .grace_hours
+        .map(|hours| {
+            hours
+                .checked_mul(3600)
+                .map(Duration::from_secs)
+                .context("--grace-hours value overflows u64 seconds")
+        })
+        .transpose()?;
+    // Identity-free least-privilege config load: zero age identities required.
+    let config = Config::load_for_blobs_cli(false, store.as_ref())?;
+    let options = GcBlobsOptions {
+        all_stores: store.is_none(),
+        store,
+        grace_period,
+        allow_short_grace: args.allow_short_grace,
+        dry_run: args.dry_run,
+    };
+    OpenedGc::open(&config.files, options)
+}
+
 /// The trash goes first, because its files still use their contents. If that fails, the contents wait.
 async fn collect_garbage(args: &GcArgs) -> Result<()> {
+    let (url, contents) = read_settings(args)?;
     if args.only != Some(GcStep::Contents) {
-        let url = resolve_owner_database_url(args.contents.db.database_url.as_ref())?;
         let pool = connect_same_version(&url).await?;
         let report = if args.contents.dry_run {
             overdue(&pool).await.map(|due| {
@@ -104,41 +161,20 @@ async fn collect_garbage(args: &GcArgs) -> Result<()> {
         pool.close().await;
         println!("{}", report?);
     }
-    if args.only != Some(GcStep::Trash) {
-        cmd_gc_blobs(&args.contents).await?;
+    if let Some(contents) = contents {
+        delete_contents(contents, &url).await?;
     }
     Ok(())
 }
 
 pub async fn cmd_gc_blobs(args: &GcBlobsArgs) -> Result<()> {
     let url = resolve_owner_database_url(args.db.database_url.as_ref())?;
-    let store_filter = match args.store {
-        Some(ref raw) => Some(
-            StoreName::parse_strict(raw)
-                .map_err(|e| anyhow::anyhow!("invalid --store {raw:?}: {e}"))?,
-        ),
-        None => None,
-    };
-    let grace_period = match args.grace_hours {
-        Some(hours) => {
-            let secs = hours
-                .checked_mul(3600)
-                .context("--grace-hours value overflows u64 seconds")?;
-            Some(Duration::from_secs(secs))
-        }
-        None => None,
-    };
+    let contents = open_stores(args)?;
+    delete_contents(contents, &url).await
+}
 
-    // Identity-free least-privilege config load: zero age identities required.
-    let config = Config::load_for_blobs_cli(false, store_filter.as_ref())?;
-    let opts = GcBlobsOptions {
-        all_stores: store_filter.is_none(),
-        store: store_filter,
-        grace_period,
-        allow_short_grace: args.allow_short_grace,
-        dry_run: args.dry_run,
-    };
-    let report = run_gc_blobs_with_options(&config, &url, opts).await?;
+async fn delete_contents(contents: OpenedGc, url: &DatabaseUrl) -> Result<()> {
+    let report = contents.run(url).await?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     if gc_blobs_report_has_failures(&report) {
         let tmp_failed: u64 = report

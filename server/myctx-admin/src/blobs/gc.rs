@@ -70,6 +70,48 @@ impl Default for GcBlobsOptions {
     }
 }
 
+impl GcBlobsOptions {
+    /// Refuse what the settings do not allow. Returns the grace period and the stores to sweep.
+    fn check(&self, files: &FilesConfig) -> Result<(Duration, Vec<StoreName>)> {
+        if self.store.is_some() && self.all_stores {
+            anyhow::bail!("gc-blobs options cannot specify both a single store and all_stores");
+        }
+
+        // Enforce safe minimum grace floor (`max(24h, multipart_session_ttl)`) unless explicitly overridden.
+        let min_safe_grace = min_safe_gc_grace_period(files);
+        let effective_grace = self.grace_period.unwrap_or(min_safe_grace);
+        if effective_grace < min_safe_grace && !self.allow_short_grace {
+            anyhow::bail!(
+                "gc-blobs refused: requested grace period ({}s) is below the minimum safe grace floor \
+                 ({}s = max(24h, files.multipart_session_ttl)); pass --allow-short-grace ONLY \
+                 after quiescing live uploads, migrate-blobs, and rotate-gen",
+                effective_grace.as_secs(),
+                min_safe_grace.as_secs()
+            );
+        }
+
+        // Stage 1: Validate physical namespace ownership across ALL configured stores.
+        files
+            .validate_store_namespaces()
+            .context("gc-blobs refused: invalid or overlapping store namespaces")?;
+
+        // Resolve target stores in deterministic ascending `StoreName` order (BTreeMap keys).
+        let target_stores = match &self.store {
+            Some(name) => {
+                if !files.stores.contains_key(name) {
+                    anyhow::bail!(
+                        "gc-blobs target store {:?} is not configured in [files.stores]",
+                        name.as_str()
+                    );
+                }
+                vec![name.clone()]
+            }
+            None => files.stores.keys().cloned().collect(),
+        };
+        Ok((effective_grace, target_stores))
+    }
+}
+
 /// Per-store orphan garbage collection report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoreGcReport {
@@ -125,6 +167,231 @@ impl PreparedGcStore {
     }
 }
 
+/// A clean-up whose settings are right and whose stores are open. Nothing is deleted yet.
+pub(crate) struct OpenedGc {
+    files: FilesConfig,
+    opts: GcBlobsOptions,
+    effective_grace: Duration,
+    stores: Vec<(StoreName, PreparedGcStore)>,
+}
+
+impl OpenedGc {
+    pub(crate) fn open(files: &FilesConfig, opts: GcBlobsOptions) -> Result<Self> {
+        let (effective_grace, target_stores) = opts.check(files)?;
+
+        // 1. Prepare ALL targeted least-privilege GC handles BEFORE connecting to PostgreSQL.
+        let prepared = target_stores
+            .iter()
+            .map(|store_name| {
+                let Some(store_cfg) = files.stores.get(store_name) else {
+                    anyhow::bail!("gc-blobs target store {store_name:?} not found in config");
+                };
+                let gc_store = match store_cfg {
+                    StoreConfig::LocalPlaintext(local_cfg) => {
+                        let local = if opts.dry_run {
+                            LocalPlaintextBlobStore::open_read_only(local_cfg.blob_dir.clone())
+                        } else {
+                            LocalPlaintextBlobStore::open_existing(local_cfg.blob_dir.clone())
+                        }
+                        .with_context(|| {
+                            format!(
+                                "gc-blobs failed opening unencrypted local store {store_name:?} at {}",
+                                local_cfg.blob_dir.display()
+                            )
+                        })?;
+                        PreparedGcStore::LocalPlaintext(local)
+                    }
+                    StoreConfig::LocalEncrypted(enc_cfg) => {
+                        // Identity-free GC handle; validates `.myctx-store` including strict
+                        // `initial_store_name == store_name` match.
+                        let gc_store = LocalEncryptedGcStore::open(
+                            store_name.clone(),
+                            &enc_cfg.blob_dir,
+                            enc_cfg.encryption.require_store_id()?,
+                        )
+                        .with_context(|| {
+                            format!(
+                                "gc-blobs failed opening local encrypted GC handle for {store_name:?}"
+                            )
+                        })?;
+                        PreparedGcStore::LocalEncrypted(Box::new(gc_store))
+                    }
+                    StoreConfig::S3Encrypted(s3_cfg) => {
+                        // S3EncryptedGcStore requires ONLY S3 credentials -- zero `age` private decryption identities.
+                        let gc_store = S3EncryptedGcStore::open(
+                            store_name.clone(),
+                            s3_location(s3_cfg),
+                            &s3_cfg.credentials,
+                        )
+                        .with_context(|| {
+                            format!("gc-blobs failed initializing S3 GC handle for {store_name:?}")
+                        })?;
+                        PreparedGcStore::S3Encrypted(Box::new(gc_store))
+                    }
+                };
+                Ok((store_name.clone(), gc_store))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        // Stage 2: Validate dirfd `(st_dev, st_ino)` non-overlap across all configured local stores.
+        #[cfg(unix)]
+        {
+            let all_local_roots: Vec<(StoreName, PathBuf)> = files
+                .local_stores()
+                .map(|(name, path, _)| (name.clone(), path.to_path_buf()))
+                .collect();
+            refuse_overlapping_stores(&all_local_roots)
+                .context("gc-blobs refused: Stage 2 local directory overlap detected")?;
+        }
+
+        Ok(Self {
+            files: files.clone(),
+            opts,
+            effective_grace,
+            stores: prepared,
+        })
+    }
+
+    pub(crate) async fn run(self, db_url: &DatabaseUrl) -> Result<GcBlobsReport> {
+        let Self {
+            files,
+            opts,
+            effective_grace,
+            stores,
+        } = self;
+        // 2. Capture `cutoff_now` BEFORE opening the PostgreSQL `REPEATABLE READ READ ONLY` snapshot.
+        let cutoff_now = SystemTime::now();
+
+        // 3. Strict RLS data-loss guard + single atomic MVCC snapshot of live references.
+        let pool = connect_same_version(db_url).await?;
+
+        let snapshot_res: Result<HashMap<StoreName, HashSet<BlobRef>>> = async {
+            if !opts.dry_run {
+                sqlx::query(
+                    "DELETE FROM context.blobs b
+                     WHERE NOT EXISTS (SELECT FROM context.record_versions f WHERE f.checksum = b.sha256)",
+                )
+                .execute(&pool)
+                .await
+                .context("gc-blobs failed removing contents that no file uses")?;
+            }
+
+            // Load ALL live references and global store safety checks in ONE atomic MVCC snapshot so a
+            // concurrent publish can never slip between `context.blobs` and `mcp.blob_uploads`.
+            let mut tx = OwnerTx::begin(&pool)
+                .await
+                .context("gc-blobs failed starting PostgreSQL snapshot transaction")?;
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                .execute(&mut *tx)
+                .await
+                .context("gc-blobs failed setting REPEATABLE READ READ ONLY isolation")?;
+
+            validate_referenced_stores_against_config(&mut tx, &files).await?;
+
+            let mut live_refs_by_store: HashMap<StoreName, HashSet<BlobRef>> =
+                HashMap::with_capacity(stores.len());
+            for store_name in stores.iter().map(|(name, _)| name) {
+                let Some(store_cfg) = files.stores.get(store_name) else {
+                    anyhow::bail!("gc-blobs target store {store_name:?} disappeared from config");
+                };
+                let refs = if let Some(enc) = store_cfg.encryption() {
+                    let expected_store_id = enc.require_store_id()?;
+                    load_encrypted_store_live_references(&mut tx, store_name, expected_store_id).await?
+                } else {
+                    load_local_live_references(&mut tx).await?
+                };
+                live_refs_by_store.insert(store_name.clone(), refs);
+            }
+
+            tx.commit()
+                .await
+                .context("gc-blobs failed committing read-only snapshot transaction")?;
+            Ok(live_refs_by_store)
+        }
+        .await;
+
+        pool.close().await;
+        let mut live_refs_by_store = snapshot_res?;
+
+        // 4. Sweep unreferenced blobs (and `.tmp/*.part` orphans on `LocalEncrypted`).
+        let mut store_reports = Vec::with_capacity(stores.len());
+        let mut totals = SweepStats::default();
+
+        for (store_name, gc_store) in stores {
+            let store_type = gc_store.store_type();
+            let referenced = live_refs_by_store.remove(&store_name).unwrap_or_default();
+            // Outside of what can fail, so that the report also has what was deleted before.
+            let mut stats = SweepStats::default();
+            let mut tmp_orphans = None;
+            let swept = async {
+                sweep_unused(
+                    gc_store.as_gc(),
+                    &referenced,
+                    effective_grace,
+                    cutoff_now,
+                    opts.dry_run,
+                    &mut stats,
+                )
+                .await?;
+                if let PreparedGcStore::LocalEncrypted(local_enc) = &gc_store {
+                    tmp_orphans = Some(
+                        local_enc
+                            .sweep_tmp_orphans(effective_grace, cutoff_now, opts.dry_run)
+                            .await
+                            .context("cannot clean .tmp")?,
+                    );
+                }
+                anyhow::Ok(())
+            }
+            .await;
+            if let Err(error) = swept {
+                stats.failed += 1;
+                tracing::error!(
+                    store = %store_name,
+                    error = %format_args!("{error:#}"),
+                    "gc-blobs could not clean this store completely and goes on with the others"
+                );
+            }
+
+            tracing::info!(
+                store = %store_name,
+                store_type = %store_type,
+                dry_run = opts.dry_run,
+                grace_period_secs = effective_grace.as_secs(),
+                scanned = stats.scanned,
+                referenced = stats.referenced,
+                skipped_grace = stats.skipped_grace,
+                eligible = stats.eligible,
+                would_delete = stats.would_delete,
+                would_free_bytes = stats.would_free_bytes,
+                deleted = stats.deleted,
+                freed_bytes = stats.freed_bytes,
+                failed = stats.failed,
+                tmp_deleted = tmp_orphans.map_or(0, |t| t.deleted),
+                tmp_would_delete = tmp_orphans.map_or(0, |t| t.would_delete),
+                tmp_failed = tmp_orphans.map_or(0, |t| t.failed),
+                "gc-blobs store sweep ended"
+            );
+
+            accumulate_store_gc_totals(&mut totals, &stats, tmp_orphans);
+            store_reports.push(StoreGcReport {
+                store: store_name,
+                store_type,
+                dry_run: opts.dry_run,
+                stats,
+                tmp_orphans,
+            });
+        }
+
+        Ok(GcBlobsReport {
+            dry_run: opts.dry_run,
+            grace_period_secs: effective_grace.as_secs(),
+            stores: store_reports,
+            totals,
+        })
+    }
+}
+
 /// Offline orphan blob garbage collector supporting `LocalPlaintext`, `LocalEncrypted`, and
 /// `S3Encrypted` stores.
 ///
@@ -146,236 +413,7 @@ pub async fn run_gc_blobs_with_options(
     db_url: &DatabaseUrl,
     opts: GcBlobsOptions,
 ) -> Result<GcBlobsReport> {
-    if opts.store.is_some() && opts.all_stores {
-        anyhow::bail!("gc-blobs options cannot specify both a single store and all_stores");
-    }
-
-    // Enforce safe minimum grace floor (`max(24h, multipart_session_ttl)`) unless explicitly overridden.
-    let min_safe_grace = min_safe_gc_grace_period(&config.files);
-    let effective_grace = opts.grace_period.unwrap_or(min_safe_grace);
-    if effective_grace < min_safe_grace && !opts.allow_short_grace {
-        anyhow::bail!(
-            "gc-blobs refused: requested grace period ({}s) is below the minimum safe grace floor \
-             ({}s = max(24h, files.multipart_session_ttl)); pass --allow-short-grace ONLY \
-             after quiescing live uploads, migrate-blobs, and rotate-gen",
-            effective_grace.as_secs(),
-            min_safe_grace.as_secs()
-        );
-    }
-
-    // Stage 1: Validate physical namespace ownership across ALL configured stores.
-    config
-        .files
-        .validate_store_namespaces()
-        .context("gc-blobs refused: invalid or overlapping store namespaces")?;
-
-    // Resolve target stores in deterministic ascending `StoreName` order (BTreeMap keys).
-    let target_stores: Vec<StoreName> = match &opts.store {
-        Some(name) => {
-            if !config.files.stores.contains_key(name) {
-                anyhow::bail!("gc-blobs target store {name:?} is not configured in [files.stores]");
-            }
-            vec![name.clone()]
-        }
-        None => config.files.stores.keys().cloned().collect(),
-    };
-
-    // 1. Prepare ALL targeted least-privilege GC handles BEFORE connecting to PostgreSQL.
-    let prepared = target_stores
-        .iter()
-        .map(|store_name| {
-            let Some(store_cfg) = config.files.stores.get(store_name) else {
-                anyhow::bail!("gc-blobs target store {store_name:?} not found in config");
-            };
-            let gc_store = match store_cfg {
-                StoreConfig::LocalPlaintext(local_cfg) => {
-                    let local = if opts.dry_run {
-                        LocalPlaintextBlobStore::open_read_only(local_cfg.blob_dir.clone())
-                    } else {
-                        LocalPlaintextBlobStore::open_existing(local_cfg.blob_dir.clone())
-                    }
-                    .with_context(|| {
-                        format!(
-                            "gc-blobs failed opening unencrypted local store {store_name:?} at {}",
-                            local_cfg.blob_dir.display()
-                        )
-                    })?;
-                    PreparedGcStore::LocalPlaintext(local)
-                }
-                StoreConfig::LocalEncrypted(enc_cfg) => {
-                    // Identity-free GC handle; validates `.myctx-store` including strict
-                    // `initial_store_name == store_name` match.
-                    let gc_store = LocalEncryptedGcStore::open(
-                        store_name.clone(),
-                        &enc_cfg.blob_dir,
-                        enc_cfg.encryption.require_store_id()?,
-                    )
-                    .with_context(|| {
-                        format!(
-                            "gc-blobs failed opening local encrypted GC handle for {store_name:?}"
-                        )
-                    })?;
-                    PreparedGcStore::LocalEncrypted(Box::new(gc_store))
-                }
-                StoreConfig::S3Encrypted(s3_cfg) => {
-                    // S3EncryptedGcStore requires ONLY S3 credentials -- zero `age` private decryption identities.
-                    let gc_store = S3EncryptedGcStore::open(
-                        store_name.clone(),
-                        s3_location(s3_cfg),
-                        &s3_cfg.credentials,
-                    )
-                    .with_context(|| {
-                        format!("gc-blobs failed initializing S3 GC handle for {store_name:?}")
-                    })?;
-                    PreparedGcStore::S3Encrypted(Box::new(gc_store))
-                }
-            };
-            Ok((store_name.clone(), gc_store))
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    // Stage 2: Validate dirfd `(st_dev, st_ino)` non-overlap across all configured local stores.
-    #[cfg(unix)]
-    {
-        let all_local_roots: Vec<(StoreName, PathBuf)> = config
-            .files
-            .local_stores()
-            .map(|(name, path, _)| (name.clone(), path.to_path_buf()))
-            .collect();
-        refuse_overlapping_stores(&all_local_roots)
-            .context("gc-blobs refused: Stage 2 local directory overlap detected")?;
-    }
-
-    // 2. Capture `cutoff_now` BEFORE opening the PostgreSQL `REPEATABLE READ READ ONLY` snapshot.
-    let cutoff_now = SystemTime::now();
-
-    // 3. Strict RLS data-loss guard + single atomic MVCC snapshot of live references.
-    let pool = connect_same_version(db_url).await?;
-
-    let snapshot_res: Result<HashMap<StoreName, HashSet<BlobRef>>> = async {
-        if !opts.dry_run {
-            sqlx::query(
-                "DELETE FROM context.blobs b
-                 WHERE NOT EXISTS (SELECT FROM context.record_versions f WHERE f.checksum = b.sha256)",
-            )
-            .execute(&pool)
-            .await
-            .context("gc-blobs failed removing contents that no file uses")?;
-        }
-
-        // Load ALL live references and global store safety checks in ONE atomic MVCC snapshot so a
-        // concurrent publish can never slip between `context.blobs` and `mcp.blob_uploads`.
-        let mut tx = OwnerTx::begin(&pool)
-            .await
-            .context("gc-blobs failed starting PostgreSQL snapshot transaction")?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *tx)
-            .await
-            .context("gc-blobs failed setting REPEATABLE READ READ ONLY isolation")?;
-
-        validate_referenced_stores_against_config(&mut tx, config).await?;
-
-        let mut live_refs_by_store: HashMap<StoreName, HashSet<BlobRef>> =
-            HashMap::with_capacity(target_stores.len());
-        for store_name in &target_stores {
-            let Some(store_cfg) = config.files.stores.get(store_name) else {
-                anyhow::bail!("gc-blobs target store {store_name:?} disappeared from config");
-            };
-            let refs = if let Some(enc) = store_cfg.encryption() {
-                let expected_store_id = enc.require_store_id()?;
-                load_encrypted_store_live_references(&mut tx, store_name, expected_store_id).await?
-            } else {
-                load_local_live_references(&mut tx).await?
-            };
-            live_refs_by_store.insert(store_name.clone(), refs);
-        }
-
-        tx.commit()
-            .await
-            .context("gc-blobs failed committing read-only snapshot transaction")?;
-        Ok(live_refs_by_store)
-    }
-    .await;
-
-    pool.close().await;
-    let mut live_refs_by_store = snapshot_res?;
-
-    // 4. Sweep unreferenced blobs (and `.tmp/*.part` orphans on `LocalEncrypted`).
-    let mut store_reports = Vec::with_capacity(prepared.len());
-    let mut totals = SweepStats::default();
-
-    for (store_name, gc_store) in prepared {
-        let store_type = gc_store.store_type();
-        let referenced = live_refs_by_store.remove(&store_name).unwrap_or_default();
-        // Outside of what can fail, so that the report also has what was deleted before.
-        let mut stats = SweepStats::default();
-        let mut tmp_orphans = None;
-        let swept = async {
-            sweep_unused(
-                gc_store.as_gc(),
-                &referenced,
-                effective_grace,
-                cutoff_now,
-                opts.dry_run,
-                &mut stats,
-            )
-            .await?;
-            if let PreparedGcStore::LocalEncrypted(local_enc) = &gc_store {
-                tmp_orphans = Some(
-                    local_enc
-                        .sweep_tmp_orphans(effective_grace, cutoff_now, opts.dry_run)
-                        .await
-                        .context("cannot clean .tmp")?,
-                );
-            }
-            anyhow::Ok(())
-        }
-        .await;
-        if let Err(error) = swept {
-            stats.failed += 1;
-            tracing::error!(
-                store = %store_name,
-                error = %format_args!("{error:#}"),
-                "gc-blobs could not clean this store completely and goes on with the others"
-            );
-        }
-
-        tracing::info!(
-            store = %store_name,
-            store_type = %store_type,
-            dry_run = opts.dry_run,
-            grace_period_secs = effective_grace.as_secs(),
-            scanned = stats.scanned,
-            referenced = stats.referenced,
-            skipped_grace = stats.skipped_grace,
-            eligible = stats.eligible,
-            would_delete = stats.would_delete,
-            would_free_bytes = stats.would_free_bytes,
-            deleted = stats.deleted,
-            freed_bytes = stats.freed_bytes,
-            failed = stats.failed,
-            tmp_deleted = tmp_orphans.map_or(0, |t| t.deleted),
-            tmp_would_delete = tmp_orphans.map_or(0, |t| t.would_delete),
-            tmp_failed = tmp_orphans.map_or(0, |t| t.failed),
-            "gc-blobs store sweep ended"
-        );
-
-        accumulate_store_gc_totals(&mut totals, &stats, tmp_orphans);
-        store_reports.push(StoreGcReport {
-            store: store_name,
-            store_type,
-            dry_run: opts.dry_run,
-            stats,
-            tmp_orphans,
-        });
-    }
-
-    Ok(GcBlobsReport {
-        dry_run: opts.dry_run,
-        grace_period_secs: effective_grace.as_secs(),
-        stores: store_reports,
-        totals,
-    })
+    OpenedGc::open(&config.files, opts)?.run(db_url).await
 }
 
 /// Global fail-closed safety guard executed inside the `REPEATABLE READ READ ONLY` snapshot tx:
@@ -385,9 +423,9 @@ pub async fn run_gc_blobs_with_options(
 ///    that store's configured immutable `store_id`.
 async fn validate_referenced_stores_against_config(
     tx: &mut OwnerTx,
-    config: &Config,
+    files: &FilesConfig,
 ) -> Result<()> {
-    refuse_unknown_stores(&mut **tx, &config.files).await?;
+    refuse_unknown_stores(&mut **tx, files).await?;
 
     let upload_stores = sqlx::query(
         "SELECT DISTINCT store_name, store_id
@@ -411,7 +449,7 @@ async fn validate_referenced_stores_against_config(
                  refusing to sweep"
             )
         })?;
-        let Some(enc_cfg) = config.files.encrypted_store(&parsed_name) else {
+        let Some(enc_cfg) = files.encrypted_store(&parsed_name) else {
             anyhow::bail!(
                 "gc-blobs refused: non-terminal mcp.blob_uploads references store {parsed_name:?} \
                  which is not configured as an encrypted store in [files.stores]; refusing to sweep"

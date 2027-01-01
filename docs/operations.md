@@ -110,7 +110,7 @@ You can run several workers. They share the work through PostgreSQL. Together, a
 
 **The daily clean-up.** `myctx gc` removes for good what is overdue in the [trash](using.md#delete-and-restore), and then the stored files that nothing uses any more. It logs in as the [database owner](#run-administration-commands), because the server may not delete anything. So it is a service of its own and not part of the worker.
 
-- **Compose, also one-click:** the service `gc` runs `myctx gc --daily`. It repeats after a day, and an hour after an error.
+- **Compose, also one-click:** the service `gc` runs `myctx gc --daily`. It repeats after a day, and an hour after an error. If a setting is wrong when it starts, it ends with the error.
 - **systemd:** `myctx-gc.timer` starts it once a day. [Install both units](server-installation.md#systemd-gc).
 - **Railway:** see [deleted records](../self-hosting/installer/providers/railway/README.md#1-how-the-native-template-works).
 
