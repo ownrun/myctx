@@ -32,9 +32,10 @@ async fn get_api_content_document_versions(
     let caller = session.caller();
 
     let found = match hide_reason(history::list(&state.database, &caller, document_id).await)? {
-        Some(history) => who_reads_versions(&state.database, &caller, document_id)
-            .await?
-            .map(|readers| (history, readers)),
+        Some(history) => {
+            hide_reason(who_reads_versions(&state.database, &caller, document_id).await)?
+                .map(|readers| (history, readers))
+        }
         None => None,
     };
     let Some((history, readers)) = found else {

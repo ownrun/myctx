@@ -9,6 +9,7 @@ use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
 use myctx_database::db::DbPools;
+use myctx_database::records::quotas::UploadBudget;
 use myctx_database::{Caller, Database, ServiceError};
 use myctx_sealing::Keys;
 use myctx_transfers::resolve_and_enforce_upload_policy;
@@ -186,6 +187,7 @@ struct SingleShotTestHarness {
     store: FileStore,
     max_bytes: u64,
     strict_mime: bool,
+    budget: UploadBudget,
     captured: Option<Arc<tokio::sync::Mutex<Option<ParsedSingleShotUpload>>>>,
 }
 
@@ -209,7 +211,7 @@ fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
             st.strict_mime,
             somewhere(),
             multipart,
-            Default::default(),
+            st.budget,
             st.max_bytes,
         )
         .await
@@ -268,6 +270,47 @@ async fn post_multipart(
         .await?)
 }
 
+/// Somebody has less storage left than the largest file, so the quota limits the file, but not the text.
+#[tokio::test]
+async fn only_a_file_is_too_large_for_the_quota() -> anyhow::Result<()> {
+    use axum::body::to_bytes;
+    use myctx_blobs::LocalPlaintextBlobStore;
+    use myctx_test_basics::TestTempDir;
+
+    let dir = TestTempDir::new("console-quota")?;
+    let app = single_shot_test_router(SingleShotTestHarness {
+        store: FileStore::new(Arc::new(LocalPlaintextBlobStore::open(
+            dir.path().to_path_buf(),
+        )?)),
+        max_bytes: 256,
+        strict_mime: false,
+        budget: UploadBudget::with_limits(Some(100), None),
+        captured: None,
+    });
+    let boundary = "----quota";
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+    let long_text = vec![b'x'; MAX_DESCRIPTION_BYTES + 1];
+    let description = build_multipart_body(boundary, &[("description", None, None, &long_text)]);
+    let file = ("file", Some("notes.txt"), None, &[b'x'; 101][..]);
+    let file = build_multipart_body(boundary, &[file]);
+    let before_the_form = [vec![b'P'; single_shot_body_limit(256) + 1024], file.clone()].concat();
+    for (what, body, reason) in [
+        ("description", description, "Field `description` exceeds"),
+        ("file", file, "File storage quota exceeded."),
+        (
+            "before the form",
+            before_the_form,
+            "File exceeds maximum allowed size of 256",
+        ),
+    ] {
+        let resp = post_multipart(&app, &content_type, Body::from(body)).await?;
+        let shown = to_bytes(resp.into_body(), 4096).await?;
+        let shown = String::from_utf8_lossy(&shown);
+        assert!(shown.contains(reason), "{what}: {shown}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> anyhow::Result<()> {
     use axum::body::to_bytes;
@@ -283,6 +326,7 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
         store: FileStore::new(blobs.clone()),
         max_bytes,
         strict_mime: false,
+        budget: UploadBudget::default(),
         captured: None,
     });
 
@@ -581,6 +625,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         store: FileStore::new(blobs.clone()),
         max_bytes: 1024 * 1024,
         strict_mime: true,
+        budget: UploadBudget::default(),
         captured: Some(captured.clone()),
     });
 
@@ -844,6 +889,7 @@ async fn single_shot_streaming_pump_aborts_immediately_when_blob_store_fails() -
             store,
             max_bytes: 1024 * 1024,
             strict_mime: false,
+            budget: UploadBudget::default(),
             captured: None,
         });
 

@@ -266,6 +266,11 @@ pub enum ConfigReadError {
         "MYCTX_CONFIG_TOML and MYCTX_CONFIG are both set. Remove MYCTX_CONFIG to use the settings in MYCTX_CONFIG_TOML, or remove MYCTX_CONFIG_TOML to use the file"
     )]
     TwoSources,
+    /// The value is not in the text, because it can be all settings, with the secrets in them.
+    #[error(
+        "MYCTX_CONFIG has a line break, so it is not the path of a file. If these are the settings, put them into MYCTX_CONFIG_TOML"
+    )]
+    SettingsAsPath,
     #[error("failed to read config file {path}")]
     File {
         path: String,
@@ -318,6 +323,9 @@ impl Config {
             Err(std::env::VarError::NotUnicode(_)) => Err(ConfigReadError::NonUnicodeInline),
             Err(std::env::VarError::NotPresent) => {
                 let path = or_default_path(chosen_path);
+                if path.contains('\n') {
+                    return Err(ConfigReadError::SettingsAsPath);
+                }
                 ConfigToml::read(&path).map_err(|source| ConfigReadError::File { path, source })
             }
         }

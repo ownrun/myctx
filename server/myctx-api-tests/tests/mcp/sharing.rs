@@ -677,6 +677,19 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
     let first = question(&ask(&several).await?)?;
     several["circles"] = json!(["family", "vaults", "family"]);
     assert_eq!(question(&ask(&several).await?)?, first);
+    // Its errors name the field that is wrong, and a list may be empty.
+    for (ids, problem) in [
+        (vec!["nothing"; 1], "Invalid UUID for `record_ids`."),
+        (
+            vec!["nothing"; 101],
+            "`record_ids` can have up to 100 UUIDs, not 101.",
+        ),
+    ] {
+        let mut wrong = call();
+        wrong["record_ids"] = json!(ids);
+        let refused = env.tool_err(&jwt, tool, wrong, "INVALID_INPUT").await?;
+        assert_eq!(refused["error"]["message"], problem);
+    }
     // A selection does not go together with everything.
     let mut both = call();
     both["selected_only"] = json!(false);
@@ -692,6 +705,10 @@ pub async fn asking_for_another_level(env: &TestServer) -> Result<()> {
     env.tool_ok(&jwt, "orient", json!({})).await?;
     let own = json_str(&alice.get_json("/api/agents").await?[0], "id")?.to_string();
     let agent = format!("/api/agents/{own}");
+    let wrong_query = alice
+        .get_status(&format!("{agent}?offset=many"), StatusCode::BAD_REQUEST)
+        .await?;
+    assert_eq!(wrong_query.json::<Value>().await?["code"], "invalid_input");
     let wanted = json!({ "level": "edit", "reason": "test" });
     for (selected, records, stays) in [
         (

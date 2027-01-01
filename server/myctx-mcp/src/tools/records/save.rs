@@ -102,10 +102,17 @@ async fn update_existing_document(
             "`space` cannot be changed via `save_record`; call `manage_record_access` with `action: \"move\"` instead.",
         ));
     }
-    if input.sensitive.is_some() {
+    if let Some(sensitive) = input.sensitive {
+        let action = if sensitive {
+            "mark_sensitive"
+        } else {
+            "mark_ordinary"
+        };
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            "`sensitive` is only valid when creating. Call `manage_record` with `action: \"mark_sensitive\"`.",
+            format!(
+                "`sensitive` is only valid when creating. Call `manage_record` with `action: \"{action}\"`."
+            ),
         ));
     }
     let expected_revision = input.expected_revision.ok_or_else(|| {

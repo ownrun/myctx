@@ -14,6 +14,7 @@ use myctx_types::{AuditReason, RecordText, UploadFilename, format_bytes};
 use tokio_util::io::StreamReader;
 
 use super::upload::file_details;
+use crate::transfers::upload_stream_error;
 
 /// Byte cap of each text field of an upload form and of the `X-Description` header.
 pub const MAX_DESCRIPTION_BYTES: usize = 64 * 1024;
@@ -310,6 +311,8 @@ pub async fn parse_and_stage_multipart_upload(
     mut multipart: Multipart,
 ) -> Result<ParsedUpload, TransferError> {
     let max_bytes = opts.budget.file_limit(opts.max_bytes);
+    // Only for the file: a text that is too long has nothing to do with the quota.
+    let of_file = |err| upload_stream_error(opts.budget, opts.max_bytes, err);
     let mut field_count: usize = 0;
     let mut description: Option<RecordText> = None;
     let mut reason: Option<String> = None;
@@ -321,7 +324,7 @@ pub async fn parse_and_stage_multipart_upload(
             let next_field = match multipart.next_field().await {
                 Ok(Some(f)) => f,
                 Ok(None) => break,
-                Err(err) => return Err(map_multipart_error(err, max_bytes)),
+                Err(err) => return Err(map_multipart_error(err, opts.max_bytes)),
             };
 
             field_count += 1;
@@ -390,8 +393,9 @@ pub async fn parse_and_stage_multipart_upload(
 
                     // Accumulate >= 12 bytes across fragmented chunks to sniff magic bytes
                     // and enforce the exact `max_bytes` cap before staging.
-                    let (prefix, hit_eof) =
-                        read_multipart_file_prefix(&mut field, 12, max_bytes).await?;
+                    let (prefix, hit_eof) = read_multipart_file_prefix(&mut field, 12, max_bytes)
+                        .await
+                        .map_err(of_file)?;
 
                     if prefix.is_empty() {
                         return Err(TransferError::Invalid(
@@ -408,7 +412,8 @@ pub async fn parse_and_stage_multipart_upload(
 
                     let staged =
                         stage_multipart_file_field(opts.store, prefix, hit_eof, field, max_bytes)
-                            .await?;
+                            .await
+                            .map_err(of_file)?;
 
                     file = Some(ParsedUpload {
                         filename,
@@ -434,11 +439,7 @@ pub async fn parse_and_stage_multipart_upload(
         if let Some(ParsedUpload { staged, .. }) = file {
             opts.store.discard(staged).await;
         }
-        return Err(crate::transfers::upload_stream_error(
-            opts.budget,
-            opts.max_bytes,
-            err,
-        ));
+        return Err(err);
     }
 
     let Some(file) = file else {

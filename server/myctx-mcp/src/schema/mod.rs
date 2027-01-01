@@ -56,16 +56,19 @@ pub fn parse_uuid<T: std::str::FromStr>(raw: &str, field_name: &str) -> Result<T
 }
 
 /// The list of a bulk call, sorted and without repeats.
-pub fn parse_ids(raw: &[String]) -> Result<Vec<RecordUuid>, ServiceError> {
+pub fn parse_ids(raw: &[String], field_name: &str) -> Result<Vec<RecordUuid>, ServiceError> {
     if raw.is_empty() || raw.len() > MAX_BULK_ARCHIVE_IDS {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            format!("`ids` must contain between 1 and {MAX_BULK_ARCHIVE_IDS} UUIDs."),
+            format!(
+                "`{field_name}` must contain between 1 and {MAX_BULK_ARCHIVE_IDS} UUIDs, not {}.",
+                raw.len()
+            ),
         ));
     }
     let mut ids = raw
         .iter()
-        .map(|id| parse_uuid(id, "ids"))
+        .map(|id| parse_uuid(id, field_name))
         .collect::<Result<Vec<_>, _>>()?;
     ids.sort_unstable();
     ids.dedup();

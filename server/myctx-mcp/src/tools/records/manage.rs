@@ -13,13 +13,13 @@ use crate::schema::access::sharing::ChangeOutput;
 use crate::schema::records::manage::{ManageRecordAction, ManageRecordInput};
 use crate::schema::{parse_ids, parse_uuid};
 use crate::tools::{
-    ToolDeps, invalid_input, json_success, or_ask, reject_if, request_result, require_field,
-    require_scopes,
+    RELOAD, ToolDeps, invalid_input, json_success, or_ask, reject_if, request_result,
+    require_field, require_scopes,
 };
 
 /// What to ask the person for if only they can do it. Input that is not valid is refused before that.
 fn to_ask(input: &ManageRecordInput) -> Option<AssistantAction> {
-    let ids = parse_ids(input.ids.as_deref()?).ok()?;
+    let ids = parse_ids(input.ids.as_deref()?, "ids").ok()?;
     match input.action {
         ManageRecordAction::MarkOrdinary => Some(AssistantAction::MarkOrdinary { ids }),
         ManageRecordAction::Delete => Some(AssistantAction::Delete {
@@ -83,8 +83,9 @@ async fn change_record(
         };
         reject_if(expected_revision < 1, "`expected_revision` must be >= 1.")?;
         let id = parse_uuid(&id, "id")?;
-        let restored =
-            restore_version(&deps.database, &caller, id, expected_revision, version).await?;
+        let restored = restore_version(&deps.database, &caller, id, expected_revision, version)
+            .await
+            .map_err(|err| err.advise_after_conflict(RELOAD))?;
         return json_success(&ChangeOutput::new(vec![restored.into()], Vec::new()));
     }
 
@@ -101,7 +102,10 @@ async fn change_record(
         "To delete a `version`, name one record.",
     )?;
     // The assistant names no revision, because these actions change no content.
-    let records: RecordsToChange = parse_ids(&ids)?.into_iter().map(|id| (id, None)).collect();
+    let records: RecordsToChange = parse_ids(&ids, "ids")?
+        .into_iter()
+        .map(|id| (id, None))
+        .collect();
     let done = match input.action {
         ManageRecordAction::MarkSensitive | ManageRecordAction::MarkOrdinary => {
             let sensitive = input.action == ManageRecordAction::MarkSensitive;

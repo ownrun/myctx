@@ -6,7 +6,8 @@ use myctx_types::{
     DisplayName, OidcIssuer, OidcProviderId, OidcSubject, SessionUuid, SpaceName, StoredOidcIssuer,
     UserId, Username,
 };
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::connected_accounts::{ConnectedAccountDefaultsView, ConnectedAccountView};
@@ -167,10 +168,19 @@ pub enum MeResponse {
         connected_accounts: Vec<ConnectedAccountView>,
     },
     SignedOut {
+        #[serde(deserialize_with = "only_false")]
         authenticated: bool,
         connectors_enabled: bool,
         oidc_display_name: String,
     },
+}
+
+/// Otherwise the answer for a signed-in person that cannot be read would be taken as [`MeResponse::SignedOut`].
+fn only_false<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    if bool::deserialize(deserializer)? {
+        return Err(D::Error::custom("the person is signed in"));
+    }
+    Ok(false)
 }
 
 /// Leaves out the token against forged requests.

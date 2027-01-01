@@ -30,7 +30,7 @@ use crate::access::views::{document_circle_view, document_member_view};
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
 use crate::http::{
-    ApiErr, ApiResult, api_error, api_error_with_code, api_json, bad_request, parse_document_id,
+    ApiErr, ApiResult, api_error, api_error_with_code, api_json, parse_document_id, parse_json_or,
     parse_query,
 };
 use crate::session::Session;
@@ -274,7 +274,7 @@ fn validate_update_document_request(
     };
     if patch == RecordPatch::default() {
         return Err(ServiceError::Unusable(
-            "Provide at least one of title, body, tags, prefix, starts_on, ends_on or search_aliases to update."
+            "Provide at least one of title, text, tags, prefix, starts_on, ends_on or search_aliases to update."
                 .to_string(),
         ));
     }
@@ -294,19 +294,11 @@ fn parse_patch_json<T>(
     payload: Result<Json<T>, JsonRejection>,
     max_bytes: usize,
 ) -> Result<T, ApiErr> {
-    payload.map(|Json(v)| v).map_err(|err| {
-        if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            ApiErr::from(api_error_with_code(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "payload_too_large",
-                format!(
-                    "This is more than {}, the limit for one save. Split the text into several documents, or upload it as a file.",
-                    myctx_types::format_bytes(max_bytes as u64)
-                ),
-            ))
-        } else {
-            bad_request(format!("Invalid JSON request body: {}", err.body_text()))
-        }
+    parse_json_or(payload, || {
+        format!(
+            "This is more than {}, the limit for one save. Split the text into several documents, or upload it as a file.",
+            myctx_types::format_bytes(max_bytes as u64)
+        )
     })
 }
 

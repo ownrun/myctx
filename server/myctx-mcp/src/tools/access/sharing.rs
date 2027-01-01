@@ -287,7 +287,7 @@ fn access_action(
     me: &Username,
     input: &ManageRecordAccessInput,
 ) -> Result<AssistantAction, ServiceError> {
-    let ids = parse_ids(&input.ids)?;
+    let ids = parse_ids(&input.ids, "ids")?;
     let member = input
         .member
         .as_deref()

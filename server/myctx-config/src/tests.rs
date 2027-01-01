@@ -542,6 +542,19 @@ fn missing_config_preserves_file_path_and_io_error() -> Result<()> {
 }
 
 #[test]
+fn settings_in_place_of_their_path_are_not_repeated() -> Result<()> {
+    let settings = "[auth]\nclient_secret = \"horse\"".to_owned();
+    let not_set = Err(std::env::VarError::NotPresent);
+    let Err(err) = Config::read_config_from(not_set, Some(settings)) else {
+        anyhow::bail!("settings are not a path");
+    };
+    let shown = format!("{err} {err:?}");
+    assert!(shown.contains("MYCTX_CONFIG_TOML"), "{shown}");
+    assert!(!shown.contains("horse"), "{shown}");
+    Ok(())
+}
+
+#[test]
 fn config_path_resolution_uses_only_myctx_config() {
     let chosen = |name: &str, value: &str| {
         chosen_config_path(|asked| (asked == name).then(|| value.to_owned()))
