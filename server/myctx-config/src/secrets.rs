@@ -97,18 +97,25 @@ pub fn load_main_key() -> Result<Option<AgeIdentities>> {
 }
 
 /// The file that the settings name for the main key, if it does not exist and nothing else gives the key.
-pub fn missing_main_key_file() -> Option<PathBuf> {
+pub fn missing_main_key_file() -> Result<Option<PathBuf>> {
     missing_main_key_file_with(&|name: &str| std::env::var(name).ok())
 }
 
 pub(crate) fn missing_main_key_file_with(
     lookup_var: &impl Fn(&str) -> Option<String>,
-) -> Option<PathBuf> {
+) -> Result<Option<PathBuf>> {
     let find = |name| lookup_var(name).filter(|value| !value.trim().is_empty());
-    let file = find("MYCTX_MAIN_KEY_FILE").filter(|_| find("MYCTX_MAIN_KEY").is_none())?;
-    let file = PathBuf::from(file.trim());
-    // If nobody can say whether it exists, reading it gives the reason.
-    (!file.try_exists().unwrap_or(true)).then_some(file)
+    let missing = find("MYCTX_MAIN_KEY_FILE")
+        .filter(|_| find("MYCTX_MAIN_KEY").is_none())
+        .map(|file| PathBuf::from(file.trim()))
+        // If nobody can say whether it exists, reading it gives the reason.
+        .filter(|file| !file.try_exists().unwrap_or(true));
+    // The caller shows the path or makes the file, and somebody may have put the key itself here.
+    anyhow::ensure!(
+        missing.as_deref().is_none_or(Path::is_absolute),
+        "MYCTX_MAIN_KEY_FILE must be the absolute path of a file"
+    );
+    Ok(missing)
 }
 
 /// The container setups always name a file, in which the setup makes a key. So a key that a person sets counts first.
@@ -240,8 +247,9 @@ fn load_var_or_file(
         && !path.trim().is_empty()
     {
         let path = path.trim();
+        // Without the value, because somebody may have put the secret itself here.
         let contents = read_file(Path::new(path))
-            .with_context(|| format!("failed to read {file_var_name} at {path}"))?;
+            .with_context(|| format!("failed to read the file that {file_var_name} names"))?;
         let trimmed = contents.expose().trim();
         if trimmed.is_empty() {
             anyhow::bail!("{file_var_name} at {path} is empty");

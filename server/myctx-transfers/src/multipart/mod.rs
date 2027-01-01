@@ -96,28 +96,34 @@ impl FileTransfers {
         upload_store.accepts_uploads().then_some(upload_store)
     }
 
+    /// The person only gets to know that the settings changed. The log says what the administrator can put back.
     fn resume_session_upload(
         &self,
         session: &UploadSessionRow,
         require_writable_policy: bool,
     ) -> Result<ResumedUpload, UploadError> {
-        let Some(ref registry) = self.registry else {
-            return Err(UploadError::coded(
+        let settings_changed = |cause: &str| {
+            tracing::warn!(
+                upload_id = %session.id,
+                store = %session.store_name,
+                gen_id = %session.upload.gen_id,
+                cause,
+                "an upload cannot go on with the settings of its store"
+            );
+            UploadError::coded(
                 UploadErrorCode::GenerationRevoked,
-                "S3 store registry is not available for this upload session.",
-            ));
+                "The storage settings of the server changed, so this upload cannot go on. Start it again, or ask your administrator.",
+            )
         };
-        let Some(upload_store) = registry.multipart_upload_store(&session.store_name) else {
-            return Err(UploadError::coded(
-                UploadErrorCode::GenerationRevoked,
-                "Upload store is no longer configured on this server.",
-            ));
+        let Some(upload_store) = self
+            .registry
+            .as_ref()
+            .and_then(|registry| registry.multipart_upload_store(&session.store_name))
+        else {
+            return Err(settings_changed("the settings have no such store in S3"));
         };
         if require_writable_policy && !upload_store.accepts_uploads() {
-            return Err(UploadError::coded(
-                UploadErrorCode::GenerationRevoked,
-                "Upload store is read-only and cannot accept multipart writes.",
-            ));
+            return Err(settings_changed("the store is read-only now"));
         }
         upload_store
             .resume_upload(&session.upload)
@@ -126,9 +132,7 @@ impl FileTransfers {
                 ResumeUploadError::OtherStore
                 | ResumeUploadError::OtherPrefix
                 | ResumeUploadError::GenerationNotLoaded
-                | ResumeUploadError::OtherKey => {
-                    UploadError::coded(UploadErrorCode::GenerationRevoked, err.to_string())
-                }
+                | ResumeUploadError::OtherKey => settings_changed(&err.to_string()),
             })
     }
 

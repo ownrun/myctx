@@ -37,10 +37,10 @@ async fn models_need_no_token_and_status_counts_their_pieces() -> Result<()> {
         let all_failed = Some("2 embedding provider(s) failed the check");
         let checked = cli_with(db, &settings, &["embeddings", "check"], all_failed)?;
         ["default", "outside"].into_iter().for_each(|name| {
-            let failed =
-                format!("{name} FAILED failed to read the embedding token at /missing/{name}");
+            let failed = format!("{name} FAILED failed to read the file with the embedding token");
             assert!(checked.contains(&failed), "{checked}");
         });
+        assert!(!checked.contains("/missing/"), "{checked}");
         let both_say = |counts: &str| -> Result<()> {
             let status = cli_with(db, &[], &["embeddings", "models", "status"], None)?;
             assert_eq!(status.matches(counts).count(), 2, "{status}");

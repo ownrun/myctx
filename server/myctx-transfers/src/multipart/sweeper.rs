@@ -8,6 +8,7 @@ use myctx_types::{MultipartUploadStatus, UploadUuid};
 use sqlx::Row as _;
 
 use crate::FileTransfers;
+use crate::error::UploadError;
 use crate::multipart::types::{
     MultipartSweepStats, UploadSessionRow, load_completed_parts, parse_session_row, upload_lock,
 };
@@ -149,12 +150,15 @@ impl FileTransfers {
         let upload = match self.resume_session_upload(session, false) {
             Ok(upload) => upload,
             Err(err) => {
-                tracing::warn!(
-                    upload_id = %session.id,
-                    store = %session.store_name,
-                    error = %format!("{:#}", anyhow::Error::from(err)),
-                    "sweeper cannot finish an upload"
-                );
+                // `resume_session_upload` has logged the other causes.
+                if let UploadError::App(err) = err {
+                    tracing::warn!(
+                        upload_id = %session.id,
+                        store = %session.store_name,
+                        error = %format!("{:#}", anyhow::Error::from(err)),
+                        "sweeper cannot finish an upload"
+                    );
+                }
                 self.end_expired_completing_session(session.id, stats).await;
                 return;
             }

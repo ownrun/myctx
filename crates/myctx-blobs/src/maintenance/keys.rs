@@ -309,7 +309,7 @@ pub async fn rewrap_keys(
 ) -> Result<RewrappedKeys> {
     if options.store.encryption().recipient_policy != RecipientPolicy::PqRequired {
         anyhow::bail!(
-            "store {:?} has recipient_policy = \"legacy-read-only\" and cannot be rewrapped (migrate off legacy generations via rotate-gen)",
+            "store {:?} has recipient_policy = \"legacy-read-only\" and cannot be rewrapped. Move its files to another store with `myctx migrate-blobs`",
             options.store_name
         );
     }

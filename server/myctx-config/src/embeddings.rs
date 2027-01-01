@@ -52,7 +52,12 @@ pub(crate) fn embedding_profiles(
     }
     settings
         .into_iter()
-        .map(|(name, settings)| Ok((name, settings.load_provider()?)))
+        .map(|(name, settings)| {
+            let provider = settings
+                .load_provider()
+                .with_context(|| format!("invalid embedding profile {name}"))?;
+            Ok((name, provider))
+        })
         .collect()
 }
 
@@ -86,7 +91,7 @@ fn read_token(path: &Path) -> Result<EmbeddingToken> {
     read_secret_file(path)
         .map_err(anyhow::Error::from)
         .and_then(|token| Ok(EmbeddingToken::try_new(token.expose().trim().into())?))
-        .with_context(|| format!("failed to read the embedding token at {}", path.display()))
+        .context("failed to read the file with the embedding token")
 }
 
 fn token_file(setting: &str, path: String) -> Result<PathBuf> {

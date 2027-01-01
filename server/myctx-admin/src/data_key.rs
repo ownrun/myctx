@@ -193,7 +193,7 @@ pub(super) async fn key_for_upgrade(
     } else {
         None
     };
-    if let Some(file) = missing_main_key_file() {
+    if let Some(file) = missing_main_key_file()? {
         let path = file.display();
         anyhow::ensure!(
             present.is_none(),
