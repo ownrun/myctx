@@ -69,7 +69,7 @@ pub async fn set_triage_with_audit(
     tx.commit().await
 }
 
-/// The keys of records that are in the trash.
+/// The keys of records that are in the trash. To an assistant, these must look as if they do not exist.
 pub async fn deleted_imports_in_tx(
     tx: &mut UserTx,
     external_keys: &[String],

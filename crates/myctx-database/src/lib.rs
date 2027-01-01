@@ -16,7 +16,7 @@
 //!
 //! It logs what the answer of [`from_sqlx`] leaves out: that the database is down, which column cannot be read, or an
 //! error that has no answer of its own. It also logs a failure to undo, a request that cannot be done
-//! any more, and each entry of the log of sign-ins.
+//! any more, and each entry of the logs of sign-ins and of connected accounts.
 //!
 //! It promises that a disabled account gets no transaction, and that the next user of a connection has none of the
 //! rights of the last one.

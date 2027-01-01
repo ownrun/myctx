@@ -25,12 +25,12 @@ use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 use uuid::Uuid;
 
-use super::ConnectedAccountSyncEngine;
 use crate::crypto::LoginBinding;
 use crate::error::service_error;
 use crate::store::{
     ConnectedAccountRecord, get_user_connected_account, parse_connected_account_row,
 };
+use crate::sync::ConnectedAccountSyncEngine;
 
 /// What the console shows while the phone asks.
 pub struct PasswordRequest {
