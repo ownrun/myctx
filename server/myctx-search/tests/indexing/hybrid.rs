@@ -6,20 +6,23 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::{Json, Router, http::StatusCode, routing::post};
 use myctx_caller::Caller;
+use myctx_database::Database;
 use myctx_database::db::DbPools;
 use myctx_database::options::{DatabaseUrl, PoolOptions};
-use myctx_embeddings::{EmbeddingDimensions, EmbeddingProvider, Endpoint, ModelName};
-use myctx_search::Search;
-use myctx_search::documents::{
-    DocumentListRow, DocumentSortOrder, SearchDocumentsQuery, load_search_previews,
-    query_search_documents,
+use myctx_database::search::documents::{
+    DocumentListRow, SearchDocumentsQuery, load_search_previews,
 };
+use myctx_database::search::lists::RecordFilter;
+use myctx_embeddings::{EmbeddingDimensions, EmbeddingProvider, Endpoint, ModelName};
+use myctx_sealing::Keys;
+use myctx_search::Search;
+use myctx_search::documents::query_search_documents;
 use myctx_search::embeddings::run_indexer;
-use myctx_search::lists::RecordFilter;
 use myctx_search::options::{EmbeddingMode, SearchOptions};
 use myctx_test_database::enroll_embeddings;
 use myctx_types::{
-    AgentId, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber,
+    AgentId, DocumentSortOrder, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION,
+    PageNumber,
 };
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -30,6 +33,11 @@ use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
 use crate::{StoreFixture, protect, with_store};
+
+fn search_with(options: SearchOptions, pools: &DbPools) -> Search {
+    let database = Database::new(pools.clone(), Keys::default(), 3);
+    Search::new(Arc::new(options), database)
+}
 
 #[derive(Default)]
 struct EncoderGate {
@@ -161,7 +169,7 @@ async fn answer_without_transactions(env: &StoreFixture, gate: &EncoderGate) -> 
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn no_transaction_waits_for_the_provider() -> Result<()> {
     with_search(async |env, options, gate, _, _| {
-        let index = Search::new(Arc::new(options.clone()), env.pools.clone());
+        let index = search_with(options.clone(), &env.pools);
         let caller = console_caller(env);
         let search = query_search_documents(&index, &caller, search_query("eclipse", 9), 0..9);
         let (found, ended) = tokio::join!(search, answer_without_transactions(env, gate));
@@ -264,7 +272,7 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
     with_search(async |env, options, _, model, _| {
         let files @ [report, scan, name] = seed_files(env, model).await?;
         let ctx = console_caller(env);
-        let index = Search::new(Arc::new(options.clone()), env.pools.clone());
+        let index = search_with(options.clone(), &env.pools);
         let search = async |text: &str| {
             query_search_documents(&index, &ctx, search_query(text, 9), 0..9)
                 .await
@@ -430,7 +438,7 @@ async fn check_revocation(
     (article, retained): (Uuid, Uuid),
 ) -> Result<()> {
     let (agent, ctx) = assistant(env).await?;
-    let index = Search::new(Arc::new(options.clone()), env.pools.clone());
+    let index = search_with(options.clone(), &env.pools);
     let search = async |text: &str| {
         query_search_documents(&index, &ctx, search_query(text, 2), 0..2)
             .await
@@ -488,7 +496,7 @@ async fn check_search_timing(
         .with_writer(path.reopen()?)
         .finish();
     let hits = query_search_documents(
-        &Search::new(Arc::new(options.clone()), pools.clone()),
+        &search_with(options.clone(), pools),
         &console_caller(env),
         search_query(text, 1),
         0..1,
@@ -526,7 +534,7 @@ async fn check_search_timing(
         let mut keywords = options.clone();
         keywords.mode = EmbeddingMode::Off;
         let expected = query_search_documents(
-            &Search::new(Arc::new(keywords), pools.clone()),
+            &search_with(keywords, pools),
             &console_caller(env),
             search_query(text, 2),
             0..2,

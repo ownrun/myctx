@@ -6,7 +6,7 @@ runcmd:
   - |
     set -eu
     systemctl enable --now docker
-    ref=main
+    ref=v0.2.0
     work=$(mktemp -d /opt/myctx-installer.XXXXXXXX)
     curl -fsSL --retry 3 -o "$work/install.py" "https://raw.githubusercontent.com/ownrun/myctx/$ref/self-hosting/installer/install.py"
     python3 "$work/install.py" --ref "$ref" --directory /opt/myctx ctx.example.com --login auth.example.com --email alice@example.com
