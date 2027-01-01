@@ -4,10 +4,14 @@ use std::time::Duration;
 use myctx_blobs::multipart_uploads::FinishUploadOutcome;
 use myctx_caller::ServiceError;
 use myctx_database::transfers::multipart::complete::{Settled, Unpublished, settle_session};
-use myctx_database::transfers::multipart::{
-    UploadSession, find_abort_requested, find_stale_committed, find_stale_completing, load_parts,
+use myctx_database::transfers::multipart::sweep::{
+    abort_stale_reservations, claim_stale_completing, expire_completing_session,
+    expire_open_sessions, find_abort_requested, find_stale_committed, find_stale_completing,
+    postpone_abort, prune_ended_sessions,
 };
-use myctx_database::{RowEntityUuid, from_sqlx};
+use myctx_database::transfers::multipart::{
+    UploadSession, load_session_parts, note_session_aborted,
+};
 use myctx_types::{MultipartUploadStatus, UploadUuid};
 
 use crate::FileTransfers;
@@ -31,37 +35,13 @@ fn count_or_warn(upload_id: UploadUuid, saved: Result<bool, ServiceError>) -> u6
 impl FileTransfers {
     /// 6. Run one complete pass of the 6-state multipart upload sweeper / reconciler.
     pub async fn run_sweeper_once(&self) -> Result<MultipartSweepStats, ServiceError> {
-        let mut stats = MultipartSweepStats::default();
-
-        // 1. Stale `initializing` (> 15m): no s3_upload_id stored -> `aborted`, clear encrypted_dek.
-        let init_res = sqlx::query(
-            "UPDATE mcp.blob_uploads
-             SET status = 'aborted',
-                 encrypted_dek = NULL,
-                 updated_at = now()
-             WHERE status = 'initializing'
-               AND updated_at < now() - interval '15 minutes'",
-        )
-        .execute(self.pools.system())
-        .await
-        .map_err(from_sqlx)?;
-        stats.initializing_aborted = init_res.rows_affected();
-
-        // 2. Expired `open` (`expires_at < now()`): `open -> abort_requested`, clearing nullable lease columns.
-        let open_res = sqlx::query(
-            "UPDATE mcp.blob_uploads
-             SET status = 'abort_requested',
-                 in_flight_part = NULL,
-                 in_flight_attempt_id = NULL,
-                 in_flight_until = NULL,
-                 updated_at = now()
-             WHERE status = 'open'
-               AND expires_at < now()",
-        )
-        .execute(self.pools.system())
-        .await
-        .map_err(from_sqlx)?;
-        stats.open_expired = open_res.rows_affected();
+        let mut stats = MultipartSweepStats {
+            // 1. Stale `initializing` (> 15m): no s3_upload_id stored -> `aborted`, clear encrypted_dek.
+            initializing_aborted: abort_stale_reservations(&self.pools).await?,
+            // 2. Expired `open` (`expires_at < now()`): `open -> abort_requested`, clearing nullable lease columns.
+            open_expired: expire_open_sessions(&self.pools).await?,
+            ..Default::default()
+        };
 
         // 3. Stalled `completing` (> 15m): reconcile via CompleteMultipartUpload + authenticated 160B footer.
         //    One that is still uncertain and has expired -> `abort_requested`.
@@ -76,15 +56,7 @@ impl FileTransfers {
         self.sweep_abort_requested_sessions(&mut stats).await?;
 
         // 6. Terminal pruning: delete `published` and `aborted` rows older than 7 days.
-        let prune_res = sqlx::query(
-            "DELETE FROM mcp.blob_uploads
-             WHERE status IN ('published', 'aborted')
-               AND updated_at < now() - interval '7 days'",
-        )
-        .execute(self.pools.system())
-        .await
-        .map_err(from_sqlx)?;
-        stats.terminal_pruned = prune_res.rows_affected();
+        stats.terminal_pruned = prune_ended_sessions(&self.pools).await?;
 
         Ok(stats)
     }
@@ -110,33 +82,13 @@ impl FileTransfers {
     ) {
         // Claim this stalled `completing` row before calling S3 so concurrent sweepers or
         // client retries cannot race on CompleteMultipartUpload -> NoSuchUpload -> abort.
-        let claimed: Option<UploadUuid> = match sqlx::query(
-            "UPDATE mcp.blob_uploads
-             SET updated_at = now()
-             WHERE id = $1
-               AND status = 'completing'
-               AND updated_at < now() - interval '15 minutes'
-             RETURNING id",
-        )
-        .bind(session.id.as_uuid())
-        .fetch_optional(self.pools.system())
-        .await
-        {
-            Ok(Some(row)) => match row.entity_uuid("id") {
-                Ok(id) => Some(id),
-                Err(err) => {
-                    tracing::warn!(upload_id = %session.id, error = %format!("{:#}", anyhow::Error::from(err)), "sweeper decoded invalid upload_id");
-                    return;
-                }
-            },
-            Ok(None) => None,
+        match claim_stale_completing(&self.pools, session.id).await {
+            Ok(true) => {}
+            Ok(false) => return,
             Err(err) => {
                 tracing::warn!(upload_id = %session.id, error = %format!("{:#}", anyhow::Error::from(err)), "sweeper failed claiming completing row");
                 return;
             }
-        };
-        if claimed.is_none() {
-            return;
         }
 
         let upload = match self.resume_session_upload(session, false) {
@@ -155,7 +107,7 @@ impl FileTransfers {
                 return;
             }
         };
-        let parts = match load_parts(self.pools.system(), session.id)
+        let parts = match load_session_parts(&self.pools, session.id)
             .await
             .and_then(completed_parts)
         {
@@ -199,17 +151,7 @@ impl FileTransfers {
         upload_id: UploadUuid,
         stats: &mut MultipartSweepStats,
     ) {
-        let updated = sqlx::query(
-            "UPDATE mcp.blob_uploads
-             SET status = 'abort_requested',
-                 updated_at = now()
-             WHERE id = $1 AND status = 'completing' AND expires_at < now()",
-        )
-        .bind(upload_id.as_uuid())
-        .execute(self.pools.system())
-        .await
-        .map(|done| done.rows_affected() > 0)
-        .map_err(from_sqlx);
+        let updated = expire_completing_session(&self.pools, upload_id).await;
         stats.completing_aborted += count_or_warn(upload_id, updated);
     }
 
@@ -255,13 +197,7 @@ impl FileTransfers {
         for session in sessions {
             let session = session?;
             // One that cannot be cleaned up now goes to the end of the line.
-            sqlx::query(
-                "UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = $1 AND status = 'abort_requested'",
-            )
-            .bind(session.id.as_uuid())
-            .execute(self.pools.system())
-            .await
-            .map_err(from_sqlx)?;
+            postpone_abort(&self.pools, session.id).await?;
             self.cleanup_single_abort_requested_session(&session, stats)
                 .await;
         }
@@ -350,18 +286,8 @@ impl FileTransfers {
         }
 
         // Step 5c: Cleanup succeeded -> mark terminal `aborted` and clear `encrypted_dek`.
-        match sqlx::query(
-            "UPDATE mcp.blob_uploads
-             SET status = 'aborted',
-                 encrypted_dek = NULL,
-                 updated_at = now()
-             WHERE id = $1 AND status = 'abort_requested'",
-        )
-        .bind(session.id.as_uuid())
-        .execute(self.pools.system())
-        .await
-        {
-            Ok(r) => stats.abort_requested_finalized += r.rows_affected(),
+        match note_session_aborted(&self.pools, session.id).await {
+            Ok(aborted) => stats.abort_requested_finalized += u64::from(aborted),
             Err(err) => {
                 tracing::warn!(
                     upload_id = %session.id,
