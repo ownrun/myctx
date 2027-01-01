@@ -87,11 +87,12 @@ impl FeedHeaderCache {
             .entries
             .iter()
             .filter(|(key, _)| owner.is_none_or(|owner| key.owner_user_id == owner))
-            .map(|(key, entry)| (entry.last_used_seq, key.clone()))
             .collect();
         let excess = (entries.len() + 1).saturating_sub(max);
-        entries.sort_by_key(|(last_used, _)| *last_used);
-        entries.iter().take(excess).for_each(|(_, key)| {
+        entries.sort_by_key(|(_, entry)| entry.last_used_seq);
+        let oldest = entries.into_iter().take(excess);
+        let oldest: Vec<_> = oldest.map(|(key, _)| key.clone()).collect();
+        oldest.iter().for_each(|key| {
             self.entries.remove(key);
         });
     }
