@@ -254,6 +254,24 @@ pub async fn serve(
                 );
             }
         });
+    let app = build_app(ServerComponents {
+        config: runtime.config.clone(),
+        database: runtime.database.clone(),
+        pools: runtime.pools.clone(),
+        keys: runtime.keys.clone(),
+        oauth: runtime.oauth.clone(),
+        transfers: runtime.transfers.clone(),
+        connected_accounts: runtime
+            .sync
+            .clone()
+            .map(|sync| ConnectedAccountsHandle { sync }),
+    })?;
+    let bind_addr = runtime.config.server.bind_addr;
+    let listener = tokio::net::TcpListener::bind(bind_addr)
+        .await
+        .with_context(|| format!("failed to bind TCP listener on {bind_addr}"))?;
+
+    // After everything that can fail. A sync that is cut off keeps its claim for minutes.
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut jobs = if with_worker {
         runtime.spawn_jobs(&shutdown_rx)
@@ -263,43 +281,17 @@ pub async fn serve(
         );
         JoinSet::new()
     };
-    let Runtime {
-        config,
-        database,
-        pools,
-        keys,
-        enabled_users,
-        oauth,
-        transfers,
-        sync,
-    } = runtime;
 
-    let connectors_enabled = sync.is_some();
-    let app = build_app(ServerComponents {
-        config: config.clone(),
-        database,
-        pools: pools.clone(),
-        keys,
-        oauth,
-        transfers,
-        connected_accounts: sync.clone().map(|sync| ConnectedAccountsHandle { sync }),
-    })?;
-
-    let bind_addr = config.server.bind_addr;
-    let listener = tokio::net::TcpListener::bind(bind_addr)
-        .await
-        .with_context(|| format!("failed to bind TCP listener on {bind_addr}"))?;
-
-    if enabled_users.is_empty() {
-        tracing::info!(hint = %format_zero_users_hint(&config), "starting with zero registered users");
+    if runtime.enabled_users.is_empty() {
+        tracing::info!(hint = %format_zero_users_hint(&runtime.config), "starting with zero registered users");
     }
 
     tracing::info!(
         bind_addr = %bind_addr,
-        public_base_url = %config.server.public_base_url_trimmed(),
-        external_as_issuer = %config.auth.external_as.issuer,
-        enabled_users = enabled_users.len(),
-        connectors_enabled,
+        public_base_url = %runtime.config.server.public_base_url_trimmed(),
+        external_as_issuer = %runtime.config.auth.external_as.issuer,
+        enabled_users = runtime.enabled_users.len(),
+        connectors_enabled = runtime.sync.is_some(),
         "myctx listening"
     );
 
@@ -313,12 +305,12 @@ pub async fn serve(
 
     shutdown_tx.send_replace(true);
     finish_jobs(jobs).await;
-    if let Some(sync) = sync {
+    if let Some(sync) = &runtime.sync {
         sync.give_back_claims().await;
     }
 
     tracing::info!("draining database pools");
-    pools.close().await;
+    runtime.pools.close().await;
     served.context("HTTP server exited with error")?;
     outcome
 }

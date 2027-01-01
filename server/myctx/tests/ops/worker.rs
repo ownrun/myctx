@@ -189,6 +189,33 @@ async fn background_jobs_run_only_where_requested() -> Result<()> {
     .await
 }
 
+/// A job that is cut off at the start can hold a mailbox for minutes.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn the_server_looks_at_its_jobs_only_after_it_has_the_port() -> Result<()> {
+    isolated(async |db| {
+        let url = db.prepare().await?;
+        let dir = TestTempDir::new("cli-worker")?;
+        let taken = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let address = taken.local_addr()?.to_string();
+        let config = server_config(dir.path(), &url).replace("127.0.0.1:0", &address);
+        let refused = Command::new(env!("CARGO_BIN_EXE_myctx"))
+            .env_clear()
+            .env("MYCTX_CONFIG_TOML", config)
+            .current_dir(dir.path())
+            .arg("serve")
+            .output()
+            .await?;
+        assert!(!refused.status.success());
+        let error = String::from_utf8(refused.stderr)?;
+        assert!(error.contains("failed to bind"), "{error}");
+        let log = String::from_utf8(refused.stdout)?;
+        assert!(!log.contains("background jobs"), "{log}");
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
 async fn the_server_waits_for_the_migrated_database_only_if_asked() -> Result<()> {
