@@ -84,7 +84,7 @@ pub async fn qualify_s3_store(
                     .put_object(
                         &cas_key,
                         Bytes::from_static(b"stale-cas"),
-                        PutCondition::IfUnchanged(stale_etag),
+                        PutCondition::IfUnchanged(stale_etag.clone()),
                     )
                     .await
                     .err()
@@ -156,7 +156,7 @@ pub async fn qualify_s3_store(
 
         // 6. GetObject Range + stale If-Match -> 412
         let get_stale = client
-            .get_range(&cas_key, digits(0, 3), Some(stale_etag))
+            .get_range(&cas_key, digits(0, 3), Some(&stale_etag))
             .await
             .err()
             .context("qualification: provider ignored stale If-Match on GetObject!")?;
