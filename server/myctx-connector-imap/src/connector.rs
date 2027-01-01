@@ -10,9 +10,9 @@ use myctx_connector_api::{
 };
 use myctx_email::{Email, Headers};
 use myctx_types::{
-    BoxFuture, ConnectedAccountUuid, ConnectorKind, ExternalKey, ImapFolder, ImapMessageFetchRef,
-    ImapUid, ImapUidValidity, MailAddress, MailLogin, MailSettings, MoveAction, SyncPart,
-    ValidationError,
+    BoxFuture, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, ExternalKey, ImapFolder,
+    ImapMessageFetchRef, ImapUid, ImapUidValidity, MailAddress, MailLogin, MailSettings,
+    MoveAction, SyncPart, ValidationError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -111,17 +111,7 @@ impl Connector for MailConnector {
                 .transport
                 .test_and_list_folders(&settings, &login, hosts)
                 .await
-                .map_err(|err| {
-                    let text = format!("IMAP test failed for {:?}: {err}", connection.name);
-                    let reason = match err {
-                        ConnectorError::Unavailable(failure) => failure.reason,
-                        _ => Reason::Other,
-                    };
-                    ConnectorError::Unavailable(Failure {
-                        reason,
-                        error: anyhow::Error::msg(text),
-                    })
-                })?;
+                .map_err(|err| failed_test(connection.name, err))?;
             Ok(Tested {
                 noted: Map::from_iter([("folder_count".to_owned(), folders.len().into())]),
                 folders: Some(folders),
@@ -818,6 +808,19 @@ fn preview_of(
 fn read(raw: &[u8]) -> Result<Email<'_>, ConnectorError> {
     Email::parse(raw).ok_or_else(|| {
         ConnectorError::WrongFile("Unable to parse RFC 5322 email message.".to_owned())
+    })
+}
+
+/// The person reads only the text. The log also has the causes.
+fn failed_test(name: &ConnectedAccountName, err: ConnectorError) -> ConnectorError {
+    let text = format!("IMAP test failed for {name:?}: {err}");
+    let (reason, error) = match err {
+        ConnectorError::Unavailable(failure) => (failure.reason, failure.error),
+        other => (Reason::Other, other.into()),
+    };
+    ConnectorError::Unavailable(Failure {
+        reason,
+        error: error.context(text),
     })
 }
 

@@ -1,7 +1,8 @@
 use anyhow::Result;
 use myctx_connector_api::Limits;
 use myctx_net_guard::Host;
-use myctx_types::{ConnectedAccountName, ImapUid, ImapUidValidity};
+use myctx_types::{ImapUid, ImapUidValidity};
+use rstest::rstest;
 
 use super::*;
 use crate::{
@@ -421,6 +422,45 @@ fn a_mail_of_a_thread_has_the_same_keys_without_its_text() -> Result<()> {
     assert!(
         matches!(unknown, Err(ConnectorError::Invalid(_))),
         "{unknown:?}"
+    );
+    Ok(())
+}
+
+#[rstest]
+#[case::unavailable(
+    ConnectorError::Unavailable(Failure {
+        reason: Reason::Tls,
+        error: anyhow::Error::msg("unknown issuer").context("TLS handshake failed"),
+    }),
+    Reason::Tls,
+    "TLS handshake failed",
+    "unknown issuer"
+)]
+#[case::other(
+    anyhow::Error::msg("broken pipe").context("no list").into(),
+    Reason::Other,
+    "no list",
+    "broken pipe"
+)]
+fn a_failed_test_keeps_its_cause_for_the_log(
+    #[case] err: ConnectorError,
+    #[case] reason: Reason,
+    #[case] shown: &str,
+    #[case] cause: &str,
+) -> Result<()> {
+    let name = ConnectedAccountName::try_new("Home")?;
+    let ConnectorError::Unavailable(failed) = failed_test(&name, err) else {
+        anyhow::bail!("another kind of error");
+    };
+    assert_eq!(failed.reason, reason);
+    assert_eq!(
+        failed.to_string(),
+        format!("IMAP test failed for {name:?}: {shown}")
+    );
+    // The cause comes after the text, which already says what failed.
+    assert_eq!(
+        format!("{:#}", failed.error),
+        format!("IMAP test failed for {name:?}: {shown}: {shown}: {cause}")
     );
     Ok(())
 }
