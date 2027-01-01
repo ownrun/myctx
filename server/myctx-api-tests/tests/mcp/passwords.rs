@@ -17,7 +17,8 @@ use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 
 use crate::connected_account_costs::listen;
-use crate::imports::{mail_payload, paperless_payload};
+use crate::imports::{mail, mail_payload, paperless_payload};
+use crate::mail_changes::entries;
 
 /// Without a secret, the saved key stays.
 fn vault(email: &str, client_secret: &str) -> Value {
@@ -382,6 +383,20 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
         env.tool_err(&jwt, "manage_connected_account", args, "INVALID_INPUT")
             .await?;
     }
+    // It has no mails to move and no place for a draft.
+    let id = json_str(&created["connected_account"], "id")?;
+    let archive = json!({ "action": "archive", "items": [mail(id, 203)], "reason": "test" });
+    let draft = json!({
+        "account_id": id, "to": ["bob@example.com"], "subject": "Hello", "text": "Hello", "reason": "test"
+    });
+    for (tool, args, text) in [
+        ("manage_mail", archive, "Only mails can move to the archive"),
+        ("save_mail_draft", draft, "cannot save a draft"),
+    ] {
+        let refused = env.tool_err(&jwt, tool, args, "INVALID_INPUT").await?;
+        assert!(refused.to_string().contains(text), "{tool}: {refused}");
+    }
+    assert_eq!(entries(&alice).await?, Vec::<Value>::new());
     assert_eq!(PHONE_POLLS.load(Ordering::Relaxed), polls);
 
     // The list of a paused connected account is left out.
