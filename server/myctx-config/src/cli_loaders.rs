@@ -139,7 +139,7 @@ impl Config {
     pub fn load_embeddings_only() -> Result<EmbeddingsConfig> {
         refuse_old_variables()?;
         let config = Self::read_config_toml().context(
-            "this command needs [embeddings] from config.toml. If the database owner cannot read the file, mount it into the container or put its text into MYCTX_CONFIG_TOML",
+            "this command needs [embeddings] from config.toml. If the database owner cannot read the file, mount it into the container or put its text into MYCTX_CONFIG_TOML and remove MYCTX_CONFIG",
         )?;
         let raw: RawEmbeddingsOnlyConfig = crate::parse_toml(&config.contents)
             .with_context(|| format!("failed to parse [embeddings] from {}", config.source))?;

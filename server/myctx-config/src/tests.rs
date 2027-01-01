@@ -552,6 +552,11 @@ fn config_path_resolution_uses_only_myctx_config() {
     );
     assert_eq!(chosen("MYCTX_CONFIG", " "), None);
     assert_eq!(chosen("MYCTX_MCP_CONFIG", "/legacy/mcp.toml"), None);
+    assert_eq!(or_default_path(None), "/etc/myctx/config.toml");
+    assert_eq!(
+        or_default_path(Some("/custom/config.toml".into())),
+        "/custom/config.toml"
+    );
 }
 
 #[test]

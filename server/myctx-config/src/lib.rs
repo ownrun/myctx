@@ -75,8 +75,12 @@ pub const DEFAULT_CONFIG_PATH: &str = "/etc/myctx/config.toml";
 /// Resolve the active configuration file path (`MYCTX_CONFIG`, falling back to
 /// `/etc/myctx/config.toml`).
 pub fn resolve_config_path() -> String {
-    chosen_config_path(|var| std::env::var(var).ok())
-        .unwrap_or_else(|| DEFAULT_CONFIG_PATH.to_owned())
+    or_default_path(chosen_config_path(|var| std::env::var(var).ok()))
+}
+
+/// Our image sets no path and depends on this one.
+fn or_default_path(chosen: Option<String>) -> String {
+    chosen.unwrap_or_else(|| DEFAULT_CONFIG_PATH.to_owned())
 }
 
 /// The path in `MYCTX_CONFIG`. Compose sets a variable without a value to an empty one.
@@ -314,7 +318,7 @@ impl Config {
             }),
             Err(std::env::VarError::NotUnicode(_)) => Err(ConfigReadError::NonUnicodeInline),
             Err(std::env::VarError::NotPresent) => {
-                let path = chosen_path.unwrap_or_else(|| DEFAULT_CONFIG_PATH.to_owned());
+                let path = or_default_path(chosen_path);
                 ConfigToml::read(&path).map_err(|source| ConfigReadError::File { path, source })
             }
         }
