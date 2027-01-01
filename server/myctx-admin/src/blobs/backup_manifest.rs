@@ -476,9 +476,14 @@ pub fn cmd_backup_manifest(args: BackupManifestArgs) -> Result<()> {
             "backup-manifest needs a file to back up. Save MYCTX_CONFIG_TOML to a private file and pass its path with --config"
         );
     }
-    let config_path = args
-        .config
-        .unwrap_or_else(|| PathBuf::from(resolve_config_path()));
+    let config_path = match args.config {
+        Some(path) => path,
+        None => resolve_config_path()
+            .context(
+                "backup-manifest needs the path of the settings, in MYCTX_CONFIG or with --config",
+            )?
+            .into(),
+    };
     let manifest = build_backup_manifest(&config_path)?;
     if args.null {
         let stdout = std::io::stdout();

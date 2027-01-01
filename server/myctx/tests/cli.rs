@@ -219,16 +219,29 @@ fn a_crash_cannot_dump_the_memory() -> Result<()> {
 #[test]
 fn backup_manifest_needs_a_configuration_file() -> Result<()> {
     let dir = TestTempDir::new("cli-manifest")?;
-    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
-        .env_clear()
-        .env("MYCTX_CONFIG_TOML", "[server]")
-        .current_dir(dir.path())
-        .arg("backup-manifest")
-        .output()?;
-    let stderr = String::from_utf8(output.stderr)?;
-    assert!(!output.status.success());
-    assert!(stderr.contains("--config"), "{stderr}");
-    Ok(())
+    let settings = "[auth]\nclient_secret = \"DEMO\"";
+    // The second one has the settings where their path belongs.
+    [
+        ("MYCTX_CONFIG_TOML", "needs a file to back up"),
+        ("MYCTX_CONFIG", "is not the path of a file"),
+    ]
+    .into_iter()
+    .try_for_each(|(variable, reason)| {
+        let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+            .env_clear()
+            .env(variable, settings)
+            .current_dir(dir.path())
+            .arg("backup-manifest")
+            .output()?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert!(!output.status.success());
+        assert!(
+            stderr.contains(reason) && stderr.contains("--config"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("DEMO"), "{stderr}");
+        Ok(())
+    })
 }
 
 #[test]
