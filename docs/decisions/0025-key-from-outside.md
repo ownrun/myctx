@@ -176,6 +176,14 @@ sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 - **In containers** it is `0.0.0.0:8091`, and Docker publishes it only on `127.0.0.1` of the host.
 - **`--main-key-file` is the other way,** for example for systemd credentials, also from a TPM. Then myctx does not wait. Commands such as `myctx doctor` have only this option, also with `/dev/stdin`. myctx only reads the file and never deletes it.
 
+**myctx never keeps the main key, so the two ways differ after a crash or a restart:**
+
+| The key comes | After a crash or a restart | Protects |
+| --- | --- | --- |
+| To `unlock_listen` | myctx waits until somebody sends it again | A stolen disk and a stolen server |
+| From systemd with a TPM | systemd gives it to the new process, nobody has to do anything | A stolen disk, but not a stolen server, because the TPM is in it |
+| From systemd without a TPM, or any file on the same disk | The same | Only a copy of the config, because the key is on the disk too |
+
 **The health check and `backup-manifest` need no main key.** They use only settings that are not encrypted.
 
 ### 2.3 What happens at the start
