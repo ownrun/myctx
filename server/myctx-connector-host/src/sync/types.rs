@@ -3,6 +3,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_connector_api::{DocumentDetails, Preview};
+use myctx_database::connected_accounts::audit::ConnectedAccountAuditActor;
 use myctx_database::records::imports::ImportLink;
 use myctx_types::{
     AuditReason, ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind,
@@ -11,8 +12,7 @@ use myctx_types::{
 pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
 use serde::Serialize;
 
-use super::ConnectedAccountSyncEngine;
-use crate::store::ConnectedAccountAuditActor;
+use crate::sync::ConnectedAccountSyncEngine;
 
 /// Runtime handle to enabled connected account services (sync engine).
 #[derive(Clone)]

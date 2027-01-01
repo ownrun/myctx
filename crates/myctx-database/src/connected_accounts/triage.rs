@@ -1,17 +1,18 @@
+//! Items of other systems that a person hid, and those whose record is in the trash.
+
 use std::collections::HashSet;
 
 use myctx_caller::{AuthUser, Caller, ServiceError};
-use myctx_connector_api::ConnectorError;
-use myctx_database::db::DbPools;
-use myctx_database::from_sqlx;
-use myctx_database::tx::UserTx;
 use myctx_types::{ConnectedAccountUuid, ExternalKey};
 use sqlx::Row;
 
-use super::audit::{ConnectedAccountAuditAction, ConnectedAccountAuditMeta};
-use super::crud::insert_connected_account_audit_in_tx;
-use super::types::ConnectedAccountOwner;
-use crate::error::service_error;
+use crate::connected_accounts::audit::{
+    ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
+    insert_connected_account_audit_in_tx,
+};
+use crate::db::DbPools;
+use crate::from_sqlx;
+use crate::tx::UserTx;
 
 const DISMISS_TRIAGE_SQL: &str =
     "INSERT INTO ingest.email_triage (connected_account_id, external_key, owner_user_id)
@@ -68,19 +69,7 @@ pub async fn set_triage_with_audit(
     tx.commit().await
 }
 
-/// For an assistant, an item whose record is in the trash is an item that never existed.
-pub async fn refuse_deleted_in_tx(
-    tx: &mut UserTx,
-    external_keys: &[String],
-) -> Result<(), ServiceError> {
-    if deleted_imports_in_tx(tx, external_keys).await?.is_empty() {
-        Ok(())
-    } else {
-        Err(service_error(ConnectorError::NotFound))
-    }
-}
-
-/// The keys of records that are in the trash.
+/// The keys of records that are in the trash. To an assistant, these must look as if they do not exist.
 pub async fn deleted_imports_in_tx(
     tx: &mut UserTx,
     external_keys: &[String],
@@ -120,7 +109,7 @@ pub struct KnownKeys {
     pub deleted: HashSet<String>,
 }
 
-/// Look up all keys in a single query.
+/// Look up all keys in a single query. An assistant must not hear which ones are `deleted`.
 pub async fn list_known_keys(
     pools: &DbPools,
     caller: &Caller,

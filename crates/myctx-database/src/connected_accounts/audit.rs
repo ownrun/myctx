@@ -1,12 +1,29 @@
-use myctx_caller::{Caller, ServiceError};
-use myctx_database::from_sqlx;
-use myctx_database::tx::UserTx;
-use myctx_types::{AUDIT_ACTOR_UI, ConnectedAccountUuid, UserId};
+//! The log of connected accounts.
 
-use crate::Connections;
+use myctx_caller::{AuthUser, Caller, ServiceError};
+use myctx_types::{AUDIT_ACTOR_UI, ConnectedAccountUuid, UserId, Username};
+
+use crate::tx::UserTx;
+use crate::{Database, from_sqlx};
 
 pub const AUDIT_ACTOR_SCHEDULER: &str = "sync-scheduler";
 pub const AUDIT_ACTOR_CLI: &str = "sync-cli";
+
+/// A connected account belongs to an immutable user ID. Audit records also carry the current username.
+#[derive(Clone, Copy)]
+pub struct ConnectedAccountOwner<'a> {
+    pub id: UserId,
+    pub username: &'a Username,
+}
+
+impl<'a> From<&'a AuthUser> for ConnectedAccountOwner<'a> {
+    fn from(auth: &'a AuthUser) -> Self {
+        Self {
+            id: auth.caller.user_id(),
+            username: &auth.db_role,
+        }
+    }
+}
 
 /// Typed audit event actions persisted in `ingest.audit_log.action`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,7 +162,7 @@ async fn insert_audit_row(
 
 /// Append a row to `ingest.audit_log` inside an existing PostgreSQL transaction so state
 /// mutations and security audit records commit or roll back atomically.
-pub async fn insert_audit_event_in_tx(
+async fn insert_audit_event_in_tx(
     tx: &mut UserTx,
     event: &AuditEvent<'_>,
 ) -> Result<(), ServiceError> {
@@ -154,10 +171,43 @@ pub async fn insert_audit_event_in_tx(
     insert_audit_row(tx, event, details).await
 }
 
+pub async fn insert_connected_account_audit_in_tx(
+    tx: &mut UserTx,
+    owner: ConnectedAccountOwner<'_>,
+    connected_account_id: ConnectedAccountUuid,
+    action: ConnectedAccountAuditAction,
+    audit_meta: ConnectedAccountAuditMeta<'_>,
+    details: serde_json::Value,
+) -> Result<(), ServiceError> {
+    insert_audit_event_in_tx(
+        tx,
+        &AuditEvent {
+            owner_user_id: Some(owner.id),
+            owner_role: owner.username.as_str(),
+            connected_account_id: Some(connected_account_id),
+            action,
+            actor: audit_meta.actor,
+            auth_key_id: audit_meta.auth_key_id,
+            session_jti: audit_meta.session_jti,
+            enc_key_id: if matches!(
+                action,
+                ConnectedAccountAuditAction::ConnectedAccountCreated
+                    | ConnectedAccountAuditAction::ConnectedAccountUpdated
+            ) {
+                audit_meta.enc_key_id
+            } else {
+                None
+            },
+            details,
+        },
+    )
+    .await
+}
+
 /// Emit a structured `tracing::info!(audit = true, ...)` log and append a row to `ingest.audit_log`.
 /// Never breaks auth or sync on DB write failures (logs a warning instead).
 pub async fn insert_audit_event(
-    Connections { pools, .. }: &Connections,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     event: &AuditEvent<'_>,
 ) {

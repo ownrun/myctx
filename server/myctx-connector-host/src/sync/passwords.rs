@@ -7,6 +7,10 @@ use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_api::{
     Answer, Login, PasswordItem, PasswordList, Passwords, Revealed, SignIn, WantedSecret,
 };
+use myctx_database::connected_accounts::audit::{
+    ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
+    insert_connected_account_audit_in_tx,
+};
 use myctx_database::records::texts::RowSealed as _;
 use myctx_database::tx::UserTx;
 use myctx_database::{RowTimestamp as _, from_sqlx};
@@ -21,14 +25,12 @@ use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 use uuid::Uuid;
 
-use super::ConnectedAccountSyncEngine;
 use crate::crypto::LoginBinding;
 use crate::error::service_error;
 use crate::store::{
-    ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
-    ConnectedAccountRecord, get_user_connected_account, insert_connected_account_audit_in_tx,
-    parse_connected_account_row,
+    ConnectedAccountRecord, get_user_connected_account, parse_connected_account_row,
 };
+use crate::sync::ConnectedAccountSyncEngine;
 
 /// What the console shows while the phone asks.
 pub struct PasswordRequest {

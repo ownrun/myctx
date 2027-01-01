@@ -25,10 +25,7 @@ use myctx_database::db::DbPools;
 use myctx_sealing::Keys;
 use myctx_types::ConnectorKind;
 use serde_json::Value;
-pub use store::{
-    ConnectedAccountAuditAction, ConnectedAccountAuditActor, ConnectedAccountAuditMeta,
-    ConnectedAccountRecord, LoginChange,
-};
+pub use store::{ConnectedAccountRecord, LoginChange};
 pub use sync::{
     ConnectedAccountImportStats, ConnectedAccountImportedEmailSummary, ConnectedAccountSyncEngine,
     ConnectedAccountsHandle, EmailFeedConnectedAccountStatus, EmailFeedCounts, EmailFeedHit,

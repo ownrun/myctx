@@ -12,8 +12,7 @@ use myctx_connector_api::{
     Settings, Tested, Wish, Wording,
 };
 use myctx_connector_host::store::{
-    ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountChange,
-    ConnectedAccountRecord, LoginChange, get_user_connected_account,
+    ConnectedAccountChange, ConnectedAccountRecord, LoginChange, get_user_connected_account,
 };
 use myctx_connector_host::sync::{ImportOptions, ImportRequest, NoPage};
 use myctx_connector_host::{
@@ -21,6 +20,9 @@ use myctx_connector_host::{
     SyncAuditContext,
 };
 use myctx_database::Database;
+use myctx_database::connected_accounts::audit::{
+    ConnectedAccountAuditActor, ConnectedAccountAuditMeta,
+};
 use myctx_server::options::sync_options;
 use myctx_test_server::fixtures::TestServer;
 use myctx_types::{

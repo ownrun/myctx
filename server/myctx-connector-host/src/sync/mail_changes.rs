@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_api::{ConnectorError, ItemRef, MailToFind, MailToMove, Moved, PlannedMove};
+use myctx_database::connected_accounts::triage::deleted_imports_in_tx;
 use myctx_types::{
     CallUuid, ConnectedAccountItem, ConnectedAccountUuid, ExternalKey, MailAction, MailChangeState,
     MailChangeUuid, MoveAction,
@@ -16,7 +17,7 @@ use tracing::Instrument as _;
 use crate::error::service_error;
 use crate::store::{
     ArchivedMail, MailChange, MovedMail, archived_mails, begin_mail_changes, check_mail_change,
-    deleted_imports_in_tx, end_mail_changes, mails_to_move_back,
+    end_mail_changes, mails_to_move_back,
 };
 use crate::sync::import::require_original_in_tx;
 use crate::sync::item::{name_item, open_items_of_one_account};

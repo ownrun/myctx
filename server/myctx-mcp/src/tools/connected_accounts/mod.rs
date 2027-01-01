@@ -2,10 +2,7 @@ mod mail;
 mod paperless;
 
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_connector_host::store::{
-    AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditActor, ConnectedAccountAuditMeta,
-    get_user_connected_account, insert_audit_event,
-};
+use myctx_connector_host::store::get_user_connected_account;
 use myctx_connector_host::sync::{
     DraftFor, ImportOptions, ImportOutcome, ImportRequest, NewDraft, NoPage, TestFailure,
     account_of_item,
@@ -15,6 +12,10 @@ use myctx_connector_host::{
     EmailFeedRequest, SyncAuditContext,
 };
 use myctx_database::connected_accounts::assistants::{MyAccount, SeesNoAccounts, my_accounts};
+use myctx_database::connected_accounts::audit::{
+    AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditActor, ConnectedAccountAuditMeta,
+    insert_audit_event,
+};
 use myctx_database::connected_accounts::drafts::ConnectedAccountDraft;
 use myctx_database::records::imports::ImportLink;
 use myctx_types::{
@@ -616,7 +617,7 @@ async fn manage_connected_account_setup_link(
 
     let (token, expires_at) = draft.mint(&deps.database, &auth.caller).await?;
     insert_audit_event(
-        &deps.connections,
+        &deps.database,
         &auth
             .caller
             .with_reason("Create connected account setup link"),

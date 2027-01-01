@@ -2,14 +2,16 @@ use std::collections::HashSet;
 
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_api::{Settings, Tested};
+use myctx_database::connected_accounts::audit::{
+    AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
+    insert_audit_event,
+};
+use myctx_database::connected_accounts::triage::set_triage_with_audit;
 use myctx_database::from_sqlx;
 use myctx_types::{ConnectedAccountItem, ConnectedAccountUuid, ConnectorKind, ExternalKey};
 
 use crate::error::service_error;
-use crate::store::{
-    self, AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditMeta,
-    ConnectedAccountChange, ConnectedAccountOwner, ConnectedAccountRecord,
-};
+use crate::store::{self, ConnectedAccountChange, ConnectedAccountRecord};
 use crate::sync::feed::{classify_email_status, resolve_email_statuses};
 use crate::sync::item::open_items_of_one_account;
 use crate::sync::{ConnectedAccountSyncEngine, EmailImportStatus, items_of};
@@ -159,8 +161,8 @@ impl ConnectedAccountSyncEngine {
             .unwrap_or_default();
         details.insert("ok".to_owned(), result.is_ok().into());
         details.insert("kind".to_owned(), connected_account.kind.as_str().into());
-        store::insert_audit_event(
-            &self.connections,
+        insert_audit_event(
+            &self.database,
             &auth.caller,
             &AuditEvent {
                 owner_user_id: Some(auth.caller.user_id()),
@@ -220,7 +222,7 @@ impl ConnectedAccountSyncEngine {
                 .for_each(|(key, _)| *key = Some(found.clone()));
         }
         let keys: Vec<ExternalKey> = keys.into_iter().flatten().collect();
-        store::set_triage_with_audit(
+        set_triage_with_audit(
             &self.pools,
             auth,
             connected_account_id,

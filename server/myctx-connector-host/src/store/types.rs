@@ -1,29 +1,13 @@
 use jiff::Timestamp;
-use myctx_caller::{AuthUser, ServiceError};
+use myctx_caller::ServiceError;
 use myctx_connector_api::{Login, Settings};
 use myctx_sealing::Keys;
 use myctx_sealing::SealedValue;
 use myctx_types::{
-    AccountAccess, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, UserId, Username,
+    AccountAccess, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, UserId,
 };
 
 use crate::crypto::LoginBinding;
-
-/// A connected account belongs to an immutable user ID. Audit records also carry the current username.
-#[derive(Clone, Copy)]
-pub struct ConnectedAccountOwner<'a> {
-    pub id: UserId,
-    pub username: &'a Username,
-}
-
-impl<'a> From<&'a AuthUser> for ConnectedAccountOwner<'a> {
-    fn from(auth: &'a AuthUser) -> Self {
-        Self {
-            id: auth.caller.user_id(),
-            username: &auth.db_role,
-        }
-    }
-}
 
 /// A new connected account, or a change of one. A new connected account needs a new login.
 pub struct ConnectedAccountChange {
