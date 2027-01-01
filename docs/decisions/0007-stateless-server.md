@@ -8,7 +8,7 @@ can be repeated until the link ends.
 
 Previously, only server A could recognize an upload link it issued.
 Restarting A cleared links, retry counts, issuance history and setup
-drafts. The [MCP transport](../../server/myctx-mcp/src/lib.rs) already
+drafts. The [MCP transport](../../crates/myctx-mcp/src/lib.rs) already
 ran without server sessions.
 
 ## 2. Decision

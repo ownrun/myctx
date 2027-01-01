@@ -24,7 +24,7 @@ flowchart LR
 One Rust binary serves:
 
 - **HTTP API & Web console** ([`server/myctx-web-server/`](../server/myctx-web-server/)): console API, authentication routes, file links and embedded Leptos WebAssembly UI ([`webapp/`](../webapp/)).
-- **MCP endpoint** ([`server/myctx-mcp/`](../server/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
+- **MCP endpoint** ([`crates/myctx-mcp/`](../crates/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
 - **File services** ([`crates/myctx-transfers/`](../crates/myctx-transfers/)): file storage, transfer limits and uploads and downloads through short-lived links.
 
 Background work runs in [its own process](operations.md#background-jobs), the worker, from the same program, or inside the server if you ask for it. [What a save does itself and what the worker does later](#save-and-worker) is a fixed line: nobody waits for the worker to save, open or find something by its words. A daily clean-up deletes for good what people put in the trash. It is the only one of these that works as the database owner. The code for this and all other owner commands is in [`server/myctx-admin/`](../server/myctx-admin/), separate from the code that answers requests.
@@ -176,7 +176,7 @@ documents and files as results of their own. An assistant finds each record by t
 prefix and tags, and by its text only if it may read it. [Decision 0006](decisions/0006-search-execution.md)
 explains [what can match](decisions/0006-search-execution.md#21-what-can-match)
 and [whose permissions apply](decisions/0006-search-execution.md#22-who-can-search-each-source).
-The [MCP handler](../server/myctx-mcp/src/tools/search.rs) applies
+The [MCP handler](../crates/myctx-mcp/src/tools/search.rs) applies
 `expiring_within_days` as a document filter.
 
 <a name="semantic-search"></a>
