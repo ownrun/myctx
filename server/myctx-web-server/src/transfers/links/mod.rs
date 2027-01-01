@@ -89,7 +89,7 @@ pub fn split_routers(
         )
         .with_state(state.clone());
 
-    // Raw-body size ceiling (`max_proxied_plaintext_part_bytes() + 64 KiB`) is enforced directly
+    // Raw-body size ceiling (`max_part_bytes + 64 KiB`) is enforced directly
     // inside `FileTransfers::upload_part` (Axum 0.8 `DefaultBodyLimit` does not wrap `Body`).
     let multipart_part = Router::new()
         .route(

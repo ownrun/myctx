@@ -23,7 +23,7 @@ async fn an_upload_in_parts_keeps_to_the_limits_of_the_settings() -> Result<()> 
     assert!(matches!(large_file, Err(ServiceError::TooLarge(_))));
 
     let options = FileOptions {
-        max_proxied_chunks_per_part: 4,
+        max_part_bytes: 4 << 20,
         ..options
     };
     let large_part = plan_multipart_upload(options.max_blob_bytes, &options, &upload_store);

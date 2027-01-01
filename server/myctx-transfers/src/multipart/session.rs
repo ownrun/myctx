@@ -619,10 +619,6 @@ impl FileTransfers {
     ) -> Result<(), UploadError> {
         let (outcome, saved) = self.finish_in_s3(session, upload, parts).await;
         match outcome {
-            FinishUploadOutcome::NotStarted => Err(ServiceError::Internal(anyhow::anyhow!(
-                "completing session missing s3_upload_id"
-            ))
-            .into()),
             FinishUploadOutcome::Stored { .. } => {
                 if !saved? {
                     return self.verify_concurrent_complete_transition(session.id).await;

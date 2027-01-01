@@ -18,7 +18,7 @@ pub fn completion_status(completion: UploadCompletion) -> StatusCode {
     }
 }
 
-/// Additional framing slack above `max_proxied_plaintext_part_bytes` for the hard raw-body cap.
+/// Additional framing slack above `max_part_bytes` for the hard raw-body cap.
 pub const PART_BODY_LIMIT_SLACK_BYTES: u64 = 64 * 1024;
 
 /// Convert an `ServiceError` or `UploadError` into an HTTP `Response` for multipart endpoints,
@@ -34,7 +34,7 @@ pub fn multipart_error_response(err: impl Into<UploadError>) -> Response {
 
 /// `PUT .../multipart/{upload_id}/parts/{part_number}` accepting an Axum `Body`.
 ///
-/// Enforces a hard raw-body cap of `max_proxied_plaintext_part_bytes() + 64 KiB` on the
+/// Enforces a hard raw-body cap of `max_part_bytes + 64 KiB` on the
 /// incoming stream (since Axum 0.8 `DefaultBodyLimit` does not wrap raw `Body` extractors).
 pub async fn upload_part(
     transfers: &FileTransfers,
@@ -45,7 +45,7 @@ pub async fn upload_part(
 ) -> Result<MultipartPartResponse, UploadError> {
     let max_part_bytes = transfers
         .options()
-        .max_proxied_plaintext_part_bytes()
+        .max_part_bytes
         .saturating_add(PART_BODY_LIMIT_SLACK_BYTES);
     if let Some(exact) = body.size_hint().exact()
         && exact > max_part_bytes

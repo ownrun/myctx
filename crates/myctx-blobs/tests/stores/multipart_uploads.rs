@@ -24,8 +24,8 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
 
 const PART: usize = 5 * 1024 * 1024;
-const MAX_PROXIED_CHUNKS: u32 = 64;
 const MIB: u64 = 1024 * 1024;
+const MAX_PART_BYTES: u64 = 64 * MIB;
 const RECORD: u64 = MIB + 40;
 
 struct TestUploads {
@@ -68,8 +68,7 @@ impl TestUploads {
     }
 
     async fn start(&self, size: usize) -> Result<SavedUpload> {
-        let plan =
-            MultipartUploadPlan::compute(size as u64, MAX_PROXIED_CHUNKS, self.store.options())?;
+        let plan = MultipartUploadPlan::compute(size as u64, MAX_PART_BYTES, self.store.options())?;
         let mut saved = self.multipart_upload_store().new_upload(&plan)?;
         saved.s3_upload_id = Some(self.multipart_upload_store().start_upload(&saved).await?);
         Ok(saved)
@@ -177,7 +176,7 @@ fn a_file_gets_the_smallest_parts_that_fit(
     #[case] total_parts: u32,
 ) -> Result<()> {
     let options = options_with_chunks(configured_chunks)?;
-    let plan = MultipartUploadPlan::compute(size, MAX_PROXIED_CHUNKS, &options)?;
+    let plan = MultipartUploadPlan::compute(size, MAX_PART_BYTES, &options)?;
     let expected = MultipartUploadPlan {
         total_size_bytes: size,
         chunks_per_part,
@@ -191,7 +190,7 @@ fn a_file_gets_the_smallest_parts_that_fit(
 #[test]
 fn a_file_that_cannot_be_uploaded_in_parts_is_refused() -> Result<()> {
     let compute = |size, options: &S3StoreOptions| {
-        MultipartUploadPlan::compute(size, MAX_PROXIED_CHUNKS, options)
+        MultipartUploadPlan::compute(size, MAX_PART_BYTES, options)
     };
     let is_too_large = |size, options: &S3StoreOptions| {
         matches!(compute(size, options), Err(BlobError::PayloadTooLarge(_)))
@@ -331,8 +330,7 @@ async fn an_upload_of_any_size_can_be_read(#[case] size: usize) -> Result<()> {
 async fn sizes_of_all_parts_add_up_to_the_object() -> Result<()> {
     let uploads = TestUploads::open().await?;
     let size = 2 * PART + 1;
-    let plan =
-        MultipartUploadPlan::compute(size as u64, MAX_PROXIED_CHUNKS, uploads.store.options())?;
+    let plan = MultipartUploadPlan::compute(size as u64, MAX_PART_BYTES, uploads.store.options())?;
     let saved = uploads.start(size).await?;
     let upload = uploads.multipart_upload_store().resume_upload(&saved)?;
 
@@ -401,7 +399,7 @@ async fn read_only_store_refuses_new_uploads_and_parts() -> Result<()> {
     uploads.make_read_only().await?;
     let plan = MultipartUploadPlan::compute(
         contents.len() as u64,
-        MAX_PROXIED_CHUNKS,
+        MAX_PART_BYTES,
         uploads.store.options(),
     )?;
     assert!(!uploads.multipart_upload_store().accepts_uploads());
@@ -485,8 +483,16 @@ async fn failed_part_says_why_and_can_be_sent_again() -> Result<()> {
         .await;
     assert!(matches!(
         refused,
-        Err(StorePartError::Storage(_) | StorePartError::StorageStopped(_))
+        Err(StorePartError::Storage(_) | StorePartError::StorageStopped)
     ));
+
+    uploads
+        .mock
+        .inject_next_error(StatusCode::NOT_FOUND, "NoSuchUpload", "gone");
+    let gone = part
+        .store(Vec::new(), Some(chunks(&contents[..PART])), go_on)
+        .await;
+    assert!(matches!(gone, Err(StorePartError::UploadGone(_))));
 
     let parts = uploads.send_all(&mut saved, &contents).await?;
     let id = uploads.upload_id(&saved)?;
@@ -521,10 +527,10 @@ async fn a_part_that_s3_ends_does_not_wait_for_the_caller() -> Result<()> {
         .context("still waits for the caller")?;
     assert!(matches!(
         ended,
-        Err(StorePartError::StorageStopped(Some(S3Error::HttpStatus {
+        Err(StorePartError::Storage(S3Error::HttpStatus {
             status: 503,
             ..
-        })))
+        }))
     ));
     Ok(())
 }
@@ -606,9 +612,16 @@ async fn resume_refuses_another_store_prefix_or_key() -> Result<()> {
     assert!(matches!(
         resume(SavedUpload {
             gen_commitment: GenerationCommitment::try_new("ab".repeat(32))?,
-            ..saved
+            ..saved.clone()
         }),
         Some(ResumeUploadError::OtherKey)
+    ));
+    assert!(matches!(
+        resume(SavedUpload {
+            s3_upload_id: None,
+            ..saved
+        }),
+        Some(ResumeUploadError::Internal(_))
     ));
     Ok(())
 }
@@ -753,9 +766,6 @@ async fn finish_says_what_went_wrong() -> Result<()> {
         );
     }
 
-    saved.s3_upload_id = None;
-    let not_started = uploads.finish(&saved, &parts).await?;
-    assert!(matches!(not_started, FinishUploadOutcome::NotStarted));
     Ok(())
 }
 

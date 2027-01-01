@@ -37,7 +37,7 @@ fn test_file_options() -> FileOptions {
         max_capabilities: 100,
         max_concurrent_transfers: 1,
         upload_cutoff_bytes: 262_144,
-        max_proxied_chunks_per_part: 64,
+        max_part_bytes: 64 << 20,
         multipart_session_ttl: Duration::from_hours(24),
         max_open_uploads_per_user: 8,
         multipart_strict_mime_allowlist: false,

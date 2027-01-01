@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
 use myctx_blobs::multipart_uploads::{
-    PartSizes, ResumedUpload, RunningHash, StorePartError, StoredPart, UploadPart,
+    PartSizes, ResumedUpload, RunningHash, S3Error, StorePartError, StoredPart, UploadPart,
 };
 use myctx_caller::ServiceError;
 use myctx_database::transfers::multipart::UploadSession;
@@ -10,7 +10,7 @@ use myctx_types::{MultipartUploadStatus, UploadFilename, UploadUuid};
 
 use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};
-use crate::multipart::types::{MultipartCaller, MultipartPartResponse, storage_part_error};
+use crate::multipart::types::{MultipartCaller, MultipartPartResponse};
 use crate::security::enforce_upload_mime_policy;
 
 /// How much of a part may arrive before its lease is extended again.
@@ -346,6 +346,14 @@ impl FileTransfers {
             new_filename,
         } = head;
         let rest = (!hit_eof).then(|| body_stream.map(|chunk| chunk.map_err(UploadError::from)));
+        let log = |err: S3Error| {
+            tracing::warn!(
+                upload_id = %upload_id,
+                part_number,
+                error = %format!("{:#}", anyhow::Error::from(err)),
+                "S3 UploadPart failed"
+            );
+        };
         let stored = part
             .store(prefix, rest, extend_lease)
             .await
@@ -358,20 +366,25 @@ impl FileTransfers {
                     "failed storing part {part_number} of upload {upload_id}"
                 )))
                 .into(),
-                StorePartError::StorageStopped(None) => ServiceError::Unavailable(
+                StorePartError::StorageStopped => ServiceError::Unavailable(
                     "Object storage closed connection during part upload; please retry."
                         .to_string(),
                 )
                 .into(),
-                StorePartError::StorageStopped(Some(s3_err)) | StorePartError::Storage(s3_err) => {
-                    let upload_is_gone = s3_err.is_no_such_upload();
-                    tracing::warn!(
-                        upload_id = %upload_id,
-                        part_number,
-                        error = %format!("{:#}", anyhow::Error::from(s3_err)),
-                        "S3 UploadPart failed; client must retry"
-                    );
-                    storage_part_error(upload_is_gone)
+                StorePartError::UploadGone(err) => {
+                    log(err);
+                    UploadError::coded(
+                        UploadErrorCode::UploadAborted,
+                        "Underlying S3 multipart upload no longer exists.",
+                    )
+                }
+                StorePartError::Storage(err) => {
+                    log(err);
+                    ServiceError::Unavailable(
+                        "Object storage error while uploading part; please retry this part."
+                            .to_string(),
+                    )
+                    .into()
                 }
             })?;
 
