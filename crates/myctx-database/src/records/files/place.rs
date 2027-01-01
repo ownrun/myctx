@@ -64,6 +64,16 @@ impl fmt::Debug for UploadPlace {
     }
 }
 
+impl UploadPlace {
+    /// What an upload link is for, as PostgreSQL compares it: the replaced version, the document or nothing.
+    pub fn link_target(&self) -> Option<Uuid> {
+        match self {
+            Self::New { attach_to, .. } => attach_to.map(RecordUuid::into_uuid),
+            Self::Replace { version } => Some(version.into_uuid()),
+        }
+    }
+}
+
 /// A file that gets new contents, and the revision of it that the person saw.
 #[derive(Debug, Clone, Copy)]
 pub struct FileToReplace {

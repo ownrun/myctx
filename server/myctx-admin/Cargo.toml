@@ -23,7 +23,6 @@ myctx-embeddings = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-secret = { workspace = true }
-myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
 nutype = { workspace = true }
 pbkdf2 = { workspace = true }
