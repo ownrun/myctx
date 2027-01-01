@@ -2,6 +2,7 @@ mod cache;
 mod claim;
 mod feed;
 mod feed_request;
+mod feed_types;
 mod import;
 mod import_status;
 mod item;
@@ -13,21 +14,26 @@ mod preview;
 mod scheduler;
 mod sync_account;
 mod thread;
-mod types;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 pub use feed::{MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS, NoPage};
 pub use feed_request::account_of_cursor;
-pub use import::query_connected_account_import_stats;
+pub use feed_types::{
+    EmailFeedConnectedAccountStatus, EmailFeedCounts, EmailFeedHit, EmailFeedOutcome,
+    EmailFeedRequest, EmailThreadMember,
+};
+pub use import::{
+    ImportOptions, ImportOutcome, ImportRequest, Original, query_connected_account_import_stats,
+};
 pub use item::account_of_item;
 pub use mail_changes::ChangedMail;
 pub use mail_drafts::{DraftFor, DraftOutcome, NewDraft};
 pub use management::TestFailure;
 use myctx_connector_api::{Connection, Connector, ConnectorError, ItemRef, Items, Limits, Login};
 use myctx_database::connected_accounts::audit::{
-    AuditEvent, ConnectedAccountAuditAction, insert_audit_event,
+    AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditActor, insert_audit_event,
 };
 use myctx_database::connected_accounts::imports::link_document;
 use myctx_database::connected_accounts::triage::undismiss_triage_key;
@@ -37,16 +43,14 @@ use myctx_database::{AuthUser, Caller, Database, ServiceError};
 use myctx_sealing::Keys;
 use myctx_transfers::FileStore;
 use myctx_types::{ConnectedAccountUuid, ConnectorKind, ExternalKey, RecordUuid, UserId};
+pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
 pub use passwords::{
     ITEM_CHANGED, ListedSecret, PasswordAnswer, PasswordForAssistant, PasswordRequest,
     SavedPasswordList,
 };
-pub use types::{
-    ConnectedAccountsHandle, EmailFeedConnectedAccountStatus, EmailFeedCounts, EmailFeedHit,
-    EmailFeedOutcome, EmailFeedRequest, EmailImportStatus, EmailThreadMember, ImportEmailStatus,
-    ImportOptions, ImportOutcome, ImportRequest, Original, PreviewOutcome, SyncAuditContext,
-    SyncOutcome, ThreadMail, ThreadOutcome,
-};
+pub use preview::PreviewOutcome;
+pub use sync_account::SyncOutcome;
+pub use thread::{ThreadMail, ThreadOutcome};
 
 use crate::accounts::{ConnectedAccountRecord, get_user_connected_account, open_login};
 use crate::error::ConnectedAccountError;
@@ -65,6 +69,20 @@ fn items_of(system: &dyn Connector) -> Result<&dyn Items, ConnectedAccountError>
     system.items().ok_or_else(|| {
         ConnectedAccountError::invalid("This connected account has no mails or documents.")
     })
+}
+
+/// Runtime handle to enabled connected account services (sync engine).
+#[derive(Clone)]
+pub struct ConnectedAccountsHandle {
+    pub sync: Arc<ConnectedAccountSyncEngine>,
+}
+
+/// Caller attribution passed to `ConnectedAccountSyncEngine` for `ingest.audit_log`.
+#[derive(Debug, Clone, Copy)]
+pub struct SyncAuditContext<'a> {
+    pub actor: ConnectedAccountAuditActor<'a>,
+    pub auth_key_id: Option<&'a str>,
+    pub session_jti: Option<&'a str>,
 }
 
 /// Syncs the connected accounts of people, and lists, previews and imports what is in them.

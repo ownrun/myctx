@@ -12,9 +12,11 @@ use crate::accounts::{
 use crate::error::ConnectedAccountError;
 use crate::sync::cache::{CachedFeedPayload, FeedItem, Place};
 use crate::sync::feed_request::{FeedCursor, FeedFilterParams, listed_folder};
+use crate::sync::feed_types::{
+    EmailFeedConnectedAccountStatus, EmailFeedOutcome, EmailFeedRequest,
+};
 use crate::sync::import_status::{annotate_feed_payload, lookup_keys, resolve_email_statuses};
 use crate::sync::item::to_text;
-use crate::sync::types::{EmailFeedConnectedAccountStatus, EmailFeedOutcome, EmailFeedRequest};
 use crate::sync::{ConnectedAccountSyncEngine, items_of};
 
 /// The others wait until one of these is done.

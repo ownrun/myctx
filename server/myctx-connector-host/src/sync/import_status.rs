@@ -7,16 +7,17 @@ use myctx_database::connected_accounts::triage::{
     ImportedRecord, KnownKeys, imported_records, list_known_keys,
 };
 use myctx_database::{AuthUser, ServiceError};
-use myctx_types::{AuthScope, ConnectedAccountUuid, ExternalKey, RecordUuid, SpaceName};
+use myctx_types::{
+    AuthScope, ConnectedAccountUuid, EmailImportStatus, ExternalKey, RecordUuid, SpaceName,
+};
 
 use crate::error::ConnectedAccountError;
 use crate::sync::ConnectedAccountSyncEngine;
 use crate::sync::cache::FeedItem;
-use crate::sync::item::name_item;
-use crate::sync::types::{
-    EmailFeedConnectedAccountStatus, EmailFeedCounts, EmailFeedHit, EmailImportStatus,
-    EmailThreadMember,
+use crate::sync::feed_types::{
+    EmailFeedConnectedAccountStatus, EmailFeedCounts, EmailFeedHit, EmailThreadMember,
 };
+use crate::sync::item::name_item;
 
 /// What our database says about import keys.
 #[derive(Default)]

@@ -9,23 +9,73 @@ use myctx_database::connected_accounts::imports::{
     AddedImport, FileToSave, ImportPreflight, ImportToSave, ImportedDocument, WantedImport,
     add_document, preflight_import, update_conversation,
 };
-use myctx_database::records::imports::{ImportedMessage, SavedImport};
+use myctx_database::records::imports::{ImportLink, ImportedMessage, SavedImport};
 use myctx_database::records::quotas::{UploadTarget, upload_budget};
 use myctx_database::{AuthUser, Caller, ServiceError};
 use myctx_hidden_text::mark_hidden;
 use myctx_transfers::Staged;
 use myctx_types::{
-    ConnectedAccountItem, ConnectedAccountUuid, ConnectorKind, ExternalKey,
-    MAX_THREAD_IMPORT_MESSAGES, RecordText, SpaceName,
+    AuditReason, ConnectedAccountItem, ConnectedAccountUuid, ConnectorKind, DocumentTitle,
+    ExternalKey, ImportEmailStatus, MAX_THREAD_IMPORT_MESSAGES, RecordPrefix, RecordText,
+    RecordUuid, SpaceName,
 };
 
 use crate::Connections;
 use crate::error::ConnectedAccountError;
 use crate::sync::item::open_item;
-use crate::sync::types::{
-    ImportEmailStatus, ImportOptions, ImportOutcome, ImportRequest, Original, SyncAuditContext,
-};
-use crate::sync::{ConnectedAccountSyncEngine, items_of};
+use crate::sync::{ConnectedAccountSyncEngine, SyncAuditContext, items_of};
+
+/// Destination, metadata, and audit context for all on-demand imports.
+#[derive(Debug, Clone)]
+pub struct ImportOptions {
+    /// Defaults to the user's personal space.
+    pub space: Option<SpaceName>,
+    /// Of the document and its files.
+    pub prefix: RecordPrefix,
+    /// Optional override for the connected account title.
+    pub title: Option<DocumentTitle>,
+    pub tags: Vec<String>,
+    pub link: Option<ImportLink>,
+    pub reason: AuditReason,
+}
+
+/// What to import as one document.
+#[derive(Debug, Clone)]
+pub struct ImportRequest {
+    /// One item, or the mails of one conversation.
+    pub items: Vec<ConnectedAccountItem>,
+    pub options: ImportOptions,
+    /// Whether to save files, instead of what the connected account does.
+    pub files: Option<bool>,
+    /// Save only these files, by their place in the preview.
+    pub only_files: Option<Vec<usize>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportOutcome {
+    pub kind: ConnectorKind,
+    pub outcome: ImportEmailStatus,
+    pub document_id: RecordUuid,
+    pub space: SpaceName,
+    pub title: String,
+    pub external_key: ExternalKey,
+    /// The files that this import saved.
+    pub file_ids: Vec<RecordUuid>,
+    /// Files left out, because the caller may not add files where the document is.
+    pub attachments_not_allowed: Vec<String>,
+    pub link_added: bool,
+    /// For a conversation. Zero if there was nothing new.
+    pub messages_imported: Option<usize>,
+    /// For an item that stays in its own system.
+    pub original: Option<Original>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Original {
+    pub external_uri: String,
+    /// Whether this import also saved the file.
+    pub file_saved: bool,
+}
 
 impl ConnectedAccountSyncEngine {
     /// Import one item, or one conversation, as one document with its files.

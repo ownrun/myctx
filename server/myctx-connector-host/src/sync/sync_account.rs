@@ -12,14 +12,30 @@ use myctx_database::connected_accounts::syncs::{
 };
 use myctx_database::records::quotas::UploadTarget;
 use myctx_database::{Caller, ServiceError};
-use myctx_types::{AuthScope, EffectiveScopes, SpaceName, SyncPart, UserId, Username};
+use myctx_types::{
+    AuthScope, ConnectedAccountName, ConnectedAccountUuid, EffectiveScopes, SpaceName, SyncPart,
+    UserId, Username,
+};
 use serde_json::Value;
 
 use crate::accounts::{ConnectedAccountRecord, get_user_connected_account, open_login};
 use crate::error::ConnectedAccountError;
 use crate::sync::claim::{SYNC_TIMEOUT, SyncClaim};
-use crate::sync::types::{SyncAuditContext, SyncOutcome};
-use crate::sync::{ConnectedAccountSyncEngine, SYNC_ACTOR};
+use crate::sync::{ConnectedAccountSyncEngine, SYNC_ACTOR, SyncAuditContext};
+
+/// Summary returned after syncing one connected account.
+#[derive(Debug, Clone)]
+pub struct SyncOutcome {
+    pub connected_account_id: ConnectedAccountUuid,
+    pub connected_account_name: ConnectedAccountName,
+    pub owner_user_id: UserId,
+    pub owner_role: Username,
+    pub fetched_messages: u32,
+    pub imported_documents: u32,
+    pub attached_files: u32,
+    pub skipped_filtered: u32,
+    pub skipped_oversized: u32,
+}
 
 /// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
 /// writes documents and attaches files
