@@ -3089,6 +3089,7 @@ dependencies = [
  "futures-util",
  "jiff",
  "myctx-connector-api",
+ "myctx-connector-imap",
  "myctx-database",
  "myctx-hidden-text",
  "myctx-net-guard",

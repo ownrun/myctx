@@ -39,10 +39,10 @@ use tokio::time::Instant;
 /// The connectors of the server. Only Paperless uses the network: see [`start_paperless`].
 pub fn mock_connectors() -> Connectors {
     Connectors::new([
-        Arc::new(MailConnector::new(Arc::new(MockImapTransport))) as _,
         Arc::new(PaperlessConnector) as _,
         Arc::new(MockBitwarden(BitwardenConnector)) as _,
     ])
+    .with_mail(MailConnector::new(Arc::new(MockImapTransport)))
 }
 
 /// Bitwarden without a network. The email address of the account says what the person answers on the phone: `waiting`,

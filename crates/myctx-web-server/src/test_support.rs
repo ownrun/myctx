@@ -134,10 +134,8 @@ pub fn lazy_pools(db_url: &str) -> anyhow::Result<DbPools> {
 }
 
 pub fn test_connected_accounts() -> Connectors {
-    Connectors::new([
-        Arc::new(MailConnector::new(Arc::new(LiveImapTransport))) as _,
-        Arc::new(PaperlessConnector) as _,
-    ])
+    Connectors::new([Arc::new(PaperlessConnector) as _])
+        .with_mail(MailConnector::new(Arc::new(LiveImapTransport)))
 }
 
 /// Connections that only check settings. They need no database.
