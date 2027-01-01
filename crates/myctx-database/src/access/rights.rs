@@ -346,6 +346,7 @@ fn is_about_one_record(code: ErrorCode) -> bool {
             | ErrorCode::LastOwnerProtected
             | ErrorCode::RecordArchived
             | ErrorCode::ExternalKeyConflict
+            | ErrorCode::Conflict
             | ErrorCode::PersonRequired
     )
 }

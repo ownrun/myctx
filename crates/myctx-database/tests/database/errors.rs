@@ -26,13 +26,13 @@ const ANSWERS: &str = "\
 42501 | assistant_cannot_change_mail | - | write_access_denied | To change mails you need the level `edit`. Ask the person if they want to allow it.
 42501 | mail_changes_not_explained | - | account_not_allowed | The person connected this mailbox before assistants could change mails. Ask them to open the page of this account in the console once, which explains it. Then try again.
 42501 | sharing_scope_required | - | insufficient_scope | Token lacks required scope(s): sharing:write.
-23505 | - | - | external_key_conflict | Resource already exists.
-23505 | - | something_new | external_key_conflict | Resource already exists.
+23505 | - | - | conflict | Resource already exists.
+23505 | - | something_new | conflict | Resource already exists.
 23505 | verified_email_exists | - | verified_email_exists | An account with this verified email already exists. Sign in with your original provider and link this identity, or ask an operator to merge accounts.
 23505 | identity_already_linked | - | identity_already_linked | This OIDC identity is already linked to another user account.
 23505 | Key (issuer, subject) already exists. | user_identities_pkey | identity_already_linked | This OIDC identity is already linked to another user account.
-23505 | - | users_pkey | external_key_conflict | A user with this username already exists.
-23505 | - | users_username_key | external_key_conflict | A user with this username already exists.
+23505 | - | users_pkey | conflict | A user with this username already exists.
+23505 | - | users_username_key | conflict | A user with this username already exists.
 23505 | - | records_external_key | external_key_conflict | An active document with this external_key already exists in the target space.
 23505 | document_key_in_use | - | external_key_conflict | You already use this external_key for another document, which can be archived or moved. Update that document or choose another key.
 23505 | - | record_keys_current | external_key_conflict | You already use this external_key for another document, which can be archived or moved. Update that document or choose another key.
@@ -40,10 +40,10 @@ const ANSWERS: &str = "\
 23505 | - | record_versions_current | version_conflict | It was changed or removed in the meantime. Reload it and try again.
 23514 | - | - | invalid_input | Input violated a database validation constraint (check space, circle, title, mime_type, or file size).
 23514 | Failing row contains (1). | something_new | invalid_input | Input violated a database validation constraint (check space, circle, title, mime_type, or file size).
-23514 | - | sealed_value_data_key | query_timeout | The key of this server was replaced while it was running, so nothing was saved. Its administrator has to restart it.
+23514 | - | sealed_value_data_key | unavailable | The key of this server was replaced while it was running, so nothing was saved. Its administrator has to restart it.
 23514 | last_owner_protected | - | last_owner_protected | Cannot remove or demote the last owner; add another owner first.
 23514 | last_identity | - | last_identity_protected | Cannot unlink your last remaining identity; link another identity first.
-23514 | username_conflicts_with_circle | - | external_key_conflict | Username conflicts with an existing circle name.
+23514 | username_conflicts_with_circle | - | conflict | Username conflicts with an existing circle name.
 23514 | user_id_immutable | - | invalid_input | User ID is immutable and cannot be changed.
 23514 | invite_invalid_or_expired | - | invite_invalid_or_expired | Invite link is invalid, expired, revoked, or already redeemed.
 23514 | circle_archived | - | invalid_input | Circle is archived; restore it before adding members or linking documents.
@@ -67,12 +67,12 @@ P0002 | - | - | not_found | Resource not found.
 57014 | - | - | query_timeout | The database took too long. Narrow a search by space or tag, or split a long text, and retry.
 55P03 | - | - | lock_timeout | Somebody else is changing this right now. Please retry shortly.
 40P01 | - | - | lock_timeout | Somebody else is changing this right now. Please retry shortly.
-53300 | - | - | query_timeout | Database unavailable. Please retry.
-57P01 | - | - | query_timeout | Database unavailable. Please retry.
-57P02 | - | - | query_timeout | Database unavailable. Please retry.
-57P03 | - | - | query_timeout | Database unavailable. Please retry.
-08001 | - | - | query_timeout | Database unavailable. Please retry.
-08006 | - | - | query_timeout | Database unavailable. Please retry.
+53300 | - | - | unavailable | Database unavailable. Please retry.
+57P01 | - | - | unavailable | Database unavailable. Please retry.
+57P02 | - | - | unavailable | Database unavailable. Please retry.
+57P03 | - | - | unavailable | Database unavailable. Please retry.
+08001 | - | - | unavailable | Database unavailable. Please retry.
+08006 | - | - | unavailable | Database unavailable. Please retry.
 XX000 | - | - | internal_error | An internal server error occurred.";
 
 #[tokio::test]

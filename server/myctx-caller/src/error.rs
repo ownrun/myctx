@@ -34,19 +34,19 @@ pub enum ErrorCode {
     LastOwnerProtected,
     UserDisabled,
     InsufficientScope,
-    FreshAuthRequired,
-    EligibilityRecheckRequired,
     InviteInvalidOrExpired,
     InviteIssuerMismatch,
     InviteEmailMismatch,
-    InviteLimitExceeded,
     QuotaExceeded,
     IdentityAlreadyLinked,
     VerifiedEmailExists,
     LastIdentityProtected,
     VersionConflict,
     RecordArchived,
+    /// Another record has the `external_key`.
     ExternalKeyConflict,
+    /// Something else is in the way, such as a name that is taken or a change by somebody else. The message says what.
+    Conflict,
     /// The person must allow it first. An assistant asks with `create_approval_link`.
     ApprovalRequired,
     /// The person must allow it, and then the server does it. An assistant gets the link with this error.
@@ -55,11 +55,16 @@ pub enum ErrorCode {
     AccountNotAllowed,
     /// The person said no, so the assistant cannot ask about the same for a day.
     RequestDenied,
-    /// Too many requests of this assistant wait for the person.
+    /// Too many requests of this assistant wait for the person, or there was too much at once, such as new links. The
+    /// message says what helps.
     TooManyRequests,
     InvalidInput,
     QueryTimeout,
     LockTimeout,
+    /// The server cannot do it now, because the database or a store is down or busy.
+    Unavailable,
+    /// The mail server, or another system that the person connected, did not do it.
+    ConnectedAccountFailed,
     InternalError,
 }
 
@@ -88,9 +93,6 @@ pub enum ServiceError {
     /// The request cannot be accepted like this.
     #[error("{0}")]
     Invalid(String),
-
-    #[error("{0}")]
-    NotSignedIn(String),
 
     #[error("{0}")]
     NotAllowed(String),
@@ -217,11 +219,12 @@ impl ServiceError {
             | Self::Unusable(_)
             | Self::TooLarge(_)
             | Self::WrongFileType(_) => ErrorCode::InvalidInput,
-            Self::NotSignedIn(_) | Self::NotAllowed(_) => ErrorCode::SpaceAccessDenied,
+            Self::NotAllowed(_) => ErrorCode::SpaceAccessDenied,
             Self::NotFound(_) | Self::Ended(_) => ErrorCode::NotFound,
-            Self::Conflict(_) => ErrorCode::ExternalKeyConflict,
-            Self::LimitReached(_) => ErrorCode::LockTimeout,
-            Self::ConnectedAccountFailed(_) | Self::Unavailable(_) => ErrorCode::QueryTimeout,
+            Self::Conflict(_) => ErrorCode::Conflict,
+            Self::LimitReached(_) => ErrorCode::TooManyRequests,
+            Self::Unavailable(_) => ErrorCode::Unavailable,
+            Self::ConnectedAccountFailed(_) => ErrorCode::ConnectedAccountFailed,
             Self::Database(_) | Self::Io(_) | Self::Internal(_) => ErrorCode::InternalError,
         }
     }
@@ -231,7 +234,6 @@ impl ServiceError {
         match self {
             Self::Tool { message, .. }
             | Self::Invalid(message)
-            | Self::NotSignedIn(message)
             | Self::NotAllowed(message)
             | Self::NotFound(message)
             | Self::Ended(message)
@@ -373,12 +375,6 @@ mod tests {
                 None,
             ),
             (
-                ServiceError::NotSignedIn("missing token".into()),
-                ErrorCode::SpaceAccessDenied,
-                "missing token",
-                None,
-            ),
-            (
                 ServiceError::NotAllowed("denied".into()),
                 ErrorCode::SpaceAccessDenied,
                 "denied",
@@ -398,7 +394,7 @@ mod tests {
             ),
             (
                 ServiceError::Conflict("duplicate".into()),
-                ErrorCode::ExternalKeyConflict,
+                ErrorCode::Conflict,
                 "duplicate",
                 None,
             ),
@@ -422,19 +418,19 @@ mod tests {
             ),
             (
                 ServiceError::LimitReached("slow down".into()),
-                ErrorCode::LockTimeout,
+                ErrorCode::TooManyRequests,
                 "slow down",
                 None,
             ),
             (
                 ServiceError::Unavailable("busy".into()),
-                ErrorCode::QueryTimeout,
+                ErrorCode::Unavailable,
                 "busy",
                 None,
             ),
             (
                 ServiceError::ConnectedAccountFailed("upstream timeout".into()),
-                ErrorCode::QueryTimeout,
+                ErrorCode::ConnectedAccountFailed,
                 "upstream timeout",
                 None,
             ),
@@ -463,7 +459,6 @@ mod tests {
             ServiceError::Tool { .. }
             | ServiceError::Validation(_)
             | ServiceError::Invalid(_)
-            | ServiceError::NotSignedIn(_)
             | ServiceError::NotAllowed(_)
             | ServiceError::NotFound(_)
             | ServiceError::Ended(_)
@@ -479,7 +474,7 @@ mod tests {
             | ServiceError::Internal(_) => {}
         };
 
-        assert_eq!(cases.len(), 17);
+        assert_eq!(cases.len(), 16);
         cases
             .into_iter()
             .for_each(|(err, expected_code, expected_msg, expected_details)| {
@@ -540,16 +535,6 @@ mod tests {
                 "INSUFFICIENT_SCOPE",
             ),
             (
-                ErrorCode::FreshAuthRequired,
-                "fresh_auth_required",
-                "FRESH_AUTH_REQUIRED",
-            ),
-            (
-                ErrorCode::EligibilityRecheckRequired,
-                "eligibility_recheck_required",
-                "ELIGIBILITY_RECHECK_REQUIRED",
-            ),
-            (
                 ErrorCode::InviteInvalidOrExpired,
                 "invite_invalid_or_expired",
                 "INVITE_INVALID_OR_EXPIRED",
@@ -563,11 +548,6 @@ mod tests {
                 ErrorCode::InviteEmailMismatch,
                 "invite_email_mismatch",
                 "INVITE_EMAIL_MISMATCH",
-            ),
-            (
-                ErrorCode::InviteLimitExceeded,
-                "invite_limit_exceeded",
-                "INVITE_LIMIT_EXCEEDED",
             ),
             (ErrorCode::QuotaExceeded, "quota_exceeded", "QUOTA_EXCEEDED"),
             (
@@ -600,6 +580,7 @@ mod tests {
                 "external_key_conflict",
                 "EXTERNAL_KEY_CONFLICT",
             ),
+            (ErrorCode::Conflict, "conflict", "CONFLICT"),
             (
                 ErrorCode::ApprovalRequired,
                 "approval_required",
@@ -624,6 +605,12 @@ mod tests {
             (ErrorCode::InvalidInput, "invalid_input", "INVALID_INPUT"),
             (ErrorCode::QueryTimeout, "query_timeout", "QUERY_TIMEOUT"),
             (ErrorCode::LockTimeout, "lock_timeout", "LOCK_TIMEOUT"),
+            (ErrorCode::Unavailable, "unavailable", "UNAVAILABLE"),
+            (
+                ErrorCode::ConnectedAccountFailed,
+                "connected_account_failed",
+                "CONNECTED_ACCOUNT_FAILED",
+            ),
             (ErrorCode::InternalError, "internal_error", "INTERNAL_ERROR"),
         ];
 

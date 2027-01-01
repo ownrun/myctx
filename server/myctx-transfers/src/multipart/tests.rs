@@ -131,7 +131,6 @@ fn stored_contents_are_only_deleted_after_a_final_answer() {
     let ends = [
         ServiceError::from(UsernameError::InvalidCharacters),
         ServiceError::Invalid(text()),
-        ServiceError::NotSignedIn(text()),
         ServiceError::NotAllowed(text()),
         ServiceError::NotFound(text()),
         ServiceError::Ended(text()),
@@ -160,6 +159,8 @@ fn stored_contents_are_only_deleted_after_a_final_answer() {
             "person_required",
             "query_timeout",
             "lock_timeout",
+            "unavailable",
+            "connected_account_failed",
             "internal_error"
         ]
     );

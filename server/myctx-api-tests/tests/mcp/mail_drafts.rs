@@ -149,8 +149,7 @@ pub async fn an_answer_is_a_draft_too(env: &TestServer) -> Result<()> {
     let hash = json_str(&saved, "external_key")?.rsplit(':').next();
     let moved = json!({ "folder": "INBOX", "uid": 206, "uidvalidity": 9999, "hash": hash });
     let moved = answer_to(&item(&mailbox, &moved));
-    env.tool_err(&jwt, TOOL, moved.clone(), "EXTERNAL_KEY_CONFLICT")
-        .await?;
+    env.tool_err(&jwt, TOOL, moved.clone(), "CONFLICT").await?;
     delete(&alice, &record(&alice, &json!(id)).await?).await?;
     let deleted = env.tool_err(&jwt, TOOL, draft, "NOT_FOUND").await?;
     let missing = answer_to(&mail(&mailbox, 299));

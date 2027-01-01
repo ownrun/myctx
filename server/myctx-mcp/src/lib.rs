@@ -211,9 +211,9 @@ impl MyctxMcpServer {
 
     fn extract_auth(parts: &Parts) -> Result<&AuthUser, ServiceError> {
         parts.extensions.get::<AuthUser>().ok_or_else(|| {
-            ServiceError::NotSignedIn(
-                "Missing authenticated user context on MCP request.".to_string(),
-            )
+            ServiceError::Internal(anyhow::anyhow!(
+                "a request came past the sign-in without a caller"
+            ))
         })
     }
 
@@ -1137,9 +1137,9 @@ mod tests {
         let req = http::Request::builder().uri("/mcp").body(())?;
         let (parts, _) = req.into_parts();
         let Err(err) = MyctxMcpServer::extract_auth(&parts) else {
-            anyhow::bail!("expected UNAUTHORIZED error");
+            anyhow::bail!("a request without a caller went through");
         };
-        assert!(matches!(err, ServiceError::NotSignedIn(_)));
+        assert!(matches!(err, ServiceError::Internal(_)));
         Ok(())
     }
 

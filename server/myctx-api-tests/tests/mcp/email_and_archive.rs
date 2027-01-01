@@ -373,7 +373,7 @@ pub async fn on_demand_email(
             alice_jwt,
             "get_connected_item",
             json!({ "item": old_mail(&manual_connected_account_id, 202) }),
-            "EXTERNAL_KEY_CONFLICT",
+            "CONFLICT",
         )
         .await?;
     assert!(json_str(&bad_uv_get["error"], "message")?.contains("UIDVALIDITY"));
@@ -385,7 +385,7 @@ pub async fn on_demand_email(
             "items": [old_mail(&manual_connected_account_id, 202)],
             "reason": "mismatched uidvalidity must fail"
         }),
-        "EXTERNAL_KEY_CONFLICT",
+        "CONFLICT",
     )
     .await?;
 
@@ -1140,7 +1140,7 @@ pub async fn on_demand_email(
                 "items": mails(&manual_connected_account_id, &[204, 205]),
                 "reason": "only the newest replies are in the feed"
             }),
-            "EXTERNAL_KEY_CONFLICT",
+            "CONFLICT",
         )
         .await?;
     assert!(json_str(&partial["error"], "message")?.contains("each new message alone"));
@@ -1212,7 +1212,7 @@ pub async fn on_demand_email(
                 "items": mails(&manual_connected_account_id, &[202, 205]),
                 "reason": "the older replies must stay"
             }),
-            "EXTERNAL_KEY_CONFLICT",
+            "CONFLICT",
         )
         .await?;
     assert!(json_str(&partial["error"], "message")?.contains("leaves out messages"));
@@ -1235,7 +1235,7 @@ pub async fn on_demand_email(
                 "items": mails(&manual_connected_account_id, &[202, 203, 204, 205]),
                 "reason": "add a reply to a conversation of an older version"
             }),
-            "EXTERNAL_KEY_CONFLICT",
+            "CONFLICT",
         )
         .await?;
     assert!(json_str(&unknown["error"], "message")?.contains("Message-Keys"));
@@ -1269,7 +1269,7 @@ pub async fn on_demand_email(
                 "items": mails(&manual_connected_account_id, &[202, 203, 204, 205]),
                 "reason": "bob could read a reply meant for the personal space"
             }),
-            "EXTERNAL_KEY_CONFLICT",
+            "CONFLICT",
         )
         .await?;
     assert!(json_str(&refused["error"], "message")?.contains("Confirm with the user"));
@@ -1307,7 +1307,7 @@ pub async fn on_demand_email(
             "items": mails(&manual_connected_account_id, &[202, 203, 204, 205]),
             "reason": "family could read a reply meant for the personal space"
         }),
-        "EXTERNAL_KEY_CONFLICT",
+        "CONFLICT",
     )
     .await?;
     let merged_family = env

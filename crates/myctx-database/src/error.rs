@@ -176,17 +176,17 @@ mod tests {
         "Resource not found.",
         ""
     )]
-    #[case::closed(sqlx::Error::PoolClosed, ErrorCode::QueryTimeout, DOWN, "closed pool")]
+    #[case::closed(sqlx::Error::PoolClosed, ErrorCode::Unavailable, DOWN, "closed pool")]
     #[case::io(
         sqlx::Error::Io(std::io::Error::other("reset")),
-        ErrorCode::QueryTimeout,
+        ErrorCode::Unavailable,
         DOWN,
         "reset"
     )]
-    #[case::tls(sqlx::Error::Tls("expired".into()), ErrorCode::QueryTimeout, DOWN, "expired")]
+    #[case::tls(sqlx::Error::Tls("expired".into()), ErrorCode::Unavailable, DOWN, "expired")]
     #[case::busy(
         sqlx::Error::PoolTimedOut,
-        ErrorCode::QueryTimeout,
+        ErrorCode::Unavailable,
         "Database busy; please retry shortly.",
         "pool timed out"
     )]

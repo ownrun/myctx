@@ -584,7 +584,7 @@ pub(super) fn taken(
     primary_key: &'static str,
     text: &str,
 ) -> impl FnOnce(sqlx::Error) -> ServiceError {
-    let answer = ServiceError::tool(ErrorCode::ExternalKeyConflict, text);
+    let answer = ServiceError::tool(ErrorCode::Conflict, text);
     answer_for_constraint(primary_key, answer)
 }
 

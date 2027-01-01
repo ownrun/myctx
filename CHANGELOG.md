@@ -7,6 +7,13 @@
   **An older backup goes through v0.2.0 too, with its two old keys.** So do not delete `MYCTX_SECRETS_KEY` and `MYCTX_SOURCES_KEY` while you keep a backup from before v0.2.0. This version does not read them any more, and `--secrets-key-file` and `--sources-key-file` are gone.
 - **The installer without a checkout now takes the files and the image of the last release.** Before, it took the files of `main`, which can have settings that the image does not know. It writes the image into `.env` as `MYCTX_IMAGE`, so the stack upgrades only when you change that. Stacks that you have already stay as they are.
 - **Two changes that wait for each other no longer give an internal error.** PostgreSQL then stops one of them. The answer is now to try again, with the code `lock_timeout`. Nothing of the stopped change is saved, as before.
+- **Some errors have another code now, which says what is wrong.** If your app looks for the old code in one of these cases, look for the new one:
+  - Something else is in the way, such as a name that is taken, a mail that moved in its mailbox, or an import that needs a confirmation: `conflict`, before `external_key_conflict`. If an `external_key` is taken, it stays `external_key_conflict`.
+  - The database or a file store is down or busy: `unavailable`, before `query_timeout`. If a search takes too long, it stays `query_timeout`.
+  - The mail server or another connected system did not do it: `connected_account_failed`, before `query_timeout`.
+  - Too many links at once: `too_many_requests`, before `lock_timeout`. The message says when to try again.
+
+  Assistants get the same codes in capital letters.
 - **If an account is disabled while a request or an upload runs, the code is now `user_disabled`.** Before, it was `space_access_denied`. If your app looks for that code, look for the new one.
 - **`db_statement_timeout` and `db_file_statement_timeout` can be at most `24h`.** With a longer time the server does not start now, and says so. Before, PostgreSQL refused more than 24 days, so the server started, but then requests failed: with `db_statement_timeout` every request of a person, with `db_file_statement_timeout` uploads and the reading of files. If you want no limit, set `0s`.
 - **A wrong port or `sslmode` in the address of the database stops the server at once.** Before, it tried again until `--wait-for-db-secs` was over.

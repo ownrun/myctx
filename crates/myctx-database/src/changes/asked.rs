@@ -216,6 +216,9 @@ async fn run_if_possible(
 fn may_pass(err: &ServiceError) -> bool {
     matches!(
         err.code(),
-        ErrorCode::InternalError | ErrorCode::QueryTimeout | ErrorCode::LockTimeout
+        ErrorCode::InternalError
+            | ErrorCode::QueryTimeout
+            | ErrorCode::LockTimeout
+            | ErrorCode::Unavailable
     )
 }

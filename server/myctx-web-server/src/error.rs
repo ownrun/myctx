@@ -36,7 +36,6 @@ impl HttpError for ServiceError {
                 ErrorCode::QuotaExceeded | ErrorCode::TooManyRequests => {
                     StatusCode::TOO_MANY_REQUESTS
                 }
-                ErrorCode::EligibilityRecheckRequired => StatusCode::UNAUTHORIZED,
                 ErrorCode::SpaceAccessDenied
                 | ErrorCode::VaultAccessDenied
                 | ErrorCode::WriteAccessDenied
@@ -46,7 +45,6 @@ impl HttpError for ServiceError {
                 | ErrorCode::ApprovalRequired
                 | ErrorCode::AccountNotAllowed
                 | ErrorCode::RequestDenied
-                | ErrorCode::FreshAuthRequired
                 | ErrorCode::InviteIssuerMismatch
                 | ErrorCode::InviteEmailMismatch
                 | ErrorCode::UserDisabled => StatusCode::FORBIDDEN,
@@ -54,18 +52,20 @@ impl HttpError for ServiceError {
                 | ErrorCode::PersonRequired
                 | ErrorCode::RecordArchived
                 | ErrorCode::ExternalKeyConflict
+                | ErrorCode::Conflict
                 | ErrorCode::LastOwnerProtected
-                | ErrorCode::InviteLimitExceeded
                 | ErrorCode::IdentityAlreadyLinked
                 | ErrorCode::VerifiedEmailExists => StatusCode::CONFLICT,
                 ErrorCode::InvalidInput
                 | ErrorCode::InviteInvalidOrExpired
                 | ErrorCode::LastIdentityProtected => StatusCode::BAD_REQUEST,
-                ErrorCode::QueryTimeout | ErrorCode::LockTimeout => StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::QueryTimeout | ErrorCode::LockTimeout | ErrorCode::Unavailable => {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+                ErrorCode::ConnectedAccountFailed => StatusCode::BAD_GATEWAY,
                 ErrorCode::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
             },
             Self::Validation(_) | Self::Invalid(_) => StatusCode::BAD_REQUEST,
-            Self::NotSignedIn(_) => StatusCode::UNAUTHORIZED,
             Self::NotAllowed(_) => StatusCode::FORBIDDEN,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Ended(_) => StatusCode::GONE,
@@ -339,16 +339,6 @@ mod tests {
                 StatusCode::FORBIDDEN,
             ),
             (
-                ErrorCode::FreshAuthRequired,
-                "FRESH_AUTH_REQUIRED",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                ErrorCode::EligibilityRecheckRequired,
-                "ELIGIBILITY_RECHECK_REQUIRED",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
                 ErrorCode::UserDisabled,
                 "USER_DISABLED",
                 StatusCode::FORBIDDEN,
@@ -367,11 +357,6 @@ mod tests {
                 ErrorCode::InviteEmailMismatch,
                 "INVITE_EMAIL_MISMATCH",
                 StatusCode::FORBIDDEN,
-            ),
-            (
-                ErrorCode::InviteLimitExceeded,
-                "INVITE_LIMIT_EXCEEDED",
-                StatusCode::CONFLICT,
             ),
             (
                 ErrorCode::IdentityAlreadyLinked,

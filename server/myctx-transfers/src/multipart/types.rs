@@ -198,7 +198,6 @@ pub fn is_definite_business_rejection(err: &UploadError) -> bool {
         UploadError::App(app_err) => match app_err {
             ServiceError::Validation(_)
             | ServiceError::Invalid(_)
-            | ServiceError::NotSignedIn(_)
             | ServiceError::NotAllowed(_)
             | ServiceError::NotFound(_)
             | ServiceError::Ended(_)
@@ -230,12 +229,9 @@ fn is_final(code: ErrorCode) -> bool {
         | ErrorCode::LastOwnerProtected
         | ErrorCode::UserDisabled
         | ErrorCode::InsufficientScope
-        | ErrorCode::FreshAuthRequired
-        | ErrorCode::EligibilityRecheckRequired
         | ErrorCode::InviteInvalidOrExpired
         | ErrorCode::InviteIssuerMismatch
         | ErrorCode::InviteEmailMismatch
-        | ErrorCode::InviteLimitExceeded
         | ErrorCode::QuotaExceeded
         | ErrorCode::IdentityAlreadyLinked
         | ErrorCode::VerifiedEmailExists
@@ -243,12 +239,15 @@ fn is_final(code: ErrorCode) -> bool {
         | ErrorCode::VersionConflict
         | ErrorCode::RecordArchived
         | ErrorCode::ExternalKeyConflict
+        | ErrorCode::Conflict
         | ErrorCode::AccountNotAllowed
         | ErrorCode::RequestDenied
         | ErrorCode::TooManyRequests
         | ErrorCode::InvalidInput => true,
         ErrorCode::QueryTimeout
         | ErrorCode::LockTimeout
+        | ErrorCode::Unavailable
+        | ErrorCode::ConnectedAccountFailed
         | ErrorCode::InternalError
         | ErrorCode::ApprovalRequired
         | ErrorCode::PersonRequired => false,
