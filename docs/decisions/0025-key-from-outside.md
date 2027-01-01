@@ -344,6 +344,22 @@ The command is `myctx db key replace-data-key`. With a plain config, the new key
 
 With a plain config, the disk also opens everything that is on it.
 
+<a name="rented"></a>
+
+**On a rented server, such as a VM in a public cloud,** the provider has the disk, the memory and the snapshots. So myctx has levels, and the first and the third work on every VM:
+
+| Level | What you do | After a restart | It also protects from |
+| --- | --- | --- | --- |
+| 1 | A plain config, as the default | Runs again by itself | Nothing more |
+| 2 | The second way, with the key in the TPM of the VM | Runs again by itself | Somebody with a copy of the disk or a snapshot of it. Not the provider, who runs this TPM |
+| 3 | The third way, with the key from another machine | Waits for the key | The same, on every VM, and the key is nowhere at the provider while myctx is off |
+| 4 | The third way on a confidential VM. The other machine first checks what the processor signs | Waits for the key | Also a provider who looks into the memory or changes the system |
+
+- **We recommend level 3 on a rented server.** Level 2 needs a TPM, and [not every provider has one](https://docs.hetzner.com/cloud/servers/faq/).
+- **Level 4 is not part of this decision.** It can come later, because only the other machine has to check more before it sends the key. Some clouds can do this check with [their own key service](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/nitrotpm-attestation.html).
+- **No level hides ordinary notes on the disk.** They are readable in the database. Whoever wants to protect them too encrypts the disk, and opens it at each start with a key from outside. The system does that, not myctx. An encrypted config then still protects the copies of the config and its backups.
+- **No level stops somebody with root while myctx runs.**
+
 <a name="beside"></a>
 
 **These also have to leave the disk:** the login of the database owner, the passwords of the installer with `RAUTHY_KEY`, and the dump, S3 keys and password of the backup.
