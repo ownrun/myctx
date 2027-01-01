@@ -12,6 +12,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 use tokio_util::io::StreamReader;
 
 use crate::error::S3Error;
+use crate::etag::ETag;
 
 /// Minimum wall-clock deadline applied to streaming `GetObject` downloads (`360 s`).
 const MIN_STREAM_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(360);
@@ -38,7 +39,7 @@ fn compute_stream_download_timeout(
 
 /// Output of `GetObject` (metadata + streaming body).
 pub struct GetObjectOutput {
-    pub etag: Option<String>,
+    pub etag: Option<ETag>,
     content_length: Option<u64>,
     request_timeout: Duration,
     stream_timeout: Duration,
@@ -56,7 +57,7 @@ impl fmt::Debug for GetObjectOutput {
 
 impl GetObjectOutput {
     pub(crate) fn new(
-        etag: Option<String>,
+        etag: Option<ETag>,
         content_length: Option<u64>,
         request_timeout: Duration,
         response: reqwest::Response,

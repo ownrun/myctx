@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use myctx_file_encryption::LCB2_FULL_RECORD_BYTES;
-use myctx_s3::{ByteRange, PutCondition, S3Client};
+use myctx_s3::{ByteRange, ETag, PutCondition, S3Client};
 
 use crate::options::{S3Connection, S3Credentials, min_chunks_per_part};
 
@@ -51,24 +51,24 @@ pub async fn qualify_s3_store(
     let mut open_mpu: Option<(String, String)> = None;
     let res: Result<S3QualifyReport> = async {
         let v2_bytes = Bytes::from_static(b"0123456789abcdef");
-        let stale_etag = "\"00000000000000000000000000000000\"";
+        let stale_etag = ETag::try_new("00000000000000000000000000000000")?;
 
         // 1-4. Try strict conditional PutObject first; fall back automatically only on explicit 501 NotImplemented.
-        let (put2, conditional_put) = match client
+        let (etag, conditional_put) = match client
             .put_object(
                 &cas_key,
                 Bytes::from_static(b"v1-payload-bytes"),
-                PutCondition::IfNoneMatchStar,
+                PutCondition::IfAbsent,
             )
             .await
         {
-            Ok(put1) => {
+            Ok(first_etag) => {
                 // 2. Second PutObject If-None-Match: * MUST fail with 412 Precondition Failed
                 let dup_err = client
                     .put_object(
                         &cas_key,
                         Bytes::from_static(b"overwrite-attempt"),
-                        PutCondition::IfNoneMatchStar,
+                        PutCondition::IfAbsent,
                     )
                     .await
                     .err()
@@ -84,7 +84,7 @@ pub async fn qualify_s3_store(
                     .put_object(
                         &cas_key,
                         Bytes::from_static(b"stale-cas"),
-                        PutCondition::IfMatch(stale_etag.to_string()),
+                        PutCondition::IfUnchanged(stale_etag.clone()),
                     )
                     .await
                     .err()
@@ -96,15 +96,15 @@ pub async fn qualify_s3_store(
                 }
 
                 // 4. PutObject with live If-Match succeeds
-                let put2 = client
+                let etag = client
                     .put_object(
                         &cas_key,
                         v2_bytes.clone(),
-                        PutCondition::IfMatch(put1.etag.clone()),
+                        PutCondition::IfUnchanged(first_etag),
                     )
                     .await
                     .context("qualification: PutObject with live If-Match failed")?;
-                (put2, true)
+                (etag, true)
             }
             Err(err) if err.is_not_implemented() => {
                 tracing::warn!(
@@ -116,19 +116,19 @@ pub async fn qualify_s3_store(
                     .put_object(
                         &cas_key,
                         Bytes::from_static(b"v1-payload-bytes"),
-                        PutCondition::None,
+                        PutCondition::Always,
                     )
                     .await
                     .context("qualification: initial unconditional PutObject failed")?;
-                let put2 = client
+                let etag = client
                     .put_object(
                         &cas_key,
                         v2_bytes.clone(),
-                        PutCondition::None,
+                        PutCondition::Always,
                     )
                     .await
                     .context("qualification: unconditional overwrite PutObject failed")?;
-                (put2, false)
+                (etag, false)
             }
             Err(err) => {
                 return Err(anyhow::Error::new(err))
@@ -143,7 +143,7 @@ pub async fn qualify_s3_store(
             total: 16,
         };
         let (got_range, _) = client
-            .get_range(&cas_key, digits(2, 5), Some(&put2.etag))
+            .get_range(&cas_key, digits(2, 5), Some(&etag))
             .await
             .context("qualification: GetObject Range + If-Match failed")?;
         let slice = got_range
@@ -156,7 +156,7 @@ pub async fn qualify_s3_store(
 
         // 6. GetObject Range + stale If-Match -> 412
         let get_stale = client
-            .get_range(&cas_key, digits(0, 3), Some(stale_etag))
+            .get_range(&cas_key, digits(0, 3), Some(&stale_etag))
             .await
             .err()
             .context("qualification: provider ignored stale If-Match on GetObject!")?;

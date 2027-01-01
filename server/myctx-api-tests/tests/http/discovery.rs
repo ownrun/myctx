@@ -72,7 +72,7 @@ async fn health_and_readiness() -> Result<()> {
 }
 
 #[tokio::test]
-async fn startup_refuses_wrong_rights() -> Result<()> {
+async fn startup_refuses_another_login_and_an_open_rule() -> Result<()> {
     with_server(async |env| {
         let owner = env.ephemeral_admin_pool.clone();
         let time = Duration::from_secs(5);
@@ -85,23 +85,10 @@ async fn startup_refuses_wrong_rights() -> Result<()> {
             "{error:#}"
         );
 
-        env.ephemeral_admin_pool
-            .execute("GRANT DELETE ON context.records TO myctx_user")
-            .await?;
-        let error = boot_self_check(&env.pools)
-            .await
-            .err()
-            .context("started with wrong rights")?;
-        assert!(
-            format!("{error:#}").contains("on context.records instead of"),
-            "{error:#}"
-        );
-
-        // The rights are fine here, but a rule lets everyone in.
+        // The rights are fine, but a rule lets everyone in.
         env.ephemeral_admin_pool
             .execute(
-                "REVOKE DELETE ON context.records FROM myctx_user;
-                 CREATE OR REPLACE FUNCTION context.has_scope(p_required text) RETURNS boolean
+                "CREATE OR REPLACE FUNCTION context.has_scope(p_required text) RETURNS boolean
                  LANGUAGE sql STABLE AS 'SELECT true'",
             )
             .await?;

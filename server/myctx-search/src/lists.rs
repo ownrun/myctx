@@ -7,6 +7,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_database::access::{check_access_each, check_access_once};
 use myctx_database::from_sqlx;
+use myctx_database::search::catalog::TagSummary;
 use myctx_database::tx::UserTx;
 use myctx_types::{
     ArchivedFilter, ConnectedAccountPrefix, DocumentSortOrder as SortOrder, FileKind,
@@ -17,7 +18,6 @@ use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
 
 use crate::Search;
-use crate::documents::catalog::TagSummary;
 use crate::documents::{
     DocumentListRow, MAX_EXPIRING_FILTER_DAYS, SEARCH_CANDIDATES, SearchDocumentsQuery,
     load_file_counts, load_files, map_document_list_row, query_search_documents,

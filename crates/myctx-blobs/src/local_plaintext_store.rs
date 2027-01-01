@@ -9,7 +9,7 @@ use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Context as _;
-use myctx_pinned_dir::{DirError, PinnedDir};
+use myctx_pinned_dir::{DirError, OtherModes, PinnedDir};
 use myctx_types::Sha256Hex;
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use rustix::fs::OFlags;
@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::blob_store::{
     BlobDeleteBatchResult, BlobListEntry, BlobListPage, BlobRangeStream, BlobStore, BlobStoreGc,
 };
-use crate::local_folder::last_changed::checked_metadata_effective_timestamp;
+use crate::local_folder::last_changed::metadata_last_changed;
 use crate::local_folder::layout::{LocalStoreError, is_shard_name, refuse_encrypted_store};
 
 /// Chunk size for streaming uploads to `.tmp/` (`64 KiB` keeps RAM O(1)).
@@ -49,7 +49,7 @@ impl LocalPlaintextBlobStore {
         refuse_encrypted_store(&root)?;
         if fs::symlink_metadata(&root).is_ok_and(|found| found.is_symlink()) {
             // Refuses the link. `ensure_dir_0700` would follow it and change its target.
-            PinnedDir::open_root(&root, true)?;
+            PinnedDir::open(&root, OtherModes::Refused)?;
         }
         let missing = root
             .ancestors()
@@ -59,7 +59,7 @@ impl LocalPlaintextBlobStore {
         root.ancestors()
             .take(missing)
             .for_each(|dir| log_unsynced(dir, sync_parent(dir)));
-        let root_dir = PinnedDir::open_root(&root, true)?;
+        let root_dir = PinnedDir::open(&root, OtherModes::Refused)?;
         ensure_dir_0700(&root.join("sha256"))?;
         let tmp_dir = root.join(".tmp");
         ensure_dir_0700(&tmp_dir)?;
@@ -90,7 +90,7 @@ impl LocalPlaintextBlobStore {
 
     fn open_existing_inner(root: PathBuf, read_only: bool) -> Result<Self, LocalStoreError> {
         refuse_encrypted_store(&root)?;
-        let root_dir = PinnedDir::open_root(&root, false)?;
+        let root_dir = PinnedDir::open(&root, OtherModes::Allowed)?;
         Ok(Self {
             root,
             root_dir,
@@ -101,9 +101,9 @@ impl LocalPlaintextBlobStore {
     /// Check the folders of an existing store without changing them.
     pub fn check_dirs(root: &Path) -> Result<(), LocalStoreError> {
         refuse_encrypted_store(root)?;
-        let root = PinnedDir::open_root(root, true)?;
-        root.open_child_dir("sha256", true)?;
-        root.open_child_dir(".tmp", true)?;
+        let root = PinnedDir::open(root, OtherModes::Refused)?;
+        root.open_child_dir("sha256", OtherModes::Refused)?;
+        root.open_child_dir(".tmp", OtherModes::Refused)?;
         Ok(())
     }
 
@@ -118,7 +118,7 @@ impl LocalPlaintextBlobStore {
     /// Mount-aware readiness check for `/readyz`: verifies `<root>` still maps
     /// to the pinned `(st_dev, st_ino)` opened at boot and contains no encrypted-store artifacts.
     pub(crate) fn verify_health(&self) -> Result<(), LocalStoreError> {
-        self.root_dir.verify_mount_identity()?;
+        self.root_dir.refuse_replaced()?;
         refuse_encrypted_store(&self.root)?;
         Ok(())
     }
@@ -715,7 +715,7 @@ fn shard_blobs(dir: &Path, prefix: &str, after: &str) -> Result<Vec<BlobListEntr
                 key: format!("sha256/{}/{}/{hex}", &hex[..2], &hex[2..4]),
                 blob_ref: BlobRef::LocalSha256(sha256_hex.clone()),
                 size_bytes: meta.len(),
-                modified_at: checked_metadata_effective_timestamp(&meta),
+                modified_at: metadata_last_changed(&meta),
             }))
         })
         .filter_map(std::io::Result::transpose)

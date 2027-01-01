@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result};
 use jiff::Timestamp;
 use myctx_age_keys::AgeIdentities;
 use myctx_file_encryption::inspect_key_file;
-use myctx_pinned_dir::PinnedDir;
+use myctx_pinned_dir::{OtherModes, PinnedDir};
 use myctx_types::{GenerationCommitment, GenerationId, StoreId, StoreName};
 
 use crate::encrypted_store::key_files::{KeyFileVersion, KeyFiles, LocalKeyFiles};
@@ -61,7 +61,7 @@ pub async fn init_local_encrypted_store(
 ) -> Result<(String, KeyFileVersion)> {
     refuse_plaintext_store(root)?;
 
-    let root_dir = PinnedDir::open_or_create_root(root)?;
+    let root_dir = PinnedDir::open_or_create(root)?;
 
     // Post-open overlap check on the pinned `root_dir` descriptor BEFORE chmod or
     // creating any store subdirectories, `keys/gen-1.age`, or `.myctx-store`.
@@ -149,7 +149,7 @@ pub async fn recover_existing_local_encrypted_store(
 ) -> Result<LocalRecoverResult> {
     refuse_plaintext_store(root)?;
 
-    let root_dir = PinnedDir::open_root(root, true).with_context(|| {
+    let root_dir = PinnedDir::open(root, OtherModes::Refused).with_context(|| {
         format!(
             "cannot recover local encrypted store {:?} at {}: root missing or not 0700",
             store_name,
@@ -166,13 +166,15 @@ pub async fn recover_existing_local_encrypted_store(
         )
     })?;
 
-    let keys_dir = root_dir.open_child_dir("keys", true).with_context(|| {
-        format!(
-            "cannot recover local encrypted store {:?} at {}: keys/ missing or not 0700",
-            store_name,
-            root.display()
-        )
-    })?;
+    let keys_dir = root_dir
+        .open_child_dir("keys", OtherModes::Refused)
+        .with_context(|| {
+            format!(
+                "cannot recover local encrypted store {:?} at {}: keys/ missing or not 0700",
+                store_name,
+                root.display()
+            )
+        })?;
     let _blobs_dir = root_dir.ensure_child_dir_0700("blobs")?;
     let _tmp_dir = root_dir.ensure_child_dir_0700(".tmp")?;
 
@@ -236,7 +238,7 @@ pub async fn inspect_local_encrypted_store(
     identities: &AgeIdentities,
 ) -> Result<LocalInspectResult> {
     refuse_plaintext_store(root)?;
-    let root_dir = PinnedDir::open_root(root, false).with_context(|| {
+    let root_dir = PinnedDir::open(root, OtherModes::Allowed).with_context(|| {
         format!(
             "failed opening local encrypted store root {} for inspect",
             root.display()
@@ -244,7 +246,7 @@ pub async fn inspect_local_encrypted_store(
     })?;
     let marker = read_marker_from_dir(&root_dir)?;
     let keys_dir = root_dir
-        .open_child_dir("keys", false)
+        .open_child_dir("keys", OtherModes::Allowed)
         .with_context(|| format!("failed opening keys/ in {} for inspect", root.display()))?;
     let key_files = LocalKeyFiles::new(keys_dir);
     let versioned = key_files.read(gen_id).await?;

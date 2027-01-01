@@ -22,12 +22,12 @@ use myctx_blobs::maintenance::{
 use myctx_blobs::multipart_uploads::MultipartUploadStore;
 use myctx_blobs::{BlobStore as _, EncryptedStore, S3EncryptedBlobStore};
 use myctx_config::stores;
-use myctx_config::{Config, RuntimeSecrets, StoreSecrets};
+use myctx_config::{Config, RuntimeSecrets};
 use myctx_test_basics::TestTempDir;
 use myctx_test_server::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, encryption_toml_block, sha256_hex,
 };
-use myctx_test_stores::{MockS3Server, test_s3_credentials};
+use myctx_test_stores::MockS3Server;
 use myctx_types::{
     BlobId, BlobRef, GenerationCommitment, GenerationId, Sha256Hex, StoreId, StoreName,
 };
@@ -134,6 +134,8 @@ struct TestStore<'a> {
     mock: &'a MockS3Server,
     prefix: &'a str,
     id: StoreId,
+    /// The ID and the secret of its S3 key.
+    login: (&'a str, &'a str),
 }
 
 impl TestStore<'_> {
@@ -149,6 +151,7 @@ impl TestStore<'_> {
             mock,
             prefix,
             id: store_id,
+            login: (access_key, secret_key),
         } = *self;
         let gens_ref: Vec<(u32, &str)> = generations
             .iter()
@@ -157,6 +160,8 @@ impl TestStore<'_> {
         format!(
             "\n[files.stores.{store_name}]\n\
          type = \"s3\"\n\
+         access_key_id = \"{access_key}\"\n\
+         secret_access_key = \"{secret_key}\"\n\
          endpoint = \"{ep}\"\n\
          region = \"us-east-1\"\n\
          bucket = \"{bkt}\"\n\
@@ -182,7 +187,7 @@ fn build_full_config(
     default_store: &str,
     include_local: bool,
     extra_stores_toml: &str,
-    store_secrets: HashMap<StoreName, StoreSecrets>,
+    store_identities: HashMap<StoreName, AgeIdentities>,
 ) -> Result<Config> {
     let local_block = if include_local {
         format!(
@@ -228,7 +233,7 @@ max_proxied_chunks_per_part = 16
     );
 
     let mut secrets = RuntimeSecrets::empty_for_db_url(env.proxy_url.clone().into());
-    secrets.store_secrets = store_secrets;
+    secrets.store_identities = store_identities;
 
     Config::from_toml_and_secrets(&toml, secrets)
 }
@@ -313,6 +318,8 @@ default_store = "myb2"
 
 [files.stores.myb2]
 type = "s3"
+access_key_id = "{b2_ak}"
+secret_access_key = "{b2_sk}"
 endpoint = "{ep}"
 region = "us-east-1"
 bucket = "{bkt}"
@@ -328,19 +335,12 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             ep = mock_b2.endpoint(),
             bkt = mock_b2.bucket(),
         );
-        let b2_boot =
-            Config::from_toml_for_encrypted_keys_init_with_env(&b2_boot_toml, &myb2_name, |v| {
-                match v {
-                    "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some(b2_ak.to_string()),
-                    "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some(b2_sk.to_string()),
-                    _ => None,
-                }
-            })?;
-        let (b2_boot_store, b2_boot_creds) = b2_boot.target.clone().into_s3(&myb2_name)?;
+        let b2_boot = Config::from_toml_for_encrypted_keys_init(&b2_boot_toml, &myb2_name)?;
+        let b2_boot_store = b2_boot.target.clone().into_s3(&myb2_name)?;
         let probe_prefix = b2_boot_store.prefix.join_key("_qualify");
         qualify_s3_store(
             &stores::s3_location(&b2_boot_store).connection,
-            &b2_boot_creds,
+            &b2_boot_store.credentials,
             &probe_prefix,
         )
         .await?;
@@ -360,6 +360,8 @@ default_store = "my_r2"
 
 [files.stores.my_r2]
 type = "s3"
+access_key_id = "{r2_ak}"
+secret_access_key = "{r2_sk}"
 endpoint = "{ep}"
 region = "auto"
 bucket = "{bkt}"
@@ -375,14 +377,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             ep = mock_r2.endpoint(),
             bkt = mock_r2.bucket(),
         );
-        let r2_boot =
-            Config::from_toml_for_encrypted_keys_init_with_env(&r2_boot_toml, &myr2_name, |v| {
-                match v {
-                    "MYCTX_STORE_MY_R2_ACCESS_KEY_ID" => Some(r2_ak.to_string()),
-                    "MYCTX_STORE_MY_R2_SECRET_ACCESS_KEY" => Some(r2_sk.to_string()),
-                    _ => None,
-                }
-            })?;
+        let r2_boot = Config::from_toml_for_encrypted_keys_init(&r2_boot_toml, &myr2_name)?;
         let r2_gen1 = init_keys(&stores::key_setup(&r2_boot), Some(&parsed_srv)).await?;
         assert_eq!(r2_gen1.gen_id.get(), 1);
 
@@ -392,6 +387,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             mock: &mock_b2,
             prefix: "prod",
             id: b2_gen1.store_id,
+            login: (b2_ak, b2_sk),
         };
         let b2_toml_g1 = format!(
             "[files]\ndefault_store = \"myb2\"\n{}",
@@ -402,8 +398,6 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &myb2_name,
             true,
             |v| match v {
-                "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some(b2_ak.to_string()),
-                "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some(b2_sk.to_string()),
                 "MYCTX_STORE_MYB2_IDENTITIES" => Some(id_srv_str.clone()),
                 _ => None,
             },
@@ -436,18 +430,16 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &myb2_name,
             true,
             |v| match v {
-                "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some(b2_ak.to_string()),
-                "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some(b2_sk.to_string()),
                 "MYCTX_STORE_MYB2_IDENTITIES" => Some(id_srv_str.clone()),
                 _ => None,
             },
         )?;
-        let (b2_g12_store_cfg, b2_g12_creds) = b2_cli_g12_enc.target.clone().into_s3(&myb2_name)?;
+        let b2_g12_store_cfg = b2_cli_g12_enc.target.clone().into_s3(&myb2_name)?;
         let b2_location = stores::s3_location(&b2_g12_store_cfg);
         let s3_b2_g12 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
             stores::s3_store(&b2_g12_store_cfg, &b2_cli_g12_enc.files)?,
-            &b2_g12_creds,
+            &b2_g12_store_cfg.credentials,
             &parsed_srv,
         )
         .await?;
@@ -455,7 +447,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let mut options = s3_b2_g12.options().clone();
         options.encryption.active_gen = b2_gen2.gen_id;
         let with_gen2 =
-            S3EncryptedBlobStore::open(myb2_name.clone(), options, &b2_g12_creds, &parsed_srv)
+            S3EncryptedBlobStore::open(myb2_name.clone(), options, &b2_g12_store_cfg.credentials, &parsed_srv)
                 .await?;
 
         // Seed:
@@ -701,8 +693,6 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &b2_toml_g123,
             &myb2_name,
             |v| match v {
-                "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some(b2_ak.to_string()),
-                "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some(b2_sk.to_string()),
                 "MYCTX_STORE_MYB2_IDENTITIES" => Some(id_srv_str.clone()),
                 _ => None,
             },
@@ -710,7 +700,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let s3_b2_g123 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
             stores::s3_store(&b2_cli_g123.store, &b2_cli_g123.files)?,
-            &b2_cli_g123.credentials,
+            &b2_cli_g123.store.credentials,
             &parsed_srv,
         )
         .await?;
@@ -933,17 +923,15 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             &myb2_name,
             true,
             |v| match v {
-                "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some(b2_ak.to_string()),
-                "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some(b2_sk.to_string()),
                 "MYCTX_STORE_MYB2_IDENTITIES" => Some(id_srv_str.clone()),
                 _ => None,
             },
         )?;
-        let (b2_g23_store_cfg, b2_g23_creds) = b2_cli_g23.target.clone().into_s3(&myb2_name)?;
+        let b2_g23_store_cfg = b2_cli_g23.target.clone().into_s3(&myb2_name)?;
         let s3_b2_g23 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
             stores::s3_store(&b2_g23_store_cfg, &b2_cli_g23.files)?,
-            &b2_g23_creds,
+            &b2_g23_store_cfg.credentials,
             &parsed_srv,
         )
         .await?;
@@ -1085,6 +1073,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         mock: &mock_r2,
         prefix: "archive",
         id: r2_gen1.store_id,
+        login: (r2_ak, r2_sk),
     };
     let stores_toml = format!(
         "{}\n{}",
@@ -1099,22 +1088,16 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         ),
         r2_store.toml(1, 2, &[(1, r2_gen1.commitment.to_string())], &recipients),
     );
-    let mut store_secrets = HashMap::new();
-    store_secrets.insert(
+    let mut store_identities = HashMap::new();
+    store_identities.insert(
         myb2_name.clone(),
-        StoreSecrets {
-            s3: Some(test_s3_credentials(b2_ak, b2_sk)),
-            identities: Some(parsed_srv.clone()),
-        },
+        parsed_srv.clone(),
     );
-    store_secrets.insert(
+    store_identities.insert(
         myr2_name.clone(),
-        StoreSecrets {
-            s3: Some(test_s3_credentials(r2_ak, r2_sk)),
-            identities: Some(parsed_srv.clone()),
-        },
+        parsed_srv.clone(),
     );
-    let full_cfg = build_full_config(env, "myb2", true, &stores_toml, store_secrets.clone())?;
+    let full_cfg = build_full_config(env, "myb2", true, &stores_toml, store_identities.clone())?;
     let registry = Arc::new(stores::open_registry(&full_cfg).await?);
 
     // 2a. `local -> myb2`: dry-run first, then real with `--verify`.
@@ -1384,6 +1367,8 @@ default_store = "my_gc"
 
 [files.stores.my_gc]
 type = "s3"
+access_key_id = "{gc_ak}"
+secret_access_key = "{gc_sk}"
 endpoint = "{ep}"
 region = "us-east-1"
 bucket = "{bkt}"
@@ -1399,30 +1384,20 @@ recipients = ["{pub_srv}"]
             ep = mock_gc.endpoint(),
             bkt = mock_gc.bucket(),
         );
-        let gc_boot = Config::from_toml_for_encrypted_keys_init_with_env(
-            &gc_boot_toml,
-            &gc_name,
-            |v| match v {
-                "MYCTX_STORE_MY_GC_ACCESS_KEY_ID" => Some(gc_ak.to_string()),
-                "MYCTX_STORE_MY_GC_SECRET_ACCESS_KEY" => Some(gc_sk.to_string()),
-                _ => None,
-            },
-        )?;
+        let gc_boot = Config::from_toml_for_encrypted_keys_init(&gc_boot_toml, &gc_name)?;
         let gc_gen1 = init_keys(&stores::key_setup(&gc_boot), Some(&parsed_srv)).await?;
         let gc_store_block = TestStore {
             name: "my_gc",
             mock: &mock_gc,
             prefix: "gcprod",
             id: gc_gen1.store_id,
+            login: (gc_ak, gc_sk),
         }
         .toml(1, 2, &[(1, gc_gen1.commitment.to_string())], &[&pub_srv]);
         let mut gc_secrets_with_id = HashMap::new();
         gc_secrets_with_id.insert(
             gc_name.clone(),
-            StoreSecrets {
-                s3: Some(test_s3_credentials(gc_ak, gc_sk)),
-                identities: Some(parsed_srv.clone()),
-            },
+            parsed_srv.clone(),
         );
         let gc_cfg_writer =
             build_full_config(env, "my_gc", false, &gc_store_block, gc_secrets_with_id)?;
@@ -1670,11 +1645,7 @@ default_store = "my_gc"
             env.context_url.as_ref().clone(),
             false,
             Some(&gc_name),
-            |v| match v {
-                "MYCTX_STORE_MY_GC_ACCESS_KEY_ID" => Some(gc_ak.to_string()),
-                "MYCTX_STORE_MY_GC_SECRET_ACCESS_KEY" => Some(gc_sk.to_string()),
-                _ => None,
-            },
+            |_| None,
         )?;
         let uncfg_err = run_gc_blobs_with_options(
             &gc_missing_store_cfg,
@@ -1700,8 +1671,7 @@ default_store = "my_gc"
 
         // 3b. Build a truly identity-FREE Config with ALL stores declared (`myb2`, `my_r2`, `my_gc`)
         //     AND deliberately point `*_IDENTITIES_FILE` at a nonexistent/unreadable path ->
-        //     proves `load_for_blobs_cli(..., false, Some(&gc_name))` NEVER opens age identity files
-        //     or non-target store credential files!
+        //     proves `load_for_blobs_cli(..., false, Some(&gc_name))` NEVER opens age identity files!
         let gc_full_cli_toml = format!(
             r#"
 [server]
@@ -1732,8 +1702,6 @@ default_store = "my_gc"
             false,
             Some(&gc_name),
             |v| match v {
-                "MYCTX_STORE_MY_GC_ACCESS_KEY_ID" => Some(gc_ak.to_string()),
-                "MYCTX_STORE_MY_GC_SECRET_ACCESS_KEY" => Some(gc_sk.to_string()),
                 "MYCTX_STORE_MY_GC_IDENTITIES_FILE" => {
                     Some("/nonexistent/unreadable-by-gc.key".to_string())
                 }
