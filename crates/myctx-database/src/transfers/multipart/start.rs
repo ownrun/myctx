@@ -291,9 +291,9 @@ pub async fn give_up_session(
     )
 }
 
-/// Note that the store has cancelled an upload.
-pub async fn note_session_aborted(pools: &DbPools, id: UploadUuid) -> Result<(), ServiceError> {
-    sqlx::query(
+/// Note that the store has cancelled an upload. `false` if its status is not `abort_requested` any more.
+pub async fn note_session_aborted(pools: &DbPools, id: UploadUuid) -> Result<bool, ServiceError> {
+    let aborted = sqlx::query(
         "UPDATE mcp.blob_uploads SET status='aborted',encrypted_dek=NULL,updated_at=now()
          WHERE id=$1 AND status='abort_requested'",
     )
@@ -301,5 +301,5 @@ pub async fn note_session_aborted(pools: &DbPools, id: UploadUuid) -> Result<(),
     .execute(pools.system())
     .await
     .map_err(from_sqlx)?;
-    Ok(())
+    Ok(aborted.rows_affected() > 0)
 }

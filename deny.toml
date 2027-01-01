@@ -74,7 +74,6 @@ deny = [
     "myctx-schema",
     "myctx-test-database",
     "myctx-test-server",
-    "myctx-transfers",
   ] },
   { crate = "myctx-database", reason = "only who needs a topic that moved there, or still has queries of its own, and myctx-blobs stays usable without the rest of the server", wrappers = [
     "myctx-admin",

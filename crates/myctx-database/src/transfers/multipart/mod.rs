@@ -3,6 +3,7 @@
 pub mod complete;
 pub mod part;
 pub mod start;
+pub mod sweep;
 
 use anyhow::Context as _;
 use jiff::Timestamp;
@@ -118,6 +119,7 @@ macro_rules! session_select_sql {
         )
     };
 }
+use session_select_sql;
 
 impl UploadSession {
     fn from_row(row: &PgRow) -> Result<Self, ServiceError> {
@@ -218,70 +220,6 @@ async fn lock_session(
         .as_ref()
         .map(UploadSession::from_row)
         .transpose()
-}
-
-/// Uploads that have been `completing` for 15 minutes, the oldest first.
-pub async fn find_stale_completing(
-    pools: &DbPools,
-    limit: i64,
-) -> Result<Vec<Result<UploadSession, ServiceError>>, ServiceError> {
-    read_sessions(
-        sqlx::query(session_select_sql!(
-            "WHERE status = 'completing'
-               AND updated_at < now() - interval '15 minutes'
-             ORDER BY updated_at ASC
-             LIMIT $1"
-        ))
-        .bind(limit)
-        .fetch_all(pools.system())
-        .await,
-    )
-}
-
-/// Uploads whose object is stored but not published, after 15 minutes or once they have expired.
-pub async fn find_stale_committed(
-    pools: &DbPools,
-    limit: i64,
-) -> Result<Vec<Result<UploadSession, ServiceError>>, ServiceError> {
-    read_sessions(
-        sqlx::query(session_select_sql!(
-            "WHERE status = 'object_committed'
-               AND (expires_at < now() OR updated_at < now() - interval '15 minutes')
-             ORDER BY updated_at ASC
-             LIMIT $1"
-        ))
-        .bind(limit)
-        .fetch_all(pools.system())
-        .await,
-    )
-}
-
-/// Uploads that the store still has to cancel.
-pub async fn find_abort_requested(
-    pools: &DbPools,
-    limit: i64,
-) -> Result<Vec<Result<UploadSession, ServiceError>>, ServiceError> {
-    read_sessions(
-        sqlx::query(session_select_sql!(
-            "WHERE status = 'abort_requested'
-             ORDER BY updated_at ASC
-             LIMIT $1"
-        ))
-        .bind(limit)
-        .fetch_all(pools.system())
-        .await,
-    )
-}
-
-/// Each row has a result of its own, so that one that cannot be read does not stop those before it.
-fn read_sessions(
-    rows: sqlx::Result<Vec<PgRow>>,
-) -> Result<Vec<Result<UploadSession, ServiceError>>, ServiceError> {
-    Ok(rows
-        .map_err(from_sqlx)?
-        .iter()
-        .map(UploadSession::from_row)
-        .collect())
 }
 
 /// Whose upload it is and where it goes, to check who asks.
@@ -412,7 +350,14 @@ pub struct SavedPart {
 }
 
 /// The parts of an upload in their order.
-pub async fn load_parts<'e>(
+pub async fn load_session_parts(
+    pools: &DbPools,
+    id: UploadUuid,
+) -> Result<Vec<SavedPart>, ServiceError> {
+    load_parts(pools.system(), id).await
+}
+
+async fn load_parts<'e>(
     executor: impl PgExecutor<'e>,
     id: UploadUuid,
 ) -> Result<Vec<SavedPart>, ServiceError> {
