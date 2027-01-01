@@ -11,15 +11,15 @@ use myctx_types::{ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, Mov
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, timeout_at};
 
-use crate::connection::logout_best_effort;
-use crate::conversation::{Failed, FolderUse, FoundMail, can_name_use, list_folders, run};
-use crate::fetch::{MAX_FOLDER_PASS_BYTES, SEARCH_FIELDS, format_uid_seq_set, uid_fetch_bounded};
+use crate::fetch::{MAX_FOLDER_PASS_BYTES, SEARCH_FIELDS};
 use crate::search::encode_imap_search_string;
+use crate::session::{
+    Failed, FolderUse, FoundMail, MAX_HEADER_BYTES, can_name_use, fetch, list_folders, run,
+    say_goodbye, uidvalidity_of,
+};
 
 /// More mails than this with a part of one ID are no ordinary mails.
 const MAX_SAME_ID: usize = 20;
-/// Those of ordinary mails have a few kilobytes.
-pub(crate) const MAX_HEADER_BYTES: usize = 1024 * 1024;
 /// RFC 2683 says that a server should accept a line of 8000 bytes.
 const MAX_ID_BYTES: usize = 2_000;
 
@@ -499,19 +499,6 @@ pub(crate) async fn move_mails<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
         .collect()
 }
 
-/// A slow goodbye takes nothing away from the answer.
-pub(crate) async fn say_goodbye<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
-    session: &mut async_imap::Session<S>,
-    deadline: Instant,
-) {
-    if timeout_at(deadline, logout_best_effort(session))
-        .await
-        .is_err()
-    {
-        tracing::debug!("IMAP logout timed out");
-    }
-}
-
 /// For a mail that no command named.
 pub(crate) fn not_tried() -> MailMoved {
     MailMoved::Failed(ConnectorError::unavailable(
@@ -714,13 +701,6 @@ fn copied_to(answer: &Response<'_>) -> Option<(ImapUidValidity, ImapUid)> {
     Some((ImapUidValidity::new(*uidvalidity)?, ImapUid::new(uid)?))
 }
 
-fn uidvalidity_of(mailbox: &async_imap::types::Mailbox) -> Result<ImapUidValidity, Failed> {
-    mailbox
-        .uid_validity
-        .and_then(ImapUidValidity::new)
-        .ok_or_else(|| Failed::Refused("no UIDVALIDITY".to_owned()))
-}
-
 fn inbox() -> Result<ImapFolder, ConnectorError> {
     Ok(ImapFolder::try_new("INBOX").map_err(myctx_types::ValidationError::from)?)
 }
@@ -731,19 +711,6 @@ fn can_be_searched(id: &str) -> bool {
         && id
             .bytes()
             .all(|byte| byte == b' ' || byte.is_ascii_graphic())
-}
-
-pub(crate) async fn fetch<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
-    session: &mut async_imap::Session<S>,
-    uids: &[ImapUid],
-    fields: &str,
-    deadline: Instant,
-) -> Result<Vec<async_imap::types::Fetch>, Failed> {
-    let set = format_uid_seq_set(uids);
-    let (count, max) = (uids.len(), uids.len() * 2 + 16);
-    uid_fetch_bounded(session, &set, fields, count, max, "IMAP fetch", deadline)
-        .await
-        .map_err(Failed::Broken)
 }
 
 #[cfg(test)]
