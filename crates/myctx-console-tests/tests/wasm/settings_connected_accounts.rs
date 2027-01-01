@@ -506,13 +506,11 @@ async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
     );
 
     page.get_by_text("Nothing read yet").wait_for().await?;
-    // The clock may move before the page waits again, so move it until the answer is used.
-    let until = async |answers_left: usize| -> Result<()> {
-        while left.lock().await.len() > answers_left {
-            page.clock().run_for(5_000).await?;
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        Ok(())
+    // The page sets its timer only after it used the last answer, so one move of the clock asks once.
+    let clock = page.clock();
+    let look = async || -> Result<()> {
+        clock.wait_for_timer(5_000).await?;
+        clock.run_for(5_000).await
     };
     let ask = page.get_by_role("button", Some(NameMatch::exact("Update the list")));
     ask.click().await?;
@@ -520,25 +518,29 @@ async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
     first.wait_for().await?;
     page.screenshots("bitwarden-asked").await?;
     // Neither "not yet" nor a lost connection ends it.
-    until(6).await?;
+    look().await?;
+    look().await?;
+    clock.wait_for_timer(5_000).await?;
     assert!(first.is_visible().await?);
-    until(5).await?;
+    look().await?;
     page.get_by_text("You refused the request on your phone.")
         .wait_for()
         .await?;
     first.wait_for_detached().await?;
     // Nobody asks again on their own.
-    page.clock().run_for(60_000).await?;
+    clock.run_for(60_000).await?;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(left.lock().await.len(), 5);
 
     ask.click().await?;
     second.wait_for().await?;
     assert_eq!(first.count().await?, 0);
-    until(3).await?;
+    look().await?;
+    look().await?;
+    clock.wait_for_timer(5_000).await?;
     assert!(second.is_visible().await?);
     *saved.lock().await = Some(read(3, 0));
-    until(2).await?;
+    look().await?;
     page.get_by_text("The list was updated.").wait_for().await?;
     page.get_by_text("3 items, read").wait_for().await?;
     page.get_by_text("1 could not be read").wait_for().await?;
@@ -549,7 +551,7 @@ async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
     ask.click().await?;
     third.wait_for().await?;
     let held = saved.lock().await;
-    until(1).await?;
+    look().await?;
     third.wait_for_detached().await?;
     assert!(ask.is_disabled().await?);
     drop(held);
@@ -561,7 +563,7 @@ async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
     ask.click().await?;
     fourth.wait_for().await?;
     *saved.lock().await = Some(read(4, 1));
-    until(0).await?;
+    look().await?;
     page.get_by_text("The list was updated.").wait_for().await?;
     page.get_by_text("4 items, read").wait_for().await?;
     fourth.wait_for_detached().await?;
