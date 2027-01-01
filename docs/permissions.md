@@ -109,7 +109,7 @@ flowchart TD
 | A token must hold every configured `required_scopes`. | Server |
 | In `group` mode, each access token must carry an allowed group. Browser sessions are checked again at a configured interval. | Server |
 | A browser session must be unexpired, not revoked and still linked to an enabled account. | Server |
-| Console changes need the session's CSRF value and must come from the server's own address (same origin). | Server |
+| Console changes need the session's CSRF value and must come from the server's own address (same origin). Only a sign-out while the groups have to be checked again does without the CSRF value, because the browser has none then. | Server |
 | Linking or unlinking a sign-in and signing out everywhere need a recent sign-in. | Server |
 | Without a token, a client can only connect and list tools, and only with `public_tool_list` on. | Server |
 
@@ -815,7 +815,7 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 - Entries about moved mails have no record and stay. Those about a record stay until it is removed for good. Then one is left, which says that it was removed, and it names no assistant.
 - Opening a sensitive record in the console is recorded, once per version in 10 minutes. So is every read with an approval, also of an ordinary record. Opening an ordinary record in another way is not recorded in the database.
 - The owners of a sensitive record see the latest reads in the console: who, which version, when, and whether it was the console or an assistant, by its default name. The name that a person gave the assistant stays private. An assistant that the person has forgotten appears without a name.
-- A sign-in, a sign-out, and the end of a session in the console or by the sign-in provider only happen together with their entry in `mcp.auth_audit_log`. If it cannot be written, they fail. Only a sign-out from a session whose groups have to be checked again has no entry, because it only removes the cookie. A new account, an accepted invite and a linked or unlinked identity have an entry in `context.audit_log` in the same way, and may lack the second one in `mcp.auth_audit_log`.
+- A sign-in, a sign-out, and the end of a session in the console or by the sign-in provider only happen together with their entry in `mcp.auth_audit_log`. If it cannot be written, they fail. A new account, an accepted invite and a linked or unlinked identity have an entry in `context.audit_log` in the same way, and may lack the second one in `mcp.auth_audit_log`.
 - Each person who becomes a joint owner has an entry. The creator's own share and the link to the home circle do not.
 
 <a name="who-can-read-contextaudit_log"></a>

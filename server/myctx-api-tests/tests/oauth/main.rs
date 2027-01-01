@@ -850,6 +850,35 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
     let stale_fresh_body: Value = stale_fresh.json().await?;
     assert_eq!(stale_fresh_body["error"]["code"], "fresh_auth_required");
 
+    // A sign-out ends the session also if its groups need a new check. The browser has no CSRF token then.
+    sqlx::query(
+        "UPDATE mcp.web_sessions SET eligibility_checked_at = now() - interval '700 seconds' WHERE id = $1",
+    )
+    .bind(sess_id)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    let sign_out = |origin: &str| {
+        srv.http
+            .post(format!("{}/api/auth/logout", srv.server_url))
+            .header(header::ORIGIN, origin)
+            .header(header::COOKIE, &session_cookie)
+            .send()
+    };
+    let ended = async || -> Result<(bool, i64)> {
+        let sql = "SELECT revoked_at IS NOT NULL, (SELECT count(*) FROM mcp.auth_audit_log
+                     WHERE session_id = s.id AND action = 'session.logout')
+                   FROM mcp.web_sessions s WHERE id = $1";
+        let query = sqlx::query_as(sql).bind(sess_id);
+        Ok(query.fetch_one(&env.ephemeral_admin_pool).await?)
+    };
+    let foreign = sign_out("https://elsewhere.example").await?;
+    assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+    assert_eq!(ended().await?, (false, 0));
+    let signed_out = sign_out(&srv.server_url).await?;
+    assert_eq!(signed_out.status(), StatusCode::OK);
+    assert!(signed_out.headers().contains_key(header::SET_COOKIE));
+    assert_eq!(ended().await?, (true, 1));
+
     // 5. Fresh re-auth via `/login?fresh=1` enables linking a second IdP identity and unlinking it.
     let fresh_cookie = srv
         .complete_web_login(&WebLoginParams {
