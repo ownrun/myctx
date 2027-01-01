@@ -375,7 +375,10 @@ With a plain config, the disk also opens everything that is on it.
 
 ## 5. Consequences
 
-**The largest price: the config is now a part of each backup that nobody may lose.** 0019 promised that a dump and the restore key are enough. That ends.
+**The largest price: a restore needs the encrypted config and the main key, not only the database.** 0019 promised that a dump and the restore key are enough. That ends. A person has to keep both, and myctx cannot do it for them:
+
+- **The config can be anywhere outside the server.** If it comes from a Git repository, such as a NixOS configuration, that is the copy, also of older versions. Otherwise it belongs into the backup.
+- **The copy of the main key is never in the same place as the config.** Whoever has both opens everything in the config.
 
 | You restore | What you need |
 | --- | --- |
