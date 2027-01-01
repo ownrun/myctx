@@ -3726,7 +3726,6 @@ dependencies = [
  "bytes",
  "futures-util",
  "jiff",
- "jiff-sqlx",
  "myctx-blobs",
  "myctx-caller",
  "myctx-database",
