@@ -1,8 +1,10 @@
 use std::collections::HashSet;
 
 use anyhow::{Context, Result};
+use myctx_secret::SecretText;
 pub use myctx_types::ProviderRegistrationMode;
 use myctx_types::{AuthScope, EffectiveScopes, OidcIssuer, OidcProviderId, is_loopback_url};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 use url::Url;
 
@@ -13,6 +15,7 @@ use crate::defaults::{
     default_session_fresh_auth_ttl, default_session_idle_ttl,
 };
 use crate::limits::{EligibilityRecheckTtl, FreshAuthTtl, SessionAbsoluteTtl, SessionIdleTtl};
+use crate::secrets::SecretSetting;
 
 /// Default OIDC provider identifier used for single-provider `[auth.provider]` configs.
 pub const DEFAULT_OIDC_PROVIDER_ID: &str = "default";
@@ -21,12 +24,12 @@ pub const DEFAULT_OIDC_PROVIDER_ID: &str = "default";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientAuthMethod {
-    /// Public PKCE S256 client (`client_secret_env` forbidden).
+    /// Public PKCE S256 client (`client_secret` forbidden).
     #[default]
     None,
-    /// Confidential client authenticating via HTTP Basic header (`client_secret_env` required).
+    /// Confidential client authenticating via HTTP Basic header (`client_secret` required).
     ClientSecretBasic,
-    /// Confidential client authenticating via form body (`client_secret_env` required).
+    /// Confidential client authenticating via form body (`client_secret` required).
     ClientSecretPost,
 }
 
@@ -43,8 +46,8 @@ pub struct OidcProviderConfig {
     pub client_id: String,
     /// OIDC token-endpoint client authentication method (`none`, `client_secret_basic`, `client_secret_post`).
     pub client_auth: ClientAuthMethod,
-    /// Environment variable name holding this provider's client secret (required iff `client_auth != None`).
-    pub client_secret_env: Option<String>,
+    /// Set exactly if `client_auth` is not `None`.
+    pub client_secret: Option<SecretText>,
     /// OIDC scopes requested during browser authorization (must include `openid`).
     pub scopes: Vec<String>,
     /// Explicit provider-level registration policy (`invite_only` | `group` | `anyone`).
@@ -94,8 +97,9 @@ struct RawOidcProviderConfig {
     client_id: String,
     #[serde(default)]
     client_auth: ClientAuthMethod,
-    #[serde(default)]
-    client_secret_env: Option<String>,
+    client_secret: Option<SecretSetting>,
+    /// Only to say what replaced it.
+    client_secret_env: Option<IgnoredAny>,
     #[serde(
         default = "default_oidc_scopes",
         deserialize_with = "deserialize_scopes"
@@ -138,8 +142,8 @@ pub struct ExternalAsConfig {
     pub introspection_url: Option<Url>,
     /// Client ID used for RFC 7662 introspection (required when `introspect = true`).
     pub introspection_client_id: Option<String>,
-    /// Environment variable name holding the introspection client secret (required when `introspect = true`).
-    pub introspection_client_secret_env: Option<String>,
+    /// Set exactly if `introspect` is on.
+    pub introspection_client_secret: Option<SecretText>,
 }
 
 impl ExternalAsConfig {
@@ -172,8 +176,9 @@ struct RawExternalAsConfig {
     introspection_url: Option<String>,
     #[serde(default)]
     introspection_client_id: Option<String>,
-    #[serde(default)]
-    introspection_client_secret_env: Option<String>,
+    introspection_client_secret: Option<SecretSetting>,
+    /// Only to say what replaced it.
+    introspection_client_secret_env: Option<IgnoredAny>,
 }
 
 impl Default for RawExternalAsConfig {
@@ -186,6 +191,7 @@ impl Default for RawExternalAsConfig {
             introspect: false,
             introspection_url: None,
             introspection_client_id: None,
+            introspection_client_secret: None,
             introspection_client_secret_env: None,
         }
     }
@@ -229,6 +235,17 @@ pub struct RawAuthConfig {
     sessions: SessionsConfig,
 }
 
+impl RawAuthConfig {
+    pub(crate) fn has_secret(&self) -> bool {
+        self.external_as.introspection_client_secret.is_some()
+            || self
+                .provider
+                .iter()
+                .chain(self.providers.iter().flatten())
+                .any(|provider| provider.client_secret.is_some())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AuthConfig {
     /// All configured OIDC providers (non-empty, unique `id`, unique canonical `issuer`).
@@ -258,23 +275,19 @@ impl AuthConfig {
     }
 }
 
-fn validate_env_var_name(raw: &str, label: &str) -> Result<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 128
-        || !trimmed
-            .as_bytes()
-            .first()
-            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
-        || !trimmed
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        anyhow::bail!(
-            "invalid {label}: must be an ASCII environment variable name (not a secret value)"
-        );
-    }
-    Ok(trimmed.to_string())
+fn client_secret(
+    secret: Option<SecretSetting>,
+    old: Option<IgnoredAny>,
+    setting: &str,
+) -> Result<Option<SecretText>> {
+    anyhow::ensure!(
+        old.is_none(),
+        "{setting}_env is no longer read. Put the secret itself into {setting} and remove {setting}_env and its variable"
+    );
+    secret
+        .map(SecretSetting::into_text)
+        .transpose()
+        .with_context(|| format!("invalid {setting}"))
 }
 
 fn validate_and_build_oidc_provider(
@@ -327,23 +340,21 @@ fn validate_and_build_oidc_provider(
         anyhow::bail!("{label}.client_id must not be empty");
     }
 
-    let client_secret_env = match raw.client_secret_env {
-        Some(raw_env) if !raw_env.trim().is_empty() => Some(validate_env_var_name(
-            &raw_env,
-            &format!("{label}.client_secret_env"),
-        )?),
-        _ => None,
-    };
+    let client_secret = client_secret(
+        raw.client_secret,
+        raw.client_secret_env,
+        &format!("{label}.client_secret"),
+    )?;
 
     match raw.client_auth {
         ClientAuthMethod::None => {
-            if client_secret_env.is_some() {
-                anyhow::bail!("{label}.client_secret_env is forbidden when client_auth = \"none\"");
+            if client_secret.is_some() {
+                anyhow::bail!("{label}.client_secret is forbidden when client_auth = \"none\"");
             }
         }
         ClientAuthMethod::ClientSecretBasic | ClientAuthMethod::ClientSecretPost => {
-            if client_secret_env.is_none() {
-                anyhow::bail!("{label}.client_secret_env is required when client_auth != \"none\"");
+            if client_secret.is_none() {
+                anyhow::bail!("{label}.client_secret is required when client_auth != \"none\"");
             }
         }
     }
@@ -433,7 +444,7 @@ fn validate_and_build_oidc_provider(
         issuer,
         client_id,
         client_auth: raw.client_auth,
-        client_secret_env,
+        client_secret,
         scopes: normalized_scopes,
         registration: raw.registration,
         groups_claim,
@@ -609,13 +620,11 @@ fn validate_and_build_external_as(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let introspection_client_secret_env = match raw.introspection_client_secret_env {
-        Some(raw_env) if !raw_env.trim().is_empty() => Some(validate_env_var_name(
-            &raw_env,
-            "auth.external_as.introspection_client_secret_env",
-        )?),
-        _ => None,
-    };
+    let introspection_client_secret = client_secret(
+        raw.introspection_client_secret,
+        raw.introspection_client_secret_env,
+        "auth.external_as.introspection_client_secret",
+    )?;
 
     if raw.introspect {
         if introspection_client_id.is_none() {
@@ -623,14 +632,14 @@ fn validate_and_build_external_as(
                 "auth.external_as.introspection_client_id is required when introspect = true"
             );
         }
-        if introspection_client_secret_env.is_none() {
+        if introspection_client_secret.is_none() {
             anyhow::bail!(
-                "auth.external_as.introspection_client_secret_env is required when introspect = true"
+                "auth.external_as.introspection_client_secret is required when introspect = true"
             );
         }
     } else if introspection_url.is_some()
         || introspection_client_id.is_some()
-        || introspection_client_secret_env.is_some()
+        || introspection_client_secret.is_some()
     {
         anyhow::bail!(
             "auth.external_as.introspection_* fields require auth.external_as.introspect = true"
@@ -646,7 +655,7 @@ fn validate_and_build_external_as(
         introspect: raw.introspect,
         introspection_url,
         introspection_client_id,
-        introspection_client_secret_env,
+        introspection_client_secret,
     })
 }
 

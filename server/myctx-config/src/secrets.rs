@@ -7,10 +7,34 @@ use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::options::{S3AccessKeyId, S3Credentials, S3SecretAccessKey, S3SessionToken};
 use myctx_secret::SecretText;
 use myctx_types::StoreName;
+use serde::Deserialize;
+use serde::de::IgnoredAny;
 use zeroize::Zeroizing;
 
-use crate::auth::{AuthConfig, ClientAuthMethod};
 use crate::secret_file::{SecretFileError, read_secret_file};
+
+/// A secret in config.toml. One such as `7341` without quotes is a number. The error of `serde` would repeat it, so this
+/// takes any value and refuses it later.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum SecretSetting {
+    Text(SecretText),
+    Other(IgnoredAny),
+}
+
+impl SecretSetting {
+    pub(crate) fn into_text(self) -> Result<SecretText> {
+        let Self::Text(text) = self else {
+            anyhow::bail!("must be a text in quotes");
+        };
+        anyhow::ensure!(!text.expose().is_empty(), "it is empty");
+        anyhow::ensure!(
+            text.expose().trim() == text.expose(),
+            "it has white space at the start or the end"
+        );
+        Ok(text)
+    }
+}
 
 /// Per-store secret bundle (S3 credentials and `age` private identities, never persisted in TOML).
 #[derive(Debug, Clone, Default)]
@@ -24,10 +48,6 @@ pub struct StoreSecrets {
 pub struct RuntimeSecrets {
     /// As the administrator entered it. `DatabaseUrl` of `myctx-database` makes it fit for `sqlx`.
     pub db_url: SecretText,
-    /// Per-provider confidential OIDC client secrets keyed by `OidcProviderId` string.
-    pub oidc_client_secrets: HashMap<String, SecretText>,
-    /// Optional RFC 7662 token introspection client secret.
-    pub introspection_client_secret: Option<SecretText>,
     /// The private `age` key that opens the key for sensitive texts and logins in the database.
     pub main_key: Option<AgeIdentities>,
     /// Per-store S3 credentials and `age` private identities keyed by `StoreName`.
@@ -39,20 +59,17 @@ impl RuntimeSecrets {
     pub fn empty_for_db_url(db_url: SecretText) -> Self {
         Self {
             db_url,
-            oidc_client_secrets: HashMap::new(),
-            introspection_client_secret: None,
             main_key: None,
             store_secrets: HashMap::new(),
         }
     }
 
-    /// Load secrets from environment variables / `*_FILE` paths according to `auth`, S3 stores, and encrypted stores.
-    pub fn load_from_env_for_auth_and_stores(
-        auth: &AuthConfig,
+    /// Load secrets from environment variables / `*_FILE` paths for S3 stores and encrypted stores.
+    pub fn load_from_env_for_stores(
         s3_stores: &[StoreName],
         encrypted_stores: &BTreeMap<StoreName, ClassicalKeys>,
     ) -> Result<Self> {
-        load_runtime_secrets_with(auth, s3_stores, encrypted_stores, |k| std::env::var(k).ok())
+        load_runtime_secrets_with(s3_stores, encrypted_stores, |k| std::env::var(k).ok())
     }
 
     pub fn s3_credentials(&self, store: &StoreName) -> Option<&S3Credentials> {
@@ -72,14 +89,6 @@ impl RuntimeSecrets {
         self.store_secrets.values_mut().for_each(|entry| {
             entry.identities = None;
         });
-    }
-
-    pub fn oidc_client_secret(&self, provider_id: &str) -> Option<&SecretText> {
-        self.oidc_client_secrets.get(provider_id)
-    }
-
-    pub fn introspection_client_secret(&self) -> Option<&SecretText> {
-        self.introspection_client_secret.as_ref()
     }
 }
 
@@ -157,7 +166,6 @@ pub fn load_store_identities(store_name: &StoreName) -> Result<Option<AgeIdentit
 }
 
 pub fn load_runtime_secrets_with(
-    auth: &AuthConfig,
     s3_stores: &[StoreName],
     encrypted_stores: &BTreeMap<StoreName, ClassicalKeys>,
     lookup_var: impl Fn(&str) -> Option<String>,
@@ -168,52 +176,12 @@ pub fn load_runtime_secrets_with(
     })?;
     let db_url = db_url.context("missing MYCTX_DB_URL or MYCTX_DB_URL_FILE")?;
 
-    let mut oidc_client_secrets = HashMap::new();
-    auth.providers.iter().try_for_each(|provider| {
-        if provider.client_auth == ClientAuthMethod::None {
-            return anyhow::Ok(());
-        }
-        let Some(ref env_name) = provider.client_secret_env else {
-            anyhow::bail!(
-                "provider {:?} requires client_secret_env when client_auth != \"none\"",
-                provider.id
-            );
-        };
-        let Some(secret) = load_secret(env_name, &lookup_var)? else {
-            anyhow::bail!(
-                "provider {:?} uses client_auth = {:?} but the variable that client_secret_env names is not set, nor the one with _FILE after it",
-                provider.id,
-                provider.client_auth
-            );
-        };
-        oidc_client_secrets.insert(provider.id.to_string(), secret);
-        anyhow::Ok(())
-    })?;
-
-    let introspection_client_secret = if auth.external_as.introspect {
-        let Some(ref env_name) = auth.external_as.introspection_client_secret_env else {
-            anyhow::bail!(
-                "auth.external_as.introspection_client_secret_env is required when introspect = true"
-            );
-        };
-        let Some(secret) = load_secret(env_name, &lookup_var)? else {
-            anyhow::bail!(
-                "auth.external_as.introspect = true requires the variable that introspection_client_secret_env names, or the one with _FILE after it"
-            );
-        };
-        Some(secret)
-    } else {
-        None
-    };
-
     let main_key = find_main_key(&lookup_var)?;
 
     let store_secrets = resolve_all_store_secrets(s3_stores, encrypted_stores, &lookup_var)?;
 
     Ok(RuntimeSecrets {
         db_url,
-        oidc_client_secrets,
-        introspection_client_secret,
         main_key,
         store_secrets,
     })

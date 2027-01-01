@@ -14,7 +14,7 @@ pub fn oauth_options(config: &Config) -> OAuthOptions {
             .auth
             .providers()
             .iter()
-            .map(|provider| provider_options(config, provider))
+            .map(provider_options)
             .collect(),
         external_as: ExternalAsOptions {
             provider_id: external_as.provider_id.clone(),
@@ -23,10 +23,9 @@ pub fn oauth_options(config: &Config) -> OAuthOptions {
             introspect: external_as.introspect,
             introspection_url: external_as.introspection_url.clone(),
             introspection_client_id: external_as.introspection_client_id.clone(),
-            introspection_client_secret: config
-                .secrets
-                .introspection_client_secret()
-                .cloned()
+            introspection_client_secret: external_as
+                .introspection_client_secret
+                .clone()
                 .map(IntrospectionClientSecret::new),
         },
         sessions: SessionOptions {
@@ -38,7 +37,7 @@ pub fn oauth_options(config: &Config) -> OAuthOptions {
     }
 }
 
-fn provider_options(config: &Config, provider: &OidcProviderConfig) -> ProviderOptions {
+fn provider_options(provider: &OidcProviderConfig) -> ProviderOptions {
     ProviderOptions {
         id: provider.id.clone(),
         display_name: provider.display_name.clone(),
@@ -49,11 +48,7 @@ fn provider_options(config: &Config, provider: &OidcProviderConfig) -> ProviderO
             ClientAuthMethod::ClientSecretBasic => options::ClientAuthMethod::ClientSecretBasic,
             ClientAuthMethod::ClientSecretPost => options::ClientAuthMethod::ClientSecretPost,
         },
-        client_secret: config
-            .secrets
-            .oidc_client_secret(provider.id.as_str())
-            .cloned()
-            .map(OidcClientSecret::new),
+        client_secret: provider.client_secret.clone().map(OidcClientSecret::new),
         scopes: provider.scopes.clone(),
         registration: provider.registration,
         groups_claim: provider.groups_claim.clone(),
@@ -86,7 +81,7 @@ display_name = "First"
 issuer = "https://first.example.com/auth"
 client_id = "first-client"
 client_auth = "client_secret_basic"
-client_secret_env = "FIRST_SECRET"
+client_secret = "secret-one"
 scopes = ["openid", "roles"]
 registration = "group"
 groups_claim = "realm_access.roles"
@@ -102,7 +97,7 @@ display_name = "Second"
 issuer = "https://second.example.com"
 client_id = "second-client"
 client_auth = "client_secret_post"
-client_secret_env = "SECOND_SECRET"
+client_secret = "secret-two"
 rp_initiated_logout = true
 
 [[auth.providers]]
@@ -119,7 +114,7 @@ default_scopes = ["context:read"]
 introspect = true
 introspection_url = "https://second.example.com/introspect"
 introspection_client_id = "resource-server"
-introspection_client_secret_env = "INTROSPECTION_SECRET"
+introspection_client_secret = "secret-three"
 
 [auth.sessions]
 idle_ttl = "61m"
@@ -129,13 +124,9 @@ fresh_auth_ttl = "4m"
 "#;
 
     fn options() -> anyhow::Result<OAuthOptions> {
-        let mut secrets = RuntimeSecrets::empty_for_db_url(
+        let secrets = RuntimeSecrets::empty_for_db_url(
             "postgres://myctx_mcp:db-password@127.0.0.1/context".into(),
         );
-        secrets.oidc_client_secrets = [("first", "secret-one"), ("second", "secret-two")]
-            .map(|(id, secret)| (id.to_owned(), secret.into()))
-            .into();
-        secrets.introspection_client_secret = Some("secret-three".into());
         Ok(oauth_options(&Config::from_toml_and_secrets(
             SETTINGS, secrets,
         )?))

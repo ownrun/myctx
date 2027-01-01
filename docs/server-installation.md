@@ -327,12 +327,12 @@ sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/myctx db check
 
 ### 6.2 Start the service
 
-Install [`self-hosting/config.toml`](../self-hosting/config.toml) and the [systemd unit](../self-hosting/systemd/myctx.service). Set `server.public_base_url`, `[auth.provider]` (or `[[auth.providers]]`), and `[auth.external_as]`; confidential clients add `client_auth` and `client_secret_env`.
+Install [`self-hosting/config.toml`](../self-hosting/config.toml) and the [systemd unit](../self-hosting/systemd/myctx.service). Set `server.public_base_url`, `[auth.provider]` (or `[[auth.providers]]`), and `[auth.external_as]`; confidential clients add `client_auth` and `client_secret`.
 
-The tokens of embeddings are in `config.toml`. Put the other secrets in `/etc/myctx/env` (mode `0600`) as variables or `*_FILE` paths, and uncomment `EnvironmentFile=-/etc/myctx/env` in the unit.
+The secrets of sign-in and the tokens of embeddings are in `config.toml`, so only its group may read it. Put the other secrets in `/etc/myctx/env` (mode `0600`) as variables or `*_FILE` paths, and uncomment `EnvironmentFile=-/etc/myctx/env` in the unit.
 
 ```sh
-sudo install -D -m 0644 self-hosting/config.toml /etc/myctx/config.toml
+sudo install -D -m 0640 -g myctx_mcp self-hosting/config.toml /etc/myctx/config.toml
 sudoedit /etc/myctx/config.toml
 sudo install -m 0644 self-hosting/systemd/myctx.service /etc/systemd/system/
 sudoedit /etc/systemd/system/myctx.service
@@ -390,7 +390,7 @@ In the [configuration](../self-hosting/config.toml), uncomment both `[embeddings
 
 <a name="protect-config"></a>
 
-**Protect `config.toml` before you write a token into it.** With a token in the file, the server does not start if everybody on the machine can read it. Give it to the group of myctx:
+**Protect `config.toml` before you write a token or the secret of a sign-in client into it.** With a secret in the file, the server does not start if everybody on the machine can read it. Give it to the group of myctx:
 
 ```sh
 # Docker Compose, from self-hosting/docker. The user in the image has the group 65532.
@@ -402,7 +402,7 @@ sudo chgrp myctx_mcp /etc/myctx/config.toml && sudo chmod 640 /etc/myctx/config.
 
 With rootless Docker or Podman, IDs in the container are other IDs on the host. Use the group that 65532 is mapped to.
 
-The token is also in each backup of this file, so encrypt your backups. After you change the token, restart the server and the worker.
+The secrets are also in each backup of this file, so encrypt your backups. After you change one, restart the server and the worker.
 
 **Choose who runs the model.** The recommended model is BGE-M3, and [several companies host it](research/embedding-hosts.md). Each receives the text of enrolled notes and queries, so read its privacy terms first. Name the host and give it a key:
 

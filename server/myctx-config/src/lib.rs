@@ -122,6 +122,12 @@ struct RawConfig {
     quotas: QuotasConfig,
 }
 
+impl RawConfig {
+    fn has_secret(&self) -> bool {
+        self.auth.has_secret() || self.embeddings.has_token()
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectorsConfig {
@@ -241,7 +247,7 @@ impl ConfigToml {
     fn refuse_open_secret(&self, has_secret: bool) -> Result<()> {
         if let Some(mode) = self.open_mode.filter(|_| has_secret) {
             anyhow::bail!(
-                "{} has a token, but everybody on this machine can use the file (mode {mode:04o}). Allow only the user or the group of myctx, for example with mode 0640",
+                "{} has a secret, but everybody on this machine can use the file (mode {mode:04o}). Allow only the user or the group of myctx, for example with mode 0640",
                 self.source
             );
         }
@@ -314,7 +320,7 @@ impl Config {
         let config = Self::read_config_toml()?;
         let raw: RawConfig = parse_toml(&config.contents)
             .with_context(|| format!("failed to parse configuration from {}", config.source))?;
-        config.refuse_open_secret(raw.embeddings.has_token())?;
+        config.refuse_open_secret(raw.has_secret())?;
         Ok(raw)
     }
 
@@ -326,9 +332,8 @@ impl Config {
     pub fn load_from_env() -> Result<Self> {
         refuse_old_variables(|name| std::env::var(name).ok())?;
         let raw = Self::read_raw()?;
-        Self::resolve(raw, FilesValidationMode::Strict, |auth, files| {
-            RuntimeSecrets::load_from_env_for_auth_and_stores(
-                auth,
+        Self::resolve(raw, FilesValidationMode::Strict, |files| {
+            RuntimeSecrets::load_from_env_for_stores(
                 &files.s3_store_names(),
                 &files.encrypted_stores(),
             )
@@ -337,7 +342,7 @@ impl Config {
 
     pub fn from_toml_and_secrets(toml_str: &str, secrets: RuntimeSecrets) -> Result<Self> {
         let raw: RawConfig = parse_toml(toml_str).context("failed to parse config.toml")?;
-        Self::resolve(raw, FilesValidationMode::Strict, |_, _| Ok(secrets))
+        Self::resolve(raw, FilesValidationMode::Strict, |_| Ok(secrets))
     }
 
     /// Parse and validate `config.toml` in bootstrap mode (permitting encrypted stores without `store_id` / `generations`).
@@ -346,18 +351,18 @@ impl Config {
         secrets: RuntimeSecrets,
     ) -> Result<Self> {
         let raw: RawConfig = parse_toml(toml_str).context("failed to parse config.toml")?;
-        Self::resolve(raw, FilesValidationMode::Bootstrap, |_, _| Ok(secrets))
+        Self::resolve(raw, FilesValidationMode::Bootstrap, |_| Ok(secrets))
     }
 
     fn resolve(
         raw: RawConfig,
         files_mode: FilesValidationMode,
-        load_secrets: impl FnOnce(&AuthConfig, &FilesConfig) -> Result<RuntimeSecrets>,
+        load_secrets: impl FnOnce(&FilesConfig) -> Result<RuntimeSecrets>,
     ) -> Result<Self> {
         let server = resolve_raw_server(raw.server)?;
         let auth = resolve_raw_auth(raw.auth)?;
         let files = resolve_raw_files(raw.files, files_mode)?;
-        let secrets = load_secrets(&auth, &files)?;
+        let secrets = load_secrets(&files)?;
         let cfg = Self {
             server,
             auth,
