@@ -14,11 +14,10 @@ use myctx_database::options::DatabaseUrl;
 use myctx_types::{BlobId, BlobRef, StoreId, StoreKind, StoreName};
 use serde::Serialize;
 use sqlx::Row as _;
-use sqlx::postgres::PgPoolOptions;
 
-use crate::blobs::verify::validate_referenced_store_uris;
+use crate::blobs::verify::refuse_unknown_stores;
+use crate::database::connect_same_version;
 use crate::owner::OwnerTx;
-use crate::owner::assert_owner;
 
 /// Minimum age before an unreferenced orphan blob is eligible for deletion.
 pub const GC_GRACE_PERIOD: Duration = Duration::from_secs(24 * 3600);
@@ -251,16 +250,9 @@ pub async fn run_gc_blobs_with_options(
     let cutoff_now = SystemTime::now();
 
     // 3. Strict RLS data-loss guard + single atomic MVCC snapshot of live references.
-    let pool = PgPoolOptions::new()
-        .max_connections(2)
-        .acquire_timeout(Duration::from_secs(10))
-        .connect(db_url.as_ref().expose())
-        .await
-        .context("gc-blobs failed to connect to PostgreSQL")?;
+    let pool = connect_same_version(db_url).await?;
 
     let snapshot_res: Result<HashMap<StoreName, HashSet<BlobRef>>> = async {
-        assert_owner(&pool).await?;
-
         if !opts.dry_run {
             sqlx::query(
                 "DELETE FROM context.blobs b
@@ -395,13 +387,7 @@ async fn validate_referenced_stores_against_config(
     tx: &mut OwnerTx,
     config: &Config,
 ) -> Result<()> {
-    let all_store_uris: Vec<String> =
-        sqlx::query_scalar("SELECT uri FROM context.blobs WHERE starts_with(uri, 'store:')")
-            .fetch_all(&mut **tx)
-            .await
-            .context("gc-blobs failed checking store:* rows in context.blobs")?;
-
-    validate_referenced_store_uris(&config.files, &all_store_uris)?;
+    refuse_unknown_stores(&mut **tx, &config.files).await?;
 
     let upload_stores = sqlx::query(
         "SELECT DISTINCT store_name, store_id

@@ -2,8 +2,12 @@ use std::env;
 use std::process::Command;
 
 use anyhow::{Context, Result};
+use myctx_blobs::LocalPlaintextBlobStore;
+use myctx_test_basics::TestTempDir;
 use myctx_test_database::{TestDatabase, exclusive, irreversible};
 use sqlx::Executor;
+
+use super::worker::config;
 
 fn cli(db: &TestDatabase, args: &[&str], error: Option<&str>) -> Result<String> {
     cli_with(db, &[], args, error)
@@ -93,8 +97,7 @@ async fn cli_lifecycle() -> Result<()> {
         let other_version = "not the ones of this myctx version";
         check_failure(other_version)?;
         [
-            &["gc-blobs", "--all-stores"][..],
-            &["gc"],
+            &["gc"][..],
             &["users", "list"],
             &["ownership", "orphans"],
             &["embeddings"],
@@ -102,6 +105,14 @@ async fn cli_lifecycle() -> Result<()> {
         ]
         .into_iter()
         .try_for_each(|command| cli(db, command, Some(other_version)).map(drop))?;
+        let dir = TestTempDir::new("cli-other-version")?;
+        LocalPlaintextBlobStore::open(dir.join("blobs"))?;
+        cli_with(
+            db,
+            &[("MYCTX_CONFIG_TOML", &config(dir.path()))],
+            &["gc-blobs", "--all-stores"],
+            Some(other_version),
+        )?;
         run(&["db", "migrate"])?;
         run(&["users", "list"])?;
 

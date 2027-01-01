@@ -120,18 +120,15 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
     // Wait briefly so ctime < cutoff_now even on coarse filesystem clocks, then reap with
     // explicit zero-grace override (`allow_short_grace: true`).
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let gc_report = run_gc_blobs_with_options(
-        &env.config,
-        &env.context_url,
-        GcBlobsOptions {
-            all_stores: true,
-            store: None,
-            grace_period: Some(Duration::ZERO),
-            allow_short_grace: true,
-            dry_run: false,
-        },
-    )
-    .await?;
+    let no_grace = GcBlobsOptions {
+        all_stores: true,
+        store: None,
+        grace_period: Some(Duration::ZERO),
+        allow_short_grace: true,
+        dry_run: false,
+    };
+    let gc_report =
+        run_gc_blobs_with_options(&env.config, &env.context_url, no_grace.clone()).await?;
     assert_eq!(gc_report.totals.deleted, 1);
     assert!(!orphan_path.exists());
     assert!(
@@ -173,6 +170,26 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
     assert_eq!(file_size(&owner, &old).await?, Some(20));
     let again = run_migrate_blobs(&registry, &env.config, &owner, options).await?;
     assert_eq!(again.total_candidates, 0);
+
+    // Another version may keep elsewhere what is in use, so nothing is deleted from its database or the store.
+    sqlx::query(
+        "INSERT INTO context.blobs(sha256,size_bytes,uri) VALUES ($1,14,'blob:sha256/'||$1)",
+    )
+    .bind(&orphan_hex)
+    .execute(&owner)
+    .await?;
+    sqlx::query("COMMENT ON SCHEMA context IS 'access rules of another version'")
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    std::fs::write(&orphan_path, b"orphan-garbage")?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let refused = run_gc_blobs_with_options(&env.config, &env.context_url, no_grace).await;
+    assert!(
+        refused.is_err_and(|err| format!("{err:#}").contains("of this myctx version")),
+        "gc-blobs must refuse another version"
+    );
+    assert_eq!(records().await?, 1);
+    assert!(orphan_path.exists());
 
     Ok(())
 }
