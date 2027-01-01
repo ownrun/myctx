@@ -3,10 +3,6 @@
 use std::time::Duration;
 
 use myctx_caller::{Caller, ServiceError};
-use myctx_connector_api::ItemRef;
-use myctx_database::records::texts::{RowSealed as _, key_error};
-use myctx_database::tx::UserTx;
-use myctx_database::{RowEntityUuid, RowValidated, from_sqlx};
 use myctx_sealing::{Keys, SealedValue};
 use myctx_types::{
     CallUuid, ConnectedAccountUuid, ExternalKey, MailAction, MailAddress, MailChangeState,
@@ -14,27 +10,32 @@ use myctx_types::{
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
-use crate::Connections;
+use crate::db::DbPools;
+use crate::records::texts::{RowSealed as _, key_error};
+use crate::tx::UserTx;
+use crate::{Database, RowEntityUuid, RowValidated, from_sqlx};
 
-/// What a person needs to recognise a mail, and myctx to move it back.
+/// What a person needs to recognise a mail, and myctx to move it back. `P` is a place in the mailbox, which only the
+/// connector can read.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct MovedMail {
+pub struct MovedMail<P> {
     pub subject: String,
     pub sender: String,
     /// The folder where it was.
     pub from: SyncPart,
-    pub before: ItemRef,
+    pub before: P,
     /// The place where it is now, or `before` if the mail server did not say it.
-    pub item: ItemRef,
+    pub item: P,
     /// To find it if it is not there.
     pub message_id: Option<String>,
 }
 
-impl MovedMail {
+impl<P: PartialEq> MovedMail<P> {
     /// Without a new place and an ID, nobody can find it in the archive.
     fn can_be_found(&self) -> bool {
         self.item != self.before || self.message_id.is_some()
@@ -43,7 +44,7 @@ impl MovedMail {
 
 /// `M` is what stays of the mail for 90 days. [`ShownMail`] can read each form of it.
 #[derive(Debug)]
-pub(crate) struct MailChange<M> {
+pub struct MailChange<M> {
     pub id: MailChangeUuid,
     /// Missing for a draft.
     pub key: Option<ExternalKey>,
@@ -54,10 +55,10 @@ pub(crate) struct MailChange<M> {
 
 /// A move to the archive that nobody took back.
 #[derive(Debug)]
-pub(crate) struct ArchivedMail {
+pub struct ArchivedMail<P> {
     pub id: MailChangeUuid,
     pub key: String,
-    pub mail: MovedMail,
+    pub mail: MovedMail<P>,
 }
 
 /// One mail of a call, for the person.
@@ -90,8 +91,8 @@ macro_rules! in_archive {
 }
 
 /// PostgreSQL checks it again in [`begin_mail_changes`]. This one is before the server signs in to the mailbox.
-pub(crate) async fn check_mail_change(
-    Connections { pools, .. }: &Connections,
+pub async fn check_mail_change(
+    Database { pools, .. }: &Database,
     caller: &Caller,
     connected_account_id: ConnectedAccountUuid,
 ) -> Result<(), ServiceError> {
@@ -106,8 +107,9 @@ pub(crate) async fn check_mail_change(
 
 /// Save what the server is about to do. Until [`end_mail_changes`] nobody knows if it happened. For `time` no other call
 /// moves the same mails.
-pub(crate) async fn begin_mail_changes<M: Serialize>(
-    Connections { pools, keys, .. }: &Connections,
+pub async fn begin_mail_changes<M: Serialize>(
+    pools: &DbPools,
+    keys: &Keys,
     caller: &Caller,
     connected_account_id: ConnectedAccountUuid,
     action: MailAction,
@@ -138,8 +140,9 @@ pub(crate) async fn begin_mail_changes<M: Serialize>(
     tx.commit().await
 }
 
-pub(crate) async fn end_mail_changes<M: Serialize>(
-    Connections { pools, keys, .. }: &Connections,
+pub async fn end_mail_changes<M: Serialize>(
+    pools: &DbPools,
+    keys: &Keys,
     caller: &Caller,
     results: &[(MailChange<M>, MailChangeState)],
 ) -> Result<(), ServiceError> {
@@ -157,12 +160,13 @@ pub(crate) async fn end_mail_changes<M: Serialize>(
 }
 
 /// The moves of these mails to the archive, the newest first. Copies of one mail have the same key.
-pub(crate) async fn archived_mails(
-    Connections { pools, keys, .. }: &Connections,
+pub async fn archived_mails<P: DeserializeOwned>(
+    pools: &DbPools,
+    keys: &Keys,
     caller: &Caller,
     connected_account_id: ConnectedAccountUuid,
     external_keys: &[&str],
-) -> Result<Vec<ArchivedMail>, ServiceError> {
+) -> Result<Vec<ArchivedMail<P>>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
     let rows = sqlx::query(concat!(
         "SELECT c.id, c.external_key::text, c.sealed::bytea FROM ingest.mail_changes c
@@ -188,11 +192,12 @@ pub(crate) async fn archived_mails(
 }
 
 /// The mails of a call that can still be in the archive because of it.
-pub(crate) async fn mails_to_move_back(
-    Connections { pools, keys, .. }: &Connections,
+pub async fn mails_to_move_back<P: DeserializeOwned + PartialEq>(
+    pools: &DbPools,
+    keys: &Keys,
     caller: &Caller,
     call_id: CallUuid,
-) -> Result<Vec<(ConnectedAccountUuid, ItemRef)>, ServiceError> {
+) -> Result<Vec<(ConnectedAccountUuid, P)>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
     let rows = sqlx::query(concat!(
         "SELECT c.id, c.connected_account_id, c.sealed::bytea FROM ingest.mail_changes c WHERE c.call_id = $1 AND ",
@@ -206,7 +211,7 @@ pub(crate) async fn mails_to_move_back(
     tx.commit().await?;
     rows.iter()
         .map(|row| {
-            let mail: MovedMail = open(keys, row, &row.sealed("sealed")?)?;
+            let mail: MovedMail<P> = open(keys, row, &row.sealed("sealed")?)?;
             let account = row.entity_uuid("connected_account_id")?;
             Ok(mail.can_be_found().then_some((account, mail.item)))
         })
@@ -216,7 +221,7 @@ pub(crate) async fn mails_to_move_back(
 
 /// The mails that these calls changed, for the page **What assistants did**.
 pub async fn mails_of_calls(
-    Connections { pools, keys, .. }: &Connections,
+    Database { pools, keys, .. }: &Database,
     caller: &Caller,
     call_ids: &[CallUuid],
 ) -> Result<Vec<MailOfCall>, ServiceError> {
@@ -231,7 +236,7 @@ pub async fn mails_of_calls(
         .map(|row| {
             let sealed = row.opt_sealed("sealed")?;
             let in_archive = sealed.as_ref().filter(|_| row.get("can_move_back"));
-            let moved: Option<MovedMail> = in_archive
+            let moved: Option<MovedMail<Value>> = in_archive
                 .map(|sealed| open(keys, row, sealed))
                 .transpose()?;
             Ok(MailOfCall {
@@ -258,7 +263,7 @@ async fn mails_of_calls_in_tx(tx: &mut UserTx, ids: Vec<Uuid>) -> Result<Vec<PgR
 
 /// The person has seen that assistants can also change mails in this account.
 pub async fn explain_mail_changes(
-    Connections { pools, .. }: &Connections,
+    Database { pools, .. }: &Database,
     caller: &Caller,
     connected_account_id: ConnectedAccountUuid,
 ) -> Result<(), ServiceError> {
@@ -311,7 +316,7 @@ mod tests {
     #[test]
     fn move_back_needs_a_new_place_or_an_id() -> anyhow::Result<()> {
         let can_be_found = |uid: u32, message_id: Option<&str>| {
-            let mail: MovedMail = serde_json::from_value(json!({
+            let mail: MovedMail<Value> = serde_json::from_value(json!({
                 "subject": "Offer", "sender": "", "from": "INBOX",
                 "before": { "uid": 1 }, "item": { "uid": uid }, "message_id": message_id,
             }))?;

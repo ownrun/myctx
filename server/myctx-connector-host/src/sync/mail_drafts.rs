@@ -4,6 +4,9 @@ use std::time::Duration;
 
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_api::{SavedDraft, WrittenMail};
+use myctx_database::connected_accounts::mail_changes::{
+    MailChange, ShownMail, begin_mail_changes, check_mail_change, end_mail_changes,
+};
 use myctx_types::{
     ConnectedAccountItem, ConnectedAccountName, ConnectedAccountUuid, MailAction, MailAddress,
     MailChangeState, MailChangeUuid, MailSubject, RecordText, SyncPart,
@@ -11,9 +14,6 @@ use myctx_types::{
 use tokio::time::Instant;
 
 use crate::error::service_error;
-use crate::store::{
-    MailChange, ShownMail, begin_mail_changes, check_mail_change, end_mail_changes,
-};
 use crate::sync::import::refuse_deleted_in_tx;
 use crate::sync::item::open_item;
 use crate::sync::{ConnectedAccountSyncEngine, items_of};
@@ -81,7 +81,7 @@ impl ConnectedAccountSyncEngine {
         let drafts = system
             .saves_drafts()
             .ok_or_else(|| invalid("This account cannot save a draft of a mail."))?;
-        check_mail_change(&self.connections, &auth.caller, id).await?;
+        check_mail_change(&self.database, &auth.caller, id).await?;
         let key = answers
             .as_ref()
             .map(|item| items_of(system)?.key(id, item).map_err(service_error))
@@ -133,7 +133,16 @@ impl ConnectedAccountSyncEngine {
         // It also checks the account again, after the question about the other mail.
         let left = deadline.saturating_duration_since(Instant::now());
         let action = MailAction::Draft;
-        begin_mail_changes(&self.connections, &auth.caller, id, action, &changes, left).await?;
+        begin_mail_changes(
+            &self.pools,
+            &self.keys,
+            &auth.caller,
+            id,
+            action,
+            &changes,
+            left,
+        )
+        .await?;
         let left = deadline.saturating_duration_since(Instant::now());
         let (state, error) = match drafts.save_draft(&connection, &ready, left).await {
             SavedDraft::Done => (MailChangeState::Done, None),
@@ -148,7 +157,8 @@ impl ConnectedAccountSyncEngine {
         };
         let results = changes.map(|change| (change, state));
         // The draft can be there, so an error would be wrong. The row still says that nobody knows.
-        if let Err(error) = end_mail_changes(&self.connections, &auth.caller, &results).await {
+        if let Err(error) = end_mail_changes(&self.pools, &self.keys, &auth.caller, &results).await
+        {
             tracing::error!(connected_account_id = %id, %error, "the result of a draft was not saved");
         }
         Ok(DraftOutcome {

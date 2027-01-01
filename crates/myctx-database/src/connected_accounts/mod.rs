@@ -8,6 +8,7 @@
 pub mod assistants;
 pub mod audit;
 pub mod drafts;
+pub mod mail_changes;
 pub mod syncs;
 pub mod triage;
 
