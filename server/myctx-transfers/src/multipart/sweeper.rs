@@ -3,13 +3,12 @@ use std::time::Duration;
 
 use myctx_blobs::multipart_uploads::FinishUploadOutcome;
 use myctx_caller::ServiceError;
+use myctx_database::transfers::multipart::complete::{Settled, Unpublished, settle_session};
 use myctx_database::transfers::multipart::{
     UploadSession, find_abort_requested, find_stale_committed, find_stale_completing, load_parts,
 };
-use myctx_database::transfers::publish::upload_lock;
-use myctx_database::{RowEntityUuid, RowValidated, from_sqlx};
+use myctx_database::{RowEntityUuid, from_sqlx};
 use myctx_types::{MultipartUploadStatus, UploadUuid};
-use sqlx::Row as _;
 
 use crate::FileTransfers;
 use crate::error::UploadError;
@@ -19,11 +18,11 @@ use crate::multipart::types::{MultipartSweepStats, completed_parts};
 const SWEEPER_BATCH_LIMIT: i64 = 100;
 
 /// A failed update leaves the row as it was, so a later sweep retries it.
-fn rows_or_warn(upload_id: UploadUuid, saved: Result<u64, sqlx::Error>) -> u64 {
+fn count_or_warn(upload_id: UploadUuid, saved: Result<bool, ServiceError>) -> u64 {
     match saved {
-        Ok(rows) => rows,
+        Ok(changed) => u64::from(changed),
         Err(err) => {
-            tracing::warn!(%upload_id, error = %err, "sweeper failed to record upload state");
+            tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "sweeper failed to record upload state");
             0
         }
     }
@@ -126,13 +125,13 @@ impl FileTransfers {
             Ok(Some(row)) => match row.entity_uuid("id") {
                 Ok(id) => Some(id),
                 Err(err) => {
-                    tracing::warn!(upload_id = %session.id, error = %err, "sweeper decoded invalid upload_id");
+                    tracing::warn!(upload_id = %session.id, error = %format!("{:#}", anyhow::Error::from(err)), "sweeper decoded invalid upload_id");
                     return;
                 }
             },
             Ok(None) => None,
             Err(err) => {
-                tracing::warn!(upload_id = %session.id, error = %err, "sweeper failed claiming completing row");
+                tracing::warn!(upload_id = %session.id, error = %format!("{:#}", anyhow::Error::from(err)), "sweeper failed claiming completing row");
                 return;
             }
         };
@@ -162,12 +161,12 @@ impl FileTransfers {
         {
             Ok(p) => p,
             Err(err) => {
-                tracing::warn!(upload_id = %session.id, error = %err, "sweeper failed loading parts");
+                tracing::warn!(upload_id = %session.id, error = %format!("{:#}", anyhow::Error::from(err)), "sweeper failed loading parts");
                 return;
             }
         };
         let (outcome, saved) = self.finish_in_s3(session, &upload, &parts).await;
-        let changed = rows_or_warn(session.id, saved);
+        let changed = count_or_warn(session.id, saved);
         match outcome {
             FinishUploadOutcome::NotStarted => {}
             FinishUploadOutcome::Stored { .. } => stats.completing_reconciled_committed += changed,
@@ -209,8 +208,9 @@ impl FileTransfers {
         .bind(upload_id.as_uuid())
         .execute(self.pools.system())
         .await
-        .map(|done| done.rows_affected());
-        stats.completing_aborted += rows_or_warn(upload_id, updated);
+        .map(|done| done.rows_affected() > 0)
+        .map_err(from_sqlx);
+        stats.completing_aborted += count_or_warn(upload_id, updated);
     }
 
     async fn sweep_object_committed_sessions(
@@ -221,87 +221,26 @@ impl FileTransfers {
 
         for session in sessions {
             let session = session?;
-            let reconcile_res: Result<(), ServiceError> = async {
-                let mut tx = self.pools.begin_system_tx().await?;
-                tx.lock(&upload_lock(session.file_id), 0).await?;
-
-                let locked = sqlx::query(
-                    "SELECT status, (expires_at < now()) AS is_expired
-                     FROM mcp.blob_uploads
-                     WHERE id = $1
-                     FOR UPDATE",
-                )
-                .bind(session.id.as_uuid())
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(from_sqlx)?;
-                let Some(locked) = locked else {
-                    tx.commit().await?;
-                    return Ok(());
-                };
-                let cur_status: MultipartUploadStatus = locked.validated("status")?;
-                let cur_expired: bool = locked.get("is_expired");
-                if cur_status != MultipartUploadStatus::ObjectCommitted {
-                    tx.commit().await?;
-                    return Ok(());
-                }
-
-                let is_published: bool = sqlx::query_scalar("SELECT mcp.check_file_published($1)")
-                    .bind(session.file_id.as_uuid())
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(from_sqlx)?;
-
-                if is_published {
-                    let r = sqlx::query(
-                        "UPDATE mcp.blob_uploads
-                         SET status = 'published',
-                             encrypted_dek = NULL,
-                             updated_at = now()
-                         WHERE id = $1 AND status = 'object_committed'",
-                    )
-                    .bind(session.id.as_uuid())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                    tx.commit().await?;
-                    stats.object_committed_published += r.rows_affected();
-                } else if cur_expired {
-                    // Durably commit `abort_requested` under the advisory lock BEFORE any
-                    // destructive S3 `DeleteObject`, fencing out late publishers!
-                    let r = sqlx::query(
-                        "UPDATE mcp.blob_uploads
-                         SET status = 'abort_requested',
-                             updated_at = now()
-                         WHERE id = $1 AND status = 'object_committed'",
-                    )
-                    .bind(session.id.as_uuid())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                    tx.commit().await?;
-                    stats.object_committed_expired_to_abort += r.rows_affected();
-                } else {
-                    // Active within TTL and not yet published: leave `object_committed` for client retry. The
-                    // next pass looks at others first.
-                    sqlx::query("UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = $1")
-                        .bind(session.id.as_uuid())
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(from_sqlx)?;
-                    tx.commit().await?;
-                }
-                Ok(())
-            }
-            .await;
-
-            if let Err(err) = reconcile_res {
+            // `abort_requested` is durable BEFORE any destructive S3 `DeleteObject`, fencing out late
+            // publishers. An active one stays for a retry of the client.
+            match settle_session(&self.pools, &session, Unpublished::RequestAbortIfExpired).await {
+                Ok(Some(Settled {
+                    before: MultipartUploadStatus::ObjectCommitted,
+                    now,
+                })) => match now {
+                    MultipartUploadStatus::Published => stats.object_committed_published += 1,
+                    MultipartUploadStatus::AbortRequested => {
+                        stats.object_committed_expired_to_abort += 1;
+                    }
+                    _ => {}
+                },
+                Ok(_) => {}
                 // Unknown DB outcome: NEVER delete the S3 object; preserve `object_committed`.
-                tracing::warn!(
+                Err(err) => tracing::warn!(
                     upload_id = %session.id,
-                    error = %err,
+                    error = %format!("{:#}", anyhow::Error::from(err)),
                     "sweeper failed reconciling object_committed session; preserving object"
-                );
+                ),
             }
         }
         Ok(())
@@ -369,50 +308,12 @@ impl FileTransfers {
         let may_have_assembled =
             session.s3_etag.is_some() || session.next_part_number > session.upload.total_parts;
         if may_have_assembled {
-            let check_res: Result<Option<bool>, ServiceError> = async {
-                let mut tx = self.pools.begin_system_tx().await?;
-                tx.lock(&upload_lock(session.file_id), 0).await?;
-
-                let cur_status =
-                    sqlx::query("SELECT status FROM mcp.blob_uploads WHERE id = $1 FOR UPDATE")
-                        .bind(session.id.as_uuid())
-                        .fetch_optional(&mut *tx)
-                        .await
-                        .map_err(from_sqlx)?
-                        .map(|row| row.validated::<MultipartUploadStatus>("status"))
-                        .transpose()?;
-                if cur_status != Some(MultipartUploadStatus::AbortRequested) {
-                    tx.commit().await?;
-                    return Ok(None);
-                }
-
-                let is_published: bool = sqlx::query_scalar("SELECT mcp.check_file_published($1)")
-                    .bind(session.file_id.as_uuid())
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                if is_published {
-                    sqlx::query(
-                        "UPDATE mcp.blob_uploads
-                         SET status = 'published',
-                             encrypted_dek = NULL,
-                             updated_at = now()
-                         WHERE id = $1 AND status = 'abort_requested'",
-                    )
-                    .bind(session.id.as_uuid())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                    tx.commit().await?;
-                    return Ok(Some(true));
-                }
-                tx.commit().await?;
-                Ok(Some(false))
-            }
-            .await;
-
-            match check_res {
-                Ok(Some(false)) => {
+            let settled = settle_session(&self.pools, session, Unpublished::Keep).await;
+            match settled {
+                Ok(Some(Settled {
+                    before: MultipartUploadStatus::AbortRequested,
+                    now: MultipartUploadStatus::AbortRequested,
+                })) => {
                     if let Err(err) = upload_store
                         .delete_uploaded_object(&session.upload.s3_key)
                         .await
@@ -427,16 +328,19 @@ impl FileTransfers {
                         return;
                     }
                 }
-                Ok(Some(true)) => {
+                Ok(Some(Settled {
+                    before: MultipartUploadStatus::AbortRequested,
+                    ..
+                })) => {
                     // File is published in context.record_versions -> NEVER delete S3 object!
                     stats.object_committed_published += 1;
                     return;
                 }
-                Ok(None) => return,
+                Ok(_) => return,
                 Err(err) => {
                     tracing::warn!(
                         upload_id = %session.id,
-                        error = %err,
+                        error = %format!("{:#}", anyhow::Error::from(err)),
                         "sweeper check_file_published failed; preserving abort_requested"
                     );
                     stats.abort_requested_deferred += 1;
@@ -461,7 +365,7 @@ impl FileTransfers {
             Err(err) => {
                 tracing::warn!(
                     upload_id = %session.id,
-                    error = %err,
+                    error = %format!("{:#}", anyhow::Error::from(err)),
                     "sweeper failed finalizing aborted status"
                 );
                 stats.abort_requested_deferred += 1;
@@ -487,7 +391,7 @@ impl FileTransfers {
                         }
                         Ok(_) => {}
                         Err(err) => {
-                            tracing::warn!(error = %err, "multipart upload sweeper pass failed");
+                            tracing::warn!(error = %format!("{:#}", anyhow::Error::from(err)), "multipart upload sweeper pass failed");
                         }
                     }
                 }

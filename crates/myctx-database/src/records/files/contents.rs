@@ -164,7 +164,7 @@ pub(crate) async fn add_contents(
 }
 
 /// What the server knows about an upload without reading the file.
-pub struct PublishedUpload<'a> {
+pub(crate) struct PublishedUpload<'a> {
     pub place: &'a UploadPlace,
     /// For a caller that cannot see the version.
     pub filename: String,
@@ -177,7 +177,7 @@ pub struct PublishedUpload<'a> {
 /// The file of an upload that has published this version. The title, description, time and person are those of the
 /// version, because whoever has only an upload link must not read what somebody wrote later. If the caller cannot see the
 /// version, such as an assistant that adds or replaces a sensitive file, they are those of the upload.
-pub async fn uploaded_file(
+pub(crate) async fn uploaded_file(
     tx: &mut UserTx,
     version: VersionUuid,
     upload: PublishedUpload<'_>,

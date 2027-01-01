@@ -1,5 +1,6 @@
 //! Uploads in parts, as the database keeps them between the requests of one upload.
 
+pub mod complete;
 pub mod part;
 pub mod start;
 
@@ -205,7 +206,7 @@ pub async fn find_session(
 }
 
 /// [`find_session`], and nobody else changes it until the transaction ends.
-pub async fn lock_session(
+async fn lock_session(
     tx: &mut SystemTx,
     id: UploadUuid,
 ) -> Result<Option<UploadSession>, ServiceError> {

@@ -97,7 +97,7 @@ impl FileTransfers {
                 Err(HeadError::Refused(err)) => {
                     // If it cannot be saved, the client can send the part again at once.
                     if let Err(err) = claim.refuse_upload().await {
-                        tracing::warn!(%upload_id, error = %err, "failed to record upload state; sweeper will reconcile");
+                        tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed to record upload state; sweeper will reconcile");
                     }
                     return Err(err.into());
                 }
@@ -330,7 +330,7 @@ impl FileTransfers {
                     Err(db_err) => {
                         tracing::warn!(
                             upload_id = %upload_id,
-                            error = %db_err,
+                            error = %format!("{:#}", anyhow::Error::from(db_err)),
                             "transient DB error extending multipart lease heartbeat"
                         );
                         Ok(())

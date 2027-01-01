@@ -2,31 +2,31 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use jiff::Timestamp;
-use jiff_sqlx::ToSqlx;
 use myctx_blobs::multipart_uploads::{
     CompletedPart, FinishUploadOutcome, MultipartUploadStore, ResumedUpload,
 };
 use myctx_caller::{Caller, ServiceError};
+use myctx_database::BrokenRule;
 use myctx_database::auth::users::find_enabled_user;
-use myctx_database::records::files::contents::{
-    NewContents, PublishedUpload, UploadedFileResult, uploaded_file,
-};
+use myctx_database::records::files::contents::{NewContents, UploadedFileResult};
 use myctx_database::records::quotas::check_upload;
+use myctx_database::transfers::multipart::complete::{
+    Completion, CompletionStep, Settled, Unpublished, cancel_session, claim_completion,
+    load_published_file, reopen_session, settle_session,
+};
 use myctx_database::transfers::multipart::start::{
     LinkClaim, NewSession, OpenSessionError, UnopenedSession, abort_reserved_session,
     give_up_session, note_session_aborted, open_session, reserve_session,
 };
 use myctx_database::transfers::multipart::{
     SessionAccess, SessionOfLink, UploadSession, find_session, find_session_access,
-    find_session_of_link, find_session_starter, load_parts, lock_session,
+    find_session_of_link, find_session_starter,
 };
-use myctx_database::transfers::publish::{publish_multipart_upload, upload_lock};
-use myctx_database::{BrokenRule, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_database::transfers::publish::publish_multipart_upload;
 use myctx_types::{
     AuditReason, AuthScope, BlobPutResult, BlobRef, EffectiveScopes, MimeType,
-    MultipartUploadStatus, RecordText, StoreName, TokenHash, UploadUuid, VersionUuid,
+    MultipartUploadStatus, RecordText, UploadUuid, VersionUuid,
 };
-use sqlx::Row as _;
 use subtle::ConstantTimeEq as _;
 use tracing::Instrument as _;
 
@@ -41,9 +41,9 @@ use crate::multipart::types::{
 use crate::security::extract_and_validate_filename;
 
 /// The answer to the person does not depend on it, and the sweeper looks at the upload again.
-fn log_unsaved(upload_id: UploadUuid, saved: Result<u64, sqlx::Error>) {
+fn log_unsaved(upload_id: UploadUuid, saved: Result<bool, ServiceError>) {
     if let Err(err) = saved {
-        tracing::warn!(%upload_id, error = %err, "failed to record upload state; sweeper will reconcile");
+        tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed to record upload state; sweeper will reconcile");
     }
 }
 
@@ -285,7 +285,7 @@ impl FileTransfers {
                 if let Err(db_err) = abort_reserved_session(&self.pools, upload_id).await {
                     tracing::warn!(
                         upload_id = %upload_id,
-                        error = %db_err,
+                        error = %format!("{:#}", anyhow::Error::from(db_err)),
                         "failed marking initializing upload aborted after S3 CreateMultipartUpload failure"
                     );
                 }
@@ -449,8 +449,8 @@ impl FileTransfers {
     ///    (`open -> completing -> object_committed -> published`), returning `201 Created` on
     ///    publication or idempotent `200 OK` if already `published`.
     ///
-    ///    Once the upload is `completing`, it goes on also if the caller drops the future, for example because
-    ///    the user closed the page.
+    ///    After the first check of who asks, it goes on also if the caller drops the future, for example because the
+    ///    user closed the page.
     pub async fn complete_upload(
         self: &Arc<Self>,
         caller: &MultipartCaller,
@@ -464,170 +464,13 @@ impl FileTransfers {
                 .await?;
         }
 
-        // Brief FOR UPDATE transition step. `claim` makes the upload `completing` when it is committed.
-        let (claim, session, upload, parts) = {
-            let mut tx = self.pools.begin_system_tx().await?;
-            let Some(mut session) = lock_session(&mut tx, upload_id).await? else {
-                return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
-            };
-            caller.check_owns(
-                session.user_id,
-                session.capability_token_hash,
-                session.is_expired,
-            )?;
-
-            match session.status {
-                MultipartUploadStatus::Published => {
-                    // The answer takes a connection of its own.
-                    tx.commit().await?;
-                    return Ok((
-                        UploadCompletion::AlreadyPublished,
-                        self.fetch_published_file_result(caller, &session).await?,
-                    ));
-                }
-                MultipartUploadStatus::Initializing => {
-                    return Err(UploadError::coded(
-                        UploadErrorCode::UploadInitializing,
-                        "Upload session is still initializing.",
-                    ));
-                }
-                MultipartUploadStatus::AbortRequested | MultipartUploadStatus::Aborted => {
-                    return Err(UploadError::coded(
-                        UploadErrorCode::UploadAborted,
-                        "Upload session has been aborted.",
-                    ));
-                }
-                MultipartUploadStatus::ObjectCommitted => {
-                    // Publishing locks the row again. If it is dropped, the next attempt can do it at once.
-                    tx.commit().await?;
-                    return self
-                        .publish_object_committed_session(caller, &session)
-                        .await;
-                }
-                MultipartUploadStatus::Completing => {
-                    if !session.is_stale_15m {
-                        return Err(UploadError::coded(
-                            UploadErrorCode::CompletionInProgress,
-                            "Upload completion is already in progress.",
-                        ));
-                    }
-                    let upload = self.resume_session_upload(&session, false)?;
-                    let claimed = sqlx::query(
-                        "UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = $1 RETURNING updated_at",
-                    )
-                    .bind(upload_id.as_uuid())
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                    session.updated_at = claimed.timestamp("updated_at");
-                    let parts = completed_parts(load_parts(&mut *tx, upload_id).await?)?;
-                    (tx, session, upload, parts)
-                }
-                MultipartUploadStatus::Open => {
-                    if session.is_expired {
-                        return Err(
-                            ServiceError::Ended("Upload session has expired.".to_string()).into(),
-                        );
-                    }
-                    if session.in_flight_part.is_some() && session.lease_active {
-                        return Err(UploadError::coded(
-                            UploadErrorCode::PartInFlight,
-                            "A part upload is currently in flight; wait for it to finish before completing.",
-                        ));
-                    }
-                    let total_parts = session.upload.total_parts;
-                    let next_part = session.next_part_number;
-                    if next_part != total_parts + 1 {
-                        return Err(UploadError::coded_with_details(
-                            UploadErrorCode::IncompleteUpload,
-                            format!(
-                                "Upload is incomplete: expected part {next_part} of {total_parts}."
-                            ),
-                            serde_json::json!({
-                                "next_part_number": next_part,
-                                "total_parts": total_parts,
-                            }),
-                        ));
-                    }
-
-                    let upload = self.resume_session_upload(&session, true)?;
-
-                    let Some(ref computed_sha) = session.upload.computed_sha256 else {
-                        return Err(ServiceError::Internal(anyhow::anyhow!(
-                            "complete upload missing computed_sha256"
-                        ))
-                        .into());
-                    };
-                    if let Some(ref expected_sha) = session.expected_sha256
-                        && !bool::from(computed_sha.as_bytes().ct_eq(expected_sha.as_bytes()))
-                    {
-                        sqlx::query(
-                            "UPDATE mcp.blob_uploads
-                             SET status = 'abort_requested',
-                                 in_flight_part = NULL,
-                                 in_flight_attempt_id = NULL,
-                                 in_flight_until = NULL,
-                                 updated_at = now()
-                             WHERE id = $1 AND status = 'open'",
-                        )
-                        .bind(upload_id.as_uuid())
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(from_sqlx)?;
-                        tx.commit().await?;
-                        return Err(UploadError::coded(
-                            UploadErrorCode::ChecksumMismatch,
-                            "Uploaded content SHA-256 does not match expected_sha256.",
-                        ));
-                    }
-
-                    let parts = completed_parts(load_parts(&mut *tx, upload_id).await?)?;
-                    if parts.len() != total_parts as usize {
-                        return Err(ServiceError::Internal(anyhow::anyhow!(
-                            "part table count {} does not match total_parts {total_parts}",
-                            parts.len()
-                        ))
-                        .into());
-                    }
-
-                    let claimed = sqlx::query(
-                        "UPDATE mcp.blob_uploads
-                         SET status = 'completing',
-                             in_flight_part = NULL,
-                             in_flight_attempt_id = NULL,
-                             in_flight_until = NULL,
-                             updated_at = now()
-                         WHERE id = $1 AND status = 'open'
-                         RETURNING updated_at",
-                    )
-                    .bind(upload_id.as_uuid())
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                    session.updated_at = claimed.timestamp("updated_at");
-
-                    (tx, session, upload, parts)
-                }
-            }
-        };
-
         // Dropping this future must not separate the claim from the work, or the upload would be
         // `completing` for 15 minutes with nobody working on it. A task runs to its end.
         let (answer, finished) = tokio::sync::oneshot::channel();
         let (transfers, caller) = (Arc::clone(self), caller.clone());
         tokio::spawn(
             async move {
-                let result = async {
-                    claim.commit().await?;
-                    transfers
-                        .advance_completing_to_object_committed(&session, &upload, &parts)
-                        .await?;
-                    // Phase B: Authoritative publication (`object_committed -> published`).
-                    transfers
-                        .publish_object_committed_session(&caller, &session)
-                        .await
-                }
-                .await;
+                let result = transfers.finish_upload(&caller, upload_id).await;
                 if let Err(Err(err)) = answer.send(result) {
                     tracing::warn!(
                         upload_id = %upload_id,
@@ -644,6 +487,130 @@ impl FileTransfers {
             .map_err(ServiceError::Internal)?
     }
 
+    async fn finish_upload(
+        &self,
+        caller: &MultipartCaller,
+        upload_id: UploadUuid,
+    ) -> Result<(UploadCompletion, UploadedFileResult), UploadError> {
+        let completion = claim_completion(&self.pools, upload_id, |session| {
+            self.next_completion_step(caller, session)
+        })
+        .await?
+        .ok_or_else(|| ServiceError::NotFound("Upload session not found.".to_string()))?;
+        let session = match completion {
+            Completion::Skipped(session) if session.status == MultipartUploadStatus::Published => {
+                return Ok((
+                    UploadCompletion::AlreadyPublished,
+                    self.load_published_file(caller, &session).await?,
+                ));
+            }
+            Completion::Skipped(session) => session,
+            Completion::Claimed {
+                session,
+                parts,
+                checked: upload,
+            } => {
+                let parts = match completed_parts(parts) {
+                    Ok(parts) => parts,
+                    Err(err) => {
+                        self.reopen_completing_session(&session).await;
+                        return Err(err.into());
+                    }
+                };
+                self.advance_completing_to_object_committed(&session, &upload, &parts)
+                    .await?;
+                session
+            }
+        };
+        // Phase B: Authoritative publication (`object_committed -> published`).
+        self.publish_object_committed_session(caller, &session)
+            .await
+    }
+
+    /// Whether the caller may complete the upload, and what is left to do.
+    fn next_completion_step(
+        &self,
+        caller: &MultipartCaller,
+        session: &UploadSession,
+    ) -> Result<CompletionStep<ResumedUpload, UploadError>, UploadError> {
+        caller.check_owns(
+            session.user_id,
+            session.capability_token_hash,
+            session.is_expired,
+        )?;
+
+        match session.status {
+            MultipartUploadStatus::Published | MultipartUploadStatus::ObjectCommitted => {
+                Ok(CompletionStep::Skip)
+            }
+            MultipartUploadStatus::Initializing => Err(UploadError::coded(
+                UploadErrorCode::UploadInitializing,
+                "Upload session is still initializing.",
+            )),
+            MultipartUploadStatus::AbortRequested | MultipartUploadStatus::Aborted => {
+                Err(UploadError::coded(
+                    UploadErrorCode::UploadAborted,
+                    "Upload session has been aborted.",
+                ))
+            }
+            MultipartUploadStatus::Completing => {
+                if !session.is_stale_15m {
+                    return Err(UploadError::coded(
+                        UploadErrorCode::CompletionInProgress,
+                        "Upload completion is already in progress.",
+                    ));
+                }
+                self.resume_session_upload(session, false)
+                    .map(CompletionStep::Claim)
+            }
+            MultipartUploadStatus::Open => {
+                if session.is_expired {
+                    return Err(
+                        ServiceError::Ended("Upload session has expired.".to_string()).into(),
+                    );
+                }
+                if session.in_flight_part.is_some() && session.lease_active {
+                    return Err(UploadError::coded(
+                        UploadErrorCode::PartInFlight,
+                        "A part upload is currently in flight; wait for it to finish before completing.",
+                    ));
+                }
+                let total_parts = session.upload.total_parts;
+                let next_part = session.next_part_number;
+                if next_part != total_parts + 1 {
+                    return Err(UploadError::coded_with_details(
+                        UploadErrorCode::IncompleteUpload,
+                        format!(
+                            "Upload is incomplete: expected part {next_part} of {total_parts}."
+                        ),
+                        serde_json::json!({
+                            "next_part_number": next_part,
+                            "total_parts": total_parts,
+                        }),
+                    ));
+                }
+
+                let upload = self.resume_session_upload(session, true)?;
+
+                let Some(ref computed_sha) = session.upload.computed_sha256 else {
+                    return Err(ServiceError::Internal(anyhow::anyhow!(
+                        "complete upload missing computed_sha256"
+                    ))
+                    .into());
+                };
+                if let Some(ref expected_sha) = session.expected_sha256
+                    && !bool::from(computed_sha.as_bytes().ct_eq(expected_sha.as_bytes()))
+                {
+                    return Ok(CompletionStep::Refuse(UploadError::coded(
+                        UploadErrorCode::ChecksumMismatch,
+                        "Uploaded content SHA-256 does not match expected_sha256.",
+                    )));
+                }
+                Ok(CompletionStep::Claim(upload))
+            }
+        }
+    }
+
     async fn advance_completing_to_object_committed(
         &self,
         session: &UploadSession,
@@ -657,13 +624,13 @@ impl FileTransfers {
             ))
             .into()),
             FinishUploadOutcome::Stored { .. } => {
-                if saved.map_err(from_sqlx)? == 0 {
+                if !saved? {
                     return self.verify_concurrent_complete_transition(session.id).await;
                 }
                 Ok(())
             }
             FinishUploadOutcome::Absent => {
-                saved.map_err(from_sqlx)?;
+                saved?;
                 Err(UploadError::coded(
                     UploadErrorCode::UploadAborted,
                     "Multipart upload no longer exists in object storage.",
@@ -727,27 +694,11 @@ impl FileTransfers {
         }
     }
 
-    /// So that the user can try again or cancel at once. If it fails, or another attempt took over
-    /// meanwhile, the upload stays `completing`, and is free again 15 minutes after the last attempt.
-    /// `session.status` is the one before this attempt.
+    /// So that the user can try again or cancel at once. If it fails, the upload stays `completing`, and is free again
+    /// 15 minutes after the last attempt.
     async fn reopen_completing_session(&self, session: &UploadSession) {
-        // The error says nothing about an earlier attempt without a clear answer, which may have stored
-        // the file. A store that is read-only since then can still finish a `completing` upload.
-        if session.status != MultipartUploadStatus::Open {
-            return;
-        }
-        if let Err(err) = sqlx::query(
-            "UPDATE mcp.blob_uploads
-             SET status = 'open',
-                 updated_at = now()
-             WHERE id = $1 AND status = 'completing' AND updated_at = $2",
-        )
-        .bind(session.id.as_uuid())
-        .bind(session.updated_at.to_sqlx())
-        .execute(self.pools.system())
-        .await
-        {
-            tracing::warn!(upload_id = %session.id, error = %err, "failed to open the upload again");
+        if let Err(err) = reopen_session(&self.pools, session).await {
+            tracing::warn!(upload_id = %session.id, error = %format!("{:#}", anyhow::Error::from(err)), "failed to open the upload again");
         }
     }
 
@@ -755,13 +706,9 @@ impl FileTransfers {
         &self,
         upload_id: UploadUuid,
     ) -> Result<(), UploadError> {
-        let cur = sqlx::query("SELECT status FROM mcp.blob_uploads WHERE id = $1")
-            .bind(upload_id.as_uuid())
-            .fetch_optional(self.pools.system())
-            .await
-            .map_err(from_sqlx)?
-            .map(|row| row.validated::<MultipartUploadStatus>("status"))
-            .transpose()?;
+        let cur = find_session(&self.pools, upload_id)
+            .await?
+            .map(|session| session.status);
         match cur {
             Some(MultipartUploadStatus::ObjectCommitted | MultipartUploadStatus::Published) => {
                 Ok(())
@@ -785,56 +732,27 @@ impl FileTransfers {
         session: &UploadSession,
     ) -> Result<(UploadCompletion, UploadedFileResult), UploadError> {
         // Check under advisory lock whether a prior attempt already committed `context.record_versions`.
-        {
-            let mut tx = self.pools.begin_system_tx().await?;
-            tx.lock(&upload_lock(session.file_id), 0).await?;
-
-            let current_status =
-                sqlx::query("SELECT status FROM mcp.blob_uploads WHERE id = $1 FOR UPDATE")
-                    .bind(session.id.as_uuid())
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(from_sqlx)?
-                    .map(|row| row.validated::<MultipartUploadStatus>("status"))
-                    .transpose()?;
-
-            match current_status {
-                Some(MultipartUploadStatus::Published) => {
-                    tx.commit().await?;
-                    let res = self.fetch_published_file_result(caller, session).await?;
-                    return Ok((UploadCompletion::AlreadyPublished, res));
-                }
-                Some(MultipartUploadStatus::ObjectCommitted) => {
-                    let already_published: bool =
-                        sqlx::query_scalar("SELECT mcp.check_file_published($1)")
-                            .bind(session.file_id.as_uuid())
-                            .fetch_one(&mut *tx)
-                            .await
-                            .map_err(from_sqlx)?;
-                    if already_published {
-                        sqlx::query(
-                            "UPDATE mcp.blob_uploads
-                             SET status = 'published',
-                                 encrypted_dek = NULL,
-                                 updated_at = now()
-                             WHERE id = $1 AND status = 'object_committed'",
-                        )
-                        .bind(session.id.as_uuid())
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(from_sqlx)?;
-                        tx.commit().await?;
-                        let res = self.fetch_published_file_result(caller, session).await?;
-                        return Ok((UploadCompletion::Created, res));
-                    }
-                    tx.commit().await?;
-                }
-                _ => {
-                    return Err(UploadError::coded(
-                        UploadErrorCode::UploadAborted,
-                        "Upload session is no longer publishable.",
-                    ));
-                }
+        match settle_session(&self.pools, session, Unpublished::Keep).await? {
+            Some(Settled {
+                before,
+                now: MultipartUploadStatus::Published,
+            }) => {
+                let completion = if before == MultipartUploadStatus::ObjectCommitted {
+                    UploadCompletion::Created
+                } else {
+                    UploadCompletion::AlreadyPublished
+                };
+                return Ok((completion, self.load_published_file(caller, session).await?));
+            }
+            Some(Settled {
+                now: MultipartUploadStatus::ObjectCommitted,
+                ..
+            }) => {}
+            _ => {
+                return Err(UploadError::coded(
+                    UploadErrorCode::UploadAborted,
+                    "Upload session is no longer publishable.",
+                ));
             }
         }
 
@@ -908,23 +826,13 @@ impl FileTransfers {
 
         match published {
             Ok(uploaded) => {
-                if let Err(err) = sqlx::query(
-                    "UPDATE mcp.blob_uploads
-                     SET status = 'published',
-                         encrypted_dek = NULL,
-                         updated_at = now()
-                     WHERE id = $1 AND status = 'object_committed'",
-                )
-                .bind(session.id.as_uuid())
-                .execute(self.pools.system())
-                .await
-                {
+                if let Err(err) = settle_session(&self.pools, session, Unpublished::Keep).await {
                     // `context.record_versions` is already committed; sweeper / next retry will reconcile via
                     // `mcp.check_file_published == true` and never delete the blob.
                     tracing::warn!(
                         upload_id = %session.id,
                         file_id = %session.file_id,
-                        error = %err,
+                        error = %format!("{:#}", anyhow::Error::from(err)),
                         "failed marking published after context.record_versions commit; sweeper will reconcile"
                     );
                 }
@@ -944,49 +852,22 @@ impl FileTransfers {
                     // replace target missing, duplicate file). Under advisory lock, verify
                     // `mcp.check_file_published == false` before durably committing
                     // `abort_requested` (leaving actual S3 deletion to sweeper / cleanup).
-                    let mut is_pub = false;
-                    // Preserve the publish outcome even if recording it requires a later retry.
-                    let recorded = async {
-                        let mut tx = self.pools.begin_system_tx().await?;
-                        tx.lock(&upload_lock(session.file_id), 0).await?;
-                        is_pub =
-                            sqlx::query_scalar::<_, bool>("SELECT mcp.check_file_published($1)")
-                                .bind(session.file_id.as_uuid())
-                                .fetch_one(&mut *tx)
-                                .await
-                                .map_err(from_sqlx)?;
-                        let update = if is_pub {
-                            "UPDATE mcp.blob_uploads
-                             SET status = 'published', encrypted_dek = NULL, updated_at = now()
-                             WHERE id = $1 AND status = 'object_committed'"
-                        } else {
-                            "UPDATE mcp.blob_uploads
-                             SET status = 'abort_requested', updated_at = now()
-                             WHERE id = $1 AND status = 'object_committed'"
-                        };
-                        sqlx::query(update)
-                            .bind(session.id.as_uuid())
-                            .execute(&mut *tx)
-                            .await
-                            .map_err(from_sqlx)?;
-                        tx.commit().await?;
-                        Ok::<(), ServiceError>(())
-                    }
-                    .await;
-                    if let Err(err) = recorded {
-                        tracing::warn!(upload_id = %session.id, error = %err,
-                            "failed to record multipart outcome; sweeper will reconcile");
-                    }
-                    if is_pub
-                        && let Ok(res) = self
-                            .fetch_published_file_result(caller, session)
-                            .await
-                            .inspect_err(|err| {
-                                tracing::warn!(upload_id = %session.id, error = %err,
-                                        "failed to load already published file");
-                            })
-                    {
-                        return Ok((UploadCompletion::Created, res));
+                    match settle_session(&self.pools, session, Unpublished::RequestAbort).await {
+                        Ok(Some(Settled {
+                            now: MultipartUploadStatus::Published,
+                            ..
+                        })) => match self.load_published_file(caller, session).await {
+                            Ok(file) => return Ok((UploadCompletion::Created, file)),
+                            Err(err) => {
+                                tracing::warn!(upload_id = %session.id, error = %format!("{:#}", anyhow::Error::from(err)),
+                                    "failed to load already published file");
+                            }
+                        },
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(upload_id = %session.id, error = %format!("{:#}", anyhow::Error::from(err)),
+                                "failed to record multipart outcome; sweeper will reconcile");
+                        }
                     }
                 }
                 // Uncertain DB error preserves `object_committed` so retry / sweeper reconciles.
@@ -995,48 +876,12 @@ impl FileTransfers {
         }
     }
 
-    async fn fetch_published_file_result(
+    async fn load_published_file(
         &self,
         caller: &MultipartCaller,
         session: &UploadSession,
     ) -> Result<UploadedFileResult, ServiceError> {
-        // The session was read before its version was known.
-        let version: VersionUuid = sqlx::query(
-            "SELECT coalesce(published_version_id, file_id) AS version_id FROM mcp.blob_uploads WHERE id = $1",
-        )
-        .bind(session.id.as_uuid())
-        .fetch_one(self.pools.system())
-        .await
-        .map_err(from_sqlx)?
-        .entity_uuid("version_id")?;
-        let (place, at) = (session.place.clone(), session.updated_at);
-        let (Some(checksum), Some(mime_type)) = (
-            session.upload.computed_sha256.clone(),
-            session.resolved_mime_type.clone(),
-        ) else {
-            return Err(ServiceError::Internal(anyhow::anyhow!(
-                "published session without checksum or type"
-            )));
-        };
-        // Not the title of the file, which somebody can have changed since.
-        let filename = place.file_name(&session.filename, &mime_type)?;
-        let size_bytes = session.upload.total_size_bytes;
-        let keys = self.keys.clone();
-        self.pools
-            .with_read_tx(&caller.caller, move |tx| {
-                Box::pin(async move {
-                    let upload = PublishedUpload {
-                        place: &place,
-                        filename,
-                        mime_type,
-                        size_bytes,
-                        checksum,
-                        at,
-                    };
-                    uploaded_file(tx, version, upload, &keys).await
-                })
-            })
-            .await
+        load_published_file(&self.pools, &self.keys, &caller.caller, session).await
     }
 
     /// 5. `DELETE .../multipart/{upload_id}`: abort an `initializing` or `open` session.
@@ -1051,114 +896,65 @@ impl FileTransfers {
         // The place does not matter here. It can be gone, and the upload still counts as open.
         self.load_session_access(caller, upload_id).await?;
 
-        let cleanup_target: Option<(StoreName, String, Option<String>, bool)> = {
-            let mut tx = self.pools.begin_system_tx().await?;
-            let row = sqlx::query(
-                "SELECT
-                   user_id,
-                   capability_token_hash,
-                   status,
-                   store_name,
-                   s3_key,
-                   s3_upload_id,
-                   (next_part_number > total_parts) AS may_have_assembled,
-                   (expires_at <= now()) AS is_expired
-                 FROM mcp.blob_uploads
-                 WHERE id = $1
-                 FOR UPDATE",
-            )
-            .bind(upload_id.as_uuid())
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(from_sqlx)?;
-            let Some(row) = row else {
-                return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
-            };
+        let session = cancel_session(&self.pools, upload_id, |session| {
             caller.check_owns(
-                row.entity_uuid("user_id")?,
-                row.try_get::<Option<[u8; 32]>, _>("capability_token_hash")?
-                    .map(TokenHash::from),
-                row.get("is_expired"),
+                session.user_id,
+                session.capability_token_hash,
+                session.is_expired,
             )?;
-
-            let status: MultipartUploadStatus = row.validated("status")?;
-            match status {
-                MultipartUploadStatus::Initializing | MultipartUploadStatus::Open => {
-                    // Clear ONLY the 3 nullable lease columns while preserving `in_flight_lease_epoch`.
-                    sqlx::query(
-                        "UPDATE mcp.blob_uploads
-                         SET status = 'abort_requested',
-                             in_flight_part = NULL,
-                             in_flight_attempt_id = NULL,
-                             in_flight_until = NULL,
-                             updated_at = now()
-                         WHERE id = $1 AND status IN ('initializing', 'open')",
-                    )
-                    .bind(upload_id.as_uuid())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                    tx.commit().await?;
-                    Some((
-                        row.validated("store_name")?,
-                        row.get("s3_key"),
-                        row.get("s3_upload_id"),
-                        row.get("may_have_assembled"),
-                    ))
-                }
-                MultipartUploadStatus::Completing => {
-                    return Err(UploadError::coded(
-                        UploadErrorCode::CompletionInProgress,
-                        "Upload completion is currently in progress and cannot be aborted.",
-                    ));
-                }
+            match session.status {
+                MultipartUploadStatus::Initializing
+                | MultipartUploadStatus::Open
+                | MultipartUploadStatus::AbortRequested
+                | MultipartUploadStatus::Aborted => Ok(()),
+                MultipartUploadStatus::Completing => Err(UploadError::coded(
+                    UploadErrorCode::CompletionInProgress,
+                    "Upload completion is currently in progress and cannot be aborted.",
+                )),
                 MultipartUploadStatus::ObjectCommitted | MultipartUploadStatus::Published => {
-                    return Err(UploadError::coded(
+                    Err(UploadError::coded(
                         UploadErrorCode::AlreadyCommitted,
                         "Upload has already been committed and cannot be aborted.",
-                    ));
+                    ))
                 }
-                MultipartUploadStatus::AbortRequested | MultipartUploadStatus::Aborted => None,
             }
-        };
+        })
+        .await?
+        .ok_or_else(|| ServiceError::NotFound("Upload session not found.".to_string()))?;
+        if matches!(
+            session.status,
+            MultipartUploadStatus::AbortRequested | MultipartUploadStatus::Aborted
+        ) {
+            return Ok(());
+        }
 
         // Best-effort immediate S3 AbortMultipartUpload; on failure, `abort_requested` stays
         // durable for the background sweeper to finish cleanup. So it does with all parts uploaded: S3 may
         // have joined them before it answered with an error, and only the sweeper deletes the object.
-        if let Some((store_name, s3_key, s3_upload_id, may_have_assembled)) = cleanup_target {
-            let s3_cleaned = match s3_upload_id {
-                None => true,
-                Some(ref uid) => {
-                    if let Some(ref registry) = self.registry
-                        && let Some(upload_store) = registry.multipart_upload_store(&store_name)
-                    {
-                        match upload_store.abort_upload(&s3_key, uid).await {
-                            Ok(()) => true,
-                            Err(err) => {
-                                tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "S3 did not cancel the upload; the sweeper tries again");
-                                false
-                            }
+        let may_have_assembled = session.next_part_number > session.upload.total_parts;
+        let s3_cleaned = match session.upload.s3_upload_id {
+            None => true,
+            Some(ref uid) => {
+                if let Some(ref registry) = self.registry
+                    && let Some(upload_store) = registry.multipart_upload_store(&session.store_name)
+                {
+                    match upload_store.abort_upload(&session.upload.s3_key, uid).await {
+                        Ok(()) => true,
+                        Err(err) => {
+                            tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "S3 did not cancel the upload; the sweeper tries again");
+                            false
                         }
-                    } else {
-                        false
                     }
+                } else {
+                    false
                 }
-            };
-            if s3_cleaned
-                && !may_have_assembled
-                && let Err(err) = sqlx::query(
-                    "UPDATE mcp.blob_uploads
-                     SET status = 'aborted',
-                         encrypted_dek = NULL,
-                         updated_at = now()
-                     WHERE id = $1 AND status = 'abort_requested'",
-                )
-                .bind(upload_id.as_uuid())
-                .execute(self.pools.system())
-                .await
-            {
-                tracing::warn!(upload_id = %upload_id, error = %err, "failed to record upload state; sweeper will reconcile");
             }
+        };
+        if s3_cleaned
+            && !may_have_assembled
+            && let Err(err) = note_session_aborted(&self.pools, upload_id).await
+        {
+            tracing::warn!(upload_id = %upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed to record upload state; sweeper will reconcile");
         }
 
         Ok(())

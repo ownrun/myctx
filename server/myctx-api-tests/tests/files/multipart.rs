@@ -481,6 +481,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 #[case::finish_under_another_prefix(finish_under_another_prefix)]
 #[case::finish_while_the_trash_is_emptied(finish_while_the_trash_is_emptied)]
 #[case::finish_an_upload_that_ends_meanwhile(finish_an_upload_that_ends_meanwhile)]
+#[case::finish_with_another_checksum(finish_with_another_checksum)]
 #[tokio::test]
 async fn upload<F>(#[case] scenario: F) -> Result<()>
 where
@@ -3792,5 +3793,35 @@ async fn finish_an_upload_that_ends_meanwhile(
             .await?;
     assert_eq!(versions, 1);
     assert_eq!(alice.contents(&path).await?, (StatusCode::OK, contents));
+    Ok(())
+}
+
+/// The answer is an error, but what it means for the upload must be saved.
+async fn finish_with_another_checksum(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        srv,
+        alice_cookie,
+        alice_csrf,
+        ..
+    } = fixture;
+    let alice = Console {
+        env,
+        base_url: &srv.base_url,
+        cookie: &alice_cookie,
+        csrf: &alice_csrf,
+    };
+    let expected = json!({"expected_sha256": "0".repeat(64)});
+    let upload = alice
+        .send_parts(expected, &make_pdf_payload(MIB, 0xF4))
+        .await?;
+    let refused = alice
+        .complete(upload, StatusCode::UNPROCESSABLE_ENTITY)
+        .await?;
+    assert_eq!(refused["error"]["code"], "CHECKSUM_MISMATCH", "{refused}");
+    let status: String = sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id = $1")
+        .bind(upload)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(status, "abort_requested");
     Ok(())
 }
