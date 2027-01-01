@@ -9,7 +9,7 @@ use std::sync::Arc;
 use myctx_age_keys::AgeIdentities;
 use myctx_file_encryption::{KeyFileError, StoreKeys, VerifiedKey};
 use myctx_pinned_dir::DirError;
-use myctx_s3::S3Error;
+use myctx_s3::{ETag, S3Error};
 use myctx_types::GenerationId;
 use myctx_types::blob::BoxFuture;
 use tokio::task::JoinError;
@@ -24,7 +24,7 @@ use crate::options::EncryptionOptions;
 pub enum KeyFileVersion {
     /// The ETag with quotes. `None` if the server did not send one. Such a file can be read, but not
     /// replaced.
-    S3Etag(Option<String>),
+    S3Etag(Option<ETag>),
     /// The SHA-256 of the file in hex.
     LocalSha256(String),
 }
@@ -32,7 +32,8 @@ pub enum KeyFileVersion {
 impl KeyFileVersion {
     pub fn as_str(&self) -> &str {
         match self {
-            Self::S3Etag(Some(v)) | Self::LocalSha256(v) => v.as_str(),
+            Self::S3Etag(Some(etag)) => etag.as_ref(),
+            Self::LocalSha256(v) => v.as_str(),
             Self::S3Etag(None) => "",
         }
     }

@@ -5,6 +5,7 @@ use std::time::Duration;
 use http::StatusCode;
 
 use crate::byte_range::{ByteRange, ContentRangeHeader};
+use crate::etag::ETagError;
 
 /// Structured S3 transport / protocol error.
 #[derive(Debug, thiserror::Error)]
@@ -12,26 +13,26 @@ pub enum S3Error {
     #[error("S3 object not found: {key}")]
     NotFound { key: String },
 
-    #[error("S3 precondition failed (HTTP {status}, code={code}): {message}")]
-    PreconditionFailed {
-        status: u16,
-        code: String,
-        message: String,
-    },
+    #[error("S3 precondition failed (HTTP {status}): {message}")]
+    PreconditionFailed { status: u16, message: String },
 
     #[error("S3 range not satisfiable (HTTP {status}): {message}")]
     RangeNotSatisfiable { status: u16, message: String },
 
-    #[error("S3 error (HTTP {status}, code={code}): {message}")]
+    #[error("S3 error (HTTP {status}, {}): {message}", code.as_ref().map_or("without a code of S3".to_string(), |code| format!("code={code}")))]
     HttpStatus {
         status: u16,
-        code: String,
+        /// Missing if the answer has no error XML of S3. Then it may be from a proxy.
+        code: Option<String>,
         message: String,
         retry_after: Option<Duration>,
     },
 
     #[error("S3 protocol error: {0}")]
     Protocol(String),
+
+    #[error("S3 sent an ETag that cannot be used")]
+    ETag(#[from] ETagError),
 
     /// S3 sent other bytes of the object, or the object has another size than the caller knows.
     #[error("S3 Content-Range mismatch: got {found:?} with {length:?} bytes, wanted {wanted:?}")]
@@ -62,7 +63,7 @@ pub enum S3Error {
 impl S3Error {
     pub fn is_no_such_upload(&self) -> bool {
         matches!(self, Self::NotFound { .. })
-            || matches!(self, Self::HttpStatus { code, .. } if code == "NoSuchUpload")
+            || matches!(self, Self::HttpStatus { code, .. } if code.as_deref() == Some("NoSuchUpload"))
     }
 
     pub fn is_precondition_failed(&self) -> bool {
@@ -77,7 +78,7 @@ impl S3Error {
         matches!(
             self,
             Self::HttpStatus { status, code, .. }
-                if *status == StatusCode::NOT_IMPLEMENTED.as_u16() || code == "NotImplemented"
+                if *status == StatusCode::NOT_IMPLEMENTED.as_u16() || code.as_deref() == Some("NotImplemented")
         )
     }
 
@@ -86,8 +87,10 @@ impl S3Error {
             Self::HttpStatus { status, code, .. } => {
                 matches!(*status, 429 | 500 | 502 | 503 | 504)
                     || matches!(
-                        code.as_str(),
-                        "SlowDown" | "InternalError" | "ServiceUnavailable" | "RequestTimeout"
+                        code.as_deref(),
+                        Some(
+                            "SlowDown" | "InternalError" | "ServiceUnavailable" | "RequestTimeout"
+                        )
                     )
             }
             Self::Transport(err) => err.is_timeout() || err.is_connect() || err.is_request(),
@@ -95,6 +98,7 @@ impl S3Error {
             | Self::PreconditionFailed { .. }
             | Self::RangeNotSatisfiable { .. }
             | Self::Protocol(_)
+            | Self::ETag(_)
             | Self::OtherRange { .. }
             | Self::ReadXml(_)
             | Self::WriteXml(_)
@@ -111,7 +115,7 @@ impl S3Error {
         match self {
             Self::HttpStatus { status, code, .. } => {
                 matches!(*status, 429 | 503)
-                    || matches!(code.as_str(), "SlowDown" | "ServiceUnavailable")
+                    || matches!(code.as_deref(), Some("SlowDown" | "ServiceUnavailable"))
             }
             Self::Transport(err) => err.is_connect(),
             _ => false,
@@ -123,5 +127,31 @@ impl S3Error {
             Self::HttpStatus { retry_after, .. } => *retry_after,
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_text_has_the_code_of_s3_if_there_is_one() {
+        let text = |code: Option<&str>| {
+            S3Error::HttpStatus {
+                status: 503,
+                code: code.map(str::to_string),
+                message: "later".to_string(),
+                retry_after: None,
+            }
+            .to_string()
+        };
+        assert_eq!(
+            text(Some("SlowDown")),
+            "S3 error (HTTP 503, code=SlowDown): later"
+        );
+        assert_eq!(
+            text(None),
+            "S3 error (HTTP 503, without a code of S3): later"
+        );
     }
 }

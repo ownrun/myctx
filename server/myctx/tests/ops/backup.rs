@@ -56,8 +56,7 @@ async fn a_restored_backup_opens_all_files() -> Result<()> {
             "{encrypted}\n[files.stores.local_enc.encryption]\nmode = \"encrypted\"\n\
              recipient_policy = \"pq-required\"\nrecipients = [\"{recipient}\"]\n"
         );
-        let new_store =
-            Config::from_toml_for_encrypted_keys_init_with_env(&new_store, &name, |_| None)?;
+        let new_store = Config::from_toml_for_encrypted_keys_init(&new_store, &name)?;
         let first = init_keys(&stores::key_setup(&new_store), Some(&parsed)).await?;
         let generations = |active, all: &[(u32, &str)]| {
             encryption_toml_block(
@@ -96,6 +95,8 @@ blob_dir = "{}"
             r#"{on_disk}
 [files.stores.myb2]
 type = "s3"
+access_key_id = "AKIAEXAMPLE"
+secret_access_key = "SECRETEXAMPLE"
 endpoint = "https://s3.example.com"
 region = "us-east-1"
 bucket = "myctx"

@@ -18,14 +18,14 @@ use myctx_blobs::maintenance::{
     NewGeneration, RecoverBlobFromStoreOptions, add_generation, init_keys, recover_blob_from_store,
 };
 use myctx_blobs::{BlobStore as _, EncryptedStore, LocalEncryptedBlobStore, StoreRegistry};
+use myctx_config::Config;
 use myctx_config::stores;
-use myctx_config::{Config, StoreSecrets};
 use myctx_test_basics::TestTempDir;
 use myctx_test_server::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, check_attachment,
     default_test_runtime_secrets, encryption_toml_block, sha256_hex,
 };
-use myctx_test_stores::{MockS3Server, test_s3_credentials};
+use myctx_test_stores::MockS3Server;
 use myctx_types::{BlobRef, GenerationId, StoreId, StoreName};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -89,6 +89,8 @@ fn build_s3_toml(
     format!(
         "\n[files.stores.{store_name}]\n\
          type = \"s3\"\n\
+         access_key_id = \"AKIAE2E\"\n\
+         secret_access_key = \"secrete2e\"\n\
          endpoint = \"{}\"\n\
          region = \"us-east-1\"\n\
          bucket = \"{}\"\n\
@@ -145,11 +147,13 @@ fn build_full_config(
     env: &TestServer,
     default_store: &str,
     extra_stores_toml: &str,
-    store_secrets: BTreeMap<StoreName, StoreSecrets>,
+    store_identities: BTreeMap<StoreName, AgeIdentities>,
 ) -> Result<Config> {
     let toml = build_full_toml(env, default_store, extra_stores_toml);
-    let secrets =
-        default_test_runtime_secrets(env.proxy_url.clone(), store_secrets.into_iter().collect());
+    let secrets = default_test_runtime_secrets(
+        env.proxy_url.clone(),
+        store_identities.into_iter().collect(),
+    );
     Config::from_toml_and_secrets(&toml, secrets)
 }
 
@@ -187,10 +191,7 @@ recipients = ["{pub1}"]
 "#,
         enc_root.display(),
     );
-    let enc_boot =
-        Config::from_toml_for_encrypted_keys_init_with_env(&enc_boot_toml, local_enc_name, |_| {
-            None
-        })?;
+    let enc_boot = Config::from_toml_for_encrypted_keys_init(&enc_boot_toml, local_enc_name)?;
     let enc_g1 = Box::pin(init_keys(&stores::key_setup(&enc_boot), Some(parsed_id1))).await?;
 
     let s3_boot_toml = format!(
@@ -200,6 +201,8 @@ default_store = "myb2"
 
 [files.stores.myb2]
 type = "s3"
+access_key_id = "AKIAE2E"
+secret_access_key = "secrete2e"
 endpoint = "{ep}"
 region = "us-east-1"
 bucket = "{bkt}"
@@ -215,12 +218,7 @@ recipients = ["{pub1}"]
         ep = mock_s3.endpoint(),
         bkt = mock_s3.bucket(),
     );
-    let s3_boot =
-        Config::from_toml_for_encrypted_keys_init_with_env(&s3_boot_toml, s3_name, |v| match v {
-            "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some("AKIAE2E".to_string()),
-            "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some("secrete2e".to_string()),
-            _ => None,
-        })?;
+    let s3_boot = Config::from_toml_for_encrypted_keys_init(&s3_boot_toml, s3_name)?;
     let s3_g1 = Box::pin(init_keys(&stores::key_setup(&s3_boot), Some(parsed_id1))).await?;
 
     // Mint generation 2 on `local_enc` via `rotate-gen --init-only`
@@ -301,22 +299,10 @@ async fn setup_local_encrypted_e2e(env: &TestServer) -> Result<Box<LocalEncrypte
             &[pub1.as_str()],
         ),
     );
-    let mut store_secrets = BTreeMap::new();
-    store_secrets.insert(
-        local_enc_name.clone(),
-        StoreSecrets {
-            s3: None,
-            identities: Some(parsed_id1.clone()),
-        },
-    );
-    store_secrets.insert(
-        s3_name.clone(),
-        StoreSecrets {
-            s3: Some(test_s3_credentials("AKIAE2E", "secrete2e")),
-            identities: Some(parsed_id1),
-        },
-    );
-    let full_cfg = build_full_config(env, "local_enc", &stores_toml, store_secrets)?;
+    let mut store_identities = BTreeMap::new();
+    store_identities.insert(local_enc_name.clone(), parsed_id1.clone());
+    store_identities.insert(s3_name.clone(), parsed_id1);
+    let full_cfg = build_full_config(env, "local_enc", &stores_toml, store_identities)?;
     let registry = Arc::new(Box::pin(stores::open_registry(&full_cfg)).await?);
 
     // Create a parent document in `alice` space
@@ -683,7 +669,7 @@ async fn phase_identity_free_gc_local_enc(
         .join(format!("{}.part", Uuid::now_v7()));
     fs::write(&orphan_tmp, b"orphan-staging-bytes")?;
 
-    // Construct an identity-free blobs-CLI config (ZERO age identities, ZERO S3 credentials).
+    // Construct an identity-free blobs-CLI config (ZERO age identities).
     let gc_toml = build_full_toml(env, "local_enc", &ctx.stores_toml);
     let gc_cfg = Config::from_toml_for_blobs_cli_with_env(
         &gc_toml,
@@ -761,10 +747,7 @@ async fn phase_gc_goes_on_after_a_store_that_fails(
         env.context_url.as_ref().clone(),
         false,
         None,
-        |name| {
-            let login = name.ends_with("_ACCESS_KEY_ID") || name.ends_with("_SECRET_ACCESS_KEY");
-            login.then(|| "example".to_string())
-        },
+        |_| None,
     )?;
     let unused = ctx
         .registry
@@ -990,11 +973,7 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                      recipient_policy = \"pq-required\"\nrecipients = [\"{pub1}\"]\n",
                     root.display()
                 );
-                let boot = Config::from_toml_for_encrypted_keys_init_with_env(
-                    &boot_toml,
-                    &store_name,
-                    |_| None,
-                )?;
+                let boot = Config::from_toml_for_encrypted_keys_init(&boot_toml, &store_name)?;
                 let g1 = Box::pin(init_keys(&stores::key_setup(&boot), Some(&parsed_id1))).await?;
                 let g1_toml = build_local_enc_toml(
                     "local_enc",
