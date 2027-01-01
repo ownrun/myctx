@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use anyhow::Result;
 use myctx_database::auth::audit::{AuthAuditAction, NewAuthAuditEvent, insert_auth_audit_event};
 use myctx_database::db::DbPools;
+use myctx_oidc::{Discovery, Provider};
 use myctx_types::{SessionUuid, UserId};
 
 pub use self::access_token::{AccessTokenVerifyError, verify_access_token_detailed};
@@ -22,7 +23,6 @@ pub use self::session::{
     AUTH_TX_TTL, AuthPruneCounts, ConsoleSessionError, SessionToEnd, SignInStart, WebSessionUser,
     decode_identity_id, encode_identity_id,
 };
-use crate::oidc::{Discovery, Provider};
 use crate::options::{ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions};
 
 struct SignInProvider {

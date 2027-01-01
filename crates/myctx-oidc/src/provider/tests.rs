@@ -10,8 +10,8 @@ use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use super::*;
-use crate::oidc::request::MAX_RESPONSE_BYTES;
-use crate::oidc::test_support::{es256_jwk, es256_key, options};
+use crate::request::MAX_RESPONSE_BYTES;
+use crate::test_support::{es256_jwk, es256_key, options};
 
 /// A status, perhaps with more headers, and a body.
 type Answer = (&'static str, String);

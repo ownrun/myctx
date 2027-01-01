@@ -14,10 +14,10 @@ use reqwest::header;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use crate::oidc::jwk::is_allowed_alg;
-use crate::oidc::options::IntrospectionOptions;
-use crate::oidc::provider::{Discovery, Provider};
-use crate::oidc::request::{build_introspection_request, read_bounded_json};
+use crate::jwk::is_allowed_alg;
+use crate::options::IntrospectionOptions;
+use crate::provider::{Discovery, Provider};
+use crate::request::{build_introspection_request, read_bounded_json};
 
 const BCL_EVENT_URI: &str = "http://schemas.openid.net/event/backchannel-logout";
 pub const CLOCK_SKEW: StdDuration = StdDuration::from_secs(30);

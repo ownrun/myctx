@@ -9,6 +9,7 @@ use myctx_database::auth::audit::AuthAuditAction;
 use myctx_database::auth::identities::{
     IdentityStatus, ProvisionOidcUserParams, find_identity, provision_oidc_user,
 };
+use myctx_oidc::VerifyError;
 use myctx_types::{
     AuthScope, EffectiveScopes, InvalidScopeCombination, OidcEmail, ProviderRegistrationMode,
     SERVER_ACTORS,
@@ -19,7 +20,6 @@ use crate::broker::OAuthState;
 use crate::broker::person::{
     derive_jit_username_and_display, extract_groups_from_claims, verified_email,
 };
-use crate::oidc::VerifyError;
 use crate::options::ExternalAsOptions;
 
 #[derive(Debug, thiserror::Error)]

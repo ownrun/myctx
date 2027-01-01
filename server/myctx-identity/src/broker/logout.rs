@@ -1,9 +1,9 @@
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_database::auth::backchannel_logout::{BackchannelLogout, apply_backchannel_logout};
+use myctx_oidc::CLOCK_SKEW;
 
 use crate::broker::{OAuthState, SignInProvider};
-use crate::oidc::CLOCK_SKEW;
 
 const BCL_JTI_RETENTION: SignedDuration = SignedDuration::from_hours(24);
 

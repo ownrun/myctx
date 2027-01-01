@@ -7,7 +7,6 @@
 //! keeps the hash of a session token and never the token.
 
 pub mod broker;
-pub mod oidc;
 pub mod options;
 mod tokens;
 

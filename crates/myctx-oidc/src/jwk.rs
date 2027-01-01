@@ -6,11 +6,11 @@ use jsonwebtoken::jwk::{
 };
 use jsonwebtoken::{Algorithm, DecodingKey};
 
-pub(super) fn is_allowed_alg(alg: Algorithm) -> bool {
+pub(crate) fn is_allowed_alg(alg: Algorithm) -> bool {
     matches!(alg, Algorithm::EdDSA | Algorithm::ES256 | Algorithm::RS256)
 }
 
-pub(super) fn alg_name(alg: Algorithm) -> &'static str {
+pub(crate) fn alg_name(alg: Algorithm) -> &'static str {
     match alg {
         Algorithm::EdDSA => "EdDSA",
         Algorithm::ES256 => "ES256",
@@ -52,7 +52,7 @@ fn validate_jwk_for_algorithm(jwk: &Jwk, header_alg: Algorithm) -> Result<Decodi
     DecodingKey::from_jwk(jwk).context("invalid JWK key material")
 }
 
-pub(super) fn find_matching_jwk_for_algorithm(
+pub(crate) fn find_matching_jwk_for_algorithm(
     jwks: &JwkSet,
     kid: &str,
     header_alg: Algorithm,
@@ -70,7 +70,7 @@ pub(super) fn find_matching_jwk_for_algorithm(
     key.map(Ok).or(last_err.map(Err))
 }
 
-pub(super) fn jwk_supported_signature_alg(jwk: &Jwk) -> Option<Algorithm> {
+pub(crate) fn jwk_supported_signature_alg(jwk: &Jwk) -> Option<Algorithm> {
     if let Some(ref key_use) = jwk.common.public_key_use
         && *key_use != PublicKeyUse::Signature
     {
@@ -93,7 +93,7 @@ pub(super) fn jwk_supported_signature_alg(jwk: &Jwk) -> Option<Algorithm> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oidc::test_support::es256_jwk;
+    use crate::test_support::es256_jwk;
 
     #[test]
     fn a_key_must_be_for_signatures_and_fit_the_algorithm() -> Result<()> {

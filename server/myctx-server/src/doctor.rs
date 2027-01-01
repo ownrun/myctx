@@ -6,7 +6,7 @@ use myctx_blobs::{EncryptedStore, LocalPlaintextBlobStore, refuse_overlapping_st
 use myctx_config::stores;
 use myctx_config::{Config, LocalPlaintextConfig, ProviderRegistrationMode, StoreConfig};
 use myctx_database::db::DbPools;
-use myctx_identity::oidc::probe;
+use myctx_oidc::probe;
 use myctx_types::StoreName;
 
 use crate::options::oauth_options;
@@ -572,8 +572,7 @@ blob_dir = "{}"
             blob_dir.path(),
             "",
         )?;
-        let summary =
-            probe(&oauth_options(&cfg).providers[0].client).await?;
+        let summary = probe(&oauth_options(&cfg).providers[0].client).await?;
         assert_eq!(summary.total_keys, 3);
         assert_eq!(summary.supported_sig_keys, 2);
         assert_eq!(summary.algorithms, vec!["EdDSA"]);

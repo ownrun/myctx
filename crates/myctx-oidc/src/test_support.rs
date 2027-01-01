@@ -3,7 +3,7 @@ use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey};
 use myctx_types::{OidcIssuer, OidcProviderId};
 
-use crate::oidc::{ClientAuthMethod, ClientOptions};
+use crate::{ClientAuthMethod, ClientOptions};
 
 const ES256_PEM: &str = "\
 -----BEGIN PRIVATE KEY-----
@@ -12,11 +12,11 @@ YPjEvkW6eqPqNhPvdiHcVjOO4SKhRANCAAQ0CjVFKtx7h30TK9M+mzzDBkYYP5wE
 6hqgWeZu/MXcHQsIRczj1vMLGt2aHAdu6BY4jmxrRS32HUkx0JEhpHTq
 -----END PRIVATE KEY-----";
 
-pub(super) fn es256_key() -> Result<EncodingKey> {
+pub(crate) fn es256_key() -> Result<EncodingKey> {
     Ok(EncodingKey::from_ec_pem(ES256_PEM.as_bytes())?)
 }
 
-pub(super) fn es256_jwk(kid: &str, key_use: PublicKeyUse) -> Result<Jwk> {
+pub(crate) fn es256_jwk(kid: &str, key_use: PublicKeyUse) -> Result<Jwk> {
     let key = es256_key()?;
     let mut jwk = Jwk::from_encoding_key(&key, Algorithm::ES256)?;
     jwk.common.key_id = Some(kid.to_owned());
@@ -24,7 +24,7 @@ pub(super) fn es256_jwk(kid: &str, key_use: PublicKeyUse) -> Result<Jwk> {
     Ok(jwk)
 }
 
-pub(super) fn options(issuer: &str) -> Result<ClientOptions> {
+pub(crate) fn options(issuer: &str) -> Result<ClientOptions> {
     Ok(ClientOptions {
         id: OidcProviderId::try_new("oidc")?,
         issuer: OidcIssuer::try_new(issuer)?,

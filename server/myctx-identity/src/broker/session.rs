@@ -16,6 +16,7 @@ use myctx_database::auth::sessions::{
 use myctx_database::auth::sign_ins::{
     NewSignIn, PkceVerifier, ReturnTo, SignInNonce, create_sign_in, prune_expired_sign_ins,
 };
+use myctx_oidc::ClientOptions;
 use myctx_secret::SecretText;
 use myctx_types::{
     AUDIT_ACTOR_UI, AUTH_ACTOR_UI, AuthTransactionPurpose, AuthTxUuid, DbRole, EffectiveScopes,
@@ -26,7 +27,6 @@ use sha2::{Digest as _, Sha256};
 use url::Url;
 
 use crate::broker::{OAuthState, SignInProvider};
-use crate::oidc::ClientOptions;
 use crate::tokens::{AuthTxToken, CsrfToken, OidcState, SessionToken};
 
 pub const AUTH_TX_TTL: Duration = Duration::from_secs(300);

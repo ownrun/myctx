@@ -50,7 +50,7 @@ pub struct IntrospectionOptions {
 
 impl ClientOptions {
     /// The host of the issuer, and its port if it is not the usual one.
-    pub(super) fn public_host(&self) -> Result<String> {
+    pub(crate) fn public_host(&self) -> Result<String> {
         let parsed = Url::parse(self.issuer.as_str())
             .with_context(|| format!("invalid provider issuer: {}", self.issuer))?;
         let host = parsed.host_str().context("provider issuer missing host")?;

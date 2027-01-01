@@ -11,9 +11,9 @@ use reqwest::header;
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
-use crate::oidc::options::{ClientAuthMethod, ClientOptions, IntrospectionOptions};
+use crate::options::{ClientAuthMethod, ClientOptions, IntrospectionOptions};
 
-pub(super) const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
 fn is_link_local_or_unspecified_ip(url: &Url) -> bool {
     let ip = match url.host() {
@@ -51,7 +51,7 @@ fn same_origin(a: &Url, b: &Url) -> bool {
     }
 }
 
-pub(super) fn validate_endpoint_url(
+pub(crate) fn validate_endpoint_url(
     raw: &str,
     label: &str,
     issuer_url: &Url,
@@ -138,7 +138,7 @@ pub fn build_request(
 
 /// The operator's own `introspection_url` was validated with the configuration and may be on a
 /// private address. A discovered endpoint gets the checks for discovered URLs.
-pub(super) fn build_introspection_request(
+pub(crate) fn build_introspection_request(
     client: &reqwest::Client,
     provider: &ClientOptions,
     introspection: &IntrospectionOptions,
@@ -249,8 +249,8 @@ pub fn apply_client_auth(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oidc::IntrospectionSecret;
-    use crate::oidc::test_support::options;
+    use crate::IntrospectionSecret;
+    use crate::test_support::options;
 
     #[test]
     fn introspection_trusts_the_configured_url_but_checks_a_discovered_one() -> Result<()> {

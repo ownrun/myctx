@@ -10,10 +10,10 @@ use serde::Deserialize;
 use tokio::sync::{Mutex, RwLock};
 use url::Url;
 
-use crate::oidc::jwk::{alg_name, find_matching_jwk_for_algorithm, jwk_supported_signature_alg};
-use crate::oidc::options::ClientOptions;
-use crate::oidc::request::{build_request, read_bounded_json, validate_endpoint_url};
-use crate::oidc::token::VerifyError;
+use crate::jwk::{alg_name, find_matching_jwk_for_algorithm, jwk_supported_signature_alg};
+use crate::options::ClientOptions;
+use crate::request::{build_request, read_bounded_json, validate_endpoint_url};
+use crate::token::VerifyError;
 
 const DISCOVERY_CACHE_TTL: StdDuration = StdDuration::from_secs(3600);
 const DISCOVERY_REFRESH_COOLDOWN: StdDuration = StdDuration::from_secs(60);
@@ -146,7 +146,7 @@ impl Provider {
         Ok(fetched)
     }
 
-    pub(super) async fn decoding_key(
+    pub(crate) async fn decoding_key(
         &self,
         jwks_uri: &str,
         kid: &str,

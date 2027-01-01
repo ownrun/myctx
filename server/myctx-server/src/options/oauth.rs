@@ -1,8 +1,6 @@
 use myctx_config::{ClientAuthMethod, Config, ExternalAsConfig, OidcProviderConfig};
-use myctx_identity::oidc::{
-    self, ClientOptions, ClientSecret, IntrospectionOptions, IntrospectionSecret,
-};
 use myctx_identity::options::{ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions};
+use myctx_oidc::{ClientOptions, ClientSecret, IntrospectionOptions, IntrospectionSecret};
 
 pub fn oauth_options(config: &Config) -> OAuthOptions {
     let external_as = &config.auth.external_as;
@@ -41,9 +39,13 @@ fn provider_options(
             issuer: provider.issuer.clone(),
             client_id: provider.client_id.clone(),
             client_auth: match provider.client_auth {
-                ClientAuthMethod::None => oidc::ClientAuthMethod::None,
-                ClientAuthMethod::ClientSecretBasic => oidc::ClientAuthMethod::ClientSecretBasic,
-                ClientAuthMethod::ClientSecretPost => oidc::ClientAuthMethod::ClientSecretPost,
+                ClientAuthMethod::None => myctx_oidc::ClientAuthMethod::None,
+                ClientAuthMethod::ClientSecretBasic => {
+                    myctx_oidc::ClientAuthMethod::ClientSecretBasic
+                }
+                ClientAuthMethod::ClientSecretPost => {
+                    myctx_oidc::ClientAuthMethod::ClientSecretPost
+                }
             },
             client_secret: provider.client_secret.clone().map(ClientSecret::new),
             scopes: provider.scopes.clone(),
@@ -183,7 +185,10 @@ fresh_auth_ttl = "4m"
         assert_eq!(display_name, "First");
         assert_eq!(issuer.as_str(), "https://first.example.com/auth");
         assert_eq!(client_id, "first-client");
-        assert_eq!(*client_auth, oidc::ClientAuthMethod::ClientSecretBasic);
+        assert_eq!(
+            *client_auth,
+            myctx_oidc::ClientAuthMethod::ClientSecretBasic
+        );
         assert_eq!(secret(client_secret.as_ref()), Some("secret-one"));
         assert_eq!(scopes, &["openid", "roles"]);
         assert_eq!(*registration, ProviderRegistrationMode::Group);
@@ -212,10 +217,13 @@ fresh_auth_ttl = "4m"
         assert_eq!(second.client.id.as_str(), "second");
         assert_eq!(
             second.client.client_auth,
-            oidc::ClientAuthMethod::ClientSecretPost
+            myctx_oidc::ClientAuthMethod::ClientSecretPost
         );
-        assert_eq!(secret(second.client.client_secret.as_ref()), Some("secret-two"));
-        assert_eq!(third.client.client_auth, oidc::ClientAuthMethod::None);
+        assert_eq!(
+            secret(second.client.client_secret.as_ref()),
+            Some("secret-two")
+        );
+        assert_eq!(third.client.client_auth, myctx_oidc::ClientAuthMethod::None);
         assert_eq!(secret(third.client.client_secret.as_ref()), None);
 
         let ExternalAsOptions {
@@ -233,7 +241,11 @@ fresh_auth_ttl = "4m"
             url,
             client_id,
             client_secret,
-        } = second.client.introspection.as_ref().context("introspection")?;
+        } = second
+            .client
+            .introspection
+            .as_ref()
+            .context("introspection")?;
         assert_eq!(
             url.as_ref().map(url::Url::as_str),
             Some("https://second.example.com/introspect")

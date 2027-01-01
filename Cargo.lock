@@ -2936,6 +2936,7 @@ dependencies = [
  "myctx-database",
  "myctx-embeddings",
  "myctx-identity",
+ "myctx-oidc",
  "myctx-schema",
  "myctx-sealing",
  "myctx-search",
@@ -3371,10 +3372,9 @@ dependencies = [
  "base64 0.23.1",
  "hex",
  "jiff",
- "jsonwebtoken",
  "myctx-caller",
  "myctx-database",
- "myctx-net-guard",
+ "myctx-oidc",
  "myctx-secret",
  "myctx-types",
  "nutype",
@@ -3382,9 +3382,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
- "sqlx",
  "thiserror 2.0.24",
- "tokio",
  "tracing",
  "url",
  "uuid",
@@ -3447,6 +3445,28 @@ dependencies = [
  "serde",
  "thiserror 2.0.24",
  "tokio",
+]
+
+[[package]]
+name = "myctx-oidc"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "jiff",
+ "jsonwebtoken",
+ "myctx-net-guard",
+ "myctx-secret",
+ "myctx-types",
+ "nutype",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
+ "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -3602,6 +3622,7 @@ dependencies = [
  "myctx-database",
  "myctx-identity",
  "myctx-mcp",
+ "myctx-oidc",
  "myctx-schema",
  "myctx-sealing",
  "myctx-search",
@@ -3796,6 +3817,7 @@ dependencies = [
  "myctx-console-api",
  "myctx-database",
  "myctx-identity",
+ "myctx-oidc",
  "myctx-sealing",
  "myctx-search",
  "myctx-secret",

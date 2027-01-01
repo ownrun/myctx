@@ -2,9 +2,8 @@
 
 use std::time::Duration;
 
+use myctx_oidc::ClientOptions;
 use myctx_types::{EffectiveScopes, OidcProviderId, ProviderRegistrationMode};
-
-use crate::oidc::ClientOptions;
 
 #[derive(Debug, Clone)]
 pub struct OAuthOptions {
