@@ -69,6 +69,30 @@ class Installer(unittest.TestCase):
             self.assertNotEqual(repeated.returncode, 0)
             self.assertIn("already exists", repeated.stderr)
 
+    def test_new_installations_use_the_last_release(self):
+        installer = runpy.run_path(str(STACK / "install.py"))
+        tag = installer["RELEASE"]
+        version = tomllib.loads((STACK.parents[1] / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+        if "-" not in version:  # A prerelease is not for new installations.
+            self.assertEqual(tag, "v" + version)
+        self.assertIn(f"    ref={tag}\n", (STACK / "cloud-init.yaml").read_text())
+        self.assertIn(f"/blob/{tag}/self-hosting/installer/README.md", (STACK / "README.md").read_text())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "install.py"
+            script.write_bytes((STACK / script.name).read_bytes())
+            for ref, pinned in (([], True), (["--ref", "review"], False)):
+                target = Path(tmp) / f"instance-{pinned}"
+                args = [str(script), "ctx.example.com", "--issuer", "https://id.example.com", "--client", "myctx",
+                        "--external-proxy", "--prepare-only", *ref, "--directory", str(target)]
+                with self.subTest(ref=ref), patch.object(sys, "argv", args), \
+                        patch.dict(os.environ, clear=True), \
+                        patch("urllib.request.urlopen", return_value=io.BytesIO(b"services: {}")) as load:
+                    runpy.run_path(str(script), run_name="__main__")
+                    self.assertIn(f"/{'review' if ref else tag}/", load.call_args.args[0])
+                    image = f"MYCTX_IMAGE=ghcr.io/ownrun/myctx:{tag}\n"
+                    self.assertEqual(image in (target / ".env").read_text(), pinned)
+
     def test_catalog(self):
         folder = STACK / "providers/dokploy/blueprints/myctx"
         meta = json.loads((folder / "meta.json").read_text())
