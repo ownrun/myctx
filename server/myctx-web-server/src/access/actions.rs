@@ -3,10 +3,10 @@ use std::sync::Arc;
 
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
-use myctx_connector_host::store::mails_of_calls;
 use myctx_console_api::access::{ActionsQuery, ActionsResponse};
 use myctx_console_api::endpoints;
 use myctx_database::access::actions::{self, ActionsFilter};
+use myctx_database::connected_accounts::mail_changes::mails_of_calls;
 use myctx_types::CallAction;
 
 use super::views::action_view;
@@ -40,7 +40,7 @@ async fn get_actions(
         })
         .map(|one| one.id)
         .collect();
-    let mut mails = mails_of_calls(&state.connections, &session.caller(), &changed_mails).await?;
+    let mut mails = mails_of_calls(&state.database, &session.caller(), &changed_mails).await?;
     let actions: Vec<_> = found
         .into_iter()
         .map(|one| {

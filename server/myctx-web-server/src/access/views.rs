@@ -1,5 +1,4 @@
 use myctx_caller::ServiceError;
-use myctx_connector_host::store::MailOfCall;
 use myctx_console_api::access as wire;
 use myctx_console_api::access::{
     AccessChangedResponse, AccessRecordView, ActionAssistantView, ActionEffectView, ActionMailView,
@@ -13,6 +12,7 @@ use myctx_database::access::actions::{Action, ActionRecord};
 use myctx_database::access::sharing::{CannotSee, FileLeftOut, RecordName};
 use myctx_database::access::{DocumentCircleRow, DocumentMemberRow, agents, approvals};
 use myctx_database::changes::{AccessChanged, Change, Request};
+use myctx_database::connected_accounts::mail_changes::MailOfCall;
 use myctx_types::AUDIT_ACTOR_UI;
 
 pub fn document_member_view(row: DocumentMemberRow) -> DocumentMemberView {

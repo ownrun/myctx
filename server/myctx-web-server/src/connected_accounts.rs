@@ -14,9 +14,8 @@ use axum::response::Response;
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_connector_host::Settings;
 use myctx_connector_host::store::{
-    ConnectedAccountRecord, delete_connected_account_with_audit, explain_mail_changes,
-    get_user_connected_account, list_user_connected_accounts,
-    toggle_connected_account_enabled_with_audit,
+    ConnectedAccountRecord, delete_connected_account_with_audit, get_user_connected_account,
+    list_user_connected_accounts, toggle_connected_account_enabled_with_audit,
 };
 use myctx_connector_host::sync::{
     ChangedMail, ConnectedAccountSyncEngine, PasswordAnswer, PasswordRequest, SavedPasswordList,
@@ -43,6 +42,7 @@ use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta, ConnectedAccountOwner,
 };
 use myctx_database::connected_accounts::drafts::{ConnectedAccountDraft, DraftToken};
+use myctx_database::connected_accounts::mail_changes::explain_mail_changes;
 use myctx_identity::WebSessionUser;
 use myctx_types::{
     AssistantAction, ConnectedAccountUuid, ConnectorKind, ConnectorSettings, MailChangeState,
@@ -415,7 +415,7 @@ async fn post_api_explain(
     Session(session): Session,
 ) -> ApiResult {
     let id = parse_uuid(&raw_id, "connected account")?;
-    explain_mail_changes(&state.connections, &session.caller(), id).await?;
+    explain_mail_changes(&state.database, &session.caller(), id).await?;
     saved_account(&state, &session, id).await
 }
 

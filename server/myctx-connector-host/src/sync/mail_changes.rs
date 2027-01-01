@@ -6,6 +6,10 @@ use std::time::Duration;
 
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_connector_api::{ConnectorError, ItemRef, MailToFind, MailToMove, Moved, PlannedMove};
+use myctx_database::connected_accounts::mail_changes::{
+    ArchivedMail, MailChange, MovedMail, archived_mails, begin_mail_changes, check_mail_change,
+    end_mail_changes, mails_to_move_back,
+};
 use myctx_database::connected_accounts::triage::deleted_imports_in_tx;
 use myctx_types::{
     CallUuid, ConnectedAccountItem, ConnectedAccountUuid, ExternalKey, MailAction, MailChangeState,
@@ -15,10 +19,6 @@ use tokio::time::Instant;
 use tracing::Instrument as _;
 
 use crate::error::service_error;
-use crate::store::{
-    ArchivedMail, MailChange, MovedMail, archived_mails, begin_mail_changes, check_mail_change,
-    end_mail_changes, mails_to_move_back,
-};
 use crate::sync::import::require_original_in_tx;
 use crate::sync::item::{name_item, open_items_of_one_account};
 use crate::sync::{ConnectedAccountSyncEngine, items_of};
@@ -88,7 +88,7 @@ impl ConnectedAccountSyncEngine {
                 "Only mails can move to the archive and back.",
             )
         })?;
-        check_mail_change(&self.connections, &auth.caller, id).await?;
+        check_mail_change(&self.database, &auth.caller, id).await?;
 
         let system = items_of(system)?;
         let keys = places
@@ -99,7 +99,7 @@ impl ConnectedAccountSyncEngine {
             MoveAction::Archive => Vec::new(),
             MoveAction::Unarchive => {
                 let known: Vec<_> = keys.iter().flatten().map(|key| key.as_str()).collect();
-                archived_mails(&self.connections, &auth.caller, id, &known).await?
+                archived_mails(&self.pools, &self.keys, &auth.caller, id, &known).await?
             }
         };
         let (mails, mut undone): (Vec<_>, Vec<_>) = places
@@ -129,7 +129,7 @@ impl ConnectedAccountSyncEngine {
             .collect();
         let known: Vec<_> = late.iter().flatten().map(|(_, key)| key.as_str()).collect();
         if action == MoveAction::Unarchive && !known.is_empty() {
-            let earlier = archived_mails(&self.connections, &auth.caller, id, &known).await?;
+            let earlier = archived_mails(&self.pools, &self.keys, &auth.caller, id, &known).await?;
             if !earlier.is_empty() {
                 archived.extend(earlier);
                 // Only the connector knows if the folder is still there.
@@ -199,7 +199,7 @@ impl ConnectedAccountSyncEngine {
         call_id: CallUuid,
         time: Duration,
     ) -> Result<Vec<ChangedMail>, ServiceError> {
-        let items = mails_to_move_back(&self.connections, &auth.caller, call_id)
+        let items = mails_to_move_back(&self.pools, &self.keys, &auth.caller, call_id)
             .await?
             .iter()
             .map(|(id, item)| name_item(*id, item))
@@ -253,7 +253,7 @@ impl ConnectedAccountSyncEngine {
         auth: &AuthUser,
         id: ConnectedAccountUuid,
         action: MoveAction,
-        to_do: Vec<(PlannedMove, MailChange<MovedMail>)>,
+        to_do: Vec<(PlannedMove, MailChange<MovedMail<ItemRef>>)>,
         deadline: Instant,
         move_mails: impl AsyncFnOnce(&[PlannedMove]) -> Vec<Moved>,
     ) -> Result<Vec<ChangedMail>, ServiceError> {
@@ -264,7 +264,8 @@ impl ConnectedAccountSyncEngine {
         // It also checks the account again, after all questions about records.
         let left = deadline.saturating_duration_since(Instant::now());
         begin_mail_changes(
-            &self.connections,
+            &self.pools,
+            &self.keys,
             &auth.caller,
             id,
             action.into(),
@@ -284,7 +285,7 @@ impl ConnectedAccountSyncEngine {
             })
             .unzip();
         // The mails moved, so an error would be wrong. The rows still say that nobody knows.
-        if let Err(error) = end_mail_changes(&self.connections, &auth.caller, &saved).await {
+        if let Err(error) = end_mail_changes(&self.pools, &self.keys, &auth.caller, &saved).await {
             tracing::error!(connected_account_id = %id, %error, "the results of moved mails were not saved");
         }
         Ok(results)
@@ -294,9 +295,9 @@ impl ConnectedAccountSyncEngine {
 /// What to save of a mail and what to answer, now that the mail server has answered or not.
 fn result_of(
     id: ConnectedAccountUuid,
-    mut change: MailChange<MovedMail>,
+    mut change: MailChange<MovedMail<ItemRef>>,
     moved: Moved,
-) -> (MailChange<MovedMail>, ChangedMail) {
+) -> (MailChange<MovedMail<ItemRef>>, ChangedMail) {
     let result = match moved {
         Moved::Done(place) => {
             // It moved, so an error would be wrong. Then only the new place is missing.
@@ -334,7 +335,7 @@ fn result_of(
 fn to_find(
     item: ItemRef,
     key: Option<&ExternalKey>,
-    archived: &[ArchivedMail],
+    archived: &[ArchivedMail<ItemRef>],
 ) -> (MailToFind, Option<MailChangeUuid>) {
     let at_place = archived
         .iter()
@@ -355,7 +356,7 @@ fn to_find(
 fn planned(
     mail: MailToMove,
     undoes: Option<MailChangeUuid>,
-) -> (PlannedMove, MailChange<MovedMail>) {
+) -> (PlannedMove, MailChange<MovedMail<ItemRef>>) {
     let MailToMove {
         plan,
         preview,
