@@ -112,7 +112,7 @@ async fn the_library_itself_repeats_the_mail() -> Result<()> {
     let error = without_answer("EXAMINE")(error);
     assert_eq!(
         error.to_string(),
-        "io: the answer of the mail server could not be read (EXAMINE)"
+        "io: the mail server gave no usable answer (EXAMINE)"
     );
     Ok(())
 }
@@ -124,16 +124,16 @@ async fn the_library_itself_repeats_the_mail() -> Result<()> {
 #[case::network(io::Error::new(io::ErrorKind::TimedOut, "slow").into(), "io: slow")]
 #[case::text(
     Error::Parse(async_imap::error::ParseError::Unexpected("SECRET".to_owned())),
-    "io: the answer of the mail server could not be read (FETCH)"
+    "io: the mail server gave no usable answer (FETCH)"
 )]
 fn what_the_server_says_stays(#[case] error: Error, #[case] shown: &str) {
     assert_eq!(without_answer("FETCH")(error).to_string(), shown);
 }
 
 #[rstest]
-#[case::open("EXAMINE", "could not be read (EXAMINE)")]
-#[case::search("UID SEARCH", "could not be read (SEARCH)")]
-#[case::sizes("UID FETCH 1,2 ", "could not be read (FETCH)")]
+#[case::open("EXAMINE", "no usable answer (EXAMINE)")]
+#[case::search("UID SEARCH", "no usable answer (SEARCH)")]
+#[case::sizes("UID FETCH 1,2 ", "no usable answer (FETCH)")]
 #[tokio::test]
 async fn a_sync_that_fails_names_no_mail(
     #[case] breaks_at: &'static str,
@@ -154,7 +154,7 @@ async fn a_sync_that_stops_early_logs_no_mail() -> Result<()> {
     let work = fetch_folder_on_session(&mut session, &cfg, &inbox, None, 1_000, soon());
     let (found, logged) = seen(work).await?;
     assert_eq!(found?.messages.len(), 1);
-    assert!(logged.contains("could not be read (FETCH)"), "{logged}");
+    assert!(logged.contains("no usable answer (FETCH)"), "{logged}");
     Ok(())
 }
 
@@ -185,7 +185,7 @@ async fn a_move_logs_no_mail(#[case] breaks_at: &'static str) -> Result<()> {
     }];
     let mut session = session(breaks_at).await?;
     let (_, logged) = seen(move_mails(&mut session, &moves, soon())).await?;
-    assert!(logged.contains("could not be read"), "{logged}");
+    assert!(logged.contains("no usable answer"), "{logged}");
     Ok(())
 }
 
@@ -195,13 +195,13 @@ async fn saving_a_draft_logs_no_mail() -> Result<()> {
     let mut session = session("APPEND").await?;
     let work = save_draft(&mut session, &folder, MAIL.as_bytes(), soon());
     let (_, logged) = seen(work).await?;
-    assert!(logged.contains("could not be read (APPEND)"), "{logged}");
+    assert!(logged.contains("no usable answer (APPEND)"), "{logged}");
     Ok(())
 }
 
 #[rstest]
-#[case("greeting", "could not be read (greeting)")]
-#[case("STARTTLS", "could not be read (STARTTLS)")]
+#[case("greeting", "no usable answer (greeting)")]
+#[case("STARTTLS", "no usable answer (STARTTLS)")]
 #[tokio::test]
 async fn connecting_names_no_mail(
     #[case] breaks_at: &'static str,
