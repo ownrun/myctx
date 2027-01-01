@@ -169,7 +169,7 @@ sequenceDiagram
 
 A person can do the same by hand: `ssh server myctx unlock < key`.
 
-- **`myctx unlock` writes no file.** It sends the key to a Unix socket in `/run/myctx`. myctx listens there only while it waits.
+- **`myctx unlock` writes no file.** It sends the key to a Unix socket in `/run/myctx`. myctx listens there only while it waits. For a second installation on the same machine, the systemd unit sets another folder with `RuntimeDirectory=`, and `myctx unlock` takes it as an option.
 - **The SSH login of the other machine can only run `myctx unlock`.** So it cannot read `config.toml` or reach the database.
 - **The script on the other machine gives no key to a server that was away for too long,** until a person agrees. Somebody may have taken it.
 
@@ -225,6 +225,7 @@ sequenceDiagram
 ```
 
 - **The setup is `myctx db bootstrap` or `myctx db migrate`.** Nothing makes a new key for a database that has an ID.
+- **If the config has a database key, but the database has no ID yet,** the server stops and says to run `myctx db migrate`.
 - **So an old config cannot write texts with a wrong key** beside the old ones.
 
 ### 2.7 How a store key is used
