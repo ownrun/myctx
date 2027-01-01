@@ -9,43 +9,43 @@ use serde_json::Value;
 
 use crate::sync::feed_types::EmailFeedConnectedAccountStatus;
 
-pub const FEED_CACHE_TTL: Duration = Duration::from_secs(45);
-pub const FEED_CACHE_MAX_GLOBAL: usize = 64;
-pub const FEED_CACHE_MAX_PER_OWNER: usize = 16;
+pub(super) const FEED_CACHE_TTL: Duration = Duration::from_secs(45);
+pub(super) const FEED_CACHE_MAX_GLOBAL: usize = 64;
+pub(super) const FEED_CACHE_MAX_PER_OWNER: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct FeedCacheKey {
-    pub revisions: Vec<(ConnectedAccountUuid, Timestamp)>,
-    pub owner_user_id: UserId,
-    pub connected_account_id: Option<ConnectedAccountUuid>,
-    pub kind: Option<ConnectorKind>,
-    pub folder: Option<SyncPart>,
-    pub query: Option<String>,
-    pub from: Option<String>,
-    pub since: Option<Date>,
-    pub before: Option<Date>,
-    pub cursor: Option<String>,
-    pub limit: usize,
+pub(super) struct FeedCacheKey {
+    pub(super) revisions: Vec<(ConnectedAccountUuid, Timestamp)>,
+    pub(super) owner_user_id: UserId,
+    pub(super) connected_account_id: Option<ConnectedAccountUuid>,
+    pub(super) kind: Option<ConnectorKind>,
+    pub(super) folder: Option<SyncPart>,
+    pub(super) query: Option<String>,
+    pub(super) from: Option<String>,
+    pub(super) since: Option<Date>,
+    pub(super) before: Option<Date>,
+    pub(super) cursor: Option<String>,
+    pub(super) limit: usize,
 }
 
 /// One row of a list, as its connector gave it. It never has a text or whether the item is saved.
 #[derive(Debug, Clone)]
-pub struct FeedItem {
-    pub connected_account_id: ConnectedAccountUuid,
-    pub connected_account_name: ConnectedAccountName,
-    pub kind: ConnectorKind,
-    pub item: ListedItem,
+pub(super) struct FeedItem {
+    pub(super) connected_account_id: ConnectedAccountUuid,
+    pub(super) connected_account_name: ConnectedAccountName,
+    pub(super) kind: ConnectorKind,
+    pub(super) item: ListedItem,
 }
 
 /// Where a page starts in one connected account. `None` is its newest item.
-pub type Place = (ConnectedAccountUuid, Option<Value>);
+pub(super) type Place = (ConnectedAccountUuid, Option<Value>);
 
 #[derive(Debug, Clone)]
-pub struct CachedFeedPayload {
-    pub connected_accounts: Vec<EmailFeedConnectedAccountStatus>,
-    pub hits: Vec<FeedItem>,
+pub(super) struct CachedFeedPayload {
+    pub(super) connected_accounts: Vec<EmailFeedConnectedAccountStatus>,
+    pub(super) hits: Vec<FeedItem>,
     /// Where the next page of each connected account starts, except of those at their end.
-    pub next: Vec<Place>,
+    pub(super) next: Vec<Place>,
 }
 
 struct CachedFeedEntry {
@@ -57,7 +57,7 @@ struct CachedFeedEntry {
 /// Bounded, tenant-isolated in-memory TTL cache storing raw rows of lists ONLY.
 /// Evicts expired entries first, enforces per-owner fairness cap (`max_per_owner`),
 /// and bounds total global memory (`max_global`) via LRU eviction.
-pub struct FeedHeaderCache {
+pub(super) struct FeedHeaderCache {
     ttl: Duration,
     max_global: usize,
     max_per_owner: usize,
@@ -65,41 +65,8 @@ pub struct FeedHeaderCache {
     entries: HashMap<FeedCacheKey, CachedFeedEntry>,
 }
 
-fn evict_lru_caps<K, V>(
-    map: &mut HashMap<K, V>,
-    owner_user_id: UserId,
-    max_per_owner: usize,
-    max_global: usize,
-    key_owner: impl Fn(&K) -> UserId,
-    last_used: impl Fn(&V) -> u64,
-) where
-    K: Eq + std::hash::Hash + Clone,
-{
-    let victims = |map: &HashMap<K, V>, owner: Option<UserId>, max: usize| -> Vec<K> {
-        let mut entries: Vec<_> = map
-            .iter()
-            .filter(|(k, _)| owner.is_none_or(|owner| key_owner(k) == owner))
-            .collect();
-        let excess = (entries.len() + 1).saturating_sub(max);
-        entries.sort_by_key(|(_, e)| last_used(e));
-        entries
-            .into_iter()
-            .take(excess)
-            .map(|(k, _)| k.clone())
-            .collect()
-    };
-    victims(map, Some(owner_user_id), max_per_owner)
-        .iter()
-        .for_each(|key| {
-            map.remove(key);
-        });
-    victims(map, None, max_global).iter().for_each(|key| {
-        map.remove(key);
-    });
-}
-
 impl FeedHeaderCache {
-    pub fn new(ttl: Duration, max_global: usize, max_per_owner: usize) -> Self {
+    pub(super) fn new(ttl: Duration, max_global: usize, max_per_owner: usize) -> Self {
         Self {
             ttl,
             max_global: max_global.max(1),
@@ -114,13 +81,29 @@ impl FeedHeaderCache {
         self.seq
     }
 
+    /// Remove the entries that nobody used for the longest time, so that one more fits. `None` counts those of all people.
+    fn make_room(&mut self, owner: Option<UserId>, max: usize) {
+        let mut entries: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(key, _)| owner.is_none_or(|owner| key.owner_user_id == owner))
+            .collect();
+        let excess = (entries.len() + 1).saturating_sub(max);
+        entries.sort_by_key(|(_, entry)| entry.last_used_seq);
+        let oldest = entries.into_iter().take(excess);
+        let oldest: Vec<_> = oldest.map(|(key, _)| key.clone()).collect();
+        oldest.iter().for_each(|key| {
+            self.entries.remove(key);
+        });
+    }
+
     fn purge_expired(&mut self, now: Instant) {
         let ttl = self.ttl;
         self.entries
             .retain(|_, entry| now.saturating_duration_since(entry.inserted_at) < ttl);
     }
 
-    pub fn get(&mut self, key: &FeedCacheKey, now: Instant) -> Option<CachedFeedPayload> {
+    pub(super) fn get(&mut self, key: &FeedCacheKey, now: Instant) -> Option<CachedFeedPayload> {
         let is_fresh = self
             .entries
             .get(key)
@@ -135,7 +118,7 @@ impl FeedHeaderCache {
         Some(entry.payload.clone())
     }
 
-    pub fn insert(&mut self, key: FeedCacheKey, payload: CachedFeedPayload, now: Instant) {
+    pub(super) fn insert(&mut self, key: FeedCacheKey, payload: CachedFeedPayload, now: Instant) {
         self.purge_expired(now);
         let next_seq = self.next_seq();
 
@@ -146,14 +129,8 @@ impl FeedHeaderCache {
             return;
         }
 
-        evict_lru_caps(
-            &mut self.entries,
-            key.owner_user_id,
-            self.max_per_owner,
-            self.max_global,
-            |k| k.owner_user_id,
-            |e| e.last_used_seq,
-        );
+        self.make_room(Some(key.owner_user_id), self.max_per_owner);
+        self.make_room(None, self.max_global);
 
         self.entries.insert(
             key,
@@ -166,11 +143,11 @@ impl FeedHeaderCache {
     }
 
     #[cfg(test)]
-    pub fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.entries.len()
     }
 
-    pub fn invalidate_owner(&mut self, owner_user_id: UserId) {
+    pub(super) fn invalidate_owner(&mut self, owner_user_id: UserId) {
         self.entries.retain(|k, _| k.owner_user_id != owner_user_id);
     }
 }
@@ -189,7 +166,6 @@ mod tests {
                 ConnectedAccountName::try_new(tag)?,
                 ConnectorKind::Imap,
                 Some(SyncPart::try_new("INBOX")?),
-                0,
             )],
             hits: Vec::new(),
             next: Vec::new(),

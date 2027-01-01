@@ -2,8 +2,7 @@ use std::collections::HashSet;
 
 use myctx_connector_api::{Settings, Tested};
 use myctx_database::connected_accounts::audit::{
-    AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
-    insert_audit_event,
+    ConnectedAccountAuditAction, ConnectedAccountAuditMeta, ConnectedAccountOwner,
 };
 use myctx_database::connected_accounts::syncs::check_may_sync;
 use myctx_database::connected_accounts::triage::set_triage_with_audit;
@@ -14,7 +13,7 @@ use crate::accounts::{self, ConnectedAccountChange, ConnectedAccountRecord, open
 use crate::error::ConnectedAccountError;
 use crate::sync::import_status::{classify_email_status, resolve_email_statuses};
 use crate::sync::item::open_items_of_one_account;
-use crate::sync::{ConnectedAccountSyncEngine, EmailImportStatus, items_of};
+use crate::sync::{ConnectedAccountSyncEngine, EmailImportStatus, SyncAuditContext, items_of};
 
 /// A whole page of a list.
 const MAX_DISMISSED_ITEMS: usize = 100;
@@ -145,20 +144,17 @@ impl ConnectedAccountSyncEngine {
             .unwrap_or_default();
         details.insert("ok".to_owned(), result.is_ok().into());
         details.insert("kind".to_owned(), connected_account.kind.as_str().into());
-        insert_audit_event(
-            &self.database,
+        self.record_audit(
             &auth.caller,
-            &AuditEvent {
-                owner_user_id: Some(auth.caller.user_id()),
-                owner_role: auth.db_role.as_str(),
-                connected_account_id: Some(connected_account.id),
-                action: ConnectedAccountAuditAction::ConnectedAccountTested,
+            auth.db_role.as_str(),
+            connected_account.id,
+            ConnectedAccountAuditAction::ConnectedAccountTested,
+            SyncAuditContext {
                 actor: audit.actor,
                 auth_key_id: audit.auth_key_id,
                 session_jti: audit.session_jti,
-                enc_key_id: self.key_id().as_deref(),
-                details: details.into(),
             },
+            details.into(),
         )
         .await;
         result

@@ -78,7 +78,6 @@ impl EmailFeedConnectedAccountStatus {
         connected_account_name: ConnectedAccountName,
         kind: ConnectorKind,
         folder: Option<SyncPart>,
-        hit_count: usize,
     ) -> Self {
         Self {
             connected_account_id,
@@ -87,7 +86,7 @@ impl EmailFeedConnectedAccountStatus {
             folder,
             ok: true,
             error: None,
-            hit_count,
+            hit_count: 0,
             new_count: 0,
         }
     }
@@ -112,7 +111,7 @@ impl EmailFeedConnectedAccountStatus {
     }
 }
 
-/// Status breakdown across returned `EmailFeedOutcome.messages`.
+/// How many items of the page have each status, also those that the caller did not ask for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EmailFeedCounts {
     pub new: usize,
@@ -150,7 +149,7 @@ pub struct EmailFeedHit {
     pub thread_messages: Vec<EmailThreadMember>,
 }
 
-/// One page of what a person looked for. It has a part of each connected account.
+/// One page of what a person looked for. It has a part of each connected account, or of as many as fit.
 #[derive(Debug, Clone)]
 pub struct EmailFeedOutcome {
     pub cached: bool,

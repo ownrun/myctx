@@ -5,6 +5,10 @@
 //! A connection belongs to one person and has settings and a login. The login is encrypted with the data key, and
 //! opens only for the same connection, person and server. A connector gets it for one call and saves nothing itself. This
 //! crate saves what the connector returns.
+//!
+//! It uses the database, and the stores for files through `myctx-transfers`. Only the connectors use the network. It logs
+//! what no caller hears: a sync in the background, one account that fails while the others answer, and a result that could
+//! not be saved after the other system did its part.
 
 pub mod accounts;
 mod connectors;

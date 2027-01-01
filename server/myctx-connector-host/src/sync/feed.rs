@@ -53,8 +53,7 @@ impl ConnectedAccountSyncEngine {
 
         let cache_key = filters.cache_key(auth.caller.user_id(), req, &selected_connected_accounts);
         let cached_payload = if !filters.refresh {
-            let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
-            cache.get(&cache_key, Instant::now())
+            self.feed_cache().get(&cache_key, Instant::now())
         } else {
             None
         };
@@ -67,8 +66,8 @@ impl ConnectedAccountSyncEngine {
                 .await;
             // Never cache responses where any connected account failed so transient blips recover on retry.
             if all_connected_accounts_ok {
-                let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
-                cache.insert(cache_key, fresh_payload.clone(), Instant::now());
+                self.feed_cache()
+                    .insert(cache_key, fresh_payload.clone(), Instant::now());
             }
             (fresh_payload, false)
         };
@@ -322,7 +321,6 @@ impl ConnectedAccountSyncEngine {
                     src.name.clone(),
                     src.kind,
                     page.folder,
-                    page.items.len(),
                 );
                 let items = page
                     .items

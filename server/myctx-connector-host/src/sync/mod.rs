@@ -15,9 +15,8 @@ mod scheduler;
 mod sync_account;
 mod thread;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use anyhow::Result;
 pub use feed::{MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS, NoPage};
 pub use feed_request::account_of_cursor;
 pub use feed_types::{
@@ -31,7 +30,7 @@ pub use item::account_of_item;
 pub use mail_changes::ChangedMail;
 pub use mail_drafts::{DraftFor, DraftOutcome, NewDraft};
 pub use management::TestFailure;
-use myctx_connector_api::{Connection, Connector, ConnectorError, ItemRef, Items, Limits, Login};
+use myctx_connector_api::{Connection, Connector, ConnectorError, Items, Limits, Login};
 use myctx_database::connected_accounts::audit::{
     AuditEvent, ConnectedAccountAuditAction, ConnectedAccountAuditActor, insert_audit_event,
 };
@@ -85,7 +84,7 @@ pub struct SyncAuditContext<'a> {
     pub session_jti: Option<&'a str>,
 }
 
-/// Syncs the connected accounts of people, and lists, previews and imports what is in them.
+/// Does everything with the connected accounts of people that needs the other system, such as a sync, a list or an import.
 pub struct ConnectedAccountSyncEngine {
     options: SyncOptions,
     pools: DbPools,
@@ -130,8 +129,11 @@ impl ConnectedAccountSyncEngine {
 
     /// Purge all cached raw header entries for `owner_user_id` (called on logout and connected account changes).
     pub fn invalidate_feed_cache(&self, owner_user_id: UserId) {
-        let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.invalidate_owner(owner_user_id);
+        self.feed_cache().invalidate_owner(owner_user_id);
+    }
+
+    fn feed_cache(&self) -> MutexGuard<'_, FeedHeaderCache> {
+        self.feed_cache.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn system(&self, kind: ConnectorKind) -> Result<&dyn Connector, ConnectedAccountError> {

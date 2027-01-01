@@ -5,6 +5,9 @@
 //! The system is a mailbox. The caller gives the settings and the login of one mailbox, the private hosts that it may
 //! call and the last message it saw. It gets messages, and the documents that they become.
 //! `moves` also moves messages to the archive and back, and `drafts` saves drafts. Everything else only reads.
+//!
+//! It uses the network through `myctx-net-guard`, but no files. It logs what the answer to the caller cannot say, such as a
+//! mail that it left out, or a connection that broke during a move. No log has the text of a mail.
 
 mod client;
 mod connection;

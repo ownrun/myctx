@@ -78,7 +78,7 @@ impl ConnectedAccountSyncEngine {
         Ok(outcomes)
     }
 
-    /// Sync it for the worker. The log already has the error.
+    /// Sync an account whose turn it is. The log already has the error.
     async fn sync_claimed(&self, claim: SyncClaim) -> Result<SyncOutcome> {
         let connected_account_id = claim.account.id;
         let audit = SyncAuditContext {

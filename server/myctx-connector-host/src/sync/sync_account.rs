@@ -37,9 +37,7 @@ pub struct SyncOutcome {
     pub skipped_oversized: u32,
 }
 
-/// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
-/// writes documents and attaches files
-/// (never `sharing:write` or `console:full`).
+/// A sync may only read and write documents and files, whoever started it.
 fn background_sync_scopes() -> Result<EffectiveScopes> {
     Ok(EffectiveScopes::from_scopes([
         AuthScope::ContextRead,
