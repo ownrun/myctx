@@ -40,7 +40,7 @@ flowchart LR
     class D,F,L data
 ```
 
-**With a plain config,** there is no main key and no recovery key, and myctx never waits.:
+**With a plain config,** there is no main key and no recovery key, and myctx never waits:
 
 ```mermaid
 flowchart LR
