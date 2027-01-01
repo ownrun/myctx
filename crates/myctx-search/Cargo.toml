@@ -9,7 +9,6 @@ description = "Search and lists of myctx, with optional embeddings"
 anyhow = { workspace = true }
 myctx-database = { workspace = true }
 myctx-embeddings = { workspace = true }
-myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true, features = ["time", "sync"] }

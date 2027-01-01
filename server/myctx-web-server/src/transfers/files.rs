@@ -11,8 +11,8 @@ use myctx_console_api::transfers::FileDownloadQuery;
 use myctx_database::records::files::{FileContents, FileRow, load_file, open_file_contents};
 use myctx_database::{Caller, ServiceError};
 use myctx_identity::{ConsoleSessionError, WebSessionUser};
-use myctx_search::text::{NoText, read_text};
 use myctx_transfers::TransferError;
+use myctx_transfers::text::{NoText, read_text};
 use myctx_types::mime::{is_inline_preview_allowed, sniff_mime};
 use myctx_types::{RecordOrVersionUuid, RecordText, Sha256Hex};
 
@@ -372,7 +372,7 @@ pub async fn text_of_contents(
     file: &FileContents,
 ) -> Result<Option<ContentsText>, TransferError> {
     let _permit = state.transfers.acquire().await?;
-    match read_text(&state.search, &state.transfers, caller, file).await? {
+    match read_text(&state.transfers, caller, file).await? {
         Ok(text) => {
             return Ok(Some(ContentsText {
                 text,

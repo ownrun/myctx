@@ -235,6 +235,10 @@ keywords alone, `fallback` tries semantic search after a keyword miss
 and `hybrid` runs both paths concurrently. If the encoder is busy, fails,
 times out or exhausts its budget, return keyword results.
 
+**Who decides what gets vectors?** The server alone. No button, tool or setting of a
+person starts it or asks for it. The administrator chooses people and circles, and a
+person can only exclude a record.
+
 **What may the service encode?** A background worker indexes eligible
 content on behalf of an enrolled user with write access. For the records of a
 circle, both the user and the circle must be enrolled. Files need an

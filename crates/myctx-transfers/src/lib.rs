@@ -8,11 +8,17 @@
 //! A large file comes in parts, and can go on after a break or a restart. An upload in parts that began through a link
 //! has its own time limit, so it can still be completed after the link has expired.
 //!
-//! The caller runs [`FileTransfers::run_background_sweeper`]. It finishes or cancels uploads in parts that nobody
-//! completed. All transfers of one [`FileTransfers`] share a limit, so a server needs only one.
+//! It also reads the text of files, for a person or assistant who opens one and for the search.
+//!
+//! The caller runs two workers. [`FileTransfers::run_background_sweeper`] finishes or cancels uploads in parts that nobody
+//! completed. [`text::Extractor::run`] reads new files and saves their text for the search.
+//!
+//! All transfers of one [`FileTransfers`] share a limit, so a server needs only one. The worker that reads texts does not
+//! count.
 //!
 //! It uses the database through `myctx-database`, and the stores through `myctx-blobs`. It logs what no caller hears: the
-//! sweeper, a clean-up that failed after another error, and the cause of an error whose answer does not name it.
+//! two workers, a clean-up that failed after another error, and the cause of an error whose answer does not name it. No log
+//! line has the text of a file.
 
 pub mod download;
 mod error;
@@ -24,6 +30,7 @@ pub mod options;
 mod store;
 #[cfg(test)]
 mod test_support;
+pub mod text;
 mod upload;
 
 use std::collections::HashMap;

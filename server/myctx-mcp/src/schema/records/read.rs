@@ -2,7 +2,7 @@ use jiff::Timestamp;
 use myctx_database::access::{DocumentCircleRow, DocumentMemberRow};
 use myctx_database::records::documents::VersionOrigin;
 use myctx_database::{ErrorCode, ServiceError};
-use myctx_search::text::NoText;
+use myctx_transfers::text::NoText;
 use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordText, RecordUuid, TextOf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

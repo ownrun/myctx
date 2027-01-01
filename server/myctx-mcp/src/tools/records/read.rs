@@ -6,7 +6,7 @@ use myctx_database::records::documents::{
     DocumentLookup, GetDocumentParams, VersionOrigin, history,
 };
 use myctx_database::{AuthUser, ErrorCode, ServiceError};
-use myctx_search::text::{NoText, read_text};
+use myctx_transfers::text::{NoText, read_text};
 use myctx_types::{AuthScope, ExternalKey, FileStorageKind, RecordKind, SpaceName, TextOf};
 use rmcp::model::CallToolResult;
 
@@ -123,7 +123,7 @@ pub async fn get_record(
     if let (Some(file), Some(text)) = (&file, &mut rec.text) {
         text_of = Some(TextOf::Description);
         if input.text_of != text_of {
-            match read_text(&deps.search, &deps.transfers, caller, file)
+            match read_text(&deps.transfers, caller, file)
                 .await
                 .map_err(of_transfer)?
             {

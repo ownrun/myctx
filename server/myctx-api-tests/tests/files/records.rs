@@ -5,12 +5,12 @@ use http::{Method, StatusCode, header};
 use myctx_database::records::files::contents::NewContents;
 use myctx_database::records::files::place::UploadPlace;
 use myctx_database::{Caller, ErrorCode};
-use myctx_search::text::Extractor;
 use myctx_test_database::enroll_embeddings;
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, build_multipart_body, count_disk_blobs,
     json_str, protect, shown,
 };
+use myctx_transfers::text::Extractor;
 use myctx_transfers::{TransferError, UploadState, UploadToken, publish_staged};
 use myctx_types::{
     ApprovalTime, EffectiveScopes, RecordPrefix, RecordUuid, SpaceName, VersionUuid,
