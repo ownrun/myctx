@@ -1,9 +1,11 @@
 use std::ops::AsyncFnOnce;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context as _;
 use axum::Router;
 use axum::body::Body;
+use futures_util::{StreamExt as _, stream};
 use http::{Method, Request, StatusCode, header};
 use myctx_api_tests::with_server;
 use myctx_blobs::LocalPlaintextBlobStore;
@@ -123,12 +125,13 @@ async fn only_a_wrong_upload_uses_up_a_try_of_the_link(
             .header(header::ORIGIN, env.config.server.public_base_url_trimmed())
             .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
     };
-    const START: &str = "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"scan.pdf\"\r\n\r\n%PDF-1.7\nhello";
+    const START: &str = "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"scan.pdf\"\r\n\r\n%PDF-1.7\nhello, this is the start of a file";
+    // The server already stores the start of the file when the error comes.
     let breaks_after = |text: &'static str| {
-        Body::from_stream(futures_util::stream::iter([
-            Ok(text),
-            Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
-        ]))
+        Body::from_stream(stream::iter([Ok(text)]).chain(stream::once(async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+        })))
     };
 
     for (what, request, failed_attempts) in [
