@@ -1252,6 +1252,16 @@ async fn nobody_seems_signed_out_who_is_not() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_broken_lookup_ends_no_session() -> Result<()> {
+    myctx_api_tests::with_server(sign_in::a_broken_lookup_ends_no_session).await
+}
+
+#[tokio::test]
+async fn a_broken_lookup_disconnects_no_assistant() -> Result<()> {
+    myctx_api_tests::with_server(access_tokens::a_broken_lookup_disconnects_no_assistant).await
+}
+
+#[tokio::test]
 async fn console_multi_provider_login_and_logout() -> Result<()> {
     myctx_api_tests::with_server(console_providers).await
 }

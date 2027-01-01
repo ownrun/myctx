@@ -70,7 +70,15 @@ async fn verify_console_session(
                 &reauth_url,
             ))
         }
+        Err(ConsoleSessionError::Unavailable) => Err(session_unavailable()),
     }
+}
+
+pub const SESSION_UNAVAILABLE: &str = "Could not check your sign-in. Please try again in a moment.";
+
+/// The browser keeps its cookie, because the session may be valid.
+pub fn session_unavailable() -> Response {
+    api_error(StatusCode::SERVICE_UNAVAILABLE, SESSION_UNAVAILABLE)
 }
 
 /// Does the request have the token of this session against forged requests?

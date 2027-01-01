@@ -25,6 +25,7 @@ use myctx_test_server::mocks::{TEST_E2E_ES256_PEM, ed25519_test_key, mock_connec
 use myctx_types::{AuthScope, EffectiveScopes, OidcIssuer, ProviderRegistrationMode, UserId};
 use myctx_web_server::{Readiness, WebServer, router};
 use serde_json::{Value, json};
+use sqlx::Executor as _;
 use tokio::net::TcpListener;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -62,6 +63,27 @@ pgUVONUhl7DshfjQUcE68avNPggoJiKXWfTbFaQjeKsUIG4+n/89/PBgz2ue6hf0
 XfHk7aQ29Z3RHDm9C/n2XUxr98WTOu6U0cTdmA9mfQgQ7DYkpT5swZVGtdgquuww
 IuYj5zhDWM1hBilZ+Y3IIx8=
 -----END PRIVATE KEY-----";
+
+/// With a 401, the app would ask the person to connect it again.
+pub async fn a_broken_lookup_disconnects_no_assistant(env: &TestServer) -> Result<()> {
+    let jwt = env.alice_jwt()?;
+    let list = async || env.mcp_raw(&jwt, "tools/list", json!({})).await;
+    for (schema, table) in [("mcp", "user_identities"), ("context", "agents")] {
+        let rename = async |from: &str, to: &str| {
+            let sql = format!("ALTER TABLE {schema}.{from} RENAME TO {to}");
+            env.ephemeral_admin_pool
+                .execute(sqlx::AssertSqlSafe(sql))
+                .await
+        };
+        rename(table, "away").await?;
+        let answer = list().await?;
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE, "{table}");
+        assert!(!answer.headers().contains_key(header::WWW_AUTHENTICATE));
+        rename("away", table).await?;
+        assert_eq!(list().await?.status(), StatusCode::OK, "{table}");
+    }
+    Ok(())
+}
 
 /// The settings of the server, with this provider behind another address.
 fn options(env: &TestServer, issuer: &str, addr: SocketAddr) -> Result<OAuthOptions> {
@@ -504,17 +526,31 @@ async fn groups_new_people_and_verified_emails(env: &TestServer) -> Result<()> {
     assert_eq!(first.body["name"], "bob");
 
     // 4. Minimal JWT (no preferred_username/email/name) derives deterministic u_<12-hex>.
-    let minimal = call(&app, &token(json!({ "sub": "minimal-sub-99" }))?).await?;
+    //    If the account cannot be saved right now, the token stays good. The subject is as long as it can be.
+    let subject = "s".repeat(512);
+    let minimal = token(json!({ "sub": subject }))?;
+    let admin = &env.ephemeral_admin_pool;
+    admin
+        .execute("ALTER TABLE context.audit_log RENAME TO away")
+        .await?;
+    let failed = call(&app, &minimal).await?;
+    assert_eq!(failed.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(failed.challenge, None);
+    admin
+        .execute("ALTER TABLE context.away RENAME TO audit_log")
+        .await?;
+    let minimal = call(&app, &minimal).await?;
     assert_eq!(minimal.status, StatusCode::OK);
     let (name, audited): (String, bool) = sqlx::query_as(
         "SELECT u.username::text,
                 EXISTS (SELECT FROM mcp.auth_audit_log l WHERE l.user_id = u.id AND l.action = $2)
          FROM mcp.user_identities i JOIN context.users u ON u.id = i.user_id
-         WHERE i.issuer = $1 AND i.subject = 'minimal-sub-99'",
+         WHERE i.issuer = $1 AND i.subject = $3",
     )
     .bind(ISSUER)
     .bind(AuthAuditAction::UserProvisioned.as_str())
-    .fetch_one(&env.ephemeral_admin_pool)
+    .bind(&subject)
+    .fetch_one(admin)
     .await?;
     assert_eq!(minimal.body["name"], name);
     assert!(name.starts_with("u_") && name.len() == 14, "{name}");

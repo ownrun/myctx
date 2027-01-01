@@ -112,6 +112,9 @@ pub enum AccessTokenVerifyError {
         #[source]
         detail: anyhow::Error,
     },
+    /// The token may well be valid, so nobody has to connect the app again.
+    #[error("Cannot check the access token right now")]
+    Unavailable(#[source] anyhow::Error),
 }
 
 #[derive(Debug, Deserialize)]
@@ -231,17 +234,6 @@ pub struct OidcTokenResponse {
 }
 
 impl OAuthState {
-    /// Verify an external-AS Bearer JWT on `/mcp` and resolve an enabled `AuthUser`.
-    pub async fn verify_access_token(&self, token: &str) -> Result<AuthUser> {
-        verify_access_token_detailed(self, token)
-            .await
-            .map_err(|err| match err {
-                AccessTokenVerifyError::InvalidToken(e)
-                | AccessTokenVerifyError::AccessDenied { detail: e, .. }
-                | AccessTokenVerifyError::InsufficientScope { detail: e, .. } => e,
-            })
-    }
-
     pub async fn discover_oidc(&self) -> Result<OidcDiscoveryDoc> {
         let provider = self.default_provider();
         discover_oidc_provider(self, provider).await
@@ -263,6 +255,7 @@ impl OAuthState {
     }
 }
 
+/// Verify an external-AS Bearer JWT on `/mcp` and resolve an enabled `AuthUser`.
 pub async fn verify_access_token_detailed(
     state: &OAuthState,
     token: &str,
@@ -416,7 +409,7 @@ pub async fn verify_access_token_detailed(
     let identity = match find_identity(&state.pools, issuer_no_slash, sub)
         .await
         .context("failed querying mcp.user_identities")
-        .map_err(AccessTokenVerifyError::InvalidToken)?
+        .map_err(AccessTokenVerifyError::Unavailable)?
     {
         IdentityStatus::Enabled(identity) => {
             if let Some(cutoff) = identity.effective_tokens_valid_after()
@@ -505,9 +498,10 @@ pub async fn verify_access_token_detailed(
                     });
                 }
                 Err(err) => {
-                    return Err(AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
-                        "failed JIT auto-provisioning external AS user: {err}"
-                    )));
+                    return Err(AccessTokenVerifyError::Unavailable(
+                        anyhow::Error::new(err)
+                            .context("failed JIT auto-provisioning external AS user"),
+                    ));
                 }
             };
             if let Some(cutoff) = provisioned.identity.effective_tokens_valid_after()
@@ -576,7 +570,7 @@ pub async fn verify_access_token_detailed(
     let observer = Caller::new(identity.user.user_id, effective_scopes, "mcp");
     let effective_scopes = observe_agent(&state.pools, &observer, verified.clone(), token_expiry)
         .await
-        .map_err(AccessTokenVerifyError::InvalidToken)?;
+        .map_err(AccessTokenVerifyError::Unavailable)?;
     // Pending requests, retries and one-time grants always require this exact token.
     // Never turn an approval service outage into a bearer authentication
     // failure.

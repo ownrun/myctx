@@ -25,6 +25,7 @@ use crate::cookies::{
     set_invite_csrf_token, set_session_token,
 };
 use crate::error::HttpError as _;
+use crate::http::api_error;
 use crate::http_util::{add_no_store_headers, escape_html};
 use crate::options::HttpOptions;
 
@@ -132,6 +133,14 @@ pub async fn bearer_auth_middleware(
         Err(AccessTokenVerifyError::InvalidToken(err)) => {
             tracing::debug!(error = %err, "bearer token rejected");
             unauthorized_response(&options)
+        }
+        // Without a challenge, because it would ask the person to connect the app again.
+        Err(AccessTokenVerifyError::Unavailable(err)) => {
+            tracing::error!(error = %format!("{err:#}"), "cannot check a bearer token");
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Could not check the access token. Please try again in a moment.",
+            )
         }
     }
 }
