@@ -15,8 +15,6 @@ AmbientCapabilities=CAP_DAC_OVERRIDE
 Environment="MYCTX_CONFIG=/etc/myctx/config.toml"
 Environment="DATABASE_URL=postgresql:///context?host=/run/postgresql"
 Environment="RUST_LOG=info,myctx=info,sqlx=warn"
-# For S3 stores: MYCTX_STORE_<NAME>_ACCESS_KEY_ID_FILE and MYCTX_STORE_<NAME>_SECRET_ACCESS_KEY_FILE.
-EnvironmentFile=-/etc/myctx/env
 # Never clean up during a backup. This is the BACKUP_LOCK_FILE of ../restic/backup.sh, and flock waits for it.
 ExecStartPre=+/usr/bin/mkdir -p -m 0700 /var/backups/myctx
 ExecStart=/usr/bin/flock /var/backups/myctx/.backup-maintenance.lock /usr/local/bin/myctx gc

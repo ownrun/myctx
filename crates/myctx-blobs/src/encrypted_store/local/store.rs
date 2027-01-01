@@ -1,6 +1,6 @@
 //! Encrypted files in a folder.
 
-use std::io::{ErrorKind, Read as _, Seek as _, SeekFrom};
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use myctx_file_encryption::{
     build_lcb2_decrypt_stream, encrypt_lcb2_stream_to_writer, open_lcb2_footer, plan_lcb2_range,
     verify_lcb2_blob_with_footer,
 };
-use myctx_pinned_dir::PinnedDir;
+use myctx_pinned_dir::{DirError, OtherModes, PinnedDir};
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
@@ -110,7 +110,7 @@ impl LocalEncryptedBlobStore {
     /// `(st_dev, st_ino)` matches the pinned boot descriptor and confirms `.myctx-store` is
     /// still readable with matching `store_id`.
     pub(crate) fn verify_health(&self) -> Result<(), LocalStoreError> {
-        self.root_dir.verify_mount_identity()?;
+        self.root_dir.refuse_replaced()?;
         let _ = read_and_validate_marker(
             &self.root_dir,
             self.marker.store_id,
@@ -191,26 +191,23 @@ impl LocalEncryptedBlobStore {
         tokio::task::spawn_blocking(move || {
             let (hh, jj) = blob_id.shard_components();
             let Some(hh_dir) = blobs_dir
-                .open_child_dir_optional(&hh, true)
+                .open_child_dir_optional(&hh, OtherModes::Refused)
                 .map_err(anyhow::Error::from)?
             else {
                 return Err(BlobError::NotFound("Blob not found.".to_string()));
             };
             let Some(jj_dir) = hh_dir
-                .open_child_dir_optional(&jj, true)
+                .open_child_dir_optional(&jj, OtherModes::Refused)
                 .map_err(anyhow::Error::from)?
             else {
                 return Err(BlobError::NotFound("Blob not found.".to_string()));
             };
 
             let blob_name = blob_id.to_string();
-            let (mut file, st) = match jj_dir.open_regular_file_readonly(&blob_name) {
-                Ok(Some(v)) => v,
+            let (mut file, metadata) = match jj_dir.open_regular_file_readonly(&blob_name) {
+                Ok(Some(found)) => found,
                 Ok(None) => return Err(BlobError::NotFound("Blob not found.".to_string())),
-                // Without an error number it comes from our own check for a regular file.
-                Err(e)
-                    if e.kind() == ErrorKind::PermissionDenied && e.raw_os_error().is_none() =>
-                {
+                Err(DirError::NotRegularFile(_)) => {
                     return Err(BlobError::Forbidden(
                         "Invalid blob storage entry.".to_string(),
                     ));
@@ -222,12 +219,7 @@ impl LocalEncryptedBlobStore {
                 }
             };
 
-            let total_ct_len = u64::try_from(st.st_size).map_err(|_out_of_range| {
-                BlobError::Internal(anyhow::anyhow!(
-                    "negative file size {} for blob {blob_id}",
-                    st.st_size
-                ))
-            })?;
+            let total_ct_len = metadata.len();
             if total_ct_len < LCB2_FOOTER_BYTES {
                 return Err(BlobError::Internal(anyhow::anyhow!(
                     "local encrypted blob {blob_id} truncated ({total_ct_len} < {LCB2_FOOTER_BYTES} bytes)"

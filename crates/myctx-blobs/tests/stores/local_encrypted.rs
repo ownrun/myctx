@@ -645,7 +645,7 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     fs::create_dir_all(&fx.root)?;
     fs::set_permissions(&fx.root, fs::Permissions::from_mode(0o700))?;
     fs::copy(moved.join(".myctx-store"), fx.root.join(".myctx-store"))?;
-    assert_refused(registry.verify_local_stores_health(), "mount/inode changed");
+    assert_refused(registry.verify_local_stores_health(), "was replaced");
 
     Ok(())
 }

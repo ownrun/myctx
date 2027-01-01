@@ -41,11 +41,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         connected_accounts,
     } = components;
 
-    let search = Search::new(
-        Arc::new(search_options(&config)),
-        pools.clone(),
-        keys.clone(),
-    );
+    let search = Search::new(Arc::new(search_options(&config)), pools.clone());
     let connections = Connections::new(pools.clone(), keys, crate::connectors::connectors());
     let mcp = myctx_mcp::streamable_http_service(ToolDeps {
         options: Arc::new(mcp_options(&config)?),
@@ -805,7 +801,6 @@ blob_dir = "{}"
         use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
         use myctx_blobs::maintenance::NewGeneration;
         use myctx_blobs::options::KeyLocation;
-        use myctx_config::StoreSecrets;
         use myctx_test_stores::init_test_keys;
         use myctx_types::StoreName;
 
@@ -870,20 +865,17 @@ recipients = ["{pub_rec}"]
             pub_rec = rec.as_str(),
         );
 
-        let mut store_secrets = HashMap::new();
-        store_secrets.insert(
+        let mut store_identities = HashMap::new();
+        store_identities.insert(
             enc_name.clone(),
-            StoreSecrets {
-                s3: None,
-                identities: Some(AgeIdentities::parse(
-                    &id.to_string().expose_secret().into(),
-                    ClassicalKeys::Refused,
-                )?),
-            },
+            AgeIdentities::parse(
+                &id.to_string().expose_secret().into(),
+                ClassicalKeys::Refused,
+            )?,
         );
         let mut secrets =
             RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:1/context".into());
-        secrets.store_secrets = store_secrets;
+        secrets.store_identities = store_identities;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         let registry = Arc::new(myctx_config::stores::open_registry(&config).await?);
 

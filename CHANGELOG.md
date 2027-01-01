@@ -173,7 +173,7 @@
 - **`myctx keys init` looks for a key in S3 first and stops if there is one.** Before, it relied on S3 to refuse the second key. A provider that ignores this condition would have replaced the first one, and then nobody can open the files that it encrypts. `myctx keys rotate-gen --init-only` looks first too. Do not run one of them twice at the same time: only S3 can tell the two apart then, and not every provider does.
 - **`myctx recover-blob --key-file` can check the key file.** Pass `--commitment` with the value from the settings of the store. Without it, the command works as before, but warns: somebody who can replace the key file and the encrypted file could have made up the contents.
 - **If the contents of a file are missing in an encrypted store, the audit log says so.** `myctx verify-blobs` adds an entry with the action `MISSING` to `context.audit_log` for each version of a file that uses them. Before, only its output said it.
-- **Errors of a file store now say why.** If S3 cannot be reached, the log has the reason, such as a refused connection, a name that does not exist or a bad certificate. `verify-blobs` says what is wrong with each file, and `gc-blobs` why it could not delete one. Before, they often said only `internal error`, `i/o error` or `error sending request`.
+- **Errors of a file store now say why.** If S3 cannot be reached, the log has the reason, such as a refused connection, a name that does not exist or a bad certificate. `verify-blobs` says what is wrong with each file, and `gc-blobs` why it could not delete one. If a folder of an encrypted store on a disk cannot be read, listed or synced, or a file in it cannot be opened or deleted, the error names it. Before, they often said only `internal error`, `i/o error` or `error sending request`.
 - **`myctx local-qualify` finds disks where others can read a new file,** also if the disk ignores the mode without an error. An encrypted store does not open there, because others could read its keys. Mount such a disk with other options, or use another one.
 - **Several file stores on a disk also open if the server may not list a folder above them.** It needs only the right to pass through. Before, the server did not start with two or more such stores.
 - **If one file store cannot be cleaned, `myctx gc` and `myctx gc-blobs` go on with the others.** Before, a store that S3 refused, for example because its login had expired, kept all stores after it in the alphabet from being cleaned. The command still ends with an error, and the log says which store it was and why. If a store cannot be opened, for example because its folder is missing, or if the database names a store that is not in the settings, nothing is deleted in any store, as before.
@@ -194,6 +194,7 @@
 | `MYCTX_EMBEDDING_PROFILES` and `MYCTX_PROFILE_GREEN_...` | A table `[embeddings.profiles.green]` for each |
 
 - **With a token in it, [protect `config.toml`](docs/server-installation.md#protect-config).** The server does not start if everybody on the machine can read it.
+- **Standalone stack:** the settings are in `compose.yaml` under `MYCTX_CONFIG_TOML`, where Compose replaces a `$`. So put each secret into `.env` in single quotes, such as `EMBEDDING_TOKEN='...'`, and write `token = "${EMBEDDING_TOKEN:?required}"` there.
 - **Docker Compose:** remove these variables from `.env` and from your own overlays. `compose.embeddings.yaml` now only turns on pgvector.
 - `myctx embeddings check`, `models add` and `models activate` read the same file. [How to give it to them](docs/operations/search.md#give-the-settings-to-owner-commands).
 
@@ -207,6 +208,21 @@
 | `introspection_client_secret_env` in `[auth.external_as]` | `introspection_client_secret` |
 
 Then remove the variable, the one with `_FILE` after it and its file, and [protect `config.toml`](docs/server-installation.md#protect-config) as for a token.
+
+<a name="s3-keys-in-the-config"></a>
+
+**If you keep files in S3, move the key of each S3 store into its table in `config.toml`.** The server and the commands that open a store do not start while one of the old variables is set.
+
+| Before | Now, in `[files.stores.<name>]` |
+| --- | --- |
+| `MYCTX_STORE_<NAME>_ACCESS_KEY_ID`, `MYCTX_S3_ACCESS_KEY_ID` | `access_key_id` |
+| `MYCTX_STORE_<NAME>_SECRET_ACCESS_KEY`, `MYCTX_S3_SECRET_ACCESS_KEY` | `secret_access_key` |
+| `MYCTX_STORE_<NAME>_SESSION_TOKEN`, `MYCTX_S3_SESSION_TOKEN` | `session_token` |
+
+- Write the key itself, also if you had the variable with `_FILE` after it. Then remove the variable and its file, and [protect `config.toml`](docs/server-installation.md#protect-config) as for a token.
+- **Docker Compose:** `compose.s3.yaml` no longer reads `secrets/s3_access_key_id` and `secrets/s3_secret_access_key`. Use the new file, because the old one still sets the variables.
+- **Host:** install the new `myctx-gc.service`, which no longer reads `/etc/myctx/env`. If you set something else for the daily clean-up there, such as `DATABASE_URL`, put it into this unit.
+- The private keys of encrypted stores stay where they are, in `MYCTX_STORE_<NAME>_IDENTITIES_FILE` or `MYCTX_BLOBS_IDENTITIES_FILE`.
 
 Follow the [upgrade guide](docs/operations.md#upgrade). The migration saves the present name, description, tags and dates of each file in its newest version. If the name or description changed after the last upload, it adds a version with them. It does not copy contents. Earlier versions of files stay as they are, without tags and dates.
 

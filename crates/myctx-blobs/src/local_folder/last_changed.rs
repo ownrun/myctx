@@ -4,7 +4,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt as _;
 use std::time::{Duration, SystemTime};
 
-use rustix::fs::Stat;
+use myctx_pinned_dir::Entry;
 
 fn checked_unix_timestamp(secs: i128, nanos: i128) -> Option<SystemTime> {
     if secs < 0 || !(0..1_000_000_000).contains(&nanos) {
@@ -23,15 +23,12 @@ fn later_of(modified: (i128, i128), changed: (i128, i128)) -> Option<SystemTime>
 }
 
 /// The later one of `mtime` and `ctime`.
-pub fn checked_stat_effective_timestamp(st: &Stat) -> Option<SystemTime> {
-    later_of(
-        (st.st_mtime.into(), st.st_mtime_nsec.into()),
-        (st.st_ctime.into(), st.st_ctime_nsec.into()),
-    )
+pub fn entry_last_changed(entry: &Entry) -> Option<SystemTime> {
+    later_of(entry.modified(), entry.changed())
 }
 
 /// The later one of `mtime` and `ctime`.
-pub fn checked_metadata_effective_timestamp(meta: &fs::Metadata) -> Option<SystemTime> {
+pub fn metadata_last_changed(meta: &fs::Metadata) -> Option<SystemTime> {
     later_of(
         (meta.mtime().into(), meta.mtime_nsec().into()),
         (meta.ctime().into(), meta.ctime_nsec().into()),

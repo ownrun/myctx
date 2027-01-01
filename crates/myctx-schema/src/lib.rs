@@ -14,10 +14,12 @@ mod access_rules;
 mod data_key;
 mod imports;
 mod names;
+mod server_start;
 mod upgrade;
 
 pub use access_rules::check_access;
 pub use data_key::{allow_all_keys, open_data_key};
+pub use server_start::check_and_open_keys;
 pub use upgrade::{
     AppliedMigration, MIGRATOR, UpgradeKey, applied_migrations, check_version, migrate,
     refuse_old_database, revert, up_migrations,

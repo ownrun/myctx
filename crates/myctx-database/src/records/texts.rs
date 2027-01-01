@@ -106,7 +106,7 @@ pub(crate) fn stored_text(
 }
 
 /// The text of a row with the columns `body` and `sealed`. It is missing if the caller may not read it.
-pub fn text(
+pub(crate) fn text(
     keys: &Keys,
     record: RecordUuid,
     row: &PgRow,
