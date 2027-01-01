@@ -32,8 +32,11 @@ fn without_scheme(raw: &str) -> Option<Url> {
         Host::Ipv4(ip) => raw.split(['/', '\\', '?', '#', ':']).next()? == ip.to_string(),
         Host::Ipv6(_) => true,
     };
-    // An `@` is more likely from an email address or a password.
-    let has_user = !url.username().is_empty() || url.password().is_some();
+    // An `@` is more likely from an email address or a password. The parser drops an empty user name and password, and
+    // what it skips before the host.
+    let is_dropped = |c: char| matches!(c, '/' | '\\' | ':') || c.is_control() || c.is_whitespace();
+    let host = raw.trim_start_matches(is_dropped);
+    let has_user = host.starts_with('@') || !url.username().is_empty() || url.password().is_some();
     (is_host && !has_user).then_some(url)
 }
 
@@ -58,6 +61,10 @@ mod tests {
     )]
     #[case("iosapp://com.example.shop/SECRET", "iosapp://com.example.shop")]
     #[case("192.0.2.10:8080/SECRET", "https://192.0.2.10:8080")]
+    #[case("example.com/@alice", "https://example.com")]
+    #[case("//example.com/@alice", "https://example.com")]
+    #[case("example.com?email=alice@example.com", "https://example.com")]
+    #[case("example.com#@alice", "https://example.com")]
     #[case("[2001:db8::1]:8080", "https://[2001:db8::1]:8080")]
     #[case("http://localhost:8080", "http://localhost:8080")]
     fn keeps_only_scheme_host_and_port(#[case] raw: &str, #[case] expected: &str) {
@@ -78,6 +85,15 @@ mod tests {
     #[case("alice:12345")]
     #[case("12345678")]
     #[case("3221225994/192.0.2.10")]
+    #[case("@SECRET.word")]
+    #[case("/@SECRET.word")]
+    #[case("\\@SECRET.word")]
+    #[case("/\t/@SECRET.word")]
+    #[case(":@SECRET.word")]
+    #[case("@@SECRET.word")]
+    #[case("/word@SECRET.word")]
+    #[case("//word@SECRET.word")]
+    #[case("\\\\word@SECRET.word")]
     #[case("word@SECRET.word")]
     #[case(":word@SECRET.word")]
     #[case("mailto:alice@example.com")]
