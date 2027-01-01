@@ -53,7 +53,7 @@ What confirms an action depends on what can go wrong:
 ## 2. All actions
 
 `{id}` and the like stand for a value. An MCP cell such as `manage_record: archive` names the tool and its `action`. A
-[test](../server/myctx-api-tests/tests/mcp/core_flows.rs) fails if the address of a console route or an action of a tool is missing here. It does not check the method, such as `DELETE`.
+[test](../crates/myctx-api-tests/tests/mcp/core_flows.rs) fails if the address of a console route or an action of a tool is missing here. It does not check the method, such as `DELETE`.
 
 ### 2.1 Find and read
 

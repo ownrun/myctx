@@ -46,7 +46,7 @@ jobs:
           # Build both revisions in this folder, so the second build compiles only what changed.
           git checkout --detach "$base"
           # Send the same requests to the same data on both sides.
-          package=server/myctx-api-tests
+          package=crates/myctx-api-tests
           rm -rf "$package/benches"
           git checkout "$new" -- "$package/benches" "$package/Cargo.toml"
           args=()
