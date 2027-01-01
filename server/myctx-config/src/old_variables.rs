@@ -26,6 +26,9 @@ fn refuse(variables: impl Iterator<Item = (String, bool)>) -> Result<()> {
 
 fn new_place(variable: &str) -> Option<&'static str> {
     match variable {
+        "MYCTX_DB_URL" | "MYCTX_DB_URL_FILE" => {
+            Some("the address of the database to db_url in [server]")
+        }
         "MYCTX_EMBEDDING_PROVIDER"
         | "MYCTX_EMBEDDING_TOKEN_FILE"
         | "MYCTX_EMBEDDING_URL"
@@ -61,6 +64,9 @@ mod tests {
     use super::*;
 
     #[rstest]
+    #[case("MYCTX_DB_URL", false, true)]
+    #[case("MYCTX_DB_URL_FILE", false, true)]
+    #[case("DATABASE_URL", false, false)]
     #[case("MYCTX_EMBEDDING_TOKEN_FILE", false, true)]
     #[case("MYCTX_EMBEDDING_PROFILES", false, true)]
     #[case("MYCTX_EMBEDDING_URL", true, false)]

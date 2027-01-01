@@ -15,7 +15,7 @@ use myctx_blobs::{
 };
 use myctx_caller::{Caller, ServiceError};
 use myctx_config::stores;
-use myctx_config::{Config, S3StoreCliConfig};
+use myctx_config::{Config, RuntimeSecrets, S3StoreCliConfig};
 use myctx_database::Database;
 use myctx_database::db::DbPools;
 use myctx_database::records::files::contents::NewContents;
@@ -25,8 +25,7 @@ use myctx_identity::OAuthState;
 use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_server::fixtures::{
-    FULL_MCP_SCOPES, RECORD_ACCESS, TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets,
-    mint_web_cookie, sha256_hex,
+    FULL_MCP_SCOPES, RECORD_ACCESS, TEST_OIDC_ISSUER, TestServer, mint_web_cookie, sha256_hex,
 };
 use myctx_test_server::fixtures::{shown, with_fixture};
 use myctx_test_stores::{MockS3Server, test_s3_credentials};
@@ -106,8 +105,10 @@ async fn start_s3_server(
 
     let mut store_identities = HashMap::new();
     store_identities.insert(opts.store_name.clone(), opts.main_keys.clone());
-    let mut secrets = default_test_runtime_secrets(env.proxy_url.clone(), HashMap::new());
-    secrets.store_identities = store_identities;
+    let secrets = RuntimeSecrets {
+        store_identities,
+        ..Default::default()
+    };
 
     let toml = format!(
         r#"

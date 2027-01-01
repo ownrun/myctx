@@ -14,9 +14,8 @@ ConfigurationDirectory=myctx
 # Copy self-hosting/config.toml -> /etc/myctx/config.toml.
 # Passwordless Unix-socket `peer` auth works out of the box with 1 file (/etc/myctx/config.toml).
 Environment="MYCTX_CONFIG=/etc/myctx/config.toml"
-Environment="MYCTX_DB_URL=postgresql:///context?host=/run/postgresql"
 Environment="RUST_LOG=info,myctx=info,sqlx=warn"
-# Optional: uncomment for MYCTX_MAIN_KEY_FILE or a TCP DB URL.
+# Optional: uncomment for MYCTX_MAIN_KEY_FILE.
 # EnvironmentFile=-/etc/myctx/env
 ExecStart=/usr/local/bin/myctx serve
 Restart=on-failure

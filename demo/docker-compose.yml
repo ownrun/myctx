@@ -82,12 +82,45 @@ services:
     ports:
       - "127.0.0.1:8090:8090"
     environment:
-      MYCTX_CONFIG: /etc/myctx/config.toml
-      MYCTX_DB_URL: postgresql://myctx_mcp:${MYCTX_MCP_PASSWORD:-demo-only-myctx-mcp-password}@postgres:5432/context
       MYCTX_MAIN_KEY: *main-key
       RUST_LOG: info,myctx=info,myctx_web_server::auth=debug,sqlx=warn
+      MYCTX_CONFIG_TOML: |
+        # myctx configuration in external-AS (RFC 9728 Resource Server) mode backed by Rauthy
+        # with group-gated JIT peer provisioning and scoped PostgreSQL 18 RLS.
+        # LOCAL DEVELOPMENT ONLY: plain HTTP on http://localhost:8090.
+
+        [server]
+        db_url = "postgresql://myctx_mcp:${MYCTX_MCP_PASSWORD:-demo-only-myctx-mcp-password}@postgres:5432/context"
+        bind_addr = "0.0.0.0:8090"
+        public_base_url = "http://localhost:8090"
+
+        [auth.provider]
+        id = "rauthy"
+        display_name = "Rauthy"
+        issuer = "http://localhost:8085/auth/v1"
+        internal_url = "http://rauthy:8085"
+        forward_public_host = true
+        client_id = "myctx-console"
+        client_auth = "none"
+        scopes = ["openid", "profile", "email", "groups"]
+        registration = "group"
+        groups_claim = "groups"
+        allowed_groups = ["myctx"]
+        backchannel_logout = true
+        rp_initiated_logout = true
+
+        [auth.external_as]
+        provider = "rauthy"
+        scopes_supported = ["context:read", "context:write", "vault:read", "vault:write", "sharing:write"]
+        # Start with notes only. An agent asks for file access when it needs it.
+        required_scopes = ["context:read", "context:write"]
+
+        [auth.sessions]
+        idle_ttl = "7d"
+        absolute_ttl = "30d"
+        eligibility_recheck_ttl = "24h"
+        fresh_auth_ttl = "10m"
     volumes:
-      - ./myctx.toml:/etc/myctx/config.toml:ro
       - myctx_state:/var/lib/myctx
     read_only: true
     tmpfs:

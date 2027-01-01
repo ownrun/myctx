@@ -36,7 +36,7 @@ use myctx_test_database::{
 use myctx_transfers::FilesState;
 use myctx_types::{
     BlobPutResult, BlobRef, EffectiveScopes, EmbeddingProfile, FILE_EXTRACTOR_VERSION, RecordUuid,
-    Sha256Hex, StoreId, StoreName, UserId,
+    Sha256Hex, StoreId, UserId,
 };
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
@@ -338,6 +338,7 @@ impl TestServer {
         let toml = format!(
             r#"
 [server]
+db_url = "{proxy_url}"
 bind_addr = "{bind_addr}"
 public_base_url = "{base_url}"
 db_max_connections = 6
@@ -381,8 +382,10 @@ allowed_private_hosts = ["127.0.0.1"]
             blob_dir = blob_dir.display(),
         );
 
-        let mut secrets = default_test_runtime_secrets(proxy_url.clone(), HashMap::new());
-        secrets.main_key = Some(add_data_key(&ephemeral_admin_pool).await?);
+        let secrets = RuntimeSecrets {
+            main_key: Some(add_data_key(&ephemeral_admin_pool).await?),
+            ..Default::default()
+        };
         let mut config = Config::from_toml_and_secrets(&toml, secrets)?;
         config.embeddings.profiles = profiles;
         let config = Arc::new(config);
@@ -830,15 +833,6 @@ allowed_private_hosts = ["127.0.0.1"]
 
 pub fn sha256_hex(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
-}
-
-pub fn default_test_runtime_secrets(
-    db_url: String,
-    store_identities: HashMap<StoreName, AgeIdentities>,
-) -> RuntimeSecrets {
-    let mut secrets = RuntimeSecrets::empty_for_db_url(db_url.into());
-    secrets.store_identities = store_identities;
-    secrets
 }
 
 pub fn encryption_toml_block(

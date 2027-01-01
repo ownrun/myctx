@@ -9,12 +9,12 @@ services:
     ports:
       - "127.0.0.1:8090:8090"
     environment:
-      MYCTX_DB_URL: postgresql://myctx_mcp:${MYCTX_MCP_PASSWORD:?required}@postgres:5432/context
       # The setup makes the main key in the file. A key that you set counts before it.
       MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
       MYCTX_MAIN_KEY_FILE: /var/lib/myctx-keys/main_key
       MYCTX_CONFIG_TOML: &config |
         [server]
+        db_url = "postgresql://myctx_mcp:${MYCTX_MCP_PASSWORD:?required}@postgres:5432/context"
         bind_addr = "0.0.0.0:8090"
         public_base_url = "${PUBLIC_URL:?required}"
 
