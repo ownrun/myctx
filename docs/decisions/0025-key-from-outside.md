@@ -171,7 +171,7 @@ sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 
 **`main_key_file` names the file with the main key.** The server, the worker and all commands also have the option `--main-key-file`, which wins over the setting. Beside an encrypted part, one of them must be there. myctx reads the file once at the start and never writes or deletes it.
 
-**The health check and `backup-manifest` need no main key.** They run long after the script deleted it, and use only settings that are not encrypted.
+**The health check and `backup-manifest` need no main key.** They run long after the script deleted it, and use only settings that are not encrypted. `backup-manifest` keeps the file of `main_key_file` out of the backup, as it does for other private keys today, because the config is in the backup.
 
 **myctx knows nothing about systemd, Docker or a TPM.** Anything can put the file there, such as a script, or systemd in `/run/credentials`, also from a TPM. systemd gives each unit a folder of its own there, so each unit uses the option. The file must not be on the disk beside the config. `/run` of the host is only in memory. myctx cannot check that, so the guide says it.
 
@@ -388,7 +388,7 @@ A new main key does not open older backups. So keep the old one as long as you k
 3. The database key, which is the data key of today. [Below](#move) is how it moves.
 4. The store keys, which is step 5 of 0024. Each store seals its files key again, without the old main key and the restore key. A `legacy-read-only` store cannot do that. It keeps its old key until `myctx migrate-blobs` has moved its files.
 5. The clean-up and updates, after their own decision.
-6. The guide, with the other machine, containers, restoring, swap and the TPM.
+6. The guide, with the other machine, containers, restoring, swap and the TPM. The page about backups says that the main key is not in them.
 
 <a name="move"></a>
 
