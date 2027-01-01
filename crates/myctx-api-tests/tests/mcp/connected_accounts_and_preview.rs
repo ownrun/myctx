@@ -594,14 +594,21 @@ pub async fn connected_accounts_ui_and_sync(
             .clone()
             .run_background_loop(env.config.worker.poll_interval.into_inner(), stop)
             .await;
-        std::time::Instant::now()
+        let loop_stopped = std::time::Instant::now();
+        env.sync_engine.give_back_claims().await;
+        (loop_stopped, std::time::Instant::now())
     };
     let both = async { tokio::join!(worker, stopping) };
-    let (stopped, freed) = tokio::time::timeout(Duration::from_secs(20), both)
+    let ((loop_stopped, stopped), freed) = tokio::time::timeout(Duration::from_secs(20), both)
         .await
         .context("the worker did not stop")?;
+    let freed = freed?;
     assert!(
-        stopped > freed?,
+        loop_stopped < freed,
+        "a sync that a person asked for can still have a claim, so the loop must not wait"
+    );
+    assert!(
+        stopped > freed,
         "the worker must free the mailbox before it stops"
     );
     assert_eq!(claims().await?, 0, "a stopped worker must free the mailbox");

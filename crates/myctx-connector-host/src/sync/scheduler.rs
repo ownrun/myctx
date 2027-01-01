@@ -18,7 +18,7 @@ const AFTER_ERROR: Duration = Duration::from_secs(60);
 
 impl ConnectedAccountSyncEngine {
     /// Sync the connected accounts whose turn it is until `shutdown`. A sync that still runs then is dropped. It saved
-    /// its place after each item, so the next one goes on from there.
+    /// its place after each item, so the next one goes on from there. Call [`Self::give_back_claims`] at the end.
     pub async fn run_background_loop(
         self: Arc<Self>,
         poll_interval: Duration,
@@ -31,11 +31,11 @@ impl ConnectedAccountSyncEngine {
             _ = shutdown.wait_for(|stop| *stop) => {}
             _ = futures_util::future::join_all(workers) => {}
         }
-        self.give_back_claims().await;
         tracing::info!("connected accounts background sync loop stopped");
     }
 
-    /// After syncs were dropped, wait until others can sync these connected accounts. Call it before the pools close.
+    /// After syncs were dropped, wait until others can sync these connected accounts. Call it before the pools close, and
+    /// only when no request can sync any more, because it waits for those too.
     pub async fn give_back_claims(&self) {
         self.claims.all_given_back().await;
     }
@@ -137,7 +137,8 @@ impl ConnectedAccountSyncEngine {
                 }
                 Err(error) => {
                     failed += 1;
-                    tracing::error!(%connected_account_id, %error, "skipping a connected account that could not be loaded");
+                    let error = anyhow::Error::from(error);
+                    tracing::error!(%connected_account_id, error = %format!("{error:#}"), "skipping a connected account that could not be loaded");
                 }
             }
         }

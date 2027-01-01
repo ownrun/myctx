@@ -21,6 +21,7 @@ use myctx_admin::gc::{GcArgs, GcBlobsArgs, cmd_gc, cmd_gc_blobs};
 use myctx_admin::ownership::{OwnershipArgs, run_ownership_cmd};
 use myctx_admin::users::{UsersArgs, run_users_cmd};
 use myctx_server::{ImapConnectedAccount, UpsertedConnectedAccount, run_doctor};
+use myctx_types::{ConnectedAccountUuid, ImapTlsMode, SyncMode};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -125,7 +126,7 @@ struct UpsertConnectedAccountArgs {
     port: u16,
     /// IMAP TLS mode: `implicit` (default) or `starttls`
     #[arg(long, default_value = "implicit")]
-    tls_mode: String,
+    tls_mode: ImapTlsMode,
     /// IMAP login username / email address
     #[arg(long)]
     username: String,
@@ -140,7 +141,7 @@ struct UpsertConnectedAccountArgs {
     tags: Vec<String>,
     /// Sync mode: `manual` (default - on-demand search/read/import only) or `auto`
     #[arg(long, default_value = "manual")]
-    sync_mode: String,
+    sync_mode: SyncMode,
     /// Whether to save safe PDF & image attachments into `context.record_versions`
     #[arg(long, default_value_t = true, action = ArgAction::Set)]
     save_attachments: bool,
@@ -156,7 +157,7 @@ struct SyncConnectedAccountsArgs {
     user: Option<String>,
     /// Only the connected account with this ID
     #[arg(long, aliases = ["plugin", "source"], conflicts_with = "user")]
-    connected_account: Option<myctx_types::ConnectedAccountUuid>,
+    connected_account: Option<ConnectedAccountUuid>,
 }
 
 #[tokio::main]
@@ -164,10 +165,7 @@ async fn main() -> Result<()> {
     #[cfg(unix)]
     disable_core_dumps()?;
     let cli = Cli::parse();
-    if !matches!(
-        cli.command,
-        Command::Serve(_) | Command::Worker(_) | Command::SyncConnectedAccounts(_)
-    ) {
+    if !matches!(cli.command, Command::Serve(_) | Command::Worker(_)) {
         init_command_tracing();
     }
     match cli.command {
@@ -285,8 +283,6 @@ async fn cmd_doctor() -> Result<()> {
 }
 
 async fn cmd_sync_connected_accounts(args: SyncConnectedAccountsArgs) -> Result<()> {
-    init_tracing();
-
     let mut failed = 0usize;
     if let Some(connected_account_id) = args.connected_account {
         let outcome =
@@ -327,7 +323,7 @@ async fn cmd_sync_connected_accounts(args: SyncConnectedAccountsArgs) -> Result<
                 failed += 1;
                 writeln!(
                     std::io::stderr(),
-                    "[FAIL] {} ({}): {err}",
+                    "[FAIL] {} ({}): {err:#}",
                     src.name,
                     src.owner_user_id
                 )
