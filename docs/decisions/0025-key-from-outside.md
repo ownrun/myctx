@@ -173,13 +173,14 @@ sed -n '/BEGIN AGE/,/END AGE/p' config.toml | age -d -i main.key
 
 - **Each process has a file of its own.** With `myctx serve --with-worker` there is only one. A separate worker gets another place: `myctx worker --main-key-file /run/myctx/worker_key`.
 - **The server and the worker delete their file as soon as they have read it,** also if the key is wrong. If they cannot delete it, they log a warning and go on.
-- **Commands such as `myctx doctor` never delete it,** because a person may give them their only copy.
+- **They accept only a file below `/run`,** also after following links. Anything else is an error before they read or delete it. So they cannot delete the only copy of a person, such as `/etc/myctx/main_key`, and the key is not on the disk beside the config.
+- **Commands such as `myctx doctor` accept any file and never delete it,** because a person may give them their only copy.
 
 **The health check and `backup-manifest` need no main key.** They run when the file is long gone, and use only settings that are not encrypted. `backup-manifest` keeps a file of `main_key_file` out of the backup, as it does for other private keys today, because the config is in the backup.
 
-**myctx knows nothing about systemd, Docker or a TPM.** Anything can put the file there, such as a script, or systemd in `/run/credentials`, also from a TPM. systemd gives each unit a folder of its own there, so each unit uses the option. Nobody can delete a file there, but it ends with the service. The file must not be on the disk beside the config. `/run` of the host is only in memory. myctx cannot check that, so the guide says it.
+**myctx knows nothing about systemd, Docker or a TPM.** Anything can put the file there, such as a script, or systemd in `/run/credentials`, also from a TPM. systemd gives each unit a folder of its own there, so each unit uses the option. Nobody can delete a file there, but it ends with the service. `/run` of the host is only in memory.
 
-**With Docker, the folder `/run/myctx` of the host is mounted into the containers.** It has to be the folder, because the file comes and goes. A Compose secret does not fit, because its file is on the disk of the host.
+**With Docker, the folder `/run/myctx` of the host is mounted into the containers.** It has to be the folder, because the file comes and goes. A Compose secret does not fit, because its file is on the disk of the host. myctx cannot see that, so the guide says it.
 
 ### 2.3 What happens at the start
 
