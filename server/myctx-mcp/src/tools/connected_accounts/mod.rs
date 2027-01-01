@@ -41,6 +41,7 @@ use crate::schema::search::{
     SearchGroup, SearchHits, SearchInput, SearchPlace, SearchState, SearchedAccount,
 };
 use crate::schema::{parse_opt_uuid, parse_uuid};
+use crate::text_for_assistant;
 
 const WRITE: [AuthScope; 2] = [AuthScope::ContextRead, AuthScope::ContextWrite];
 
@@ -428,7 +429,7 @@ pub async fn manage_mail(
                 item,
                 result: one.state,
                 new_item: one.new_item,
-                error: one.error.map(|error| error.public_message().into_owned()),
+                error: one.error.as_ref().map(text_for_assistant),
             })
             .collect(),
     })
@@ -486,7 +487,7 @@ pub async fn save_mail_draft(
         cc: saved.cc,
         subject: saved.subject,
         result: saved.state,
-        error: saved.error.map(|error| error.public_message().into_owned()),
+        error: saved.error.as_ref().map(text_for_assistant),
     })
 }
 

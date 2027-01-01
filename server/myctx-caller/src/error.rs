@@ -172,7 +172,7 @@ impl ServiceError {
     pub fn approval_required(ids: &[RecordUuid], level: RecordLevel) -> Self {
         Self::tool_with_details(
             ErrorCode::ApprovalRequired,
-            "The person must allow this first. Ask with `create_approval_link`.",
+            "The person must allow this first.",
             serde_json::json!({ "ids": ids, "level": level }),
         )
     }

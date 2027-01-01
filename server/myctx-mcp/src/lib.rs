@@ -75,11 +75,20 @@ pub(crate) struct McpErrorPayload {
     pub(crate) details: Option<Value>,
 }
 
+/// What an assistant hears. People see the same errors on the pages of the server, so only this names the tool.
+pub(crate) fn text_for_assistant(err: &ServiceError) -> String {
+    let text = err.public_message();
+    match err.code() {
+        ErrorCode::ApprovalRequired => format!("{text} Ask with `create_approval_link`."),
+        _ => text.into_owned(),
+    }
+}
+
 pub(crate) fn mcp_error_payload(err: &ServiceError) -> McpErrorEnvelope {
     McpErrorEnvelope {
         error: McpErrorPayload {
             code: err.code(),
-            message: err.public_message().into_owned(),
+            message: text_for_assistant(err),
             details: err.details().cloned(),
         },
     }
@@ -1130,6 +1139,15 @@ mod tests {
             })
         );
         Ok(())
+    }
+
+    #[test]
+    fn only_assistants_hear_the_name_of_a_tool() {
+        let err = ServiceError::approval_required(&[], myctx_types::RecordLevel::Read);
+        let text = "The person must allow this first.";
+        assert_eq!(err.public_message(), text);
+        let text = format!("{text} Ask with `create_approval_link`.");
+        assert_eq!(mcp_error_payload(&err).error.message, text);
     }
 
     #[test]
