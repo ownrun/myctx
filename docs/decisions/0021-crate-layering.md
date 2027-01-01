@@ -418,8 +418,8 @@ This is the place after the move. [Section 5](#5-what-is-not-built-yet) says wha
 
 ## 5. What is not built yet
 
-Of `search`, the overview, the lists, the relations and the search by words have moved. The search by meaning, the queue
-for vectors and the queue for the texts of files are still in `myctx-search`.
+Of `search`, all except the queue for vectors and the queue for the texts of files has moved. These two are still in
+`myctx-search`.
 
 The topics `auth`, `access`, `records` and `changes` have moved. The last two moved in one step, because their modules
 use each other: in several steps, private functions would have been public for a while. `myctx-caller` and the queries

@@ -75,7 +75,7 @@ impl Endpoint {
         })
     }
 
-    /// The administrator lets it have protected texts.
+    /// The administrator says that it keeps all texts on this machine.
     pub fn trusted_local(url: Url) -> Result<Self, EndpointError> {
         if !is_loopback_url(&url) {
             return Err(EndpointError::NotLocal);
@@ -291,7 +291,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_a_trusted_provider_gets_protected_texts() -> Result<()> {
+    fn only_a_provider_that_was_designated_is_trusted() -> Result<()> {
         let mut provider = own("http://localhost/v1")?;
         assert!(!provider.accepts_protected_inputs());
         assert!(!cloudflare()?.accepts_protected_inputs());

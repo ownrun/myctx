@@ -12,13 +12,28 @@ use crate::search::documents::{
 use crate::tx::UserTx;
 use crate::{Database, from_sqlx};
 
-/// The model that is active, with vectors that the caller can search.
+/// The model that is active, with vectors that the caller can search. Only [`ready_model`] makes one.
 pub struct ReadyModel {
+    name: String,
+    key: EmbeddingModelKey,
+    trusted: bool,
+}
+
+impl ReadyModel {
     /// The profile that it has in the settings.
-    pub name: String,
-    pub key: EmbeddingModelKey,
-    /// Whether it may have sensitive texts.
-    pub trusted: bool,
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn key(&self) -> &EmbeddingModelKey {
+        &self.key
+    }
+
+    /// Whether its profile is `trusted_local`: a program on this machine that keeps all texts here. Not even such a model
+    /// gets a sensitive text.
+    pub fn trusted(&self) -> bool {
+        self.trusted
+    }
 }
 
 enum Selection<'a> {

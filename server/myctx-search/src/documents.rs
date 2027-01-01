@@ -53,6 +53,7 @@ pub async fn query_search_documents(
         unreadable_left_out = found.unreadable_left_out;
         Ok::<_, ServiceError>(found.rows)
     };
+    // Boxed, because every caller would hold its large state, also for a search by words only.
     let semantic = Box::pin(crate::embeddings::search(
         options,
         database,
