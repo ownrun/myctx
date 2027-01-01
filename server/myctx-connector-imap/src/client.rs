@@ -303,11 +303,8 @@ impl ImapTransport for LiveImapTransport {
             } else {
                 req.limit.clamp(1, MAX_SEARCH_LIMIT)
             };
-            // Pre-validate search criteria before opening any network connection.
+            // This also refuses a wrong search before it connects.
             let has_non_ascii = request_has_non_ascii_term(req)?;
-            if !has_non_ascii {
-                let _ = build_imap_search_query(req, false)?;
-            }
 
             let mut session = connect_and_login_app(cfg, creds, allowed_private_hosts).await?;
 
@@ -412,7 +409,6 @@ impl ImapTransport for LiveImapTransport {
         allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, ConnectorError>> {
         Box::pin(async move {
-            let uid = message.uid;
             let mut fetched = fetch_messages_by_uid_inner(
                 cfg,
                 creds,
@@ -422,10 +418,7 @@ impl ImapTransport for LiveImapTransport {
                 false,
             )
             .await?;
-            fetched.pop().ok_or_else(|| {
-                tracing::info!(%uid, "the mail server did not send the text of a mail");
-                ConnectorError::NotFound
-            })
+            fetched.pop().ok_or(ConnectorError::NotFound)
         })
     }
 

@@ -20,7 +20,7 @@ const MAX_CONVERSATION_IDS: usize = 34;
 
 /// How a list names a mail.
 #[derive(Serialize, Deserialize)]
-pub struct MailItem {
+pub(crate) struct MailItem {
     #[serde(flatten)]
     place: ImapMessageFetchRef,
     /// The end of its import key, to hide it without asking the server. In a list, only a mail with a `Message-ID` has one.
@@ -29,7 +29,7 @@ pub struct MailItem {
 }
 
 impl MailItem {
-    pub fn new(place: ImapMessageFetchRef, key: Option<&ExternalKey>) -> Self {
+    pub(crate) fn new(place: ImapMessageFetchRef, key: Option<&ExternalKey>) -> Self {
         Self {
             place,
             hash: key
@@ -39,13 +39,13 @@ impl MailItem {
     }
 
     /// The same mail in another folder.
-    pub fn moved_to(self, place: ImapMessageFetchRef) -> Self {
+    pub(crate) fn moved_to(self, place: ImapMessageFetchRef) -> Self {
         Self { place, ..self }
     }
 }
 
 /// One message of a list, before it is part of a conversation.
-pub struct Listed {
+pub(crate) struct Listed {
     item: ItemRef,
     uid: ImapUid,
     size_bytes: u32,
@@ -56,7 +56,7 @@ pub struct Listed {
 }
 
 impl Listed {
-    pub fn new(
+    pub(crate) fn new(
         connected_account_id: ConnectedAccountUuid,
         folder: &ImapFolder,
         uidvalidity: ImapUidValidity,
@@ -189,7 +189,7 @@ fn oldest_first(a: &Listed, b: &Listed) -> Ordering {
 ///    prefix OR their dates are within 30 days of each other).
 ///
 /// `matched` says that the messages are the answer to a search.
-pub fn group_into_conversations(
+pub(crate) fn group_into_conversations(
     connected_account_id: ConnectedAccountUuid,
     mut members: Vec<Listed>,
     matched: bool,
@@ -262,8 +262,6 @@ pub fn group_into_conversations(
     let mut out = Vec::with_capacity(components.len());
 
     components.into_values().for_each(|mut group| {
-        group.sort_by(oldest_first);
-
         let id_members: Vec<ThreadIdMember<'_>> = group
             .iter()
             .map(|m| ThreadIdMember {

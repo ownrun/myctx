@@ -14,13 +14,12 @@ use myctx_types::{
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, timeout_at};
 
-use crate::connection::logout_best_effort;
 use crate::fetch::{
     MAX_FOLDER_PASS_BYTES, SEARCH_FIELDS, format_uid_seq_set, uid_fetch_bounded, verify_uidvalidity,
 };
 use crate::group::conversation_ids;
 use crate::search::encode_imap_search_string;
-use crate::session::{Failed, FolderUse, FoundMail, can_name_use, list_folders, run};
+use crate::session::{Failed, FolderUse, FoundMail, can_name_use, list_folders, run, say_goodbye};
 
 const MAX_MAILS: usize = 100;
 /// As many as one import takes.
@@ -46,7 +45,8 @@ pub(crate) struct ConversationRequest<'a> {
 pub struct FoundConversation {
     /// Newest first.
     pub mails: Vec<FoundMail>,
-    /// False if a mail of the searched folders can be missing, or if none is marked for sent mails.
+    /// False if a mail of the searched folders can be missing, or if none is marked for sent mails. In Gmail, the folder
+    /// with all mails has those too.
     pub complete: bool,
 }
 
@@ -100,11 +100,7 @@ pub(crate) async fn find_conversation<S: AsyncRead + AsyncWrite + Unpin + Send +
     .await;
     let failure = match outcome {
         Ok(Ok(())) => {
-            // A slow goodbye takes nothing away from the answer.
-            let goodbye = timeout_at(request.deadline, logout_best_effort(found.session));
-            if goodbye.await.is_err() {
-                tracing::debug!("IMAP logout timed out");
-            }
+            say_goodbye(found.session, request.deadline).await;
             None
         }
         Ok(Err(error)) => Some(error),
@@ -134,7 +130,7 @@ struct Search<'a, S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> {
     /// The rest of the time is for the texts.
     search_until: Instant,
     open: Option<OpenFolder>,
-    /// Those that belong to the conversation. The first one is the mail that somebody asked for.
+    /// Those that belong to the conversation. Until they are sorted, the first one is the mail that somebody asked for.
     mails: Vec<Candidate>,
     /// Those that a search found, but that share no ID with the conversation so far.
     others: Vec<Candidate>,
@@ -497,8 +493,8 @@ struct Folders {
     names: Vec<ImapFolder>,
     /// The only folder is the one of Gmail with all mails except trash and spam.
     all_mails: bool,
-    /// False if a folder for sent mails or as the archive is missing here, or has a name that myctx cannot use. A server
-    /// does not have to mark an archive, but without one for sent mails the answers of the person can be missing.
+    /// False if no folder is marked for sent mails, because then the answers of the person can be missing. Also false if
+    /// that one or the archive has a name that myctx cannot use. A server does not have to mark an archive.
     has_all_uses: bool,
 }
 

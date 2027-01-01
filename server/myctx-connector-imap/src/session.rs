@@ -21,7 +21,8 @@ pub(crate) const MAX_HEADER_BYTES: usize = 1024 * 1024;
 pub struct FoundMail {
     pub place: ImapMessageFetchRef,
     pub raw_headers: Vec<u8>,
-    /// The whole mail. Only the newest ones and the one that somebody asked for have it, and none that is too big.
+    /// The whole mail, without one that is too big. In a conversation the newest ones and the one that somebody asked for
+    /// have it, and for a move or a draft only a mail without an ID.
     pub raw: Option<Vec<u8>>,
 }
 
@@ -57,7 +58,7 @@ pub(crate) enum FolderUse {
     All,
     Archive,
     Sent,
-    /// Trash, spam and drafts.
+    /// Trash, spam, drafts, and a folder that cannot have mails.
     LeftOut,
     Drafts,
 }

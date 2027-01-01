@@ -27,7 +27,7 @@ pub struct ImapSearchRequest {
     pub before: Option<Date>,
     /// Only messages with a lower UID, to go on after a page. Pages are cut by UID, not by date.
     pub before_uid: Option<ImapUid>,
-    /// Maximum newest matching messages to return (`1..=30`, default `15`).
+    /// Maximum newest matching messages to return (`1..=50`, default `15`).
     pub limit: usize,
 }
 
@@ -94,18 +94,18 @@ pub(crate) fn build_imap_search_query(
     }
 }
 
+/// Checks all terms, also after one that is not ASCII.
 pub(crate) fn request_has_non_ascii_term(req: &ImapSearchRequest) -> Result<bool, ConnectorError> {
     [
         ("query", req.query.as_deref()),
         ("from", req.from.as_deref()),
     ]
     .into_iter()
-    .find_map(|(label, opt)| match validate_search_term(label, opt?) {
-        Ok(Some(term)) if !term.is_ascii() => Some(Ok(true)),
-        Ok(_) => None,
-        Err(err) => Some(Err(err)),
+    .filter_map(|(label, opt)| Some((label, opt?)))
+    .try_fold(false, |found, (label, raw)| {
+        let term = validate_search_term(label, raw)?;
+        Ok(found || term.is_some_and(|term| !term.is_ascii()))
     })
-    .unwrap_or(Ok(false))
 }
 
 fn validate_search_term<'a>(label: &str, raw: &'a str) -> Result<Option<&'a str>, ConnectorError> {
@@ -158,7 +158,7 @@ fn format_imap_date(date: Date) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let mon = MONTHS[usize::from(date.month().unsigned_abs() - 1).min(11)];
+    let mon = MONTHS[usize::from(date.month().unsigned_abs() - 1)];
     format!("{:02}-{mon}-{:04}", date.day(), date.year())
 }
 
@@ -258,6 +258,20 @@ mod tests {
         assert_eq!(ImapFolder::parse_or_inbox("  inbox  ")?, "INBOX");
         assert_eq!(ImapFolder::parse_or_inbox("Archive/2026")?, "Archive/2026");
         assert!(ImapFolder::parse_or_inbox("INBOX\r\nLOGOUT").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_wrong_term_is_refused_also_after_one_that_is_not_ascii() -> anyhow::Result<()> {
+        let request = |query: &str, from: &str| ImapSearchRequest {
+            query: Some(query.to_owned()),
+            from: Some(from.to_owned()),
+            ..Default::default()
+        };
+        assert!(request_has_non_ascii_term(&request("caf\u{e9}", "alice"))?);
+        assert!(!request_has_non_ascii_term(&request("coffee", "alice"))?);
+        let wrong = request_has_non_ascii_term(&request("caf\u{e9}", "alice\r\nLOGOUT"));
+        assert!(matches!(wrong, Err(ConnectorError::Invalid(_))));
         Ok(())
     }
 }
