@@ -89,7 +89,8 @@ pub(crate) fn normalize(server: &str) -> Result<String, Error> {
     let server = server.trim();
     let url = Url::parse(server).map_err(|_not_an_address| Error::InvalidAddress)?;
     let is_plain = matches!(url.scheme(), "http" | "https")
-        && url.has_host()
+        // The parser accepts hosts that nobody can look up, so the host is checked as for the connection.
+        && url.host_str().is_some_and(|host| host.parse::<Host>().is_ok())
         && url.username().is_empty()
         && url.password().is_none()
         && url.query().is_none()
@@ -277,6 +278,7 @@ mod tests {
     #[rstest]
     #[case(" https://vault.example.com/ ", "https://vault.example.com")]
     #[case("https://example.com:8443/vault//", "https://example.com:8443/vault")]
+    #[case("http://[fd00::1]:8080", "http://[fd00::1]:8080")]
     fn keeps_plain_addresses(#[case] server: &str, #[case] expected: &str) -> anyhow::Result<()> {
         let login = login(server, " Alice@Example.com ", CLIENT_ID, "secret")?;
         assert_eq!(
@@ -293,6 +295,7 @@ mod tests {
     #[case("https://vault.example.com?a=b")]
     #[case("https://vault.example.com#a")]
     #[case("https://vault.example.com:0")]
+    #[case("https://vault..example.com")]
     #[case("https://vault.example.com/\r\nX-Other: 1")]
     fn refuses_other_addresses(#[case] server: &str) {
         let refused = login(server, "alice@example.com", CLIENT_ID, "secret");
