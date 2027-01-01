@@ -137,18 +137,7 @@ pub(super) fn format_activity_sentence(entry: &AuthAuditEntryView) -> String {
         },
         "session.logout" | "logout" => "Signed out".to_string(),
         "session.revoked" | "session_revoked" => "Signed out a browser session".to_string(),
-        "session.revoked_all" => {
-            let count = entry
-                .details
-                .get("revoked_count")
-                .or_else(|| entry.details.get("revoked_sessions"))
-                .and_then(serde_json::Value::as_u64);
-            match count {
-                Some(1) => "Signed out 1 browser session".to_string(),
-                Some(n) => format!("Signed out {n} browser sessions"),
-                None => "Signed out all browser sessions".to_string(),
-            }
-        }
+        "session.revoked_all" => "Signed out all browser sessions".to_string(),
         "session.backchannel_logout" => match provider {
             Some(p) => format!("Signed out by {p} (back-channel logout)"),
             None => "Signed out by identity provider".to_string(),

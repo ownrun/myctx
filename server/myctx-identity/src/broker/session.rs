@@ -6,13 +6,12 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_database::Database;
 use myctx_database::auth::audit::AuthAuditAction;
 use myctx_database::auth::backchannel_logout::prune_expired_logout_token_jtis;
 use myctx_database::auth::identities::{find_enabled_identity, unlink_my_oidc_identity};
 use myctx_database::auth::sessions::{
-    find_active_web_session, list_my_web_sessions, prune_expired_web_sessions, revoke_my_sessions,
-    revoke_my_web_session, touch_web_session,
+    find_active_web_session, prune_expired_web_sessions, revoke_my_sessions, revoke_my_web_session,
+    touch_web_session,
 };
 use myctx_database::auth::sign_ins::{
     NewSignIn, PkceVerifier, ReturnTo, SignInNonce, create_sign_in, prune_expired_sign_ins,
@@ -389,7 +388,7 @@ impl OAuthState {
 
     /// Revoke all sessions and advance user `tokens_valid_after` via `context.revoke_my_sessions()`,
     /// recording `SessionRevokedAll` in `mcp.auth_audit_log`.
-    pub async fn logout_all_sessions(&self, session: &WebSessionUser) -> Result<u64> {
+    pub async fn logout_all_sessions(&self, session: &WebSessionUser) -> Result<()> {
         #[expect(clippy::disallowed_methods, reason = "the console, not a worker")]
         let caller = session
             .caller()
@@ -397,10 +396,6 @@ impl OAuthState {
             .with_credential_id(Some(session.session_id.to_string()))
             .with_reason("user requested logout-all");
 
-        let count = list_my_web_sessions(&Database::new(self.pools.clone()), &caller)
-            .await
-            .map(|v| v.len() as u64)
-            .unwrap_or(0);
         let cutoff = revoke_my_sessions(&self.pools, &caller)
             .await
             .context("failed executing context.revoke_my_sessions()")?;
@@ -415,7 +410,7 @@ impl OAuthState {
         )
         .await;
 
-        Ok(count)
+        Ok(())
     }
 
     /// Revoke a single owned browser session (`DELETE /api/auth/sessions/{id}`).

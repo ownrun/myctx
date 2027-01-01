@@ -1,6 +1,6 @@
 use myctx_console_api::auth::{
     AuthInfoResponse, AuthProvidersResponse, LinkIdentityPayload, LinkIdentityResponse,
-    LogoutAllResponse, LogoutResponse, MeResponse,
+    LogoutResponse, MeResponse,
 };
 use myctx_console_api::endpoint::EmptyJson;
 use myctx_console_api::{OkResponse, endpoints};
@@ -30,7 +30,7 @@ impl ConsoleApi {
         ))
     }
 
-    pub fn logout_all_sessions(&self) -> ApiCall<LogoutAllResponse> {
+    pub fn logout_all_sessions(&self) -> ApiCall<OkResponse> {
         self.call(ApiRequest::send(endpoints::LOG_OUT_ALL, (), &EmptyJson {}))
     }
 

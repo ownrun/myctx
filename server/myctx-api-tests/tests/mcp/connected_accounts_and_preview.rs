@@ -944,13 +944,7 @@ pub async fn connected_accounts_ui_and_sync(
         "\"cache\""
     );
     let logout_all_json: Value = logout_all_resp.json().await?;
-    assert_eq!(logout_all_json["ok"], true);
-    assert!(
-        logout_all_json["revoked_count"]
-            .as_u64()
-            .context("missing revoked_count in logout-all response")?
-            >= 1
-    );
+    assert_eq!(logout_all_json, json!({ "ok": true }));
     let logged: (Option<String>, Option<String>) = sqlx::query_as(
         "SELECT actor_app, change_reason FROM context.audit_log
          WHERE table_name = 'context.users' ORDER BY id DESC LIMIT 1",
