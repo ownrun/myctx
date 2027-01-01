@@ -15,7 +15,7 @@ use myctx_caller::ServiceError;
 use crate::db::DbPools;
 use crate::from_sqlx;
 
-/// Remove the setup links that nobody opened, and the requests for a password that nobody answered in time.
+/// Remove the setup links that nobody opened, and the requests to a phone whose time is over.
 pub async fn prune_expired(pools: &DbPools) -> Result<(), ServiceError> {
     sqlx::query("SELECT ingest.prune_expired()")
         .execute(pools.system())
