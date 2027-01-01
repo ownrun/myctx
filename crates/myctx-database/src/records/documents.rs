@@ -48,7 +48,7 @@ pub struct GetDocumentParams {
 
 /// An earlier version, or the current one, of a document or file.
 #[derive(Debug, Clone)]
-pub struct DocumentVersionDetailRow {
+struct DocumentVersionDetailRow {
     pub version_id: VersionUuid,
     pub version: i32,
     pub changed_at: Timestamp,

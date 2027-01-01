@@ -9,7 +9,7 @@ use crate::access::readers::all;
 use crate::tx::UserTx;
 use crate::{from_sqlx, to_raw_uuids};
 
-pub async fn assistant_now(
+pub(crate) async fn assistant_now(
     tx: &mut UserTx,
     id: &AgentId,
 ) -> Result<AgentDirectoryEntry, ServiceError> {
@@ -21,7 +21,10 @@ pub async fn assistant_now(
 }
 
 /// The settings afterwards. Naming circles or records limits the assistant to them.
-pub fn merged(now: &AgentDirectoryEntry, new: &NewLimits) -> Result<AgentLimits, ServiceError> {
+pub(crate) fn merged(
+    now: &AgentDirectoryEntry,
+    new: &NewLimits,
+) -> Result<AgentLimits, ServiceError> {
     let named = new.circles.is_some() || new.records.is_some();
     let selected = new.selected.unwrap_or(now.selected || named);
     if named && !selected {
@@ -41,7 +44,7 @@ pub fn merged(now: &AgentDirectoryEntry, new: &NewLimits) -> Result<AgentLimits,
 }
 
 /// Old and new settings in words.
-pub async fn limit_changes(
+pub(crate) async fn limit_changes(
     tx: &mut UserTx,
     now: &AgentDirectoryEntry,
     next: &AgentLimits,

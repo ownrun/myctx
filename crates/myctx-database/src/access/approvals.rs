@@ -140,7 +140,7 @@ pub struct ApprovedRecord {
 
 /// An approved record whose text may still be encrypted. Only [`Self::open`] gives it, so nobody takes a missing text
 /// for an empty one.
-pub struct SealedApprovedRecord {
+pub(crate) struct SealedApprovedRecord {
     record: ApprovedRecord,
     text: ApprovedText,
 }
@@ -166,7 +166,7 @@ impl SealedApprovedRecord {
 
 /// Read a record with an approval that is in force, and log it. It needs a transaction that can write, and locks the
 /// approval, so call it after a save. With an approval, a version that is not there is `NOT_FOUND`.
-pub async fn read_approved(
+pub(crate) async fn read_approved(
     tx: &mut UserTx,
     id: RecordUuid,
     version: Option<i32>,
@@ -231,7 +231,7 @@ pub async fn use_approval(tx: &mut UserTx, id: RecordUuid) -> Result<bool, Servi
 }
 
 /// Log that somebody opened a version of a sensitive record in the console.
-pub async fn log_opened(tx: &mut UserTx, version: VersionUuid) -> Result<(), ServiceError> {
+pub(crate) async fn log_opened(tx: &mut UserTx, version: VersionUuid) -> Result<(), ServiceError> {
     sqlx::query("SELECT context.log_opened($1)")
         .bind(version.as_uuid())
         .execute(&mut **tx)

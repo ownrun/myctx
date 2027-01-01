@@ -34,7 +34,7 @@ const YOU: &str = "You";
 /// A record and what people can do with it, by their name: 1 read, 2 write, 3 owner. The person that is asked is
 /// [`YOU`], and a circle that they are not in stands for its members.
 #[derive(Debug, Clone)]
-pub struct Readers {
+pub(crate) struct Readers {
     pub record: ChangedRecord,
     pub space: SpaceName,
     people: BTreeMap<String, i16>,
@@ -60,7 +60,10 @@ impl Readers {
 }
 
 /// The records that the person can see, in the order of `ids`.
-pub async fn readers(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<Vec<Readers>, ServiceError> {
+pub(crate) async fn readers(
+    tx: &mut UserTx,
+    ids: &[RecordUuid],
+) -> Result<Vec<Readers>, ServiceError> {
     sqlx::query(
         "SELECT r.id, r.kind, r.title, r.revision, r.sensitive, r.space, a.at AS by_assistant,
            CASE WHEN p.version < a.latest THEN p.title END AS title_before, (
@@ -134,7 +137,7 @@ pub async fn readers(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<Vec<Readers>
 const SHOWN_RECORDS: usize = 100;
 
 /// The records of a circle for the page, and those that it does not show.
-pub async fn listed(
+pub(crate) async fn listed(
     tx: &mut UserTx,
     ids: &[RecordUuid],
 ) -> Result<(Vec<ChangedRecord>, Vec<RecordUuid>), ServiceError> {
@@ -144,7 +147,7 @@ pub async fn listed(
 }
 
 /// The records after a change, in the order from before. One that is missing then is gone for the person.
-pub fn after(before: &[Readers], found: Vec<Readers>, deleted: bool) -> Vec<Readers> {
+pub(crate) fn after(before: &[Readers], found: Vec<Readers>, deleted: bool) -> Vec<Readers> {
     let mut found = found.into_iter().peekable();
     before
         .iter()
@@ -157,7 +160,7 @@ pub fn after(before: &[Readers], found: Vec<Readers>, deleted: bool) -> Vec<Read
 }
 
 /// `Dad (dad), Lee (lee) and Harvey (harvey)`.
-pub fn all(names: &[String]) -> String {
+pub(crate) fn all(names: &[String]) -> String {
     match names.split_last() {
         Some((last, [])) => last.clone(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
@@ -166,11 +169,11 @@ pub fn all(names: &[String]) -> String {
 }
 
 /// `"Visa", "Bank" and "Alarm"`.
-pub fn titles<'a>(records: impl IntoIterator<Item = &'a Readers>) -> String {
+pub(crate) fn titles<'a>(records: impl IntoIterator<Item = &'a Readers>) -> String {
     quoted(records.into_iter().map(|state| &state.record.title))
 }
 
-pub fn quoted<'a>(titles: impl Iterator<Item = &'a String>) -> String {
+pub(crate) fn quoted<'a>(titles: impl Iterator<Item = &'a String>) -> String {
     let titles: Vec<_> = titles.map(|title| format!("\"{title}\"")).collect();
     all(&titles)
 }
@@ -199,7 +202,7 @@ fn about<K: Ord>(
 }
 
 /// Everybody with access, when nobody new gets it but it matters who has it.
-pub fn who_can_open(records: &[Readers]) -> Vec<String> {
+pub(crate) fn who_can_open(records: &[Readers]) -> Vec<String> {
     let lines = records.iter().enumerate().map(|(index, state)| {
         let others: Vec<String> = state
             .people
@@ -217,7 +220,7 @@ pub fn who_can_open(records: &[Readers]) -> Vec<String> {
 }
 
 /// Who can open a record or, with the time when it was replaced, one of its earlier versions.
-pub async fn who_can_open_in_tx(
+pub(crate) async fn who_can_open_in_tx(
     tx: &mut UserTx,
     id: RecordUuid,
     replaced_at: Option<Timestamp>,
@@ -325,7 +328,7 @@ fn elsewhere(state: &Readers, name: &str) -> i16 {
 }
 
 /// Who can do more or less with the records than before.
-pub fn differences(before: &[Readers], after: &[Readers]) -> Vec<String> {
+pub(crate) fn differences(before: &[Readers], after: &[Readers]) -> Vec<String> {
     let changes = before
         .iter()
         .zip(after)
@@ -395,7 +398,7 @@ pub fn differences(before: &[Readers], after: &[Readers]) -> Vec<String> {
 }
 
 /// The same for the page, which also says that there is nothing.
-pub fn differences_or_none(before: &[Readers], after: &[Readers]) -> Vec<String> {
+pub(crate) fn differences_or_none(before: &[Readers], after: &[Readers]) -> Vec<String> {
     let lines = differences(before, after);
     if lines.is_empty() {
         return vec!["Nobody gets or loses access now.".into()];
@@ -411,7 +414,7 @@ enum Lasting {
 }
 
 /// What the person cannot undo afterwards: a new owner, and the loss of their own rights.
-pub fn not_yours_again(before: &[Readers], after: &[Readers]) -> Vec<String> {
+pub(crate) fn not_yours_again(before: &[Readers], after: &[Readers]) -> Vec<String> {
     let owner = AclRole::Owner.level();
     let owns = |state: &Readers, name: &str| state.people.get(name) == Some(&owner);
     let changes = before
@@ -446,7 +449,7 @@ pub fn not_yours_again(before: &[Readers], after: &[Readers]) -> Vec<String> {
 }
 
 /// Whether somebody owns one of the records who did not own it before.
-pub fn has_new_owner(before: &[Readers], after: &[Readers]) -> bool {
+pub(crate) fn has_new_owner(before: &[Readers], after: &[Readers]) -> bool {
     before.iter().zip(after).any(|(was, now)| {
         let owner = AclRole::Owner.level();
         now.people
@@ -456,7 +459,7 @@ pub fn has_new_owner(before: &[Readers], after: &[Readers]) -> bool {
 }
 
 /// A record that is no longer shared with the circle that it is in goes to another space.
-pub fn moved(before: &[Readers], after: &[Readers]) -> Vec<String> {
+pub(crate) fn moved(before: &[Readers], after: &[Readers]) -> Vec<String> {
     let moves = before
         .iter()
         .zip(after)

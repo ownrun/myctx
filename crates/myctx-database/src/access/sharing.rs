@@ -41,7 +41,7 @@ async fn lock_approvals(
 
 /// Take the locks of a change of access in their order: the circle that gets the records, then the records and their
 /// approvals. Before that, somebody else can still change them. `out_of` is a circle that loses them.
-pub async fn lock_access(
+pub(crate) async fn lock_access(
     tx: &mut UserTx,
     ids: &[RecordUuid],
     into: Option<&str>,
@@ -91,9 +91,8 @@ pub struct RecordName {
 
 /// An attached file that the caller can find.
 #[derive(Debug, Clone)]
-pub struct FileToShare {
+pub(crate) struct FileToShare {
     pub file: RecordName,
-    pub revision: i32,
     pub archived_at: Option<Timestamp>,
     /// The person or circle has it already.
     pub shared: bool,
@@ -110,7 +109,7 @@ async fn files_to_share(
     circle: Option<&CircleName>,
 ) -> Result<Vec<FileToShare>, ServiceError> {
     sqlx::query(
-        "SELECT r.id, r.title, r.sensitive, r.revision, r.archived_at, f.shared, f.can_stop, f.can_share
+        "SELECT r.id, r.title, r.sensitive, r.archived_at, f.shared, f.can_stop, f.can_share
          FROM context.files_to_share($1, (SELECT id FROM context.user_directory WHERE username = $2), $3) f
          JOIN context.records r ON r.id = f.record_id
          ORDER BY lower(r.title), r.id",
@@ -129,7 +128,6 @@ async fn files_to_share(
                 title: row.get("title"),
                 sensitive: row.get("sensitive"),
             },
-            revision: row.get("revision"),
             archived_at: row.opt_timestamp("archived_at"),
             shared: row.get("shared"),
             can_stop: row.get("can_stop"),
@@ -193,7 +191,7 @@ async fn files_left_out(
 
 /// Who gets, keeps or loses access to the records of one call.
 #[derive(Debug, Clone)]
-pub enum AccessChange {
+pub(crate) enum AccessChange {
     /// At least this role. Who can do more already keeps that.
     Share(ShareWith),
     /// Exactly this role, for somebody who has access already.
@@ -219,7 +217,7 @@ impl AccessChange {
 
 /// What a call changed about who has access.
 #[derive(Debug, Clone, Default)]
-pub struct ChangedAccess {
+pub(crate) struct ChangedAccess {
     /// They were like this already.
     pub unchanged: Vec<RecordUuid>,
     /// Those of them where a higher role stays.
@@ -228,7 +226,7 @@ pub struct ChangedAccess {
 }
 
 /// Change who has access to records, all or none.
-pub async fn change_access_in_tx(
+pub(crate) async fn change_access_in_tx(
     tx: &mut UserTx,
     user: UserId,
     mut ids: Vec<RecordUuid>,
@@ -404,7 +402,7 @@ async fn fetch_document_access_meta(
     Ok((row.opt_timestamp("archived_at"), row.get("my_access")))
 }
 
-pub async fn require_document_owner(
+pub(crate) async fn require_document_owner(
     tx: &mut UserTx,
     document_id: RecordUuid,
     owner_msg: &'static str,
@@ -749,7 +747,7 @@ async fn unlink_circle(
 
 /// Move records to another space, all or none, as an owner of each. The files that are left out are those on the
 /// records that the circle cannot see.
-pub async fn move_records_in_tx(
+pub(crate) async fn move_records_in_tx(
     tx: &mut UserTx,
     to_move: &RecordsToChange,
     target: &SpaceName,
@@ -836,7 +834,7 @@ pub struct CannotSee {
 }
 
 /// Call it in the transaction that attaches the file, so that a saved file never ends in an error.
-pub async fn cannot_see(
+pub(crate) async fn cannot_see(
     tx: &mut UserTx,
     document: RecordUuid,
     file: RecordUuid,
@@ -845,7 +843,7 @@ pub async fn cannot_see(
 }
 
 /// The same for an ordinary file that a link will add to this space, because the link itself cannot tell.
-pub async fn cannot_see_new(
+pub(crate) async fn cannot_see_new(
     tx: &mut UserTx,
     document: RecordUuid,
     space: &str,

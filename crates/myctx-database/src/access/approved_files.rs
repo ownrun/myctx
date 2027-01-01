@@ -52,7 +52,7 @@ pub async fn read_approved_range(
 }
 
 /// Read the text that was saved for search.
-pub async fn read_approved_pages(
+pub(crate) async fn read_approved_pages(
     tx: &mut UserTx,
     version: VersionUuid,
 ) -> Result<Option<String>, ServiceError> {

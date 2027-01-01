@@ -2,20 +2,13 @@ use myctx_console_api::records::{
     ChangeRecordsRequest, CreateDocumentLinkRequest, DeleteDocumentLinkRequest,
     DocumentLinkDirection,
 };
-use myctx_database::access::access_role;
-use myctx_types::AclRole;
 use rstest::rstest;
 
 use super::*;
 
 #[test]
-fn content_mutation_validation_and_access_level_mapping() -> anyhow::Result<()> {
+fn content_mutation_validation() -> anyhow::Result<()> {
     use crate::http::validate_reason;
-
-    assert_eq!(access_role(3), AclRole::Owner);
-    assert_eq!(access_role(2), AclRole::Write);
-    assert_eq!(access_role(1), AclRole::Read);
-    assert_eq!(access_role(0), AclRole::Read);
 
     // Reason defaults, trims, enforces 500-char limit and blocks control chars
     assert_eq!(
