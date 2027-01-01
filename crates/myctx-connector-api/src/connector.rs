@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 use crate::connection::Connection;
 use crate::error::ConnectorError;
 use crate::items::Items;
-use crate::login::{Login, Usernames};
+use crate::login::Login;
 use crate::mail_drafts::SavesDrafts;
 use crate::moves::Moves;
 use crate::news::FindsNew;
@@ -38,9 +38,19 @@ pub trait Connector: Send + Sync {
     /// Short words for a person that never repeat a login, an address or an answer of the other system.
     fn explain(&self, err: &ConnectorError) -> &'static str;
 
-    /// If a login has a username.
-    fn usernames(&self) -> Option<&dyn Usernames> {
-        None
+    /// Whether a login has a username. This is known without a login.
+    fn has_username(&self) -> bool {
+        false
+    }
+
+    /// The username in this login, if it has one.
+    fn username(&self, _login: &Login) -> Result<Option<String>, ConnectorError> {
+        Ok(None)
+    }
+
+    /// The same secret for another username. A login without a username stays as it is.
+    fn rename(&self, login: &Login, _username: &str) -> Result<Login, ConnectorError> {
+        Ok(login.clone())
     }
 
     /// If a person can search and import what is in it.

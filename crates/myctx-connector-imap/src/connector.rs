@@ -6,7 +6,7 @@ use myctx_connector_api::{
     Asked, Connection, Connector, ConnectorError, Draft, Failure, FileInfo, FindsNew, Found,
     ItemRef, Items, Login, MailToFind, MailToMove, Moved, Moves, NewItem, News, Page, PlannedMove,
     PreparedDraft, Preview, Query, ReadyMail, Reason, SavedDraft, SavesDrafts, Settings, Tested,
-    Thread, ThreadMessage, Threads, Usernames, Wish, Wording, WrittenMail,
+    Thread, ThreadMessage, Threads, Wish, Wording, WrittenMail,
 };
 use myctx_email::{Email, Headers};
 use myctx_types::{
@@ -127,8 +127,19 @@ impl Connector for MailConnector {
         Some(self)
     }
 
-    fn usernames(&self) -> Option<&dyn Usernames> {
-        Some(self)
+    fn has_username(&self) -> bool {
+        true
+    }
+
+    fn username(&self, login: &Login) -> Result<Option<String>, ConnectorError> {
+        Ok(Some(login.read::<MailLogin>()?.username.clone()))
+    }
+
+    fn rename(&self, login: &Login, username: &str) -> Result<Login, ConnectorError> {
+        let mut login: MailLogin = login.read()?;
+        login.username = username.to_owned();
+        validate(&login)?;
+        Login::of(&login)
     }
 
     fn threads(&self) -> Option<&dyn Threads> {
@@ -602,20 +613,6 @@ fn mail_to_move(
         preview: message.preview,
         message_id: found.message_id,
     })
-}
-
-impl Usernames for MailConnector {
-    fn name(&self, login: &Login) -> Result<String, ConnectorError> {
-        let login: MailLogin = login.read()?;
-        Ok(login.username.clone())
-    }
-
-    fn rename(&self, login: &Login, name: &str) -> Result<Login, ConnectorError> {
-        let mut login: MailLogin = login.read()?;
-        login.username = name.to_owned();
-        validate(&login)?;
-        Login::of(&login)
-    }
 }
 
 impl FindsNew for MailConnector {

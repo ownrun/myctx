@@ -31,7 +31,7 @@ pub use items::{
     Asked, Conversation, DocumentDetails, FileInfo, ItemRef, Items, ListedItem, Member, Page,
     Preview, Query, Wish,
 };
-pub use login::{Login, Usernames};
+pub use login::Login;
 pub use mail_drafts::{PreparedDraft, ReadyMail, SavedDraft, SavesDrafts, WrittenMail};
 pub use moves::{MailToFind, MailToMove, Moved, Moves, PlannedMove};
 pub use news::{FIND_NEW_TIMEOUT, FindsNew, Found, NewItem, News};
