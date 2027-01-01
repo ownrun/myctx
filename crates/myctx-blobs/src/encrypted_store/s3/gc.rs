@@ -122,8 +122,7 @@ impl BlobStoreGc for S3EncryptedGcStore {
                             store: self.store_name.clone(),
                             blob_id: self.blob_id_of_key(&obj.key)?,
                         },
-                        key: obj.key,
-                        size_bytes: obj.size,
+                        stored_size_bytes: obj.size,
                         modified_at: Some(obj.last_modified),
                     })
                 })

@@ -660,9 +660,11 @@ async fn sweep_unreferenced_blobs_with_limits(
             stats.eligible += 1;
             if dry_run {
                 stats.would_delete += 1;
-                stats.would_free_bytes = stats.would_free_bytes.saturating_add(entry.size_bytes);
+                stats.would_free_bytes = stats
+                    .would_free_bytes
+                    .saturating_add(entry.stored_size_bytes);
             } else {
-                sizes_by_ref.insert(entry.blob_ref.clone(), entry.size_bytes);
+                sizes_by_ref.insert(entry.blob_ref.clone(), entry.stored_size_bytes);
                 to_delete.push(entry);
             }
         });
@@ -1055,8 +1057,7 @@ mod tests {
                 Ok(BlobListPage {
                     entries: vec![BlobListEntry {
                         blob_ref: BlobRef::StoreV1 { store, blob_id },
-                        key: format!("blobs/00/00/{blob_id}"),
-                        size_bytes: 128,
+                        stored_size_bytes: 128,
                         modified_at: Some(SystemTime::UNIX_EPOCH),
                     }],
                     next_cursor: next,
@@ -1346,20 +1347,17 @@ required_scopes = ["context:read"]
             entries: vec![
                 BlobListEntry {
                     blob_ref: future_ref.clone(),
-                    key: "00/00/future".to_string(),
-                    size_bytes: 100,
+                    stored_size_bytes: 100,
                     modified_at: Some(now + Duration::from_secs(5)),
                 },
                 BlobListEntry {
                     blob_ref: invalid_ref.clone(),
-                    key: "00/00/invalid".to_string(),
-                    size_bytes: 200,
+                    stored_size_bytes: 200,
                     modified_at: None,
                 },
                 BlobListEntry {
                     blob_ref: past_ref.clone(),
-                    key: "00/00/past".to_string(),
-                    size_bytes: 300,
+                    stored_size_bytes: 300,
                     modified_at: Some(now - Duration::from_secs(1)),
                 },
             ],

@@ -23,6 +23,7 @@ use crate::encrypted_store::local::marker::{
     LocalStoreMarker, open_store_folder, open_verified_local_root, read_and_validate_marker,
 };
 use crate::local_folder::layout::LocalStoreError;
+use crate::local_folder::shards::open_shard;
 use crate::options::LocalEncryptedOptions;
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) local filesystem blob store.
@@ -209,14 +210,7 @@ impl LocalEncryptedBlobStore {
 
         tokio::task::spawn_blocking(move || {
             let (hh, jj) = blob_id.shard_components();
-            let Some(hh_dir) = blobs_dir
-                .open_child_dir_optional(&hh, OtherModes::Refused)
-                .map_err(anyhow::Error::from)?
-            else {
-                return Err(BlobError::NotFound("Blob not found.".to_string()));
-            };
-            let Some(jj_dir) = hh_dir
-                .open_child_dir_optional(&jj, OtherModes::Refused)
+            let Some(jj_dir) = open_shard(&blobs_dir, &hh, &jj, OtherModes::Refused)
                 .map_err(anyhow::Error::from)?
             else {
                 return Err(BlobError::NotFound("Blob not found.".to_string()));

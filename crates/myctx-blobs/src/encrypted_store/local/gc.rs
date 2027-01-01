@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Context as _;
-use myctx_pinned_dir::{OtherModes, PinnedDir};
+use myctx_pinned_dir::{DirError, OtherModes, PinnedDir};
 use myctx_types::blob::{BlobError, BlobRef, BoxFuture};
 use myctx_types::{BlobId, StoreId, StoreName};
 use serde::Serialize;
@@ -13,8 +13,9 @@ use serde::Serialize;
 use crate::blob_store::BlobStoreGc;
 use crate::blob_store::{BlobDeleteBatchResult, BlobListEntry, BlobListPage};
 use crate::encrypted_store::local::marker::{open_store_folder, open_verified_local_root};
-use crate::local_folder::last_changed::entry_last_changed;
-use crate::local_folder::layout::{LocalStoreError, is_shard_name};
+use crate::local_folder::last_changed::last_changed;
+use crate::local_folder::layout::LocalStoreError;
+use crate::local_folder::shards::{list_files, open_shard};
 
 /// Summary returned by [`LocalEncryptedGcStore::sweep_tmp_orphans`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -83,7 +84,7 @@ impl LocalEncryptedGcStore {
                 }
                 stats.scanned += 1;
 
-                let Some(effective_ts) = entry_last_changed(&entry) else {
+                let Some(effective_ts) = last_changed(&entry) else {
                     stats.skipped_grace += 1;
                     return Ok::<_, BlobError>(());
                 };
@@ -144,16 +145,18 @@ impl BlobStoreGc for LocalEncryptedGcStore {
         let store_name = self.store_name.clone();
         let cursor = cursor.map(str::to_string);
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                list_local_encrypted_blobs_page_sync(
-                    &blobs_dir,
-                    &store_name,
-                    cursor.as_deref(),
-                    limit,
-                )
-            })
-            .await
-            .context("list_page task failed")?
+            let listed = tokio::task::spawn_blocking(move || {
+                list_files(&blobs_dir, cursor.as_deref(), limit, |hh, jj, name| {
+                    let blob_id = BlobId::parse_canonical(name).ok()?;
+                    let (right_hh, right_jj) = blob_id.shard_components();
+                    (right_hh == hh && right_jj == jj).then(|| BlobRef::StoreV1 {
+                        store: store_name.clone(),
+                        blob_id,
+                    })
+                })
+            });
+            let page = listed.await.context("list_page task failed")?;
+            Ok(page.map_err(anyhow::Error::from)?)
         })
     }
 
@@ -184,15 +187,8 @@ fn unlink_blob_in_shard(
     blob_id: BlobId,
 ) -> Result<Option<(String, String, PinnedDir)>, BlobError> {
     let (hh, jj) = blob_id.shard_components();
-    let Some(hh_dir) = blobs_dir
-        .open_child_dir_optional(&hh, OtherModes::Allowed)
-        .map_err(anyhow::Error::from)?
-    else {
-        return Ok(None);
-    };
-    let Some(jj_dir) = hh_dir
-        .open_child_dir_optional(&jj, OtherModes::Allowed)
-        .map_err(anyhow::Error::from)?
+    let Some(jj_dir) =
+        open_shard(blobs_dir, &hh, &jj, OtherModes::Allowed).map_err(anyhow::Error::from)?
     else {
         return Ok(None);
     };
@@ -265,7 +261,7 @@ fn delete_local_encrypted_blobs_batch_sync(
     // Not an error: a deleted file that comes back after a power cut is found by the next cleanup.
     synced_shards.into_iter().for_each(|(hh, jj)| {
         if let Err(err) = sync_shard(blobs_dir, &hh, &jj) {
-            let error = format!("{err:#}");
+            let error = format!("{:#}", anyhow::Error::from(err));
             tracing::warn!(folder = %blobs_dir.path().join(hh).join(jj).display(), error, "cannot sync a folder after deleting files");
         }
     });
@@ -273,156 +269,6 @@ fn delete_local_encrypted_blobs_batch_sync(
     Ok(out)
 }
 
-fn sync_shard(blobs_dir: &PinnedDir, hh: &str, jj: &str) -> anyhow::Result<()> {
-    if let Some(hh_dir) = blobs_dir.open_child_dir_optional(hh, OtherModes::Allowed)?
-        && let Some(jj_dir) = hh_dir.open_child_dir_optional(jj, OtherModes::Allowed)?
-    {
-        jj_dir.sync()?;
-    }
-    Ok(())
-}
-
-/// Sorted bounded incremental pagination over `blobs/<hh>/<jj>/<uuidv7>`.
-///
-/// Walks `<hh>` and `<jj>` shards in lexicographical order, sorts canonical UUIDv7 regular files
-/// within each visited shard, filters keys strictly `> cursor` (`"<hh>/<jj>/<uuidv7>"`), and
-/// returns at most `limit` entries with `next_cursor` set to the last returned key iff more
-/// entries exist.
-fn list_local_encrypted_blobs_page_sync(
-    blobs_dir: &PinnedDir,
-    store_name: &StoreName,
-    cursor: Option<&str>,
-    limit: usize,
-) -> Result<BlobListPage, BlobError> {
-    let limit = limit.max(1);
-    let cursor_prefix = cursor.and_then(|c| {
-        let mut parts = c.split('/');
-        let hh = parts.next()?;
-        let jj = parts.next()?;
-        Some((hh, jj))
-    });
-
-    let mut l1_names: Vec<String> = blobs_dir
-        .read_dir_names()
-        .map_err(anyhow::Error::from)?
-        .into_iter()
-        .filter(|n| is_shard_name(n))
-        .collect();
-    l1_names.sort();
-
-    let mut entries: Vec<BlobListEntry> = Vec::with_capacity(limit.min(1024));
-    let mut has_more = false;
-
-    l1_names.into_iter().try_for_each(|hh| {
-        if has_more {
-            return Ok::<_, BlobError>(());
-        }
-        if let Some((c_hh, _)) = cursor_prefix
-            && hh.as_str() < c_hh
-        {
-            return Ok::<_, BlobError>(());
-        }
-        let Some(entry) = blobs_dir.lstat_child(&hh).map_err(anyhow::Error::from)? else {
-            return Ok::<_, BlobError>(());
-        };
-        if !entry.is_dir() {
-            return Ok::<_, BlobError>(());
-        }
-        let Some(hh_dir) = blobs_dir
-            .open_child_dir_optional(&hh, OtherModes::Allowed)
-            .map_err(anyhow::Error::from)?
-        else {
-            return Ok::<_, BlobError>(());
-        };
-
-        let mut l2_names: Vec<String> = hh_dir
-            .read_dir_names()
-            .map_err(anyhow::Error::from)?
-            .into_iter()
-            .filter(|n| is_shard_name(n))
-            .collect();
-        l2_names.sort();
-
-        l2_names.into_iter().try_for_each(|jj| {
-            if has_more {
-                return Ok::<_, BlobError>(());
-            }
-            if let Some((c_hh, c_jj)) = cursor_prefix
-                && (hh.as_str(), jj.as_str()) < (c_hh, c_jj)
-            {
-                return Ok::<_, BlobError>(());
-            }
-            let Some(entry) = hh_dir.lstat_child(&jj).map_err(anyhow::Error::from)? else {
-                return Ok::<_, BlobError>(());
-            };
-            if !entry.is_dir() {
-                return Ok::<_, BlobError>(());
-            }
-            let Some(jj_dir) = hh_dir
-                .open_child_dir_optional(&jj, OtherModes::Allowed)
-                .map_err(anyhow::Error::from)?
-            else {
-                return Ok::<_, BlobError>(());
-            };
-
-            let mut item_names = jj_dir.read_dir_names().map_err(anyhow::Error::from)?;
-            item_names.sort();
-
-            item_names.into_iter().try_for_each(|item_name| {
-                if has_more {
-                    return Ok::<_, BlobError>(());
-                }
-                let Ok(blob_id) = BlobId::parse_canonical(&item_name) else {
-                    return Ok::<_, BlobError>(());
-                };
-                let (exp_hh, exp_jj) = blob_id.shard_components();
-                if exp_hh != hh || exp_jj != jj {
-                    return Ok::<_, BlobError>(());
-                }
-                let key = format!("{hh}/{jj}/{item_name}");
-                if let Some(after) = cursor
-                    && key.as_str() <= after
-                {
-                    return Ok::<_, BlobError>(());
-                }
-                let Some(entry) = jj_dir
-                    .lstat_child(&item_name)
-                    .map_err(anyhow::Error::from)?
-                else {
-                    return Ok::<_, BlobError>(());
-                };
-                if !entry.is_file() {
-                    return Ok::<_, BlobError>(());
-                }
-
-                if entries.len() >= limit {
-                    has_more = true;
-                    return Ok::<_, BlobError>(());
-                }
-
-                let size_bytes = entry.bytes();
-                entries.push(BlobListEntry {
-                    blob_ref: BlobRef::StoreV1 {
-                        store: store_name.clone(),
-                        blob_id,
-                    },
-                    key,
-                    size_bytes,
-                    modified_at: entry_last_changed(&entry),
-                });
-                Ok(())
-            })
-        })
-    })?;
-
-    let next_cursor = if has_more {
-        entries.last().map(|e| e.key.clone())
-    } else {
-        None
-    };
-
-    Ok(BlobListPage {
-        entries,
-        next_cursor,
-    })
+fn sync_shard(blobs_dir: &PinnedDir, hh: &str, jj: &str) -> Result<(), DirError> {
+    open_shard(blobs_dir, hh, jj, OtherModes::Allowed)?.map_or(Ok(()), |shard| shard.sync())
 }

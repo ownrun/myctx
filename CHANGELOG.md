@@ -111,6 +111,7 @@
 - **`myctx keys inspect` prints the `recipient_policy` that the store has.** Before, it always printed `pq-required`. For a store with old classical keys, the server refused these settings. For any other store with `legacy-read-only`, they would have allowed writing again. This also fixes `myctx keys init --recover-existing`.
 - **A broken connection or a failing disk no longer looks like a damaged file.** `myctx verify-blobs`, `myctx recover-blob` and the log of the server said that a record of the file is truncated. Now they say that reading it failed, and why.
 - **If a proxy in front of S3 answers with 503, `myctx keys` does not send a key file again.** S3 could have saved it already, and then the command said that somebody else had written the key. Now it shows the 503. It still tries again if S3 itself asks for fewer requests.
+- **`myctx gc-blobs` refuses an unencrypted store whose folder `sha256` is a link,** as `myctx doctor` already did. Before, it followed the link. Put the real folder back in the place of the link, or move the whole store and change `blob_dir`.
 - **The web API needs `expected_revision` with `replace_file_id`,** as assistants already did. The console always sends it.
 - **`myctx sync-connected-accounts` refuses to run when `enabled = false` turns connected accounts off.** Before, it still imported.
 - **`myctx sync-connected-accounts` no longer fails because of a Paperless server.** It now leaves out what finds nothing on its own. Before, it saved an error at each connected Paperless server.
