@@ -422,12 +422,7 @@ This is the place after the move. [Section 5](#5-what-is-not-built-yet) says wha
 
 ## 5. What is not built yet
 
-Every topic has moved, but `myctx-caller` still is as before. Each step is a pull request of its own:
-
-1. Each workflow gets an error of its own, and `ServiceError` loses what only they need. Then `Caller` and the errors
-   move, and in the same pull request the lists of Clippy get the new path of `Caller`. Before that, `myctx-database`
-   would know errors of the file store and of connectors.
-2. The transactions become private, and the old crates are gone.
-
-Until the last step, tests can open a transaction of `myctx-database` from outside. `myctx-web-server` and `myctx-mcp`
-get nothing to open one with, and the test in 2.6 checks this.
+Every topic has moved, and the transactions are private, but `myctx-caller` still is as before. Each workflow gets an
+error of its own, and `ServiceError` loses what only they need. Then `Caller` and the errors move, and in the same pull
+request the lists of Clippy get the new path of `Caller`. Before that, `myctx-database` would know errors of the file
+store and of connectors.

@@ -171,7 +171,7 @@ async fn insert_audit_event_in_tx(
     insert_audit_row(tx, event, details).await
 }
 
-pub async fn insert_connected_account_audit_in_tx(
+pub(super) async fn insert_connected_account_audit_in_tx(
     tx: &mut UserTx,
     owner: ConnectedAccountOwner<'_>,
     connected_account_id: ConnectedAccountUuid,

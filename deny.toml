@@ -66,7 +66,7 @@ deny = [
     # Not ours. Only the end-to-end tests use this part of it.
     "rmcp",
   ] },
-  { crate = "sqlx", reason = "only services and the crates below them know the database, not web addresses and tools", wrappers = [
+  { crate = "sqlx", reason = "only myctx-database, the schema and the commands of the owner run SQL", wrappers = [
     "jiff-sqlx",
     "myctx-admin",
     "myctx-database",

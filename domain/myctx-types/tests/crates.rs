@@ -55,10 +55,9 @@ const SERVICES: [&str; 5] = [
     "myctx-transfers",
 ];
 
-/// Here `myctx-database` starts the transactions that it lends to the crates with queries of their own. Its topics, and
-/// the `Database` that web addresses and tools have, must not hand one out.
-// The last step of decision 0021 makes transactions private and removes this list.
-const LENDS_TRANSACTIONS: [&str; 2] = ["myctx-database/src/db.rs", "myctx-database/src/tx.rs"];
+/// The transactions of `myctx-database` give their connection. That is fine, because their module is private.
+const CONNECTION_OF_A_TRANSACTION: (&str, &str) =
+    ("type Target = PgConnection;", "myctx-database/src/tx.rs");
 
 /// The topics of `myctx-database`. Each uses only those before it, as decision 0021 says.
 const TOPICS: [&str; 7] = [
@@ -298,8 +297,9 @@ fn problems(found: &[FoundCrate]) -> Vec<String> {
 
 fn database_problems(found: &FoundCrate) -> impl Iterator<Item = String> {
     let is_service = SERVICES.contains(&found.name.as_str());
-    let given = found.gives_database.iter().filter(move |(_, file)| {
-        is_service && !LENDS_TRANSACTIONS.iter().any(|lends| file.ends_with(lends))
+    let given = found.gives_database.iter().filter(move |(item, file)| {
+        let (allowed, place) = CONNECTION_OF_A_TRANSACTION;
+        is_service && !(item == allowed && file.ends_with(place))
     });
     given.map(|(item, file)| {
         format!(
@@ -368,15 +368,11 @@ fn crates_keep_their_promises() -> Result<()> {
     assert!(missing.is_empty(), "SERVICES has old names: {missing:?}");
     let problems = problems(&found);
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
-    LENDS_TRANSACTIONS.iter().try_for_each(|file| {
-        let code = fs::read_to_string(root.join("crates").join(file))
-            .with_context(|| format!("LENDS_TRANSACTIONS has an old name: {file}"))?;
-        anyhow::ensure!(
-            !code.contains("Database"),
-            "{file} names `Database`. Put that elsewhere, because this test does not check what this file hands out."
-        );
-        Ok(())
-    })?;
+    let database = fs::read_to_string(root.join("crates/myctx-database/src/lib.rs"))?;
+    assert!(
+        database.lines().any(|line| line == "mod tx;"),
+        "the module of the transactions must stay private"
+    );
     Ok(())
 }
 
@@ -544,15 +540,25 @@ fn example(name: &str) -> FoundCrate {
     },
     None
 )]
-#[case::transactions_for_other_crates(
+#[case::connection_of_a_private_type(
     FoundCrate {
         gives_database: vec![(
-            "pub async fn begin_system_tx(&self) -> Result<SystemTx, ServiceError> {".to_owned(),
-            "/a/crates/myctx-database/src/db.rs".into(),
+            "type Target = PgConnection;".to_owned(),
+            "/a/crates/myctx-database/src/tx.rs".into(),
         )],
         ..example("myctx-database")
     },
     None
+)]
+#[case::transaction_next_to_its_type(
+    FoundCrate {
+        gives_database: vec![(
+            "pub async fn begin(&self) -> Result<UserTx, ServiceError> {".to_owned(),
+            "/a/crates/myctx-database/src/tx.rs".into(),
+        )],
+        ..example("myctx-database")
+    },
+    Some("myctx-database gives the database or its keys to routes and tools in /a/crates/myctx-database/src/tx.rs")
 )]
 #[case::topic_gives_a_transaction(
     FoundCrate {

@@ -40,7 +40,7 @@ pub async fn set_sensitive(
 }
 
 /// [`set_sensitive`] in the transaction of the caller.
-pub async fn set_sensitive_in_tx(
+pub(crate) async fn set_sensitive_in_tx(
     tx: &mut UserTx,
     records: &RecordsToChange,
     sensitive: bool,

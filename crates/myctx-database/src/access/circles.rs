@@ -226,7 +226,7 @@ async fn load_counts(
 }
 
 /// Load a single circle's detail inside an active RLS transaction.
-pub async fn load_circle_detail(
+async fn load_circle_detail(
     tx: &mut UserTx,
     circle: &CircleName,
     caller_user_id: UserId,
@@ -1041,4 +1041,52 @@ pub(crate) async fn lock_target(tx: &mut UserTx, circle: &str) -> Result<(), Ser
         .await
         .map_err(from_sqlx)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use myctx_test_database::isolated;
+    use myctx_types::EffectiveScopes;
+    use sqlx::Executor as _;
+
+    use super::*;
+    use crate::db::DbPools;
+
+    /// The counts must not check the access to each record of the circle.
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18"]
+    async fn one_circle_checks_its_records_together() -> anyhow::Result<()> {
+        isolated(async |db| {
+            let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
+            let scopes = EffectiveScopes::console_full().for_background();
+            #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+            let caller = Caller::new(alice, scopes, "test");
+            // The administrator can count the calls.
+            let time = Duration::from_secs(30);
+            let pools = DbPools::from_pools(db.admin.clone(), db.admin.clone(), time, time);
+            let mut tx = pools.begin_write_tx(&caller).await?;
+            tx.execute(
+                "SELECT context.add_record('document', 'alice', 'Note ' || n) FROM generate_series(1, 300) n;
+                 INSERT INTO context.circles (name) VALUES ('family');
+                 INSERT INTO context.record_circles (record_id, circle, access)
+                 SELECT id, 'family', 'read' FROM context.records;
+                 RESET ROLE; SET LOCAL track_functions = 'all'; SET LOCAL ROLE myctx_user",
+            )
+            .await?;
+            let checks = "SELECT coalesce(pg_stat_get_xact_function_calls(
+                            'context._record_access_for_user(uuid,uuid)'::regprocedure), 0)";
+            let before: i64 = sqlx::query_scalar(checks).fetch_one(&mut *tx).await?;
+            let circle = CircleName::try_new("family")?;
+            let options = CircleDetailOptions::new(MemberOrder::UsernameAsc, true);
+            let detail = load_circle_detail(&mut tx, &circle, alice, options).await?;
+            assert_eq!(detail.counts.map(|counts| counts.documents), Some(300));
+            let after: i64 = sqlx::query_scalar(checks).fetch_one(&mut *tx).await?;
+            let single = after - before;
+            assert!(single <= 50, "{single} checks of single records");
+            Ok(())
+        })
+        .await
+    }
 }

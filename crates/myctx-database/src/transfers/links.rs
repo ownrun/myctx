@@ -144,7 +144,7 @@ pub async fn release_attempt(
 }
 
 /// Use up an upload link, in the transaction that saves the file.
-pub(crate) async fn spend_link(
+pub(super) async fn spend_link(
     tx: &mut UserTx,
     target: Option<Uuid>,
     LinkAttempt(attempt): LinkAttempt,
@@ -162,7 +162,7 @@ pub(crate) async fn spend_link(
 }
 
 /// Use up an upload link, in the transaction that opens an upload in parts. `false` if the attempt has ended.
-pub(crate) async fn spend_multipart_link(
+pub(super) async fn spend_multipart_link(
     tx: &mut SystemTx,
     token: TokenHash,
     LinkAttempt(attempt): LinkAttempt,

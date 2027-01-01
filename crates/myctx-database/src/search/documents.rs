@@ -218,7 +218,7 @@ fn split_matches(marked: &str) -> Vec<SnippetSegment> {
 }
 
 /// Fetch the snippets of the final page together. Access revoked or a change since ranking leaves the snippet absent.
-pub async fn load_search_previews(
+pub(super) async fn load_search_previews(
     tx: &mut UserTx,
     rows: &mut [DocumentListRow],
     query: Option<&str>,
@@ -273,15 +273,6 @@ pub(super) fn shown_page(
         .map_err(|err| ServiceError::Internal(err.into()))
 }
 
-/// Execute the keyword branch in the caller's transaction. The grant
-/// lookup is shared only within this statement.
-pub async fn query_lexical_in_tx(
-    tx: &mut UserTx,
-    q: &SearchDocumentsQuery,
-) -> Result<Vec<DocumentListRow>, ServiceError> {
-    lexical_with_timing(tx, q).await.map(|(rows, _)| rows)
-}
-
 /// The type `hidden` stands for files that the caller cannot read.
 async fn search_rows(
     tx: &mut UserTx,
@@ -317,7 +308,8 @@ async fn search_rows(
         .map_err(from_sqlx)
 }
 
-async fn lexical_with_timing(
+/// The hits by words, and how many microseconds the check of the access took.
+pub(super) async fn lexical_with_timing(
     tx: &mut UserTx,
     q: &SearchDocumentsQuery,
 ) -> Result<(Vec<DocumentListRow>, Option<i64>), ServiceError> {
@@ -347,7 +339,7 @@ async fn lexical_with_timing(
 }
 
 /// What a list says about each file in it. One query for the page.
-pub(crate) async fn load_files(
+pub(super) async fn load_files(
     tx: &mut UserTx,
     rows: &mut [DocumentListRow],
 ) -> Result<(), ServiceError> {
@@ -379,7 +371,7 @@ pub(crate) async fn load_files(
 }
 
 /// How many attached files of each document the caller can see, also archived ones.
-pub async fn load_file_counts(
+pub(super) async fn load_file_counts(
     tx: &mut UserTx,
     ids: &[RecordUuid],
 ) -> Result<HashMap<RecordUuid, i64>, ServiceError> {

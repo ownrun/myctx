@@ -7,25 +7,24 @@ use myctx_caller::Caller;
 use myctx_sealing::Keys;
 use myctx_test_database::{enroll_embeddings, isolated, new_data_key, store_blob};
 use myctx_types::{
-    CircleName, DocumentSortOrder, EffectiveScopes, FILE_EXTRACTOR_VERSION, FileKind,
-    IMPORTED_OCR_VERSION, OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid,
-    SnippetSegment, SpaceName, UserId,
+    DocumentSortOrder, EffectiveScopes, FILE_EXTRACTOR_VERSION, FileKind, IMPORTED_OCR_VERSION,
+    OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid, SnippetSegment, SpaceName,
+    UserId,
 };
 use serde_json::Value;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Executor as _, PgPool};
 use uuid::Uuid;
 
-use crate::access::circles::{CircleDetailOptions, load_circle_detail};
-use crate::access::{MemberOrder, load_my_circles};
+use crate::access::load_my_circles;
 use crate::db::DbPools;
 use crate::from_sqlx;
 use crate::records::sensitive::set_sensitive_in_tx;
 use crate::search::documents::{
-    SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts, load_search_previews,
-    query_lexical_in_tx,
+    SEARCH_CANDIDATES, SearchDocumentsQuery, lexical_with_timing, load_file_counts,
+    load_search_previews,
 };
-use crate::search::lists::{ListQuery, RecordFilter, SharedWith, browse_in_tx};
+use crate::search::lists::{ListQuery, Plan, RecordFilter, SharedWith, browse_plan};
 use crate::search::relations;
 use crate::tx::UserTx;
 
@@ -390,7 +389,7 @@ async fn passage_search(env: &StoreFixture) -> Result<()> {
              'context.search_headline(text,tsquery,regconfig[])'::regprocedure),0)";
     let before: (i64, i64) = sqlx::query_as(calls).fetch_one(&mut *tx).await?;
     let query = relevance("observatory", 10);
-    let mut hits = query_lexical_in_tx(&mut tx, &query).await?;
+    let (mut hits, _) = lexical_with_timing(&mut tx, &query).await?;
     assert_eq!(hits.len(), 2);
     let mut stale = hits.clone();
     stale[0].revision -= 1;
@@ -449,7 +448,7 @@ async fn keyword_search(env: &StoreFixture) -> Result<()> {
     tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='context:read,vault:read'")
         .await?;
     let query = relevance("review", 10);
-    let mut hits = query_lexical_in_tx(&mut tx, &query).await?;
+    let (mut hits, _) = lexical_with_timing(&mut tx, &query).await?;
     assert_eq!(hits.len(), query.sql_limit as usize);
     assert!(
         hits.iter()
@@ -504,7 +503,7 @@ async fn page_search(env: &StoreFixture) -> Result<()> {
         .await?;
     let mut query = relevance("zircon", 2);
     query.sort = DocumentSortOrder::Title;
-    let mut hits = query_lexical_in_tx(&mut tx, &query).await?;
+    let (mut hits, _) = lexical_with_timing(&mut tx, &query).await?;
     let pages: Vec<_> = hits
         .iter()
         .map(|hit| (hit.title.as_str(), hit.page))
@@ -630,15 +629,12 @@ async fn lists(env: &StoreFixture) -> Result<()> {
     for (filter, rows) in filters {
         let (attached, origin) = (filter.attached, filter.origin);
         let what = format!("{filter:?}");
-        let page = browse_in_tx(
-            &mut tx,
-            ListQuery {
-                filter,
-                limit: 20,
-                ..ListQuery::default()
-            },
-        )
-        .await?;
+        let plan = Plan::new(ListQuery {
+            filter,
+            limit: 20,
+            ..ListQuery::default()
+        })?;
+        let page = browse_plan(&mut tx, &plan).await?;
         assert_eq!(page.rows.len(), rows, "{what}");
         // Files come from no mailbox, so nobody wrote them as a note either.
         assert!(
@@ -703,7 +699,10 @@ async fn one_page(env: &StoreFixture) -> Result<()> {
         limit: 10,
         ..ListQuery::default()
     };
-    assert_eq!(browse_in_tx(&mut tx, list).await?.rows.len(), 10);
+    assert_eq!(
+        browse_plan(&mut tx, &Plan::new(list)?).await?.rows.len(),
+        10
+    );
     let after: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
     // Each of the four once or twice for a row that is shown.
     assert!(
@@ -811,16 +810,11 @@ async fn circle_lists(env: &StoreFixture) -> Result<()> {
          RESET ROLE; ANALYZE context.record_circles; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user",
     )
     .await?;
-    let circle = CircleName::try_new("big_circle")?;
     let all = i64::from(DOCUMENTS);
     let start = checks(&mut tx).await?;
     let mine = load_my_circles(&mut tx).await?;
     assert_eq!((mine[0].document_count, mine[0].file_count), (all, all));
     let lists = checks(&mut tx).await?;
-    tx.execute("SET LOCAL myctx.keyword_search='off'").await?;
-    let options = CircleDetailOptions::new(MemberOrder::UsernameAsc, true);
-    load_circle_detail(&mut tx, &circle, env.alice_id, options).await?;
-    let detail = checks(&mut tx).await?;
     tx.execute("SET LOCAL myctx.keyword_search='off'").await?;
     let shared = ListQuery {
         filter: RecordFilter {
@@ -830,12 +824,14 @@ async fn circle_lists(env: &StoreFixture) -> Result<()> {
         limit: 10,
         ..ListQuery::default()
     };
-    assert_eq!(browse_in_tx(&mut tx, shared).await?.rows.len(), 10);
+    assert_eq!(
+        browse_plan(&mut tx, &Plan::new(shared)?).await?.rows.len(),
+        10
+    );
     let page = checks(&mut tx).await?;
     [
         ("my circles", start, lists),
-        ("one circle", lists, detail),
-        ("what a circle can see", detail, page),
+        ("what a circle can see", lists, page),
     ]
     .into_iter()
     .for_each(|(what, before, after)| {

@@ -82,7 +82,7 @@ pub async fn load(
     load_in_tx(&mut pools.begin_read_tx(caller).await?, document_id, keys).await
 }
 
-pub async fn load_in_tx(
+pub(super) async fn load_in_tx(
     tx: &mut UserTx,
     document_id: RecordUuid,
     keys: &Keys,
