@@ -1,12 +1,12 @@
 use leptos::prelude::*;
 
 use super::state::AppState;
-use crate::api::ApiClientError;
+use crate::api::{ApiClientError, UPDATED, was_updated};
 use crate::routes::{
     FlashKind, build_login_href_for_provider, build_login_href_with_draft, build_return_to,
     build_safe_reauth_href, is_auth_redirect_error,
 };
-use crate::ui::{FlashError, Icon, IconName, IconSize, LoadingBox};
+use crate::ui::{FlashError, Icon, IconName, IconSize, LoadingBox, report_browser_error};
 
 #[component]
 pub(super) fn FlashBanner(state: AppState) -> impl IntoView {
@@ -36,6 +36,25 @@ pub(super) fn FlashBanner(state: AppState) -> impl IntoView {
                 </div>
             }
         })}
+    }
+}
+
+/// The page never reloads by itself, because a person may have unsaved text or a running upload.
+#[component]
+pub(super) fn UpdateNotice() -> impl IntoView {
+    let reload = |_| {
+        let reloaded = web_sys::window().map(|window| window.location().reload());
+        report_browser_error(reloaded.unwrap_or(Ok(())), "reload the page");
+    };
+    view! {
+        <Show when=was_updated>
+            <div class="flash-inset">
+                <div class="flash" role="status">
+                    <span>{UPDATED}</span>
+                    <button type="button" class="btn btn-sm" on:click=reload>"Reload"</button>
+                </div>
+            </div>
+        </Show>
     }
 }
 
@@ -77,8 +96,10 @@ pub(super) fn AuthErrorShell(state: AppState, err: ApiClientError) -> impl IntoV
                 </div>
                 <section class="auth-card">
                     <h1>{heading}</h1>
+                    <UpdateNotice />
                     <FlashBanner state=state />
-                    <FlashError message=err.message />
+                    // The notice already says it, with a button.
+                    {(err.message != UPDATED).then(|| view! { <FlashError message=err.message /> })}
                     {if is_auth_err {
                         view! {
                             <a class="btn btn-primary btn-block" href=login_href>

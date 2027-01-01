@@ -1,9 +1,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use myctx_console_api::CONSOLE_VERSION_HEADER;
 use myctx_console_api::auth::ConsoleFlashError;
 use myctx_console_tests::fixtures::{
     api_error, auth_provider_view, auth_providers_response, empty_overview, empty_records_response,
@@ -477,5 +479,118 @@ async fn unknown_url_flash_params_are_ignored_on_sign_in() -> Result<()> {
         .await?;
     assert_eq!(page.locator(".flash").count().await?, 0);
     assert_eq!(page.url().await?, env.url("/"));
+    page.close().await
+}
+
+/// Trying again cannot help here, so the page offers to reload.
+#[tokio::test]
+async fn a_tab_that_cannot_read_the_session_after_an_update_offers_to_reload() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let assets = Arc::new(build_single_module_assets(&env)?);
+    let page = env.new_page().await?;
+    mount_single_module_routes(&env, &page, &assets).await?;
+    page.route_json("**/api/auth/providers", auth_providers_response(Vec::new()))
+        .await?;
+    let own = assets.app_js.etag.trim_matches('"').to_string();
+    let attempts = AtomicUsize::new(0);
+    page.route("**/api/me", move |_| {
+        let answer = if attempts.fetch_add(1, Ordering::AcqRel) == 0 {
+            RouteAction::json(json!([])).with_header(CONSOLE_VERSION_HEADER, "0123456789abcdef")
+        } else {
+            RouteAction::json(signed_out_me()).with_header(CONSOLE_VERSION_HEADER, own.clone())
+        };
+        async move { answer }
+    })
+    .await?;
+
+    page.goto(&env.url("/")).await?;
+    page.get_by_role("heading", Some(NameMatch::contains("Unable to connect")))
+        .wait_for()
+        .await?;
+    let notice = page.locator(".flash[role='status']");
+    notice
+        .filter_has_text("myctx was updated. Reload the page.")
+        .wait_for()
+        .await?;
+    assert_eq!(page.locator(".flash-err").count().await?, 0);
+    notice
+        .get_by_role("button", Some(NameMatch::exact("Reload")))
+        .click()
+        .await?;
+    page.get_by_role("link", Some(NameMatch::contains("Continue to Demo")))
+        .wait_for()
+        .await?;
+    assert_eq!(notice.count().await?, 0);
+    page.close().await
+}
+
+#[tokio::test]
+async fn an_open_tab_notices_an_update_once_and_keeps_the_typed_text() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let assets = Arc::new(build_single_module_assets(&env)?);
+    let page = env.new_page().await?;
+    mount_signed_in_empty_console_apis(&page).await?;
+    mount_single_module_routes(&env, &page, &assets).await?;
+
+    let own = assets.app_js.etag.trim_matches('"').to_string();
+    let updated = Arc::new(AtomicBool::new(false));
+    let is_updated = Arc::clone(&updated);
+    page.route("**/api/content/records?*", move |request| {
+        let version = if is_updated.load(Ordering::Acquire) {
+            "0123456789abcdef".to_string()
+        } else {
+            own.clone()
+        };
+        async move {
+            let answer = match request.query_param("query").as_deref() {
+                Some("failing") => RouteAction::json_status(503, api_error("Try later")),
+                Some("unreadable") => RouteAction::json(json!([])),
+                _ => RouteAction::json(empty_records_response()),
+            };
+            answer.with_header(CONSOLE_VERSION_HEADER, version)
+        }
+    })
+    .await?;
+
+    page.goto(&env.url("/")).await?;
+    page.get_by_text("Nothing saved yet").wait_for().await?;
+    let notice = page.locator(".flash[role='status']");
+    page.keyboard().press("/").await?;
+    let filter = page.locator(r#"input[data-inline-filter="true"]"#);
+    filter.fill("nothing").await?;
+    page.get_by_text("No matches").wait_for().await?;
+    assert_eq!(notice.count().await?, 0);
+
+    // An answer with an error tells it too, and its own text stays.
+    updated.store(true, Ordering::Release);
+    filter.fill("failing").await?;
+    page.get_by_text("Try later").wait_for().await?;
+    notice.wait_for().await?;
+    assert_eq!(filter.input_value().await?, "failing");
+
+    // An answer that this tab cannot read says what to do, and there is still one notice.
+    filter.fill("unreadable").await?;
+    let error = page.locator(".flash-err");
+    error
+        .filter_has_text("myctx was updated. Reload the page.")
+        .wait_for()
+        .await?;
+    assert_eq!(notice.count().await?, 1);
+    assert_eq!(filter.input_value().await?, "unreadable");
+
+    updated.store(false, Ordering::Release);
+    page.eval_json("window.beforeReload = true").await?;
+    notice
+        .get_by_role("button", Some(NameMatch::exact("Reload")))
+        .click()
+        .await?;
+    page.wait_for_function(
+        "() => !window.beforeReload",
+        Duration::from_millis(50),
+        None,
+    )
+    .await?;
+    filter.wait_for().await?;
+    assert_eq!(notice.count().await?, 0);
     page.close().await
 }

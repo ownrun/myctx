@@ -10,7 +10,9 @@ use myctx_console_api::auth::MeResponse;
 use myctx_console_api::connected_accounts::ConnectedAccountDefaultsView;
 use myctx_types::{ArchivedFilter, RecordKind, SpaceName};
 
-use self::auth_views::{AuthErrorShell, AuthLoadingShell, FlashBanner, SignedOutShell};
+use self::auth_views::{
+    AuthErrorShell, AuthLoadingShell, FlashBanner, SignedOutShell, UpdateNotice,
+};
 pub use self::browser::apply_saved_theme_sync;
 use self::browser::apply_theme;
 use self::mobile_chrome::{MobileSettingsDirectory, MobileSettingsTopbar, MobileTopbar};
@@ -354,6 +356,7 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
                         mobile_bar_title=mobile_bar_title
                     />
 
+                    <UpdateNotice />
                     <Show when=move || !is_settings_rail.get() && state.flash.get().is_some()>
                         <div class="flash-inset">
                             <FlashBanner state=state />

@@ -1,4 +1,5 @@
 mod access;
+mod app_version;
 mod auth;
 mod connected_accounts;
 mod error;
@@ -19,6 +20,7 @@ use std::time::Duration;
 
 use web_sys::AbortSignal;
 
+pub(crate) use self::app_version::{UPDATED, was_updated};
 pub(crate) use self::error::ApiClientError;
 use self::request::{ApiRequest, TimeoutPolicy};
 

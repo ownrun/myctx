@@ -27,6 +27,10 @@ pub use jiff::Timestamp;
 pub use query::QueryValues;
 use serde::{Deserialize, Deserializer, Serialize};
 
+/// The header of every answer with the version of the console that the server has. An open tab compares it with
+/// its own, and so notices an update.
+pub const CONSOLE_VERSION_HEADER: &str = "myctx-console-version";
+
 pub(crate) fn deserialize_opt_blank_as_none<'de, D, T>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error>

@@ -30,5 +30,6 @@ pub fn router(state: Arc<ConsoleState>) -> Router {
         .merge(limited(api, 16, timeout))
         .merge(connected_accounts::router(&state))
         .merge(transfers::router(&state))
+        .layer(assets::console_version())
         .with_state(state)
 }
