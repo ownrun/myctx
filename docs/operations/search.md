@@ -55,7 +55,7 @@ For a new installation, follow [embeddings and semantic search](../server-instal
 1. **Saving.** A save prepares search by words itself and puts one job in a queue in PostgreSQL. It never waits for the encoder.
 2. **Indexing.** The [worker](../operations.md#background-jobs) takes the job, cuts the text into overlapping passages, sends them to the encoder and stores one vector per passage. It does a long text in steps, and saves each step. So the start of a long text is found by meaning before its end, and other documents are not held up. Files and their pages follow the same path.
 3. **Searching.** The encoder turns the query into one vector. PostgreSQL compares it with the stored vectors the caller may read and merges the result with keyword matches. A search makes at most one encoder request.
-4. **When the encoder fails.** The search returns keyword results, and the server [logs the reason](#follow-the-logs). Indexing retries a failed document after a minute, from the last saved step.
+4. **When the encoder fails.** The search returns keyword results, and the server [logs the reason](#follow-the-logs). Indexing retries a failed document after a minute, from the last saved step. If the encoder [refuses a text](#follow-the-logs), that document waits a day, and the others go on.
 
 [Architecture](../architecture.md#save-and-worker) shows which work belongs to the save and which to the worker.
 
@@ -232,9 +232,16 @@ These messages appear at the default level. They never contain query text, docum
 | `embedding worker started` | In the log of the [worker](../operations.md#background-jobs). Names the profile, provider and model in use. If it is missing, nothing is indexed. |
 | `semantic search failed, using keyword results` | `stage` tells where. `encoder` is the provider, `configuration` means the active model differs from the server's settings, and the others are database errors. |
 | `embedding worker pass failed` | Indexing could not finish a document. `error` has the reason. |
+| `a text was refused` | The encoder does not take a text of the document in `record_id`. See below. |
 | `indexing paused` | The [embedding budget](quotas.md) is used up, or the model was retired. Logged once until indexing resumes. |
 
-An encoder error usually carries an HTTP status. 401 or 403 means a wrong key, 404 a wrong address or model, 429 too many requests or no credit, and 5xx a fault at the provider.
+An encoder error usually carries an HTTP status. 401 or 403 means a wrong key, 404 a wrong address or model, 429 too many requests or no credit, and 5xx a fault at the provider. Older versions of llama.cpp also answer 500 if a text is too long.
+
+`a text was refused` has the status 400, 413 or 422, and the encoder took a short test text right after it. Often the text is too long for the model: a passage has up to 1,600 characters and the title. The document stays found by its words. By meaning it is found only by what the encoder took before, because the refused request, with up to 8 passages, and everything after it get no vectors. The worker tries it again after a day, or soon after somebody changes the title or text. Until it works, the document counts as pending and [blocks a switch to this model](#manage-embedding-models). If many are refused, use a model that takes longer texts. For a single one, the tag `no-embed` ends the tries.
+
+If the encoder refuses the test text too, the log has `embedding worker pass failed` with `a short test text failed too`. Then the key or the settings of the model may be wrong, because some providers answer a wrong key with 400. The document is tried again after a minute.
+
+To try the waiting documents again before the day is over, for example after you let the encoder take longer texts, run `myctx embeddings upgrade --user alice` or `--circle family` as the database owner. It keeps the vectors, so after a change of the model itself [use a new profile](#manage-embedding-models) instead. If only notes were enrolled, it also sends the files that are there already, so review [what the encoder receives](../server-installation.md#enroll-and-verify) first.
 
 `no reply within 900 ms` for a search and `the embedding provider did not answer in time` for indexing mean that the encoder is too slow or cannot be reached. A search waits 900 ms, and indexing 15 seconds for each request of up to 8 passages. No setting changes these limits. If your own encoder is always slower, use a faster machine or [a smaller model](#manage-embedding-models).
 

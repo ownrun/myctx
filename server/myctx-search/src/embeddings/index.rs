@@ -1,7 +1,7 @@
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use myctx_database::Caller;
 use myctx_database::db::DbPools;
 use myctx_database::records::quotas;
@@ -9,7 +9,7 @@ use myctx_database::search::vectors::{
     Passage, VectorJob, WorkerModel, claim_job, count_failure, finish_job, is_enabled, may_send,
     next_text, save_passages,
 };
-use myctx_embeddings::{BATCH_SIZE, Embedding, EmbeddingProvider};
+use myctx_embeddings::{BATCH_SIZE, Embedding, EmbeddingError, EmbeddingProvider};
 use myctx_types::{EffectiveScopes, EmbeddingProfile, RecordUuid, UserId};
 use tokio::sync::watch;
 
@@ -20,6 +20,10 @@ const OVERLAP: usize = 160;
 /// A long text is encoded in steps of so many chunks. Each step is saved, and ends well within the 5 minutes of a
 /// lease: it takes eight requests of at most 15 seconds.
 const STEP: usize = 8 * BATCH_SIZE;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// The provider refuses the same text again, and each try takes from the budget. The job is due earlier if somebody
+/// changes the title or text, shares the record or moves it.
+const RETRY_REFUSED: Duration = Duration::from_secs(24 * 60 * 60);
 
 struct Worker {
     model: WorkerModel,
@@ -63,9 +67,12 @@ enum Progress {
     Complete,
     Indexed,
     Deferred,
+    /// The provider does not take this text, but it may take others.
+    Refused,
 }
 
-/// The vectors of a step, or how the step ended without them.
+/// The vectors of a step, or how the step ended without them. They are only those of the first parts if the provider
+/// refused a later one. The next step then starts with that one.
 async fn encode_parts(
     worker: &Worker,
     pools: &DbPools,
@@ -95,19 +102,34 @@ async fn encode_parts(
         }
         let texts: Vec<_> = batch.iter().map(|p| p.input.as_str()).collect();
         let started = Instant::now();
-        vectors.extend(
+        let encoded = worker.provider.embed(&texts, REQUEST_TIMEOUT).await;
+        if let Err(error @ EmbeddingError::Refused(_)) = &encoded {
+            if !vectors.is_empty() {
+                break;
+            }
+            // A provider that refuses everything must not make each job wait a day.
             worker
                 .provider
-                .embed(&texts, Duration::from_secs(15))
-                .await?,
-        );
+                .try_short_text(REQUEST_TIMEOUT)
+                .await
+                .with_context(|| format!("{error}, and a short test text failed too"))?;
+            tracing::warn!(
+                profile = %worker.model.profile,
+                provider = worker.provider.name(),
+                record_id = %id,
+                %error,
+                "a text was refused, trying it again in a day"
+            );
+            return Ok(ControlFlow::Break(Progress::Refused));
+        }
+        vectors.extend(encoded?);
         waited += started.elapsed();
     }
     tracing::debug!(
         target: "myctx::embeddings",
         profile = %worker.model.profile,
         record_id = %id,
-        passages = parts.len(),
+        passages = vectors.len(),
         encode_us = waited.as_micros() as u64,
         "encoded passages"
     );
@@ -215,7 +237,7 @@ async fn run_profile(
             _ = shutdown.changed() => return,
             result = process_next(&worker, &pools) => result,
         };
-        // A refusal repeats on every pass. Report only the change.
+        // A used-up budget or a retired model stops every pass. Report only the change.
         if let Ok(Some(progress)) = &pass {
             let deferred = *progress == Progress::Deferred;
             if deferred && !paused {
@@ -233,10 +255,12 @@ async fn run_profile(
                 error = %format_args!("{err:#}"),
                 "embedding worker pass failed, retrying in a minute"
             );
-            if let Err(err) = count_failure(&pools, &worker.model).await {
-                let err = anyhow::Error::from(err);
-                tracing::warn!(profile = %worker.model.profile, error = %format_args!("{err:#}"), "could not record embedding worker failure");
-            }
+        }
+        if matches!(pass, Ok(Some(Progress::Refused)) | Err(_))
+            && let Err(err) = count_failure(&pools, &worker.model).await
+        {
+            let err = anyhow::Error::from(err);
+            tracing::warn!(profile = %worker.model.profile, error = %format_args!("{err:#}"), "could not record embedding worker failure");
         }
         tokio::select! {
             _ = shutdown.changed() => return,
@@ -248,7 +272,7 @@ async fn run_profile(
 fn wait_after(pass: &Result<Option<Progress>>, poll_interval: Duration) -> Duration {
     match pass {
         Ok(Some(Progress::Complete)) => Duration::ZERO,
-        Ok(Some(Progress::Indexed)) => Duration::from_secs(1),
+        Ok(Some(Progress::Indexed | Progress::Refused)) => Duration::from_secs(1),
         Ok(None) => poll_interval,
         Ok(Some(Progress::Deferred)) => Duration::from_secs(15),
         Err(_) => Duration::from_secs(60),
@@ -268,9 +292,15 @@ async fn process_next(worker: &Worker, pools: &DbPools) -> Result<Option<Progres
     let retry = match result {
         Ok(Progress::Complete) => None,
         Ok(Progress::Indexed) => Some(Duration::ZERO),
+        Ok(Progress::Refused) => Some(RETRY_REFUSED),
         Ok(Progress::Deferred) | Err(_) => Some(Duration::from_secs(60)),
     };
-    finish_job(pools, job, retry).await?;
+    let finished = finish_job(pools, job, retry).await;
+    if let (Err(err), Err(_)) = (&result, &finished) {
+        // The caller only gets the second error.
+        tracing::warn!(profile = %worker.model.profile, error = %format_args!("{err:#}"), "indexing failed");
+    }
+    finished?;
     result.map(Some)
 }
 

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use myctx_types::is_loopback_url;
 use reqwest::redirect::Policy;
-use reqwest::{Client, RequestBuilder};
+use reqwest::{Client, RequestBuilder, StatusCode};
 use serde_json::{Value, json};
 
 use crate::credentials::EmbeddingToken;
@@ -89,6 +89,14 @@ impl EmbeddingProvider {
         }
         let mut response = request.timeout(deadline).send().await?;
         let status = response.status();
+        if matches!(
+            status,
+            StatusCode::BAD_REQUEST
+                | StatusCode::PAYLOAD_TOO_LARGE
+                | StatusCode::UNPROCESSABLE_ENTITY
+        ) {
+            return Err(EmbeddingError::Refused(status));
+        }
         if !status.is_success() {
             return Err(EmbeddingError::Failed(anyhow::anyhow!(
                 "the embedding provider answered with HTTP status {status}"
@@ -293,6 +301,36 @@ mod tests {
         Ok(())
     }
 
+    /// The others count as a failure of the provider.
+    #[rstest]
+    #[case(StatusCode::BAD_REQUEST, true)]
+    #[case(StatusCode::PAYLOAD_TOO_LARGE, true)]
+    #[case(StatusCode::UNPROCESSABLE_ENTITY, true)]
+    #[case(StatusCode::UNAUTHORIZED, false)]
+    #[case(StatusCode::NOT_FOUND, false)]
+    #[case(StatusCode::TOO_MANY_REQUESTS, false)]
+    #[case(StatusCode::INTERNAL_SERVER_ERROR, false)]
+    #[tokio::test]
+    async fn some_statuses_refuse_the_texts(
+        #[case] status: StatusCode,
+        #[case] refuses: bool,
+    ) -> Result<()> {
+        // The name of the model says which status the answer has.
+        let fake = Fake::start(|body| {
+            let status = body["model"].as_str().and_then(|model| model.parse().ok());
+            status.unwrap_or(StatusCode::OK).into_response()
+        })
+        .await?;
+        let mut provider = own(&fake.url)?;
+        if let EmbeddingProvider::OpenAiCompatible { model, .. } = &mut provider {
+            *model = ModelName::try_new(status.as_str())?;
+        }
+        let error = provider.embed(&["text"], DEADLINE).await.err();
+        assert!(error.is_some());
+        assert_eq!(matches!(error, Some(EmbeddingError::Refused(_))), refuses);
+        Ok(())
+    }
+
     /// Each case has the start of the error. After an answer that is not whole, the provider closes the connection, or
     /// keeps it open and says nothing more.
     #[rstest]
@@ -300,6 +338,11 @@ mod tests {
         "HTTP/1.1 401 boat 7341\r\ncontent-length: 9\r\n\r\nboat 7341",
         true,
         "the embedding provider answered with HTTP status 401 Unauthorized"
+    )]
+    #[case::refused(
+        "HTTP/1.1 400 boat 7341\r\ncontent-length: 9\r\n\r\nboat 7341",
+        true,
+        "the embedding provider refused the texts with HTTP status 400 Bad Request"
     )]
     #[case::json(
         "HTTP/1.1 200 OK\r\ncontent-length: 20\r\n\r\n{\"data\":\"boat 7341\"}",

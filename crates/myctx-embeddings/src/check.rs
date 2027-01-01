@@ -12,6 +12,8 @@ pub struct ProviderCheck {
     pub same_model: Option<bool>,
 }
 
+const SHORT_TEXT: &str = "How long does a passport renewal take?";
+
 /// Distances between the fixed texts below, measured with the published
 /// BGE-M3 weights. The last one changes a lot if a provider shortens long input.
 const BGE_M3_DISTANCES: [f64; 3] = [0.1448, 0.6210, 0.2381];
@@ -34,14 +36,19 @@ fn matches_bge_m3(query: &Embedding, passages: &[Embedding]) -> bool {
 }
 
 impl EmbeddingProvider {
+    /// Ask for the vector of a short fixed text, which every model takes. Without an error, a refusal before was about
+    /// those texts, and not about the token or the settings.
+    pub async fn try_short_text(&self, deadline: Duration) -> Result<(), EmbeddingError> {
+        self.embed(&[SHORT_TEXT], deadline).await?;
+        Ok(())
+    }
+
     pub async fn check(&self) -> Result<ProviderCheck, EmbeddingError> {
         let answer = "Renewing a passport takes about six weeks.";
         let long = "7#4 ".repeat(350) + answer;
         let deadline = Duration::from_secs(15);
         let started = Instant::now();
-        let query = self
-            .embed(&["How long does a passport renewal take?"], deadline)
-            .await?;
+        let query = self.embed(&[SHORT_TEXT], deadline).await?;
         let query_duration = started.elapsed();
         let texts = [answer, "Oil the bicycle chain once a month.", &long];
         let passages = self.embed(&texts, deadline).await?;

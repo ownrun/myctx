@@ -449,34 +449,119 @@ async fn edit(db: &PgPool, user: UserId, doc: Uuid) -> Result<()> {
     Ok(tx.commit().await?)
 }
 
-/// The record waits a minute without a claim, and the owner can see the failure.
-pub async fn failing_model(env: &StoreFixture) -> Result<()> {
-    let db = &env.ephemeral_admin_pool;
-    enroll_embeddings(db, env.alice_id.as_uuid()).await?;
+/// A local model that the owner has registered.
+async fn registered_model(env: &StoreFixture) -> Result<(TcpListener, EmbeddingProvider)> {
     let (listener, provider) = local_model().await?;
     sqlx::query(
         "INSERT INTO context.embedding_models (name, model, dimensions, trusted_local, state)
          VALUES ('default', $1, 3, true, 'active')",
     )
     .bind(provider.model_key()?.as_str())
-    .execute(db)
+    .execute(&env.ephemeral_admin_pool)
     .await?;
-    env.add_document("Notes", "text").await?;
-    let app = Router::new().route(
-        "/embeddings",
-        post(|| async { StatusCode::SERVICE_UNAVAILABLE }),
-    );
-    let done = "SELECT failed_passes > 0 FROM context.embedding_models";
-    index_until(env, (listener, provider), app, done).await?;
+    Ok((listener, provider))
+}
 
-    let (failed, unclaimed, later, saved): (i64, bool, bool, bool) = sqlx::query_as(
-        "SELECT m.failed_passes, w.lease IS NULL, w.ready_at > now() + interval '30 seconds',
+/// The record waits a minute without a claim, and the owner can see the failure.
+pub async fn failing_model(env: &StoreFixture, status: StatusCode) -> Result<()> {
+    let db = &env.ephemeral_admin_pool;
+    enroll_embeddings(db, env.alice_id.as_uuid()).await?;
+    let model = registered_model(env).await?;
+    env.add_document("Notes", "text").await?;
+    let app = Router::new().route("/embeddings", post(move || async move { status }));
+    let done = "SELECT failed_passes > 0 FROM context.embedding_models";
+    index_until(env, model, app, done).await?;
+
+    let (failed, unclaimed, soon, saved): (i64, bool, bool, bool) = sqlx::query_as(
+        "SELECT m.failed_passes, w.lease IS NULL,
+                w.ready_at BETWEEN now() + interval '30 seconds' AND now() + interval '1 minute',
                 EXISTS (SELECT FROM context.record_chunks)
          FROM context.embedding_models m, context.embedding_work w",
     )
     .fetch_one(db)
     .await?;
-    assert_eq!((failed, unclaimed, later, saved), (1, true, true, false));
+    assert_eq!((failed, unclaimed, soon, saved), (1, true, true, false));
+    Ok(())
+}
+
+/// The model refuses the text that is first in the queue. It waits a day, and the worker goes on with the next one.
+pub async fn refused_text(env: &StoreFixture) -> Result<()> {
+    let db = &env.ephemeral_admin_pool;
+    enroll_embeddings(db, env.alice_id.as_uuid()).await?;
+    let model = registered_model(env).await?;
+    let refused = env.add_document("Too long", "text").await?;
+    let next = env.add_document("Short", "text").await?;
+    let app = Router::new().route(
+        "/embeddings",
+        post(|Json(body): Json<Value>| async move {
+            if body["input"][0] == "Too long\ntext" {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            Ok(Json(
+                json!({"data": [{"index": 0, "embedding": [1, 0, 0]}]}),
+            ))
+        }),
+    );
+    let done = "SELECT EXISTS (SELECT FROM context.record_chunks)";
+    index_until(env, model, app, done).await?;
+
+    let indexed: Vec<Uuid> = sqlx::query_scalar("SELECT record_id FROM context.record_chunks")
+        .fetch_all(db)
+        .await?;
+    assert_eq!(indexed, [next]);
+    let (failed, unclaimed, in_a_day): (i64, bool, bool) = sqlx::query_as(
+        "SELECT m.failed_passes, w.lease IS NULL,
+                w.ready_at BETWEEN now() + interval '23 hours' AND now() + interval '1 day'
+         FROM context.embedding_models m, context.embedding_work w WHERE w.record_id = $1",
+    )
+    .bind(refused)
+    .fetch_one(db)
+    .await?;
+    assert_eq!((failed, unclaimed, in_a_day), (1, true, true));
+    Ok(())
+}
+
+/// The model refuses a part in the second request of a step.
+pub async fn refused_part(env: &StoreFixture) -> Result<()> {
+    let db = &env.ephemeral_admin_pool;
+    enroll_embeddings(db, env.alice_id.as_uuid()).await?;
+    let model = registered_model(env).await?;
+    // Ten parts. Only the ninth has the "#".
+    let body = format!("{}#{}", "x".repeat(12_000), "x".repeat(1_999));
+    let doc = env.add_document("Long", &body).await?;
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let requests = sent.clone();
+    let app = Router::new().route(
+        "/embeddings",
+        post(move |Json(body): Json<Value>| async move {
+            let texts = body["input"].as_array().cloned().unwrap_or_default();
+            requests.lock().await.push(texts.len());
+            if body["input"].to_string().contains('#') {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let data: Vec<_> = (0..texts.len())
+                .map(|index| json!({"index": index, "embedding": [1, 0, 0]}))
+                .collect();
+            Ok(Json(json!({ "data": data })))
+        }),
+    );
+    let done = "SELECT failed_passes > 0 FROM context.embedding_models";
+    index_until(env, model, app, done).await?;
+
+    assert_eq!(
+        *sent.lock().await,
+        [8, 2, 2, 1],
+        "the first eight are not sent again, and the last request is the short test text"
+    );
+    let (saved, in_a_day): (i64, bool) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM context.record_chunks WHERE record_id = $1),
+                ready_at BETWEEN now() + interval '23 hours' AND now() + interval '1 day'
+         FROM context.embedding_work WHERE record_id = $1",
+    )
+    .bind(doc)
+    .fetch_one(db)
+    .await?;
+    assert_eq!((saved, in_a_day), (8, true));
     Ok(())
 }
 
