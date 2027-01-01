@@ -178,7 +178,7 @@ pub(crate) async fn spend_multipart_link(
     Ok(spent == Some(true))
 }
 
-/// Remove old links, and old drafts of connected accounts.
+/// Remove old links.
 pub async fn prune_links(pools: &DbPools) -> Result<(), ServiceError> {
     sqlx::query("SELECT mcp.prune_links()")
         .execute(pools.system())

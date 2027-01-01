@@ -1,5 +1,5 @@
--- Uploads: the contents that they store, their sessions, and single-use links for downloads, uploads and setup of
--- connected accounts. The token is the permission.
+-- Uploads: the contents that they store, their sessions, and single-use links for downloads and uploads.
+-- The token is the permission.
 
 -- Record contents that the server has just stored and hashed. The new copy replaces an
 -- older one, which repairs contents that were lost or damaged. gc-blobs removes the old copy.
@@ -144,10 +144,6 @@ BEGIN
     DELETE FROM mcp.file_links WHERE digest IN (SELECT digest FROM mcp.file_links
         WHERE expires_at<=statement_timestamp() AND (lease_until IS NULL OR lease_until<=statement_timestamp())
         ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED);
-    DELETE FROM mcp.setup_drafts WHERE digest IN (SELECT digest FROM mcp.setup_drafts
-        WHERE expires_at<=statement_timestamp() ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED);
-    -- Few, because a person clicks for each.
-    DELETE FROM ingest.password_sign_ins WHERE ends_at<=statement_timestamp();
     DELETE FROM mcp.link_issues WHERE ctid IN (SELECT ctid FROM mcp.link_issues
         WHERE issued_at<=statement_timestamp()-interval '1 minute' ORDER BY issued_at LIMIT 1000 FOR UPDATE SKIP LOCKED);
 END;

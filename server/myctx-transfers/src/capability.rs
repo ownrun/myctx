@@ -179,7 +179,7 @@ impl<'a> FileLinks<'a> {
         }
     }
 
-    /// Remove old links, and old drafts of connected accounts.
+    /// Remove old links.
     pub async fn prune(&self) -> Result<(), ServiceError> {
         prune_links(self.pools).await
     }

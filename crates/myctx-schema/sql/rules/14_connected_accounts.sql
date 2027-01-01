@@ -265,6 +265,16 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION mcp.take_setup_draft(bytea, uuid) TO myctx_mcp;
 
+-- Setup drafts that nobody opened, and requests to a phone whose time is over.
+CREATE FUNCTION ingest.prune_expired() RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    DELETE FROM mcp.setup_drafts WHERE digest IN (SELECT digest FROM mcp.setup_drafts
+        WHERE expires_at<=statement_timestamp() ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED);
+    -- Few, because a person clicks for each.
+    DELETE FROM ingest.password_sign_ins WHERE ends_at<=statement_timestamp();
+$$;
+GRANT EXECUTE ON FUNCTION ingest.prune_expired() TO myctx_mcp;
+
 -- ingest.connected_accounts
 GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.connected_accounts TO myctx_user;
 -- An assistant only reads them. The person adds, changes and deletes them in the console.
