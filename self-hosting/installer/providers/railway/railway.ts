@@ -52,7 +52,6 @@ export default defineRailway(() => {
       RAILWAY_RUN_UID: "0",
       OIDC_ISSUER: { description: "Exact HTTPS issuer for your OIDC provider", isOptional: false },
       OIDC_CLIENT_ID: { description: "Public console client ID", isOptional: false },
-      MYCTX_DB_URL: "postgresql://myctx_mcp:${{bootstrap.MYCTX_MCP_PASSWORD}}@${{postgres.RAILWAY_PRIVATE_DOMAIN}}:5432/context",
       MYCTX_MAIN_KEY: "${{bootstrap.MYCTX_MAIN_KEY}}",
       MYCTX_CONFIG_TOML: readFileSync(new URL("./inline.toml", import.meta.url), "utf8"),
     },

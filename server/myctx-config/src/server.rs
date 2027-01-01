@@ -3,6 +3,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use myctx_secret::SecretText;
 use myctx_types::is_loopback_url;
 use serde::Deserialize;
 use url::Url;
@@ -15,6 +16,7 @@ use crate::defaults::{
 };
 use crate::duration::deserialize_duration;
 use crate::limits::{PoolConnections, StatementTimeout};
+use crate::secrets::SecretSetting;
 
 /// Built-in browser origins allowed for `/mcp` CORS and `rmcp` Origin validation when
 /// `[server.origins].base = "bundled"` (the default).
@@ -51,6 +53,7 @@ pub struct ServerOriginsConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawServerConfig {
+    db_url: Option<SecretSetting>,
     #[serde(default = "default_bind_addr")]
     bind_addr: SocketAddr,
     public_base_url: String,
@@ -84,8 +87,17 @@ pub struct RawServerConfig {
     trash_days: u16,
 }
 
+impl RawServerConfig {
+    pub(crate) fn has_secret(&self) -> bool {
+        self.db_url.is_some()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
+    /// As the administrator entered it. `DatabaseUrl` of `myctx-database` makes it fit for `sqlx`. The commands of the
+    /// database owner have an address of their own and do without this one.
+    pub db_url: Option<SecretText>,
     pub bind_addr: SocketAddr,
     pub public_base_url: Url,
     /// Answer MCP `initialize` and `tools/list` without a token. Tool calls still require one.
@@ -177,7 +189,14 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
         anyhow::Ok(())
     })?;
 
+    let db_url = raw
+        .db_url
+        .map(SecretSetting::into_text)
+        .transpose()
+        .context("invalid server.db_url")?;
+
     Ok(ServerConfig {
+        db_url,
         bind_addr: raw.bind_addr,
         public_base_url,
         public_tool_list: raw.public_tool_list,
