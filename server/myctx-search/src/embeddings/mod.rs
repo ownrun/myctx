@@ -4,17 +4,11 @@ mod index;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use myctx_caller::{Caller, ServiceError};
-use myctx_database::db::DbPools;
-use myctx_database::from_sqlx;
-use myctx_database::records::quotas;
-use myctx_database::search::documents::{
-    DocumentListRow, SearchDocumentsQuery, SearchPreview, map_document_list_row, shown_page,
-};
-use myctx_database::tx::UserTx;
+use myctx_caller::Caller;
+use myctx_database::Database;
+use myctx_database::search::documents::{DocumentListRow, SearchDocumentsQuery};
+use myctx_database::search::meaning::{ready_model, reserve_query, search_by_vector};
 use myctx_embeddings::{EmbeddingError, EmbeddingProvider};
-use myctx_types::{EmbeddingModelKey, RecordKind, RecordPrefix};
-use sqlx::Row;
 use tokio::sync::Semaphore;
 
 pub use self::index::run_indexer;
@@ -57,59 +51,21 @@ fn unavailable(stage: &'static str, profile: Option<&str>, error: &dyn std::fmt:
 /// The caller handles fallback using the actual keyword results.
 pub(crate) async fn search(
     options: &SearchOptions,
-    pools: &DbPools,
+    database: &Database,
     caller: &Caller,
     q: SearchDocumentsQuery,
     times: &mut QueryTimes,
 ) -> Vec<DocumentListRow> {
-    let result = try_search(options, pools, caller, q, times).await;
+    let result = try_search(options, database, caller, q, times).await;
     if result.is_some() {
         times.outcome = Some("ranked");
     }
     result.unwrap_or_default()
 }
 
-enum Selection<'a> {
-    Active {
-        default: Option<&'a EmbeddingModelKey>,
-        trusted: bool,
-    },
-    Pinned {
-        key: &'a EmbeddingModelKey,
-        trusted: bool,
-    },
-}
-
-async fn set_search_scope(
-    tx: &mut UserTx,
-    selection: Selection<'_>,
-    q: &SearchDocumentsQuery,
-) -> Result<Option<(String, EmbeddingModelKey, bool)>, ServiceError> {
-    let (key, trusted, resolve) = match selection {
-        Selection::Active { default, trusted } => (default, trusted, true),
-        Selection::Pinned { key, trusted } => (Some(key), trusted, false),
-    };
-    let scope: Option<(String, String, bool)> = sqlx::query_as(include_str!("scope.sql"))
-        .bind(key.map(EmbeddingModelKey::as_str))
-        .bind(trusted)
-        .bind(resolve)
-        .bind(&q.filter.space)
-        .bind(q.filter.prefix.as_ref().map(RecordPrefix::as_str))
-        .bind(q.filter.kind.map(RecordKind::as_str))
-        .bind(&q.filter.tags)
-        .bind(q.filter.archived().as_str())
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-    scope
-        .map(|(name, key, trusted)| Ok((name, EmbeddingModelKey::try_new(key)?, trusted)))
-        .transpose()
-        .map_err(ServiceError::Internal)
-}
-
 async fn try_search(
     options: &SearchOptions,
-    pools: &DbPools,
+    database: &Database,
     caller: &Caller,
     q: SearchDocumentsQuery,
     times: &mut QueryTimes,
@@ -123,38 +79,18 @@ async fn try_search(
         .map_err(|e| unavailable("configuration", None, &e))
         .ok()?;
     let trusted = default.is_some_and(|p| p.accepts_protected_inputs());
-    let filters = q.clone();
     times.outcome = Some("readiness_error");
     let started = Instant::now();
-    let ready = pools
-        .with_read_tx(caller, move |tx| {
-            Box::pin(async move {
-                let selection = Selection::Active {
-                    default: default_key.as_ref(),
-                    trusted,
-                };
-                let Some(profile) = set_search_scope(tx, selection, &filters).await? else {
-                    return Ok(None);
-                };
-                let ready = sqlx::query_scalar::<_, bool>(include_str!("ready.sql"))
-                    .bind(profile.1.as_str())
-                    .bind(myctx_types::FILE_EXTRACTOR_VERSION)
-                    .bind(myctx_types::IMPORTED_OCR_VERSION)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                Ok(ready.then_some(profile))
-            })
-        })
-        .await;
+    let ready = ready_model(database, caller, default_key, trusted, q.clone()).await;
     times.readiness = Some(started.elapsed());
     let ready = ready.map_err(|e| unavailable("readiness", None, &e)).ok()?;
     times.outcome = Some("ineligible");
-    let (name, model_key, trusted) = ready?;
+    let model = ready?;
+    let name = model.name.clone();
     times.outcome = Some("profile_unavailable");
     times.profile = Some(name.clone());
     let provider = profiles.get(name.as_str()).filter(|p| {
-        p.model_key().as_ref() == Ok(&model_key) && p.accepts_protected_inputs() == trusted
+        p.model_key().as_ref() == Ok(&model.key) && p.accepts_protected_inputs() == model.trusted
     });
     let Some(provider) = provider else {
         unavailable(
@@ -169,7 +105,7 @@ async fn try_search(
     times.outcome = Some("budget_error");
     let started = Instant::now();
     let reservation = if options.limits_embeddings {
-        quotas::reserve_embedding_bytes(pools, caller, None, query.len()).await
+        reserve_query(database, caller, query.len()).await
     } else {
         Ok(true)
     };
@@ -201,62 +137,10 @@ async fn try_search(
         .pop()?;
     times.outcome = Some("scoring_error");
     let started = Instant::now();
-    let rows = pools
-        .with_read_tx(caller, move |tx| {
-            Box::pin(async move {
-                let selection = Selection::Pinned {
-                    key: &model_key,
-                    trusted,
-                };
-                set_search_scope(tx, selection, &q).await?;
-                sqlx::query(include_str!("rank.sql"))
-                    .bind(vector.as_slice())
-                    .bind(model_key.as_str())
-                    .bind(q.sql_limit)
-                    .bind(myctx_types::FILE_EXTRACTOR_VERSION)
-                    .bind(myctx_types::IMPORTED_OCR_VERSION)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)
-            })
-        })
-        .await;
+    let rows = search_by_vector(database, caller, q, model, vector.into_inner()).await;
     times.scoring = Some(started.elapsed());
-    let rows = rows
-        .map_err(|e| unavailable("ranking", Some(&name), &e))
-        .ok()?;
-    Some(
-        rows.into_iter()
-            .map(|r| {
-                let start_char: i32 = r.get("start_char");
-                let end_char: i32 = r.get("end_char");
-                let page: Option<i32> = r.get("page");
-                let extractor: i32 = r.get("extractor");
-                let mut row = map_document_list_row(r, true)?;
-                row.page = shown_page(page, Some(extractor))?;
-                // Nobody reads a sensitive text without an entry in its log.
-                row.preview = (!row.sensitive).then_some(match page {
-                    None => SearchPreview::Passage {
-                        start_char,
-                        end_char,
-                    },
-                    Some(page) => SearchPreview::PagePassage {
-                        extractor,
-                        page,
-                        start_char,
-                        end_char,
-                    },
-                });
-                Ok(row)
-            })
-            .filter_map(|row: Result<_, ServiceError>| {
-                row.map_err(
-                    |e| tracing::error!(error = %e, "left out a search result that cannot be read"),
-                )
-                .ok()
-            })
-            .collect(),
-    )
+    rows.map_err(|e| unavailable("ranking", Some(&name), &e))
+        .ok()
 }
 
 // A record can match keywords in its name and semantics on a page.
@@ -326,7 +210,8 @@ pub(crate) fn fuse(
 
 #[cfg(test)]
 mod tests {
-    use myctx_types::{PageNumber, RecordUuid};
+    use myctx_database::search::documents::SearchPreview;
+    use myctx_types::{PageNumber, RecordKind, RecordPrefix, RecordUuid};
 
     use super::*;
 

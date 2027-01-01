@@ -73,7 +73,7 @@ impl SharedWith {
 }
 
 impl RecordFilter {
-    pub fn archived(&self) -> ArchivedFilter {
+    pub(super) fn archived(&self) -> ArchivedFilter {
         self.archived.unwrap_or(match self.shared_with {
             Some(SharedWith::Name(_)) => ArchivedFilter::Include,
             Some(SharedWith::Me) | None => ArchivedFilter::Exclude,

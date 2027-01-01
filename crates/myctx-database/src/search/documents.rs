@@ -101,7 +101,7 @@ pub struct SearchHits {
     pub unreadable_left_out: bool,
 }
 
-pub fn map_document_list_row(
+pub(super) fn map_document_list_row(
     r: PgRow,
     with_search_meta: bool,
 ) -> Result<DocumentListRow, ServiceError> {
@@ -263,7 +263,7 @@ pub async fn load_search_previews(
 }
 
 /// The page to name for a hit. Imported text has no pages of its own.
-pub fn shown_page(
+pub(super) fn shown_page(
     page: Option<i32>,
     extractor: Option<i32>,
 ) -> Result<Option<PageNumber>, ServiceError> {
