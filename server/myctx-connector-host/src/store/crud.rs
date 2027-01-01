@@ -7,6 +7,7 @@ use myctx_database::db::DbPools;
 use myctx_database::records::texts::RowSealed as _;
 use myctx_database::{RowEntityUuid, RowTimestamp, RowValidated, answer_for_constraint, from_sqlx};
 use myctx_sealing::Keys;
+use myctx_secret::SecretBytes;
 use myctx_types::{
     AccountAccess, ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, UserId,
 };
@@ -122,7 +123,7 @@ fn connected_account_audit_details(
     details
 }
 
-/// The settings are checked by a connector, and name the server that gets the login.
+/// A connector has checked the settings and the login, and the settings name the server that gets the login.
 ///
 /// Encrypt the login for its server and save a new connected account, unless its owner already has
 /// `max_connected_accounts_per_user`. One transaction checks the limit, inserts the connected account
@@ -133,8 +134,8 @@ pub async fn create_connected_account(
     keys: &Keys,
     caller: &Caller,
     owner: ConnectedAccountOwner<'_>,
-    max_connected_accounts_per_user: usize,
     new: NewConnectedAccount<'_>,
+    login: &SecretBytes,
     audit_meta: ConnectedAccountAuditMeta<'_>,
 ) -> Result<ConnectedAccountRecord<Value>, ServiceError> {
     let NewConnectedAccount {
@@ -145,7 +146,7 @@ pub async fn create_connected_account(
                 settings,
                 enabled,
             },
-        login,
+        max_connected_accounts_per_user,
         assistant_access,
     } = new;
     let id = ConnectedAccountUuid::now_v7();
@@ -209,13 +210,12 @@ pub async fn create_connected_account(
     Ok(created)
 }
 
-/// Atomically lock the connected account row (`FOR UPDATE`), verify endpoint-swap credential rules against the
-/// locked state, encrypt a new login, update the
-/// row, forget the places of the sync if the server or the login changed, and record `connected_account.updated` in
+/// Atomically lock the connected account row (`FOR UPDATE`), encrypt the login that it has from now on, update the row,
+/// forget the places of the sync if the server or the login changed, and record `connected_account.updated` in
 /// `ingest.audit_log`.
 ///
 /// The settings are checked as in [`create_connected_account`]. `decide` gets the saved state and says which login the
-/// connected account has from now on.
+/// connected account has from now on. The saved login opens for it only if the settings still name the same server.
 pub async fn update_connected_account(
     pools: &DbPools,
     keys: &Keys,
@@ -263,7 +263,6 @@ pub async fn update_connected_account(
     let DecidedLogin {
         login,
         endpoint_changed,
-        has_places,
         login_changed,
         login_changed_field,
     } = decide(LockedAccount {
@@ -274,7 +273,7 @@ pub async fn update_connected_account(
     })?;
     // The same login always encrypts to the same value.
     let sealed_login = binding.seal(keys, &login)?;
-    let forget_places = has_places && (endpoint_changed || sealed_login != existing_login);
+    let forget_places = endpoint_changed || sealed_login != existing_login;
 
     let row = sqlx::query(concat!(
         "UPDATE ingest.connected_accounts

@@ -25,7 +25,7 @@ use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 use uuid::Uuid;
 
-use crate::accounts::{ConnectedAccountRecord, get_user_connected_account, login_binding};
+use crate::accounts::{ConnectedAccountRecord, get_user_connected_account};
 use crate::error::service_error;
 use crate::store::{LoginBinding, parse_connected_account_row};
 use crate::sync::ConnectedAccountSyncEngine;
@@ -267,7 +267,9 @@ impl ConnectedAccountSyncEngine {
         row: &PgRow,
     ) -> Result<SavedPasswordList, ServiceError> {
         let list = row.sealed("list")?;
-        let list = login_binding(connected_account).open_part(&self.keys, LIST, &list)?;
+        let list = connected_account
+            .login_binding()
+            .open_part(&self.keys, LIST, &list)?;
         Ok(SavedPasswordList {
             list: PasswordList::from_bytes(&list).map_err(service_error)?,
             read_at: row.timestamp("read_at"),
@@ -377,7 +379,7 @@ impl ConnectedAccountSyncEngine {
             .start(&self.connection(&connected_account, &login), wanted)
             .await
             .map_err(service_error)?;
-        let sign_in = login_binding(&connected_account).seal_part(
+        let sign_in = connected_account.login_binding().seal_part(
             &self.keys,
             &sign_in_part(request),
             started.sign_in.as_ref(),
@@ -428,7 +430,9 @@ impl ConnectedAccountSyncEngine {
             Poll::Nothing => return Ok(PasswordAnswer::Gone),
         };
         let sign_in =
-            login_binding(&connected_account).open_part(&self.keys, &sign_in_part(None), &saved)?;
+            connected_account
+                .login_binding()
+                .open_part(&self.keys, &sign_in_part(None), &saved)?;
         let sign_in = SignIn::new(sign_in);
         let approval = match passwords
             .poll(&connection, &sign_in)
@@ -551,7 +555,7 @@ impl ConnectedAccountSyncEngine {
             .open_password_manager(auth, asked.connected_account_id)
             .await?;
         let connection = self.connection(&connected_account, &login);
-        let sign_in = login_binding(&connected_account).open_part(
+        let sign_in = connected_account.login_binding().open_part(
             &self.keys,
             &sign_in_part(Some(request)),
             &saved,
@@ -650,7 +654,7 @@ impl ConnectedAccountSyncEngine {
     ) -> Result<bool, ServiceError> {
         // Not the names: the log is not encrypted.
         let details = json!({ "items": list.items.len(), "unreadable": list.unreadable });
-        let list = login_binding(&connected_account).seal_part(
+        let list = connected_account.login_binding().seal_part(
             &self.keys,
             LIST,
             &list.to_bytes().map_err(service_error)?,

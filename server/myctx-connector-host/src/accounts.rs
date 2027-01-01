@@ -10,7 +10,7 @@ use crate::Connections;
 use crate::error::service_error;
 use crate::store::{
     self, AccountFields, ChangedConnectedAccount, CheckedSettings, DecidedLogin, LockedAccount,
-    LoginBinding, NewConnectedAccount,
+    NewConnectedAccount,
 };
 
 pub type ConnectedAccountRecord = store::ConnectedAccountRecord<Settings>;
@@ -39,13 +39,13 @@ pub fn open_login(
     connected_account: &ConnectedAccountRecord,
     keys: &Keys,
 ) -> Result<Login, ServiceError> {
-    connected_account
-        .open_login(keys, &connected_account.settings.endpoint)
-        .map(Login::from_json)
+    connected_account.open_login(keys).map(Login::from_json)
 }
 
-pub(crate) fn login_binding(connected_account: &ConnectedAccountRecord) -> LoginBinding {
-    connected_account.login_binding(&connected_account.settings.endpoint)
+/// The settings as the next one reads them. What the connector cannot read is never saved, because then nobody could list
+/// the accounts of this person.
+fn as_saved(system: &dyn Connector, settings: Settings) -> Result<Settings, ServiceError> {
+    system.read_settings(settings.saved).map_err(service_error)
 }
 
 fn checked(settings: &Settings) -> CheckedSettings<'_> {
@@ -109,6 +109,7 @@ pub async fn create_connected_account_with_limit(
     let system = systems.get(kind)?;
     let login = system.check_login(&login).map_err(service_error)?;
     let username = username_of(system, &login)?;
+    let settings = as_saved(system, settings)?;
     let new = NewConnectedAccount {
         fields: AccountFields {
             name,
@@ -116,7 +117,7 @@ pub async fn create_connected_account_with_limit(
             settings: checked(&settings),
             enabled,
         },
-        login: login.as_ref(),
+        max_connected_accounts_per_user,
         assistant_access,
     };
     let created = store::create_connected_account(
@@ -124,8 +125,8 @@ pub async fn create_connected_account_with_limit(
         keys,
         caller,
         owner,
-        max_connected_accounts_per_user,
         new,
+        login.as_ref(),
         audit_meta,
     )
     .await?;
@@ -159,6 +160,8 @@ pub async fn update_connected_account_tx(
                 .into(),
         ));
     }
+    let system = systems.get(kind)?;
+    let settings = as_saved(system, settings)?;
     let fields = AccountFields {
         name,
         kind,
@@ -177,7 +180,6 @@ pub async fn update_connected_account_tx(
         },
         audit_meta,
         |saved| {
-            let system = systems.get(kind)?;
             let decided = decide_login(system, connected_account_id, &saved, &settings, login)?;
             username = username_of(system, &decided.0)?;
             Ok(decided.1)
@@ -221,7 +223,6 @@ fn decide_login(
     let decided = DecidedLogin {
         login: login.as_ref().clone(),
         endpoint_changed,
-        has_places: system.finds_new().is_some(),
         login_changed,
         login_changed_field: system.wording().login_changed_field,
     };

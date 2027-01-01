@@ -11,8 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::store::logins::LoginBinding;
 
-/// The login of a connected account. Only [`ConnectedAccountRecord::open_login`] opens it, and only for the server in
-/// the settings.
+/// The login of a connected account. Opens only for the account, owner and server that it was encrypted for.
 #[derive(Debug, Clone)]
 pub struct SealedLogin(SealedValue);
 
@@ -79,19 +78,16 @@ impl<S> ConnectedAccountRecord<S> {
             updated_at: self.updated_at,
         }
     }
+}
 
-    /// `endpoint` is the server in the settings.
-    pub fn login_binding(&self, endpoint: &ConnectedAccountEndpoint) -> LoginBinding {
-        LoginBinding::new(self.id, self.owner_user_id, endpoint)
+/// Only with settings that name the server. So the login opens for no other one.
+impl<S: AsRef<ConnectedAccountEndpoint>> ConnectedAccountRecord<S> {
+    pub fn login_binding(&self) -> LoginBinding {
+        LoginBinding::new(self.id, self.owner_user_id, self.settings.as_ref())
     }
 
-    /// See [`Self::login_binding`].
-    pub fn open_login(
-        &self,
-        keys: &Keys,
-        endpoint: &ConnectedAccountEndpoint,
-    ) -> Result<SecretBytes, ServiceError> {
-        self.login_binding(endpoint).open(keys, &self.login.0)
+    pub fn open_login(&self, keys: &Keys) -> Result<SecretBytes, ServiceError> {
+        self.login_binding().open(keys, &self.login.0)
     }
 
     /// The login, encrypted for another data key. `None` if it stays the same.
@@ -99,10 +95,8 @@ impl<S> ConnectedAccountRecord<S> {
         &self,
         from: &Keys,
         to: &Keys,
-        endpoint: &ConnectedAccountEndpoint,
     ) -> Result<Option<SealedValue>, ServiceError> {
-        let login = self.open_login(from, endpoint)?;
-        let sealed = self.login_binding(endpoint).seal(to, &login)?;
+        let sealed = self.login_binding().seal(to, &self.open_login(from)?)?;
         Ok((sealed != self.login.0).then_some(sealed))
     }
 }
@@ -128,8 +122,8 @@ pub struct AccountFields<'a> {
 
 pub struct NewConnectedAccount<'a> {
     pub fields: AccountFields<'a>,
-    /// Checked by its connector.
-    pub login: &'a SecretBytes,
+    /// How many connected accounts the owner can have, with this one.
+    pub max_connected_accounts_per_user: usize,
     /// Without a value it gets the default of its kind.
     pub assistant_access: Option<AccountAccess>,
 }
@@ -159,8 +153,6 @@ pub struct DecidedLogin {
     pub login: SecretBytes,
     /// Whether the settings name another server, or the old ones cannot be read.
     pub endpoint_changed: bool,
-    /// Whether a sync remembers how far it came. It starts again for another server or login.
-    pub has_places: bool,
     pub login_changed: bool,
     /// What the log calls a new login.
     pub login_changed_field: &'static str,
