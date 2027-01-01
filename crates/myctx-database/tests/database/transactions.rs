@@ -205,7 +205,45 @@ async fn a_lost_commit_does_not_ask_to_repeat_it() -> Result<()> {
             .context("saved without a connection")?;
         assert_eq!(lost.code(), ErrorCode::QueryTimeout);
         let text = lost.public_message();
-        assert!(text.contains("not known if this was saved"), "{text}");
+        assert!(text.contains("it may have been saved"), "{text}");
+        Ok(())
+    })
+    .await
+}
+
+/// A pooler reports a lost connection as an error of the database, and only then it may have been saved.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_pooler_that_loses_a_commit_is_no_refusal() -> Result<()> {
+    isolated(async |db| {
+        let pools = connect(db).await?;
+        let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
+        sqlx::raw_sql(
+            "CREATE FUNCTION public.fail() RETURNS trigger LANGUAGE plpgsql AS
+               $$ BEGIN RAISE EXCEPTION 'failed at the end' USING ERRCODE = NEW.title; END $$;
+             CREATE CONSTRAINT TRIGGER fail AFTER INSERT ON context.records
+               DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fail()",
+        )
+        .execute(&db.admin)
+        .await?;
+        for (state, code, may_be_saved) in [
+            ("08P01", ErrorCode::QueryTimeout, true),
+            ("23514", ErrorCode::InvalidInput, false),
+        ] {
+            let mut tx = pools.begin_write_tx(&in_console(alice)).await?;
+            sqlx::query("SELECT context.add_record('document', context.acting_user(), $1)")
+                .bind(state)
+                .execute(&mut *tx)
+                .await?;
+            let failed = tx.commit().await.err().context("the commit went through")?;
+            assert_eq!(failed.code(), code);
+            let text = failed.public_message();
+            assert_eq!(
+                text.contains("it may have been saved"),
+                may_be_saved,
+                "{text}"
+            );
+        }
         Ok(())
     })
     .await

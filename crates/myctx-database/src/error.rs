@@ -140,18 +140,22 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
     }
 }
 
-/// If PostgreSQL itself refuses a commit, nothing was saved. If the connection breaks, nobody knows.
+/// If PostgreSQL itself refuses a commit, nothing was saved. If the connection breaks, nobody knows. A pooler reports that
+/// as an error of class 08. Reads end with a commit too, so the text must also fit them.
 pub(crate) fn from_commit(err: sqlx::Error) -> ServiceError {
-    match err {
-        sqlx::Error::Io(err) => {
-            tracing::error!(error = %err, "the connection to the database broke during a commit");
-            ServiceError::Unavailable(
-                "The connection to the database broke at the end, so it is not known if this was saved. Look first, before you do it again."
-                    .into(),
-            )
-        }
-        err => from_sqlx(err),
+    let connection_broke = match &err {
+        sqlx::Error::Io(_) => true,
+        sqlx::Error::Database(err) => err.code().is_some_and(|code| code.starts_with("08")),
+        _ => false,
+    };
+    if !connection_broke {
+        return from_sqlx(err);
     }
+    tracing::error!(error = %err, "the connection to the database broke during a commit");
+    ServiceError::Unavailable(
+        "The connection to the database broke at the end. If this was a change, it may have been saved, so look first before you repeat it."
+            .into(),
+    )
 }
 
 #[cfg(test)]

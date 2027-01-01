@@ -542,19 +542,19 @@ pub async fn on_demand_email(
             .contains("123 Main St")
     );
 
-    // To attach something needs the right for files, and the assistant hears that it is missing.
+    // Attaching a file needs the right for files. Nobody can attach a document, so there no right is missing.
     let no_files =
         env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read context:write vault:read")?;
-    let attach = json!({
-        "items": [scan], "link_to_id": dossier_id, "link_relation": "attachment", "reason": "test"
-    });
-    env.tool_err(
-        &no_files,
-        "import_connected_items",
-        attach,
-        "INSUFFICIENT_SCOPE",
-    )
-    .await?;
+    for (target, code) in [
+        (&imp1["file_ids"][0], "INSUFFICIENT_SCOPE"),
+        (&json!(dossier_id), "INVALID_INPUT"),
+    ] {
+        let attach = json!({
+            "items": [scan], "link_to_id": target, "link_relation": "attachment", "reason": "test"
+        });
+        env.tool_err(&no_files, "import_connected_items", attach, code)
+            .await?;
+    }
 
     let pl_imp = env
         .tool_ok(
