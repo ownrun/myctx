@@ -7,8 +7,9 @@ use myctx_types::ConnectedAccountItem;
 
 use crate::error::ConnectedAccountError;
 use crate::sync::ConnectedAccountSyncEngine;
-use crate::sync::feed::{classify_email_status, resolve_email_statuses, truncate_preview_body};
+use crate::sync::import_status::{classify_email_status, resolve_email_statuses};
 use crate::sync::item::{name_item, open_item};
+use crate::sync::preview::truncate_preview_body;
 use crate::sync::types::{ThreadMail, ThreadOutcome};
 
 impl ConnectedAccountSyncEngine {

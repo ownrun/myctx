@@ -297,3 +297,34 @@ pub struct Original {
     /// Whether this import also saved the file.
     pub file_saved: bool,
 }
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Result;
+    use jiff::civil::date;
+
+    use super::*;
+
+    #[test]
+    fn a_search_is_not_logged() -> Result<()> {
+        let req = EmailFeedRequest {
+            connected_account_id: None,
+            kind: None,
+            folder: Some(SyncPart::try_new("INBOX")?),
+            query: Some("secret-passport-number".to_string()),
+            from: Some("doctor@clinic.example".to_string()),
+            since: Some(date(2026, 1, 1)),
+            before: Some(date(2026, 12, 31)),
+            status: None,
+            cursor: None,
+            limit: 20,
+            refresh: false,
+        };
+        let dbg = format!("{req:?}");
+        assert!(!dbg.contains("secret-passport-number"));
+        assert!(!dbg.contains("doctor@clinic.example"));
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(dbg.contains("INBOX"));
+        Ok(())
+    }
+}

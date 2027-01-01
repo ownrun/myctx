@@ -1,22 +1,25 @@
 mod cache;
 mod claim;
 mod feed;
+mod feed_request;
 mod import;
+mod import_status;
 mod item;
 mod mail_changes;
 mod mail_drafts;
 mod management;
 mod passwords;
+mod preview;
 mod scheduler;
-#[cfg(test)]
-mod tests;
+mod sync_account;
 mod thread;
 mod types;
 
 use std::sync::Mutex;
 
 use anyhow::Result;
-pub use feed::{MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS, NoPage, account_of_cursor};
+pub use feed::{MAX_FEED_CONCURRENT_CONNECTED_ACCOUNTS, NoPage};
+pub use feed_request::account_of_cursor;
 pub use import::query_connected_account_import_stats;
 pub use item::account_of_item;
 pub use mail_changes::ChangedMail;
