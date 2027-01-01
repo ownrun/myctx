@@ -68,7 +68,7 @@ pub async fn add_blob(tx: &mut UserTx, blob: &BlobPutResult) -> Result<(), Servi
 
 /// Add contents as a new file or as a new version of one, if the caller may. `version` is the ID that the version
 /// gets. The same transaction must have called [`add_blob`] before, because it locks the contents before any record.
-pub async fn add_contents(
+pub(crate) async fn add_contents(
     tx: &mut UserTx,
     new: NewContents,
     version: VersionUuid,
@@ -164,7 +164,7 @@ pub async fn add_contents(
 }
 
 /// What the server knows about an upload without reading the file.
-pub struct PublishedUpload<'a> {
+pub(crate) struct PublishedUpload<'a> {
     pub place: &'a UploadPlace,
     /// For a caller that cannot see the version.
     pub filename: String,
@@ -177,7 +177,7 @@ pub struct PublishedUpload<'a> {
 /// The file of an upload that has published this version. The title, description, time and person are those of the
 /// version, because whoever has only an upload link must not read what somebody wrote later. If the caller cannot see the
 /// version, such as an assistant that adds or replaces a sensitive file, they are those of the upload.
-pub async fn uploaded_file(
+pub(crate) async fn uploaded_file(
     tx: &mut UserTx,
     version: VersionUuid,
     upload: PublishedUpload<'_>,

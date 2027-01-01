@@ -11,8 +11,7 @@ pub mod options;
 mod tokens;
 
 pub use broker::{
-    AUTH_TX_TTL, AuthPruneCounts, ConsoleSessionError, OAuthState, OidcDiscoveryDoc,
-    OidcProbeSummary, SessionToEnd, SignInStart, WebSessionUser, decode_identity_id,
-    encode_identity_id, probe_oidc_provider_discovery_and_jwks,
+    AUTH_TX_TTL, AuthPruneCounts, ConsoleSessionError, OAuthState, SessionToEnd, SignInStart,
+    WebSessionUser, decode_identity_id, encode_identity_id,
 };
 pub use tokens::{AuthTxToken, CsrfToken, InviteToken, SessionToken};

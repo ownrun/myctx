@@ -1,5 +1,4 @@
 use myctx_caller::ServiceError;
-use myctx_database::from_sqlx;
 use myctx_types::blob::BlobError;
 use myctx_types::{
     AuditReasonError, MimeTypeError, RecordTextError, Sha256HexError, UploadFilenameError,
@@ -94,12 +93,6 @@ impl UploadError {
             message: message.into(),
             details: Some(details),
         }
-    }
-}
-
-impl From<sqlx::Error> for UploadError {
-    fn from(err: sqlx::Error) -> Self {
-        Self::App(from_sqlx(err))
     }
 }
 

@@ -4,9 +4,13 @@ mod auth;
 mod connected_accounts;
 mod errors;
 mod files;
+mod multipart_part;
+mod multipart_settle;
+mod multipart_start;
 mod search;
 mod self_check;
 mod transactions;
+mod transfers;
 
 use std::time::Duration;
 

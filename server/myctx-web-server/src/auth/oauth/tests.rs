@@ -5,7 +5,6 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use axum::routing::get;
 use axum::{Json, Router};
-use myctx_identity::options::ProviderOptions;
 use tokio::net::TcpListener;
 use tower::ServiceExt as _;
 
@@ -44,13 +43,9 @@ async fn check_protected_resource_metadata(suffix: &str, valid: bool) -> anyhow:
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let server = tokio::spawn(async move { axum::serve(listener, idp).await });
-    let options = test_oauth_options(
-        PUBLIC_BASE_URL,
-        vec![ProviderOptions {
-            internal_url: Some(format!("http://{addr}").parse()?),
-            ..test_provider("rauthy", base)?
-        }],
-    );
+    let mut provider = test_provider("rauthy", base)?;
+    provider.client.internal_url = Some(format!("http://{addr}").parse()?);
+    let options = test_oauth_options(PUBLIC_BASE_URL, vec![provider]);
     let mut http_options = test_options(&options);
     http_options.external_as.scopes_supported =
         scopes("openid context:read context:write vault:read vault:write offline_access");
