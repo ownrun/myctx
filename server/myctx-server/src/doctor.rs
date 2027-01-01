@@ -21,6 +21,18 @@ pub struct DoctorCheck {
     pub detail: String,
 }
 
+impl DoctorCheck {
+    /// An error shows all its causes.
+    fn new(index: u8, name: &'static str, result: Result<String>) -> Self {
+        Self {
+            index,
+            name,
+            passed: result.is_ok(),
+            detail: result.unwrap_or_else(|err| format!("{err:#}")),
+        }
+    }
+}
+
 /// Complete 5-point diagnostic report returned by `myctx doctor`.
 #[derive(Debug, Clone)]
 pub struct DoctorReport {
@@ -49,10 +61,8 @@ impl DoctorReport {
     }
 }
 
-/// Registration-aware guidance printed when zero enabled users exist in `mcp.users_ro`.
-/// Never recommends removed `bootstrap` commands, and never tells JIT-enabled deployments
-/// (`registration = "group" | "anyone"`) that manual pre-registration is required.
-pub fn format_zero_users_hint(config: &Config) -> &'static str {
+/// What to do if there are no enabled users. Nobody has to add them if a provider lets new people in.
+pub(crate) fn format_zero_users_hint(config: &Config) -> &'static str {
     let any_jit = config
         .auth
         .providers()
@@ -70,26 +80,22 @@ pub fn format_zero_users_hint(config: &Config) -> &'static str {
 pub async fn run_doctor() -> DoctorReport {
     let config = match Config::load_from_env() {
         Ok(cfg) => cfg,
-        Err(err) => return config_not_loaded(&err),
+        Err(err) => return config_not_loaded(err),
     };
 
     run_doctor_with_config(&config).await
 }
 
-fn config_not_loaded(err: &anyhow::Error) -> DoctorReport {
+fn config_not_loaded(err: anyhow::Error) -> DoctorReport {
+    let result = Err(err.context("failed to load configuration"));
     DoctorReport {
-        checks: vec![DoctorCheck {
-            index: 1,
-            name: "Config & secret files",
-            passed: false,
-            detail: format!("failed to load configuration: {err:#}"),
-        }],
+        checks: vec![DoctorCheck::new(1, "Config & secret files", result)],
     }
 }
 
 /// Run all 5 diagnostic checks against an already-loaded `Config`.
 /// Executes checks `[2]`..`[5]` even if an earlier check fails so operators see every issue at once.
-pub async fn run_doctor_with_config(config: &Config) -> DoctorReport {
+async fn run_doctor_with_config(config: &Config) -> DoctorReport {
     let mut checks = Vec::with_capacity(5);
 
     checks.push(check_config_and_secrets(config));
@@ -102,7 +108,7 @@ pub async fn run_doctor_with_config(config: &Config) -> DoctorReport {
 }
 
 /// `[1]` Validate required runtime secrets. The rights of their files were checked when they were read.
-pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
+fn check_config_and_secrets(config: &Config) -> DoctorCheck {
     let result = (|| -> Result<String> {
         let mut parts = Vec::new();
 
@@ -136,20 +142,7 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
         }
     })();
 
-    match result {
-        Ok(detail) => DoctorCheck {
-            index: 1,
-            name: "Config & secret files",
-            passed: true,
-            detail,
-        },
-        Err(err) => DoctorCheck {
-            index: 1,
-            name: "Config & secret files",
-            passed: false,
-            detail: format!("{err:#}"),
-        },
-    }
+    DoctorCheck::new(1, "Config & secret files", result)
 }
 
 /// `[2]` Connect to PostgreSQL with the same checks as at a start.
@@ -175,20 +168,7 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     }
     .await;
 
-    match result {
-        Ok(detail) => DoctorCheck {
-            index: 2,
-            name: "PostgreSQL pools & fail-closed RLS",
-            passed: true,
-            detail,
-        },
-        Err(err) => DoctorCheck {
-            index: 2,
-            name: "PostgreSQL pools & fail-closed RLS",
-            passed: false,
-            detail: format!("{err:#}"),
-        },
-    }
+    DoctorCheck::new(2, "PostgreSQL pools & fail-closed RLS", result)
 }
 
 /// `[3]` Strictly read-only verification of every configured blob store in `config.files.stores`.
@@ -254,23 +234,13 @@ pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
     #[cfg(unix)]
     failures.extend(overlap_failure(&local_roots));
 
-    if failures.is_empty() {
-        DoctorCheck {
-            index: 3,
-            name: "Blob stores",
-            passed: true,
-            detail: details.join(" | "),
-        }
+    let result = if failures.is_empty() {
+        Ok(details.join(" | "))
     } else {
-        let mut combined = failures;
-        combined.extend(details);
-        DoctorCheck {
-            index: 3,
-            name: "Blob stores",
-            passed: false,
-            detail: combined.join(" | "),
-        }
-    }
+        failures.extend(details);
+        Err(anyhow::anyhow!(failures.join(" | ")))
+    };
+    DoctorCheck::new(3, "Blob stores", result)
 }
 
 /// The text has all causes.
@@ -321,7 +291,7 @@ async fn check_encrypted_store(
 
 /// `[4]` Probe OIDC Discovery (`/.well-known/openid-configuration`) and JWKS (`EdDSA`/`ES256`/`RS256`)
 /// across all configured OIDC providers.
-pub async fn check_oidc_discovery_and_jwks(config: &Config) -> DoctorCheck {
+async fn check_oidc_discovery_and_jwks(config: &Config) -> DoctorCheck {
     let providers = oauth_options(config).providers;
     let mut details = Vec::with_capacity(providers.len());
     let mut failures = Vec::new();
@@ -346,25 +316,16 @@ pub async fn check_oidc_discovery_and_jwks(config: &Config) -> DoctorCheck {
             }
         }
     }
-    if failures.is_empty() {
-        DoctorCheck {
-            index: 4,
-            name: "OIDC Discovery & JWKS reachability",
-            passed: true,
-            detail: details.join(" | "),
-        }
+    let result = if failures.is_empty() {
+        Ok(details.join(" | "))
     } else {
-        DoctorCheck {
-            index: 4,
-            name: "OIDC Discovery & JWKS reachability",
-            passed: false,
-            detail: failures.join(" | "),
-        }
-    }
+        Err(anyhow::anyhow!(failures.join(" | ")))
+    };
+    DoctorCheck::new(4, "OIDC Discovery & JWKS reachability", result)
 }
 
 /// `[5]` Verify external-AS RFC 9728 resource server config, public URL, host/origins, and policy flags.
-pub fn check_external_as_sanity(config: &Config) -> DoctorCheck {
+fn check_external_as_sanity(config: &Config) -> DoctorCheck {
     let result = (|| -> Result<String> {
         let base = config.server.public_base_url_trimmed();
         let host = config.server.public_host()?;
@@ -400,20 +361,7 @@ pub fn check_external_as_sanity(config: &Config) -> DoctorCheck {
         ))
     })();
 
-    match result {
-        Ok(detail) => DoctorCheck {
-            index: 5,
-            name: "External AS & resource server sanity",
-            passed: true,
-            detail,
-        },
-        Err(err) => DoctorCheck {
-            index: 5,
-            name: "External AS & resource server sanity",
-            passed: false,
-            detail: format!("{err:#}"),
-        },
-    }
+    DoctorCheck::new(5, "External AS & resource server sanity", result)
 }
 
 #[cfg(test)]
@@ -654,7 +602,7 @@ blob_dir = "{}"
         ) else {
             anyhow::bail!("the entry is no host");
         };
-        let report = config_not_loaded(&err).format_report();
+        let report = config_not_loaded(err).format_report();
         assert!(
             report.contains("line 17, column 25: a host must be a name or an IP address"),
             "{report}"
@@ -694,7 +642,7 @@ blob_dir = "{}"
         let Err(err) = Config::from_toml_and_secrets(&toml, secrets) else {
             anyhow::bail!("these settings are wrong");
         };
-        let report = config_not_loaded(&err).format_report();
+        let report = config_not_loaded(err).format_report();
         assert!(report.contains(named), "{report}");
         assert!(!report.contains("made-up-secret"), "{report}");
         Ok(())

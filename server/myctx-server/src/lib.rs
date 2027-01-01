@@ -4,8 +4,9 @@
 //!
 //! `myctx` reads the command line and calls one function for each command. The rest is public only for tests.
 //!
-//! It opens the port and the connections to the database. It logs how the server starts and stops, and why a background
-//! job failed, because nobody waits for an answer there.
+//! It opens the port, the connections to the database and the file stores, and `myctx healthcheck` asks the running server
+//! over HTTP. It logs how the server starts and stops, and why a background job or `/readyz` failed, because nobody gets
+//! the reason as an answer there.
 
 mod app;
 mod connected_account_commands;
