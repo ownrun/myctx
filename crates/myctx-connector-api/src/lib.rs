@@ -4,7 +4,7 @@
 //!
 //! A [`Connector`] knows one kind of system, such as mailboxes. For each call it gets a [`Connection`]: the settings
 //! and the login of one connected account. What only some systems can do is a trait of its own, such as [`Items`],
-//! [`Threads`], [`FindsNew`] or [`Passwords`], and the connector says which of them it has. Only [`Moves`] and
+//! [`FindsNew`] or [`Passwords`], and the connector says which of them it has. Only [`Moves`] and
 //! [`SavesDrafts`] change something in the other system.
 //!
 //! A connector never gets a text that we saved, and it saves nothing in myctx itself. An item becomes a document
@@ -21,7 +21,6 @@ mod moves;
 mod news;
 mod passwords;
 mod settings;
-mod thread;
 
 pub use connection::{Connection, Limits};
 pub use connector::{Connector, Tested, Wording};
@@ -40,4 +39,3 @@ pub use passwords::{
     RevealedSecret, SecretInfo, SignIn, Started, WantedSecret,
 };
 pub use settings::{MAX_TAGS, Settings};
-pub use thread::{Thread, ThreadMessage, Threads};

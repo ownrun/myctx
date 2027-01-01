@@ -10,7 +10,6 @@ use crate::moves::Moves;
 use crate::news::FindsNew;
 use crate::passwords::Passwords;
 use crate::settings::Settings;
-use crate::thread::Threads;
 
 /// One system that a person can connect to, such as a mailbox.
 ///
@@ -60,11 +59,6 @@ pub trait Connector: Send + Sync {
 
     /// If it is a password manager.
     fn passwords(&self) -> Option<&dyn Passwords> {
-        None
-    }
-
-    /// If its items can belong to a conversation that somebody can read as a whole.
-    fn threads(&self) -> Option<&dyn Threads> {
         None
     }
 

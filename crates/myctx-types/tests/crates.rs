@@ -454,7 +454,14 @@ fn topics_use_only_those_before_them() -> Result<()> {
     })
 }
 
-/// What all systems share must not know a single one of them. That belongs into the crate of the system.
+/// The files that may name mailboxes, for what nothing else can do. Decision 0021 says which actions these are.
+const KNOW_MAILBOXES: [&str; 2] = [
+    "crates/myctx-connector-host/src/connectors.rs",
+    "crates/myctx-connector-host/src/sync/thread.rs",
+];
+
+/// What all systems share must not know a single one of them, except mailboxes in the files above. That belongs into the crate
+/// of the system.
 #[test]
 fn shared_connector_code_names_no_system() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -467,7 +474,8 @@ fn shared_connector_code_names_no_system() -> Result<()> {
     let named = sources
         .iter()
         .map(|file| {
-            let names = systems_in(&fs::read_to_string(file)?);
+            let knows_mailboxes = KNOW_MAILBOXES.iter().any(|known| file.ends_with(known));
+            let names = systems_in(&fs::read_to_string(file)?, knows_mailboxes);
             Ok(names.map(|name| format!("{} names {name}", file.display())))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -477,24 +485,27 @@ fn shared_connector_code_names_no_system() -> Result<()> {
 }
 
 /// The first system that the code names, except in comments and tests.
-fn systems_in(source: &str) -> Option<&'static str> {
+fn systems_in(source: &str, knows_mailboxes: bool) -> Option<&'static str> {
     let code: String = without_tests(source)
         .lines()
         .filter(|line| !line.trim_start().starts_with("//"))
         .flat_map(|line| [line, "\n"])
         .collect::<String>()
         .to_lowercase();
+    // Mail, but without that name in it.
+    let of_mail = [
+        "mailbox",
+        "mailsettings",
+        "maillogin",
+        "mailpassword",
+        "senderrule",
+        ".mail(",
+    ];
     ConnectorKind::VARIANTS
         .iter()
+        .filter(|kind| !(knows_mailboxes && **kind == ConnectorKind::Imap))
         .map(|kind| kind.as_str())
-        // Mail, but without that name in it.
-        .chain([
-            "mailbox",
-            "mailsettings",
-            "maillogin",
-            "mailpassword",
-            "senderrule",
-        ])
+        .chain(of_mail.into_iter().filter(|_| !knows_mailboxes))
         .find(|name| code.contains(name))
 }
 
@@ -503,11 +514,12 @@ fn systems_in(source: &str) -> Option<&'static str> {
 #[case::settings("fn a(settings: &PaperlessSettings) {}", Some("paperless"))]
 #[case::login("use myctx_types::{MailLogin, SyncPart};", Some("maillogin"))]
 #[case::text("\"The mailbox changed.\"", Some("mailbox"))]
+#[case::call("self.systems.mail(kind).is_some()", Some(".mail("))]
 #[case::comment("    // Such as Bitwarden\nfn a() {}", None)]
 #[case::in_tests("#[cfg(test)]\nmod tests {\n    use a::MailboxImap;\n}", None)]
 #[case::none("fn a(kind: ConnectorKind) {}", None)]
 fn names_of_systems_are_found(#[case] code: &str, #[case] expected: Option<&str>) {
-    assert_eq!(systems_in(code), expected);
+    assert_eq!(systems_in(code, false), expected);
 }
 
 fn example(name: &str) -> FoundCrate {
@@ -721,4 +733,16 @@ fn tests_are_left_out(#[case] code: &str, #[case] expected: &str) {
 fn items_that_give_the_database_are_found(#[case] code: &str, #[case] expected: bool) {
     let found = gives_database(&without_tests(code));
     assert_eq!(!found.is_empty(), expected, "{found:?}");
+}
+
+#[test]
+fn only_mailboxes_have_an_exception() {
+    assert_eq!(
+        systems_in("myctx_connector_imap::MailConnector", true),
+        None
+    );
+    assert_eq!(
+        systems_in("ConnectorKind::Paperless", true),
+        Some("paperless")
+    );
 }

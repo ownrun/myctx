@@ -1,3 +1,5 @@
+pub(crate) mod thread;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -6,7 +8,7 @@ use myctx_connector_api::{
     Asked, Connection, Connector, ConnectorError, Draft, Failure, FileInfo, FindsNew, Found,
     ItemRef, Items, Login, MailToFind, MailToMove, Moved, Moves, NewItem, News, Page, PlannedMove,
     PreparedDraft, Preview, Query, ReadyMail, Reason, SavedDraft, SavesDrafts, Settings, Tested,
-    Thread, ThreadMessage, Threads, Wish, Wording, WrittenMail,
+    Wish, Wording, WrittenMail,
 };
 use myctx_email::{Email, Headers};
 use myctx_types::{
@@ -18,7 +20,7 @@ use serde_json::{Map, Value};
 use tokio::time::Instant;
 
 use crate::client::ImapTransport;
-use crate::conversation::FoundConversation;
+use crate::connector::thread::thread_message;
 use crate::drafts::{DraftPlace, write};
 use crate::email::{
     EmailSource, Files, Mail, compute_external_key, keys_of_message, list_files,
@@ -30,7 +32,6 @@ use crate::login::validate;
 use crate::moves::{FindToMove, MailMove, MailMoved, MovableMail, WantedMail};
 use crate::place::{ImapMessageFetchRef, ImapUid, ImapUidValidity};
 use crate::search::ImapSearchRequest;
-use crate::session::FoundMail;
 use crate::settings::{ImapCursor, settings_of, validate_and_normalize};
 
 static WORDING: Wording = Wording {
@@ -140,10 +141,6 @@ impl Connector for MailConnector {
         login.username = username.to_owned();
         validate(&login)?;
         Login::of(&login)
-    }
-
-    fn threads(&self) -> Option<&dyn Threads> {
-        Some(self)
     }
 
     fn saves_drafts(&self) -> Option<&dyn SavesDrafts> {
@@ -380,34 +377,6 @@ impl Items for MailConnector {
         Ok(Some(
             ExternalKey::try_new(key).context("the import key of a mail is wrong")?,
         ))
-    }
-}
-
-impl Threads for MailConnector {
-    fn thread<'a>(
-        &'a self,
-        connection: &'a Connection<'a>,
-        item: &'a ItemRef,
-        time: Duration,
-    ) -> BoxFuture<'a, Result<Thread, ConnectorError>> {
-        Box::pin(async move {
-            let (settings, login) = open(connection)?;
-            let limits = connection.limits;
-            let asked = item.read()?;
-            let found = self
-                .transport
-                .find_conversation(
-                    &settings,
-                    &login,
-                    &asked,
-                    limits.max_item_bytes,
-                    time,
-                    &limits.allowed_private_hosts,
-                )
-                .await?;
-            let (id, max_file_bytes) = (connection.id, limits.max_file_bytes);
-            parse_apart(move || read_thread(id, &asked, found, max_file_bytes)).await
-        })
     }
 }
 
@@ -716,63 +685,6 @@ async fn parse_apart<T: Send + 'static>(
     tokio::task::spawn_blocking(parse)
         .await
         .map_err(|err| anyhow::anyhow!("email parser task failed: {err}"))?
-}
-
-fn read_thread(
-    connected_account: ConnectedAccountUuid,
-    asked: &ImapMessageFetchRef,
-    found: FoundConversation,
-    max_file_bytes: u64,
-) -> Result<Thread, ConnectorError> {
-    let count = found.mails.len();
-    let messages = found.mails.into_iter().rev().filter_map(|mail| {
-        let is_asked = mail.place == *asked;
-        match thread_message(connected_account, mail, max_file_bytes).transpose() {
-            None if is_asked => Some(Err(ConnectorError::Invalid(
-                "This mail has no ID, and its text could not be read together with the others, so myctx cannot check it. Open it alone."
-                    .to_owned(),
-            ))),
-            message => message,
-        }
-    });
-    let messages = messages.collect::<Result<Vec<_>, _>>()?;
-    Ok(Thread {
-        complete: found.complete
-            && messages.len() == count
-            && messages.iter().all(|one| one.has_text),
-        messages,
-    })
-}
-
-/// `None` without an ID and a text. Its key needs one of them, so nobody can say if it is saved as sensitive or deleted.
-fn thread_message(
-    connected_account: ConnectedAccountUuid,
-    found: FoundMail,
-    max_file_bytes: u64,
-) -> Result<Option<ThreadMessage>, ConnectorError> {
-    let email = found.raw.as_deref().and_then(Email::parse);
-    let (mail, files) = match &email {
-        Some(email) => (
-            Mail::of(email, &Files::No, max_file_bytes)?,
-            list_files(email, max_file_bytes),
-        ),
-        None => (
-            Mail::without_text(Headers::parse(&found.raw_headers)),
-            Vec::new(),
-        ),
-    };
-    if email.is_none() && mail.head.message_id.is_none() {
-        return Ok(None);
-    }
-    let preview = preview_of(connected_account, &found.place.folder, mail, files)?;
-    Ok(Some(ThreadMessage {
-        item: ItemRef::of(&MailItem::new(
-            found.place,
-            preview.message_id.is_some().then_some(&preview.key),
-        ))?,
-        has_text: email.is_some(),
-        preview,
-    }))
 }
 
 fn preview_of(
