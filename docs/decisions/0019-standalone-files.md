@@ -333,7 +333,7 @@ flowchart LR
 - **Pages and chunks point to a version, and have no version of their own.** So a result always comes from exactly one
   version, and an old chunk cannot be taken for a new one.
 - **A chunk is a fixed number of characters**, and starts a little before the end of the one before
-  it, so a sentence at the edge is not lost. The [indexer](../../server/myctx-search/src/embeddings/index.rs)
+  it, so a sentence at the edge is not lost. The [indexer](../../crates/myctx-search/src/embeddings/index.rs)
   sets both sizes. For a document, the title goes to the model with each chunk. The row keeps only the positions
   and the vector, not the text.
 - Chunks are made from the text and can be made again at any time. Nobody edits them.

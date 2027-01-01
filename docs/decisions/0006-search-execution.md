@@ -174,7 +174,7 @@ flowchart TD
 | Overlap | At least the longest search, so every phrase is whole in one part | None. The search takes the blocks on both sides too | A little, so a sentence at the border is not lost |
 | Title and tags | Only in the first part | - | The title goes to the model with each chunk |
 | Made by | The save | The save | The [queued worker](#25-when-changes-become-searchable) |
-| Sizes | [`index_text`](../../crates/myctx-schema/sql/rules/11_search.sql) | [`make_preview_passages`](../../crates/myctx-schema/sql/rules/11_search.sql) | [Indexer](../../server/myctx-search/src/embeddings/index.rs) |
+| Sizes | [`index_text`](../../crates/myctx-schema/sql/rules/11_search.sql) | [`make_preview_passages`](../../crates/myctx-schema/sql/rules/11_search.sql) | [Indexer](../../crates/myctx-search/src/embeddings/index.rs) |
 
 **All parts together are one result.** Most texts have one part, and rank as
 if there were no parts.

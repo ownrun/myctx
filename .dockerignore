@@ -2,9 +2,9 @@
 target
 crates/myctx-blobs/tests
 crates/myctx-schema/tests
+crates/myctx-search/tests
 server/myctx-api-tests/tests
 server/myctx-transfers/tests
-server/myctx-search/tests
 server/myctx-connector-host/tests
 server/myctx/tests
 server/myctx-admin/tests

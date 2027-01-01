@@ -15,6 +15,7 @@ members = [
   "crates/myctx-s3",
   "crates/myctx-schema",
   "crates/myctx-sealing",
+  "crates/myctx-search",
   "crates/myctx-secret",
   "crates/myctx-test-database",
   "domain/myctx-console-api",
@@ -30,7 +31,6 @@ members = [
   "server/myctx-connector-imap",
   "server/myctx-identity",
   "server/myctx-mcp",
-  "server/myctx-search",
   "server/myctx-server",
   "server/myctx-test-basics",
   "server/myctx-test-server",
@@ -113,7 +113,7 @@ myctx-pinned-dir = { path = "crates/myctx-pinned-dir" }
 myctx-s3 = { path = "crates/myctx-s3" }
 myctx-schema = { path = "crates/myctx-schema" }
 myctx-sealing = { path = "crates/myctx-sealing" }
-myctx-search = { path = "server/myctx-search" }
+myctx-search = { path = "crates/myctx-search" }
 myctx-secret = { path = "crates/myctx-secret" }
 myctx-server = { path = "server/myctx-server" }
 myctx-test-basics = { path = "server/myctx-test-basics" }
