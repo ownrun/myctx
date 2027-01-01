@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use axum::{Json, Router, routing::post};
+use axum::{Json, Router, http::StatusCode, routing::post};
 use myctx_embeddings::{EmbeddingDimensions, EmbeddingProvider, Endpoint, ModelName};
 use myctx_search::embeddings::run_indexer;
 use myctx_search::options::SearchOptions;
@@ -343,6 +343,137 @@ pub async fn long_text(env: &StoreFixture) -> Result<()> {
         .collect();
     assert_eq!(chunks, expected);
     assert_eq!(body.len(), CHUNKS * 1440 + 160);
+    Ok(())
+}
+
+async fn local_model() -> Result<(TcpListener, EmbeddingProvider)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let provider = EmbeddingProvider::OpenAiCompatible {
+        endpoint: Endpoint::trusted_local(
+            format!("http://{}/embeddings", listener.local_addr()?).parse()?,
+        )?,
+        model: ModelName::try_new("fixture")?,
+        dimensions: EmbeddingDimensions::try_new(3)?,
+        token: None,
+    };
+    Ok((listener, provider))
+}
+
+/// Run the worker with the model of `app`, until the query `done` says true.
+async fn index_until(
+    env: &StoreFixture,
+    (listener, provider): (TcpListener, EmbeddingProvider),
+    app: Router,
+    done: &'static str,
+) -> Result<()> {
+    let (_shutdown, stop) = watch::channel(false);
+    let worker = run_indexer(
+        SearchOptions {
+            profiles: [("default".parse()?, provider)].into(),
+            ..Default::default()
+        },
+        env.pools.clone(),
+        Duration::from_secs(2),
+        stop,
+    );
+    let finished = async {
+        while !sqlx::query_scalar::<_, bool>(done)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        result = tokio::time::timeout(Duration::from_secs(30), finished) => {
+            result.context("the worker did not get that far")?
+        }
+        () = worker => anyhow::bail!("indexer stopped early"),
+        result = axum::serve(listener, app).into_future() => {
+            result?;
+            anyhow::bail!("fixture encoder stopped")
+        }
+    }
+}
+
+/// Somebody saves another text while the model works on the old one.
+pub async fn edited_text(env: &StoreFixture) -> Result<()> {
+    let db = &env.ephemeral_admin_pool;
+    enroll_embeddings(db, env.alice_id.as_uuid()).await?;
+    // Two chunks. The new text has one.
+    let doc = env.add_document("Draft", &"old ".repeat(600)).await?;
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new().route(
+        "/embeddings",
+        post({
+            let (sent, db, alice) = (sent.clone(), db.clone(), env.alice_id);
+            move |Json(body): Json<Value>| async move {
+                let texts: Vec<String> =
+                    serde_json::from_value(body["input"].clone()).map_err(|e| e.to_string())?;
+                let data: Vec<_> = (0..texts.len())
+                    .map(|index| json!({"index": index, "embedding": [1, 0, 0]}))
+                    .collect();
+                if sent.lock().await.is_empty() {
+                    edit(&db, alice, doc).await.map_err(|e| e.to_string())?;
+                }
+                sent.lock().await.push(texts);
+                Ok::<_, String>(Json(json!({ "data": data })))
+            }
+        }),
+    );
+    let done = "SELECT EXISTS (SELECT FROM context.record_chunks) AND NOT EXISTS (SELECT FROM context.embedding_work)";
+    index_until(env, local_model().await?, app, done).await?;
+
+    let sent: Vec<usize> = sent.lock().await.iter().map(Vec::len).collect();
+    assert_eq!(sent, [2, 1], "the old text, then the new one");
+    let chunks: Vec<(i32, i32, i32)> = sqlx::query_as(
+        "SELECT chunk_no, start_char, end_char FROM context.record_chunks WHERE record_id = $1",
+    )
+    .bind(doc)
+    .fetch_all(db)
+    .await?;
+    assert_eq!(chunks, [(0, 0, 3)]);
+    Ok(())
+}
+
+async fn edit(db: &PgPool, user: UserId, doc: Uuid) -> Result<()> {
+    let mut tx = begin_as(db, user, EffectiveScopes::console_full().for_background()).await?;
+    sqlx::query("SELECT context.save_record($1, 1, NULL, NULL, p_body => 'new')")
+        .bind(doc)
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx.commit().await?)
+}
+
+/// The record waits a minute without a claim, and the owner can see the failure.
+pub async fn failing_model(env: &StoreFixture) -> Result<()> {
+    let db = &env.ephemeral_admin_pool;
+    enroll_embeddings(db, env.alice_id.as_uuid()).await?;
+    let (listener, provider) = local_model().await?;
+    sqlx::query(
+        "INSERT INTO context.embedding_models (name, model, dimensions, trusted_local, state)
+         VALUES ('default', $1, 3, true, 'active')",
+    )
+    .bind(provider.model_key()?.as_str())
+    .execute(db)
+    .await?;
+    env.add_document("Notes", "text").await?;
+    let app = Router::new().route(
+        "/embeddings",
+        post(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+    );
+    let done = "SELECT failed_passes > 0 FROM context.embedding_models";
+    index_until(env, (listener, provider), app, done).await?;
+
+    let (failed, unclaimed, later, saved): (i64, bool, bool, bool) = sqlx::query_as(
+        "SELECT m.failed_passes, w.lease IS NULL, w.ready_at > now() + interval '30 seconds',
+                EXISTS (SELECT FROM context.record_chunks)
+         FROM context.embedding_models m, context.embedding_work w",
+    )
+    .fetch_one(db)
+    .await?;
+    assert_eq!((failed, unclaimed, later, saved), (1, true, true, false));
     Ok(())
 }
 

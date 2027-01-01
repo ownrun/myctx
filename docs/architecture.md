@@ -171,7 +171,7 @@ flowchart LR
 
 ### 5.2 Search by words
 
-The [keyword query](../server/myctx-search/src/search_documents.sql) returns
+The [keyword query](../crates/myctx-database/src/search/search_documents.sql) returns
 documents and files as results of their own. An assistant finds each record by title,
 prefix and tags, and by its text only if it may read it. [Decision 0006](decisions/0006-search-execution.md)
 explains [what can match](decisions/0006-search-execution.md#21-what-can-match)
@@ -208,7 +208,7 @@ explains what the encoder receives and how PostgreSQL checks access again
 before scoring. The [indexing lifecycle](decisions/0006-search-execution.md#25-when-changes-become-searchable)
 explains why a title can match before its vectors are ready.
 
-In hybrid mode both clients use the same [candidate limit](../server/myctx-search/src/documents.rs).
+In hybrid mode both clients use the same [candidate limit](../crates/myctx-database/src/search/documents.rs).
 The application combines the two rankings by
 [reciprocal rank fusion](../server/myctx-search/src/embeddings/mod.rs).
 An exact normalized title gets an extra first-place contribution so it

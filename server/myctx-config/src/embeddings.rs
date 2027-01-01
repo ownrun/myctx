@@ -50,7 +50,7 @@ enum RawProvider {
         model: String,
         dimensions: usize,
         token: Option<SecretSetting>,
-        /// It may get protected texts.
+        /// It keeps all texts on this machine.
         #[serde(default)]
         trusted_local: bool,
     },
