@@ -31,7 +31,7 @@ pub enum SeesNoAccounts {
     Unidentified,
 }
 
-pub async fn my_accounts_in_tx(tx: &mut UserTx) -> Result<Vec<MyAccount>, ServiceError> {
+pub(crate) async fn my_accounts_in_tx(tx: &mut UserTx) -> Result<Vec<MyAccount>, ServiceError> {
     sqlx::query("SELECT id, name, kind, access FROM context.my_accounts()")
         .fetch_all(&mut **tx)
         .await

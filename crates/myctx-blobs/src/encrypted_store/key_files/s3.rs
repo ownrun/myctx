@@ -127,12 +127,12 @@ impl KeyFiles for S3KeyFiles {
             // A provider may ignore the condition of the request below without an error. The condition
             // stays, because only it stops two commands that run at the same time.
             self.refuse_existing(&key, &location).await?;
-            let out = match self
+            let etag = match self
                 .client
-                .put_object(&key, payload.clone(), PutCondition::IfNoneMatchStar)
+                .put_object(&key, payload.clone(), PutCondition::IfAbsent)
                 .await
             {
-                Ok(out) => out,
+                Ok(etag) => etag,
                 Err(err) if err.is_precondition_failed() => {
                     return Err(KeyStoreError::Exists(location));
                 }
@@ -147,13 +147,13 @@ impl KeyFiles for S3KeyFiles {
                     // Again, because the refused request can have taken long.
                     self.refuse_existing(&key, &location).await?;
                     self.client
-                        .put_object(&key, payload, PutCondition::None)
+                        .put_object(&key, payload, PutCondition::Always)
                         .await
                         .map_err(failed("creating", &location))?
                 }
                 Err(err) => return Err(failed("creating", &location)(err)),
             };
-            Ok(KeyFileVersion::S3Etag(Some(out.etag)))
+            Ok(KeyFileVersion::S3Etag(Some(etag)))
         })
     }
 
@@ -171,16 +171,16 @@ impl KeyFiles for S3KeyFiles {
             let KeyFileVersion::S3Etag(Some(expected_etag)) = expected else {
                 return Err(KeyStoreError::UnknownVersion(location));
             };
-            let out = match self
+            let etag = match self
                 .client
                 .put_object(
                     &key,
                     payload.clone(),
-                    PutCondition::IfMatch(expected_etag.clone()),
+                    PutCondition::IfUnchanged(expected_etag.clone()),
                 )
                 .await
             {
-                Ok(out) => out,
+                Ok(etag) => etag,
                 Err(S3Error::NotFound { .. }) => return Err(KeyStoreError::Missing(location)),
                 Err(err) if err.is_precondition_failed() => {
                     return Err(KeyStoreError::Changed(location));
@@ -208,13 +208,13 @@ impl KeyFiles for S3KeyFiles {
                         return Err(KeyStoreError::Changed(location));
                     }
                     self.client
-                        .put_object(&key, payload, PutCondition::None)
+                        .put_object(&key, payload, PutCondition::Always)
                         .await
                         .map_err(failed("replacing", &location))?
                 }
                 Err(err) => return Err(failed("replacing", &location)(err)),
             };
-            Ok(KeyFileVersion::S3Etag(Some(out.etag)))
+            Ok(KeyFileVersion::S3Etag(Some(etag)))
         })
     }
 
@@ -298,7 +298,7 @@ mod tests {
             mock.set_reject_conditional_put(refuses_conditions);
             let missing = key_files.read(gen_id).await;
             assert!(matches!(missing, Err(KeyStoreError::Missing(_))));
-            let other_version = KeyFileVersion::S3Etag(Some("\"stale\"".to_string()));
+            let other_version = KeyFileVersion::S3Etag(Some("stale".parse()?));
             let missing = key_files
                 .replace_if_unchanged(gen_id, &other_version, b"stale")
                 .await;

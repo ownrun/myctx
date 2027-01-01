@@ -14,8 +14,8 @@ use myctx_blobs::maintenance::{
     NewKeyCheck, RecoverBlobFromFileOptions, init_keys, recover_blob_from_file, rewrap_keys,
 };
 use myctx_blobs::{BlobStore, EncryptedStore, S3EncryptedBlobStore};
+use myctx_config::Config;
 use myctx_config::stores;
-use myctx_config::{Config, StoreSecrets};
 use myctx_database::Database;
 use myctx_identity::OAuthState;
 use myctx_server::check_blob_stores;
@@ -26,7 +26,7 @@ use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body,
     default_test_runtime_secrets, mint_web_cookie,
 };
-use myctx_test_stores::{MockS3Server, test_s3_credentials};
+use myctx_test_stores::MockS3Server;
 use myctx_transfers::FilesState;
 use myctx_types::{BlobRef, GenerationId, Sha256Hex, StoreName};
 use serde_json::{Value, json};
@@ -85,6 +85,8 @@ default_store = "myb2"
 
 [files.stores.myb2]
 type = "s3"
+access_key_id = "{access_key}"
+secret_access_key = "{secret_key}"
 endpoint = "{endpoint}"
 region = "us-east-1"
 bucket = "{bucket}"
@@ -100,14 +102,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         endpoint = mock_s3.endpoint(),
         bucket = mock_s3.bucket(),
     );
-    let bootstrap_bundle =
-        Config::from_toml_for_encrypted_keys_init_with_env(&bootstrap_toml, &store_name, |var| {
-            match var {
-                "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some(access_key.to_string()),
-                "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some(secret_key.to_string()),
-                _ => None,
-            }
-        })?;
+    let bootstrap_bundle = Config::from_toml_for_encrypted_keys_init(&bootstrap_toml, &store_name)?;
 
     let parsed_id1 = AgeIdentities::parse(
         &id1.to_string().expose_secret().into(),
@@ -190,16 +185,10 @@ recipients = ["{pub1}", "{pub_recovery}"]
     // 3. Verify remote-only S3 config starts with ZERO local `blob_dir`
     // ------------------------------------------------------------------------
     let build_s3_secrets = |identities: &AgeIdentities| {
-        let mut store_secrets = HashMap::new();
-        store_secrets.insert(
-            store_name.clone(),
-            StoreSecrets {
-                s3: Some(test_s3_credentials(access_key, secret_key)),
-                identities: Some(identities.clone()),
-            },
-        );
+        let mut store_identities = HashMap::new();
+        store_identities.insert(store_name.clone(), identities.clone());
         let mut secrets = default_test_runtime_secrets(env.proxy_url.clone(), HashMap::new());
-        secrets.store_secrets = store_secrets;
+        secrets.store_identities = store_identities;
         secrets
     };
 
@@ -227,6 +216,8 @@ default_store = "myb2"
 
 [files.stores.myb2]
 type = "s3"
+access_key_id = "{access_key}"
+secret_access_key = "{secret_key}"
 endpoint = "{endpoint}"
 region = "us-east-1"
 bucket = "{bucket}"
@@ -309,6 +300,8 @@ blob_dir = "{blob_dir}"
 
 [files.stores.myb2]
 type = "s3"
+access_key_id = "{access_key}"
+secret_access_key = "{secret_key}"
 endpoint = "{endpoint}"
 region = "us-east-1"
 bucket = "{bucket}"
@@ -899,8 +892,6 @@ recipients = [{recipients_toml}]
     let rewrap_bundle =
         Config::from_toml_for_encrypted_cli_with_env(&dual_toml_v2, &store_name, true, |var| {
             match var {
-                "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some(access_key.to_string()),
-                "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some(secret_key.to_string()),
                 "MYCTX_STORE_MYB2_IDENTITIES" => Some(both_ids.clone()),
                 _ => None,
             }
@@ -921,17 +912,12 @@ recipients = [{recipients_toml}]
 
     // Reopen `S3EncryptedBlobStore` with ONLY `id2` -> reads existing blobs seamlessly!
     let s3_cfg_v2 = Config::from_toml_and_secrets(&dual_toml_v2, build_s3_secrets(&keys2))?;
-    let options_v2 = stores::s3_store(
-        s3_cfg_v2
-            .files
-            .s3_store(&store_name)
-            .context("missing myb2 s3 store")?,
-        &s3_cfg_v2.files,
-    )?;
-    let creds_v2 = s3_cfg_v2
-        .secrets
-        .s3_credentials(&store_name)
-        .context("missing myb2 creds")?;
+    let settings_v2 = s3_cfg_v2
+        .files
+        .s3_store(&store_name)
+        .context("missing myb2 s3 store")?;
+    let options_v2 = stores::s3_store(settings_v2, &s3_cfg_v2.files)?;
+    let creds_v2 = &settings_v2.credentials;
     let s3_store_v2 =
         S3EncryptedBlobStore::open(store_name.clone(), options_v2.clone(), creds_v2, &keys2)
             .await?;

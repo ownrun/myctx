@@ -29,7 +29,7 @@ pub use answers::CompletedPart;
 pub use byte_range::ByteRange;
 pub use client::S3Client;
 pub use error::S3Error;
-pub use etag::PutCondition;
+pub use etag::{ETag, PutCondition};
 pub use multipart_object_writer::{MultipartObjectWriter, MultipartObjectWriterError};
 pub use options::{
     S3AccessKeyId, S3Connection, S3Credentials, S3Limits, S3SecretAccessKey, S3SessionToken,
