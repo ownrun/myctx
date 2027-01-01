@@ -425,6 +425,7 @@ fn a_login_shows_no_secret() {
 #[case::hidden("alice@exam\u{200b}ple.com", false)]
 #[case::looks_like_another("\u{0430}lice@example.com", false)]
 #[case::quoted("\"alice\"@example.com", false)]
+#[case::encoded("=?utf-8?q?bob?=@example.com", false)]
 #[case::no_domain("alice@", false)]
 #[case::no_name("@example.com", false)]
 #[case::only_a_name("alice", false)]
@@ -443,6 +444,8 @@ fn an_address_of_a_mail_is_only_an_address(#[case] text: &str, #[case] allowed: 
 #[case::a_new_header("Hello\r\nBcc: bob@example.com", None)]
 #[case::one_sign("Hello\nthere", None)]
 #[case::turned_around("Hello \u{202e}there", None)]
+#[case::encoded("=?utf-8?q?Hello?=", None)]
+#[case::encoded_after_noise("=\u{200b}?utf-8?q?Hello?=", None)]
 #[case::nothing(" ", None)]
 fn a_subject_of_a_mail_is_one_line(#[case] text: &str, #[case] expected: Option<&str>) {
     let subject = MailSubject::try_new(text).ok();

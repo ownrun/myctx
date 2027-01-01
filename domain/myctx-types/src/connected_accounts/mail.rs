@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use myctx_hidden_text::without_noise;
+use myctx_hidden_text::{first_hidden, without_noise};
 use myctx_secret::SecretText;
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
@@ -8,9 +8,12 @@ use zeroize::ZeroizeOnDrop;
 
 use crate::connected_accounts::{ImapFolder, ImapTlsMode, SyncMode};
 
+/// Mail programs read what follows as encoded text, and would show something else than we do.
+const ENCODED: &str = "=?";
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "An address must be only the address, such as alice@example.com: ASCII, without a name, and with at most {} characters.",
+    "An address must be only the address, such as alice@example.com: ASCII, without a name and without `=?`, and with at most {} characters.",
     MailAddress::MAX_CHARS
 )]
 pub struct MailAddressError;
@@ -34,6 +37,7 @@ impl MailAddress {
                     && !name.is_empty()
                     && !domain.is_empty()
                     && name.bytes().all(in_name)
+                    && !name.contains(ENCODED)
                     && domain.bytes().all(in_domain) =>
             {
                 Ok(())
@@ -43,7 +47,12 @@ impl MailAddress {
     }
 }
 
-name_validator!(MailSubject, MailSubjectError, "subject of a mail");
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "The subject of a mail must be one line of 1 to {} characters, without hidden characters and without `=?`.",
+    MailSubject::MAX_CHARS
+)]
+pub struct MailSubjectError;
 
 /// The subject of a new mail, on one line.
 #[nutype(
@@ -55,6 +64,15 @@ pub struct MailSubject(String);
 
 impl MailSubject {
     const MAX_CHARS: usize = 500;
+
+    fn validate(s: &str) -> Result<(), MailSubjectError> {
+        let allowed = !s.is_empty()
+            && s.chars().count() <= Self::MAX_CHARS
+            && !s.chars().any(char::is_control)
+            && first_hidden(s).is_none()
+            && !s.contains(ENCODED);
+        allowed.then_some(()).ok_or(MailSubjectError)
+    }
 }
 
 /// The settings of one mailbox, without its login. They are saved as JSON, so the names of the fields must stay.

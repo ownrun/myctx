@@ -321,7 +321,7 @@ The rules for reading count here and for `save_mail_draft` too: a mail that is i
 - `from` is the username of the account. It is missing if that is no address, and the mail program then fills it in.
 - `result` is `done`, `failed` or `unknown`. After `unknown` the draft can be there, and the person looks into the drafts first. A call that is repeated saves one more draft.
 
-A draft is plain text without attachments. A line break in an address or subject is refused, because it could add a header. Hidden characters are refused there and in the text.
+A draft is plain text without attachments. A line break in an address or subject is refused, because it could add a header. So is `=?`, because mail programs would show something else. Hidden characters are refused there and in the text.
 If the mail server does not say which folder is for drafts, nothing is saved and the answer says why. An answer has the ID of the other mail and those of its conversation, so that mail programs show it there.
 
 <a name="connected-accounts"></a>
