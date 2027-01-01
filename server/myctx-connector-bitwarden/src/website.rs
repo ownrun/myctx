@@ -33,8 +33,8 @@ fn without_scheme(raw: &str) -> Option<Url> {
         Host::Ipv6(_) => true,
     };
     // An `@` is more likely from an email address or a password.
-    let has_user = !url.username().is_empty() || url.password().is_some();
-    (is_host && !has_user).then_some(url)
+    let host = raw.split(['/', '\\', '?', '#']).next()?;
+    (is_host && !host.contains('@')).then_some(url)
 }
 
 #[cfg(test)]
@@ -58,6 +58,7 @@ mod tests {
     )]
     #[case("iosapp://com.example.shop/SECRET", "iosapp://com.example.shop")]
     #[case("192.0.2.10:8080/SECRET", "https://192.0.2.10:8080")]
+    #[case("example.com/@alice", "https://example.com")]
     #[case("[2001:db8::1]:8080", "https://[2001:db8::1]:8080")]
     #[case("http://localhost:8080", "http://localhost:8080")]
     fn keeps_only_scheme_host_and_port(#[case] raw: &str, #[case] expected: &str) {
@@ -78,6 +79,7 @@ mod tests {
     #[case("alice:12345")]
     #[case("12345678")]
     #[case("3221225994/192.0.2.10")]
+    #[case("@SECRET.word")]
     #[case("word@SECRET.word")]
     #[case(":word@SECRET.word")]
     #[case("mailto:alice@example.com")]
