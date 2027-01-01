@@ -6,10 +6,6 @@ use jiff::civil::Date;
 use myctx_connector_api::ConnectorError;
 use myctx_types::{ImapFolder, ImapUid, ImapUidValidity};
 
-pub(crate) const MAX_SEARCH_LIMIT: usize = 50;
-
-pub(crate) const DEFAULT_SEARCH_LIMIT: usize = 15;
-
 const MAX_SEARCH_TERM_CHARS: usize = 500;
 
 /// Read-only on-demand IMAP search criteria.
@@ -27,7 +23,7 @@ pub struct ImapSearchRequest {
     pub before: Option<Date>,
     /// Only messages with a lower UID, to go on after a page. Pages are cut by UID, not by date.
     pub before_uid: Option<ImapUid>,
-    /// Maximum newest matching messages to return (`1..=50`, default `15`).
+    /// The most messages to return, the newest first. See [`myctx_connector_api::Query::MAX_LIMIT`].
     pub limit: usize,
 }
 

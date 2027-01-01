@@ -3,6 +3,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use myctx_types::{ConnectedAccountEndpoint, SyncMode, SyncPart};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::error::ConnectorError;
@@ -37,5 +38,10 @@ impl Settings {
     /// The JSON of settings that the connector has checked.
     pub fn json(settings: &impl Serialize) -> Result<Value, ConnectorError> {
         Ok(serde_json::to_value(settings).context("the settings have no JSON")?)
+    }
+
+    /// Read [`Self::saved`] again.
+    pub fn read<T: DeserializeOwned>(saved: &Value) -> Result<T, ConnectorError> {
+        Ok(T::deserialize(saved).context("the saved settings are damaged")?)
     }
 }

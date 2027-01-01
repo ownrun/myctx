@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use futures_util::TryStreamExt as _;
-use myctx_connector_api::{ConnectorError, Reason, SavedDraft};
+use myctx_connector_api::{ConnectorError, Failure, Query, Reason, SavedDraft};
 use myctx_net_guard::Host;
 use myctx_types::{
     BoxFuture, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MailLogin, MailSettings,
@@ -13,7 +13,7 @@ use myctx_types::{
 use tokio::time::{Instant as TokioInstant, timeout, timeout_at};
 
 use crate::connection::{
-    connect_and_login, connect_and_login_app, connect_before, failure, logout_best_effort,
+    connect_and_login, connect_and_login_app, connect_before, logout_best_effort,
 };
 use crate::conversation::{ConversationRequest, FoundConversation, find_conversation};
 use crate::drafts::{DraftPlace, find_drafts, save_draft};
@@ -28,8 +28,8 @@ use crate::moves::{
     FindToMove, MailMove, MailMoved, MovableMail, find_to_move, move_mails, not_tried,
 };
 use crate::search::{
-    DEFAULT_SEARCH_LIMIT, ImapSearchRequest, ImapSearchResult, MAX_SEARCH_LIMIT,
-    build_imap_search_query, request_has_non_ascii_term, search_hits,
+    ImapSearchRequest, ImapSearchResult, build_imap_search_query, request_has_non_ascii_term,
+    search_hits,
 };
 use crate::settings::ImapCursor;
 
@@ -234,12 +234,12 @@ impl ImapTransport for LiveImapTransport {
             })
             .await
             .map_err(|elapsed| {
-                failure(
+                Failure::new(
                     Reason::TimedOut,
                     anyhow::Error::from(elapsed).context("IMAP LIST timed out"),
                 )
             })
-            .and_then(|names| names.map_err(|error| failure(Reason::Other, error)))
+            .and_then(|names| names.map_err(|error| Failure::new(Reason::Other, error)))
             .map_err(ConnectorError::Unavailable)?;
 
             logout_best_effort(&mut session).await;
@@ -298,11 +298,7 @@ impl ImapTransport for LiveImapTransport {
                 Some(folder) => folder.clone(),
                 None => ImapFolder::parse_or_inbox("").map_err(ValidationError::from)?,
             };
-            let limit = if req.limit == 0 {
-                DEFAULT_SEARCH_LIMIT
-            } else {
-                req.limit.clamp(1, MAX_SEARCH_LIMIT)
-            };
+            let limit = req.limit.clamp(1, Query::MAX_LIMIT);
             // This also refuses a wrong search before it connects.
             let has_non_ascii = request_has_non_ascii_term(req)?;
 

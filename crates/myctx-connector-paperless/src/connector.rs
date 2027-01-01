@@ -58,10 +58,7 @@ impl Connector for PaperlessConnector {
     }
 
     fn read_settings(&self, saved: Value) -> Result<Settings, ConnectorError> {
-        let settings = serde_json::from_value(saved).map_err(|err| {
-            anyhow::anyhow!("invalid ingest.connected_accounts.config Paperless JSON: {err}")
-        })?;
-        settings_of(&settings)
+        settings_of(&Settings::read(&saved)?)
     }
 
     fn check_login(&self, entered: &Login) -> Result<Login, ConnectorError> {
@@ -384,9 +381,13 @@ mod tests {
             },
         };
         let query = |after| Query {
+            folder: None,
+            text: None,
+            from: None,
+            since: None,
+            before: None,
             after,
             limit: 2,
-            ..Query::default()
         };
         let first = PaperlessConnector.list(&connection, &query(None)).await?;
         let row = first.items.into_iter().next().context("no row")?;

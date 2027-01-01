@@ -209,7 +209,8 @@ fn decide_login(
     let previous = match system.read_settings(saved.settings.clone()) {
         Ok(previous) => Some(previous),
         Err(error) => {
-            tracing::warn!(%connected_account_id, %error, "replacing settings that cannot be read");
+            let error = anyhow::Error::from(error);
+            tracing::warn!(%connected_account_id, error = %format!("{error:#}"), "replacing settings that cannot be read");
             None
         }
     };

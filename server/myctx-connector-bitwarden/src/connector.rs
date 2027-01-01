@@ -66,10 +66,7 @@ impl Connector for BitwardenConnector {
     }
 
     fn read_settings(&self, saved: Value) -> Result<Settings, ConnectorError> {
-        let saved = serde_json::from_value(saved).map_err(|err| {
-            anyhow::anyhow!("invalid ingest.connected_accounts.config Bitwarden JSON: {err}")
-        })?;
-        Ok(settings_of(&saved))
+        Ok(settings_of(&Settings::read(&saved)?))
     }
 
     fn check_login(&self, entered: &SavedLogin) -> Result<SavedLogin, ConnectorError> {
@@ -228,10 +225,10 @@ impl From<Error> for ConnectorError {
             | Error::Status(_)
             | Error::UnexpectedAnswer => Reason::Other,
         };
-        Self::Unavailable(Failure {
+        Self::Unavailable(Failure::new(
             reason,
-            error: anyhow::Error::new(error).context(text),
-        })
+            anyhow::Error::new(error).context(text),
+        ))
     }
 }
 

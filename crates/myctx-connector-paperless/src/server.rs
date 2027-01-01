@@ -124,10 +124,10 @@ fn not_connected(error: ConnectError) -> ConnectorError {
         _ => Reason::Other,
     };
     let text = format!("Paperless-ngx connection failed: {error}.");
-    ConnectorError::Unavailable(Failure {
+    ConnectorError::Unavailable(Failure::new(
         reason,
-        error: anyhow::Error::new(error).context(text),
-    })
+        anyhow::Error::new(error).context(text),
+    ))
 }
 
 /// Without the cause, which can name the address that the host led to.
