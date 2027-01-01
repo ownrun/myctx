@@ -9,6 +9,7 @@ members = [
   "crates/myctx-embeddings",
   "crates/myctx-file-encryption",
   "crates/myctx-hidden-text",
+  "crates/myctx-identity",
   "crates/myctx-markdown",
   "crates/myctx-net-guard",
   "crates/myctx-oidc",
@@ -29,7 +30,6 @@ members = [
   "server/myctx-connector-api",
   "server/myctx-connector-bitwarden",
   "server/myctx-connector-host",
-  "server/myctx-identity",
   "server/myctx-mcp",
   "server/myctx-server",
   "server/myctx-test-basics",
@@ -104,7 +104,7 @@ myctx-email = { path = "crates/myctx-email" }
 myctx-embeddings = { path = "crates/myctx-embeddings" }
 myctx-file-encryption = { path = "crates/myctx-file-encryption" }
 myctx-hidden-text = { path = "crates/myctx-hidden-text" }
-myctx-identity = { path = "server/myctx-identity" }
+myctx-identity = { path = "crates/myctx-identity" }
 myctx-markdown = { path = "crates/myctx-markdown" }
 myctx-mcp = { path = "server/myctx-mcp" }
 myctx-net-guard = { path = "crates/myctx-net-guard" }

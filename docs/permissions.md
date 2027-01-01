@@ -113,7 +113,7 @@ flowchart TD
 | Linking or unlinking a sign-in and signing out everywhere need a recent sign-in. | Server |
 | Without a token, a client can only connect and list tools, and only with `public_tool_list` on. | Server |
 
-See the checks of [tokens](../crates/myctx-oidc/src/token.rs) and of [who uses them](../server/myctx-identity/src/broker/access_token.rs), the [session checks](../server/myctx-identity/src/broker/session.rs) and the [settings](../self-hosting/config.toml).
+See the checks of [tokens](../crates/myctx-oidc/src/token.rs) and of [who uses them](../crates/myctx-identity/src/broker/access_token.rs), the [session checks](../crates/myctx-identity/src/broker/session.rs) and the [settings](../self-hosting/config.toml).
 
 ### 2.2 Accounts and sign-ins
 
