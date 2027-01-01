@@ -1,0 +1,502 @@
+//! Who owns circles and records: find those without an owner, and give them one.
+
+use anyhow::Result;
+use clap::{Args, Subcommand};
+use myctx_database::{RowValidated, ServiceError};
+use myctx_secret::SecretText;
+use myctx_types::{CircleName, RecordKind, UserId};
+use serde::Serialize;
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::auth::{UserIdentityListItem, list_user_identities};
+use crate::database::{connect_same_version, resolve_owner_database_url};
+use crate::owner::{assert_owner, begin_owner_tx};
+use crate::users::resolve_user;
+
+#[derive(Debug, Clone, Args)]
+pub struct OwnershipArgs {
+    /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
+    #[arg(long, global = true, env = "DATABASE_URL", hide_env_values = true)]
+    pub database_url: Option<SecretText>,
+
+    #[command(subcommand)]
+    pub command: OwnershipCommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum OwnershipCommand {
+    /// List active circles, documents and files with zero reachable enabled owners
+    Orphans(OwnershipOrphansArgs),
+    /// Inspect personal documents and files, owned circles, owned shared documents and files, and identities for a user
+    Inspect(OwnershipInspectArgs),
+    /// Atomically add or promote a target user to circle owner
+    TransferCircle(OwnershipTransferCircleArgs),
+    /// Atomically add or promote a target user to owner of a document or file
+    TransferDocument(OwnershipTransferDocumentArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct OwnershipOrphansArgs {
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct OwnershipInspectArgs {
+    /// Target username slug or UUID
+    pub user: String,
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct OwnershipTransferCircleArgs {
+    /// Active circle name
+    pub circle: String,
+    /// Destination enabled username slug or UUID
+    #[arg(long)]
+    pub to: String,
+    /// Print planned change without modifying the database
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct OwnershipTransferDocumentArgs {
+    /// UUID of an active document or file
+    pub document_id: Uuid,
+    /// Destination enabled username slug or UUID
+    #[arg(long)]
+    pub to: String,
+    /// Print planned change without modifying the database
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OrphanCircleEntry {
+    pub circle: String,
+    pub total_owners: i64,
+    pub reachable_owners: i64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OrphanDocumentEntry {
+    pub document_id: Uuid,
+    pub kind: RecordKind,
+    pub space: String,
+    pub title: String,
+    pub total_owners: i64,
+    pub reachable_owners: i64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OrphansReport {
+    pub circles: Vec<OrphanCircleEntry>,
+    pub documents: Vec<OrphanDocumentEntry>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InspectDocumentSummary {
+    pub id: Uuid,
+    pub kind: RecordKind,
+    pub space: String,
+    pub title: String,
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OwnershipInspectReport {
+    pub user_id: UserId,
+    pub username: String,
+    pub enabled: bool,
+    pub merged_into_user_id: Option<UserId>,
+    pub identities: Vec<UserIdentityListItem>,
+    pub personal_documents: Vec<InspectDocumentSummary>,
+    pub owned_circles: Vec<String>,
+    pub owned_shared_documents: Vec<InspectDocumentSummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TransferOutcome {
+    pub dry_run: bool,
+    pub resource_kind: &'static str,
+    pub resource_id: String,
+    pub target_user_id: UserId,
+    pub target_username: String,
+    pub previous_role: Option<String>,
+    pub new_role: &'static str,
+}
+
+pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
+    assert_owner(pool).await?;
+
+    let circle_rows = sqlx::query(
+        "SELECT
+           c.name AS circle,
+           COUNT(cm.user_id) FILTER (WHERE cm.role = 'owner')::bigint AS total_owners,
+           COUNT(cm.user_id) FILTER (
+             WHERE cm.role = 'owner'
+               AND u.enabled = TRUE
+               AND EXISTS (SELECT 1 FROM mcp.user_identities ui WHERE ui.user_id = u.id)
+           )::bigint AS reachable_owners
+         FROM context.circles c
+         LEFT JOIN context.circle_members cm ON cm.circle = c.name
+         LEFT JOIN context.users u ON u.id = cm.user_id
+         WHERE c.archived_at IS NULL
+         GROUP BY c.name
+         HAVING COUNT(cm.user_id) FILTER (
+           WHERE cm.role = 'owner'
+             AND u.enabled = TRUE
+             AND EXISTS (SELECT 1 FROM mcp.user_identities ui WHERE ui.user_id = u.id)
+         ) = 0
+         ORDER BY c.name ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let circles = circle_rows
+        .into_iter()
+        .map(|r| {
+            let total_owners: i64 = r.get("total_owners");
+            let reachable_owners: i64 = r.get("reachable_owners");
+            let reason = if total_owners == 0 {
+                "no_owners".to_string()
+            } else {
+                "owners_disabled_or_unlinked".to_string()
+            };
+            OrphanCircleEntry {
+                circle: r.get("circle"),
+                total_owners,
+                reachable_owners,
+                reason,
+            }
+        })
+        .collect();
+
+    let document_rows = sqlx::query(
+        "SELECT
+           i.id AS document_id,
+           i.kind,
+           i.space,
+           i.title,
+           COUNT(im.user_id) FILTER (WHERE im.role = 'owner')::bigint AS total_owners,
+           COUNT(im.user_id) FILTER (
+             WHERE im.role = 'owner'
+               AND u.enabled = TRUE
+               AND EXISTS (SELECT 1 FROM mcp.user_identities ui WHERE ui.user_id = u.id)
+           )::bigint AS reachable_owners
+         FROM context.records i
+         LEFT JOIN context.record_members im ON im.record_id = i.id
+         LEFT JOIN context.users u ON u.id = im.user_id
+         WHERE i.archived_at IS NULL AND i.deleted_at IS NULL
+         GROUP BY i.id
+         HAVING COUNT(im.user_id) FILTER (
+           WHERE im.role = 'owner'
+             AND u.enabled = TRUE
+             AND EXISTS (SELECT 1 FROM mcp.user_identities ui WHERE ui.user_id = u.id)
+         ) = 0
+         ORDER BY i.space ASC, i.id ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let documents = document_rows
+        .into_iter()
+        .map(|r| {
+            let total_owners: i64 = r.get("total_owners");
+            let reachable_owners: i64 = r.get("reachable_owners");
+            let reason = if total_owners == 0 {
+                "no_owners".to_string()
+            } else {
+                "owners_disabled_or_unlinked".to_string()
+            };
+            Ok(OrphanDocumentEntry {
+                document_id: r.get("document_id"),
+                kind: r.validated("kind")?,
+                space: r.get("space"),
+                title: r.get("title"),
+                total_owners,
+                reachable_owners,
+                reason,
+            })
+        })
+        .collect::<Result<_, ServiceError>>()?;
+
+    Ok(OrphansReport { circles, documents })
+}
+
+fn inspected(row: sqlx::postgres::PgRow) -> Result<InspectDocumentSummary, ServiceError> {
+    Ok(InspectDocumentSummary {
+        id: row.get("id"),
+        kind: row.validated("kind")?,
+        space: row.get("space"),
+        title: row.get("title"),
+        archived: row.get("archived"),
+    })
+}
+
+pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<OwnershipInspectReport> {
+    assert_owner(pool).await?;
+    let user = resolve_user(pool, raw_user, false).await?;
+    let (_, _, identities) = list_user_identities(pool, &user.id.to_string()).await?;
+
+    let personal_documents = sqlx::query(
+        "SELECT id, kind, space, title, archived_at IS NOT NULL AS archived
+         FROM context.records
+         WHERE space = $1 AND deleted_at IS NULL
+         ORDER BY updated_at DESC, id ASC",
+    )
+    .bind(&user.username)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(inspected)
+    .collect::<Result<_, ServiceError>>()?;
+
+    let owned_circles: Vec<String> = sqlx::query_scalar(
+        "SELECT cm.circle
+         FROM context.circle_members cm
+         JOIN context.circles c ON c.name = cm.circle
+         WHERE cm.user_id = $1 AND cm.role = 'owner' AND c.archived_at IS NULL
+         ORDER BY cm.circle ASC",
+    )
+    .bind(user.id.as_uuid())
+    .fetch_all(pool)
+    .await?;
+
+    let owned_shared_documents = sqlx::query(
+        "SELECT i.id, i.kind, i.space, i.title, i.archived_at IS NOT NULL AS archived
+         FROM context.record_members im
+         JOIN context.records i ON i.id = im.record_id
+         WHERE im.user_id = $1 AND im.role = 'owner' AND i.space <> $2 AND i.deleted_at IS NULL
+         ORDER BY i.space ASC, i.id ASC",
+    )
+    .bind(user.id.as_uuid())
+    .bind(&user.username)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(inspected)
+    .collect::<Result<_, ServiceError>>()?;
+
+    Ok(OwnershipInspectReport {
+        user_id: user.id,
+        username: user.username,
+        enabled: user.enabled,
+        merged_into_user_id: user.merged_into_user_id,
+        identities,
+        personal_documents,
+        owned_circles,
+        owned_shared_documents,
+    })
+}
+
+pub async fn ownership_transfer_circle(
+    pool: &PgPool,
+    args: &OwnershipTransferCircleArgs,
+) -> Result<TransferOutcome> {
+    assert_owner(pool).await?;
+    let circle = CircleName::try_new(&args.circle)?.into_inner();
+
+    let mut tx = begin_owner_tx(pool, "CLI ownership transfer-circle").await?;
+
+    let active: Option<bool> = sqlx::query_scalar(
+        "SELECT archived_at IS NULL FROM context.circles WHERE name = $1 FOR UPDATE",
+    )
+    .bind(&circle)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match active {
+        None => anyhow::bail!("circle {circle:?} not found"),
+        Some(false) => anyhow::bail!("circle {circle:?} is archived"),
+        Some(true) => {}
+    }
+
+    let target = resolve_user(&mut *tx, &args.to, true).await?;
+    target.refuse_inactive("transfer ownership to")?;
+
+    let previous_role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM context.circle_members WHERE circle = $1 AND user_id = $2",
+    )
+    .bind(&circle)
+    .bind(target.id.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if args.dry_run {
+        tx.rollback().await?;
+    } else {
+        if previous_role.as_deref() != Some("owner") {
+            // `trg_audit_acl()` automatically records the exact INSERT or UPDATE in `context.audit_log`.
+            sqlx::query(
+                "INSERT INTO context.circle_members (circle, user_id, role)
+             VALUES ($1, $2, 'owner')
+             ON CONFLICT (circle, user_id) DO UPDATE SET role = 'owner'",
+            )
+            .bind(&circle)
+            .bind(target.id.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+    }
+    Ok(TransferOutcome {
+        dry_run: args.dry_run,
+        resource_kind: "circle",
+        resource_id: circle,
+        target_user_id: target.id,
+        target_username: target.username,
+        previous_role,
+        new_role: "owner",
+    })
+}
+
+pub async fn ownership_transfer_document(
+    pool: &PgPool,
+    args: &OwnershipTransferDocumentArgs,
+) -> Result<TransferOutcome> {
+    assert_owner(pool).await?;
+
+    let mut tx = begin_owner_tx(pool, "CLI ownership transfer-document").await?;
+
+    let document_row = sqlx::query(
+        "SELECT kind, archived_at IS NULL AND deleted_at IS NULL AS active
+         FROM context.records
+         WHERE id = $1
+         FOR UPDATE",
+    )
+    .bind(args.document_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(document_row) = document_row else {
+        anyhow::bail!("document or file {} not found", args.document_id);
+    };
+    let kind: RecordKind = document_row.validated("kind")?;
+    if !document_row.get::<bool, _>("active") {
+        anyhow::bail!("{kind} {} is archived or in the trash", args.document_id);
+    }
+
+    let target = resolve_user(&mut *tx, &args.to, true).await?;
+    target.refuse_inactive("transfer ownership to")?;
+
+    let previous_role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM context.record_members WHERE record_id = $1 AND user_id = $2",
+    )
+    .bind(args.document_id)
+    .bind(target.id.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if args.dry_run {
+        tx.rollback().await?;
+    } else {
+        if previous_role.as_deref() != Some("owner") {
+            // `trg_audit_acl()` automatically records the exact INSERT or UPDATE in `context.audit_log`.
+            sqlx::query(
+                "INSERT INTO context.record_members
+               (record_id, user_id, role)
+             VALUES ($1, $2, 'owner')
+             ON CONFLICT (record_id, user_id)
+             DO UPDATE SET role = 'owner'",
+            )
+            .bind(args.document_id)
+            .bind(target.id.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+    }
+    Ok(TransferOutcome {
+        dry_run: args.dry_run,
+        resource_kind: kind.as_str(),
+        resource_id: args.document_id.to_string(),
+        target_user_id: target.id,
+        target_username: target.username,
+        previous_role,
+        new_role: "owner",
+    })
+}
+
+pub async fn run_ownership_cmd(args: OwnershipArgs) -> Result<()> {
+    let url = resolve_owner_database_url(args.database_url.as_ref())?;
+    let pool = connect_same_version(&url).await?;
+    let res = match args.command {
+        OwnershipCommand::Orphans(o_args) => {
+            let report = ownership_orphans(&pool).await?;
+            if o_args.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                if report.circles.is_empty() && report.documents.is_empty() {
+                    println!("No orphaned circles, documents or files found.");
+                } else {
+                    report.circles.iter().for_each(|c| {
+                        println!(
+                            "[circle] {} (owners={}, reachable={}, reason={})",
+                            c.circle, c.total_owners, c.reachable_owners, c.reason
+                        );
+                    });
+                    report.documents.iter().for_each(|i| {
+                        println!(
+                            "[{}] {} space={} title={:?} (owners={}, reachable={}, reason={})",
+                            i.kind,
+                            i.document_id,
+                            i.space,
+                            i.title,
+                            i.total_owners,
+                            i.reachable_owners,
+                            i.reason
+                        );
+                    });
+                }
+            }
+            Ok(())
+        }
+        OwnershipCommand::Inspect(i_args) => {
+            let report = ownership_inspect(&pool, &i_args.user).await?;
+            if i_args.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "User: {} ({}) enabled={}",
+                    report.username, report.user_id, report.enabled
+                );
+                println!("Identities:         {}", report.identities.len());
+                println!(
+                    "Personal documents:     {}",
+                    report.personal_documents.len()
+                );
+                println!(
+                    "Owned circles:      {}",
+                    if report.owned_circles.is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        report.owned_circles.join(", ")
+                    }
+                );
+                println!(
+                    "Owned shared documents: {}",
+                    report.owned_shared_documents.len()
+                );
+            }
+            Ok(())
+        }
+        OwnershipCommand::TransferCircle(tc_args) => {
+            let outcome = ownership_transfer_circle(&pool, &tc_args).await?;
+            println!("{}", serde_json::to_string_pretty(&outcome)?);
+            Ok(())
+        }
+        OwnershipCommand::TransferDocument(ti_args) => {
+            let outcome = ownership_transfer_document(&pool, &ti_args).await?;
+            println!("{}", serde_json::to_string_pretty(&outcome)?);
+            Ok(())
+        }
+    };
+    pool.close().await;
+    res
+}

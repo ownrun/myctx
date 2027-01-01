@@ -469,7 +469,8 @@ mod tests {
     use clap::Command;
 
     use super::*;
-    use crate::users::{OwnershipArgs, UsersArgs};
+    use crate::ownership::OwnershipArgs;
+    use crate::users::UsersArgs;
 
     const URL: &str = "postgresql://context:secret@db.example.com/context";
 

@@ -16,6 +16,7 @@ pub mod embeddings;
 pub mod gc;
 mod key_file;
 mod owner;
+pub mod ownership;
 mod provision;
 mod trash;
 pub mod users;
