@@ -15,6 +15,7 @@ members = [
   "crates/myctx-console-api",
   "crates/myctx-console-tests",
   "crates/myctx-database",
+  "crates/myctx-e2e-tests",
   "crates/myctx-email",
   "crates/myctx-embeddings",
   "crates/myctx-file-encryption",
@@ -38,7 +39,6 @@ members = [
   "crates/myctx-transfers",
   "crates/myctx-types",
   "crates/myctx-web-server",
-  "e2e",
   "server/myctx-config",
 ]
 default-members = ["crates/myctx"]

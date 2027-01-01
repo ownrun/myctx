@@ -4,8 +4,8 @@ crates/myctx-admin/tests
 crates/myctx-api-tests/tests
 crates/myctx-blobs/tests
 crates/myctx-browser-tests/tests
-crates/myctx-connector-host/tests
 crates/myctx-console-tests/tests
+crates/myctx-e2e-tests/tests
 crates/myctx-schema/tests
 crates/myctx-search/tests
 crates/myctx-transfers/tests
