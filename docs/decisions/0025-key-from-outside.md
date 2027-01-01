@@ -84,7 +84,7 @@ host = "deepinfra"
 token = "made-up-token"        # plain text stays allowed
 
 [secrets]
-main_key_from = "unlock"
+main_key_from = { unlock = "/run/myctx" }
 encrypted = """
 -----BEGIN AGE ENCRYPTED FILE-----
 ...
@@ -109,8 +109,10 @@ server.database_key = "made-up-key"
 
 | `main_key_from` | Who brings the key | If it is not there |
 | --- | --- | --- |
-| `"unlock"` | A person or another machine, with `myctx unlock` | myctx waits |
-| `"systemd"` | systemd, as the credential `main_key`, for example from a TPM | myctx stops |
+| `{ unlock = "/run/myctx" }` | A person or another machine, with `myctx unlock`. The folder is for its socket | myctx waits |
+| `{ file = "/run/secrets/main_key" }` | Something else puts the file there before the start | myctx stops |
+
+**myctx knows nothing about systemd, Docker or a TPM.** It only reads a file, and each of them can provide one: Docker in `/run/secrets`, systemd in `/run/credentials`, also from a TPM. The file must not be on the disk beside the config. myctx cannot check that, so the guide says it.
 
 Commands such as `myctx doctor` never wait. They take the key from `--main-key-file`, which can be `/dev/stdin`.
 
@@ -119,12 +121,12 @@ Commands such as `myctx doctor` never wait. They take the key from `--main-key-f
 ```mermaid
 flowchart TD
     accTitle: The start of the server or the worker
-    accDescr: myctx reads the config and warns about sensitive values in plain text. With an encrypted part, main_key_from decides if it waits for the key or reads it from systemd. It opens the encrypted part and forgets the main key. Then it connects to the database and compares the ID of the database key. It runs only if both are the same.
+    accDescr: myctx reads the config and warns about sensitive values in plain text. With an encrypted part, main_key_from decides if it waits for the key or reads it from a file. It opens the encrypted part and forgets the main key. Then it connects to the database and compares the ID of the database key. It runs only if both are the same.
     A["Read config.toml.<br/>Warn about secrets in plain text"] --> B{"Encrypted?"}
     B -- "no" --> K["Wait for<br/>the database"]
     B -- "yes" --> M{"main_key_from"}
     M -- "unlock" --> U["Wait for<br/>the main key"]
-    M -- "systemd" --> T["Read the main key"]
+    M -- "file" --> T["Read the main key"]
     M -- "missing" --> X["Stop and<br/>say why"]
     U -- "right key" --> O["Open the config,<br/>forget the main key"]
     U -- "wrong key" --> U
@@ -169,7 +171,7 @@ sequenceDiagram
 
 A person can do the same by hand: `ssh server myctx unlock < key`.
 
-- **`myctx unlock` writes no file.** It sends the key to a Unix socket in `/run/myctx`. myctx listens there only while it waits. For a second installation on the same machine, the systemd unit sets another folder with `RuntimeDirectory=`, and `myctx unlock` takes it as an option.
+- **`myctx unlock` writes no file.** It sends the key to a Unix socket in the folder of `main_key_from`. myctx listens there only while it waits. `myctx unlock` does not read the config. It uses `/run/myctx`, or the folder in its option, for example for a second installation on the same machine.
 - **The SSH login of the other machine can only run `myctx unlock`.** So it cannot read `config.toml` or reach the database.
 - **The script on the other machine gives no key to a server that was away for too long,** until a person agrees. Somebody may have taken it.
 
@@ -192,7 +194,7 @@ stateDiagram-v2
 | Starting | Has forgotten the main key. Waits for the database, without a limit | The same |
 | Running | Works as usual | Works as usual |
 
-With `main_key_from = "systemd"` or a plain config, there is no waiting for a key.
+With the key in a file or a plain config, there is no waiting for a key.
 
 **In one process,** `myctx serve --with-worker`, both have the same state and need one key. **As two processes, each has its own state,** and `myctx unlock` gives the key to all that wait. If only the worker waits, people can work, but syncs and semantic search are behind. If only the server waits, nobody can use myctx.
 
@@ -327,7 +329,7 @@ A new recovery key does not open older backups.
 3. The database key, which is the data key of today. [Below](#move) is how it moves.
 4. The store keys, which is step 5 of 0024. Each store seals the keys of its files again, without the old main key and the restore key.
 5. The clean-up and updates, after their own decision.
-6. The guide, with a script for the other machine, containers, restoring, swap and the TPM. myctx may refuse the key file of systemd today, because of its mode.
+6. The guide, with a script for the other machine, containers, restoring, swap and the TPM. myctx may refuse the key file of systemd or Docker today, because of its mode.
 
 <a name="move"></a>
 
