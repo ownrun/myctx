@@ -471,7 +471,7 @@ recipients = [{recipients_toml}]
     );
 
     // Upload small PDF via `POST /u/{tok}` multipart form
-    let (is_err, form_cap, _) = mcp_call_s3(
+    let (is_err, form_link, _) = mcp_call_s3(
         "create_upload_link",
         json!({
             "document_id": document_id_str,
@@ -481,7 +481,7 @@ recipients = [{recipients_toml}]
     )
     .await?;
     assert!(!is_err);
-    let form_upload_url = form_cap["upload_url"]
+    let form_upload_url = form_link["upload_url"]
         .as_str()
         .context("missing upload_url")?
         .to_string();
@@ -509,7 +509,7 @@ recipients = [{recipients_toml}]
     // With `upload_cutoff_bytes = 2 MiB` and `multipart_chunks_per_part = 5` (5 MiB/part),
     // 10.5 MiB splits into 2 strictly equal non-final parts (5_243_080 B each) + 1 final part,
     // exercising S3 streaming multipart upload & MockS3Server's strict R2 part-size enforcement!
-    let (is_err, raw_cap, _) = mcp_call_s3(
+    let (is_err, raw_link, _) = mcp_call_s3(
         "create_upload_link",
         json!({
             "document_id": document_id_str,
@@ -519,7 +519,7 @@ recipients = [{recipients_toml}]
     )
     .await?;
     assert!(!is_err);
-    let raw_upload_url = raw_cap["raw_upload_url"]
+    let raw_upload_url = raw_link["raw_upload_url"]
         .as_str()
         .context("missing raw_upload_url")?
         .to_string();

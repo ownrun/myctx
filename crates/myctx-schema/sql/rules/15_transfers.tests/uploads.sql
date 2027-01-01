@@ -1,6 +1,6 @@
 -- Uploads in progress (`mcp.blob_uploads`, `mcp.blob_upload_parts`,
 -- `mcp.check_file_published`, `context.assert_upload_publishable`, static role grants).
--- Verifies CHECK constraints, state-machine lifecycles, partial unique cap-hash index,
+-- Verifies CHECK constraints, state-machine lifecycles, partial unique index on the hash of a link,
 -- ON DELETE CASCADE, SECURITY DEFINER RPC semantics, and strict role privilege isolation.
 
 BEGIN;
@@ -24,7 +24,7 @@ DECLARE
   v_dek_72      BYTEA := decode(repeat('11', 72), 'hex');
   v_dek_71      BYTEA := decode(repeat('11', 71), 'hex');
   v_chk_106     BYTEA := decode('0001' || repeat('22', 104), 'hex');
-  v_cap_hash    BYTEA := decode(repeat('cc', 32), 'hex');
+  v_link_hash   BYTEA := decode(repeat('cc', 32), 'hex');
   v_abort_id    UUID;
   v_abort_fid   UUID;
   v_abort_bid   UUID := uuidv7();
@@ -139,7 +139,7 @@ BEGIN
     total_size_bytes, part_size_bytes, total_parts,
     expires_at
   ) VALUES (
-    v_alice_uid, 'claude-mcp', 'u_alice', v_record_id, v_cap_hash,
+    v_alice_uid, 'claude-mcp', 'u_alice', v_record_id, v_link_hash,
     'myb2', v_store_id, v_blob_id, v_s3_key,
     16,
     1, v_commitment, v_dek_72,
@@ -158,7 +158,7 @@ BEGIN
       gen_id, gen_commitment, encrypted_dek,
       filename, reason, total_size_bytes, part_size_bytes, total_parts, expires_at
     ) VALUES (
-      v_alice_uid, 'claude-mcp', 'u_alice', v_record_id, v_cap_hash,
+      v_alice_uid, 'claude-mcp', 'u_alice', v_record_id, v_link_hash,
       'myb2', v_store_id, uuidv7(), 'prod/blobs/00/01/dup',
       16,
       1, v_commitment, v_dek_72,
@@ -429,7 +429,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: assert_upload_publishable returned % on status = published', v_res;
   END IF;
 
-  -- 8. Verify abort_requested -> aborted lifecycle, encrypted_dek CHECK, cap_hash retry after aborted,
+  -- 8. Verify abort_requested -> aborted lifecycle, encrypted_dek CHECK, retry with the same link after aborted,
   --    structural math CHECKs, and ON DELETE CASCADE on mcp.blob_upload_parts
   SET LOCAL ROLE myctx_mcp;
 

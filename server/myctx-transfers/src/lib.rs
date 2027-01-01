@@ -5,11 +5,11 @@
 //! Bytes come and go through the console, an assistant or a link. A link is a secret: until it expires, whoever has it
 //! acts for the person who made it, but only for that one file or upload. Every read of a file asks PostgreSQL first.
 
-mod capability;
 pub mod download;
 mod error;
 mod file_type;
 mod link_uploads;
+mod links;
 mod multipart;
 pub mod options;
 mod store;
@@ -21,14 +21,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-pub use capability::{
-    DownloadCap, DownloadToken, FileLinks, MintUploadRequest, UploadState, UploadToken,
-};
 pub use error::{UploadError, UploadErrorCode, UploadErrorKind};
 pub use file_type::{
     extract_and_validate_filename, resolve_and_enforce_upload_policy, resolve_upload_mime,
 };
 pub use link_uploads::{LinkMultipartInput, ReservedUpload};
+pub use links::{DownloadLink, DownloadToken, FileLinks, NewUploadLink, UploadState, UploadToken};
 pub use multipart::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,
     MultipartStatusResponse, UploadCompletion, parse_expected_sha256,

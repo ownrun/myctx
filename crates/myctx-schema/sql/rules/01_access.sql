@@ -279,7 +279,7 @@ $$;
 GRANT EXECUTE ON FUNCTION context.agent_scope_subset(text[], boolean) TO myctx_user;
 
 -- Re-evaluate the ceiling in PostgreSQL for every transaction, including
--- previously minted file capabilities and resumed multipart uploads.
+-- older upload and download links, and resumed multipart uploads.
 -- A transaction with scopes must say who acts: an assistant by its ID, the console by
 -- console:full, or a server worker by the background label. A lost assistant ID used to mean
 -- that no limits apply.

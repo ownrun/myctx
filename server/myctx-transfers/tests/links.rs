@@ -10,7 +10,7 @@ use myctx_database::records::files::place::UploadPlace;
 use myctx_sealing::Keys;
 use myctx_test_database::{isolated, new_data_key};
 use myctx_transfers::options::FileOptions;
-use myctx_transfers::{FileLinks, MintUploadRequest};
+use myctx_transfers::{FileLinks, NewUploadLink};
 use myctx_types::{
     AuditReason, AuthScope, DbRole, EffectiveScopes, RecordPrefix, RecordText, RecordUuid, UserId,
     VersionUuid,
@@ -91,8 +91,8 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
         let alice_id = UserId::from_non_nil(db.create_user("alice").await?)?;
         let options = options();
         let keys = Keys::default();
-        let caps = FileLinks::new(&pools, &keys, &options);
-        let request = MintUploadRequest {
+        let links = FileLinks::new(&pools, &keys, &options);
+        let request = NewUploadLink {
             place: UploadPlace::New {
                 space: None,
                 prefix: RecordPrefix::default(),
@@ -111,7 +111,7 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
         };
         let mut console = request.clone();
         console.caller = Caller::new(alice_id, EffectiveScopes::console_full(), "console-ui");
-        let (_, download_expires) = caps
+        let (_, download_expires) = links
             .mint_download(
                 VersionUuid::now_v7(),
                 DbRole::parse("alice")?,
@@ -119,9 +119,9 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
             )
             .await?;
         assert_eq!(minutes_left(download_expires), 7);
-        let (console_token, upload_expires) = caps.mint_upload(console).await?;
+        let (console_token, upload_expires) = links.mint_upload(console).await?;
         assert_eq!(minutes_left(upload_expires), 20);
-        let stored = caps
+        let stored = links
             .get_upload(&console_token)
             .await?
             .context("console link")?;
@@ -141,8 +141,8 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
             attach_to: Some(RecordUuid::now_v7()),
             details: Default::default(),
         };
-        let (token, _) = caps.mint_upload(attached).await?;
-        let stored = caps.get_upload(&token).await?.context("attaching link")?;
+        let (token, _) = links.mint_upload(attached).await?;
+        let stored = links.get_upload(&token).await?.context("attaching link")?;
         assert_eq!(
             stored.caller.scopes().to_strings(),
             ["context:read", "context:write", "vault:read", "vault:write"]
@@ -152,10 +152,10 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
             let mut trimmed = request.clone();
             trimmed.reason = AuditReason::try_optional(Some(reason))?;
             trimmed.description = RecordText::try_new("One\ntwo".into())?;
-            let (token, _) = caps.mint_upload(trimmed).await?;
-            let cap = caps.get_upload(&token).await?.context("upload metadata")?;
-            assert_eq!(cap.description.as_ref().expose(), "One\ntwo");
-            assert_eq!(cap.reason_or("fallback"), expected);
+            let (token, _) = links.mint_upload(trimmed).await?;
+            let link = links.get_upload(&token).await?.context("upload metadata")?;
+            assert_eq!(link.description.as_ref().expose(), "One\ntwo");
+            assert_eq!(link.reason_or("fallback"), expected);
         }
         pools.close().await;
         Ok(())
@@ -173,8 +173,8 @@ async fn a_link_for_a_sensitive_file_keeps_its_description_encrypted() -> Result
         let keys = Keys::from(key);
         let alice_id = UserId::from_non_nil(db.create_user("alice").await?)?;
         let options = options();
-        let caps = FileLinks::new(&pools, &keys, &options);
-        let request = MintUploadRequest {
+        let links = FileLinks::new(&pools, &keys, &options);
+        let request = NewUploadLink {
             place: UploadPlace::New {
                 space: None,
                 prefix: RecordPrefix::default(),
@@ -191,7 +191,7 @@ async fn a_link_for_a_sensitive_file_keeps_its_description_encrypted() -> Result
             description: RecordText::try_new("The door code is DEMO-42".into())?,
             reason: None,
         };
-        let (token, _) = caps.mint_upload(request).await?;
+        let (token, _) = links.mint_upload(request).await?;
         let (description, sealed, all): (String, bool, String) = sqlx::query_as(
             "SELECT payload ->> 'description', payload #>> '{sealed,value}' <> '', payload::text FROM mcp.file_links",
         )
@@ -199,7 +199,7 @@ async fn a_link_for_a_sensitive_file_keeps_its_description_encrypted() -> Result
         .await?;
         assert_eq!((description.as_str(), sealed), ("", true));
         assert!(!all.contains("DEMO-42"), "{all}");
-        let link = caps.get_upload(&token).await?.context("upload link")?;
+        let link = links.get_upload(&token).await?.context("upload link")?;
         assert_eq!(
             link.description.as_ref().expose(),
             "The door code is DEMO-42"

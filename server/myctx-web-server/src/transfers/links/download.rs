@@ -4,7 +4,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::response::Response;
 use myctx_caller::ServiceError;
-use myctx_transfers::{DownloadCap, DownloadToken, FileTransfers};
+use myctx_transfers::{DownloadLink, DownloadToken, FileTransfers};
 use myctx_types::VersionUuid;
 
 use crate::error::{HttpError, hide_reason};
@@ -31,7 +31,7 @@ pub async fn program_download(
         .into_response();
     };
     match link(&transfers, &token).await {
-        Ok(cap) => serve_link(&transfers, cap, &headers, method == Method::HEAD).await,
+        Ok(link) => serve_link(&transfers, link, &headers, method == Method::HEAD).await,
         Err(err) => err.into_response(),
     }
 }
@@ -39,7 +39,7 @@ pub async fn program_download(
 async fn link(
     transfers: &FileTransfers,
     token: &DownloadToken,
-) -> Result<DownloadCap, ServiceError> {
+) -> Result<DownloadLink, ServiceError> {
     transfers
         .links()
         .get_download(token)
@@ -50,13 +50,13 @@ async fn link(
 /// Recheck access and send the file. Callers must authenticate the request first.
 async fn serve_link(
     transfers: &FileTransfers,
-    cap: DownloadCap,
+    link: DownloadLink,
     req_headers: &HeaderMap,
     is_head: bool,
 ) -> Response {
     // The link gives no right of its own. PostgreSQL decides again, also whether an approval is still in force.
-    let file_id = cap.file_id;
-    let found = transfers.find_contents(&cap.caller, file_id).await;
+    let file_id = link.file_id;
+    let found = transfers.find_contents(&link.caller, file_id).await;
     let contents = match hide_reason(found) {
         Ok(Some(contents)) => contents,
         Ok(None) => {
@@ -75,7 +75,7 @@ async fn serve_link(
         &contents.filename,
         &contents.mime_type,
         file_id,
-        cap.db_role.as_str(),
+        link.db_role.as_str(),
     )
     .await
 }

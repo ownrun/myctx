@@ -49,7 +49,7 @@ pub async fn reserve_session(
     tx.lock(&format!("myctx:blob_uploads_quota:{user}"), 0)
         .await?;
 
-    // Reclaim any stale `initializing` row (> 60s) holding this capability token hash so a
+    // Reclaim any stale `initializing` row (> 60s) of this link so a
     // dropped/crashed start never blocks the link with 23505 until the hourly sweeper.
     if let Some(link) = new.capability_token_hash {
         sqlx::query(

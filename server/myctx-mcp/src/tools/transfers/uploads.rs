@@ -2,7 +2,7 @@ use myctx_caller::{AuthUser, ServiceError};
 use myctx_database::records::files::place::{
     FileToReplace, NewFileDetails, PlaceRequest, UploadPlace,
 };
-use myctx_transfers::{DirectUploadRequest, MintUploadRequest, store_direct_upload};
+use myctx_transfers::{DirectUploadRequest, NewUploadLink, store_direct_upload};
 use myctx_types::{
     AuditReason, AuthScope, FileStorageKind, RecordPrefix, RecordText, RecordTitle, SpaceName,
     UploadFilename,
@@ -111,7 +111,7 @@ pub async fn create_upload_link(
     let (token, expires_at) = deps
         .transfers
         .links()
-        .mint_upload(MintUploadRequest {
+        .mint_upload(NewUploadLink {
             place,
             caller: auth.caller.clone(),
             db_role: auth.db_role.clone(),

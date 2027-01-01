@@ -9,7 +9,7 @@ use myctx_database::transfers::multipart::{
 use myctx_types::{AuthScope, EffectiveScopes, TokenHash, UploadUuid, UserId};
 
 use crate::FileTransfers;
-use crate::capability::UploadToken;
+use crate::links::UploadToken;
 use crate::multipart::no_such_upload;
 
 /// Authenticated caller identity for resumable multipart upload operations.
@@ -20,8 +20,8 @@ pub struct MultipartCaller {
 }
 
 impl MultipartCaller {
-    /// Returns `true` when this request is authenticated via a `/u/{tok}` capability link.
-    pub fn is_capability_link(&self) -> bool {
+    /// Whether an upload link says who asks, and not a sign-in.
+    pub fn uses_link(&self) -> bool {
         self.capability_token_hash.is_some()
     }
 
@@ -34,11 +34,11 @@ impl MultipartCaller {
         is_expired: bool,
     ) -> Result<(), ServiceError> {
         if user_id != self.caller.user_id()
-            || (self.is_capability_link() && link != self.capability_token_hash)
+            || (self.uses_link() && link != self.capability_token_hash)
         {
             return Err(no_such_upload());
         }
-        if self.is_capability_link() && is_expired {
+        if self.uses_link() && is_expired {
             return Err(ServiceError::Ended(
                 "Upload session has expired.".to_string(),
             ));
@@ -50,7 +50,7 @@ impl MultipartCaller {
 impl FileTransfers {
     /// Who made the link that started this upload. Fails if the upload belongs to another link or has expired, and if the
     /// person was disabled or signed out everywhere since then.
-    pub async fn authenticate_capability_session(
+    pub async fn caller_of_link(
         &self,
         tok: &UploadToken,
         upload_id: UploadUuid,
@@ -83,7 +83,7 @@ impl FileTransfers {
         if starter.attaches {
             scopes.extend([AuthScope::ContextRead, AuthScope::ContextWrite]);
         }
-        let cap_scopes =
+        let scopes =
             EffectiveScopes::from_scopes(scopes).map_err(|e| ServiceError::Internal(e.into()))?;
 
         // An approval for an app that cannot be identified holds for one sign-in, and only the link knows which.
@@ -95,7 +95,7 @@ impl FileTransfers {
         )]
         let caller = Caller::new(
             user.user_id,
-            cap_scopes.with_agent(starter.agent_id),
+            scopes.with_agent(starter.agent_id),
             starter.actor,
         )
         .with_secret_client(link.and_then(|link| link.caller.secret_client().cloned()));

@@ -18,8 +18,8 @@ use myctx_database::Database;
 use myctx_transfers::FileTransfers;
 
 use self::multipart::{
-    delete_cap_multipart_abort, get_cap_multipart_status, post_cap_multipart_complete,
-    post_cap_multipart_init, put_cap_multipart_part,
+    delete_link_multipart_abort, get_link_multipart_status, post_link_multipart_complete,
+    post_link_multipart_init, put_link_multipart_part,
 };
 use self::page::get_upload_page;
 use self::upload::{post_upload_file, put_upload_raw};
@@ -74,18 +74,18 @@ pub fn split_routers(
         .route("/f/raw", get(download::program_download))
         .route("/u/{tok}", get(get_upload_page).post(upload_post))
         .route("/u/{tok}/raw", put(put_upload_raw))
-        .route("/u/{tok}/multipart/init", post(post_cap_multipart_init))
+        .route("/u/{tok}/multipart/init", post(post_link_multipart_init))
         .route(
             "/u/{tok}/multipart/{upload_id}/status",
-            get(get_cap_multipart_status),
+            get(get_link_multipart_status),
         )
         .route(
             "/u/{tok}/multipart/{upload_id}/complete",
-            post(post_cap_multipart_complete),
+            post(post_link_multipart_complete),
         )
         .route(
             "/u/{tok}/multipart/{upload_id}",
-            delete(delete_cap_multipart_abort),
+            delete(delete_link_multipart_abort),
         )
         .with_state(state.clone());
 
@@ -94,7 +94,7 @@ pub fn split_routers(
     let multipart_part = Router::new()
         .route(
             "/u/{tok}/multipart/{upload_id}/parts/{part_number}",
-            put(put_cap_multipart_part),
+            put(put_link_multipart_part),
         )
         .with_state(state);
 

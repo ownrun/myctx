@@ -19,9 +19,9 @@ use myctx_types::{
 };
 
 use crate::FileTransfers;
-use crate::capability::UploadToken;
 use crate::error::{UploadError, UploadErrorCode};
 use crate::file_type::extract_and_validate_filename;
+use crate::links::UploadToken;
 use crate::multipart::caller::MultipartCaller;
 use crate::options::FileOptions;
 
@@ -85,7 +85,7 @@ impl FileTransfers {
         } = find_session_of_link(&self.pools, token.hash())
             .await?
             .ok_or_else(|| ServiceError::NotFound("Upload link is invalid or expired.".into()))?;
-        let caller = self.authenticate_capability_session(token, id).await?;
+        let caller = self.caller_of_link(token, id).await?;
         let status = self.get_status(&caller, id).await?;
         if declared.as_deref() != Some(declaration.as_slice())
             || status.status != MultipartUploadStatus::Open
@@ -125,7 +125,7 @@ impl FileTransfers {
         input: MultipartInitInput,
         claim: Option<LinkClaim>,
     ) -> Result<MultipartInitResponse, UploadError> {
-        if caller.is_capability_link() != claim.is_some() {
+        if caller.uses_link() != claim.is_some() {
             return Err(
                 ServiceError::Conflict("Multipart link requires a current claim.".into()).into(),
             );

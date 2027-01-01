@@ -567,7 +567,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
         .context("saved document id")?
         .to_string();
 
-    // 6. Uploads a file via capability URL. Attaching it also changes the document, so it needs `context:write`.
+    // 6. Uploads a file through an upload link. Attaching it also changes the document, so it needs `context:write`.
     let jit_vault = srv.idp.sign_access_token(
         &srv.mcp_url(),
         jit_sub,
@@ -635,13 +635,13 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     let raw_bytes = raw_resp.bytes().await?;
     assert!(raw_bytes.starts_with(b"%PDF-1.7"));
 
-    // 7. Revoking user sessions advances `tokens_valid_after` and invalidates both prior JWTs and capability links.
+    // 7. Revoking user sessions advances `tokens_valid_after` and invalidates both prior JWTs and links.
     let owner = connect(&env.context_url).await?;
     let revoked = revoke_user_sessions(&owner, Some(&jit_username)).await?;
     assert_eq!(revoked.users_updated, 1);
 
-    let after_revoke_cap = program().await?;
-    assert_eq!(after_revoke_cap.status(), StatusCode::NOT_FOUND);
+    let after_revoke_link = program().await?;
+    assert_eq!(after_revoke_link.status(), StatusCode::NOT_FOUND);
 
     let list_tools = async |token: &str| {
         srv.http
@@ -1272,7 +1272,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
 }
 
 #[tokio::test]
-async fn external_as_scoped_rls_and_file_capabilities() -> Result<()> {
+async fn external_as_scoped_rls_and_file_links() -> Result<()> {
     myctx_api_tests::with_server(external_as).await
 }
 
