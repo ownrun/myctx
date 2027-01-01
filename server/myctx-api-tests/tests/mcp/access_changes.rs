@@ -915,13 +915,8 @@ pub async fn a_click_gives_the_same_answer(env: &TestServer) -> Result<()> {
         .await?;
     let at_once = call("share", &ids, with_role(&kid, "read"));
     let at_once = env.tool_ok(&jwt, ACCESS, at_once).await?;
-    let sorted = |answer: &Value| -> Result<Vec<Value>> {
-        let mut files = json_arr(answer, "files_left_out")?.clone();
-        files.sort_by_key(|file| file["id"].to_string());
-        Ok(files)
-    };
     assert_eq!(at_once["kept"], done["kept"], "{at_once}");
-    assert_eq!(sorted(&at_once)?, sorted(&done)?, "{at_once}");
+    assert_eq!(at_once["files_left_out"], done["files_left_out"]);
     Ok(())
 }
 

@@ -1212,6 +1212,13 @@ pub async fn attaching(env: &TestServer) -> Result<()> {
     assert_eq!(attached["cannot_see"]["members"], json!([env.bob_role]));
     env.tool_err(&bob_jwt, "get_record", json!({ "id": hidden }), "NOT_FOUND")
         .await?;
+    // Nor does he learn that it is attached, and it stays.
+    let unseen = env.tool_err(&bob_jwt, LINKS, call("unlink", hidden), "NOT_FOUND");
+    assert_eq!(unseen.await?["error"]["message"], "Link not found.");
+    assert_eq!(
+        json_arr(&record(&alice, document).await?, "files")?.len(),
+        1
+    );
     // Somebody who may not share it gets no names.
     let no_sharing = env.mint_jwt_with_scopes(
         "rauthy-sub-alice",

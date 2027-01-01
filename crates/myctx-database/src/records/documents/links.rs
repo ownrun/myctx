@@ -133,19 +133,18 @@ pub async fn load_document_links_by_dir(
     Ok((outgoing, incoming))
 }
 
-async fn require_document_visible(
-    tx: &mut UserTx,
-    id: RecordUuid,
-    err_msg: &'static str,
-) -> Result<(), ServiceError> {
+async fn require_target(tx: &mut UserTx, to_id: RecordUuid) -> Result<(), ServiceError> {
     let exists: Option<i32> =
         sqlx::query_scalar("SELECT 1 FROM context.records WHERE id = $1::uuid")
-            .bind(id.as_uuid())
+            .bind(to_id.as_uuid())
             .fetch_optional(&mut **tx)
             .await
             .map_err(from_sqlx)?;
     if exists.is_none() {
-        return Err(ServiceError::tool(ErrorCode::NotFound, err_msg));
+        return Err(ServiceError::tool(
+            ErrorCode::NotFound,
+            "Target document `to_id` not found.",
+        ));
     }
     Ok(())
 }
@@ -218,7 +217,7 @@ pub async fn upsert_document_link(
 
                 check_link_rights(tx, from_id, &relation).await?;
 
-                require_document_visible(tx, to_id, "Target document `to_id` not found.").await?;
+                require_target(tx, to_id).await?;
 
                 // PostgreSQL 18 `RETURNING old/new` atomically reports whether the link was inserted or modified.
                 let row = sqlx::query(

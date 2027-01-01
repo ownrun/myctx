@@ -1210,6 +1210,8 @@ async fn verify_preview_facets_versions_and_relations(
             .await?;
     }
 
+    let kid = json!({ "member": env.kid_role, "role": "write" });
+    alice.share([ver_document_id], kid).await?;
     let rel_txt = bob
         .get_status(
             &format!("/api/content/records/{ver_document_id}/relations"),
@@ -1220,12 +1222,16 @@ async fn verify_preview_facets_versions_and_relations(
         .await?;
     let rel: Value = serde_json::from_str(&rel_txt)?;
     assert_eq!(rel["record_id"], ver_document_id.to_string());
-    assert!(
-        json_arr(&rel["access"], "members")?
-            .iter()
-            .any(|m| m["member"] == env.bob_role
-                && m["role"] == "read"
-                && m["added_at"].is_string())
+    let members = json_arr(&rel["access"], "members")?;
+    assert!(members.iter().all(|m| m["added_at"].is_string()));
+    let members: Vec<_> = members.iter().map(|m| (&m["member"], &m["role"])).collect();
+    assert_eq!(
+        members,
+        [
+            (&json!(env.alice_role), &json!("owner")),
+            (&json!(env.kid_role), &json!("write")),
+            (&json!(env.bob_role), &json!("read"))
+        ]
     );
     assert!(
         json_arr(&rel["access"], "circles")?

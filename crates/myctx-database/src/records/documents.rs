@@ -46,7 +46,7 @@ pub struct GetDocumentParams {
     pub include_links: bool,
 }
 
-/// A version to show in place of the current text.
+/// What a version shows in a record.
 #[derive(Debug)]
 struct VersionToShow {
     text: TextPage,
