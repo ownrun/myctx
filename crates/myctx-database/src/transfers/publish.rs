@@ -62,7 +62,8 @@ async fn publish_in_tx(
     version: VersionUuid,
     keys: &Keys,
 ) -> Result<Option<UploadedFileResult>, ServiceError> {
-    tx.lock(&upload_lock(version), 0).await?;
+    let (name, seed) = upload_lock(version);
+    tx.lock(&name, seed).await?;
     let publishable: bool = sqlx::query_scalar("SELECT context.assert_upload_publishable($1, $2)")
         .bind(version.as_uuid())
         .bind(blob.blob_ref.to_uri())
@@ -94,7 +95,8 @@ async fn publish_version(
     add_contents(tx, new, version, blob.sha256_hex, blob.size_bytes, keys).await
 }
 
-/// The name of the lock for publishing or removing what an upload in parts stored. `myctx-admin` takes it too.
-pub fn upload_lock(version: VersionUuid) -> String {
-    format!("myctx:blob_upload:{version}")
+/// The name and the seed of the lock for publishing or removing what an upload in parts stored. `myctx-admin` takes it
+/// too.
+pub fn upload_lock(version: VersionUuid) -> (String, i64) {
+    (format!("myctx:blob_upload:{version}"), 0)
 }

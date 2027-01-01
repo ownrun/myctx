@@ -15,9 +15,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::owner::{assert_owner, begin_owner_tx};
-use crate::users::{USERS_LOCK_KEY, resolve_user};
-
-const INVITE_LOCK_KEY: i64 = 7103;
+use crate::users::resolve_user;
 
 #[derive(Debug, Clone, Args)]
 #[group(required = true, multiple = false)]
@@ -173,10 +171,7 @@ pub async fn revoke_user_sessions(
         }
     } else {
         // A merge locks two accounts in its own order.
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(USERS_LOCK_KEY)
-            .execute(&mut *tx)
-            .await?;
+        tx.lock_users().await?;
         let updated = sqlx::query(
             "UPDATE context.users
              SET tokens_valid_after = mcp.next_cutoff(tokens_valid_after)",
@@ -229,10 +224,7 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
     let invite_url = format_invite_url(args.public_base_url.as_deref(), &token)?;
 
     let mut tx = begin_owner_tx(pool, "CLI users invite").await?;
-    sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
-        .bind(INVITE_LOCK_KEY)
-        .execute(&mut *tx)
-        .await?;
+    tx.lock_invites().await?;
 
     // The row lock waits for a `disable` that is still running, which ends all invites.
     let target = resolve_user(&mut *tx, &args.user, true).await?;
@@ -391,10 +383,7 @@ pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<(
     }
 
     let mut tx = begin_owner_tx(pool, "CLI users link").await?;
-    sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
-        .bind(USERS_LOCK_KEY)
-        .execute(&mut *tx)
-        .await?;
+    tx.lock_users().await?;
 
     let target = resolve_user(&mut *tx, &args.user, true).await?;
     if !target.enabled {
@@ -478,10 +467,7 @@ pub async fn unlink_user_identity(pool: &PgPool, args: &UsersUnlinkArgs) -> Resu
     let subject = OidcSubject::try_new(&args.sub)?.into_inner();
 
     let mut tx = begin_owner_tx(pool, "CLI users unlink").await?;
-    sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
-        .bind(USERS_LOCK_KEY)
-        .execute(&mut *tx)
-        .await?;
+    tx.lock_users().await?;
 
     let target = resolve_user(&mut *tx, &args.user, true).await?;
 

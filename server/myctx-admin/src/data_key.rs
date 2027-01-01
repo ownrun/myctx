@@ -8,7 +8,7 @@ use clap::{Args, Subcommand};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_config::{load_main_key, missing_main_key_file, refuse_old_name};
 use myctx_connector_host::Connectors;
-use myctx_schema::{UpgradeKey, allow_all_keys, check_version};
+use myctx_schema::{UpgradeKey, allow_all_keys, allow_only_key, check_version};
 use myctx_sealing::Keys;
 use myctx_sealing::{OpenedKey, SealedKey, SealedKeyError};
 use myctx_secret::SecretText;
@@ -22,7 +22,7 @@ use crate::key_file::read_identities;
 use crate::owner::{OwnerTx, assert_owner, begin_owner_tx};
 
 mod encrypt_again;
-use encrypt_again::{allow_only_key, encrypt_again, lock_alone};
+use encrypt_again::{encrypt_again, lock_alone};
 
 #[derive(Debug, Clone, Default, Args)]
 pub struct RestoreRecipientArg {
@@ -447,7 +447,9 @@ async fn replace_data_key(
         done == opens,
         "not everything opens with the new data key. Nothing was changed"
     );
-    allow_only_key(&mut tx, id).await?;
+    allow_only_key(&mut tx, id)
+        .await
+        .context("not everything was encrypted again. Nothing was changed")?;
     let now = new_sealed.open(&main)?;
     tx.commit().await.context(
         "the connection was lost while saving, so either key can be the right one now. Keep the old and the new main key, and ask `myctx db key show` with each of them",

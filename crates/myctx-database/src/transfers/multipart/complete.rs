@@ -177,7 +177,8 @@ pub async fn settle_session(
     use MultipartUploadStatus::{AbortRequested, ObjectCommitted, Published};
 
     let mut tx = pools.begin_system_tx().await?;
-    tx.lock(&upload_lock(session.file_id), 0).await?;
+    let (name, seed) = upload_lock(session.file_id);
+    tx.lock(&name, seed).await?;
     let Some(row) = sqlx::query(
         "SELECT status, (expires_at < now()) AS is_expired
          FROM mcp.blob_uploads

@@ -2,8 +2,8 @@
 
 use anyhow::{Context as _, Result};
 use myctx_age_keys::AgeIdentities;
-use myctx_sealing::{Keys, SealedKey};
-use sqlx::{Executor as _, PgConnection, PgExecutor};
+use myctx_sealing::{KeyId, Keys, SealedKey};
+use sqlx::{AssertSqlSafe, Executor as _, PgConnection, PgExecutor};
 
 /// Open the key that the database holds. A database without one gives an empty set. One of another version can fail here,
 /// so ask [`check_version`](crate::check_version) first.
@@ -53,12 +53,23 @@ pub(crate) async fn save_data_key(conn: &mut PgConnection, new_key: &SealedKey) 
     Ok(())
 }
 
-/// `myctx db key replace-data-key` lets PostgreSQL refuse values of every other data key. Another new key needs that to
-/// end first.
+/// Undo [`allow_only_key`], which another new key needs first.
 pub async fn allow_all_keys(conn: &mut PgConnection) -> sqlx::Result<()> {
     conn.execute(
         "ALTER DOMAIN context.sealed_value DROP CONSTRAINT IF EXISTS sealed_value_data_key",
     )
     .await?;
+    Ok(())
+}
+
+/// From now on PostgreSQL refuses every value of another data key, in all columns. A server that was not stopped still
+/// has the old key, and would save texts that nobody can open. This also checks all values that are there.
+pub async fn allow_only_key(conn: &mut PgConnection, key: KeyId) -> sqlx::Result<()> {
+    // The ID is behind the byte for the format.
+    let rule = format!(
+        "ALTER DOMAIN context.sealed_value ADD CONSTRAINT sealed_value_data_key
+         CHECK (substring(value FROM 2 FOR 8) = '\\x{key}'::bytea)"
+    );
+    conn.execute(AssertSqlSafe(rule)).await?;
     Ok(())
 }

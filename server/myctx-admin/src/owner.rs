@@ -7,6 +7,8 @@
 use std::ops::{Deref, DerefMut};
 
 use anyhow::{Context as _, Result};
+use myctx_database::transfers::publish::upload_lock;
+use myctx_types::{UserId, VersionUuid};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 /// A transaction with the rights of the database owner. The access rules do not apply to it, so only this crate can
@@ -26,6 +28,45 @@ impl OwnerTx {
 
     pub async fn rollback(self) -> sqlx::Result<()> {
         self.0.rollback().await
+    }
+
+    /// Add, change, merge or link people one after the other. `02_users.sql` takes it too, before any row of a user.
+    pub(crate) async fn lock_users(&mut self) -> sqlx::Result<()> {
+        self.lock_number(7104).await
+    }
+
+    /// Count the open invites and add one, without another command in between.
+    pub(crate) async fn lock_invites(&mut self) -> sqlx::Result<()> {
+        self.lock_number(7103).await
+    }
+
+    /// What a person sets for assistants changes only under this lock. Take it before the row of the user, as
+    /// `10_approvals.sql` does.
+    pub(crate) async fn lock_assistant_settings(&mut self, user: UserId) -> sqlx::Result<()> {
+        self.lock_name(&user.to_string(), 507).await
+    }
+
+    /// The server publishes or removes what an upload in parts stored under the same lock.
+    pub(crate) async fn lock_upload(&mut self, version: VersionUuid) -> sqlx::Result<()> {
+        let (name, seed) = upload_lock(version);
+        self.lock_name(&name, seed).await
+    }
+
+    async fn lock_number(&mut self, number: i64) -> sqlx::Result<()> {
+        sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
+            .bind(number)
+            .execute(&mut **self)
+            .await?;
+        Ok(())
+    }
+
+    async fn lock_name(&mut self, name: &str, seed: i64) -> sqlx::Result<()> {
+        sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, $2))")
+            .bind(name)
+            .bind(seed)
+            .execute(&mut **self)
+            .await?;
+        Ok(())
     }
 }
 
@@ -70,4 +111,61 @@ pub async fn begin_owner_tx(pool: &PgPool, reason: &str) -> sqlx::Result<OwnerTx
     .execute(&mut *tx)
     .await?;
     Ok(tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use myctx_test_database::{begin_role_tx, isolated};
+    use sqlx::Executor as _;
+
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18"]
+    async fn the_server_waits_for_the_locks_of_the_owner() -> Result<()> {
+        isolated(async |db| {
+            let owner = PgPool::connect(&db.owner_url).await?;
+            let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
+            let version = VersionUuid::from_non_nil(uuid::Uuid::from_u128(1))?;
+            let server = async |sql: &'static str| -> Result<()> {
+                let mut tx = begin_role_tx(&db.admin, "myctx_user", alice).await?;
+                tx.execute("SET LOCAL lock_timeout = '200ms'").await?;
+                tx.execute(sql).await?;
+                Ok(tx.rollback().await?)
+            };
+            let first_sign_in = "RESET ROLE; SELECT mcp.provision_oidc_user('https://id.example', 'bob', 'bob', 'Bob', '')";
+            let end_approvals = "SELECT context.end_approvals('{}')";
+            let upload_is_free = async || -> sqlx::Result<bool> {
+                let (name, seed) = upload_lock(version);
+                sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, $2))")
+                    .bind(name)
+                    .bind(seed)
+                    .fetch_one(&db.admin)
+                    .await
+            };
+            let waits = async |sql| {
+                let error = server(sql).await.err().map(|error| format!("{error:#}"));
+                let waited = error.as_ref().is_some_and(|error| error.contains("lock timeout"));
+                assert!(waited, "{sql}: {error:?}");
+            };
+
+            let mut tx = OwnerTx::begin(&owner).await?;
+            tx.lock_users().await?;
+            waits(first_sign_in).await;
+            server(end_approvals).await?;
+            tx.commit().await?;
+
+            let mut tx = OwnerTx::begin(&owner).await?;
+            tx.lock_assistant_settings(alice).await?;
+            waits(end_approvals).await;
+            server(first_sign_in).await?;
+            assert!(upload_is_free().await?);
+            tx.lock_upload(version).await?;
+            assert!(!upload_is_free().await?);
+            tx.commit().await?;
+            owner.close().await;
+            Ok(())
+        })
+        .await
+    }
 }
