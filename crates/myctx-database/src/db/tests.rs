@@ -1,18 +1,35 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use myctx_caller::{ErrorCode, SecretClient, ServiceError};
-use myctx_database::db::DbPools;
-use myctx_database::options::{DatabaseUrl, PoolOptions};
-use myctx_database::tx::UserTx;
-use myctx_database::{RowEntityUuid as _, RowValidated as _};
-use myctx_test_database::isolated;
-use myctx_types::{AgentId, AuthScope, EffectiveScopes, SpaceName, UserId};
+use myctx_caller::{Caller, ErrorCode, SecretClient, ServiceError};
+use myctx_test_database::{TestDatabase, isolated};
+use myctx_types::{AgentId, AuthScope, EffectiveScopes, UserId};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::{caller, connect, in_console};
+use crate::db::DbPools;
+use crate::options::{DatabaseUrl, PoolOptions};
+use crate::tx::UserTx;
+
+#[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
+fn caller(user: UserId, scopes: EffectiveScopes, actor: &str) -> Caller {
+    Caller::new(user, scopes, actor)
+}
+
+fn in_console(user: UserId) -> Caller {
+    caller(user, EffectiveScopes::console_full(), "console-ui")
+}
+
+/// With the login of the server.
+async fn connect(db: &TestDatabase) -> Result<DbPools> {
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&db.prepare().await?)
+        .await?;
+    let timeout = Duration::from_secs(10);
+    Ok(DbPools::from_pools(pool.clone(), pool, timeout, timeout))
+}
 
 /// Who asks, as the access rules and the history see it.
 async fn seen(tx: &mut UserTx) -> Result<Vec<String>> {
@@ -136,7 +153,7 @@ async fn a_transaction_has_the_rights_of_who_asks_and_no_others() -> Result<()> 
                     sqlx::query(add)
                         .execute(&mut **tx)
                         .await
-                        .map_err(myctx_database::from_sqlx)?;
+                        .map_err(crate::from_sqlx)?;
                     Err(ServiceError::Invalid("no".into()))
                 })
             })
@@ -149,7 +166,7 @@ async fn a_transaction_has_the_rights_of_who_asks_and_no_others() -> Result<()> 
                     sqlx::query(add)
                         .execute(&mut **tx)
                         .await
-                        .map_err(myctx_database::from_sqlx)
+                        .map_err(crate::from_sqlx)
                 })
             })
             .await?;
@@ -306,37 +323,6 @@ async fn a_transaction_brings_its_own_limits() -> Result<()> {
         .fetch_one(&mut *pools.begin_read_tx(&in_console(alice)).await?)
         .await?;
         assert_eq!(settings, ["pg_catalog, context, public", "2s", "30s", "off"]);
-        Ok(())
-    })
-    .await
-}
-
-#[tokio::test]
-#[ignore = "requires disposable PostgreSQL 18"]
-async fn a_value_that_a_type_refuses_names_its_column() -> Result<()> {
-    isolated(async |db| {
-        let row =
-            sqlx::query("SELECT '' AS space, '00000000-0000-0000-0000-000000000000'::uuid AS id")
-                .fetch_one(&db.admin)
-                .await?;
-        let shown = |err: Option<ServiceError>| match err {
-            Some(ServiceError::Internal(err)) => format!("{err:#}"),
-            other => format!("{other:?}"),
-        };
-        [
-            ("space", shown(row.validated::<SpaceName>("space").err())),
-            (
-                "space",
-                shown(row.opt_validated::<SpaceName>("space").err()),
-            ),
-            ("id", shown(row.entity_uuid::<UserId>("id").err())),
-            ("id", shown(row.opt_entity_uuid::<UserId>("id").err())),
-        ]
-        .into_iter()
-        .for_each(|(column, shown)| {
-            let expected = format!("cannot read column {column}: ");
-            assert!(shown.starts_with(&expected), "{shown}");
-        });
         Ok(())
     })
     .await
