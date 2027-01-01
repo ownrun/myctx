@@ -242,7 +242,7 @@ In the third way, a person or another machine sends the main key at each start. 
 - **myctx waits for the key and does not stop.** So a missing key does not look like a broken start, and systemd and Docker need to know nothing about it. Until the key comes, everything but the health check answers 503.
 - **The key comes over HTTP, at a local address of its own.** This is the same with systemd, in Docker and on macOS, and another machine reaches it over SSH. The reverse proxy never sees the key.
 - **The main key is encrypted on its way, so that only this myctx can open it.** For that, myctx makes a small key pair, the transport key. Otherwise another program could take the port while myctx is off, and get the key.
-- **The other machine can also check which program runs,** by its hash and the signed list of hashes of each release. This is an extra, because it needs root on the server, and root can send a wrong answer.
+- **The other machine can also check which program runs,** by its hash. This is an extra and finds only mistakes and changed files. It proves nothing if the server itself cannot be trusted, because the server gives the answer.
 - **Nothing on the server itself can stop root.** A TPM can show what was started. It is not part of this decision, and can come later without a new way to send the key.
 
 <a name="key-id"></a>

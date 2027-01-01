@@ -133,6 +133,8 @@ touch seen
 
 ## 5. Check the program too, if you want
 
+**This helps only as long as you can trust the system of the server.** It finds a wrong version or a changed program file. But the server itself says what runs on it, so somebody with root can send the right answer for a wrong program. Only [a chip](#tpm) can help there.
+
 systemd knows which process is myctx, and Linux shows which program this process was started from. On the server, save this as `/usr/local/sbin/myctx-program`. It runs as root, because nobody else may look:
 
 ```sh
@@ -147,26 +149,24 @@ Allow the login of step 3 to run it, with `visudo`:
 myctx-unlock ALL=(root) NOPASSWD: /usr/local/sbin/myctx-program
 ```
 
-**Each release has a signed list of the hashes of its programs,** `SHA256SUMS`. GitHub signs it when our release workflow runs, as for [the program itself](../../SECURITY.md#verify-a-linux-binary). The other machine needs `gh` for it, logged in to any GitHub account. Put these lines before the one with `age`:
+**Each release has a list of the hashes of its programs,** `SHA256SUMS`. On the other machine, put these lines before the one with `age`:
 
 ```sh
   running=$(ssh myctx program | cut -d ' ' -f 1)
   trusted() { grep -qxF "$running  myctx-linux-x86_64" SHA256SUMS; }   # or myctx-linux-arm64
   if ! trusted; then
-    gh release download --repo ownrun/myctx --pattern SHA256SUMS --output new --clobber
-    gh attestation verify new --repo ownrun/myctx --signer-workflow ownrun/myctx/.github/workflows/release.yml
+    curl -fsSL -o new https://github.com/ownrun/myctx/releases/latest/download/SHA256SUMS
     mv new SHA256SUMS
     trusted
   fi
 ```
 
-Start with an empty file `SHA256SUMS`. If the program that runs is not in the list, the script gets the list of the newest release and checks its signature. If the program is not in that list either, the script stops and sends nothing.
+Start with an empty file `SHA256SUMS`. If the program that runs is not in the list, the script gets the list of the newest release. If the program is not in that list either, the script stops and sends nothing.
 
 - **It finds a wrong or changed program,** also if the file on the disk is the right one again.
 - **Nobody has to do anything for an update to the newest release.** From then on, the script refuses the older one.
 - **With Docker,** the image has the same program. Only the first line of `myctx-program` is another one: `pid=$(docker inspect -f '{{.State.Pid}}' myctx)`, with the name of your container.
-- **If you build myctx yourself,** there is no such signature. Put the hash of your own build into `SHA256SUMS` in the same form, and leave out the lines with `gh` and `mv`.
-- **The signature says who built the program, not who answers.** Root on the server can still send the right hash for a wrong program.
+- **If you build myctx yourself,** put the hash of your own build into `SHA256SUMS` in the same form, and leave out the lines with `curl` and `mv`.
 - **It does not replace the transport key,** because myctx can stop between the check and the sending.
 
 ## What it does not stop
@@ -176,7 +176,7 @@ Start with an empty file `SHA256SUMS`. If the program that runs is not in the li
 | Is it my server? | The SSH host key, and the address that the other machine connects to | Somebody who has the disk and also takes over the address |
 | Was it in other hands? | The time that it was away | Somebody who is fast |
 | Can only myctx open what I send? | The transport key | Root, another program of the same user, or somebody with the disk |
-| Is it a program from our release? | The hash and the signed list of step 5 | Root, who can also change the answer, and a debugger of the same user |
+| Is it a program from our release? | The hash and the list of step 5 | Root, who can also change the answer, and a debugger of the same user |
 
 <a name="tpm"></a>
 
