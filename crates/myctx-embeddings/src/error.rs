@@ -8,8 +8,8 @@ pub enum EmbeddingError {
     #[error("the embedding provider did not answer in time")]
     Timeout,
 
-    /// The provider works, but does not take these texts. One may be too long for the model. The same texts are refused
-    /// again.
+    /// The provider does not take this request. One of the texts may be too long for the model. Some providers also say
+    /// this for a wrong token, so [`try_short_text`](crate::EmbeddingProvider::try_short_text) tells which one it is.
     #[error("the embedding provider refused the texts with HTTP status {0}")]
     Refused(StatusCode),
 

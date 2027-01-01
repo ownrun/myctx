@@ -5,6 +5,7 @@ mod publication;
 use std::ops::AsyncFnOnce;
 
 use anyhow::Result;
+use axum::http::StatusCode;
 use myctx_database::db::DbPools;
 use myctx_database::records::sensitive::set_sensitive;
 use myctx_database::{Caller, Database};
@@ -104,16 +105,28 @@ async fn an_edit_during_a_request_replaces_its_vectors() -> Result<()> {
     with_store(publication::edited_text).await
 }
 
+#[rstest]
+#[case::down(StatusCode::SERVICE_UNAVAILABLE)]
+// Some providers say this for a wrong token.
+#[case::refuses_everything(StatusCode::BAD_REQUEST)]
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
-async fn a_failure_of_the_model_is_counted_and_tried_again_later() -> Result<()> {
-    with_store(publication::failing_model).await
+async fn a_failure_of_the_model_is_counted_and_tried_again_later(
+    #[case] status: StatusCode,
+) -> Result<()> {
+    with_store(async |env| publication::failing_model(env, status).await).await
 }
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn a_text_that_the_model_refuses_does_not_stop_the_others() -> Result<()> {
     with_store(publication::refused_text).await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn the_parts_before_a_refused_one_keep_their_vectors() -> Result<()> {
+    with_store(publication::refused_part).await
 }
 
 #[tokio::test]

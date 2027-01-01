@@ -301,7 +301,7 @@ mod tests {
         Ok(())
     }
 
-    /// Another text has a chance only if this one was the reason.
+    /// The others count as a failure of the provider.
     #[rstest]
     #[case(StatusCode::BAD_REQUEST, true)]
     #[case(StatusCode::PAYLOAD_TOO_LARGE, true)]

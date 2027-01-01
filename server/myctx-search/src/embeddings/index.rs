@@ -1,7 +1,7 @@
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use myctx_database::Caller;
 use myctx_database::db::DbPools;
 use myctx_database::records::quotas;
@@ -20,8 +20,9 @@ const OVERLAP: usize = 160;
 /// A long text is encoded in steps of so many chunks. Each step is saved, and ends well within the 5 minutes of a
 /// lease: it takes eight requests of at most 15 seconds.
 const STEP: usize = 8 * BATCH_SIZE;
-/// The provider refuses the same text again, and each try takes from the budget. A change of the text makes it due at
-/// once.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// The provider refuses the same text again, and each try takes from the budget. The job is due earlier if somebody
+/// changes the title or text, shares the record or moves it.
 const RETRY_REFUSED: Duration = Duration::from_secs(24 * 60 * 60);
 
 struct Worker {
@@ -70,7 +71,8 @@ enum Progress {
     Refused,
 }
 
-/// The vectors of a step, or how the step ended without them.
+/// The vectors of a step, or how the step ended without them. They are only those of the first parts if the provider
+/// refused a later one. The next step then starts with that one.
 async fn encode_parts(
     worker: &Worker,
     pools: &DbPools,
@@ -100,8 +102,17 @@ async fn encode_parts(
         }
         let texts: Vec<_> = batch.iter().map(|p| p.input.as_str()).collect();
         let started = Instant::now();
-        let encoded = worker.provider.embed(&texts, Duration::from_secs(15)).await;
+        let encoded = worker.provider.embed(&texts, REQUEST_TIMEOUT).await;
         if let Err(error @ EmbeddingError::Refused(_)) = &encoded {
+            if !vectors.is_empty() {
+                break;
+            }
+            // A provider that refuses everything must not make each job wait a day.
+            worker
+                .provider
+                .try_short_text(REQUEST_TIMEOUT)
+                .await
+                .with_context(|| format!("{error}, and a short test text failed too"))?;
             tracing::warn!(
                 profile = %worker.model.profile,
                 provider = worker.provider.name(),
@@ -118,7 +129,7 @@ async fn encode_parts(
         target: "myctx::embeddings",
         profile = %worker.model.profile,
         record_id = %id,
-        passages = parts.len(),
+        passages = vectors.len(),
         encode_us = waited.as_micros() as u64,
         "encoded passages"
     );
@@ -226,7 +237,7 @@ async fn run_profile(
             _ = shutdown.changed() => return,
             result = process_next(&worker, &pools) => result,
         };
-        // A refusal repeats on every pass. Report only the change.
+        // A used-up budget or a retired model stops every pass. Report only the change.
         if let Ok(Some(progress)) = &pass {
             let deferred = *progress == Progress::Deferred;
             if deferred && !paused {
