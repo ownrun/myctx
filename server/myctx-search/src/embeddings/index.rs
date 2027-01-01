@@ -190,7 +190,7 @@ async fn run_profile(
     poll_interval: Duration,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    let trusted = provider.accepts_protected_inputs();
+    let trusted = provider.is_trusted_local();
     let key = match provider.model_key() {
         Ok(key) => key,
         Err(error) => {

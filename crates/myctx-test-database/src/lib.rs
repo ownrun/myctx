@@ -15,6 +15,7 @@ use anyhow::{Context, Result};
 use futures_util::FutureExt as _;
 use myctx_age_keys::{AgeIdentities, ClassicalKeys, new_identity};
 use myctx_sealing::{OpenedKey, SealedKey};
+use myctx_types::FILE_EXTRACTOR_VERSION;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, Executor, PgConnection, PgPool, Postgres, Transaction};
 use tokio::sync::{Mutex, Semaphore, SemaphorePermit, oneshot};
@@ -418,6 +419,32 @@ pub async fn store_blob(admin: &PgPool, contents: impl AsRef<[u8]>) -> Result<St
     .bind(contents.as_ref())
     .fetch_one(admin)
     .await?)
+}
+
+/// Add a file of this person with the text of its first pages, as the worker saves it. Needs an administrator.
+pub async fn add_file(admin: &PgPool, user_id: Uuid, name: &str, pages: &[&str]) -> Result<Uuid> {
+    let contents = store_blob(admin, name).await?;
+    let mut tx = begin_role_tx(admin, "myctx_user", user_id).await?;
+    let id: Uuid = sqlx::query_scalar(
+        "SELECT context.add_record('file', context.acting_user(), $1, p_mime => 'application/pdf', p_checksum => $2)",
+    )
+    .bind(name)
+    .bind(contents)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
+         SELECT v.id, v.record_id, $2, p.number, p.body
+         FROM context.record_versions v, unnest($3::text[]) WITH ORDINALITY p (body, number)
+         WHERE v.record_id = $1",
+    )
+    .bind(id)
+    .bind(FILE_EXTRACTOR_VERSION)
+    .bind(pages)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(id)
 }
 
 #[cfg(test)]
