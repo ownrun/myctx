@@ -8,7 +8,7 @@ use crate::tx::UserTx;
 
 /// Where the contents of one version of a file are.
 #[derive(Debug, Clone, sqlx::FromRow)]
-pub struct ApprovedContents {
+pub struct FileLocation {
     pub filename: String,
     pub mime_type: String,
     pub sha256: String,
@@ -21,7 +21,7 @@ pub struct ApprovedContents {
 pub async fn find_approved_contents(
     tx: &mut UserTx,
     version: VersionUuid,
-) -> Result<Option<ApprovedContents>, ServiceError> {
+) -> Result<Option<FileLocation>, ServiceError> {
     sqlx::query_as(
         "SELECT title AS filename, mime_type, checksum AS sha256, size_bytes, uri
          FROM context.read_approved($1, p_is_version => true) WHERE checksum IS NOT NULL",

@@ -11,10 +11,6 @@ pub const AUDIT_ACTOR_CLI: &str = "sync-cli";
 /// Typed audit event actions persisted in `ingest.audit_log.action`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectedAccountAuditAction {
-    SessionLogin,
-    SessionLogout,
-    McpSessionRevoked,
-    McpSessionRevokedAll,
     ConnectedAccountDraftCreated,
     ConnectedAccountCreated,
     ConnectedAccountUpdated,
@@ -32,10 +28,6 @@ pub enum ConnectedAccountAuditAction {
 impl ConnectedAccountAuditAction {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::SessionLogin => "session.login",
-            Self::SessionLogout => "session.logout",
-            Self::McpSessionRevoked => "mcp_session.revoked",
-            Self::McpSessionRevokedAll => "mcp_session.revoked_all",
             Self::ConnectedAccountDraftCreated => "connected_account.draft_created",
             Self::ConnectedAccountCreated => "connected_account.created",
             Self::ConnectedAccountUpdated => "connected_account.updated",

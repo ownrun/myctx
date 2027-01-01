@@ -59,15 +59,13 @@ pub fn parse_connected_account_row(
     })
 }
 
-macro_rules! connected_account_select_sql {
-    ($rest:expr) => {
-        concat!(
-            "SELECT s.id, s.owner_user_id, s.name, s.kind, s.config, \
-             s.login, \
-             s.enabled, s.assistant_access, s.changes_explained_at, s.last_sync_at, s.last_success_at, s.next_sync_at, \
-             s.last_sync_count, s.consecutive_errors, s.last_error, s.created_at, s.updated_at\n",
-            $rest
-        )
+/// What [`parse_connected_account_row`] reads.
+macro_rules! account_columns {
+    () => {
+        "id, owner_user_id, name, kind, config, \
+         login, \
+         enabled, assistant_access, changes_explained_at, last_sync_at, last_success_at, next_sync_at, \
+         last_sync_count, consecutive_errors, last_error, created_at, updated_at"
     };
 }
 
@@ -77,8 +75,10 @@ pub async fn list_user_connected_accounts(
     caller: &Caller,
 ) -> Result<Vec<ConnectedAccountRecord>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
-    let rows = sqlx::query(connected_account_select_sql!(
-        "FROM ingest.connected_accounts s ORDER BY s.created_at ASC"
+    let rows = sqlx::query(concat!(
+        "SELECT ",
+        account_columns!(),
+        " FROM ingest.connected_accounts ORDER BY created_at ASC"
     ))
     .fetch_all(&mut *tx)
     .await
@@ -95,8 +95,10 @@ pub async fn get_user_connected_account(
     connected_account_id: ConnectedAccountUuid,
 ) -> Result<Option<ConnectedAccountRecord>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
-    let row = sqlx::query(connected_account_select_sql!(
-        "FROM ingest.connected_accounts s WHERE s.id = $1"
+    let row = sqlx::query(concat!(
+        "SELECT ",
+        account_columns!(),
+        " FROM ingest.connected_accounts WHERE id = $1"
     ))
     .bind(connected_account_id.as_uuid())
     .fetch_optional(&mut *tx)
@@ -133,15 +135,6 @@ pub(crate) async fn list_connected_accounts_to_sync(
             })
         })
         .collect()
-}
-
-macro_rules! connected_account_returning_cols {
-    () => {
-        "id, owner_user_id, name, kind, config, \
-         login, \
-         enabled, assistant_access, changes_explained_at, last_sync_at, last_success_at, next_sync_at, \
-         last_sync_count, consecutive_errors, last_error, created_at, updated_at"
-    };
 }
 
 /// The answer to a change that gives two connected accounts of a person the same name.
@@ -267,7 +260,7 @@ pub async fn create_connected_account_with_limit(
          )
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          RETURNING ",
-        connected_account_returning_cols!()
+        account_columns!()
     );
     let row = sqlx::query(sql)
         .bind(id.as_uuid())
@@ -434,7 +427,7 @@ pub async fn update_connected_account_tx(
              next_sync_at = NULL, updated_at = now()
          WHERE id = $1
          RETURNING ",
-        connected_account_returning_cols!()
+        account_columns!()
     ))
     .bind(connected_account_id.as_uuid())
     .bind(name.as_str())

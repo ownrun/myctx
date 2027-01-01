@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use myctx_blobs::{BlobRangeStream, BlobStore};
 use myctx_caller::{Caller, ServiceError};
-use myctx_database::access::approved_files::{find_approved_contents, read_approved_range};
+use myctx_database::access::approved_files::{
+    FileLocation, find_approved_contents, read_approved_range,
+};
 use myctx_database::db::DbPools;
 use myctx_database::from_sqlx;
 use myctx_types::{BlobError, BlobPutResult, BlobRef, BoxFuture, Sha256Hex, VersionUuid};
@@ -112,15 +114,6 @@ pub fn log_unreadable(version: VersionUuid, err: ServiceError) -> Result<(), Ser
     Ok(())
 }
 
-#[derive(sqlx::FromRow)]
-struct FoundContents {
-    sha256: String,
-    size_bytes: Option<i64>,
-    uri: Option<String>,
-    filename: String,
-    mime_type: String,
-}
-
 /// Find the contents of a version of a file that the caller can read, an assistant also with an approval, which is
 /// checked and logged each time. `None` means that the file is not visible or only links to another system.
 pub async fn find_contents(
@@ -131,7 +124,7 @@ pub async fn find_contents(
 ) -> Result<Option<StoredFile>, ServiceError> {
     let mut approved = false;
     let mut tx = pools.begin_read_tx(caller).await?;
-    let mut found: Option<FoundContents> = sqlx::query_as(
+    let mut found: Option<FileLocation> = sqlx::query_as(
         "SELECT b.sha256, b.size_bytes, b.uri, v.mime_type,
                 CASE WHEN v.replaced_at IS NULL THEN r.title ELSE v.title END AS filename
          FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
@@ -147,18 +140,10 @@ pub async fn find_contents(
         approved = true;
         // The read is logged.
         let mut tx = pools.begin_write_tx(caller).await?;
-        found = find_approved_contents(&mut tx, file_id)
-            .await?
-            .map(|contents| FoundContents {
-                sha256: contents.sha256,
-                size_bytes: contents.size_bytes,
-                uri: contents.uri,
-                filename: contents.filename,
-                mime_type: contents.mime_type,
-            });
+        found = find_approved_contents(&mut tx, file_id).await?;
         tx.commit().await?;
     }
-    let Some(FoundContents {
+    let Some(FileLocation {
         sha256,
         size_bytes,
         uri,
