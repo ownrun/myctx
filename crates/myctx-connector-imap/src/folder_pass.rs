@@ -3,7 +3,7 @@
 use std::fmt;
 
 use anyhow::{Context as _, Result};
-use myctx_types::{ImapFolder, ImapUid, ImapUidValidity, MailSettings};
+use myctx_types::{ImapFolder, MailSettings};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant as TokioInstant, timeout_at};
 
@@ -13,6 +13,7 @@ use crate::fetch::{
     format_uid_seq_set, uid_fetch_bounded,
 };
 use crate::library_error::without_answer;
+use crate::place::{ImapUid, ImapUidValidity};
 use crate::settings::ImapCursor;
 
 /// One raw RFC 5322 email fetched from an IMAP folder.

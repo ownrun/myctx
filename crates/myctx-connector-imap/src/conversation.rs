@@ -8,9 +8,7 @@ use async_imap::imap_proto::{AttributeValue, MailboxDatum, Response};
 use async_imap::types::Flag;
 use myctx_connector_api::{ConnectorError, Reason};
 use myctx_email::Headers;
-use myctx_types::{
-    ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MAX_THREAD_IMPORT_MESSAGES,
-};
+use myctx_types::{ImapFolder, MAX_THREAD_IMPORT_MESSAGES};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, timeout_at};
 
@@ -18,6 +16,7 @@ use crate::fetch::{
     MAX_FOLDER_PASS_BYTES, SEARCH_FIELDS, format_uid_seq_set, uid_fetch_bounded, verify_uidvalidity,
 };
 use crate::group::conversation_ids;
+use crate::place::{ImapMessageFetchRef, ImapUid, ImapUidValidity};
 use crate::search::encode_imap_search_string;
 use crate::session::{Failed, FolderUse, FoundMail, can_name_use, list_folders, run, say_goodbye};
 

@@ -239,7 +239,7 @@ impl FakeMail {
 }
 
 fn place(folder: &str, uid: u32) -> Result<ImapMessageFetchRef> {
-    Ok(ImapMessageFetchRef::try_new(folder, uid, 42)?)
+    ImapMessageFetchRef::try_new(folder, uid, 42)
 }
 
 fn wanted(folder: &str, uid: u32) -> Result<WantedMail> {

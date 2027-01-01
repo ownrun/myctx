@@ -5,10 +5,12 @@ use anyhow::Context as _;
 use myctx_connector_api::{ConnectorError, MAX_TAGS, Settings};
 use myctx_net_guard::Host;
 use myctx_types::{
-    ConnectedAccountEndpoint, ConnectorKind, ImapFolder, ImapUid, ImapUidValidity, MailSettings,
-    SenderRule, Tag, ValidationError,
+    ConnectedAccountEndpoint, ConnectorKind, ImapFolder, MailSettings, SenderRule, Tag,
+    ValidationError,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::place::{ImapUid, ImapUidValidity};
 
 const MAX_FOLDERS: usize = 20;
 const MAX_SENDER_RULES: usize = 50;

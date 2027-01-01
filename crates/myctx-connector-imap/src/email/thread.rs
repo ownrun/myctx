@@ -6,8 +6,7 @@ use jiff::Timestamp;
 use myctx_connector_api::{Draft, DraftFile};
 use myctx_email::{MessageId, clean_single_line};
 use myctx_types::{
-    ConnectedAccountUuid, DocumentTitle, ExternalKey, ImapFolder, ImapUid, MailSettings,
-    ValidationError,
+    ConnectedAccountUuid, DocumentTitle, ExternalKey, ImapFolder, MailSettings, ValidationError,
 };
 use serde_json::Map;
 use sha2::{Digest as _, Sha256};
@@ -19,6 +18,7 @@ use crate::email::document::{
     draft_message, matching_rules, merge_email_tags,
 };
 use crate::email::mail::{Mail, shown_id};
+use crate::place::ImapUid;
 
 const MAX_THREAD_BODY_CHARS: usize = 150_000;
 pub const MAX_ATTACHMENTS_PER_THREAD: usize = 20;

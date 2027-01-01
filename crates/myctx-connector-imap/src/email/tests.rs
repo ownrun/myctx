@@ -1,8 +1,8 @@
 use anyhow::Context as _;
 use myctx_email::{Email, Headers, MessageId};
 use myctx_types::{
-    ConnectedAccountUuid, DocumentTitle, ImapFolder, ImapTlsMode, ImapUid, MailSettings,
-    SenderRule, Tag, TagError, ValidationError,
+    ConnectedAccountUuid, DocumentTitle, ImapFolder, ImapTlsMode, MailSettings, SenderRule, Tag,
+    TagError, ValidationError,
 };
 use rstest::rstest;
 
@@ -10,6 +10,7 @@ use super::document::{MAX_BODY_CHARS, matching_rules};
 use super::files::MailFile;
 use super::thread::MAX_ATTACHMENTS_PER_THREAD;
 use super::*;
+use crate::place::ImapUid;
 use crate::settings::validate_and_normalize;
 
 #[test]

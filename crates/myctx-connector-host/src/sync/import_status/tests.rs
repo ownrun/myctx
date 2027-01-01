@@ -5,9 +5,10 @@ use jiff::Timestamp;
 use myctx_connector_api::{Conversation, DocumentDetails, ItemRef, ListedItem, Member};
 use myctx_database::connected_accounts::triage::ImportedRecord;
 use myctx_types::{
-    ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, ExternalKey, ImapMessageFetchRef,
-    PaperlessDocId, PaperlessDocumentRef, RecordUuid, SpaceName, SyncPart,
+    ConnectedAccountName, ConnectedAccountUuid, ConnectorKind, ExternalKey, PaperlessDocId,
+    PaperlessDocumentRef, RecordUuid, SpaceName, SyncPart,
 };
+use serde_json::json;
 
 use super::*;
 use crate::sync::item::open_item;
@@ -81,7 +82,7 @@ fn make_raw_hit(
         connected_account_name: ConnectedAccountName::try_new(connected_account_name)?,
         kind: ConnectorKind::Imap,
         item: ListedItem {
-            item: ItemRef::of(&ImapMessageFetchRef::try_new("INBOX", uid, 100)?)?,
+            item: ItemRef::of(&json!({ "mail": uid }))?,
             key: Some(ExternalKey::try_new(ext_key)?),
             title: format!("{connected_account_name} msg {uid}"),
             from: "sender@example.com".to_string(),

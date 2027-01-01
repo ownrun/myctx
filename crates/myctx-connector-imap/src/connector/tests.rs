@@ -1,10 +1,10 @@
 use anyhow::Result;
 use myctx_connector_api::Limits;
 use myctx_net_guard::Host;
-use myctx_types::{ImapUid, ImapUidValidity};
 use rstest::rstest;
 
 use super::*;
+use crate::place::{ImapUid, ImapUidValidity};
 use crate::{
     FetchedMessage, FolderFetchResult, ImapSearchHit, ImapSearchResult, LiveImapTransport,
 };

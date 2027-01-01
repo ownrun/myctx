@@ -484,28 +484,6 @@ pub enum MailChangeState {
     Unknown,
 }
 
-/// One message of a mailbox, as the web addresses and tools name it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct ImapMessageFetchRef {
-    pub folder: ImapFolder,
-    pub uid: ImapUid,
-    pub uidvalidity: ImapUidValidity,
-}
-
-impl ImapMessageFetchRef {
-    pub fn try_new(
-        folder: &str,
-        uid: u32,
-        uidvalidity: u32,
-    ) -> Result<Self, crate::ValidationError> {
-        Ok(Self {
-            folder: ImapFolder::try_new(folder)?,
-            uid: ImapUid::try_new(uid)?,
-            uidvalidity: ImapUidValidity::try_new(uidvalidity)?,
-        })
-    }
-}
-
 /// One document of a Paperless-ngx server, as the web addresses and tools name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaperlessDocumentRef {

@@ -3,9 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use myctx_connector_api::{ConnectorError, Conversation, ItemRef, ListedItem, Member};
 use myctx_email::{Headers, MessageId};
-use myctx_types::{
-    ConnectedAccountUuid, ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity,
-};
+use myctx_types::{ConnectedAccountUuid, ExternalKey, ImapFolder};
 use serde::{Deserialize, Serialize};
 
 use crate::email::{
@@ -13,6 +11,7 @@ use crate::email::{
     compute_thread_id_for_sorted_members, normalize_message_id_token, normalize_thread_subject,
     short_sender_name, shown_id, subject_has_reply_or_forward_prefix,
 };
+use crate::place::{ImapMessageFetchRef, ImapUid, ImapUidValidity};
 use crate::search::ImapSearchHit;
 
 /// The own ID, the one that the mail answers, and 32 earlier ones.
