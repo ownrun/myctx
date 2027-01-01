@@ -499,25 +499,30 @@ required_scopes = ["context:read", "context:write"]
 }
 
 #[test]
-fn inline_config_overrides_the_image_path_without_falling_back_on_invalid_input() -> Result<()> {
+fn settings_come_from_the_file_or_the_variable_but_never_from_both() -> Result<()> {
     let file = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../self-hosting/config.toml"
     );
-    let from_file = Config::read_config_from(Err(std::env::VarError::NotPresent), file.into())?;
+    let from_file =
+        Config::read_config_from(Err(std::env::VarError::NotPresent), Some(file.into()))?;
     assert_eq!(from_file.source, file);
     assert_eq!(from_file.contents, fs::read_to_string(file)?);
-    let inline = Config::read_config_from(Ok(from_file.contents.clone()), "missing.toml".into())?;
+    let inline = Config::read_config_from(Ok(from_file.contents.clone()), None)?;
     assert_eq!(inline.source, "MYCTX_CONFIG_TOML");
     assert_eq!(inline.contents, from_file.contents);
     assert!(matches!(
-        Config::read_config_from(Ok(" ".into()), file.into()),
+        Config::read_config_from(Ok(from_file.contents), Some(file.into())),
+        Err(ConfigReadError::TwoSources)
+    ));
+    assert!(matches!(
+        Config::read_config_from(Ok(" ".into()), None),
         Err(ConfigReadError::EmptyInline)
     ));
     assert!(matches!(
         Config::read_config_from(
             Err(std::env::VarError::NotUnicode("invalid".into())),
-            file.into()
+            Some(file.into())
         ),
         Err(ConfigReadError::NonUnicodeInline)
     ));
@@ -529,7 +534,7 @@ fn missing_config_preserves_file_path_and_io_error() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let missing = tmp.path().join("absent.toml").display().to_string();
     assert!(matches!(
-        Config::read_config_from(Err(std::env::VarError::NotPresent), missing.clone()),
+        Config::read_config_from(Err(std::env::VarError::NotPresent), Some(missing.clone())),
         Err(ConfigReadError::File { path, source })
             if path == missing && source.kind() == io::ErrorKind::NotFound
     ));
@@ -538,19 +543,19 @@ fn missing_config_preserves_file_path_and_io_error() -> Result<()> {
 
 #[test]
 fn config_path_resolution_uses_only_myctx_config() {
+    let chosen = |name: &str, value: &str| {
+        chosen_config_path(|asked| (asked == name).then(|| value.to_owned()))
+    };
     assert_eq!(
-        resolve_config_path_with(
-            |k| (k == "MYCTX_CONFIG").then(|| "  /custom/config.toml ".to_string()),
-            DEFAULT_CONFIG_PATH
-        ),
-        "/custom/config.toml"
+        chosen("MYCTX_CONFIG", "  /custom/config.toml ").as_deref(),
+        Some("/custom/config.toml")
     );
+    assert_eq!(chosen("MYCTX_CONFIG", " "), None);
+    assert_eq!(chosen("MYCTX_MCP_CONFIG", "/legacy/mcp.toml"), None);
+    assert_eq!(or_default_path(None), "/etc/myctx/config.toml");
     assert_eq!(
-        resolve_config_path_with(
-            |k| (k == "MYCTX_MCP_CONFIG").then(|| "/legacy/mcp.toml".to_string()),
-            DEFAULT_CONFIG_PATH
-        ),
-        DEFAULT_CONFIG_PATH
+        or_default_path(Some("/custom/config.toml".into())),
+        "/custom/config.toml"
     );
 }
 
@@ -2881,7 +2886,7 @@ fn a_config_with_a_secret_is_not_open_to_everybody(
     let dir = tempfile::tempdir()?;
     let path = secret_file(&dir, "config.toml", &base_toml(settings))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
-    let config = Config::read_config_from(Err(std::env::VarError::NotPresent), path.clone())?;
+    let config = Config::read_config_from(Err(std::env::VarError::NotPresent), Some(path.clone()))?;
     let raw: RawConfig = parse_toml(&config.contents)?;
     let checked = config.refuse_open_secret(raw.has_secret());
     assert_eq!(checked.is_ok(), allowed);
