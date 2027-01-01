@@ -41,7 +41,7 @@ services:
     tmpfs:
       - /tmp:size=16m,noexec,nosuid
     secrets:
-      # As for myctx, outside Podman's /run/secrets.
+      # An explicit target outside Podman's /run/secrets, because the root is read-only.
       - source: owner_url
         target: /etc/myctx/owner_url
     networks:
@@ -58,7 +58,6 @@ services:
       - "127.0.0.1:8090:8090"
     environment:
       MYCTX_CONFIG: /etc/myctx/config.toml
-      MYCTX_DB_URL_FILE: /etc/myctx/db_url
       MYCTX_MAIN_KEY: ${MYCTX_MAIN_KEY:-}
       MYCTX_MAIN_KEY_FILE: /var/lib/myctx-keys/main_key
       RUST_LOG: info,myctx=info,sqlx=warn
@@ -66,10 +65,6 @@ services:
       - ./config.toml:/etc/myctx/config.toml:ro
       - myctx_state:/var/lib/myctx
       - myctx_keys:/var/lib/myctx-keys:ro
-    secrets:
-      # Use an explicit target outside Podman's /run/secrets on a read-only root.
-      - source: db_url
-        target: /etc/myctx/db_url
     read_only: true
     tmpfs:
       - /tmp:size=16m,noexec,nosuid
@@ -120,8 +115,6 @@ volumes:
 secrets:
   owner_url:
     file: ./secrets/owner_url
-  db_url:
-    file: ./secrets/db_url
 
 networks:
   internal:

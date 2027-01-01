@@ -31,7 +31,7 @@ A backup holds ordinary notes in [readable form](secrets.md#what-is-encrypted), 
 
 2. Back up `$backup/context.dump` and the paths from `myctx backup-manifest`. Honor its exclusions. For file-based Compose, run `docker compose exec -T myctx myctx backup-manifest` and copy the listed paths from the container mounts.
 
-   For the [standalone stack](../../self-hosting/installer/README.md), save the resolved configuration in the private backup directory first. It can have secrets in it. The manifest requires a real file. Keep the full Compose output private because it contains credentials.
+   For the [standalone stack](../../self-hosting/installer/README.md), save the resolved configuration in the private backup directory first. It has secrets in it. The manifest requires a real file. Keep the full Compose output private because it contains credentials.
 
    ```sh
    docker compose config --format json | python3 -c '
@@ -88,7 +88,7 @@ Always restore as `context`, never as `postgres`. A backup can contain code that
 
 A restore brings back what was deleted after the backup. What was in the trash then goes for good again when its days are over.
 
-Use a clean checkout of the same release, without `pgdata`, `myctx_state` or `myctx_keys` volumes. In `self-hosting/docker/`, restore `config.toml`, `.env`, `secrets/`, your edited `docker-compose.yml` and the overlays. User `65532` must own the key files that you use, with mode `0400` or `0600`. If `config.toml` has a secret, [give it to the right group](../server-installation.md#protect-config) again, because the group can have another number on this machine. If `.env` has no `MYCTX_MAIN_KEY`, make a [new main key](secrets.md#lost-server-key), put it there, and let it in with your restore key before step 4. If you never had a restore key, [remove the logins](secrets.md#main-key-is-missing) then, and people connect their accounts again.
+Use a clean checkout of the same release, without `pgdata`, `myctx_state` or `myctx_keys` volumes. In `self-hosting/docker/`, restore `config.toml`, `.env`, `secrets/`, your edited `docker-compose.yml` and the overlays. User `65532` must own the key files that you use, with mode `0400` or `0600`. [Give `config.toml` to the right group](../server-installation.md#protect-config) again, because the group can have another number on this machine. If `.env` has no `MYCTX_MAIN_KEY`, make a [new main key](secrets.md#lost-server-key), put it there, and let it in with your restore key before step 4. If you never had a restore key, [remove the logins](secrets.md#main-key-is-missing) then, and people connect their accounts again.
 
 1. Start only PostgreSQL; do not migrate:
 
@@ -182,7 +182,7 @@ When everything works, run `DROP DATABASE context_empty` as `postgres`.
    ```
 
 3. Restore local stores, `/etc/myctx/config.toml`, `/etc/myctx/env`, the systemd units, `main_key`, and private `age` identities (`0400` or `0600`). [Give `config.toml` to its group](../server-installation.md#protect-config) again, because the group can have another number on this machine. Recreate `.tmp` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`. Run `sudo systemctl daemon-reload`.
-4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` (and `myctx verify-blobs --all-stores` for encrypted stores) as `context` and `myctx doctor` as `myctx_mcp`. After they pass, start `myctx.service`, `myctx-worker.service` and `myctx-gc.timer` and [test access](#test-access).
+4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` as `context`, for encrypted stores also `myctx verify-blobs --all-stores` [with the right to read them](../operations.md#store-commands-on-a-host), and `myctx doctor` as `myctx_mcp`. After they pass, start `myctx.service`, `myctx-worker.service` and `myctx-gc.timer` and [test access](#test-access).
 
 <a name="23-post-restore-checks"></a>
 <a name="post-restore-checks"></a>

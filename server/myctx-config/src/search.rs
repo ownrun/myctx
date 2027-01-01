@@ -22,7 +22,7 @@ mod tests {
     use crate::tests::test_config;
 
     fn secrets() -> RuntimeSecrets {
-        RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context".into())
+        RuntimeSecrets::default()
     }
 
     #[rstest]

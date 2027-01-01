@@ -215,8 +215,10 @@ fn backup_manifest_needs_a_configuration_file() -> Result<()> {
 #[test]
 fn turned_off_connected_accounts_do_not_sync() -> Result<()> {
     let dir = TestTempDir::new("cli-connected-accounts-off")?;
+    // Nothing listens on port 1.
     let config = r#"
 [server]
+db_url = "postgres://myctx_mcp:pw@127.0.0.1:1/context"
 public_base_url = "https://ctx.example.com"
 [auth.provider]
 id = "rauthy"
@@ -235,11 +237,6 @@ enabled = false
     let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
         .env_clear()
         .env("MYCTX_CONFIG_TOML", config)
-        // Nothing listens on port 1.
-        .env(
-            "MYCTX_DB_URL",
-            "postgres://myctx_mcp:pw@127.0.0.1:1/context",
-        )
         .current_dir(dir.path())
         .arg("sync-connected-accounts")
         .output()?;
