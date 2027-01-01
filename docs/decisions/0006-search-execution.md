@@ -457,6 +457,11 @@ trying another writer cannot resolve a quota refusal. Defer the job and
 pause that profile's worker even if more writes arrive. This can briefly
 delay other accounts on the same profile. Other profiles run independently.
 
+**What if the encoder refuses a text?** With HTTP status 400, 413 or 422 it works, but does not take this text, for
+example because it is too long for the model. The same text would be refused again and take from the budget each time.
+So its job waits a day, and the worker goes on with the others at once. A change of the title or text makes it due
+at once. After every other error the worker waits a minute, because the next text would fail too.
+
 **What if access or content changes?** A new edit cancels the old claim, and
 so does marking a record as sensitive. The worker checks its claim before each
 request to the encoder, so the rest of such a text is not sent.

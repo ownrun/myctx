@@ -112,6 +112,12 @@ async fn a_failure_of_the_model_is_counted_and_tried_again_later() -> Result<()>
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn a_text_that_the_model_refuses_does_not_stop_the_others() -> Result<()> {
+    with_store(publication::refused_text).await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn a_long_text_is_indexed_in_steps() -> Result<()> {
     with_store(publication::long_text).await
 }
