@@ -259,10 +259,11 @@ async fn new_replies_are_saved_only_if_all_readers_can_read_the_destination() ->
         let AddedImport::Created(document) = added else {
             anyhow::bail!("the conversation was there before");
         };
-        let update = async || {
-            let saved = (document.id, 1);
+        let update = async |space: &str| {
+            let (saved, space) = ((document.id, 1), SpaceName::try_new(space)?);
             let new = conversation("Picnic on Sunday", &reply);
-            update_conversation(&pools, &keys, &alice, saved, &space, &new, None).await
+            let updated = update_conversation(&pools, &keys, &alice, saved, &space, &new, None);
+            anyhow::Ok(updated.await)
         };
         let revision = async || {
             sqlx::query_scalar::<_, i32>("SELECT revision FROM context.records")
@@ -289,12 +290,13 @@ async fn new_replies_are_saved_only_if_all_readers_can_read_the_destination() ->
                     until_blocked(&db.admin).await?;
                     share.commit().await
                 },
-                update()
+                update("alice")
             )
         })
         .await
         .context("the update never waited for the other window")?;
         shared?;
+        let refused = refused?;
         // The update is undone, so the record still has its old title.
         let why = "already saved as \"Picnic\" in `alice`, and people who cannot read `alice`";
         assert!(
@@ -303,11 +305,15 @@ async fn new_replies_are_saved_only_if_all_readers_can_read_the_destination() ->
         );
         assert_eq!(revision().await?, 1);
 
-        sqlx::query("DELETE FROM context.record_members WHERE user_id = $1")
-            .bind(bob)
-            .execute(&db.admin)
-            .await?;
-        update().await?;
+        // Bob can read the destination, so it does not matter that he cannot read the space of the thread.
+        sqlx::raw_sql(
+            "INSERT INTO context.circles (name) VALUES ('family');
+             INSERT INTO context.circle_members (circle, user_id, role)
+               SELECT 'family', id, 'write' FROM context.users",
+        )
+        .execute(&db.admin)
+        .await?;
+        update("family").await??;
         assert_eq!(revision().await?, 2);
         Ok(())
     })
