@@ -109,6 +109,26 @@ pub enum Poll {
     Nothing,
 }
 
+/// What ends the sign-in for a request of an assistant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneAnswer {
+    Approved,
+    Denied,
+    /// The other server no longer knows the sign-in.
+    Gone,
+}
+
+impl PhoneAnswer {
+    /// The word of `context.end_password_sign_in`.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Approved => "approved",
+            Self::Denied => "denied",
+            Self::Gone => "gone",
+        }
+    }
+}
+
 /// A request of an assistant that the person allowed.
 pub struct AssistantPoll {
     pub asked: AskedSecret,
@@ -307,13 +327,13 @@ pub async fn end_for_assistant(
     pools: &DbPools,
     caller: &Caller,
     SealedSignIn { request, sign_in }: &SealedSignIn,
-    answer: &'static str,
+    answer: PhoneAnswer,
 ) -> Result<bool, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
     let counts = sqlx::query_scalar("SELECT context.end_password_sign_in($1, $2, $3)")
         .bind(request.map(|request| request.as_uuid()))
         .bind(sign_in.as_bytes())
-        .bind(answer)
+        .bind(answer.as_str())
         .fetch_one(&mut *tx)
         .await
         .map_err(from_sqlx)?;
@@ -357,4 +377,36 @@ pub async fn save_list(
     .await?;
     tx.commit().await?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use myctx_test_database::new_data_key;
+    use myctx_types::{ConnectedAccountEndpoint, ConnectorKind, UserId};
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[test]
+    fn a_sign_in_opens_only_for_its_own_request() -> anyhow::Result<()> {
+        let keys = Keys::from(new_data_key()?.1);
+        let binding = LoginBinding::new(
+            ConnectedAccountUuid::now_v7(),
+            UserId::from_non_nil(Uuid::now_v7())?,
+            &ConnectedAccountEndpoint::of(ConnectorKind::Bitwarden, "https://vault.example.com"),
+        );
+        let request = || QuestionUuid::from_non_nil(Uuid::now_v7());
+        let (own, other) = (Some(request()?), Some(request()?));
+        let saved = SealedSignIn::seal(&keys, &binding, own, &b"approval"[..].into())?;
+        let list = SealedSignIn::seal(&keys, &binding, None, &b"approval"[..].into())?;
+        let opens = |saved: &SealedSignIn, request| {
+            let sign_in = saved.sign_in.clone();
+            let sign_in = SealedSignIn { request, sign_in };
+            sign_in.open(&keys, &binding).is_ok()
+        };
+        assert!(opens(&saved, own) && opens(&list, None));
+        assert!(!opens(&saved, other) && !opens(&saved, None));
+        assert!(!opens(&list, own));
+        Ok(())
+    }
 }
