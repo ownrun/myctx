@@ -1,5 +1,6 @@
 [workspace]
 members = [
+  "crates/myctx",
   "crates/myctx-admin",
   "crates/myctx-age-keys",
   "crates/myctx-api-tests",
@@ -26,6 +27,7 @@ members = [
   "crates/myctx-sealing",
   "crates/myctx-search",
   "crates/myctx-secret",
+  "crates/myctx-server",
   "crates/myctx-test-basics",
   "crates/myctx-test-database",
   "crates/myctx-test-server",
@@ -33,15 +35,13 @@ members = [
   "crates/myctx-transfers",
   "crates/myctx-types",
   "e2e",
-  "server/myctx",
   "server/myctx-config",
-  "server/myctx-server",
   "server/myctx-web-server",
   "webapp/myctx-browser-tests",
   "webapp/myctx-console",
   "webapp/myctx-console-tests",
 ]
-default-members = ["server/myctx"]
+default-members = ["crates/myctx"]
 resolver = "3"
 
 [workspace.metadata.dylint]
@@ -115,7 +115,7 @@ myctx-schema = { path = "crates/myctx-schema" }
 myctx-sealing = { path = "crates/myctx-sealing" }
 myctx-search = { path = "crates/myctx-search" }
 myctx-secret = { path = "crates/myctx-secret" }
-myctx-server = { path = "server/myctx-server" }
+myctx-server = { path = "crates/myctx-server" }
 myctx-test-basics = { path = "crates/myctx-test-basics" }
 myctx-test-database = { path = "crates/myctx-test-database" }
 myctx-test-server = { path = "crates/myctx-test-server" }

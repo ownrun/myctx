@@ -70,7 +70,7 @@ and file bytes out of these records. Expose narrow operations to the
 application role. At redemption, intersect the original scopes with live
 [database permissions](0001-access-model.md) and check revocation.
 Never treat an outage as link expiry or use local state as a fallback.
-Use the [existing cleanup loop](../../server/myctx-server/src/run.rs) to prune
+Use the [existing cleanup loop](../../crates/myctx-server/src/run.rs) to prune
 expired rows in bounded batches.
 Expiry must work even when cleanup stops.
 

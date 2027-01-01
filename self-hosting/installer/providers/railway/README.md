@@ -26,7 +26,7 @@ npm ci --ignore-scripts
 npm test
 ```
 
-The [server tests](../../../../server/myctx/tests/ops/) cover the setup job and an app that starts before the database is ready.
+The [server tests](../../../../crates/myctx/tests/ops/) cover the setup job and an app that starts before the database is ready.
 
 ## 3. Prepare a Railway draft
 

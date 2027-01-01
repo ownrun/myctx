@@ -1,5 +1,6 @@
 .git
 target
+crates/myctx/tests
 crates/myctx-admin/tests
 crates/myctx-api-tests/tests
 crates/myctx-blobs/tests
@@ -7,7 +8,6 @@ crates/myctx-connector-host/tests
 crates/myctx-schema/tests
 crates/myctx-search/tests
 crates/myctx-transfers/tests
-server/myctx/tests
 webapp/myctx-browser-tests/tests
 webapp/myctx-console-tests/tests
 **/.env
