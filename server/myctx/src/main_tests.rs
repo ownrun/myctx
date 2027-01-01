@@ -1,4 +1,5 @@
-use myctx_admin::users::{MergePersonalDocumentsPolicy, OwnershipCommand, UsersCommand};
+use myctx_admin::ownership::OwnershipCommand;
+use myctx_admin::users::{MergePersonalDocumentsPolicy, UsersCommand};
 
 use super::*;
 

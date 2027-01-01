@@ -18,7 +18,8 @@ use myctx_admin::blobs::{
 use myctx_admin::database::{DbCommand, SearchLanguagesArgs, run_search_languages_cmd};
 use myctx_admin::embeddings::{EmbeddingsArgs, run_embeddings_cmd};
 use myctx_admin::gc::{GcArgs, GcBlobsArgs, cmd_gc, cmd_gc_blobs};
-use myctx_admin::users::{OwnershipArgs, UsersArgs, run_ownership_cmd, run_users_cmd};
+use myctx_admin::ownership::{OwnershipArgs, run_ownership_cmd};
+use myctx_admin::users::{UsersArgs, run_users_cmd};
 use myctx_server::{ImapConnectedAccount, UpsertedConnectedAccount, run_doctor};
 use tracing_subscriber::EnvFilter;
 
