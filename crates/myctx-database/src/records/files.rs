@@ -5,7 +5,7 @@ pub mod place;
 pub mod text;
 
 use jiff::Timestamp;
-use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_caller::{Caller, ServiceError};
 use myctx_sealing::Keys;
 use myctx_types::{
     AclRole, FileStorageKind, RecordOrVersionUuid, RecordPrefix, RecordText, RecordUuid, Sha256Hex,
@@ -19,9 +19,7 @@ use sqlx::types::Json;
 use crate::Database;
 use crate::access::access_role;
 use crate::access::approvals::{ApprovedRecord, log_opened};
-use crate::access::rights::RecordChange;
 use crate::access::sharing::{FileLeftOut, RecordName};
-use crate::records::documents::archive::check_edit;
 use crate::records::texts::{RowSealed as _, key_error};
 use crate::tx::UserTx;
 use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
@@ -344,57 +342,4 @@ pub(crate) async fn own_attached_in_tx(
         })
     })
     .collect()
-}
-
-/// Go back to an earlier version by adding a new one like it: title, text, tags, dates and the contents of a file.
-pub async fn restore_version(
-    Database { pools, .. }: &Database,
-    caller: &Caller,
-    id: RecordUuid,
-    expected_revision: i32,
-    version: i32,
-) -> Result<RecordChange, ServiceError> {
-    let mut tx = pools.begin_write_tx(caller).await?;
-    let revision = restore_version_in_tx(&mut tx, id, expected_revision, version).await?;
-    let row = sqlx::query("SELECT kind, title FROM context.records WHERE id = $1")
-        .bind(id.as_uuid())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(from_sqlx)?;
-    let restored = RecordChange {
-        id,
-        kind: row.validated("kind")?,
-        title: row.get("title"),
-        revision,
-        changed: revision != expected_revision,
-    };
-    tx.commit().await?;
-    Ok(restored)
-}
-
-async fn restore_version_in_tx(
-    tx: &mut UserTx,
-    id: RecordUuid,
-    expected_revision: i32,
-    version: i32,
-) -> Result<i32, ServiceError> {
-    check_edit(tx, id, expected_revision).await?;
-    let version_id: VersionUuid =
-        sqlx::query("SELECT version_id FROM context.earlier_version($1, $2)")
-            .bind(id.as_uuid())
-            .bind(version)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(from_sqlx)?
-            .ok_or_else(|| {
-                ServiceError::tool(ErrorCode::NotFound, "There is no such earlier version.")
-            })?
-            .entity_uuid("version_id")?;
-    sqlx::query_scalar("SELECT context.restore_version($1, $2, $3)")
-        .bind(id.as_uuid())
-        .bind(expected_revision)
-        .bind(version_id.as_uuid())
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(from_sqlx)
 }

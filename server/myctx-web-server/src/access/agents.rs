@@ -9,7 +9,6 @@ use myctx_console_api::access::{
 use myctx_console_api::{OkResponse, endpoints};
 use myctx_database::access::agents;
 use myctx_database::access::agents::{AgentLimits, AgentRecordsFilter};
-use myctx_database::access::approvals;
 use myctx_types::AgentId;
 
 use super::views::{agent_records_view, agent_view, inactive_agent_view};
@@ -112,7 +111,7 @@ async fn get_inactive_agents(
     Session(session): Session,
 ) -> ApiResult {
     let caller = session.caller();
-    let agents: Vec<_> = approvals::inactive_agents(&state.database, &caller)
+    let agents: Vec<_> = agents::inactive_agents(&state.database, &caller)
         .await?
         .into_iter()
         .map(inactive_agent_view)
@@ -127,7 +126,7 @@ async fn forget_agent(
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
     let caller = session.caller().with_reason("Forget inactive agent");
-    approvals::forget_agent(&state.database, &caller, agent).await?;
+    agents::forget_agent(&state.database, &caller, agent).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 
@@ -140,7 +139,7 @@ async fn put_agent_name(
     let agent = parse_agent_id(agent)?;
     let payload = parse_json(payload)?;
     let caller = session.caller().with_reason("Rename agent");
-    approvals::name_agent(&state.database, &caller, agent, payload.name).await?;
+    agents::name_agent(&state.database, &caller, agent, payload.name).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 

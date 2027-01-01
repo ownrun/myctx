@@ -10,7 +10,7 @@ use crate::access::agents;
 use crate::access::agents::limits::{assistant_now, merged};
 use crate::access::circles::{self, InviteCircleMemberParams};
 use crate::access::rights::{RecordsToChange, lock_owned};
-use crate::access::sharing::{AccessChange, FileLeftOut, change_access_in_tx};
+use crate::access::sharing::{AccessChange, FileLeftOut, change_access_in_tx, move_records_in_tx};
 use crate::records::trash::{attached_in_tx, delete_in_tx, delete_version_in_tx};
 use crate::tx::UserTx;
 
@@ -37,7 +37,7 @@ pub(super) async fn perform(
     let mut outcome = Outcome::default();
     match action.clone() {
         AssistantAction::Move { space, .. } => {
-            let moved = circles::move_records_in_tx(tx, &records, &space).await?;
+            let moved = move_records_in_tx(tx, &records, &space).await?;
             let unchanged = moved.records.iter().filter(|record| !record.changed);
             outcome.unchanged = unchanged.map(|record| record.id).collect();
             outcome.files_left_out = moved.files_left_out.into_iter().map(Into::into).collect();

@@ -14,8 +14,8 @@ use myctx_console_api::records::{
 };
 use myctx_database::access::rights::{ChangedRecords, RecordsToChange};
 use myctx_database::records::documents::archive::archive_records;
+use myctx_database::records::documents::history::restore_version;
 use myctx_database::records::documents::links::{delete_document_link, upsert_document_link};
-use myctx_database::records::files::restore_version;
 use myctx_database::records::sensitive::set_sensitive;
 use myctx_identity::WebSessionUser;
 use myctx_types::{AssistantAction, AuditReason, RecordUuid};

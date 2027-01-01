@@ -7,9 +7,9 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::Database;
-use crate::access::circles::require_document_owner;
 use crate::access::readers::who_can_open_in_tx;
 use crate::access::rights::{RecordsToChange, check_assistant_all, check_seen, read_owned};
+use crate::access::sharing::require_document_owner;
 use crate::access::sharing::{FileLeftOut, RecordName};
 use crate::tx::UserTx;
 use crate::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};

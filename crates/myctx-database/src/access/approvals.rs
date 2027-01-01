@@ -1,4 +1,4 @@
-//! Questions of assistants to a person, the answers, and the names of assistants.
+//! Questions of assistants to a person, and the answers.
 use std::collections::HashMap;
 
 use jiff::Timestamp;
@@ -9,9 +9,7 @@ use myctx_types::{
     RecordPrefix, RecordText, RecordUuid, Sha256Hex, SpaceName, StoredOidcIssuer, Username,
     VersionUuid,
 };
-use serde::Deserialize;
 use sqlx::Row;
-use sqlx::types::Json;
 
 use crate::Database;
 use crate::access::{DocumentCircleRow, DocumentMemberRow, MemberOrder, load_document_acl_rows};
@@ -722,120 +720,4 @@ pub async fn activity_names(
     .map_err(from_sqlx)?
     .into_iter()
     .collect())
-}
-
-/// A display hint from initialize may be used on another replica. The
-/// database scopes it to the authenticated caller, independently of grants.
-pub async fn remember_client_name(
-    Database { pools, .. }: &Database,
-    caller: &Caller,
-    name: &str,
-) -> Result<(), ServiceError> {
-    let is_plain = |c: char| c.is_alphanumeric() || " ._-()/@".contains(c);
-    let Some(name) = AgentName::try_new(name)
-        .ok()
-        .filter(|name| name.as_str().chars().all(is_plain))
-        .map(AgentName::into_inner)
-    else {
-        return Ok(());
-    };
-    let query = if caller.secret_client().is_some() {
-        "SELECT context.remember_agent_name($1)"
-    } else {
-        "SELECT context.name_agent($1)"
-    };
-    pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                sqlx::query(query)
-                    .bind(name)
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                Ok(())
-            })
-        })
-        .await
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct InactiveAgent {
-    pub agent_id: AgentId,
-    pub name: String,
-}
-
-/// Show retained names independently of the active access directory.
-pub async fn inactive_agents(
-    Database { pools, .. }: &Database,
-    caller: &Caller,
-) -> Result<Vec<InactiveAgent>, ServiceError> {
-    pools.with_read_tx(caller, |tx| Box::pin(async move {
-        let rows: Vec<Json<InactiveAgent>> = sqlx::query_scalar(
-            "SELECT jsonb_build_object('agent_id',g.agent_id,'name',coalesce(g.custom_name,g.default_name))
-             FROM context.agents g WHERE g.default_name IS NOT NULL AND context.can_forget_agent(g.agent_id)
-             ORDER BY lower(coalesce(g.custom_name,g.default_name))"
-        ).fetch_all(&mut **tx).await.map_err(from_sqlx)?;
-        Ok(rows.into_iter().map(|row| row.0).collect())
-    })).await
-}
-
-pub async fn forget_agent(
-    Database { pools, .. }: &Database,
-    caller: &Caller,
-    agent: AgentId,
-) -> Result<(), ServiceError> {
-    pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                let removed: bool = sqlx::query_scalar("SELECT context.forget_agent($1)")
-                    .bind(agent.as_str())
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                if !removed {
-                    return Err(ServiceError::Conflict(
-                        "Assistant changed. Refresh and review its access.".into(),
-                    ));
-                }
-                Ok(())
-            })
-        })
-        .await
-}
-
-/// For the ID of a person: what they allow their assistants. `09_agents.sql` and `10_approvals.sql` take the same lock.
-const AGENTS_LOCK: i64 = 507;
-
-/// Only the name is editable. The registration key and grants stay unchanged.
-pub async fn name_agent(
-    Database { pools, .. }: &Database,
-    caller: &Caller,
-    agent: AgentId,
-    name: AgentName,
-) -> Result<(), ServiceError> {
-    let person = caller.user_id().as_uuid().to_string();
-    pools.with_write_tx(caller, move |tx| {
-        Box::pin(async move {
-            // Serialize with the allocation of default names for new registrations.
-            tx.lock(&person, AGENTS_LOCK).await?;
-            let result = sqlx::query(
-                "UPDATE context.agents n SET custom_name = nullif($2, default_name)
-                 WHERE agent_id = $1 AND user_id = context.acting_user_id()
-                   AND default_name IS NOT NULL AND NOT EXISTS (
-                     SELECT FROM context.agents other
-                     WHERE other.user_id = n.user_id AND other.agent_id <> n.agent_id
-                       AND (lower(other.default_name) = lower($2) OR lower(other.custom_name) = lower($2))
-                   )",
-            )
-            .bind(agent.as_str())
-            .bind(name.as_str())
-            .execute(&mut **tx).await.map_err(from_sqlx)?;
-            if result.rows_affected() != 1 {
-                return Err(ServiceError::Conflict(
-                    "This name is already in use or the assistant is unavailable.".into(),
-                ));
-            }
-            Ok(())
-        })
-    }).await
 }

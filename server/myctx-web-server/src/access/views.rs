@@ -86,7 +86,7 @@ fn agent_record_view(row: agents::AgentRecordEntry) -> AgentRecordView {
     }
 }
 
-pub fn inactive_agent_view(row: approvals::InactiveAgent) -> InactiveAgentView {
+pub fn inactive_agent_view(row: agents::InactiveAgent) -> InactiveAgentView {
     InactiveAgentView {
         agent_id: row.agent_id,
         name: row.name,
