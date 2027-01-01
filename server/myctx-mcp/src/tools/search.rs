@@ -424,6 +424,11 @@ pub async fn search(
             format!("`{name}` works only with `in`: {}.", of.join(" or ")),
         )
     })?;
+    // `myctx` refuses the filters that do not go with it, but the other places do not know it.
+    reject_if(
+        input.shared_with.is_some() && places.iter().any(|place| *place != SearchPlace::Myctx),
+        "`shared_with` works only in `myctx`. Search the other places in a call of their own, without it.",
+    )?;
 
     let wanted = |account: &MyAccount| match account_id {
         Some(id) => account.id == id,

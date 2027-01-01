@@ -58,6 +58,8 @@ const EXPIRING: &str = "`expiring_within_days` of `search`, which includes what 
 const USE_ACCOUNT: &str = "`use_account` with the ID of one account of `connected_accounts` in `orient`, to ask for it. Only the person can take an account away, on its page";
 const ITEM: &str = "`item` from `search`";
 const ITEMS: &str = "`items` from `search`";
+const ACCOUNT_OR_ITEMS: &str =
+    "`account_id`, but for `dismiss` and `undismiss` only `items` from `search`";
 
 const INPUTS: &[OldName] = &[
     ("orient", "recent_limit", LISTS),
@@ -103,12 +105,8 @@ const INPUTS: &[OldName] = &[
     ("import_connected_items", "uidvalidity", ITEMS),
     ("import_connected_items", "thread_messages", ITEMS),
     ("import_connected_items", "save_attachments", "`save_files`"),
-    (
-        "manage_connected_account",
-        "source_id",
-        "`account_id`, but for `dismiss` and `undismiss` only `items` from `search`",
-    ),
-    ("manage_connected_account", "plugin_id", "`account_id`"),
+    ("manage_connected_account", "source_id", ACCOUNT_OR_ITEMS),
+    ("manage_connected_account", "plugin_id", ACCOUNT_OR_ITEMS),
     ("manage_connected_account", "external_key", ITEMS),
     ("get_password", "plugin_id", "`account_id`"),
     ("manage_assistant", "use_plugins", USE_ACCOUNT),
@@ -166,6 +164,7 @@ mod tests {
     #[case::text("save_record", json!({ "body": "x" }), "`text`")]
     #[case::member("manage_circle", json!({ "action": "invite" }), "`add_member`")]
     #[case::dismiss("manage_connected_account", json!({ "action": "dismiss", "source_id": "1", "external_key": "x" }), "`undismiss` only `items`")]
+    #[case::plugin_dismiss("manage_connected_account", json!({ "action": "dismiss", "plugin_id": "1" }), "`undismiss` only `items`")]
     #[case::key("manage_connected_account", json!({ "action": "undismiss", "external_key": "x" }), "`items`")]
     #[case::item("import_connected_items", json!({ "uid": 1 }), "`items`")]
     #[case::without_arguments("search_files", Value::Null, "`search`")]

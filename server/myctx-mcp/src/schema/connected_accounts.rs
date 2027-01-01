@@ -114,7 +114,8 @@ pub struct EmailAttachmentSummary {
     pub importable: bool,
 }
 
-#[derive(Debug, Serialize)]
+/// Without `Debug`, because it has the text of a mail or a scan.
+#[derive(Serialize)]
 pub struct GetConnectedItemOutput {
     pub account_id: ConnectedAccountUuid,
     pub account_name: ConnectedAccountName,
@@ -131,7 +132,8 @@ pub struct GetConnectedItemOutput {
     pub details: ItemDetails,
 }
 
-#[derive(Debug, Serialize)]
+/// Without `Debug`, because it has the texts of mails.
+#[derive(Serialize)]
 pub struct GetThreadOutput {
     pub account_id: ConnectedAccountUuid,
     pub account_name: ConnectedAccountName,
@@ -143,7 +145,7 @@ pub struct GetThreadOutput {
     pub complete: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct ThreadMessage {
     pub item: ConnectedAccountItem,
     pub text: String,
@@ -304,7 +306,8 @@ pub struct ManageMailResult {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+/// Without `Debug`, because it has the text of a mail.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveMailDraftInput {
     /// For a new mail, with `to`.
@@ -425,10 +428,11 @@ pub fn validate_imap_search_term(
             ),
         ));
     }
-    if trimmed.chars().count() > max_chars {
+    let chars = trimmed.chars().count();
+    if chars > max_chars {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            format!("`{field_name}` exceeds maximum length of {max_chars} characters."),
+            format!("`{field_name}` can have up to {max_chars} characters, not {chars}."),
         ));
     }
     Ok(Some(trimmed.to_string()))

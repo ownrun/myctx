@@ -81,9 +81,9 @@ looks for the words as they are, and Paperless has rules of its own.
 | `file_type` | - | `pdf`, `image`, `text`, `other` | Leaves out files that need approval. |
 | `document_id` | - | text | Files on this document. |
 | `attached` | - | yes or no | Files on any document (true) or on none that you can find. |
-| `shared_with` | - | text | Person or circle: what they can open. Your own name: what others share with you. Only with `limit`, `cursor`, `archived`. |
+| `shared_with` | - | text | Person or circle: what they can open. Your own name: what others share with you. Only in `myctx`, with `limit`, `cursor`, `archived`. |
 
-The arguments from `kind` on are only for `myctx`. A filter limits only the places that have it, and the groups of the others name it in `ignored`. A call is refused if none of the places in `in` has it.
+The arguments from `kind` on are only for `myctx`. A filter limits only the places that have it, and the groups of the others name it in `ignored`. A call is refused if none of the places in `in` has it, and `shared_with` is refused with any other place than `myctx`.
 
 **Rights:** for `myctx`, `context:read` or `vault:read`. With only `vault:read` it finds only files, and refuses the filters about documents and sharing. For the others, `context:read` and
 the account set to [Allow](permissions.md#use-connected-accounts).

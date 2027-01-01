@@ -71,7 +71,7 @@ pub async fn get_record(
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             format!(
-                "`max_text_chars` must be between {MIN_GET_TEXT_CHARS} and {MAX_GET_TEXT_CHARS}."
+                "`max_text_chars` must be between {MIN_GET_TEXT_CHARS} and {MAX_GET_TEXT_CHARS}, not {max_text_chars}."
             ),
         ));
     }
@@ -81,7 +81,7 @@ pub async fn get_record(
     {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            "`version` must be >= 1.",
+            format!("`version` must be >= 1, not {ver}."),
         ));
     }
 

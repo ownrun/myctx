@@ -1396,6 +1396,11 @@ pub async fn many_at_once(env: &TestServer) -> Result<()> {
     ] {
         env.tool_err(&jwt, "search", args, code).await?;
     }
+    // The mailbox would answer as if nobody had limited the search.
+    let both = json!({ "shared_with": env.bob_role, "in": ["myctx", "mail"] });
+    let refused = env.tool_err(&jwt, "search", both, "INVALID_INPUT").await?;
+    let says = json_str(&refused["error"], "message")?;
+    assert!(says.contains("works only in `myctx`"), "{says}");
 
     // The circle shows the file to Bob too, so he keeps it when the assistant stops the direct share.
     share(family("share", &[plan])).await?;

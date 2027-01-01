@@ -543,7 +543,9 @@ fn unified_connected_account_tool_inputs_reject_unknown_fields_and_control_chars
     assert!(validate_imap_search_term(Some("ok query"), "query", 100)?.is_some());
     assert!(validate_imap_search_term(Some("  "), "query", 100)?.is_none());
     assert!(validate_imap_search_term(Some("bad\r\nINJECT"), "query", 100).is_err());
-    assert!(validate_imap_search_term(Some(&"x".repeat(101)), "query", 100).is_err());
+    let too_long = validate_imap_search_term(Some(&"x".repeat(101)), "query", 100).err();
+    let says = too_long.map(|err| err.to_string()).unwrap_or_default();
+    assert_eq!(says, "`query` can have up to 100 characters, not 101.");
     Ok(())
 }
 

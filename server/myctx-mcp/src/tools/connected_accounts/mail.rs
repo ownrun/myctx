@@ -14,6 +14,7 @@ use crate::schema::connected_accounts::{
 use crate::tools::{invalid_input, reject_if};
 
 pub(super) const SECRET: &str = "password";
+const MAX_USERNAME_BYTES: usize = 254;
 
 pub(super) fn hit(h: EmailFeedHit) -> MailHit {
     MailHit {
@@ -117,10 +118,17 @@ pub(super) fn check(
             err => service_error(err),
         })?
         .and_then(|settings| settings.saved["host"].as_str().map(str::to_owned));
-    let too_long = |name: &str| name.len() > 254 || name.chars().any(char::is_control);
+    let username = entered.username.unwrap_or_default();
     reject_if(
-        entered.username.is_some_and(too_long),
-        "`username` is invalid or too long.",
+        username.chars().any(char::is_control),
+        "`username` must not have a control character.",
+    )?;
+    reject_if(
+        username.len() > MAX_USERNAME_BYTES,
+        format!(
+            "`username` can have up to {MAX_USERNAME_BYTES} bytes, not {}.",
+            username.len()
+        ),
     )?;
     Ok(CheckedAddress {
         host,

@@ -188,7 +188,10 @@ pub fn validate_text_offset(text_offset: u32) -> Result<i32, ServiceError> {
         .ok_or_else(|| {
             ServiceError::tool(
                 ErrorCode::InvalidInput,
-                format!("`text_offset` must be between 0 and {}.", i32::MAX - 1),
+                format!(
+                    "`text_offset` must be between 0 and {}, not {text_offset}.",
+                    i32::MAX - 1
+                ),
             )
         })
 }
