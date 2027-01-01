@@ -156,9 +156,11 @@ impl Config {
     /// Only `[embeddings]`, for the commands of the database owner. They need no other setting or secret.
     pub fn load_embeddings_only() -> Result<EmbeddingsConfig> {
         refuse_old_variables(|name| std::env::var(name).ok())?;
-        let config = Self::read_config_toml()?;
+        let config = Self::read_config_toml().context(
+            "this command needs [embeddings] from config.toml. If the database owner cannot read the file, mount it into the container or put its text into MYCTX_CONFIG_TOML",
+        )?;
         let raw: RawEmbeddingsOnlyConfig = crate::parse_toml(&config.contents)
-            .context("failed to parse [embeddings] in config.toml")?;
+            .with_context(|| format!("failed to parse [embeddings] from {}", config.source))?;
         config.refuse_open_secret(raw.embeddings.has_token())?;
         resolve_raw_embeddings(raw.embeddings)
     }

@@ -44,10 +44,10 @@ impl EmbeddingProvider {
     }
 
     fn token(&self) -> Option<&EmbeddingToken> {
-        let (Self::Cloudflare { token, .. }
-        | Self::BgeM3 { token, .. }
-        | Self::OpenAiCompatible { token, .. }) = self;
-        token.as_ref()
+        match self {
+            Self::Cloudflare { token, .. } | Self::BgeM3 { token, .. } => Some(token),
+            Self::OpenAiCompatible { token, .. } => token.as_ref(),
+        }
     }
 
     /// Still without the token.
@@ -123,7 +123,7 @@ mod tests {
 
     use super::*;
     use crate::ModelName;
-    use crate::provider::tests::{cloudflare, own};
+    use crate::provider::tests::{cloudflare, demo_token, own, own_with_token};
 
     /// Long enough for a busy machine.
     const DEADLINE: Duration = Duration::from_secs(20);
@@ -185,7 +185,7 @@ mod tests {
     ) -> Result<()> {
         let provider = EmbeddingProvider::BgeM3 {
             provider: name.parse()?,
-            token: None,
+            token: demo_token()?,
         };
         assert_eq!((provider.name(), provider.model()), (name, model));
         // The saved vectors stay valid if somebody changes to another provider.
@@ -287,7 +287,7 @@ mod tests {
         let provider = own(&fake.url)?;
         provider.embed(&["text"], DEADLINE).await?;
         assert_eq!(fake.seen(), [None]);
-        let provider = provider.with_token(EmbeddingToken::try_new("DEMO-token".into())?);
+        let provider = own_with_token(&fake.url)?;
         provider.embed(&["text"], DEADLINE).await?;
         assert_eq!(fake.seen(), [Some("Bearer DEMO-token".to_owned())]);
         Ok(())
@@ -331,8 +331,7 @@ mod tests {
         #[case] expected: &str,
     ) -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let provider = own(&format!("http://{}/secret-path", listener.local_addr()?))?
-            .with_token(EmbeddingToken::try_new("DEMO-token".into())?);
+        let provider = own_with_token(&format!("http://{}/secret-path", listener.local_addr()?))?;
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await?;
             // The request ends with the only `}` of its body.

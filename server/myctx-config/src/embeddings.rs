@@ -91,14 +91,14 @@ impl RawProvider {
                         BgeM3Provider::NAMES.join(", ")
                     )
                 })?,
-                token: Some(checked(token)?),
+                token: checked(token)?,
             },
             Self::Cloudflare { account_id, token } => EmbeddingProvider::Cloudflare {
                 account_id: account_id
                     .into_text()
                     .and_then(|id| Ok(CloudflareAccountId::try_new(id)?))
                     .context("invalid account_id")?,
-                token: Some(checked(token)?),
+                token: checked(token)?,
             },
             Self::Compatible {
                 url,

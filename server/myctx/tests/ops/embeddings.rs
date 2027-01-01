@@ -50,11 +50,13 @@ dimensions = 3
         cli_with(db, &old, &["embeddings", "check"], moved)?;
         let dir = TestTempDir::new("ops-embeddings")?;
         let path = dir.join("config.toml");
+        let from_file = [("MYCTX_CONFIG", path.to_str().context("path")?)];
+        let missing = Some("put its text into MYCTX_CONFIG_TOML");
+        cli_with(db, &from_file, &["embeddings", "check"], missing)?;
         fs::write(&path, config)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
-        let open = [("MYCTX_CONFIG", path.to_str().context("path")?)];
         let refused = Some("everybody on this machine can use the file");
-        cli_with(db, &open, &["embeddings", "check"], refused)?;
+        cli_with(db, &from_file, &["embeddings", "check"], refused)?;
         let both_say = |counts: &str| -> Result<()> {
             let status = cli_with(db, &[], &["embeddings", "models", "status"], None)?;
             assert_eq!(status.matches(counts).count(), 2, "{status}");
