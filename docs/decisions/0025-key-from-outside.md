@@ -1,6 +1,6 @@
 # Let the server wait for a key that is not on its disk
 
-**Proposed.** The merge also decides [two choices](#choices).
+**Proposed.**
 
 ## 1. Why
 
@@ -10,7 +10,9 @@ This is for people who rent a server or fear that somebody takes it. Most people
 
 ## 2. Decision
 
-**A part of `config.toml` can be encrypted. Then myctx waits after each start until somebody brings the key.**
+**A part of `config.toml` can be encrypted, with a key of its own. Then myctx waits after each start until somebody brings this settings key.**
+
+**Without an encrypted part, myctx needs no settings key, never waits and starts as today.**
 
 ### 2.1 The settings
 
@@ -18,6 +20,7 @@ This is for people who rent a server or fear that somebody takes it. Most people
 [server]
 public_base_url = "https://ctx.example.com"
 db_url = { encrypted = true }
+main_key = { encrypted = true }   # only if myctx has a main key
 
 [embeddings.profiles.default]
 provider = "bge-m3"
@@ -37,23 +40,43 @@ The encrypted part is a list with the same names as the settings:
 
 ```toml
 server.db_url = "postgresql://myctx_mcp:made-up-password@db.example.com/context"
+server.main_key = "AGE-SECRET-KEY-PQ-1MADEUP"
 ```
 
-An entry in a list of settings has its `id` in the name, such as `auth.providers.login.client_secret`. The standard tool encrypts all this, and needs no private key for that: `age -a -r MAIN -r RESTORE list.toml`.
+The marks and the list must match exactly. Otherwise myctx says which setting is wrong, and does not show its value. An entry in a list of settings has its `id` in the name, such as `auth.providers.login.client_secret`.
 
-### 2.2 The way of the key
+### 2.2 Two keys with two tasks
+
+| Key | What it opens | Who needs it |
+| --- | --- | --- |
+| Settings key | The encrypted part of `config.toml` | Only who has an encrypted part |
+| Main key | The data key in the database, for sensitive records and connected accounts | Only who uses these, as today |
+
+So each installation has one of these forms:
+
+| `config.toml` | Main key | At the start |
+| --- | --- | --- |
+| Plain text | None | Needs no key |
+| Plain text | In `MYCTX_MAIN_KEY` or `MYCTX_MAIN_KEY_FILE`, as today | Does not wait |
+| With an encrypted part | None, or in the encrypted part | Waits for the settings key, or gets it from a TPM |
+
+- **Nobody brings the main key.** myctx finds it in the list. It is never plain text in `config.toml`, because a backup has that file beside the database.
+- **The other machine has only the settings key.** It cannot open sensitive records with a backup of the database alone.
+- **To encrypt the list, the public parts of the keys are enough:** `age -a -r SETTINGS -r RESTORE list.toml`. If the settings key is lost, the restore key opens the list.
+
+### 2.3 The way of the settings key
 
 ```mermaid
 sequenceDiagram
-    accTitle: How another machine brings the key
-    accDescr: The other machine asks over SSH who waits. It then sends the key to myctx unlock, which gives it to the server and the worker. Each checks it and answers. Then both start and forget the key.
+    accTitle: How another machine brings the settings key
+    accDescr: The other machine asks over SSH who waits. It then sends the settings key to myctx unlock, which gives it to the server and the worker. Each checks it and answers. Then both start and forget the key.
     participant O as Other machine
     participant U as myctx unlock
     participant S as Server
     participant W as Worker
     O->>U: SSH, without a key
     U-->>O: The server and the worker wait
-    O->>U: SSH, with the key
+    O->>U: SSH, with the settings key
     U->>S: Key
     S->>S: Check
     S-->>U: Accepted, or why not
@@ -69,9 +92,9 @@ A person can do the same by hand: `ssh server myctx unlock < key`.
 - **The key is never a file.** myctx listens at a Unix socket in the folder `wait_for_key_in`, and only while it waits.
 - **The SSH login of the other machine can only run `myctx unlock`.** So it cannot read `config.toml` or reach the database.
 - **If the server was away for too long, it gets no key** until a person agrees. Somebody may have taken it.
-- **With a TPM,** systemd can give the key instead. Then myctx does not wait.
+- **With a TPM,** systemd can give the settings key instead, as the file that `MYCTX_SETTINGS_KEY_FILE` names. Then myctx does not wait.
 
-### 2.3 The states of the server and the worker
+### 2.4 The states of the server and the worker
 
 ```mermaid
 stateDiagram-v2
@@ -84,7 +107,7 @@ stateDiagram-v2
     Running --> Waiting: Crash or restart
 ```
 
-| State | Server | Worker | Has the key |
+| State | Server | Worker | Has the settings key |
 | --- | --- | --- | --- |
 | Waiting | `/healthz` works, `/readyz` says `waiting_for_key`, all else gets 503 | Runs no jobs | No |
 | Starting | Waits for the database, without a limit | The same | Yes |
@@ -97,56 +120,48 @@ stateDiagram-v2
 - **Only the worker waits:** people can work. Connected accounts, semantic search and the contents of new files are behind until it has the key.
 - **Only the server waits:** nobody can use myctx, but the jobs go on.
 
-<a name="choices"></a>
-
-## 3. Two choices that the merge decides
-
-**How a setting says that it is encrypted.** Recommended: `{ encrypted = true }`.
-
-- Nobody invents a name, so nobody can mistype it, mix up two of them or take it for the secret.
-- The marks and the list must match exactly. Otherwise myctx says which setting is wrong, and does not show its value.
-- The price: whoever renames a sign-in provider or a store has to encrypt the list again.
-
-With `{ secret_name = "database" }`, this is not needed, but each name is one more thing that can be wrong. `"{{ database }}"` is a normal text if it has a typo, and [Vector](https://github.com/vectordotdev/vector/issues/25849) used such a text as the password.
-
-**One key or two.** Recommended: the main key also opens the list, so there is one key to keep. But then the other machine has the key to all sensitive records. With a second key only for the list, it does not. That is better if the other machine is less safe than the server, or can reach backups of the database.
-
-## 4. What it protects
+## 3. What it protects
 
 **It protects a disk that somebody reads, not one that somebody changes.**
 
 | Somebody has | What they get |
 | --- | --- |
 | The disk or a backup of the server | No secret from the list, but [what is beside it](#beside) |
-| The other machine | The main key, but no data |
-| The other machine and a backup | Everything in the backup |
-| A way to change the disk, such as the provider of a rented server | The key at the next start, because they can replace myctx |
+| The other machine | The settings key, but no data |
+| The other machine and a backup of only the database | What is readable there, but no sensitive record |
+| The other machine and a backup with `config.toml` | Everything in the backup |
+| A way to change the disk, such as the provider of a rented server | Both keys at the next start, because they can replace myctx |
 | Root on the running server | Everything |
 
 <a name="beside"></a>
 
-**These also have to leave the disk:** the login of the database owner, the passwords of the installer with `RAUTHY_KEY`, the main key, the private keys of encrypted file stores, and the dump, S3 keys and password of the backup.
+**These also have to leave the disk:** the login of the database owner, the passwords of the installer with `RAUTHY_KEY`, the private keys of encrypted file stores, and the dump, S3 keys and password of the backup.
 
-## 5. Alternatives
+## 4. Alternatives
 
+- **One key for both.** One key less to keep. But then the other machine has the key to all sensitive records, although the start needs only the settings.
+- **Names for the secrets,** such as `{ secret_name = "database" }`. Then a renamed sign-in provider or store does not change the list. But somebody can mistype a name, mix up two or take it for the secret.
+- **A name inside a text,** such as `"{{ database }}"`. With a typo it is a normal text, and [Vector](https://github.com/vectordotdev/vector/issues/25849) used such a text as the password.
 - **Encrypt the whole file.** Then the health check and the backup need the key too.
 - **Encrypt each value.** One short secret becomes about 4.5 KB.
 - **A second file.** 0024 refused it, because both have to fit together.
 - **Put the key into `/run` as a file that myctx deletes.** This works in the prototype. But after a crash at the wrong moment the key stays there.
 - **Fail without the key, and let systemd or Docker try again.** Then nobody can tell a missing key from a broken start.
 
-## 6. Consequences
+## 5. Consequences
 
 - **Without the other machine, myctx stays down after a restart** until a person brings the key.
-- **The daily clean-up and updates need the key or the login of the owner too.** [0019](0019-standalone-files.md) refused to let the worker clean up, so this needs a decision of its own.
-- **If the main key leaks, all secrets in the list have to change,** because it opens the list in old backups.
+- **There is one more key to keep,** beside the main key and the restore key.
+- **Whoever renames a sign-in provider or a store** has to encrypt the list again.
+- **The daily clean-up and updates need a key or the login of the owner too.** [0019](0019-standalone-files.md) refused to let the worker clean up, so this needs a decision of its own.
+- **If the settings key leaks, all secrets in the list have to change,** also the main key, because it opens the list in old backups.
 
-## 7. Building it
+## 6. Building it
 
-1. The encrypted part. Commands such as `doctor` take the key from `MYCTX_MAIN_KEY_FILE=/dev/stdin`.
-2. Waiting and `myctx unlock`. If a variable gives the main key too, myctx does not start.
+1. The encrypted part. Commands such as `doctor` take the settings key from `MYCTX_SETTINGS_KEY_FILE=/dev/stdin`. If a variable still gives the main key beside an encrypted part, myctx does not start, because that key would stay on the disk.
+2. Waiting and `myctx unlock`.
 3. The private keys of encrypted file stores, which is step 5 of 0024. Without an encrypted part, their variables stay.
 4. The clean-up and updates, after their own decision.
-5. The guide, with a script for the other machine, containers, changing the key, swap and the TPM. myctx may refuse the key file of systemd today, because of its mode.
+5. The guide, with a script for the other machine, containers, changing the settings key, swap and the TPM. myctx may refuse the key file of systemd today, because of its mode.
 
-A prototype ran with a real database and a second machine, also after `kill -9` and with a separate worker. It still uses names and a key file. Not tried: myctx in containers, a real reboot, a TPM and an S3 store.
+A prototype ran with a real database and a second machine, also after `kill -9` and with a separate worker. It still uses names, a key file and one key for both. Not tried: myctx in containers, a real reboot, a TPM and an S3 store.
