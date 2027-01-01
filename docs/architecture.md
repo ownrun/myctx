@@ -82,7 +82,7 @@ Roles: [`crates/myctx-schema/sql/setup.sql`](../crates/myctx-schema/sql/setup.sq
 
 On top of the scopes, the person sets per assistant what it may do [without asking](permissions.md#levels). Finding a record and reading it are two layers of tables with their own policies. So an assistant can find what it may not read, and ask for it. A read or change with [an approval](permissions.md#approvals) goes through a function that checks the approval and logs the read.
 
-See the [scope rules](../domain/myctx-types/src/auth/scopes.rs) and [advertised scopes](../server/myctx-config/src/auth.rs).
+See the [scope rules](../crates/myctx-types/src/auth/scopes.rs) and [advertised scopes](../server/myctx-config/src/auth.rs).
 
 <a name="how-access-works"></a>
 <a name="vault-access-and-attachments"></a>

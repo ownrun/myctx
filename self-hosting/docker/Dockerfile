@@ -53,15 +53,16 @@ COPY Cargo.toml Cargo.lock ./
 COPY --parents crates/*/Cargo.toml e2e/Cargo.toml server/*/Cargo.toml webapp/myctx-*-tests/Cargo.toml ./
 RUN for crate in crates/* e2e server/* webapp/myctx-*-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
     mkdir -p server/myctx-api-tests/benches/search && touch server/myctx-api-tests/benches/search/main.rs
-COPY domain ./domain
+COPY crates/myctx-console-api ./crates/myctx-console-api
 COPY crates/myctx-hidden-text ./crates/myctx-hidden-text
 COPY crates/myctx-markdown ./crates/myctx-markdown
 COPY crates/myctx-secret ./crates/myctx-secret
+COPY crates/myctx-types ./crates/myctx-types
 COPY --exclude=dist webapp/myctx-console ./webapp/myctx-console
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=myctx-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=myctx-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
-    find crates/myctx-hidden-text crates/myctx-markdown crates/myctx-secret domain webapp -type f -exec touch {} + && \
+    find crates/myctx-console-api crates/myctx-hidden-text crates/myctx-markdown crates/myctx-secret crates/myctx-types webapp -type f -exec touch {} + && \
     cargo fetch --locked --target wasm32-unknown-unknown && \
     cd webapp/myctx-console && \
     CARGO_INCREMENTAL=0 \
@@ -79,7 +80,6 @@ ARG TARGETARCH
 # Copy workspace manifests and crates required to build the unified myctx binary.
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-COPY domain ./domain
 COPY --parents e2e/Cargo.toml e2e/src/lib.rs ./
 COPY server ./server
 COPY --exclude=**/dist --exclude=myctx-*-tests/tests webapp ./webapp
@@ -89,7 +89,7 @@ COPY --from=web-dist / ./webapp/myctx-console/dist
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=myctx-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=myctx-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
-    find crates domain server webapp -type f -exec touch {} + && \
+    find crates server webapp -type f -exec touch {} + && \
     CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked -p myctx --bin myctx && \
     install -D -m 0755 target/release/myctx /out/bin/myctx && \
     ln -s /usr/local/bin/myctx /out/bin/myctx-mcp && \
