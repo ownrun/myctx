@@ -163,7 +163,8 @@ fn is_chargeable_app_error(err: &TransferError) -> bool {
             | BlobError::Io(_)
             | BlobError::Internal(_) => false,
         },
-        TransferError::NotFound(_)
+        TransferError::Interrupted(_)
+        | TransferError::NotFound(_)
         | TransferError::Ended(_)
         | TransferError::Conflict(_)
         | TransferError::LimitReached(_)
@@ -308,6 +309,7 @@ mod tests {
             UploadError::coded(UploadErrorCode::TooManyOpenUploads, "test"),
             UploadError::coded(UploadErrorCode::UploadAborted, "test"),
             UploadError::coded(UploadErrorCode::ChecksumMismatch, "test"),
+            TransferError::Interrupted(text()).into(),
             TransferError::NotFound(text()).into(),
             TransferError::Ended(text()).into(),
             TransferError::Conflict(text()).into(),

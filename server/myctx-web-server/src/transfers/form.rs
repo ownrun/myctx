@@ -42,6 +42,13 @@ pub fn map_multipart_error(err: MultipartError, max_bytes: u64) -> TransferError
             format_bytes(max_bytes)
         ));
     }
+    // Axum has this status for a body that it could not read to its end. A form that is wrong has 400.
+    if err.status() == StatusCode::INTERNAL_SERVER_ERROR {
+        return TransferError::Interrupted(format!(
+            "Upload stream interrupted: {}",
+            err.body_text()
+        ));
+    }
     TransferError::Invalid(format!(
         "Invalid multipart upload stream: {}",
         err.body_text()

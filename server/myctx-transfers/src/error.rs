@@ -67,6 +67,9 @@ pub enum TransferError {
     Store(#[from] BlobError),
     #[error("{0}")]
     Invalid(String),
+    /// The connection broke before everything was here. The client did nothing wrong.
+    #[error("{0}")]
+    Interrupted(String),
     #[error("{0}")]
     NotFound(String),
     /// It was there, but its time is over.

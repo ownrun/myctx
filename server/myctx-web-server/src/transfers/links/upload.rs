@@ -371,7 +371,7 @@ fn map_body_stream_error(err: axum::Error, max_bytes: u64) -> TransferError {
             format_bytes(max_bytes)
         ));
     }
-    TransferError::Invalid(format!("Upload stream interrupted: {err}"))
+    TransferError::Interrupted(format!("Upload stream interrupted: {err}"))
 }
 
 /// Stream a raw HTTP request `Body` (`PUT /u/{tok}/raw`) into the store (O(1) RAM)

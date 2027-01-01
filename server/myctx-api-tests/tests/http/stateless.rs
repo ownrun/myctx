@@ -1,9 +1,11 @@
 use std::ops::AsyncFnOnce;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context as _;
 use axum::Router;
 use axum::body::Body;
+use futures_util::{StreamExt as _, stream};
 use http::{Method, Request, StatusCode, header};
 use myctx_api_tests::with_server;
 use myctx_blobs::LocalPlaintextBlobStore;
@@ -92,6 +94,73 @@ async fn file_links_survive_replica_and_connection_failures() -> anyhow::Result<
         Box::pin(shared_state(env, &transfers, (&pools, &keys))).await
     })
     .await
+}
+
+#[tokio::test]
+async fn a_broken_connection_does_not_use_up_an_upload_link() -> anyhow::Result<()> {
+    with_server(async |env| {
+        let (transfers, ..) = replica(env).await?;
+        only_a_wrong_upload_uses_up_a_try_of_the_link(env, &transfers).await
+    })
+    .await
+}
+
+async fn only_a_wrong_upload_uses_up_a_try_of_the_link(
+    env: &TestServer,
+    transfers: &Arc<FileTransfers>,
+) -> anyhow::Result<()> {
+    let app = replica_app(env, transfers, (&env.pools, &env.keys))?;
+    let link = env
+        .tool_ok(
+            &env.alice_jwt()?,
+            "create_upload_link",
+            serde_json::json!({"reason": "a bad connection"}),
+        )
+        .await?;
+    let token = upload_token(&link)?;
+    let path = format!("/u/{}", token.as_ref().expose());
+    let raw = || Request::put(format!("{path}/raw")).header("x-filename", "scan.pdf");
+    let form = || {
+        Request::post(&path)
+            .header(header::ORIGIN, env.config.server.public_base_url_trimmed())
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+    };
+    const START: &str = "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"scan.pdf\"\r\n\r\n%PDF-1.7\nhello, this is the start of a file";
+    // The server already stores the start of the file when the error comes.
+    let breaks_after = |text: &'static str| {
+        Body::from_stream(stream::iter([Ok(text)]).chain(stream::once(async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+        })))
+    };
+
+    for (what, request, failed_attempts) in [
+        ("raw, at once", raw().body(breaks_after("%PDF"))?, 0),
+        (
+            "raw, in the file",
+            raw().body(breaks_after("%PDF-1.7\nhello"))?,
+            0,
+        ),
+        ("form, in the file", form().body(breaks_after(START))?, 0),
+        (
+            "form, in its first line",
+            form().body(breaks_after("--b"))?,
+            0,
+        ),
+        ("raw, an empty file", raw().body(Body::empty())?, 1),
+        (
+            "form, complete but without its end",
+            form().body(Body::from(START))?,
+            2,
+        ),
+    ] {
+        let response = app.clone().oneshot(request).await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{what}");
+        let link = transfers.links().get_upload(&token).await?;
+        let state = link.context("upload link")?.state;
+        assert_eq!(state, UploadState::Idle { failed_attempts }, "{what}");
+    }
+    Ok(())
 }
 
 async fn put_upload_raw_enforces_origin_headers_and_token_checks(
