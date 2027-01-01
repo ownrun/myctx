@@ -232,7 +232,8 @@ From another machine, this goes over SSH. By hand it is one command:
 ssh server curl -sS --data-binary @- http://127.0.0.1:8091/unlock < main.key
 ```
 
-- **A machine uses a small script of the guide instead,** and its SSH login can only run that script. So it cannot read `config.toml` or reach the database.
+- **This command checks nothing,** so it is only for a server without other programs. Otherwise a person uses the script of the guide too.
+- **Another machine always uses that script,** and its SSH login can only run it. So it cannot read `config.toml` or reach the database.
 - **Before the script sends the key, it checks who has the port.** On Linux, everybody can see in `/proc/net/tcp` which user that is. If it is not the user of myctx, the key is not sent. With Docker, the script asks Docker if the container of myctx runs and has the port.
 - **myctx keeps the address as long as it runs,** so no other program can take it. After the key, it only answers `GET /status` and refuses `/unlock`.
 - **"Accepted" means that the config is open.** If myctx really runs, `/readyz` at the normal address says it, as today.
@@ -392,7 +393,7 @@ A new main key does not open older backups. So keep the old one as long as you k
 ## 6. Building it
 
 1. The encrypted part, with `--main-key-file`. myctx has to accept the rights that systemd gives its key files.
-2. Waiting at `unlock_listen`, and the script that checks the port and sends the key.
+2. Waiting at `unlock_listen`, and the script that checks the port and sends the key. It looks at every program that listens on this port, at any address and also with IPv6, and sends nothing if there is none or one of another user. A test covers that.
 3. The database key, which is the data key of today. [Below](#move) is how it moves.
 4. The store keys, which is step 5 of 0024. Each store seals its files key again, without the old main key and the restore key. A `legacy-read-only` store cannot do that. It keeps its old key until `myctx migrate-blobs` has moved its files.
 5. The clean-up and updates, after their own decision.
