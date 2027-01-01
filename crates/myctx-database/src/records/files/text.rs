@@ -77,7 +77,7 @@ async fn save_in_tx(
     }
 }
 
-/// The saved text of a version, also with an approval. That read is logged, so the transaction must be able to write.
+/// The saved text of a version, also with an approval.
 pub async fn saved_text(
     Database { pools, .. }: &Database,
     caller: &Caller,
@@ -90,6 +90,7 @@ pub async fn saved_text(
         .await
 }
 
+/// A read with an approval is logged, so the transaction must be able to write.
 async fn saved_in_tx(
     tx: &mut UserTx,
     version: VersionUuid,

@@ -107,7 +107,7 @@ impl Read {
 }
 
 impl Extractor {
-    /// Take the next job of `context.file_text_work`. Returns false if none is due.
+    /// Read the file of the next job. Returns false if none is due.
     pub async fn index_next(&self, pools: &DbPools, store: &FileStore) -> Result<bool> {
         let job = match claim_job(pools, self.embeddings).await? {
             Claim::Job(job) => job,

@@ -75,7 +75,7 @@ pub async fn file_of_job(
     .fetch_optional(&mut *tx)
     .await
     .map_err(from_sqlx)?;
-    drop(tx);
+    tx.commit().await?;
     file.map(|file| {
         Ok(FileToRead {
             version: file.entity_uuid("id")?,
