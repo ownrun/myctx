@@ -142,7 +142,7 @@ pub(crate) async fn person_label(
 }
 
 /// Load circle members grouped by circle name inside an active RLS transaction.
-pub async fn load_members_by_circle(
+pub(crate) async fn load_members_by_circle(
     tx: &mut UserTx,
     circle_names: Option<&[CircleName]>,
     caller_user_id: Option<UserId>,

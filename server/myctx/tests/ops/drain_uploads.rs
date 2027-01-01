@@ -33,6 +33,8 @@ default_store = "myb2"
 
 [files.stores.myb2]
 type = "s3"
+access_key_id = "test"
+secret_access_key = "test"
 endpoint = "{}"
 region = "us-east-1"
 bucket = "{}"
@@ -98,8 +100,6 @@ allow_insecure_http = true
             .env_clear()
             .env("DATABASE_URL", &self.db.owner_url)
             .env("MYCTX_CONFIG_TOML", &self.toml)
-            .env("MYCTX_STORE_MYB2_ACCESS_KEY_ID", "test")
-            .env("MYCTX_STORE_MYB2_SECRET_ACCESS_KEY", "test")
             .output()
             .await?;
         Ok(Drained {

@@ -5,16 +5,15 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Context as _;
-use myctx_pinned_dir::PinnedDir;
+use myctx_pinned_dir::{OtherModes, PinnedDir};
 use myctx_types::blob::{BlobError, BlobRef, BoxFuture};
 use myctx_types::{BlobId, StoreId, StoreName};
-use rustix::fs::FileType;
 use serde::Serialize;
 
 use crate::blob_store::BlobStoreGc;
 use crate::blob_store::{BlobDeleteBatchResult, BlobListEntry, BlobListPage};
 use crate::encrypted_store::local::marker::{open_store_folder, open_verified_local_root};
-use crate::local_folder::last_changed::checked_stat_effective_timestamp;
+use crate::local_folder::last_changed::entry_last_changed;
 use crate::local_folder::layout::{LocalStoreError, is_shard_name};
 
 /// Summary returned by [`LocalEncryptedGcStore::sweep_tmp_orphans`].
@@ -68,7 +67,7 @@ impl LocalEncryptedGcStore {
         let tmp_dir = self.tmp_dir.clone();
         tokio::task::spawn_blocking(move || -> Result<TmpSweepStats, BlobError> {
             let mut stats = TmpSweepStats::default();
-            let mut names = tmp_dir.read_dir_names().map_err(BlobError::Io)?;
+            let mut names = tmp_dir.read_dir_names().map_err(anyhow::Error::from)?;
             names.sort();
 
             let mut deleted_any = false;
@@ -76,15 +75,15 @@ impl LocalEncryptedGcStore {
                 if !name.ends_with(".part") {
                     return Ok::<_, BlobError>(());
                 }
-                let Some(st) = tmp_dir.lstat_child(&name).map_err(BlobError::Io)? else {
+                let Some(entry) = tmp_dir.lstat_child(&name).map_err(anyhow::Error::from)? else {
                     return Ok::<_, BlobError>(());
                 };
-                if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+                if !entry.is_file() {
                     return Ok::<_, BlobError>(());
                 }
                 stats.scanned += 1;
 
-                let Some(effective_ts) = checked_stat_effective_timestamp(&st) else {
+                let Some(effective_ts) = entry_last_changed(&entry) else {
                     stats.skipped_grace += 1;
                     return Ok::<_, BlobError>(());
                 };
@@ -98,7 +97,7 @@ impl LocalEncryptedGcStore {
                     return Ok::<_, BlobError>(());
                 }
 
-                let size_bytes = u64::try_from(st.st_size).unwrap_or(0);
+                let size_bytes = entry.bytes();
                 stats.eligible += 1;
                 if dry_run {
                     stats.would_delete += 1;
@@ -115,7 +114,7 @@ impl LocalEncryptedGcStore {
                             stats.failed += 1;
                             tracing::warn!(
                                 file = %name,
-                                error = %err,
+                                error = %format!("{:#}", anyhow::Error::from(err)),
                                 "failed to unlink orphan .tmp/*.part file"
                             );
                         }
@@ -125,7 +124,7 @@ impl LocalEncryptedGcStore {
             })?;
 
             if deleted_any {
-                tmp_dir.sync().map_err(BlobError::Io)?;
+                tmp_dir.sync().map_err(anyhow::Error::from)?;
             }
 
             Ok(stats)
@@ -186,27 +185,33 @@ fn unlink_blob_in_shard(
 ) -> Result<Option<(String, String, PinnedDir)>, BlobError> {
     let (hh, jj) = blob_id.shard_components();
     let Some(hh_dir) = blobs_dir
-        .open_child_dir_optional(&hh, false)
+        .open_child_dir_optional(&hh, OtherModes::Allowed)
         .map_err(anyhow::Error::from)?
     else {
         return Ok(None);
     };
     let Some(jj_dir) = hh_dir
-        .open_child_dir_optional(&jj, false)
+        .open_child_dir_optional(&jj, OtherModes::Allowed)
         .map_err(anyhow::Error::from)?
     else {
         return Ok(None);
     };
     let blob_name = blob_id.to_string();
-    let Some(st) = jj_dir.lstat_child(&blob_name).map_err(BlobError::Io)? else {
+    let Some(entry) = jj_dir
+        .lstat_child(&blob_name)
+        .map_err(anyhow::Error::from)?
+    else {
         return Ok(None);
     };
-    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+    if !entry.is_file() {
         return Err(BlobError::Forbidden(
             "Refusing to delete non-regular blob entry.".to_string(),
         ));
     }
-    if jj_dir.unlink_child(&blob_name).map_err(BlobError::Io)? {
+    if jj_dir
+        .unlink_child(&blob_name)
+        .map_err(anyhow::Error::from)?
+    {
         Ok(Some((hh, jj, jj_dir)))
     } else {
         Ok(None)
@@ -218,7 +223,7 @@ pub fn delete_local_encrypted_blob_sync(
     blob_id: BlobId,
 ) -> Result<bool, BlobError> {
     if let Some((_hh, _jj, jj_dir)) = unlink_blob_in_shard(blobs_dir, blob_id)? {
-        jj_dir.sync().map_err(BlobError::Io)?;
+        jj_dir.sync().map_err(anyhow::Error::from)?;
         Ok(true)
     } else {
         Ok(false)
@@ -269,8 +274,8 @@ fn delete_local_encrypted_blobs_batch_sync(
 }
 
 fn sync_shard(blobs_dir: &PinnedDir, hh: &str, jj: &str) -> anyhow::Result<()> {
-    if let Some(hh_dir) = blobs_dir.open_child_dir_optional(hh, false)?
-        && let Some(jj_dir) = hh_dir.open_child_dir_optional(jj, false)?
+    if let Some(hh_dir) = blobs_dir.open_child_dir_optional(hh, OtherModes::Allowed)?
+        && let Some(jj_dir) = hh_dir.open_child_dir_optional(jj, OtherModes::Allowed)?
     {
         jj_dir.sync()?;
     }
@@ -299,7 +304,7 @@ fn list_local_encrypted_blobs_page_sync(
 
     let mut l1_names: Vec<String> = blobs_dir
         .read_dir_names()
-        .map_err(BlobError::Io)?
+        .map_err(anyhow::Error::from)?
         .into_iter()
         .filter(|n| is_shard_name(n))
         .collect();
@@ -317,14 +322,14 @@ fn list_local_encrypted_blobs_page_sync(
         {
             return Ok::<_, BlobError>(());
         }
-        let Some(l1_st) = blobs_dir.lstat_child(&hh).map_err(BlobError::Io)? else {
+        let Some(entry) = blobs_dir.lstat_child(&hh).map_err(anyhow::Error::from)? else {
             return Ok::<_, BlobError>(());
         };
-        if FileType::from_raw_mode(l1_st.st_mode) != FileType::Directory {
+        if !entry.is_dir() {
             return Ok::<_, BlobError>(());
         }
         let Some(hh_dir) = blobs_dir
-            .open_child_dir_optional(&hh, false)
+            .open_child_dir_optional(&hh, OtherModes::Allowed)
             .map_err(anyhow::Error::from)?
         else {
             return Ok::<_, BlobError>(());
@@ -332,7 +337,7 @@ fn list_local_encrypted_blobs_page_sync(
 
         let mut l2_names: Vec<String> = hh_dir
             .read_dir_names()
-            .map_err(BlobError::Io)?
+            .map_err(anyhow::Error::from)?
             .into_iter()
             .filter(|n| is_shard_name(n))
             .collect();
@@ -347,20 +352,20 @@ fn list_local_encrypted_blobs_page_sync(
             {
                 return Ok::<_, BlobError>(());
             }
-            let Some(l2_st) = hh_dir.lstat_child(&jj).map_err(BlobError::Io)? else {
+            let Some(entry) = hh_dir.lstat_child(&jj).map_err(anyhow::Error::from)? else {
                 return Ok::<_, BlobError>(());
             };
-            if FileType::from_raw_mode(l2_st.st_mode) != FileType::Directory {
+            if !entry.is_dir() {
                 return Ok::<_, BlobError>(());
             }
             let Some(jj_dir) = hh_dir
-                .open_child_dir_optional(&jj, false)
+                .open_child_dir_optional(&jj, OtherModes::Allowed)
                 .map_err(anyhow::Error::from)?
             else {
                 return Ok::<_, BlobError>(());
             };
 
-            let mut item_names = jj_dir.read_dir_names().map_err(BlobError::Io)?;
+            let mut item_names = jj_dir.read_dir_names().map_err(anyhow::Error::from)?;
             item_names.sort();
 
             item_names.into_iter().try_for_each(|item_name| {
@@ -380,10 +385,13 @@ fn list_local_encrypted_blobs_page_sync(
                 {
                     return Ok::<_, BlobError>(());
                 }
-                let Some(st) = jj_dir.lstat_child(&item_name).map_err(BlobError::Io)? else {
+                let Some(entry) = jj_dir
+                    .lstat_child(&item_name)
+                    .map_err(anyhow::Error::from)?
+                else {
                     return Ok::<_, BlobError>(());
                 };
-                if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+                if !entry.is_file() {
                     return Ok::<_, BlobError>(());
                 }
 
@@ -392,7 +400,7 @@ fn list_local_encrypted_blobs_page_sync(
                     return Ok::<_, BlobError>(());
                 }
 
-                let size_bytes = u64::try_from(st.st_size).unwrap_or(0);
+                let size_bytes = entry.bytes();
                 entries.push(BlobListEntry {
                     blob_ref: BlobRef::StoreV1 {
                         store: store_name.clone(),
@@ -400,7 +408,7 @@ fn list_local_encrypted_blobs_page_sync(
                     },
                     key,
                     size_bytes,
-                    modified_at: checked_stat_effective_timestamp(&st),
+                    modified_at: entry_last_changed(&entry),
                 });
                 Ok(())
             })

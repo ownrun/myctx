@@ -4,10 +4,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use http::StatusCode;
 use myctx_database::records::files::{load_document_files, load_file_in_tx};
+use myctx_database::search::catalog;
 use myctx_search::Search;
-use myctx_search::documents::{
-    DocumentSortOrder, SearchDocumentsQuery, catalog, query_search_documents,
-};
+use myctx_search::documents::{DocumentSortOrder, SearchDocumentsQuery, query_search_documents};
 use myctx_search::lists::{ListQuery, RecordFilter, browse_in_tx, list_records};
 use myctx_test_server::fixtures::{NewFile, TestServer, json_arr, json_str, protect, shown};
 use myctx_types::{
@@ -585,7 +584,7 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     tx.rollback().await?;
 
     // It finds the file, also by its text, and nothing of the document.
-    let search = Search::new(Arc::default(), env.pools.clone(), env.keys.clone());
+    let search = Search::new(Arc::default(), env.pools.clone());
     env.tool_ok(&env.alice_jwt()?, "orient", json!({})).await?;
     let agents = env.alice_web().await?.get_json("/api/agents").await?;
     let agent = AgentId::try_new(json_str(&agents[0], "id")?)?;
