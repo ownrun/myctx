@@ -9,7 +9,7 @@
 - **Two changes that wait for each other no longer give an internal error.** PostgreSQL then stops one of them. The answer is now to try again, with the code `lock_timeout`. Nothing of the stopped change is saved, as before.
 - **Some errors have another code now, which says what is wrong.** If your app looks for the old code in one of these cases, look for the new one:
   - Something else is in the way, such as a name that is taken, a mail that moved in its mailbox, or an import that needs a confirmation: `conflict`, before `external_key_conflict`. If an `external_key` is taken, it stays `external_key_conflict`.
-  - The database or a file store is down or busy: `unavailable`, before `query_timeout`. If a search takes too long, it stays `query_timeout`.
+  - The server cannot do it now, for example because the database or a file store is down or busy: `unavailable`, before `query_timeout`. If a search takes too long, it stays `query_timeout`.
   - The mail server or another connected system did not do it: `connected_account_failed`, before `query_timeout`.
   - Too many links at once: `too_many_requests`, before `lock_timeout`. The message says when to try again.
 
