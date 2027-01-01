@@ -1,4 +1,6 @@
-use anyhow::Result;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_database::Database;
 use myctx_database::connected_accounts::drafts::ConnectedAccountDraft;
@@ -11,7 +13,7 @@ use myctx_database::connected_accounts::prune_expired;
 use myctx_database::connected_accounts::syncs::AccountRevision;
 use myctx_database::records::imports::ImportedMessage;
 use myctx_sealing::Keys;
-use myctx_test_database::{TestDatabase, isolated};
+use myctx_test_database::{TestDatabase, begin_role_tx, isolated, until_blocked};
 use myctx_types::{
     ConnectedAccountUuid, EffectiveScopes, ExternalKey, RecordPrefix, RecordText, SpaceName,
     SyncPart, UserId,
@@ -221,15 +223,15 @@ async fn a_sync_saves_an_item_once_and_only_for_the_account_that_it_read() -> Re
 async fn new_replies_are_saved_only_if_all_readers_can_read_the_destination() -> Result<()> {
     isolated(async |db| {
         let pools = connect(db).await?;
-        let (keys, alice) = (Keys::default(), db.create_user("alice").await?);
+        let (keys, owner) = (Keys::default(), db.create_user("alice").await?);
         let bob = db.create_user("bob").await?;
-        let account = add_mailbox(db, alice).await?;
-        let alice = in_console(UserId::from_non_nil(alice)?);
+        let account = add_mailbox(db, owner).await?;
+        let alice = in_console(UserId::from_non_nil(owner)?);
         let space = SpaceName::try_new("alice")?;
         let thread = ExternalKey::try_new(format!("thread:{}:picnic", account.simple()))?;
         let [first, reply]: [RecordText; 2] = ["Who brings tea?".parse()?, "I do".parse()?];
-        let conversation = |body| ImportToSave {
-            title: "Picnic",
+        let conversation = |title, body| ImportToSave {
+            title,
             body,
             tags: &[],
             starts_on: None,
@@ -245,13 +247,21 @@ async fn new_replies_are_saved_only_if_all_readers_can_read_the_destination() ->
             files: Vec::new(),
         };
         let place = (&space, &RecordPrefix::try_new("email")?);
-        let added = add_document(&pools, &keys, &alice, place, &conversation(&first), None).await?;
+        let added = add_document(
+            &pools,
+            &keys,
+            &alice,
+            place,
+            &conversation("Picnic", &first),
+            None,
+        )
+        .await?;
         let AddedImport::Created(document) = added else {
             anyhow::bail!("the conversation was there before");
         };
         let update = async || {
             let saved = (document.id, 1);
-            let new = conversation(&reply);
+            let new = conversation("Picnic on Sunday", &reply);
             update_conversation(&pools, &keys, &alice, saved, &space, &new, None).await
         };
         let revision = async || {
@@ -260,14 +270,35 @@ async fn new_replies_are_saved_only_if_all_readers_can_read_the_destination() ->
                 .await
         };
 
-        sqlx::query("INSERT INTO context.record_members (record_id, user_id, role) VALUES ($1, $2, 'read')")
+        // She shares it in another window, and the update starts before that is saved.
+        let mut share = begin_role_tx(&db.admin, "myctx_user", owner).await?;
+        sqlx::query("SELECT context.lock_approvals(ARRAY[$1])")
             .bind(document.id.as_uuid())
-            .bind(bob)
-            .execute(&db.admin)
+            .execute(&mut *share)
             .await?;
-        let refused = update().await;
+        sqlx::query(
+            "INSERT INTO context.record_members (record_id, user_id, role) VALUES ($1, $2, 'read')",
+        )
+        .bind(document.id.as_uuid())
+        .bind(bob)
+        .execute(&mut *share)
+        .await?;
+        let (shared, refused) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    share.commit().await
+                },
+                update()
+            )
+        })
+        .await
+        .context("the update never waited for the other window")?;
+        shared?;
+        // The update is undone, so the record still has its old title.
+        let why = "already saved as \"Picnic\" in `alice`, and people who cannot read `alice`";
         assert!(
-            matches!(&refused, Err(ServiceError::Conflict(why)) if why.contains("people who cannot read")),
+            matches!(&refused, Err(ServiceError::Conflict(text)) if text.contains(why)),
             "{refused:?}"
         );
         assert_eq!(revision().await?, 1);

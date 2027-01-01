@@ -281,7 +281,7 @@ pub async fn update_conversation(
         tags: import.tags,
         starts_on: import.starts_on,
     };
-    let saved = update_import(&mut tx, &update, keys)
+    let (old_title, saved) = update_import(&mut tx, &update, keys)
         .await?
         .ok_or_else(|| {
             ServiceError::Conflict(
@@ -290,7 +290,7 @@ pub async fn update_conversation(
             )
         })?;
     // Somebody can share it while its files are fetched. The update holds the lock that sharing needs, so nobody can now.
-    refuse_readers_outside(&mut tx, id, (import.title, &saved.space), space).await?;
+    refuse_readers_outside(&mut tx, id, (&old_title, &saved.space), space).await?;
     let updated = save_files_and_link(&mut tx, keys, id, saved, import, link).await?;
     tx.commit().await?;
     Ok(updated)
