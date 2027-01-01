@@ -141,6 +141,14 @@ pub enum ConsoleSessionError {
     Unavailable,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum UnlinkError {
+    #[error(transparent)]
+    Database(#[from] ServiceError),
+    #[error("Invalid identity identifier.")]
+    WrongId,
+}
+
 pub async fn begin_oidc_browser_tx(
     state: &OAuthState,
     provider: &SignInProvider,
@@ -402,11 +410,9 @@ impl OAuthState {
         &self,
         session: &WebSessionUser,
         identity_id: &str,
-    ) -> std::result::Result<(), ServiceError> {
+    ) -> std::result::Result<(), UnlinkError> {
         let Some((issuer, subject)) = decode_identity_id(identity_id) else {
-            return Err(ServiceError::Invalid(
-                "Invalid identity identifier.".to_string(),
-            ));
+            return Err(UnlinkError::WrongId);
         };
         unlink_my_oidc_identity(&self.pools, &session.caller(), &issuer, &subject).await?;
         let provider_id = self

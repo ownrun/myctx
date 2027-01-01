@@ -20,8 +20,8 @@ pub use self::callback::{
 pub use self::invite::{InviteError, PendingInvite};
 pub use self::logout::{Backchannel, LogoutError};
 pub use self::session::{
-    AUTH_TX_TTL, AuthPruneCounts, ConsoleSessionError, SessionToEnd, SignInStart, WebSessionUser,
-    decode_identity_id, encode_identity_id,
+    AUTH_TX_TTL, AuthPruneCounts, ConsoleSessionError, SessionToEnd, SignInStart, UnlinkError,
+    WebSessionUser, decode_identity_id, encode_identity_id,
 };
 use crate::options::{ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions};
 
