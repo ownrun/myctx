@@ -19,12 +19,15 @@ pub enum OriginalError {
     Service(#[from] ServiceError),
 }
 
-/// For an assistant, an item whose record is in the trash is an item that never existed.
+/// For an assistant, an item whose record is in the trash is an item that never existed. A person in the console passes.
 pub async fn refuse_deleted(
     Database { pools, .. }: &Database,
     caller: &Caller,
     external_keys: &[String],
 ) -> Result<(), OriginalError> {
+    if caller.scopes().is_console_full() {
+        return Ok(());
+    }
     let mut tx = pools.begin_read_tx(caller).await?;
     refuse_deleted_in_tx(&mut tx, external_keys).await?;
     Ok(tx.commit().await?)
@@ -48,12 +51,16 @@ pub async fn require_original(
 
 /// The approvals that an assistant needs for all these mails at once. `mails` has the keys under which each of them can
 /// be saved, and `named` those of mails that may not be there. Returns the keys of those whose record is in the trash.
+/// A person in the console needs none, and may hear of the trash.
 pub async fn require_originals(
     Database { pools, .. }: &Database,
     caller: &Caller,
     mails: &[Vec<String>],
     named: &[String],
 ) -> Result<HashSet<String>, OriginalError> {
+    if caller.scopes().is_console_full() {
+        return Ok(HashSet::new());
+    }
     let mut tx = pools.begin_write_tx(caller).await?;
     let deleted = deleted_imports_in_tx(&mut tx, &[&mails.concat(), named].concat()).await?;
     let shown: Vec<String> = mails

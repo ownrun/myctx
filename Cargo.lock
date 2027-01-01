@@ -3114,7 +3114,6 @@ dependencies = [
  "myctx-hidden-text",
  "myctx-net-guard",
  "myctx-sealing",
- "myctx-secret",
  "myctx-test-database",
  "myctx-transfers",
  "myctx-types",

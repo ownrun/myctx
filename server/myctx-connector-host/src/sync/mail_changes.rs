@@ -220,9 +220,6 @@ impl ConnectedAccountSyncEngine {
         found: &[Result<MailToMove, ConnectorError>],
         named: &[Option<ExternalKey>],
     ) -> Result<HashSet<String>, ServiceError> {
-        if auth.caller.scopes().is_console_full() {
-            return Ok(HashSet::new());
-        }
         let mails: Vec<Vec<String>> = found
             .iter()
             .flatten()
