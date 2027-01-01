@@ -48,7 +48,7 @@ use myctx_database::connected_accounts::mail_changes::explain_mail_changes;
 use myctx_database::{AuthUser, ServiceError};
 use myctx_identity::WebSessionUser;
 use myctx_types::{
-    ConnectedAccountUuid, ConnectorKind, ConnectorSettings, MailChangeState, SyncMode, UserId,
+    ConnectedAccountUuid, ConnectorKind, ConnectorSettings, MailChangeState, UserId,
 };
 use serde::de::DeserializeOwned;
 
@@ -62,7 +62,7 @@ use crate::connected_accounts::views::{feed_view, imported_view, preview_view};
 use crate::error::of_connected_account;
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
-use crate::http::{ApiErr, ApiResult, api_error, api_json, bad_request, parse_json, parse_uuid};
+use crate::http::{ApiErr, ApiResult, api_error, api_json, parse_json, parse_uuid};
 use crate::session::Session;
 
 /// Less than the limit of the route, so that the person gets an answer for each mail.
@@ -547,32 +547,22 @@ async fn post_api_sync_connected_account(
         get_user_connected_account(&state.connections, &session.caller(), connected_account_id)
             .await?
             .ok_or_else(connected_account_not_found)?;
-    if src.settings.sync_mode == SyncMode::Manual {
-        return Err(bad_request(format!(
-            "{:?} does not sync by itself. Turn on automatic sync first, or import single items.",
-            src.name
-        )));
-    }
-
     let auth = web_session_auth_user(&session);
+    let assistants = assistant_settings(&state.database, &auth.caller).await?;
     let outcome = sync
         .sync_connected_account_record_with_audit(&src, ui_sync_audit(&auth))
-        .await
-        .map_err(|err| {
-            api_error(
-                StatusCode::BAD_GATEWAY,
-                format!("Sync failed for {:?}: {err}", src.name),
-            )
-        })?;
-    sync.invalidate_feed_cache(session.user_id);
+        .await?;
+    // The sync is done, so an error here must not look as if it failed.
     let refreshed =
         get_user_connected_account(&state.connections, &session.caller(), connected_account_id)
             .await
+            .inspect_err(|error| {
+                tracing::warn!(?error, "cannot show a connected account after its sync")
+            })
             .ok()
             .flatten()
             .unwrap_or(src);
     let username = connected_account_username(sync, &refreshed);
-    let assistants = assistant_settings(&state.database, &auth.caller).await?;
     let view = connected_account_view(&refreshed, username, &assistants)?;
     Ok(api_json(
         StatusCode::OK,

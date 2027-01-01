@@ -161,21 +161,7 @@ async fn manage_connected_account_sync(
             },
         )
         .await
-        .map_err(|err| {
-            tracing::warn!(
-                account_id = %src.id,
-                owner_role = %auth.db_role,
-                error = %format!("{err:#}"),
-                "MCP manage_connected_account(sync) failed"
-            );
-            ServiceError::tool(
-                ErrorCode::InternalError,
-                format!(
-                    "Sync failed for {:?}. Check /?tab=connected-accounts for error details.",
-                    src.name
-                ),
-            )
-        })?;
+        .map_err(service_error)?;
 
     json_success(&ManageConnectedAccountSyncOutput {
         action: input.action.as_str(),

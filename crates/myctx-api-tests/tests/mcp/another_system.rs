@@ -15,8 +15,8 @@ use myctx_connector_host::accounts::{
 };
 use myctx_connector_host::sync::{ImportOptions, ImportRequest, NoPage};
 use myctx_connector_host::{
-    ConnectedAccountSyncEngine, Connections, Connectors, EmailFeedRequest, EmailImportStatus,
-    SyncAuditContext,
+    ConnectedAccountError, ConnectedAccountSyncEngine, Connections, Connectors, EmailFeedRequest,
+    EmailImportStatus, SyncAuditContext,
 };
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditActor, ConnectedAccountAuditMeta,
@@ -529,7 +529,17 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     // The second of three new notes fails. The next sync goes on there and takes each note once.
     notebooks.written.store(7, Ordering::SeqCst);
     notebooks.stuck.store(6, Ordering::SeqCst);
-    assert!(sync().await.is_err());
+    let failed = sync().await.err().context("a stuck page is skipped")?;
+    assert!(
+        matches!(failed.downcast_ref(), Some(ConnectedAccountError::Failed(text)) if !text.contains("stuck")),
+        "{failed:?}"
+    );
+    let saved: String =
+        sqlx::query_scalar("SELECT last_error FROM ingest.connected_accounts WHERE id = $1")
+            .bind(connected_account.id.as_uuid())
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    assert!(saved.contains("a page is stuck"), "{saved}");
     let place: Value =
         sqlx::query_scalar("SELECT place FROM ingest.sync_places WHERE connected_account_id = $1")
             .bind(connected_account.id.as_uuid())
