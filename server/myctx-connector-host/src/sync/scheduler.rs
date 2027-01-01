@@ -2,31 +2,29 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};
 use myctx_connector_api::{Draft, Found};
 use myctx_database::auth::users::find_enabled_user;
 use myctx_database::connected_accounts::audit::{
     ConnectedAccountAuditAction, ConnectedAccountAuditActor,
 };
+use myctx_database::connected_accounts::imports::{
+    SyncStep, SyncedItem, add_synced_item, may_sync_files,
+};
 use myctx_database::connected_accounts::syncs::{
     SyncTarget, get_place, list_connected_accounts_to_sync, record_sync_error, record_sync_success,
     save_place,
 };
-use myctx_database::from_sqlx;
-use myctx_database::records::imports::{add_import, may_add_files};
 use myctx_database::records::quotas::UploadTarget;
-use myctx_database::tx::UserTx;
 use myctx_types::{
-    AuthScope, ConnectedAccountUuid, EffectiveScopes, RecordPrefix, SpaceName, SyncMode, SyncPart,
-    UserId, Username,
+    AuthScope, ConnectedAccountUuid, EffectiveScopes, SpaceName, SyncMode, SyncPart, UserId,
+    Username,
 };
 use serde_json::Value;
 use tokio::sync::{Mutex, watch};
 
 use crate::accounts::{ConnectedAccountRecord, get_user_connected_account, open_login};
 use crate::sync::claim::{SYNC_TIMEOUT, SyncClaim};
-use crate::sync::import::add_file_contents;
 use crate::sync::types::{SyncAuditContext, SyncOutcome};
 use crate::sync::{ConnectedAccountSyncEngine, SYNC_ACTOR};
 
@@ -503,17 +501,7 @@ impl ConnectedAccountSyncEngine {
         let reason = format!("Synced email from {} ({part})", connected_account.name);
 
         let saved_keys = std::mem::take(&mut draft.saved_keys);
-        let (preflight_space, preflight_keys) = (space.clone(), saved_keys.clone());
-        let can_add_files = self
-            .pools
-            .with_read_tx(caller, move |tx| {
-                Box::pin(async move {
-                    if is_known(tx, &preflight_keys).await? {
-                        return Ok(None);
-                    }
-                    may_add_files(tx, &preflight_space).await.map(Some)
-                })
-            })
+        let can_add_files = may_sync_files(&self.database, caller, &space, &saved_keys)
             .await
             .map_err(|e| anyhow::anyhow!("database email preflight failed: {e}"))?;
         let Some(can_add_files) = can_add_files else {
@@ -533,43 +521,27 @@ impl ConnectedAccountSyncEngine {
             .map_err(|e| anyhow::anyhow!("failed writing attachment blob: {e}"))?;
         let external_key = staged.external_key.clone();
 
-        let connected_account_id = connected_account.id;
-        let revision = connected_account.updated_at;
-        let part = part.as_str().to_owned();
-        let place = place.cloned();
-        let keys = self.keys.clone();
-        let files = self
-            .pools
-            .with_write_tx(&caller.with_reason(reason), move |tx| {
-                Box::pin(async move {
-                    let current: bool = sqlx::query_scalar(
-                        "SELECT context.lock_sync_connected_account($1,$2,$3,$4)",
-                    )
-                    .bind(connected_account_id.as_uuid())
-                    .bind(revision.to_sqlx())
-                    .bind(part)
-                    .bind(place)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                    if !current {
-                        return Err(connected_account_changed());
-                    }
-                    // Ask again, because an import on demand may have been faster.
-                    if is_known(tx, &saved_keys).await? {
-                        return Ok(None);
-                    }
-                    add_file_contents(tx, &staged.files).await?;
-                    let prefix = RecordPrefix::default();
-                    let Some(id) = add_import(tx, &staged.document(&space, &prefix)).await? else {
-                        return Ok(None);
-                    };
-                    let files = staged.attach_files(tx, id, false, &keys).await?;
-                    Ok(Some(u32::try_from(files.len()).unwrap_or(u32::MAX)))
-                })
-            })
-            .await
-            .context("database atomic email upsert failed")?;
+        let step = SyncStep {
+            account: connected_account.revision(),
+            part,
+            place,
+        };
+        let synced = add_synced_item(
+            &self.pools,
+            &self.keys,
+            &caller.with_reason(reason),
+            &step,
+            &space,
+            &saved_keys,
+            &staged.to_save(),
+        )
+        .await
+        .and_then(|synced| match synced {
+            SyncedItem::Added { files } => Ok(Some(u32::try_from(files).unwrap_or(u32::MAX))),
+            SyncedItem::Known => Ok(None),
+            SyncedItem::AccountChanged => Err(connected_account_changed()),
+        });
+        let files = synced.context("database atomic email upsert failed")?;
 
         if files.is_some() {
             self.clear_dismissed_triage_keys(caller, connected_account.id, &[external_key], label)
@@ -588,16 +560,6 @@ fn is_conflict(error: &anyhow::Error) -> bool {
         error.downcast_ref::<ServiceError>(),
         Some(ServiceError::Conflict(_))
     )
-}
-
-/// Whether the person has this mail already, also archived, in another space or in the trash. A mail of a sensitive
-/// conversation counts too, so that no ordinary copy appears without the person.
-async fn is_known(tx: &mut UserTx, saved_keys: &[String]) -> Result<bool, ServiceError> {
-    sqlx::query_scalar("SELECT context.mail_is_known($1)")
-        .bind(saved_keys)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(from_sqlx)
 }
 
 #[cfg(test)]

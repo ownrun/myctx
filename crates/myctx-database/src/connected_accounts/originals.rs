@@ -75,7 +75,7 @@ pub async fn require_originals(
 }
 
 /// See [`refuse_deleted`].
-pub async fn refuse_deleted_in_tx(
+pub(super) async fn refuse_deleted_in_tx(
     tx: &mut UserTx,
     external_keys: &[String],
 ) -> Result<(), OriginalError> {
@@ -90,7 +90,7 @@ pub async fn refuse_deleted_in_tx(
 /// A person passes, and so does an assistant that asks for something else. `files` also asks for the sensitive files
 /// on the record, for a caller that gets their contents. `checked` is a record that the caller may read and that keeps
 /// its files, so neither counts.
-pub async fn require_original_in_tx(
+pub(super) async fn require_original_in_tx(
     tx: &mut UserTx,
     saved_keys: &[String],
     files: bool,

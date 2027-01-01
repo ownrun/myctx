@@ -2,14 +2,14 @@
 //!
 //! Never knows: Any single system, or how to reach it.
 //!
-//! A connected account is one mailbox or server of one person. The queries of imports are still
-//! in `myctx-connector-host`.
+//! A connected account is one mailbox or server of one person.
 
 pub mod accounts;
 pub mod assistants;
 pub mod audit;
 pub mod drafts;
 pub mod import_stats;
+pub mod imports;
 pub mod logins;
 pub mod mail_changes;
 pub mod originals;

@@ -28,6 +28,7 @@ use myctx_database::Database;
 use myctx_database::connected_accounts::audit::{
     AuditEvent, ConnectedAccountAuditAction, insert_audit_event,
 };
+use myctx_database::connected_accounts::imports::link_document;
 use myctx_database::connected_accounts::triage::undismiss_triage_key;
 use myctx_database::db::DbPools;
 use myctx_database::records::imports::ImportLink;
@@ -175,11 +176,13 @@ impl ConnectedAccountSyncEngine {
         let Some(link) = link else {
             return Ok(false);
         };
-        self.pools
-            .with_write_tx(&auth.caller.with_reason(reason), move |tx| {
-                Box::pin(async move { link.save(tx, document_id).await })
-            })
-            .await
+        link_document(
+            &self.database,
+            &auth.caller.with_reason(reason),
+            document_id,
+            &link,
+        )
+        .await
     }
 
     /// What is saved now needs no place in the list of hidden items.

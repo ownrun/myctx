@@ -51,10 +51,10 @@ The database tests create databases and change cluster roles, so use a [disposab
 
 ```sh
 export MYCTX_TEST_ADMIN_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres
-cargo test --locked -p myctx-schema -p myctx-test-database -p myctx-api-tests -p myctx-database -p myctx-transfers -p myctx-search -p myctx-connector-host --test '*' -- --include-ignored
+cargo test --locked -p myctx-schema -p myctx-test-database -p myctx-api-tests -p myctx-database -p myctx-transfers -p myctx-search --test '*' -- --include-ignored
 ```
 
-- A few tests of private code need it too: `cargo test --locked -p myctx-web-server -p myctx-connector-host --lib -- --ignored`.
+- A few tests of private code need it too: `cargo test --locked -p myctx-database -p myctx-web-server -p myctx-connector-host --lib -- --ignored`.
 - To run the SQL tests of one topic, add part of its name: `cargo test --locked -p myctx-schema --test postgres 05_sharing`.
 - The upgrade and vector tests need pgvector. Without it, run `cargo test --locked -p myctx-schema --test postgres`.
 - The browser test with a real server also needs Google Chrome and [the console built first](#web-console). Run `cargo test --locked -p myctx-browser-tests --test e2e`.

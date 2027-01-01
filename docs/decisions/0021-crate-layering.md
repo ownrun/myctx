@@ -422,19 +422,12 @@ This is the place after the move. [Section 5](#5-what-is-not-built-yet) says wha
 
 ## 5. What is not built yet
 
-The topics `auth`, `access`, `records`, `transfers`, `changes` and `search` have moved, and of `connected_accounts` the
-settings of assistants for each account, the setup links, the log, the hidden items, the state of its sync, the changes
-of mails, the accounts with their logins, the lists and sign-ins of password managers, and what is asked before somebody
-sees an item. `records` and `changes` moved in one step, because their modules use each other: in several steps, private
-functions would have been public for a while. `myctx-caller` and the other queries in the workflows still are as before.
-Until a topic moves, new code for it goes to the crate that has it now. Each step is a pull request of its own:
+Every topic has moved, but `myctx-caller` still is as before. Each step is a pull request of its own:
 
-1. The queries of connected accounts move.
-2. Each workflow gets an error of its own, and `ServiceError` loses what only they need. Then `Caller` and the errors
+1. Each workflow gets an error of its own, and `ServiceError` loses what only they need. Then `Caller` and the errors
    move, and in the same pull request the lists of Clippy get the new path of `Caller`. Before that, `myctx-database`
    would know errors of the file store and of connectors.
-3. The transactions become private, `deny.toml` allows `sqlx` only in `myctx-database`, `myctx-admin`, `myctx-schema`
-   and for tests, and the old crates are gone.
+2. The transactions become private, and the old crates are gone.
 
-Until the last step, `myctx-database` still lends transactions to the crates that have queries of their own.
-`myctx-web-server` and `myctx-mcp` get nothing to open one with, and the test in 2.6 checks this.
+Until the last step, tests can open a transaction of `myctx-database` from outside. `myctx-web-server` and `myctx-mcp`
+get nothing to open one with, and the test in 2.6 checks this.
