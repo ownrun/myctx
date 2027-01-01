@@ -154,26 +154,3 @@ pub(crate) fn refuse_plaintext_store(root: &Path) -> Result<(), LocalStoreError>
     }
     Ok(())
 }
-
-/// Whether `name` is one of the two-digit folders that the files of a store are divided into.
-pub(crate) fn is_shard_name(name: &str) -> bool {
-    name.len() == 2 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-#[cfg(test)]
-mod tests {
-    use rstest::rstest;
-
-    use super::*;
-
-    #[rstest]
-    #[case::digits("09", true)]
-    #[case::letters("af", true)]
-    #[case::one("a", false)]
-    #[case::three("abc", false)]
-    #[case::capitals("AF", false)]
-    #[case::other_letters("zz", false)]
-    fn a_shard_has_two_lowercase_hex_digits(#[case] name: &str, #[case] expected: bool) {
-        assert_eq!(is_shard_name(name), expected);
-    }
-}

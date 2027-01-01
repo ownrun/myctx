@@ -287,7 +287,7 @@ async fn gc_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
     // Open identity-free GcStore and paginate with page size 2
     let gc_store = LocalEncryptedGcStore::open(fx.store_name.clone(), &fx.root, fx.store_id)?;
     let mut cursor: Option<String> = None;
-    let mut seen_keys = Vec::new();
+    let mut places = Vec::new();
     loop {
         let page = gc_store.list_page(cursor.as_deref(), 2).await?;
         page.entries.into_iter().for_each(|e| {
@@ -295,7 +295,7 @@ async fn gc_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
                 expected_refs.remove(&e.blob_ref),
                 "unexpected or duplicate blob"
             );
-            seen_keys.push(e.key);
+            places.push(place_of(&e));
         });
         match page.next_cursor {
             Some(next) => cursor = Some(next),
@@ -304,8 +304,8 @@ async fn gc_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
     }
     assert!(expected_refs.is_empty(), "pagination skipped a blob");
     assert!(
-        seen_keys.is_sorted_by(|a, b| a < b),
-        "keys must be strictly sorted"
+        places.is_sorted_by(|a, b| a < b),
+        "places must be strictly sorted"
     );
 
     // .tmp/*.part orphan sweep with dry_run, future cutoff, and zero grace
@@ -422,6 +422,15 @@ async fn deleting_says_whether_the_file_was_there() -> Result<()> {
     Ok(())
 }
 
+/// `<hh>/<jj>/<id>`.
+fn place_of(entry: &BlobListEntry) -> String {
+    let BlobRef::StoreV1 { ref blob_id, .. } = entry.blob_ref else {
+        return String::new();
+    };
+    let (hh, jj) = blob_id.shard_components();
+    format!("{hh}/{jj}/{blob_id}")
+}
+
 #[tokio::test]
 async fn cleanup_names_what_it_cannot_delete() -> Result<()> {
     let fx = TestLocalEncFixture::open_new(
@@ -438,7 +447,7 @@ async fn cleanup_names_what_it_cannot_delete() -> Result<()> {
     let [stored, missing, folder] = &listed[..] else {
         anyhow::bail!("expected 3 files, not {listed:?}");
     };
-    let path = |entry: &BlobListEntry| fx.root.join("blobs").join(&entry.key);
+    let path = |entry: &BlobListEntry| fx.root.join("blobs").join(place_of(entry));
     fs::remove_file(path(missing))?;
     fs::remove_file(path(folder))?;
     fs::create_dir(path(folder))?;

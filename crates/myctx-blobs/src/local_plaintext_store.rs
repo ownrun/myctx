@@ -22,8 +22,8 @@ use crate::blob_store::{
     BlobDeleteBatchResult, BlobListEntry, BlobListPage, BlobRangeStream, BlobStore, BlobStoreGc,
     READ_BUFFER_BYTES, add_within_limit,
 };
-use crate::local_folder::last_changed::metadata_last_changed;
-use crate::local_folder::layout::{LocalStoreError, is_shard_name, refuse_encrypted_store};
+use crate::local_folder::layout::{LocalStoreError, refuse_encrypted_store};
+use crate::local_folder::shards::list_files;
 
 /// Stale partial upload files in `.tmp/*.part` older than 1 hour are swept on startup.
 const STALE_PART_MAX_AGE: Duration = Duration::from_secs(3600);
@@ -452,28 +452,26 @@ impl BlobStoreGc for LocalPlaintextBlobStore {
         cursor: Option<&str>,
         limit: usize,
     ) -> BoxFuture<'_, Result<BlobListPage, BlobError>> {
-        let sha_root = self.sha256_dir();
+        let root_dir = self.root_dir.clone();
         let cursor = cursor.map(str::to_string);
-        let limit = limit.max(1);
         Box::pin(async move {
-            let mut blobs = tokio::task::spawn_blocking(move || {
-                scan_blobs_sync(&sha_root, cursor.as_deref(), limit.saturating_add(1))
-            })
-            .await
-            .context("blob scan task failed")??;
-            let has_more = blobs.len() > limit;
-            blobs.truncate(limit);
-            let next_cursor = match blobs.last() {
-                Some(last) if has_more => {
-                    Some(Self::extract_local_sha256(&last.blob_ref)?.to_string())
-                }
-                _ => None,
-            };
-
-            Ok(BlobListPage {
-                entries: blobs,
-                next_cursor,
-            })
+            let listed = tokio::task::spawn_blocking(move || -> Result<_, DirError> {
+                let Some(files_dir) =
+                    root_dir.open_child_dir_optional("sha256", OtherModes::Allowed)?
+                else {
+                    return Ok(BlobListPage {
+                        entries: Vec::new(),
+                        next_cursor: None,
+                    });
+                };
+                list_files(&files_dir, cursor.as_deref(), limit, |hh, jj, name| {
+                    let hash = Sha256Hex::try_new(name).ok()?;
+                    (name.get(..2) == Some(hh) && name.get(2..4) == Some(jj))
+                        .then_some(BlobRef::LocalSha256(hash))
+                })
+            });
+            let page = listed.await.context("blob scan task failed")?;
+            Ok(page.map_err(anyhow::Error::from)?)
         })
     }
 
@@ -611,91 +609,6 @@ fn sweep_stale_tmp_parts(tmp_dir: &Path, max_age: Duration) -> Result<(), DirErr
         }
     });
     Ok(())
-}
-
-/// Up to `limit` blobs in the order of their hash, starting after the hash `after`. Reads only the
-/// shard folders that it needs.
-fn scan_blobs_sync(
-    sha_root: &Path,
-    after: Option<&str>,
-    limit: usize,
-) -> Result<Vec<BlobListEntry>, BlobError> {
-    let after = after.unwrap_or_default();
-    let first_hh = after.get(..2).unwrap_or_default();
-    let first_jj = after.get(2..4).unwrap_or_default();
-    let mut out = Vec::new();
-    shard_dirs(sha_root, first_hh)?
-        .into_iter()
-        .try_for_each(|(hh, dir)| {
-            if out.len() >= limit {
-                return Ok(());
-            }
-            let first_jj = if hh == first_hh { first_jj } else { "" };
-            shard_dirs(&dir, first_jj)?
-                .into_iter()
-                .try_for_each(|(jj, dir)| {
-                    if out.len() < limit {
-                        out.extend(shard_blobs(&dir, &format!("{hh}{jj}"), after)?);
-                    }
-                    Ok::<_, BlobError>(())
-                })
-        })?;
-    out.truncate(limit);
-    Ok(out)
-}
-
-/// The two-digit folders in `parent` from `first` on, sorted by name.
-fn shard_dirs(parent: &Path, first: &str) -> Result<Vec<(String, PathBuf)>, BlobError> {
-    let entries = match fs::read_dir(parent) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(BlobError::Io(e)),
-    };
-    let mut dirs = entries
-        .map(|entry| {
-            let entry = entry?;
-            let name = entry
-                .file_name()
-                .into_string()
-                .ok()
-                .filter(|n| is_shard_name(n) && n.as_str() >= first);
-            Ok(match name {
-                Some(name) if entry.file_type()?.is_dir() => Some((name, entry.path())),
-                _ => None,
-            })
-        })
-        .filter_map(std::io::Result::transpose)
-        .collect::<std::io::Result<Vec<_>>>()?;
-    dirs.sort();
-    Ok(dirs)
-}
-
-/// The blobs in one shard folder after the hash `after`, sorted by hash.
-fn shard_blobs(dir: &Path, prefix: &str, after: &str) -> Result<Vec<BlobListEntry>, BlobError> {
-    let mut blobs = fs::read_dir(dir)?
-        .map(|entry| {
-            let entry = entry?;
-            let hash = entry.file_name().to_str().and_then(|name| {
-                Sha256Hex::try_new(name)
-                    .ok()
-                    .filter(|_| name.starts_with(prefix) && name > after)
-            });
-            let Some(sha256_hex) = hash else {
-                return Ok(None);
-            };
-            let meta = entry.metadata()?;
-            let hex = sha256_hex.as_str();
-            Ok(meta.is_file().then(|| BlobListEntry {
-                key: format!("sha256/{}/{}/{hex}", &hex[..2], &hex[2..4]),
-                blob_ref: BlobRef::LocalSha256(sha256_hex.clone()),
-                size_bytes: meta.len(),
-                modified_at: metadata_last_changed(&meta),
-            }))
-        })
-        .filter_map(std::io::Result::transpose)
-        .collect::<std::io::Result<Vec<_>>>()?;
-    blobs.sort_by(|a, b| a.key.cmp(&b.key));
-    Ok(blobs)
 }
 
 /// Hashes contents while they are read. If the hash is wrong, the last bytes are an error, so a
@@ -1051,6 +964,19 @@ mod tests {
         let mut contents = String::new();
         range.reader.read_to_string(&mut contents).await?;
         assert_eq!(contents, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn files_behind_a_link_are_not_listed() -> anyhow::Result<()> {
+        let root = temp_root("linked");
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
+        store.put(Box::pin(&b"scan"[..]), 1024).await?;
+        let (files, elsewhere) = (root.join("sha256"), root.join("elsewhere"));
+        fs::rename(&files, &elsewhere)?;
+        assert!(store.list_page(None, 10).await?.entries.is_empty());
+        std::os::unix::fs::symlink(&elsewhere, &files)?;
+        assert!(store.list_page(None, 10).await.is_err());
         Ok(())
     }
 

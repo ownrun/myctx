@@ -1,7 +1,5 @@
 //! When was a file of a local store last changed? The clean-up keeps a file if it cannot tell.
 
-use std::fs;
-use std::os::unix::fs::MetadataExt as _;
 use std::time::{Duration, SystemTime};
 
 use myctx_pinned_dir::Entry;
@@ -23,16 +21,8 @@ fn later_of(modified: (i128, i128), changed: (i128, i128)) -> Option<SystemTime>
 }
 
 /// The later one of `mtime` and `ctime`.
-pub fn entry_last_changed(entry: &Entry) -> Option<SystemTime> {
+pub fn last_changed(entry: &Entry) -> Option<SystemTime> {
     later_of(entry.modified(), entry.changed())
-}
-
-/// The later one of `mtime` and `ctime`.
-pub fn metadata_last_changed(meta: &fs::Metadata) -> Option<SystemTime> {
-    later_of(
-        (meta.mtime().into(), meta.mtime_nsec().into()),
-        (meta.ctime().into(), meta.ctime_nsec().into()),
-    )
 }
 
 #[cfg(test)]

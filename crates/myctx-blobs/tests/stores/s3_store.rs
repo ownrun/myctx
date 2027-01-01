@@ -106,7 +106,7 @@ async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_gc() -> Result
     assert_eq!(page.entries.len(), 1);
     assert_eq!(page.entries[0].blob_ref, put.blob_ref);
     assert_eq!(
-        Some(page.entries[0].size_bytes),
+        Some(page.entries[0].stored_size_bytes),
         lcb2_ciphertext_len(put.size_bytes)
     );
     assert!(page.next_cursor.is_none());
@@ -142,7 +142,10 @@ async fn s3_blob_store_multipart_streaming_r2_compliance_and_tamper_detection() 
         .await?;
     assert_eq!(put.size_bytes, size as u64);
     let listed = store.gc_store().list_page(None, 2).await?.entries;
-    assert_eq!(Some(listed[0].size_bytes), lcb2_ciphertext_len(size as u64));
+    assert_eq!(
+        Some(listed[0].stored_size_bytes),
+        lcb2_ciphertext_len(size as u64)
+    );
     assert_eq!(mock.active_multipart_uploads(), 0);
 
     // Full streaming read (above cutoff -> 2 S3 calls: footer + payload)
@@ -499,7 +502,7 @@ async fn files_at_the_borders_can_be_read(
     assert_eq!(mock.request_count(), requests);
     assert_eq!(mock.active_multipart_uploads(), 0);
     let listed = store.gc_store().list_page(None, 2).await?.entries;
-    assert_eq!(Some(listed[0].size_bytes), lcb2_ciphertext_len(size));
+    assert_eq!(Some(listed[0].stored_size_bytes), lcb2_ciphertext_len(size));
     let BlobRef::StoreV1 { blob_id, .. } = put.blob_ref else {
         anyhow::bail!("expected StoreV1");
     };
@@ -692,7 +695,8 @@ async fn cleanup_names_the_files_that_s3_did_not_delete() -> Result<()> {
     let [gone, kept] = listed.as_slice() else {
         anyhow::bail!("expected two files");
     };
-    mock.set_delete_error_keys([kept.key.clone()]);
+    let kept_id = kept.blob_ref.blob_id_in(store.store_name())?;
+    mock.set_delete_error_keys([store.options().location.blob_object_key(kept_id)]);
 
     let done = cleanup.delete_batch(&listed).await?;
     assert_eq!(done.deleted, vec![gone.blob_ref.clone()]);
