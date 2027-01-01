@@ -107,12 +107,12 @@ pub async fn save(
 ) -> Result<(), ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
-            Box::pin(async move { set_access(tx, &id, limits).await })
+            Box::pin(async move { save_in_tx(tx, &id, limits).await })
         })
         .await
 }
 
-pub(crate) async fn set_access(
+pub(crate) async fn save_in_tx(
     tx: &mut UserTx,
     id: &AgentId,
     limits: AgentLimits,
@@ -142,11 +142,15 @@ pub async fn directory(
     Database { pools, .. }: &Database,
     caller: &Caller,
 ) -> Result<Vec<AgentDirectoryEntry>, ServiceError> {
-    pools.with_read_tx(caller, |tx| Box::pin(all(tx))).await
+    pools
+        .with_read_tx(caller, |tx| Box::pin(directory_in_tx(tx)))
+        .await
 }
 
 /// The assistants of the person that connected at least once, the last seen first.
-pub(crate) async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, ServiceError> {
+pub(crate) async fn directory_in_tx(
+    tx: &mut UserTx,
+) -> Result<Vec<AgentDirectoryEntry>, ServiceError> {
     crate::access::check_access_once(tx).await?;
     let rows: Vec<Json<AgentDirectoryEntry>> = sqlx::query_scalar(
             "SELECT jsonb_build_object(

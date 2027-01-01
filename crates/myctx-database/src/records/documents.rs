@@ -78,7 +78,7 @@ pub struct TextPage {
     /// Only of the current version. An approved read does not return them.
     pub search_aliases: Option<Vec<String>>,
     /// Only for a version that was asked for by its number.
-    pub change: Option<RecordChange>,
+    pub change: Option<VersionOrigin>,
 }
 
 impl TextPage {
@@ -97,7 +97,7 @@ impl TextPage {
 /// Who made a version, and why.
 /// MCP tools return it as it is. Keep internal data out of this type.
 #[derive(Debug, Clone, Serialize)]
-pub struct RecordChange {
+pub struct VersionOrigin {
     pub changed_at: Timestamp,
     pub changed_by: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -170,7 +170,7 @@ impl DocumentDetailRecord {
             body: RecordText::default(),
             body_total_chars: 0,
             search_aliases: None,
-            change: by_number.then_some(RecordChange {
+            change: by_number.then_some(VersionOrigin {
                 changed_at: approved.changed_at,
                 changed_by: approved.changed_by,
                 actor_app: approved.actor_app,
@@ -413,7 +413,7 @@ async fn get_document_detail_in_tx(
             body: ver.body,
             body_total_chars: ver.body_total_chars,
             search_aliases: None,
-            change: Some(RecordChange {
+            change: Some(VersionOrigin {
                 changed_at: ver.changed_at,
                 changed_by: ver.changed_by.clone(),
                 actor_app: ver.actor_app,

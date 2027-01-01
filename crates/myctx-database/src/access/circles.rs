@@ -658,14 +658,14 @@ pub async fn update_circle(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                change_circle(tx, &name, description, auto_co_own).await?;
+                update_circle_in_tx(tx, &name, description, auto_co_own).await?;
                 load_circle_detail(tx, &name, caller_user_id, detail_options).await
             })
         })
         .await
 }
 
-pub(crate) async fn change_circle(
+pub(crate) async fn update_circle_in_tx(
     tx: &mut UserTx,
     name: &CircleName,
     description: Option<String>,
@@ -703,7 +703,7 @@ pub(crate) async fn change_circle(
     Ok(())
 }
 
-pub(crate) async fn archive_circle(
+pub(crate) async fn set_circle_archived_in_tx(
     tx: &mut UserTx,
     name: &CircleName,
     archive: bool,
@@ -748,7 +748,7 @@ pub async fn set_circle_archived(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                archive_circle(tx, &name, archive).await?;
+                set_circle_archived_in_tx(tx, &name, archive).await?;
 
                 load_circle_detail(tx, &name, caller_user_id, detail_options).await
             })
@@ -756,7 +756,7 @@ pub async fn set_circle_archived(
         .await
 }
 
-pub(crate) async fn add_to_circle(
+pub(crate) async fn invite_circle_member_in_tx(
     tx: &mut UserTx,
     params: &InviteCircleMemberParams,
 ) -> Result<(), ServiceError> {
@@ -799,7 +799,7 @@ pub async fn invite_circle_member(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                add_to_circle(tx, &params).await?;
+                invite_circle_member_in_tx(tx, &params).await?;
 
                 load_circle_detail(tx, &params.circle, caller_user_id, detail_options).await
             })
@@ -807,7 +807,7 @@ pub async fn invite_circle_member(
         .await
 }
 
-pub(crate) async fn change_circle_role(
+pub(crate) async fn set_circle_member_role_in_tx(
     tx: &mut UserTx,
     caller_user_id: UserId,
     circle: &CircleName,
@@ -846,7 +846,8 @@ pub async fn set_circle_member_role(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                change_circle_role(tx, caller_user_id, &circle, &member, new_role).await?;
+                set_circle_member_role_in_tx(tx, caller_user_id, &circle, &member, new_role)
+                    .await?;
                 load_circle_detail(tx, &circle, caller_user_id, detail_options).await
             })
         })
@@ -864,14 +865,14 @@ pub async fn remove_circle_member(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                remove_from_circle(tx, &circle, &member).await?;
+                remove_circle_member_in_tx(tx, &circle, &member).await?;
                 load_circle_detail(tx, &circle, caller_user_id, detail_options).await
             })
         })
         .await
 }
 
-pub(crate) async fn remove_from_circle(
+pub(crate) async fn remove_circle_member_in_tx(
     tx: &mut UserTx,
     circle: &CircleName,
     member: &Username,

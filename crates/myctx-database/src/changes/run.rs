@@ -16,8 +16,8 @@ use crate::access::circles::{
     ownership_stays, person_label, records_that_leave, sensitive_in,
 };
 use crate::access::readers::{
-    ChangedRecord, Readers, after, all, differences, differences_or_none, has_new_owner, listed,
-    moved, not_yours_again, quoted, readers, titles, who_can_open,
+    ChangedRecord, Readers, after, differences, differences_or_none, has_new_owner, in_words,
+    listed, moved, not_yours_again, quoted, readers, titles, who_can_open,
 };
 use crate::access::requests::{FoundRecord, RequestedRecord};
 use crate::access::rights::{RecordsToChange, lock_records};
@@ -329,7 +329,7 @@ pub(super) async fn run(
                     .map_err(from_sqlx)?;
             let from: BTreeSet<_> = before.iter().map(|state| state.space.to_string()).collect();
             let from: Vec<_> = from.into_iter().collect();
-            format!("Move {what} from {} to {space}", all(&from))
+            format!("Move {what} from {} to {space}", in_words(&from))
         }
         AssistantAction::MarkOrdinary { .. } => {
             effects.push("The assistants of everyone who can open it can then read it and share it with anybody on this server, without asking. That includes its earlier versions.".into());
@@ -473,8 +473,9 @@ pub(super) async fn run(
         } => {
             effects.push("Everybody who owns the circle becomes an owner of what is shared with it for changes from now on.".into());
             let owners = other_members(tx, circle, true).await?;
-            effects
-                .extend((!owners.is_empty()).then(|| format!("They are you, {}.", all(&owners))));
+            effects.extend(
+                (!owners.is_empty()).then(|| format!("They are you, {}.", in_words(&owners))),
+            );
             effects.push("What is shared with it already stays as it is.".into());
             effects.extend(
                 description
@@ -491,8 +492,9 @@ pub(super) async fn run(
                 "Its members can open everything in it again, also what is sensitive.".into(),
             );
             let members = other_members(tx, circle, false).await?;
-            effects
-                .extend((!members.is_empty()).then(|| format!("They are you, {}.", all(&members))));
+            effects.extend(
+                (!members.is_empty()).then(|| format!("They are you, {}.", in_words(&members))),
+            );
             format!("Restore the circle {circle}")
         }
         AssistantAction::RemoveCircleMember { circle, member } => {

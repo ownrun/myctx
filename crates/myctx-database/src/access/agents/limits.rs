@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{AgentId, CircleName, NewLimits, RecordLevel, RecordUuid};
 
-use crate::access::agents::{AgentDirectoryEntry, AgentLimits};
-use crate::access::readers::all;
+use crate::access::agents::{AgentDirectoryEntry, AgentLimits, directory_in_tx};
+use crate::access::readers::in_words;
 use crate::tx::UserTx;
 use crate::{from_sqlx, to_raw_uuids};
 
@@ -13,7 +13,7 @@ pub(crate) async fn assistant_now(
     tx: &mut UserTx,
     id: &AgentId,
 ) -> Result<AgentDirectoryEntry, ServiceError> {
-    super::all(tx)
+    directory_in_tx(tx)
         .await?
         .into_iter()
         .find(|agent| agent.id == *id)
@@ -98,10 +98,13 @@ pub(crate) async fn limit_changes(
             lines.push(if will.is_empty() {
                 "It finds nothing until you select something for it.".into()
             } else {
-                format!("It finds only {}.", all(&names(&will)))
+                format!("It finds only {}.", in_words(&names(&will)))
             });
             if now.selected && !was.is_empty() {
-                lines.push(format!("Until now it finds only {}.", all(&names(&was))));
+                lines.push(format!(
+                    "Until now it finds only {}.",
+                    in_words(&names(&was))
+                ));
             }
             if !now.selected {
                 lines.push("It cannot see or use your connected accounts.".into());
@@ -120,7 +123,7 @@ pub(crate) async fn limit_changes(
         }
         (true, _) => lines.push(format!(
             "It still finds only {}.",
-            all(&will.values().cloned().collect::<Vec<_>>())
+            in_words(&will.values().cloned().collect::<Vec<_>>())
         )),
     }
     Ok(lines)
@@ -155,7 +158,7 @@ async fn selection(
     if !missing.is_empty() {
         let message = format!(
             "There is no circle, document or file {} that you can see.",
-            all(&missing)
+            in_words(&missing)
         );
         return Err(ServiceError::tool(ErrorCode::NotFound, message));
     }

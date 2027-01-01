@@ -18,9 +18,9 @@ use myctx_database::auth::sign_ins::{
 };
 use myctx_secret::SecretText;
 use myctx_types::{
-    AUDIT_ACTOR_UI, AuthTransactionPurpose, AuthTxUuid, DbRole, EffectiveScopes, OidcProviderId,
-    OidcSubject, ProviderRegistrationMode, SessionUuid, StoredOidcIssuer, TokenHash, UserId,
-    Username,
+    AUDIT_ACTOR_UI, AUTH_ACTOR_UI, AuthTransactionPurpose, AuthTxUuid, DbRole, EffectiveScopes,
+    OidcProviderId, OidcSubject, ProviderRegistrationMode, SessionUuid, StoredOidcIssuer,
+    TokenHash, UserId, Username,
 };
 use sha2::{Digest as _, Sha256};
 use url::Url;
@@ -378,7 +378,7 @@ impl OAuthState {
         let event = NewAuthAuditEvent {
             user_id: Some(session.user_id),
             action: AuthAuditAction::SessionLogout,
-            actor: "console-ui",
+            actor: AUTH_ACTOR_UI,
             provider_id: provider.map(|p| p.options.id.as_str()),
             session_id: Some(session.session_id),
             details: serde_json::json!({}),
@@ -409,7 +409,7 @@ impl OAuthState {
         #[expect(clippy::disallowed_methods, reason = "the console, not a worker")]
         let caller = session
             .caller()
-            .with_actor("console-ui")
+            .with_actor(AUTH_ACTOR_UI)
             .with_credential_id(Some(session.session_id.to_string()))
             .with_reason("user requested logout-all");
 
@@ -428,7 +428,7 @@ impl OAuthState {
         let event = NewAuthAuditEvent {
             user_id: Some(session.user_id),
             action: AuthAuditAction::SessionRevoked,
-            actor: "console-ui",
+            actor: AUTH_ACTOR_UI,
             provider_id: session.provider_id.as_ref().map(OidcProviderId::as_str),
             session_id: Some(session.session_id),
             details: serde_json::json!({ "revoked_session_id": target_session_id.to_string() }),
@@ -456,7 +456,7 @@ impl OAuthState {
         self.record_auth_audit(
             Some(session.user_id),
             AuthAuditAction::IdentityUnlinked,
-            "console-ui",
+            AUTH_ACTOR_UI,
             provider_id.as_deref(),
             Some(session.session_id),
             serde_json::json!({ "issuer": issuer }),

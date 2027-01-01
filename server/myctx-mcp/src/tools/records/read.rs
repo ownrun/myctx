@@ -4,7 +4,7 @@ use myctx_database::records::approved::open_approved;
 use myctx_database::records::documents as documents_domain;
 use myctx_database::records::documents::links::DocumentLinkDetailRow;
 use myctx_database::records::documents::{
-    DocumentLookup, GetDocumentParams, RecordChange, history,
+    DocumentLookup, GetDocumentParams, VersionOrigin, history,
 };
 use myctx_search::text::{NoText, read_text};
 use myctx_types::{AuthScope, ExternalKey, FileStorageKind, RecordKind, SpaceName, TextOf};
@@ -214,7 +214,7 @@ pub async fn get_record(
                 latest_version: text.latest_version,
                 is_historical: text.change.is_some(),
                 search_aliases: text.search_aliases,
-                change: text.change.map(|change| RecordChange {
+                change: text.change.map(|change| VersionOrigin {
                     changed_fields: change.changed_fields.map(named_like_inputs),
                     ..change
                 }),

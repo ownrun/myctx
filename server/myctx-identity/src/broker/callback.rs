@@ -11,7 +11,7 @@ use myctx_database::auth::invites::redeem_invite;
 use myctx_database::auth::sessions::{CsrfSecret, NewWebSession, create_web_session};
 use myctx_database::auth::sign_ins::{ReturnTo, StartedSignIn, consume_sign_in};
 use myctx_types::{
-    AuthTransactionPurpose, OidcEmail, ProviderRegistrationMode, SessionUuid, UserId,
+    AUTH_ACTOR_UI, AuthTransactionPurpose, OidcEmail, ProviderRegistrationMode, SessionUuid, UserId,
 };
 use reqwest::header;
 use serde::Deserialize;
@@ -413,7 +413,7 @@ async fn complete_identity_link_callback(
         .record_auth_audit(
             Some(link_user_id),
             AuthAuditAction::IdentityLinked,
-            "console-ui",
+            AUTH_ACTOR_UI,
             Some(provider.options.id.as_str()),
             None,
             serde_json::json!({ "issuer": canonical_issuer, "oidc_kid": verified.oidc_kid }),
@@ -480,7 +480,7 @@ async fn resolve_callback_user(
             .record_auth_audit(
                 Some(user_id),
                 AuthAuditAction::InviteRedeemed,
-                "console-ui",
+                AUTH_ACTOR_UI,
                 Some(provider.options.id.as_str()),
                 None,
                 serde_json::json!({ "oidc_kid": verified.oidc_kid }),
@@ -545,7 +545,7 @@ async fn resolve_callback_user(
                             .record_auth_audit(
                                 Some(provisioned.identity.user.user_id),
                                 AuthAuditAction::UserProvisioned,
-                                "console-ui",
+                                AUTH_ACTOR_UI,
                                 Some(provider.options.id.as_str()),
                                 None,
                                 serde_json::json!({ "via": "console", "oidc_kid": verified.oidc_kid }),
@@ -627,7 +627,7 @@ async fn mint_callback_web_session(
     let event = NewAuthAuditEvent {
         user_id: Some(user_id),
         action: AuthAuditAction::SessionLogin,
-        actor: "console-ui",
+        actor: AUTH_ACTOR_UI,
         provider_id: Some(ctx.provider.options.id.as_str()),
         session_id: Some(session_id),
         details: serde_json::json!({
