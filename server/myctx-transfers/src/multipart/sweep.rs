@@ -86,7 +86,6 @@ impl FileTransfers {
         let sessions = find_stale_completing(&self.pools, SWEEPER_BATCH_LIMIT).await?;
 
         for session in sessions {
-            let session = session?;
             self.reconcile_single_completing_session(&session, stats)
                 .await;
         }
@@ -180,7 +179,6 @@ impl FileTransfers {
         let sessions = find_stale_committed(&self.pools, SWEEPER_BATCH_LIMIT).await?;
 
         for session in sessions {
-            let session = session?;
             // `abort_requested` is durable BEFORE any destructive S3 `DeleteObject`, fencing out late
             // publishers. An active one stays for a retry of the client.
             match settle_session(&self.pools, &session, Unpublished::RequestAbortIfExpired).await {
@@ -213,9 +211,16 @@ impl FileTransfers {
         let sessions = find_abort_requested(&self.pools, SWEEPER_BATCH_LIMIT).await?;
 
         for session in sessions {
-            let session = session?;
             // One that cannot be cleaned up now goes to the end of the line.
-            postpone_abort(&self.pools, session.id).await?;
+            if let Err(err) = postpone_abort(&self.pools, session.id).await {
+                tracing::warn!(
+                    upload_id = %session.id,
+                    error = %format!("{:#}", anyhow::Error::from(err)),
+                    "sweeper could not postpone an abort_requested session; the next pass takes it"
+                );
+                stats.abort_requested_deferred += 1;
+                continue;
+            }
             self.cleanup_single_abort_requested_session(&session, stats)
                 .await;
         }

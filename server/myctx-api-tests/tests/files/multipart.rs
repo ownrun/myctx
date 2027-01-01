@@ -42,6 +42,8 @@ use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
+use tracing::instrument::WithSubscriber as _;
+use tracing::subscriber::NoSubscriber;
 use uuid::Uuid;
 
 const MIB: usize = 1024 * 1024;
@@ -471,6 +473,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 #[case::link_expiry(link_expiry)]
 #[case::lease_recovery(lease_recovery)]
 #[case::cleanup_keeps_published_contents(cleanup_keeps_published_contents)]
+#[case::unreadable_uploads_do_not_stop_the_sweeper(unreadable_uploads_do_not_stop_the_sweeper)]
 #[case::approved_replacement(approved_replacement)]
 #[case::limits_of_a_person(limits_of_a_person)]
 #[case::finish_after_an_error_of_s3(finish_after_an_error_of_s3)]
@@ -2973,6 +2976,132 @@ async fn cleanup_keeps_published_contents(env: &TestServer, fixture: UploadFixtu
         assert!(!object(late).await?);
     }
     owner.close().await;
+    Ok(())
+}
+
+/// As many of them as one pass takes, and all are older than the uploads that can be finished.
+async fn unreadable_uploads_do_not_stop_the_sweeper(
+    env: &TestServer,
+    fixture: UploadFixture,
+) -> Result<()> {
+    let UploadFixture {
+        srv,
+        alice_cookie,
+        alice_csrf,
+        ..
+    } = fixture;
+    let admin = &env.ephemeral_admin_pool;
+    let alice = Console {
+        env,
+        base_url: &srv.base_url,
+        cookie: &alice_cookie,
+        csrf: &alice_csrf,
+    };
+    let steps = ["completing", "object_committed", "abort_requested"];
+    let mut uploads = Vec::new();
+    for seed in 0..3 {
+        let contents = make_pdf_payload(MIB, seed);
+        uploads.push(alice.send_parts(json!({}), &contents).await?);
+    }
+    for (upload, status) in uploads.iter().zip(steps) {
+        sqlx::query(
+            "UPDATE mcp.blob_uploads
+             SET status = $2, updated_at = now() - interval '20 minutes' WHERE id = $1",
+        )
+        .bind(upload)
+        .bind(status)
+        .execute(admin)
+        .await?;
+        sqlx::query(
+            "INSERT INTO mcp.blob_uploads
+             SELECT (jsonb_populate_record(u, jsonb_build_object(
+               'id', uuidv7(), 'file_id', uuidv7(), 'blob_id', uuidv7(),
+               'details', jsonb_build_object('tags', 'not a list'),
+               'updated_at', now() - interval '1 hour'
+             ))).*
+             FROM mcp.blob_uploads u, generate_series(1, 100) WHERE u.id = $1",
+        )
+        .bind(upload)
+        .execute(admin)
+        .await?;
+    }
+    let statuses = async || -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT status FROM mcp.blob_uploads WHERE id = ANY($1) ORDER BY array_position($1, id)",
+        )
+        .bind(&uploads)
+        .fetch_all(admin)
+        .await?)
+    };
+
+    // The first pass finds only the others. It cannot move the first hundred, because somebody holds one of them, but it
+    // goes on with the next steps.
+    let mut holder = admin.begin().await?;
+    let held: Uuid = sqlx::query_scalar(
+        "SELECT id FROM mcp.blob_uploads
+         WHERE status = 'completing' AND details->>'tags' = 'not a list' LIMIT 1 FOR UPDATE",
+    )
+    .fetch_one(&mut *holder)
+    .await?;
+    // With a single subscriber, a parallel test that logs first can disable the log line.
+    let _second = tracing::Dispatch::new(NoSubscriber::new());
+    let (logs, writer) = std::io::pipe()?;
+    let logged = tokio::task::spawn_blocking(move || std::io::read_to_string(logs));
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(Arc::new(writer))
+        .finish();
+    srv.transfers
+        .run_sweeper_once()
+        .with_subscriber(subscriber)
+        .await?;
+    holder.rollback().await?;
+    let logged = logged.await??;
+    let line = logged
+        .lines()
+        .find(|line| line.contains(&held.to_string()))
+        .context("the upload is not in the log")?;
+    assert!(line.contains("cannot read column"), "{line}");
+    assert!(line.contains("details"), "{line}");
+    assert!(!logged.contains("not a list"));
+    assert!(logged.contains("cannot put unreadable uploads at the end"));
+    assert_eq!(statuses().await?, steps);
+
+    // Now the first step moves the others away. Somebody holds the upload to cancel, which does not end the pass.
+    let mut holder = admin.begin().await?;
+    sqlx::query("SELECT FROM mcp.blob_uploads WHERE id = $1 FOR UPDATE")
+        .bind(uploads[2])
+        .execute(&mut *holder)
+        .await?;
+    srv.transfers.run_sweeper_once().await?;
+    holder.rollback().await?;
+    assert_eq!(statuses().await?, steps);
+    srv.transfers.run_sweeper_once().await?;
+    assert_eq!(
+        statuses().await?,
+        ["object_committed", "object_committed", "aborted"]
+    );
+    let taken: bool = sqlx::query_scalar(
+        "SELECT updated_at > now() - interval '5 minutes' FROM mcp.blob_uploads WHERE id = $1",
+    )
+    .bind(uploads[1])
+    .fetch_one(admin)
+    .await?;
+    assert!(taken);
+
+    // They are still there, for somebody to look at, and nobody seems to work on them.
+    let kept: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT status, count(*) FROM mcp.blob_uploads
+         WHERE details->>'tags' = 'not a list' AND updated_at < now() - interval '15 minutes'
+         GROUP BY status ORDER BY status",
+    )
+    .fetch_all(admin)
+    .await?;
+    assert_eq!(
+        kept,
+        ["abort_requested", "completing", "object_committed"]
+            .map(|status| (status.to_owned(), 100))
+    );
     Ok(())
 }
 
